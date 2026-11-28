@@ -394,6 +394,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A waiting task says why** (CLOACINA-T-1148). While the agent fleet puts
+  a task off, its row in `GET .../executions/{id}/tasks` has `wait_reason`,
+  a code and a message (for example `no_capacity`, `no_agent`,
+  `plugin_interface`); the UI shows it under the task's status. It is `null`
+  once the task is placed or starts. Migration 079 adds the columns.
 - **The compatibility promise** (CLOACINA-T-1046): a reference page on what a patch, a minor and a major may change, the schema rule, version skew, the upgrade order, and the full stop of the upgrade to 0.13.0.
 - **Agent and compiler images at each release** (CLOACINA-T-1088). A release
   publishes `ghcr.io/colliery-io/cloacina-agent` (from
@@ -415,6 +420,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `/var/lib/cloacina`, and one in the dev image in `/workspace/.cloacina`,
   not in `$HOME/.cloacina`. A compiler started where `CLOACINA_HOME` is set
   now uses that folder.
+- **Warm workers hand over faster and pay no cold start at the job cap**
+  (CLOACINA-T-1159). After a job the agent checks the worker's `TMPDIR` and
+  empties it only when the job left something there; before, it emptied and
+  made it again after every job. A worker at `--warm-worker-max-jobs` is no
+  longer retired at once: a new worker of its key loads the package in the
+  background (a load-only job, with no secrets and no job data), the old one
+  takes the jobs of its key until then, and the new one takes its place. A
+  poll's worker is still retired at the cap.
+- **A pool with work steps down one idle agent at a time** (CLOACINA-T-1145).
+  A pool with work in flight that has had an idle agent, and nothing waiting
+  that needs one, for `CLOACINA_AUTOSCALE_IDLE_S` loses one agent per
+  `CLOACINA_AUTOSCALE_COOLDOWN_S`, down to its min. An idle pool still goes
+  straight to its min. Whenever a count is lowered, the actuator removes idle
+  agents first, the one registered last first: the Kubernetes actuator sets
+  `controller.kubernetes.io/pod-deletion-cost` on the pool's pods, the Docker
+  actuator stops the idle agents' containers by id. A busy agent is never
+  removed while an idle one exists. The agent takes `CLOACINA_AGENT_ID` for
+  `--agent-id`.
 
 ### Fixed
 
@@ -458,11 +481,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
-- **Database migrations 051 to 078.** The server applies them at start:
+- **Every Kubernetes agent pod rolls once, and the server needs two pod
+  verbs** (CLOACINA-T-1145). The actuator now starts each agent with
+  `CLOACINA_AGENT_ID` set to its pod's name, so the pod template of every
+  pool changes on the first reconcile after the upgrade; the agents drain
+  and restart. The server's ClusterRole needs `list` and `patch` on `pods`;
+  the chart renders them. Without them a pool with a busy agent keeps its
+  pods, and a pool with no busy agent scales down as before.
+- **Database migrations 051 to 079.** The server applies them at start:
   `051`, `052`, `053`, `054`, `055`, `056`, `057`, `058`, `059`, `060`,
   `061`, `062`, `063`, `064`, `065`, `066`, `067`, `068`, `069`, `070`,
-  `073`, `074`, `075`, `076`, `077`, `078` (Postgres and SQLite) and `071`, `072`
-  (Postgres only). Back up the database before the upgrade; there is no downgrade,
+  `073`, `074`, `075`, `076`, `077`, `078`, `079` (Postgres and SQLite) and
+  `071`, `072` (Postgres only). Back up the database before the upgrade; there
+  is no downgrade,
   restore the backup to go back.
 - **Database migration `077`** (CLOACINA-T-1085, Postgres and SQLite): two
   nullable columns on `workflow_packages`, `interface_checked_for` and

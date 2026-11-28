@@ -732,7 +732,7 @@ workers, and the workers of the old version end at their idle time.
 
 | Shared | Not shared |
 |---|---|
-| The loaded package: a Rust package's statics, a Python package's modules and their module-level state (a cache, a client, a global), as in one process. | Files in `TMPDIR`: the agent empties the directory after each task. |
+| The loaded package: a Rust package's statics, a Python package's modules and their module-level state (a cache, a client, a global), as in one process. | Files in `TMPDIR`: after each task the agent checks the directory, before the worker can take another task. An empty directory is left as it is; anything else (a file in it, a link or a file in its place, a directory its owner cannot write) is removed and the directory made again. |
 | Threads a task left running. | The environment: a task that changes an environment variable ends its worker after it; the next task gets a new one. |
 | Files written outside `TMPDIR`, such as in the unpacked package. | Processes: a task that leaves a process running ends its worker after it, and the process is killed with the worker. |
 | Memory a task left allocated: it counts for the next task's memory limit. | Secrets: each task gets only its own; see the [security model](../security-model/). |
@@ -740,7 +740,15 @@ workers, and the workers of the old version end at their idle time.
 **When a warm worker ends.**
 
 - It was idle for `--warm-worker-idle-seconds` (default 60).
-- It ran `--warm-worker-max-jobs` tasks (default 100).
+- It ran `--warm-worker-max-jobs` tasks (default 100), and its replacement is
+  ready. At the cap the agent starts a new worker of the same key, which loads
+  the package with a load-only job (no secrets, no task data) and runs
+  nothing. Until the new worker has loaded, the old one takes the tasks of its
+  key; then the new one takes its place and the old one ends. So no task waits
+  for a load at the cap. A worker that is loading holds no slot; the watchdog
+  holds it to the key's memory limit, and it has the load allowance (20 s) to
+  load. If its load fails, the old worker ends after its next task. A poll's
+  worker ends at the cap with no replacement: the next poll starts a new one.
 - After a task it holds more than `--warm-worker-max-memory-percent` (default
   50) of the memory limit of its key. A Python process seldom gives memory
   back, so this keeps room for the next task.
@@ -982,8 +990,38 @@ each tenant:
    has been idle for `CLOACINA_AUTOSCALE_IDLE_S` (default 300 s), and its last
    scale-down is `CLOACINA_AUTOSCALE_COOLDOWN_S` (default 60 s) ago, it goes
    back to its min. The work is read again just before the write; a task
-   placed in between keeps the pool. A pool with work is never shrunk, so a
-   scale-down stops no agent with work in flight.
+   placed in between keeps the pool.
+5. **Step down.** A pool with work in flight has a spare agent when one of
+   its agents is idle (no task in flight, none placed) and nothing waits that
+   needs an agent. When it has had a spare agent for
+   `CLOACINA_AUTOSCALE_IDLE_S`, it loses one agent, and one more each
+   `CLOACINA_AUTOSCALE_COOLDOWN_S` while it stays so, down to its min. The
+   agent that goes is an idle one: of several, the one registered last. The
+   work is read again just before the write; if that agent got work, or work
+   waits, the pool keeps its count.
+
+**Which agent goes.** On each tick the autoscaler lists each pool's idle
+agents (the one registered last first) and its busy ones, and the actuator
+that lowers the count removes in that order: idle agents first, then agents
+not registered yet, busy agents last. A busy agent is never removed while an
+idle one exists.
+
+- **Kubernetes.** Each agent's id is its pod's name: the actuator starts the
+  agent with `CLOACINA_AGENT_ID` from the pod's `metadata.name`. Before it
+  lowers `replicas`, it sets `controller.kubernetes.io/pod-deletion-cost` on
+  the pool's pods: below -1000 on the pods of idle agents (lowest on the one
+  that goes first), 1000 on those of busy agents, none on a pod of no known
+  agent. The ReplicaSet deletes the pods of lowest cost first. This needs
+  `list` and `patch` on pods; if the costs cannot be written while an agent
+  of the pool is busy, the pool keeps its pods that tick.
+- **Docker.** Each container has an agent key of its own, so the agent that
+  registered with that key is the container's agent. The actuator stops the
+  idle agents' containers by id.
+
+The time a pool has had a spare agent is kept in the memory of the server
+replica that leads the tick. A replica that did not lead the last ticks starts
+it again, so a step-down can come later than `CLOACINA_AUTOSCALE_IDLE_S`,
+never sooner.
 
 So ten tasks that request 2 Gi on a pool of 8 Gi agents with a max of 3 take
 the pool from 0 to 3 agents in one tick: each agent offers 8 Gi less its own
@@ -1019,7 +1057,8 @@ count is a log line (tenant, pool, from, to) and
 
 The state of each pool (its count, since when it is idle, its last
 scale-down) is in the database, with the database clock, so the rules hold
-whichever server replica leads a tick.
+whichever server replica leads a tick. The time a pool has had a spare agent
+is the one part in a replica's memory (see step 5).
 
 ### Stopping an agent
 

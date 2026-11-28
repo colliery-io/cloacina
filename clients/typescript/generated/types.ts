@@ -3134,6 +3134,7 @@ export interface components {
             task_name: string;
             /** @description Row-updated timestamp (RFC 3339) — always present; a fallback "end". */
             updated_at: string;
+            wait_reason?: components["schemas"]["TaskWaitReason"] | null;
         };
         /**
          * @description `GET /tenants/{tenant_id}/executions/{id}/tasks/{task_id}/output`
@@ -3145,6 +3146,20 @@ export interface components {
             execution_id: string;
             task_id: string;
             tenant_id: string;
+        };
+        /**
+         * @description Why a task waits (CLOACINA-T-1148): a short code and the same in words.
+         *
+         *     The codes are an open set: a client shows an unknown code with its
+         *     message. The codes of this release: `plugin_interface`, `no_agent`,
+         *     `platform`, `too_large`, `no_capacity`, `agent_refused`,
+         *     `artifact_fetch`, `dispatch_retry`.
+         */
+        TaskWaitReason: {
+            /** @description A short code, for example `no_capacity`. */
+            code: string;
+            /** @description The reason in words, with the tenant, the pool and the numbers. */
+            message: string;
         };
         /**
          * @description `201 Created` body for a new tenant. Password and connection string are

@@ -771,15 +771,18 @@ def then_build_role_other_tenant(world):
     assert not wrong, f"Postgres let {role} read: {', '.join(wrong)}"
 
 
-@steps.then("Postgres refuses that role a read of the server's own tables in public")
+@steps.then("Postgres refuses that role a read of the server's own tables in public and cloacina_global")
 def then_build_role_public(world):
     role = f"{TEAM_D}$build"
     wrong = []
-    for table in ("api_keys", "tenant_secrets", "fleet_agents"):
-        refused, said = _refused(world, role, f"SELECT count(*) FROM public.{table}")
-        world.note(f"{role} reads public.{table}: {said if refused else 'allowed'}")
+    # The global tables are in the schema `cloacina_global` (CLOACINA-T-1080);
+    # `public` keeps the public tenant's own tables.
+    for table in ("cloacina_global.api_keys", "cloacina_global.fleet_agents",
+                  "public.tenant_secrets", "public.workflow_executions"):
+        refused, said = _refused(world, role, f"SELECT count(*) FROM {table}")
+        world.note(f"{role} reads {table}: {said if refused else 'allowed'}")
         if not refused and "does not exist" not in said:
-            wrong.append(f"public.{table}")
+            wrong.append(table)
     assert not wrong, f"Postgres let {role} read: {', '.join(wrong)}"
 
 
@@ -843,29 +846,34 @@ def _try_run(world):
 
 # --- Scenario 10: the server's tenant pools ------------------------------------------------------
 
-@steps.then("the server's connections for team D use the role team_d")
+# The role of a tenant's server pool is `<tenant>$server` (CLOACINA-T-1080,
+# `server_role_name` in `database/admin.rs`).
+TEAM_D_SERVER = f"{TEAM_D}$server"
+
+
+@steps.then("the server's connections for team D use team D's server role")
 def then_pool_role(world):
     roles = {}
     for name, pod in sorted(_server_pods(world).items()):
         roles[name] = _roles_of_pod(world, pod)
     world.note(f"Postgres roles of the server's connections: {roles}")
-    without = [name for name, found in roles.items() if TEAM_D not in found]
+    without = [name for name, found in roles.items() if TEAM_D_SERVER not in found]
     assert len(without) < len(roles), (
-        f"no server connection uses the role {TEAM_D}: the tenant's pool connects as {roles}")
+        f"no server connection uses the role {TEAM_D_SERVER}: the tenant's pool connects as {roles}")
 
 
-@steps.then("Postgres refuses the role team_d a read of another tenant's tables")
+@steps.then("Postgres refuses team D's server role a read of another tenant's tables")
 def then_tenant_role_refused(world):
     wrong = []
     for other in ("team_a", "team_b"):
-        refused, said = _refused(world, TEAM_D, f"SELECT count(*) FROM {other}.workflow_executions")
-        world.note(f"{TEAM_D} reads {other}.workflow_executions: {said if refused else 'allowed'}")
+        refused, said = _refused(world, TEAM_D_SERVER, f"SELECT count(*) FROM {other}.workflow_executions")
+        world.note(f"{TEAM_D_SERVER} reads {other}.workflow_executions: {said if refused else 'allowed'}")
         if not refused:
             wrong.append(other)
-    assert not wrong, f"Postgres let the role {TEAM_D} read the tables of {', '.join(wrong)}"
+    assert not wrong, f"Postgres let the role {TEAM_D_SERVER} read the tables of {', '.join(wrong)}"
 
 
-@steps.then("the role team_d can read team D's own tables")
+@steps.then("team D's server role can read team D's own tables")
 def then_tenant_role_own(world):
-    refused, said = _refused(world, TEAM_D, f"SELECT count(*) FROM {TEAM_D}.workflow_executions")
-    assert not refused, f"the role {TEAM_D} cannot read its own tables: {said}"
+    refused, said = _refused(world, TEAM_D_SERVER, f"SELECT count(*) FROM {TEAM_D}.workflow_executions")
+    assert not refused, f"the role {TEAM_D_SERVER} cannot read its own tables: {said}"
