@@ -93,7 +93,7 @@ pub use priority::{
     PriorityGrant, aged_priority, aging_steps, clamp_priority, validate_priority,
 };
 pub use reactor::{
-    FireMode, FireReactorRequest, FireReactorResponse, InjectAccumulatorRequest,
+    FireMode, FireModeInfo, FireReactorRequest, FireReactorResponse, InjectAccumulatorRequest,
     InjectAccumulatorResponse, ReactorCommand, ReactorResponse,
 };
 pub use resources::{

@@ -70,6 +70,30 @@ pub enum FireMode {
     FireWith,
 }
 
+/// The mode of a manual fire, as an answer carries it
+/// ([`FireReactorResponse::mode`]). The values of [`FireMode`], and
+/// `Unknown` for a value this client does not know: a client reads an answer
+/// of a newer server (CLOACINA-T-1162). A request carries the strict
+/// [`FireMode`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FireModeInfo {
+    ForceFire,
+    FireWith,
+    /// A mode this client does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+impl From<FireMode> for FireModeInfo {
+    fn from(mode: FireMode) -> Self {
+        match mode {
+            FireMode::ForceFire => Self::ForceFire,
+            FireMode::FireWith => Self::FireWith,
+        }
+    }
+}
+
 /// Request body for `POST /v1/health/reactors/{name}/fire` (CLOACI-T-0751).
 ///
 /// Operators supply typed JSON per source; the server serializes each value
@@ -95,8 +119,11 @@ pub struct FireReactorRequest {
 pub struct FireReactorResponse {
     /// Echoes the reactor name that was fired.
     pub reactor: String,
-    /// The mode that was applied.
-    pub mode: FireMode,
+    /// The mode that was applied: `force_fire` or `fire_with` in this
+    /// release. A newer server may send another value; a client reads it
+    /// and does not fail (CLOACINA-T-1162).
+    #[cfg_attr(feature = "openapi", schema(value_type = String, example = "force_fire"))]
+    pub mode: FireModeInfo,
     /// Source names whose values were injected (empty for `force_fire`).
     pub sources_injected: Vec<String>,
 }
@@ -121,4 +148,44 @@ pub struct InjectAccumulatorResponse {
     pub accumulator: String,
     /// Number of receivers the event was delivered to.
     pub delivered: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CLOACINA-T-1162: an answer of a newer server, with a mode this client
+    /// does not know, decodes; the mode reads as `Unknown`.
+    #[test]
+    fn fire_answer_with_an_unknown_mode_decodes() {
+        let answer: FireReactorResponse = serde_json::from_str(
+            r#"{"reactor":"rx","mode":"fire_merge","sources_injected":["a"]}"#,
+        )
+        .unwrap();
+        assert_eq!(answer.reactor, "rx");
+        assert_eq!(answer.mode, FireModeInfo::Unknown);
+        assert_eq!(answer.sources_injected, vec!["a".to_string()]);
+    }
+
+    /// CLOACINA-T-1162: the known modes keep their JSON in both types.
+    #[test]
+    fn fire_answer_writes_the_request_modes() {
+        for mode in [FireMode::ForceFire, FireMode::FireWith] {
+            let request = serde_json::to_value(mode).unwrap();
+            let answer = serde_json::to_value(FireModeInfo::from(mode)).unwrap();
+            assert_eq!(request, answer);
+            assert_eq!(
+                serde_json::from_value::<FireModeInfo>(answer).unwrap(),
+                FireModeInfo::from(mode)
+            );
+        }
+    }
+
+    /// CLOACINA-T-1162: a request with a mode the server does not know is
+    /// refused, not read as a fallback.
+    #[test]
+    fn fire_request_with_an_unknown_mode_is_refused() {
+        assert!(serde_json::from_str::<FireReactorRequest>(r#"{"mode":"fire_merge"}"#).is_err());
+        assert!(serde_json::from_str::<FireReactorRequest>(r#"{"mode":"unknown"}"#).is_err());
+    }
 }

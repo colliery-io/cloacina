@@ -534,7 +534,7 @@ pub async fn fire_reactor(
             );
             Json(FireReactorResponse {
                 reactor: name,
-                mode: req.mode,
+                mode: req.mode.into(),
                 sources_injected,
             })
             .into_response()

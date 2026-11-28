@@ -6,8 +6,6 @@ from typing import Any, Self, TypeVar, cast
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 
-from ..models.fire_mode import FireMode
-
 T = TypeVar("T", bound="FireReactorResponse")
 
 
@@ -16,21 +14,20 @@ class FireReactorResponse:
     """Response body for a successful manual reactor fire (CLOACI-T-0751).
 
     Attributes:
-        mode (FireMode): How a manual REST fire should populate the reactor's input cache.
-
-            CLOACI-T-0751. Mirrors the two WS write commands (`ForceFire` /
-            `FireWith`) but with operator-friendly, typed input.
+        mode (str): The mode that was applied: `force_fire` or `fire_with` in this
+            release. A newer server may send another value; a client reads it
+            and does not fail (CLOACINA-T-1162). Example: force_fire.
         reactor (str): Echoes the reactor name that was fired.
         sources_injected (list[str]): Source names whose values were injected (empty for `force_fire`).
     """
 
-    mode: FireMode
+    mode: str
     reactor: str
     sources_injected: list[str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        mode = self.mode.value
+        mode = self.mode
 
         reactor = self.reactor
 
@@ -51,7 +48,7 @@ class FireReactorResponse:
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         d = dict(src_dict)
-        mode = FireMode(d.pop("mode"))
+        mode = d.pop("mode")
 
         reactor = d.pop("reactor")
 
