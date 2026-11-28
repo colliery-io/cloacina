@@ -319,9 +319,10 @@ async fn async_main(args: Args) -> Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     match args.log_format {
-        cloacina::task_logs::LogFormat::Text => {
-            tracing_subscriber::fmt().with_env_filter(filter).init()
-        }
+        cloacina::task_logs::LogFormat::Text => tracing_subscriber::fmt()
+            .with_ansi(text_log_ansi())
+            .with_env_filter(filter)
+            .init(),
         cloacina::task_logs::LogFormat::Json => tracing_subscriber::fmt()
             .json()
             .with_env_filter(filter)
@@ -335,10 +336,39 @@ async fn async_main(args: Args) -> Result<()> {
     Ok(())
 }
 
+/// Whether a text logger of this process writes ANSI colour codes: only when
+/// its stdout is a terminal and `NO_COLOR` is not set to a non-empty value
+/// (CLOACINA-T-1168). The agent and each worker call it for their own stdout;
+/// a worker's stdout is the pipe the agent reads.
+pub(crate) fn text_log_ansi() -> bool {
+    use std::io::IsTerminal as _;
+    ansi_for(
+        std::io::stdout().is_terminal(),
+        std::env::var_os("NO_COLOR").as_deref(),
+    )
+}
+
+/// The rule of [`text_log_ansi`], for a given stdout and `NO_COLOR`.
+fn ansi_for(stdout_is_terminal: bool, no_color: Option<&std::ffi::OsStr>) -> bool {
+    stdout_is_terminal && no_color.is_none_or(|v| v.is_empty())
+}
+
 #[cfg(test)]
 mod log_format_tests {
     use super::*;
     use cloacina::task_logs::LogFormat;
+
+    /// CLOACINA-T-1168: colour only on a terminal, and `NO_COLOR` turns it
+    /// off there.
+    #[test]
+    fn text_logs_have_colour_only_on_a_terminal() {
+        use std::ffi::OsStr;
+        assert!(ansi_for(true, None));
+        assert!(ansi_for(true, Some(OsStr::new(""))));
+        assert!(!ansi_for(true, Some(OsStr::new("1"))));
+        assert!(!ansi_for(false, None));
+        assert!(!ansi_for(false, Some(OsStr::new(""))));
+    }
 
     fn parse(extra: &[&str]) -> Result<Args, clap::Error> {
         let mut argv = vec!["cloacina-agent", "--server", "http://localhost:8080"];

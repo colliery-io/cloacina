@@ -459,6 +459,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (CLOACINA-T-1162). A server rolled back one minor reads the pool settings
   that a newer server stored, and drops the fields it does not know. Before,
   the tenant's pools failed to load.
+- **Agent and worker text logs carry no ANSI colour codes off a terminal**
+  (CLOACINA-T-1168). Before, the text format always wrote colour codes, so a
+  pod log or a file held them, and the agent's log of each worker line held
+  the worker's codes. Now each process colours its text lines only when its
+  own stdout is a terminal and `NO_COLOR` is not set. A worker's stdout is the
+  pipe the agent reads, so worker lines have no codes. JSON is unchanged.
 - **The `tracing` and `log` lines of a packaged Rust task are written**
   (CLOACINA-T-1099). Before, they were lost: the package is a loaded library
   with its own `tracing` and `log`, and nothing was set there. Now the process
