@@ -43,7 +43,7 @@ of the code. For the meaning of each setting, see
 | `--fleet-poll-timeout-s` | `CLOACINA_FLEET_POLL_TIMEOUT_S` | `cloacina_server::fleet_poll_dispatcher::DEFAULT_POLL_TIMEOUT_SECONDS` |
 | `--fleet-task-timeout-max-s` | `CLOACINA_FLEET_TASK_TIMEOUT_MAX_S` | `cloacina_server::fleet_executor::FleetTaskTimeLimits::DEFAULT_MAX_SECONDS` |
 | `--fleet-task-timeout-s` | `CLOACINA_FLEET_TASK_TIMEOUT_S` | `cloacina_server::fleet_executor::FleetTaskTimeLimits::DEFAULT_SECONDS` |
-| `--home` | — | `default_home()` |
+| `--home` | `CLOACINA_HOME` | `default_home()` |
 | `--log-format` | `CLOACINA_LOG_FORMAT` | `Default::default()` |
 | `--log-retention-days` | — | `14` |
 | `--max-package-bytes` | `CLOACINA_MAX_PACKAGE_BYTES` | `cloacina_server::upload_limit::DEFAULT_MAX_PACKAGE_BYTES` |

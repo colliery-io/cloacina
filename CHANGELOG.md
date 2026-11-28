@@ -428,6 +428,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `/var/lib/cloacina`, and one in the dev image in `/workspace/.cloacina`,
   not in `$HOME/.cloacina`. A compiler started where `CLOACINA_HOME` is set
   now uses that folder.
+- **`cloacina-server --home` and the `cloacinactl` global `--home` read
+  `CLOACINA_HOME`** (CLOACINA-T-1155). The flag wins over the variable. The
+  server image sets `CLOACINA_HOME=/home/cloacina/.cloacina`, which is the
+  folder it used before. A server or `cloacinactl` started where
+  `CLOACINA_HOME` is set now uses that folder; `cloacinactl server start` and
+  `compiler start` pass it on as `--home`.
 - **Warm workers hand over faster and pay no cold start at the job cap**
   (CLOACINA-T-1159). After a job the agent checks the worker's `TMPDIR` and
   empties it only when the job left something there; before, it emptied and
