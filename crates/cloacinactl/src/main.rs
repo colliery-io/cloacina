@@ -55,8 +55,9 @@ pub struct GlobalOpts {
     #[arg(short, long, global = true)]
     pub verbose: bool,
 
-    /// Cloacina home directory
-    #[arg(long, global = true, default_value_os_t = default_home())]
+    /// Cloacina home directory. Read from `CLOACINA_HOME` when the flag is
+    /// not given (CLOACINA-T-1155).
+    #[arg(long, global = true, env = "CLOACINA_HOME", default_value_os_t = default_home())]
     pub home: PathBuf,
 
     /// Named profile from `~/.cloacina/config.toml`.

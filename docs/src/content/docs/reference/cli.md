@@ -26,7 +26,7 @@ These flags apply to every subcommand.
 | Flag | Default | Description |
 |---|---|---|
 | `-v`, `--verbose` | `false` | Enable debug-level logging on stderr. |
-| `--home <PATH>` | `~/.cloacina` | Override the Cloacina home directory. Affects all home-relative paths (config, logs, packages, sockets, PID files, bootstrap key). |
+| `--home <PATH>` | `CLOACINA_HOME`, else `~/.cloacina` | Override the Cloacina home directory. Affects all home-relative paths (config, logs, packages, sockets, PID files, bootstrap key). The flag wins over `CLOACINA_HOME`. `server start` and `compiler start` pass the same home to the binary they start. |
 | `--profile <NAME>` | (default profile from config) | Select a named profile from `~/.cloacina/config.toml`. Resolves the server URL and API key. |
 | `--server <URL>` | (from profile) | Override the profile's server URL. Highest precedence among server-targeting flags. |
 | `--api-key <KEY>` | (from profile) | Override the profile's API key. Supports the [API key schemes](#api-key-schemes) below. |

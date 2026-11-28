@@ -32,8 +32,9 @@ struct Cli {
     #[arg(short, long)]
     verbose: bool,
 
-    /// Cloacina home directory
-    #[arg(long, default_value_os_t = default_home())]
+    /// Cloacina home directory. The images set it with `CLOACINA_HOME`; the
+    /// flag wins over the variable (CLOACINA-T-1155).
+    #[arg(long, env = "CLOACINA_HOME", default_value_os_t = default_home())]
     home: PathBuf,
 
     /// Address to bind the HTTP server to

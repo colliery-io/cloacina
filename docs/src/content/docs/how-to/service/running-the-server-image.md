@@ -60,13 +60,15 @@ All flags double as env vars:
 | `--bind` | — | Bind address (default `127.0.0.1:8080`; usually `0.0.0.0:8080` in containers) |
 | `--metrics-bind` | `CLOACINA_METRICS_BIND` | Separate address for `/metrics`; the main listener then answers 404 for it (default: `/metrics` on `--bind`) |
 | `--database-url` | `DATABASE_URL` | Postgres connection string |
+| `--home` | `CLOACINA_HOME` | Home directory for keys and logs (the image sets `/home/cloacina/.cloacina`) |
 | `--bootstrap-key` | `CLOACINA_BOOTSTRAP_KEY` | Pin the initial admin API key |
 | `--require-signatures` | `CLOACINA_REQUIRE_SIGNATURES` | Reject unsigned packages |
 | `--verification-org-id` | `CLOACINA_VERIFICATION_ORG_ID` | Server-wide org UUID for signature verification (optional) |
 | `--tenant-runner-cache-size` | `CLOACINA_TENANT_RUNNER_CACHE_SIZE` | Warning limit on per-tenant runners (default 256); none is stopped at the limit |
 
-The image's home directory is `/home/cloacina/.cloacina`
-(`CLOACINA_HOME` is set so any tooling that reads it resolves correctly).
+The image sets `CLOACINA_HOME=/home/cloacina/.cloacina`, so the server
+and `cloacinactl` in the image use that folder as their home. `--home`
+wins over the variable.
 
 ## Compose example
 
