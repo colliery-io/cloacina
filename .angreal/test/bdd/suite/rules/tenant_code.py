@@ -1,13 +1,16 @@
 """Rules of the chapter "tenant_code" (CLOACINA-T-1079, CLOACINA-A-0019).
 
 Two claims of the ADR can be judged on every pass from the database alone,
-with no pod log: what each tenant's build role may touch, and which role the
-server's connections of each tenant use. The other claims are judged by the
-scenarios of `features/tenant_code/`, which read pod logs and run packages.
+with no pod log: what each tenant's build role may touch, and what each
+tenant's server role may touch. The other claims are judged by the scenarios
+of `features/tenant_code/`, which read pod logs and run packages.
 
 Both read Postgres's own catalogue as the admin: `pg_roles`, `pg_class` and
-`has_table_privilege`, and `pg_stat_activity`. No query reads a row of a
-tenant.
+`has_table_privilege`. No query reads a row of a tenant.
+
+Which role a server connection uses is not judged here. A tenant pool logs in
+as the admin user and takes `<tenant>$server` with `SET ROLE` at each
+checkout (CLOACINA-T-1080), and `pg_stat_activity` shows only the login user.
 """
 
 from __future__ import annotations
@@ -50,12 +53,6 @@ TENANT_ROLE_REACH_SQL = (
     "GROUP BY 1, 2, 3 ORDER BY 1, 3"
 )
 
-# The open connections of the database, by role.
-CONNECTIONS_SQL = (
-    "SELECT usename AS role, count(*) AS connections FROM pg_stat_activity "
-    "WHERE datname = current_database() AND usename IS NOT NULL GROUP BY usename ORDER BY 1"
-)
-
 
 def build_role_faults(rows):
     """What is wrong in the rows of BUILD_ROLE_REACH_SQL: a right outside the
@@ -74,7 +71,6 @@ def build_role_faults(rows):
 def register(registry):
     registry.need_admin_db("build_role_reach", BUILD_ROLE_REACH_SQL)
     registry.need_admin_db("tenant_role_reach", TENANT_ROLE_REACH_SQL)
-    registry.need_admin_db("connections", CONNECTIONS_SQL)
 
     @registry.rule("tenant_code.build_role_reach", "tenants.code_build_role", CHAPTER,
                    tolerates=("postgres_away",),
@@ -98,12 +94,10 @@ def register(registry):
 
     @registry.rule("tenant_code.tenant_pool_role", "tenants.code_pool_role", CHAPTER,
                    tolerates=("postgres_away", "restart_server"),
-                   about="the server's connections of each tenant use the tenant's own role, and "
-                         "that role has no right on another tenant's schema")
+                   about="each tenant has a server role that reaches its own schema, and that "
+                         "role has no right on another tenant's schema")
     def tenant_pool_role(snapshot):
         reach = snapshot.db(None, "tenant_role_reach")
-        connections = {row.get("role"): int(row.get("connections") or 0)
-                       for row in snapshot.db(None, "connections")}
         tenants = _shared.workload_tenants(snapshot)
         named = {row.get("tenant") for row in reach}
         faults = []
@@ -112,12 +106,12 @@ def register(registry):
             if schema not in (row.get("tenant"), "public") and schema in named:
                 faults.append(f"the role {row.get('role')} has rights on {row.get('tables')} "
                               f"table(s) of the tenant {schema}")
-        for tenant in tenants:
-            if not connections.get(f"{tenant}$server"):
-                faults.append(f"no connection uses the role {tenant}$server: the server reaches "
-                              f"the tenant's schema with another role")
+        without = [tenant for tenant in tenants
+                   if not any(row.get("tenant") == tenant and row.get("schema") == tenant
+                              for row in reach)]
+        for tenant in without:
+            faults.append(f"no role {tenant}$server with rights on the schema {tenant}")
         if faults:
             return broken(f"{len(faults)} faults of the tenant roles", faults)
-        return holds("connections by tenant role: "
-                     + ", ".join(f"{tenant}$server {connections[f'{tenant}$server']}"
-                                 for tenant in tenants))
+        return holds("each tenant's server role reaches its own schema only: "
+                     + ", ".join(f"{tenant}$server" for tenant in tenants))

@@ -104,6 +104,6 @@ Feature: Tenant code runs only on the tenant's agents and in the tenant's compil
   Scenario: A query from a tenant's pool on another tenant's schema is refused by Postgres
     Given team D has the Rust mark package in service
     When team D runs the Rust mark workflow
-    Then the server's connections for team D use team D's server role
+    Then team D has a server role that the server's database user may take
     And Postgres refuses team D's server role a read of another tenant's tables
     And team D's server role can read team D's own tables
