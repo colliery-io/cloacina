@@ -9419,7 +9419,7 @@
       },
       "TaskWaitReason": {
         "type": "object",
-        "description": "Why a task waits (CLOACINA-T-1148): a short code and the same in words.\n\nThe codes are an open set: a client shows an unknown code with its\nmessage. The codes of this release: `plugin_interface`, `no_agent`,\n`platform`, `too_large`, `no_capacity`, `agent_refused`,\n`artifact_fetch`, `dispatch_retry`.",
+        "description": "Why a task waits (CLOACINA-T-1148): a short code and the same in words.\n\nThe codes are an open set: a client shows an unknown code with its\nmessage. The codes of this release: `plugin_interface`, `no_agent`,\n`platform`, `too_large`, `no_capacity`, `agent_refused`,\n`artifact_fetch`, `dispatch_retry`, `pool_at_max`, `tenant_agent_limit`.",
         "required": [
           "code",
           "message"

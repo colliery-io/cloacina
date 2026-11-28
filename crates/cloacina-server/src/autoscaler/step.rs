@@ -94,6 +94,46 @@ pub struct PoolNow {
     pub memory_offered_bytes: u64,
     /// Live agents with no task in flight and none placed (CLOACINA-T-1145).
     pub idle: u32,
+    /// Waiting tasks that fit nowhere, also with the agents the pool may
+    /// still get: its max holds them back ([`super::Packing::over_max`],
+    /// CLOACINA-T-1167).
+    pub over_max: u64,
+}
+
+/// Why the waiting tasks of a pool wait when the autoscaler holds back a
+/// scale-up (CLOACINA-T-1167): some fit nowhere, also with every agent the
+/// pool may still get (`over_max`). The pool `default` is bounded by the
+/// tenant's agent limit (`tenant_agent_limit`); another pool by its
+/// `max_agents` (`pool_at_max`). `None`: nothing is held back. Pure.
+pub fn held_back_reason(
+    tenant: &str,
+    pool: &str,
+    max: u32,
+    over_max: u64,
+) -> Option<cloacina_api_types::TaskWaitReason> {
+    use cloacina_api_types::TaskWaitReason as Why;
+    if over_max == 0 {
+        return None;
+    }
+    Some(if pool == DEFAULT_AGENT_POOL {
+        Why::new(
+            Why::TENANT_AGENT_LIMIT,
+            format!(
+                "tenant {tenant} is at its agent limit of {max}: the autoscaler adds no agent to \
+                 pool {pool} for the tasks that wait; the task runs when an agent has room, or \
+                 when the limit is raised"
+            ),
+        )
+    } else {
+        Why::new(
+            Why::POOL_AT_MAX,
+            format!(
+                "pool {pool} of tenant {tenant} is at its max of {max} agent(s): the autoscaler \
+                 adds no agent for the tasks that wait; the task runs when an agent has room, \
+                 or when the pool's max_agents is raised"
+            ),
+        )
+    })
 }
 
 impl PoolNow {
@@ -175,6 +215,7 @@ pub fn pool_now(
         memory_requested_bytes: mem_req,
         memory_offered_bytes: live.iter().filter_map(|a| a.memory_bytes).sum(),
         idle,
+        over_max: packing.over_max,
     }
 }
 
@@ -333,6 +374,27 @@ pub async fn run(inputs: StepInputs<'_>) {
             };
             let decision = decide_pool(&view, now, inputs.cfg);
             set_gauges(&tenant, pool, &now_view, &view, decision);
+
+            // CLOACINA-T-1167: why the pool's waiting tasks wait when its max
+            // holds back a scale-up, on the task rows; cleared once it does
+            // not. Each write touches only rows whose reason changes, and a
+            // pool with nothing waiting is not written.
+            if let Some(why) = held_back_reason(&tenant, pool, max, now_view.over_max) {
+                if let Err(e) = tenant_dal
+                    .task_execution()
+                    .hold_back_waiting_tasks(pool, &why)
+                    .await
+                {
+                    warn!(tenant = %tenant, pool = %pool, error = %e, "fleet autoscale: wait reason of held-back tasks not written");
+                }
+            } else if now_view.waiting > 0
+                && let Err(e) = tenant_dal
+                    .task_execution()
+                    .clear_held_back_reasons(pool)
+                    .await
+            {
+                warn!(tenant = %tenant, pool = %pool, error = %e, "fleet autoscale: held-back wait reasons not cleared");
+            }
 
             // The idle time. Written only when it changes, and only for a
             // pool above its min (an idle pool at its min has nothing to do).
@@ -656,6 +718,58 @@ mod tests {
         assert!(now.busy);
         assert_eq!(now.waiting, 10);
         assert_eq!(now.memory_requested_bytes, 20 * GI);
+        assert_eq!(now.over_max, 1, "the max holds the tenth back");
+    }
+
+    /// CLOACINA-T-1167: a pool whose max holds back a scale-up gets
+    /// `pool_at_max` with the pool and the max; the pool `default` gets
+    /// `tenant_agent_limit` with the limit; nothing held back, no reason.
+    #[test]
+    fn a_held_back_scale_up_names_the_max() {
+        use cloacina_api_types::TaskWaitReason as W;
+        let at_max = pool_now(
+            "big",
+            &sized("8Gi", 8),
+            &[
+                agent("b1", "big", 8, Some(8 * GI)),
+                agent("b2", "big", 8, Some(8 * GI)),
+                agent("b3", "big", 8, Some(8 * GI)),
+            ],
+            &[],
+            &[demand("big", Some(4 * GI), 7)],
+            0,
+        );
+        // Two fit on each live agent; the seventh fits nowhere.
+        assert_eq!(at_max.over_max, 1);
+        let why = held_back_reason("acme", "big", 3, at_max.over_max).expect("held back");
+        assert_eq!(why.code, W::POOL_AT_MAX);
+        assert!(
+            why.message
+                .contains("pool big of tenant acme is at its max of 3"),
+            "{}",
+            why.message
+        );
+
+        let why = held_back_reason("acme", DEFAULT_AGENT_POOL, 2, 5).expect("held back");
+        assert_eq!(why.code, W::TENANT_AGENT_LIMIT);
+        assert!(
+            why.message
+                .contains("tenant acme is at its agent limit of 2"),
+            "{}",
+            why.message
+        );
+
+        // Room for more agents: nothing is held back.
+        let room = pool_now(
+            "big",
+            &sized("8Gi", 8),
+            &[],
+            &[],
+            &[demand("big", Some(2 * GI), 3)],
+            3,
+        );
+        assert_eq!(room.over_max, 0);
+        assert!(held_back_reason("acme", "big", 3, room.over_max).is_none());
     }
 
     /// Work of another pool or another tenant's agents does not count.

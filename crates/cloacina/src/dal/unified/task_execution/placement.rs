@@ -142,6 +142,121 @@ impl<'a> TaskExecutionDAL<'a> {
             .collect())
     }
 
+    /// Write `reason` on the waiting tasks of `pool` (CLOACINA-T-1167): the
+    /// autoscaler holds back the agents they need, at the pool's max or the
+    /// tenant's agent limit. The waiting tasks are those of
+    /// [`waiting_demand_by_pool`](Self::waiting_demand_by_pool). Only a row
+    /// whose reason is none, `no_capacity`, `no_agent` or another held-back
+    /// code is written, and only when its code or message changes: a row the
+    /// dispatcher put off for a cause the max does not explain keeps it.
+    /// Returns the rows written.
+    pub async fn hold_back_waiting_tasks(
+        &self,
+        pool: &str,
+        reason: &cloacina_api_types::TaskWaitReason,
+    ) -> Result<usize, ValidationError> {
+        use cloacina_api_types::TaskWaitReason as Why;
+        let now = UniversalTimestamp::now();
+        let pool = pool.to_string();
+        let code = reason.code.clone();
+        let message = reason.message.clone();
+        let over: Vec<&'static str> = Why::EXPLAINED_BY_A_MAX
+            .iter()
+            .chain(Why::HELD_BACK)
+            .copied()
+            .collect();
+        let is_default = pool == DEFAULT_POOL;
+        let rows: usize = crate::interact_on_backend!(self.dal, |conn| {
+            // One update: a row placed meanwhile is no longer waiting, and is
+            // not written.
+            macro_rules! hold {
+                ($in_pool:expr) => {
+                    diesel::update(
+                        task_executions::table
+                            .filter($in_pool)
+                            .filter(task_executions::status.eq("Ready"))
+                            .filter(task_executions::fleet_agent_id.is_null())
+                            .filter(
+                                task_executions::waiting_since.le(now).or(
+                                    task_executions::waiting_since.is_null().and(
+                                        task_executions::retry_at
+                                            .is_null()
+                                            .or(task_executions::retry_at.le(now)),
+                                    ),
+                                ),
+                            )
+                            .filter(
+                                task_executions::wait_reason
+                                    .is_null()
+                                    .or(task_executions::wait_reason.eq_any(over.clone())),
+                            )
+                            .filter(
+                                task_executions::wait_reason
+                                    .is_null()
+                                    .or(task_executions::wait_message.is_null())
+                                    .or(task_executions::wait_reason.ne(code.clone()))
+                                    .or(task_executions::wait_message.ne(message.clone())),
+                            ),
+                    )
+                    .set((
+                        task_executions::wait_reason.eq(Some(code.clone())),
+                        task_executions::wait_message.eq(Some(message.clone())),
+                        task_executions::updated_at.eq(now),
+                    ))
+                    .execute(conn)
+                };
+            }
+            if is_default {
+                hold!(
+                    task_executions::pool
+                        .is_null()
+                        .or(task_executions::pool.eq(DEFAULT_POOL))
+                )
+            } else {
+                hold!(task_executions::pool.eq(pool.clone()))
+            }
+        })?;
+        Ok(rows)
+    }
+
+    /// Clear the held-back codes (`pool_at_max`, `tenant_agent_limit`) on the
+    /// tasks of `pool` (CLOACINA-T-1167): the pool can grow again. The next
+    /// put-off of each task writes its own reason. Writes only the rows that
+    /// have one. Returns the rows written.
+    pub async fn clear_held_back_reasons(&self, pool: &str) -> Result<usize, ValidationError> {
+        let now = UniversalTimestamp::now();
+        let pool = pool.to_string();
+        let held: Vec<&'static str> = cloacina_api_types::TaskWaitReason::HELD_BACK.to_vec();
+        let is_default = pool == DEFAULT_POOL;
+        let rows: usize = crate::interact_on_backend!(self.dal, |conn| {
+            macro_rules! clear {
+                ($in_pool:expr) => {
+                    diesel::update(
+                        task_executions::table
+                            .filter($in_pool)
+                            .filter(task_executions::wait_reason.eq_any(held.clone())),
+                    )
+                    .set((
+                        task_executions::wait_reason.eq(None::<String>),
+                        task_executions::wait_message.eq(None::<String>),
+                        task_executions::updated_at.eq(now),
+                    ))
+                    .execute(conn)
+                };
+            }
+            if is_default {
+                clear!(
+                    task_executions::pool
+                        .is_null()
+                        .or(task_executions::pool.eq(DEFAULT_POOL))
+                )
+            } else {
+                clear!(task_executions::pool.eq(pool.clone()))
+            }
+        })?;
+        Ok(rows)
+    }
+
     /// Record that the fleet placed a task on an agent. Only the runner that
     /// holds the claim can place the task. Returns `false` when it does not
     /// hold the claim (the row is not changed).
@@ -768,6 +883,221 @@ mod tests {
                 ("large", Some(2 * GI as u64), 4),
                 ("large", Some(24 * GI as u64), 1),
             ]
+        );
+    }
+
+    async fn reason_of(dal: &DAL, id: UniversalUuid) -> Option<String> {
+        dal.task_execution()
+            .get_by_id(id)
+            .await
+            .unwrap()
+            .wait_reason
+    }
+
+    fn why(code: &str, message: &str) -> cloacina_api_types::TaskWaitReason {
+        cloacina_api_types::TaskWaitReason::new(code, message)
+    }
+
+    /// CLOACINA-T-1167, the autoscaler first: a held-back code on the
+    /// waiting tasks of the pool, written only when it changes; a put-off
+    /// for `no_capacity` or `no_agent` keeps it, one for another cause
+    /// replaces it, and the autoscaler does not write over that.
+    #[tokio::test]
+    async fn a_held_back_code_is_kept_by_a_capacity_put_off() {
+        use cloacina_api_types::TaskWaitReason as W;
+        let dal = unique_dal().await;
+        let wf = create_workflow(&dal).await;
+        let first = create_task(&dal, wf, "first", Some("large"), Some(2 * GI)).await;
+        let second = create_task(&dal, wf, "second", Some("large"), Some(2 * GI)).await;
+        let other = create_task(&dal, wf, "other", Some("small"), None).await;
+        let placed = create_task(&dal, wf, "placed", Some("large"), Some(2 * GI)).await;
+        let me = UniversalUuid::new_v4();
+        dal.task_execution()
+            .claim_for_runner(placed, me)
+            .await
+            .unwrap();
+        assert!(
+            dal.task_execution()
+                .place_on_fleet_agent(placed, me, "a1", None, None)
+                .await
+                .unwrap()
+        );
+
+        let at_max = why(
+            W::POOL_AT_MAX,
+            "pool large of tenant acme is at its max of 2",
+        );
+        let te = dal.task_execution();
+        assert_eq!(
+            te.hold_back_waiting_tasks("large", &at_max).await.unwrap(),
+            2
+        );
+        assert_eq!(
+            reason_of(&dal, first).await.as_deref(),
+            Some(W::POOL_AT_MAX)
+        );
+        assert_eq!(reason_of(&dal, other).await, None);
+        assert_eq!(reason_of(&dal, placed).await, None);
+        // The same reason again writes nothing.
+        assert_eq!(
+            te.hold_back_waiting_tasks("large", &at_max).await.unwrap(),
+            0
+        );
+
+        let later = UniversalTimestamp(chrono::Utc::now() + chrono::Duration::seconds(2));
+        let no_room = why(W::NO_CAPACITY, "the agents are full");
+        assert!(
+            te.defer_dispatch_because(first, later, Some(&no_room))
+                .await
+                .unwrap()
+        );
+        let row = te.get_by_id(first).await.unwrap();
+        assert_eq!(row.wait_reason.as_deref(), Some(W::POOL_AT_MAX));
+        assert_eq!(row.wait_message.as_deref(), Some(at_max.message.as_str()));
+        assert!(row.retry_at.is_some(), "the put-off still moves the retry");
+        assert!(
+            te.defer_dispatch_because(first, later, Some(&why(W::NO_AGENT, "none")))
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            reason_of(&dal, first).await.as_deref(),
+            Some(W::POOL_AT_MAX)
+        );
+
+        // A cause the max does not explain replaces it, and stays.
+        assert!(
+            te.defer_dispatch_because(second, later, Some(&why(W::TOO_LARGE, "too big")))
+                .await
+                .unwrap()
+        );
+        assert_eq!(reason_of(&dal, second).await.as_deref(), Some(W::TOO_LARGE));
+        assert_eq!(
+            te.hold_back_waiting_tasks("large", &at_max).await.unwrap(),
+            0
+        );
+        assert_eq!(reason_of(&dal, second).await.as_deref(), Some(W::TOO_LARGE));
+
+        // A new max is a new message: written again.
+        let at_three = why(
+            W::POOL_AT_MAX,
+            "pool large of tenant acme is at its max of 3",
+        );
+        assert_eq!(
+            te.hold_back_waiting_tasks("large", &at_three)
+                .await
+                .unwrap(),
+            1
+        );
+
+        // After the start the refusal of a full agent replaces it; a
+        // capacity reason keeps it.
+        dal.task_execution()
+            .claim_for_runner(first, me)
+            .await
+            .unwrap();
+        assert!(
+            te.defer_dispatch_after_start_because(first, me, later, None, &no_room)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            reason_of(&dal, first).await.as_deref(),
+            Some(W::POOL_AT_MAX)
+        );
+        assert!(
+            te.defer_dispatch_after_start_because(
+                first,
+                me,
+                later,
+                None,
+                &why(W::AGENT_REFUSED, "full")
+            )
+            .await
+            .unwrap()
+        );
+        assert_eq!(
+            reason_of(&dal, first).await.as_deref(),
+            Some(W::AGENT_REFUSED)
+        );
+    }
+
+    /// CLOACINA-T-1167, the dispatcher first: the autoscaler writes over
+    /// `no_capacity` and `no_agent`; the code is cleared when the pool can
+    /// grow again, and by the placement. A task with no pool is in
+    /// `default`.
+    #[tokio::test]
+    async fn a_held_back_code_is_written_over_a_capacity_reason_and_cleared() {
+        use cloacina_api_types::TaskWaitReason as W;
+        let dal = unique_dal().await;
+        let wf = create_workflow(&dal).await;
+        let plain = create_task(&dal, wf, "plain", None, None).await;
+        let named = create_task(&dal, wf, "named", Some("default"), None).await;
+        let large = create_task(&dal, wf, "large", Some("large"), None).await;
+        let te = dal.task_execution();
+        let later = UniversalTimestamp(chrono::Utc::now() + chrono::Duration::seconds(2));
+        assert!(
+            te.defer_dispatch_because(plain, later, Some(&why(W::NO_AGENT, "none")))
+                .await
+                .unwrap()
+        );
+        assert!(
+            te.defer_dispatch_because(named, later, Some(&why(W::NO_CAPACITY, "full")))
+                .await
+                .unwrap()
+        );
+        assert!(
+            te.defer_dispatch_because(large, later, Some(&why(W::NO_CAPACITY, "full")))
+                .await
+                .unwrap()
+        );
+
+        let limit = why(
+            W::TENANT_AGENT_LIMIT,
+            "tenant acme is at its agent limit of 2",
+        );
+        assert_eq!(
+            te.hold_back_waiting_tasks("default", &limit).await.unwrap(),
+            2
+        );
+        assert_eq!(
+            reason_of(&dal, plain).await.as_deref(),
+            Some(W::TENANT_AGENT_LIMIT)
+        );
+        assert_eq!(
+            reason_of(&dal, named).await.as_deref(),
+            Some(W::TENANT_AGENT_LIMIT)
+        );
+        assert_eq!(
+            reason_of(&dal, large).await.as_deref(),
+            Some(W::NO_CAPACITY)
+        );
+
+        // The pool can grow again: the held-back code goes, the others stay.
+        assert_eq!(te.clear_held_back_reasons("default").await.unwrap(), 2);
+        assert_eq!(reason_of(&dal, plain).await, None);
+        assert_eq!(
+            reason_of(&dal, large).await.as_deref(),
+            Some(W::NO_CAPACITY)
+        );
+        assert_eq!(te.clear_held_back_reasons("default").await.unwrap(), 0);
+
+        // Placement clears it too.
+        assert_eq!(
+            te.hold_back_waiting_tasks("default", &limit).await.unwrap(),
+            2
+        );
+        let me = UniversalUuid::new_v4();
+        te.claim_for_runner(named, me).await.unwrap();
+        assert!(
+            te.place_on_fleet_agent(named, me, "a1", None, None)
+                .await
+                .unwrap()
+        );
+        assert_eq!(reason_of(&dal, named).await, None);
+        assert_eq!(
+            reason_of(&dal, plain).await.as_deref(),
+            Some(W::TENANT_AGENT_LIMIT)
         );
     }
 

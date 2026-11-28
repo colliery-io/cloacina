@@ -1043,6 +1043,17 @@ the package was published) cannot be placed by more agents. It does not scale
 the pool and does not keep it busy; it is counted in
 `cloacina_fleet_pool_waiting_unplaceable_tasks`.
 
+**A pool at its max.** When waiting work fits nowhere, also with every agent
+the pool may still get, the max holds back the scale-up. On that tick the
+autoscaler writes the reason on the pool's waiting tasks, in the task's
+`wait_reason` ([HTTP API](../../../reference/http-api/)) and the UI:
+`pool_at_max` with the pool and its `max_agents`, or, for the pool `default`,
+`tenant_agent_limit` with the tenant's agent limit. It writes only the rows
+whose reason changes, and clears the code on the first tick where the max no
+longer holds work back. A put-off of the dispatcher for `no_capacity` or
+`no_agent` keeps the code; one for another cause (a platform, a size, a
+refusal) replaces it. Placement clears it.
+
 **What an operator sees.** The pool routes (`GET /v1/tenants/{t}/pools`) give
 each pool's `desired_agents` and `live_agents`. The gauges, labelled `tenant`
 and `pool`: `cloacina_fleet_pool_agents_desired`,

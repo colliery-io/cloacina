@@ -399,6 +399,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a code and a message (for example `no_capacity`, `no_agent`,
   `plugin_interface`); the UI shows it under the task's status. It is `null`
   once the task is placed or starts. Migration 079 adds the columns.
+- **A task held back by a max says so** (CLOACINA-T-1167). When a pool's
+  `max_agents` or the tenant's agent limit holds back a scale-up, the
+  autoscaler writes `pool_at_max` (with the pool and the max) or
+  `tenant_agent_limit` (with the limit) on the pool's waiting tasks, and
+  clears it once the pool can grow again. A put-off for `no_capacity` or
+  `no_agent` keeps it.
 - **The compatibility promise** (CLOACINA-T-1046): a reference page on what a patch, a minor and a major may change, the schema rule, version skew, the upgrade order, and the full stop of the upgrade to 0.13.0.
 - **Agent and compiler images at each release** (CLOACINA-T-1088). A release
   publishes `ghcr.io/colliery-io/cloacina-agent` (from
