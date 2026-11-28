@@ -47,7 +47,7 @@ TENANT_ROLE_REACH_SQL = (
     "CROSS JOIN pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
     f"WHERE {_TABLE_KINDS} AND {_NOT_CATALOGUE} "
     f"AND has_table_privilege(r.oid, c.oid, {_ANY_RIGHT}) "
-    "GROUP BY 1, 2 ORDER BY 1, 2"
+    "GROUP BY 1, 2, 3 ORDER BY 1, 3"
 )
 
 # The open connections of the database, by role.
