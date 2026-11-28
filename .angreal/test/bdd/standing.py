@@ -62,7 +62,9 @@ NS = "cloacina-bdd-standing"
 BOOTSTRAP_KEY = "bdd-standing-bootstrap-key"
 BOOTSTRAP_SECRET = "cloacina-bootstrap"
 SERVER_PORT = 18100
-DATABASE_PORT = 15432
+# Not 15432: the dev Postgres of `angreal services up` holds that port, and a
+# forward there would fail or reach the wrong database.
+DATABASE_PORT = 15442
 REPORT_DIR = PROJECT_ROOT / "bdd-standing-report"
 # Days of finished runs the standing deployment keeps.
 RUN_HISTORY_DAYS = workload.RUN_HISTORY_DAYS
