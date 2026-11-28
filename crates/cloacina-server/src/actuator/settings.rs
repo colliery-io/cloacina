@@ -32,7 +32,9 @@ use std::net::IpAddr;
 
 use async_trait::async_trait;
 use cloacina::database::Database;
-use cloacina_api_types::{AgentEgressRule, AgentPoolSettings, DEFAULT_AGENT_POOL};
+use cloacina_api_types::{
+    AgentEgressRule, AgentPoolSettings, AgentPoolSettingsInfo, DEFAULT_AGENT_POOL,
+};
 // CLOACINA-T-1027: the quantity grammar and the pool name rule live in
 // `cloacina-api-types`, so the task macro, the Python decorator and the agent
 // check a task's pool and requests by the same rules as the pool routes.
@@ -384,8 +386,15 @@ pub fn validate(
 }
 
 /// Parse the stored JSON text of a pool's settings.
+///
+/// It reads the open type ([`AgentPoolSettingsInfo`]): a field this server
+/// does not know is dropped, so a server rolled back to an older release
+/// loads a row that a newer server stored (CLOACINA-T-1162). A known field
+/// with a wrong value, or text that is not JSON, is still an error.
 pub fn parse_stored(text: &str) -> Result<AgentPoolSettings, String> {
-    serde_json::from_str(text).map_err(|e| format!("stored settings do not parse: {e}"))
+    serde_json::from_str::<AgentPoolSettingsInfo>(text)
+        .map(AgentPoolSettings::from)
+        .map_err(|e| format!("stored settings do not parse: {e}"))
 }
 
 /// Put the pool `default` first, with default settings when it has no row.
@@ -1121,7 +1130,7 @@ mod tests {
     }
 
     #[test]
-    fn stored_settings_round_trip_and_reject_unknown_fields() {
+    fn stored_settings_round_trip() {
         let settings = AgentPoolSettings {
             memory_limit: Some("32Gi".into()),
             max_concurrency: Some(1),
@@ -1131,7 +1140,46 @@ mod tests {
         assert_eq!(text, r#"{"memory_limit":"32Gi","max_concurrency":1}"#);
         assert_eq!(parse_stored(&text).unwrap(), settings);
         assert_eq!(parse_stored("{}").unwrap(), AgentPoolSettings::default());
-        // A misspelt field is an error, not a silent default.
-        assert!(parse_stored(r#"{"memory_limt":"32Gi"}"#).is_err());
+        // A known field with a wrong value, or no JSON, is an error, not a
+        // silent default.
+        assert!(parse_stored(r#"{"max_agents":"two"}"#).is_err());
+        assert!(parse_stored("not json").is_err());
+    }
+
+    /// CLOACINA-T-1162: a row that a newer server stored, with a field this
+    /// server does not know at each level, loads after a rollback; the known
+    /// fields keep their values.
+    #[test]
+    fn a_stored_row_with_an_unknown_field_loads() {
+        let text = r#"{
+            "memory_limit": "32Gi",
+            "max_agents": 3,
+            "min_agents": 1,
+            "pod_labels": {"team": "data"},
+            "a_new_setting": {"x": 1},
+            "extra_egress": [{
+                "cidr": "198.51.100.0/24",
+                "a_new_rule_field": true,
+                "ports": [{"port": 443, "protocol": "TCP", "a_new_port_field": "y"}]
+            }]
+        }"#;
+        let settings = parse_stored(text).unwrap();
+        assert_eq!(
+            settings,
+            AgentPoolSettings {
+                memory_limit: Some("32Gi".into()),
+                max_agents: Some(3),
+                min_agents: Some(1),
+                pod_labels: [("team".to_string(), "data".to_string())].into(),
+                extra_egress: vec![AgentEgressRule {
+                    cidr: "198.51.100.0/24".into(),
+                    ports: vec![cloacina_api_types::AgentEgressPort {
+                        port: 443,
+                        protocol: Some("TCP".into()),
+                    }],
+                }],
+                ..Default::default()
+            }
+        );
     }
 }

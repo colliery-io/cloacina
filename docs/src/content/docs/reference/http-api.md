@@ -2007,6 +2007,17 @@ current cache; `fire_with` injects typed per-source `inputs` first, then fires.
 `mode` defaults to `force_fire` (where `inputs` is ignored). Each value in
 `inputs` is validated against that source's declared slot schema (see
 `/interface` below) and serialized to the boundary wire encoding server-side.
+A `mode` the server does not know is refused.
+
+**Response:** `200 OK`
+
+```json
+{ "reactor": "orderbook_rx", "mode": "fire_with", "sources_injected": ["orderbook"] }
+```
+
+`mode` in the answer is a string: `force_fire` or `fire_with` in this
+release. A client reads a value it does not know without failing; the Rust
+type `FireModeInfo` reads it as `Unknown`.
 
 ### POST /v1/health/accumulators/{name}/inject
 

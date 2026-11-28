@@ -128,6 +128,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   /v1/tenants/{tenant_id}/pools/{pool}` answers a body it cannot read
   (an unknown field, a wrong type) with `400 invalid_pool_settings`, as the
   spec documents; it was `422`.
+- **`cloacina-api-types`: the fire answer carries an open mode**
+  (CLOACINA-T-1162). `FireReactorResponse.mode` is now `FireModeInfo`
+  (`ForceFire`, `FireWith`, or `Unknown` for a value the client does not
+  know), so a client reads the answer of a newer server. `FireMode` stays the
+  request type and still refuses an unknown value. The JSON is the same. In
+  the spec the answer's `mode` is a string, so the Python client's
+  `FireReactorResponse.mode` is a `str` and the TypeScript type is `string`.
+  A Rust caller that matched on `FireMode` matches on `FireModeInfo`.
 - **`cloacina-client`: `ClientError::Auth` and `ClientError::InvalidRequest`
   keep the error code** (CLOACINA-T-1141). Each holds an `ApiErrorDetail`
   with the server's `message` and its `code`, in place of a `String`.
@@ -441,6 +449,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A stored pool row with a field the server does not know loads**
+  (CLOACINA-T-1162). A server rolled back one minor reads the pool settings
+  that a newer server stored, and drops the fields it does not know. Before,
+  the tenant's pools failed to load.
 - **The `tracing` and `log` lines of a packaged Rust task are written**
   (CLOACINA-T-1099). Before, they were lost: the package is a loaded library
   with its own `tracing` and `log`, and nothing was set there. Now the process

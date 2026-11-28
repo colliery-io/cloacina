@@ -7580,8 +7580,9 @@
         ],
         "properties": {
           "mode": {
-            "$ref": "#/components/schemas/FireMode",
-            "description": "The mode that was applied."
+            "type": "string",
+            "description": "The mode that was applied: `force_fire` or `fire_with` in this\nrelease. A newer server may send another value; a client reads it\nand does not fail (CLOACINA-T-1162).",
+            "example": "force_fire"
           },
           "reactor": {
             "type": "string",
