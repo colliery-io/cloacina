@@ -71,6 +71,10 @@ Cloacina provides several tools and resources to help you get started and mainta
    - **Changing the HTTP API, a chart value, a metric, a version constant, a
      migration or a server flag?** See the [release gate](release-gate/):
      a break needs a `CHANGELOG.md` entry that names it.
+   - **A Postgres migration that changes `delivery_outbox`** also changes
+     `cloacina_global.delivery_outbox`, guarded with `IF EXISTS`; the server
+     does not start while the two tables differ. See
+     [the global schema](../reference/database-admin/#the-global-schema-server-only).
    - We're happy to help guide you through the documentation process, but we won't merge PRs until documentation meets our standards
    - Keep documentation clear, concise, and up-to-date
    - For detailed documentation guidelines, including API documentation and cross-linking, see our [Documentation Guidelines](documentation/)

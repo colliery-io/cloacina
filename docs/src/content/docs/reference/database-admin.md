@@ -263,6 +263,24 @@ minor ahead changes nothing. A schema `cloacina_global` that holds migrations
 path `public, cloacina_global`. Embedded use does not call either: its
 tables stay where its migrations made them.
 
+The migrations of `public` change `public.delivery_outbox` only, not
+`cloacina_global.delivery_outbox`. So a Postgres migration that changes
+`delivery_outbox` also changes `cloacina_global.delivery_outbox`, guarded
+with `IF EXISTS`, since a fresh database and embedded use have no such
+table:
+
+```sql
+ALTER TABLE delivery_outbox ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE IF EXISTS cloacina_global.delivery_outbox
+    ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0;
+```
+
+The second statement runs in each schema's migration run, so it is written
+to run more than once. At each start, after the move, `split_global_schema()`
+compares the columns of the two tables (name, type, nullability; not
+defaults). A difference stops the start with an error that names both tables
+and each column that differs.
+
 ### What `remove_tenant` Does
 
 The method performs these operations in a single transaction, with each lock
