@@ -1954,7 +1954,11 @@ pub(crate) fn worker_main() -> ! {
                 let filter = tracing_subscriber::EnvFilter::try_from_default_env()
                     .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
                 let _ = match log_format {
-                    LogFormat::Text => tracing_subscriber::fmt().with_env_filter(filter).try_init(),
+                    // CLOACINA-T-1168: colour from this worker's own stdout.
+                    LogFormat::Text => tracing_subscriber::fmt()
+                        .with_ansi(crate::text_log_ansi())
+                        .with_env_filter(filter)
+                        .try_init(),
                     LogFormat::Json => tracing_subscriber::fmt()
                         .json()
                         .with_env_filter(filter)
@@ -3694,25 +3698,6 @@ pub(crate) mod tests {
         })
     }
 
-    /// Text with its ANSI colour codes taken out.
-    fn without_ansi(text: &str) -> String {
-        let mut out = String::with_capacity(text.len());
-        let mut chars = text.chars();
-        while let Some(c) = chars.next() {
-            if c == '\u{1b}' {
-                // `ESC [ ... <letter>`
-                for c in chars.by_ref() {
-                    if c.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
-            } else {
-                out.push(c);
-            }
-        }
-        out
-    }
-
     /// CLOACINA-T-1158: a Rust poll trigger's `tracing` line reaches the
     /// host log when the poll runs in a worker process, inside the span
     /// `poll` with the poll's ids. The worker writes its stdout and stderr to
@@ -3747,7 +3732,13 @@ pub(crate) mod tests {
         let answer = poll_answer(run_poll_in_worker(one, &settings).await);
         assert!(!answer.should_fire(), "the fixture skips");
 
-        let log = without_ansi(&std::fs::read_to_string(&host_log).unwrap_or_default());
+        let log = std::fs::read_to_string(&host_log).unwrap_or_default();
+        // CLOACINA-T-1168: the worker's stdout is a file, so its text logs
+        // carry no ANSI colour codes.
+        assert!(
+            !log.contains('\u{1b}'),
+            "the worker's text log has ANSI codes though its stdout is a file:\n{log:?}"
+        );
         let line = log
             .lines()
             .find(|line| line.contains("packaged poll line"))
