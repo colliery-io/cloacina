@@ -1349,7 +1349,7 @@ The fleet executor dispatches **only to live agents registered under the same te
 
 **Cause:** on a server without single trust its poll function runs on an agent of the tenant (CLOACINA-T-1156). A poll with no answer emits nothing that interval; the server logs `polling accumulator: no value this interval` with the reason: the tenant has no live agent; its agents are of a release before polls of polling accumulators (they do not register `job:accumulator_poll`); every agent is full; no answer within `--fleet-poll-timeout-s` plus 10 s; the agent refused the poll; the poll function raised or returned a value that is not JSON. A server with no agent fleet logs `polling accumulator not polled`. A poll function that returns `None` is no change, and emits nothing too.
 
-**Solution:** run an agent of the tenant, of this release, and keep it running: the fleet's floor of one agent counts poll triggers, not polling accumulators, so set the pool's floor to 1 or run an agent yourself. `cloacina_accumulator_polls_total{outcome}` shows what the accumulator gets: `emit`, `skip`, `missed`, `in_flight`.
+**Solution:** run an agent of the tenant, of this release. With an actuator the fleet loop keeps one for a tenant with a loaded polling accumulator (CLOACINA-T-1164); with self-registering agents keep one running. `cloacina_accumulator_polls_total{outcome}` shows what the accumulator gets: `emit`, `skip`, `missed`, `in_flight`.
 
 ---
 

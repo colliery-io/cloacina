@@ -158,8 +158,8 @@ fn no_agent_reason_for(target: &PollTarget<'_>, live: &[FleetAgent]) -> String {
         PollTarget::Accumulator(_) => (
             "polling accumulators",
             "polls of polling accumulators",
-            "A polling accumulator's poll function runs on the tenant's agents; keep one agent \
-             running for it",
+            "A polling accumulator's poll function runs on the tenant's agents; the fleet keeps \
+             one agent for a tenant with a polling accumulator",
         ),
     };
     let why = if of_tenant == 0 {
@@ -585,24 +585,43 @@ impl FleetPollDispatcher {
     }
 }
 
-/// Tenants that keep one agent because of a poll trigger (CLOACINA-T-1077).
+/// Whether one schema has code that polls on the tenant's agents: an
+/// enabled, unpaused poll trigger (CLOACINA-T-1077) or a Python polling
+/// accumulator of a package in service (CLOACINA-T-1164). Read from the
+/// database, so each replica that leads a tick sees the same answer.
+pub async fn schema_has_polls(dal: &cloacina::dal::DAL) -> Result<bool, String> {
+    if dal
+        .schedule()
+        .has_active_poll_triggers()
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(true);
+    }
+    let accumulators = dal
+        .workflow_packages()
+        .python_polling_accumulators_in_service()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(!accumulators.is_empty())
+}
+
+/// Tenants that keep one agent because their code polls on agents: a poll
+/// trigger (CLOACINA-T-1077) or a loaded Python polling accumulator
+/// (CLOACINA-T-1164).
 ///
 /// The fleet control loop reads this each tick, on the leader only, when the
-/// server loads packages from their metadata: a tenant whose schema has an
-/// enabled, unpaused poll trigger gets a floor of one agent, so its polls
-/// have an agent to run on. A tenant with none keeps the configured floor and
-/// can scale to zero.
-pub async fn tenants_with_poll_triggers(
+/// server loads packages from their metadata: a tenant whose schema has one
+/// gets a floor of one agent in its pool `default` (the pool polls go to),
+/// so its polls have an agent to run on. A tenant with none keeps the
+/// configured floor and can scale to zero.
+pub async fn tenants_with_polls(
     admin: &cloacina::database::Database,
     tenants: &crate::TenantDatabaseCache,
 ) -> Result<std::collections::HashSet<String>, String> {
     let mut out = std::collections::HashSet::new();
     // `public` lives in the admin schema.
-    match cloacina::dal::DAL::new(admin.clone())
-        .schedule()
-        .has_active_poll_triggers()
-        .await
-    {
+    match schema_has_polls(&cloacina::dal::DAL::new(admin.clone())).await {
         Ok(true) => {
             out.insert("public".to_string());
         }
@@ -621,17 +640,13 @@ pub async fn tenants_with_poll_triggers(
                 continue;
             }
         };
-        match cloacina::dal::DAL::new(db)
-            .schedule()
-            .has_active_poll_triggers()
-            .await
-        {
+        match schema_has_polls(&cloacina::dal::DAL::new(db)).await {
             Ok(true) => {
                 out.insert(tenant);
             }
             Ok(false) => {}
             Err(e) => {
-                warn!(tenant = %tenant, error = %e, "poll floor: the tenant's schedules could not be read; skipped")
+                warn!(tenant = %tenant, error = %e, "poll floor: the tenant's schedules or packages could not be read; skipped")
             }
         }
     }
@@ -639,9 +654,10 @@ pub async fn tenants_with_poll_triggers(
 }
 
 /// The floor of a tenant's agent count (CLOACINA-T-1077): at least one for a
-/// tenant with a poll trigger, else the configured floor.
-pub fn tenant_floor(configured_floor: u32, has_poll_trigger: bool) -> u32 {
-    if has_poll_trigger {
+/// tenant whose code polls on agents (a poll trigger or a Python polling
+/// accumulator), else the configured floor.
+pub fn tenant_floor(configured_floor: u32, has_polls: bool) -> u32 {
+    if has_polls {
         configured_floor.max(1)
     } else {
         configured_floor
@@ -649,8 +665,8 @@ pub fn tenant_floor(configured_floor: u32, has_poll_trigger: bool) -> u32 {
 }
 
 /// The counts the actuator reconciles to, with the poll floor applied: each
-/// tenant with a poll trigger gets at least one agent, also a tenant with no
-/// desired count yet.
+/// tenant whose code polls on agents gets at least one agent, also a tenant
+/// with no desired count yet.
 pub fn apply_poll_floor(
     mut desired: Vec<(String, u32)>,
     poll_tenants: &std::collections::HashSet<String>,
@@ -694,9 +710,9 @@ pub fn describe_metrics() {
     );
     metrics::describe_gauge!(
         "cloacina_fleet_poll_floor_tenants",
-        "Tenants held at one agent or more because they have a poll trigger, as read on \
-         the last tick of the fleet loop (CLOACINA-T-1077). Set only by the replica that \
-         led the tick."
+        "Tenants held at one agent or more because they have a poll trigger or a loaded \
+         Python polling accumulator, as read on the last tick of the fleet loop \
+         (CLOACINA-T-1077, CLOACINA-T-1164). Set only by the replica that led the tick."
     );
     metrics::describe_counter!(
         "cloacina_trigger_polls_total",
@@ -892,5 +908,101 @@ mod tests {
                 ("initech".to_string(), 1),
             ]
         );
+    }
+
+    /// CLOACINA-T-1164: a tenant whose only polled code is a Python polling
+    /// accumulator keeps one agent; when the package is deleted, the floor no
+    /// longer holds for it.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_tenant_with_only_a_python_polling_accumulator_keeps_one_agent() {
+        use cloacina::database::Database;
+        use cloacina::database::schema::unified::workflow_packages;
+        use diesel::prelude::*;
+
+        let url = format!(
+            "file:poll_floor_test_{}?mode=memory&cache=shared",
+            uuid::Uuid::new_v4()
+        );
+        let db = Database::new(&url, "", 5);
+        db.run_migrations()
+            .await
+            .expect("migrations should succeed");
+        let dal = cloacina::dal::DAL::new(db);
+        assert!(!schema_has_polls(&dal).await.unwrap());
+
+        let metadata = serde_json::from_value(serde_json::json!({
+            "package_name": "prices",
+            "workflow_name": "",
+            "version": "1.0.0",
+            "description": null,
+            "author": null,
+            "tasks": [],
+            "graph_data": null,
+            "architecture": "any",
+            "symbols": [],
+        }))
+        .unwrap();
+        let package_id = dal
+            .workflow_packages()
+            .store_package_metadata(
+                &uuid::Uuid::new_v4().to_string(),
+                &metadata,
+                cloacina::models::workflow_packages::StorageType::Database,
+                None,
+            )
+            .await
+            .unwrap();
+        let document = serde_json::json!({
+            "format_version": 2,
+            "language": "python",
+            "described_by": "test",
+            "package_name": "prices",
+            "reactors": [{
+                "name": "rx",
+                "package_name": "prices",
+                "reaction_mode": "when_any",
+                "accumulators": [
+                    {"name": "ticks", "accumulator_type": "polling", "config": {"interval": "5s"}},
+                ],
+            }],
+        })
+        .to_string();
+        let built: Result<usize, diesel::result::Error> =
+            cloacina::interact_on_backend!(dal, |conn| {
+                diesel::update(workflow_packages::table.find(UniversalUuid(package_id)))
+                    .set((
+                        workflow_packages::build_status.eq("success"),
+                        workflow_packages::content_hash.eq("digest-prices"),
+                        workflow_packages::metadata_document.eq(Some(document)),
+                    ))
+                    .execute(conn)
+            });
+        assert_eq!(built.unwrap(), 1);
+
+        // No poll trigger: the accumulator alone holds the floor.
+        assert!(!dal.schedule().has_active_poll_triggers().await.unwrap());
+        let has = schema_has_polls(&dal).await.unwrap();
+        assert!(has);
+        assert_eq!(tenant_floor(0, has), 1);
+        let polls: std::collections::HashSet<String> = if has {
+            ["acme".to_string()].into()
+        } else {
+            Default::default()
+        };
+        assert_eq!(
+            apply_poll_floor(vec![("acme".to_string(), 0)], &polls),
+            vec![("acme".to_string(), 1)]
+        );
+
+        // The package is deleted: its accumulator is unloaded, and the floor
+        // no longer holds for it.
+        dal.workflow_packages()
+            .delete_package_metadata_by_id(package_id)
+            .await
+            .unwrap();
+        let has = schema_has_polls(&dal).await.unwrap();
+        assert!(!has);
+        assert_eq!(tenant_floor(0, has), 0);
     }
 }
