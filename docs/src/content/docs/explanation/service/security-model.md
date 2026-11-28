@@ -574,11 +574,14 @@ reach depends on which compiler builds the package.
   It has `SELECT, UPDATE` on `workflow_packages`, `SELECT` on
   `workflow_registry`, and `SELECT, INSERT, DELETE` on `package_providers` and
   `package_artifacts`, all in the tenant's own schema, and `USAGE` on that
-  schema. It has no right on another tenant's schema, no right on any table of
+  schema. It also has `SELECT` on `__diesel_schema_migrations` and
+  `cloacina_schema_release` of that schema: the compiler's schema check at
+  start reads which migrations are applied and which release wrote the schema.
+  It has no right on another tenant's schema, no right on any table of
   `public` (keys, accounts, secrets, audit rows), no other table of its own
   schema, and cannot create a table anywhere. A table that the tenant schema
   lacks is found in `public` by name and Postgres refuses it: it is not read.
-  `public$build` has the same four tables in `public` and nothing else there.
+  `public$build` has the same six tables in `public` and nothing else there.
 - **How long the URL works.** The server sets a new password each time it
   starts the compiler, and keeps no copy. A URL read by a build stops working
   at the compiler's next start (after its queue has been empty for the

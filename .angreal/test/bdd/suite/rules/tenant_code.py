@@ -21,8 +21,11 @@ from . import _shared
 CHAPTER = "tenant_code"
 
 # The tables a tenant's build role holds rights on (security-model.md, "What
-# a tenant's build can reach"), all in the tenant's own schema.
-BUILD_TABLES = ("package_artifacts", "package_providers", "workflow_packages", "workflow_registry")
+# a tenant's build can reach"; `BUILD_ROLE_GRANTS` in `database/admin.rs`),
+# all in the tenant's own schema. The last two are read by the compiler's
+# schema check at start (CLOACINA-T-1087).
+BUILD_TABLES = ("package_artifacts", "package_providers", "workflow_packages", "workflow_registry",
+                "__diesel_schema_migrations", "cloacina_schema_release")
 
 _TABLE_KINDS = "c.relkind IN ('r', 'p', 'v', 'm')"
 _NOT_CATALOGUE = ("n.nspname NOT IN ('pg_catalog', 'information_schema') "
