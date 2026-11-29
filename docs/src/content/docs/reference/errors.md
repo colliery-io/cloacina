@@ -5,7 +5,7 @@ sidebar:
   order: 9
 ---
 
-This page documents every error type in the Cloacina framework. All error types implement the standard `Error` trait via `thiserror` and provide structured variants for pattern matching.
+This page gives the error types of the Cloacina framework. Each type implements the standard `Error` trait through `thiserror`. Each type has structured variants that you can match.
 
 ```rust
 use cloacina::error::*;
@@ -16,269 +16,283 @@ use cloacina::executor::WorkflowExecutionError;
 
 ## ContextError
 
-Errors from context operations (inserting, reading, and serializing key-value data in the execution context).
+Errors of context operations: insert, read and serialize the key-value data of the execution context.
 
 **Defined in:** `cloacina::error::ContextError`
 
 | Variant | Fields | Description |
 |---|---|---|
-| `Serialization` | `serde_json::Error` | Failed to serialize or deserialize a context value. |
-| `KeyNotFound` | `String` | The requested key does not exist in the context. |
-| `TypeMismatch` | `String` | The value for the key exists but cannot be deserialized to the requested type. |
-| `KeyExists` | `String` | Attempted to insert a key that already exists (use `update` instead). |
-| `Database` | `diesel::result::Error` | A database error occurred during a context persistence operation. |
-| `ConnectionPool` | `String` | Failed to acquire a connection from the database pool. |
+| `Serialization` | `serde_json::Error` | A context value cannot be serialized or deserialized. |
+| `KeyNotFound` | `String` | The context does not have the key. |
+| `TypeMismatch` | `String` | The context has the key, but its value cannot be deserialized to the requested type. |
+| `KeyExists` | `String` | An insert used a key that exists. Use `update` for an existing key. |
+| `Database` | `diesel::result::Error` | A database operation of the context failed. |
+| `ConnectionPool` | `String` | The context cannot get a connection from the database pool. |
 | `InvalidScope` | `String` | The execution scope is not valid for this context operation. |
+
+The `cloacina_workflow` crate has its own `ContextError`, which tasks use. It has the variants `Serialization`, `KeyNotFound`, `TypeMismatch`, `KeyExists`, `Database(String)` and `ConnectionPool(String)`.
 
 **Common causes:**
 
-- `KeyNotFound` -- Accessing a context key that was not set by a preceding task. Check task ordering and dependency declarations.
-- `TypeMismatch` -- The value was inserted as one type and read as another. Ensure consistent `serde_json::Value` usage.
-- `KeyExists` -- Using `insert` instead of `update` for an existing key.
+- `KeyNotFound`: A task reads a key that no earlier task set. Examine the task order and the dependencies.
+- `TypeMismatch`: A task inserted the value as one type, and another task reads it as a different type. Use the same type on both sides.
+- `KeyExists`: The task calls `insert` for a key that exists. Use `update`.
 
 ## TaskError
 
-Errors during task execution. This is the primary error type returned from `#[task]` functions.
+Errors of task execution. A `#[task]` function returns this type.
 
-**Defined in:** `cloacina_workflow::TaskError` (re-exported from `cloacina::error::TaskError`)
+**Defined in:** `cloacina_workflow::TaskError`. The `cloacina` crate re-exports it as `cloacina::error::TaskError`.
 
 | Variant | Fields | Description |
 |---|---|---|
-| `ExecutionFailed` | `message: String`, `task_id: String`, `timestamp: DateTime<Utc>` | General task execution failure. The `message` contains the stringified error from the task function. |
-| `DependencyNotSatisfied` | `dependency: String`, `task_id: String` | A required dependency has not completed successfully. |
-| `Timeout` | `task_id: String`, `timeout_seconds: u64` | The task exceeded its configured timeout. |
-| `ContextError` | `task_id: String`, `error: ContextError` | A context operation within the task failed. |
-| `ValidationFailed` | `message: String` | Task validation (pre-execution checks) failed. |
-| `Unknown` | `task_id: String`, `message: String` | An unclassified error occurred. |
-| `ReadinessCheckFailed` | `task_id: String` | The task's readiness check failed (pre-conditions not met). |
-| `TriggerRuleFailed` | `task_id: String` | The task's trigger rule evaluated to false, preventing execution. |
+| `ExecutionFailed` | `message: String`, `task_id: String`, `timestamp: DateTime<Utc>` | The task failed. `message` holds the error text of the task function. |
+| `DependencyNotSatisfied` | `dependency: String`, `task_id: String` | A dependency did not complete successfully. |
+| `Timeout` | `task_id: String`, `timeout_seconds: u64` | The task ran longer than its timeout. |
+| `ContextError` | `task_id: String`, `error: cloacina_workflow::ContextError` | A context operation in the task failed. |
+| `ValidationFailed` | `message: String` | A check before the execution failed. |
+| `Unknown` | `task_id: String`, `message: String` | An error of no known class. |
+| `ReadinessCheckFailed` | `task_id: String` | The readiness check of the task failed. |
+| `TriggerRuleFailed` | `task_id: String` | The trigger rule of the task is false, so the task does not run. |
 
 **Common causes:**
 
-- `ExecutionFailed` -- Any `Err` returned from a `#[task]` function is wrapped in this variant. Check the `message` for the original error.
-- `Timeout` -- Increase `task_timeout` in `DefaultRunnerConfig` or optimize the task logic.
-- `DependencyNotSatisfied` -- The dependency graph is correct but a dependency task failed or was skipped.
-- `TriggerRuleFailed` -- The task's `trigger_rules` attribute evaluated to false at runtime.
+- `ExecutionFailed`: The `#[task]` function returned `Err`. Read `message` for the original error.
+- `Timeout`: Increase `task_timeout` in `DefaultRunnerConfig`, or make the task faster.
+- `DependencyNotSatisfied`: A dependency task failed or was skipped.
+- `TriggerRuleFailed`: The `trigger_rules` attribute of the task is false at run time.
 
 ## ValidationError
 
-Errors from workflow graph validation and dependency resolution.
+Errors of workflow graph validation and dependency resolution.
 
 **Defined in:** `cloacina::error::ValidationError`
 
 | Variant | Fields | Description |
 |---|---|---|
-| `CyclicDependency` | `cycle: Vec<String>` | The dependency graph contains a cycle. Lists the task IDs forming the cycle. |
-| `MissingDependency` | `task: String`, `dependency: String` | A task declares a dependency on a task ID that is not registered. |
-| `DuplicateTaskId` | `String` | Two tasks in the same workflow have the same ID. |
-| `EmptyWorkflow` | -- | The workflow contains no tasks. |
-| `InvalidGraph` | `message: String` | General graph structure error. |
-| `WorkflowNotFound` | `String` | The requested workflow is not registered. |
-| `ExecutionFailed` | `message: String` | A workflow execution failed during validation-triggered execution. |
-| `TaskSchedulingFailed` | `task_id: String` | Failed to schedule a task for execution. |
-| `InvalidTriggerRule` | `String` | A trigger rule expression could not be parsed. |
-| `InvalidPredicate` | `String` | A reactor-subscription CEL predicate failed to compile (rejected before the subscription is written; CLOACI-T-0602). |
-| `InvalidTaskName` | `String` | A task name does not conform to naming rules. |
-| `ContextEvaluationFailed` | `key: String` | A context value referenced in a trigger rule could not be evaluated. |
+| `CyclicDependency` | `cycle: Vec<String>` | The dependency graph has a cycle. `cycle` lists the task IDs of the cycle. |
+| `MissingDependency` | `task: String`, `dependency: String` | A task has a dependency on a task ID that is not registered. |
+| `DuplicateTaskId` | `String` | Two tasks in one workflow have the same ID. |
+| `EmptyWorkflow` | -- | The workflow has no tasks. |
+| `InvalidGraph` | `message: String` | The graph structure is not valid. |
+| `WorkflowNotFound` | `String` | The workflow is not registered. |
+| `ExecutionFailed` | `message: String` | A workflow execution failed. |
+| `TaskSchedulingFailed` | `task_id: String` | The runner cannot schedule the task. |
+| `InvalidTriggerRule` | `String` | A trigger rule has a format that is not valid. |
+| `InvalidPredicate` | `String` | The CEL predicate of a reactor subscription does not compile. The runner refuses it before it writes the subscription (CLOACI-T-0602). |
+| `InvalidTaskName` | `String` | A task name does not obey the naming rules. |
+| `ContextEvaluationFailed` | `key: String` | A trigger rule refers to a context value that cannot be evaluated. |
 | `RecoveryFailed` | `message: String` | A recovery operation failed. |
-| `TaskRecoveryAbandoned` | `task_id: String`, `attempts: i32` | Recovery for this task was abandoned after exceeding the retry limit. |
-| `WorkflowRecoveryFailed` | `workflow_execution_id: Uuid` | Workflow-level recovery failed. |
-| `DatabaseConnection` | `message: String` | Could not connect to the database. |
+| `TaskRecoveryAbandoned` | `task_id: String`, `attempts: i32` | The runner stopped the recovery of this task after too many attempts. |
+| `WorkflowRecoveryFailed` | `workflow_execution_id: Uuid` | The recovery of a workflow execution failed. |
+| `DatabaseConnection` | `message: String` | The connection to the database failed. |
 | `DatabaseQuery` | `message: String` | A database query failed. |
 | `Database` | `diesel::result::Error` | A diesel database error. |
-| `ConnectionPool` | `String` | Failed to acquire a database pool connection. |
-| `InvalidStateTransition` | `id: i64`, `from: String`, `to: String` | An execution row was asked to move between states in an illegal order. |
+| `ConnectionPool` | `String` | The runner cannot get a connection from the database pool. |
+| `InvalidStateTransition` | `id: i64`, `from: String`, `to: String` | A row of the delivery outbox cannot move from its state to the requested state, for example an ack of a pending row (CLOACI-T-0625). |
 | `Context` | `ContextError` | A context error occurred during validation. |
 
 **Common causes:**
 
-- `CyclicDependency` -- Review the `dependencies` arrays in `#[task]` attributes and remove the cycle.
-- `MissingDependency` -- A task depends on an ID that does not exist. Check for typos.
-- `DuplicateTaskId` -- Two tasks share the same `id`. Task IDs must be unique within a workflow.
-- `WorkflowNotFound` -- The workflow was not registered. Ensure the `#[workflow]` module is compiled and linked.
+- `CyclicDependency`: Examine the `dependencies` lists of the `#[task]` attributes, and remove the cycle.
+- `MissingDependency`: A task has a dependency on an ID that does not exist. Look for a typing error.
+- `DuplicateTaskId`: Two tasks have the same `id`. Each task ID must be unique in its workflow.
+- `WorkflowNotFound`: The registry does not have the workflow. Make sure that the build compiles and links the `#[workflow]` module.
 
 ## ExecutorError
 
-Errors during task execution and pipeline management.
+Errors of task execution and workflow management.
 
 **Defined in:** `cloacina::error::ExecutorError`
 
 | Variant | Fields | Description |
 |---|---|---|
-| `Database` | `diesel::result::Error` | Database error during execution tracking. |
-| `ConnectionPool` | `String` | Failed to acquire a database pool connection. |
+| `Database` | `diesel::result::Error` | A database error of the execution records. |
+| `ConnectionPool` | `String` | The executor cannot get a connection from the database pool. |
 | `TaskNotFound` | `String` | The task ID is not in the global task registry. |
-| `TaskExecution` | `TaskError` | A task returned an error during execution. |
+| `TaskExecution` | `TaskError` | A task returned an error. |
 | `Context` | `ContextError` | A context operation failed. |
-| `TaskTimeout` | -- | A task exceeded its timeout (no task ID available at this level). |
-| `ClaimLost` | -- | The runner's claim on the task was lost (heartbeat expired and another runner reclaimed it). |
-| `Semaphore` | `tokio::sync::AcquireError` | Failed to acquire the concurrency semaphore. Indicates the runtime is shutting down. |
-| `WorkflowExecutionNotFound` | `Uuid` | No workflow execution exists with this ID. |
-| `Serialization` | `serde_json::Error` | Failed to serialize or deserialize execution state. |
-| `InvalidScope` | `String` | Invalid execution scope. |
-| `Validation` | `ValidationError` | A validation error surfaced during execution. |
-| `ContextLoadFailed` | `String` | The stored context for an execution could not be loaded. |
+| `TaskTimeout` | -- | A task ran longer than its timeout. This variant has no task ID. |
+| `ClaimLost` | -- | The runner lost its claim on the task: the heartbeat expired and another runner claimed the task. |
+| `Semaphore` | `tokio::sync::AcquireError` | The executor cannot get the concurrency semaphore. This occurs when the runtime shuts down. |
+| `WorkflowExecutionNotFound` | `Uuid` | No workflow execution has this ID. |
+| `Serialization` | `serde_json::Error` | The execution state cannot be serialized or deserialized. |
+| `InvalidScope` | `String` | The context scope is not valid. |
+| `Validation` | `ValidationError` | A validation error occurred during the execution. |
+| `ContextLoadFailed` | `String` | The executor cannot load the stored context of an execution. |
+| `ContextTooLarge` | `kind: &'static str`, `task: String`, `size_bytes: u64`, `limit_bytes: u64`, `largest_keys: String` | A task context is larger than the hard size limit (CLOACINA-T-1047). `kind` is `result` (the context that the task returned) or `input` (the context built from its dependencies). `largest_keys` lists the largest top-level keys. The task fails, and the executor does not retry it, whatever its retry policy is. |
 
 **Common causes:**
 
-- `TaskNotFound` -- The task is defined but not registered. In embedded mode, ensure the workflow module is linked. In packaged mode, ensure the package is loaded.
-- `TaskTimeout` -- The task took longer than `task_timeout`. Increase the timeout or optimize the task.
-- `Semaphore` -- This typically means the runner is shutting down. Not an error in normal operation.
+- `TaskNotFound`: The code defines the task, but the registry does not have it. In embedded mode, make sure that the binary links the workflow module. In packaged mode, make sure that the runner loaded the package.
+- `TaskTimeout`: The task ran longer than `task_timeout`. Increase the timeout, or make the task faster.
+- `Semaphore`: The runner shuts down. In normal operation this is not an error.
+- `ContextTooLarge`: Write large data to storage in the task, and put a reference in the context.
 
 ## RegistrationError
 
-Errors during task registration in the global registry.
+Errors of task registration in the global registry.
 
 **Defined in:** `cloacina::error::RegistrationError`
 
 | Variant | Fields | Description |
 |---|---|---|
-| `DuplicateTaskId` | `id: String` | A task with this ID is already registered. |
-| `InvalidTaskId` | `message: String` | The task ID contains invalid characters or is otherwise malformed. |
-| `RegistrationFailed` | `message: String` | General registration failure. |
+| `DuplicateTaskId` | `id: String` | A task with this ID is registered. |
+| `InvalidTaskId` | `message: String` | The task ID has characters that are not valid, or another format error. |
+| `RegistrationFailed` | `message: String` | The registration failed. |
 
 **Common causes:**
 
-- `DuplicateTaskId` -- Two `#[task]` macros with the same `id` are compiled into the same binary. Task IDs must be globally unique.
+- `DuplicateTaskId`: The same binary has two `#[task]` macros with the same `id`. Each task ID must be unique in the binary.
 
 ## WorkflowError
 
-Errors during workflow construction and management.
+Errors of workflow construction and management.
 
 **Defined in:** `cloacina::error::WorkflowError`
 
 | Variant | Fields | Description |
 |---|---|---|
-| `DuplicateTask` | `String` | A task with this ID already exists in the workflow. |
-| `TaskNotFound` | `String` | Referenced task ID does not exist in the workflow. |
-| `InvalidDependency` | `String` | A dependency reference is invalid. |
-| `CyclicDependency` | `Vec<String>` | The dependency graph contains a cycle. |
-| `UnreachableTask` | `String` | A task has no path from any root task and will never execute. |
-| `RegistryError` | `String` | Error interacting with the workflow registry. |
-| `TaskError` | `String` | A task-level error occurred during workflow operations. |
-| `ValidationError` | `String` | General validation failure. |
+| `DuplicateTask` | `String` | The workflow has a task with this ID. |
+| `TaskNotFound` | `String` | The workflow does not have the task ID. |
+| `InvalidDependency` | `String` | A dependency reference is not valid. |
+| `CyclicDependency` | `Vec<String>` | The dependency graph has a cycle. |
+| `UnreachableTask` | `String` | No path goes from a root task to this task, so it never runs. |
+| `RegistryError` | `String` | An operation on the workflow registry failed. |
+| `TaskError` | `String` | A task error occurred during a workflow operation. |
+| `ValidationError` | `String` | A validation failed. |
 
 **Common causes:**
 
-- `UnreachableTask` -- A task has dependencies that form an island disconnected from the rest of the graph.
-- `CyclicDependency` -- Same as `ValidationError::CyclicDependency`.
+- `UnreachableTask`: The dependencies of a task make an island that has no connection to the rest of the graph.
+- `CyclicDependency`: The same cause as `ValidationError::CyclicDependency`.
 
 ## SubgraphError
 
-Errors when creating workflow subgraphs for partial execution or analysis.
+Errors of the creation of a workflow subgraph, for partial execution or analysis.
 
 **Defined in:** `cloacina::error::SubgraphError`
 
 | Variant | Fields | Description |
 |---|---|---|
-| `TaskNotFound` | `String` | The requested task is not in the workflow graph. |
-| `UnsupportedOperation` | `String` | The requested subgraph operation is not supported. |
+| `TaskNotFound` | `String` | The workflow graph does not have the task. |
+| `UnsupportedOperation` | `String` | The subgraph operation is not supported. |
 
 ## WorkflowExecutionError
 
-Top-level errors for workflow execution.
+The top-level errors of a workflow execution.
 
 **Defined in:** `cloacina::executor::WorkflowExecutionError`
 
 | Variant | Fields | Description |
 |---|---|---|
-| `DatabaseConnection` | `message: String` | Failed to connect to the database. |
+| `DatabaseConnection` | `message: String` | The connection to the database failed. |
 | `WorkflowNotFound` | `workflow_name: String` | The workflow is not registered. |
 | `ExecutionFailed` | `message: String` | The workflow execution failed. |
-| `Timeout` | `timeout_seconds: u64` | The workflow execution exceeded `workflow_timeout`. |
+| `Timeout` | `timeout_seconds: u64` | The workflow execution ran longer than `workflow_timeout`. |
 | `Validation` | `ValidationError` | A validation error occurred. |
-| `TaskExecution` | `TaskError` | A task execution error bubbled up. |
-| `Executor` | `ExecutorError` | An executor-level error occurred. |
-| `Configuration` | `message: String` | Invalid runner configuration (e.g., schema name with invalid characters, missing database URL). |
+| `TaskExecution` | `TaskError` | A task error came up to the workflow level. |
+| `Executor` | `ExecutorError` | An executor error occurred. |
+| `Configuration` | `message: String` | The runner configuration is not valid, for example a schema name with characters that are not valid, or no database URL. |
 
 **Common causes:**
 
-- `WorkflowNotFound` -- Pass the correct workflow name to `runner.execute()`. Check registration.
-- `Timeout` -- Increase `workflow_timeout` in `DefaultRunnerConfig`.
-- `Configuration` -- Check database URL and schema name formats.
+- `WorkflowNotFound`: Give the correct workflow name to `runner.execute()`. Examine the registration.
+- `Timeout`: Increase `workflow_timeout` in `DefaultRunnerConfig`.
+- `Configuration`: Examine the format of the database URL and the schema name.
 
 ## CronError
 
-Errors from cron expression parsing and evaluation.
+Errors of the parse and evaluation of a cron expression.
 
-**Defined in:** `cloacina::cron_evaluator::CronError`
+**Defined in:** `cloacina_workflow::cron_evaluator::CronError`. The `cloacina` crate re-exports it as `cloacina::cron_evaluator::CronError`.
 
 | Variant | Fields | Description |
 |---|---|---|
-| `InvalidExpression` | `String` | The cron expression format is invalid. |
+| `InvalidExpression` | `String` | The cron expression has a format that is not valid. |
 | `InvalidTimezone` | `String` | The timezone string is not a valid IANA timezone. |
-| `NoNextExecution` | -- | No next execution time could be found (end of time range). |
-| `CronParsingError` | `String` | Low-level parsing error from the `croner` crate. |
+| `NoNextExecution` | -- | The evaluator cannot find a next execution time. |
+| `CronParsingError` | `String` | A parse error of the `croner` crate. |
 
 **Common causes:**
 
-- `InvalidExpression` -- Verify the cron expression has 5-7 fields (minute hour day month weekday [year] [seconds]).
-- `InvalidTimezone` -- Use IANA timezone names (e.g., `"America/New_York"`, `"Europe/London"`, `"UTC"`). Not Windows timezone names.
-- `NoNextExecution` -- Occurs when searching for executions in a time range that contains none.
+- `InvalidExpression`: Give 5 fields (minute, hour, day of month, month, day of week), or 6 fields with a seconds field first. The parser refuses a year field.
+- `InvalidTimezone`: Use IANA timezone names (for example `"America/New_York"`, `"Europe/London"`, `"UTC"`). Windows timezone names are not valid.
+- `NoNextExecution`: The time range of the search has no execution time.
 
 ## TriggerError
 
-Errors from trigger operations.
+Errors of trigger operations.
 
 **Defined in:** `cloacina::trigger::TriggerError`
 
 | Variant | Fields | Description |
 |---|---|---|
-| `PollError` | `message: String` | The trigger's poll function returned an error. |
-| `ContextError` | `ContextError` | Failed to create or manipulate the context for the triggered workflow. |
-| `TriggerNotFound` | `name: String` | The named trigger is not registered. |
-| `Database` | `diesel::result::Error` | Database error during trigger scheduling. |
-| `ConnectionPool` | `String` | Failed to acquire a database pool connection. |
+| `PollError` | `message: String` | The poll function of the trigger returned an error. |
+| `ContextError` | `ContextError` | The context for the triggered workflow cannot be made or changed. |
+| `TriggerNotFound` | `name: String` | The trigger is not registered. |
+| `Database` | `diesel::result::Error` | A database error of the trigger schedule. |
+| `ConnectionPool` | `String` | The scheduler cannot get a connection from the database pool. |
+| `WorkflowSchedulingFailed` | `workflow: String`, `message: String` | The scheduler cannot schedule the workflow of the trigger. |
 
-A separate `TriggerError` also exists in `cloacina_workflow` with a simpler structure:
+The `cloacina_workflow` crate has a different `TriggerError` with fewer variants. A `#[trigger]` function returns this type:
 
 | Variant | Fields | Description |
 |---|---|---|
-| `PollError` | `String` | Trigger poll error (used in `#[trigger]` function return types). |
-| `ContextError` | `cloacina_workflow::ContextError` | Context creation error. |
+| `PollError` | `message: String` | The poll failed. |
+| `ContextError` | `cloacina_workflow::ContextError` | The context cannot be made. |
 
 **Common causes:**
 
-- `PollError` -- The trigger's poll function failed. Check the error message for details.
-- `TriggerNotFound` -- The trigger name in `package.toml` does not match any registered `#[trigger]` function.
+- `PollError`: The poll function of the trigger failed. Read the message.
+- `TriggerNotFound`: The trigger name in `package.toml` does not match a registered `#[trigger]` function.
 
 ## CheckpointError
 
-Errors during task state checkpointing for recovery.
+Errors of the checkpoint of task state for recovery.
 
-**Defined in:** `cloacina_workflow::CheckpointError` (re-exported from `cloacina::error::CheckpointError`)
+**Defined in:** `cloacina_workflow::CheckpointError`. The `cloacina` crate re-exports it as `cloacina::error::CheckpointError`.
 
 | Variant | Fields | Description |
 |---|---|---|
-| `SaveFailed` | `task_id: String`, `message: String` | Failed to save a checkpoint. |
-| `LoadFailed` | `task_id: String`, `message: String` | Failed to load a checkpoint. |
-| `Serialization` | `serde_json::Error` | Checkpoint data could not be serialized or deserialized. |
-| `StorageError` | `message: String` | The checkpoint storage backend reported an error. |
-| `ValidationFailed` | `message: String` | The checkpoint data failed validation. |
+| `SaveFailed` | `task_id: String`, `message: String` | The checkpoint cannot be saved. |
+| `LoadFailed` | `task_id: String`, `message: String` | The checkpoint cannot be loaded. |
+| `Serialization` | `serde_json::Error` | The checkpoint data cannot be serialized or deserialized. |
+| `StorageError` | `message: String` | The checkpoint storage returned an error. |
+| `ValidationFailed` | `message: String` | The checkpoint data is not valid. |
 
 ## Error Conversion
 
-The following automatic conversions are available via `From` implementations:
+These `From` implementations convert one error to another:
 
 | From | To |
 |---|---|
 | `serde_json::Error` | `ContextError::Serialization` |
+| `serde_json::Error` | `ExecutorError::Serialization` |
+| `serde_json::Error` | `CheckpointError::Serialization` |
 | `diesel::result::Error` | `ContextError::Database` |
 | `diesel::result::Error` | `ValidationError::Database` |
 | `diesel::result::Error` | `ExecutorError::Database` |
-| `ContextError` | `TaskError::ContextError` |
+| `diesel::result::Error` | `TriggerError::Database` |
+| `cloacina_workflow::ContextError` | `ContextError` (a `Database` error becomes `ConnectionPool`) |
+| `ContextError` | `TaskError::ContextError` (with `task_id` `"unknown"`) |
 | `ContextError` | `ValidationError::Context` |
+| `ContextError` | `ExecutorError::Context` |
+| `ContextError` | `TriggerError::ContextError` |
 | `TaskError` | `ExecutorError::TaskExecution` |
+| `TaskError` | `WorkflowExecutionError::TaskExecution` |
 | `ValidationError` | `ExecutorError::Validation` |
 | `ValidationError` | `WorkflowExecutionError::Validation` |
-| `TaskError` | `WorkflowExecutionError::TaskExecution` |
 | `ExecutorError` | `WorkflowExecutionError::Executor` |
-| `PoolError` | `ContextError::ConnectionPool` |
-| `PoolError` | `ValidationError::ConnectionPool` |
-| `PoolError` | `ExecutorError::ConnectionPool` |
+| `tokio::sync::AcquireError` | `ExecutorError::Semaphore` |
+| `cloacina_workflow::TriggerError` | `TriggerError::PollError` |
+| `PoolError` (deadpool) | `ContextError::ConnectionPool` |
+| `PoolError` (deadpool) | `ValidationError::ConnectionPool` |
+| `PoolError` (deadpool) | `ExecutorError::ConnectionPool` |
+| `PoolError` (deadpool) | `TriggerError::ConnectionPool` |
 
 ## See Also
 
-- [Macro Reference](../macros/) -- `retry_condition` and `trigger_rules` attributes that affect error handling
-- [Configuration Reference](../configuration/) -- timeout and recovery settings
-- [Cron Scheduling Architecture](../../explanation/engine/cron-scheduling/) -- recovery behavior for cron errors
+- [Macro Reference](../macros/): the `retry_condition` and `trigger_rules` attributes, which change the error behaviour.
+- [Configuration Reference](../configuration/): the timeout and recovery settings.
+- [Cron Scheduling Architecture](../../explanation/engine/cron-scheduling/): the recovery behaviour for cron errors.
