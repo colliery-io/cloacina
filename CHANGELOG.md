@@ -461,6 +461,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An agent's one-time secret keys are shared by the server replicas, and
+  a task waits when none is left** (CLOACINA-T-1172). Before, each replica
+  kept its own pool of an agent's keys in memory, so a dispatch from a
+  replica that had not received the agent's keys failed with "one-time
+  secret-key pool is exhausted", keys held by a replica that restarted were
+  lost, and the agent never replaced them. Now the public keys are in one
+  table (`fleet_agent_keys`) that every replica reads, a dispatch takes a key
+  with one delete of its row, the heartbeat asks for what the shared pool
+  lacks, and the agent mints that many and keeps at most 128 private keys.
+  When the chosen agent has no key left, the task waits and keeps its
+  attempt, with the wait reason `secret_keys`, instead of failing. Keys are
+  still used once and never sent in plain text.
 - **A stored pool row with a field the server does not know loads**
   (CLOACINA-T-1162). A server rolled back one minor reads the pool settings
   that a newer server stored, and drops the fields it does not know. Before,
@@ -528,6 +540,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Database migration `077`** (CLOACINA-T-1085, Postgres and SQLite): two
   nullable columns on `workflow_packages`, `interface_checked_for` and
   `needs_new_build`.
+- **Database migration `086`** (CLOACINA-T-1172, Postgres and SQLite): a new
+  table `fleet_agent_keys`, the agents' one-time public secret keys. The
+  server moves it to `cloacina_global` at start, with the other global
+  tables. The server no longer holds the keys in memory, so the pools of the
+  agents start empty after the upgrade: each agent's next heartbeat asks it
+  for a full pool, and until then a task that binds a secret waits
+  (`secret_keys`). An agent of the previous minor tops up only to its own
+  count of 32 keys, so after the server restarts it posts no keys until it
+  registers again: roll the agents after the server, as the upgrade order
+  says. Until an agent restarts, its tasks that bind a secret wait; before,
+  they failed.
 - **After a release that changes the plugin interface: change the pin,
   publish again** (CLOACINA-T-1085). This release changes the plugin
   interface from 7 (0.12) to 8. A Rust package built for the old interface

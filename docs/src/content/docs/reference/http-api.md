@@ -1522,6 +1522,7 @@ client shows a code it does not know with its message.
 | `agent_refused` | the agent it was sent to refused it: full or shutting down |
 | `artifact_fetch` | the agent could not fetch the package artifact |
 | `dispatch_retry` | the server could not read the tasks in flight or write the placement |
+| `secret_keys` | its run binds a secret, and the agent it was placed on has no one-time key left; the agent adds keys at its next heartbeat |
 | `pool_at_max` | its pool is at its `max_agents`, and the autoscaler adds no agent for the work that waits; the message names the pool and the max |
 | `tenant_agent_limit` | its tenant is at its agent limit, and the autoscaler adds no agent to the pool `default`; the message names the limit |
 
@@ -2334,8 +2335,8 @@ limit/provision surface that decides how many agents a tenant runs, see
 | Method | Path | Purpose |
 |--------|------|---------|
 | `POST` | `/v1/agent/register` | An agent announces itself and its advertised heartbeat interval (plus a pool of one-time ephemeral secret keys). |
-| `POST` | `/v1/agent/heartbeat` | Liveness heartbeat; missing heartbeats let the sweeper evict the agent and reassign its in-flight work. |
-| `POST` | `/v1/agent/keys` | An agent replenishes its one-time ephemeral secret-key pool (used for HPKE-wrapped secret delivery, CLOACI-T-0861). |
+| `POST` | `/v1/agent/heartbeat` | Liveness heartbeat; missing heartbeats let the sweeper evict the agent and reassign its in-flight work. The answer's `replenish_keys` is how many one-time keys the agent's pool lacks, the same on every replica. |
+| `POST` | `/v1/agent/keys` | An agent replenishes its one-time ephemeral secret-key pool (used for HPKE-wrapped secret delivery, CLOACI-T-0861). The pool is one table that every replica reads. |
 | `POST` | `/v1/agent/result` | An agent returns the outcome of a dispatched unit of work. |
 | `POST` | `/v1/agent/undecodable` | An agent says that it cannot decode a pushed work packet, by the packet's delivery row id. The dispatch of that packet fails at once. |
 | `GET`  | `/v1/agent/artifact/{digest}` | An agent fetches a content-addressed package artifact by digest. |

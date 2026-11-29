@@ -96,11 +96,16 @@ the server. Delivery therefore uses a **per-execution envelope wrap**, built on
 HPKE (hybrid public-key encryption, RFC 9180):
 
 1. Each agent mints a **pool of one-time ephemeral keypairs** and advertises the
-   public halves — each with a key id — at registration, replenishing the pool
-   through its heartbeat when it runs low.
+   public halves — each with a key id — at registration. The server keeps the
+   public halves in one table (`cloacina_global.fleet_agent_keys`), so every
+   server replica uses the same pool. Each heartbeat answer says how many keys
+   the pool lacks of its target (32); the agent mints that many and posts them
+   to `POST /v1/agent/keys`.
 2. For each secret-bearing dispatch, the server resolves the secret, **consumes
    exactly one** of that agent's one-time public keys, and HPKE-wraps the value
-   to it. Only the resulting ciphertext and the key id ride in the work packet.
+   to it. A key is taken with one delete of its row: of two replicas that pick
+   the same key, only the one whose delete removed the row uses it. Only the
+   resulting ciphertext and the key id ride in the work packet.
 3. The agent looks up the matching private key, unwraps **once** into memory,
    discards the key, and serves the value to the task body through the same
    `context.secret(...)` accessor.
@@ -109,8 +114,14 @@ The result is true per-execution forward secrecy with no dispatch latency: each
 execution gets a fresh single-use key, so a captured ciphertext cannot be
 replayed — it is bound to one agent, one execution, and one secret name by the
 AEAD associated data. The agent never holds the at-rest KEK and never persists
-the plaintext. Pool exhaustion fails the dispatch cleanly; a key is never
-reused.
+the plaintext. A key is never reused.
+
+When the chosen agent has no key left, the task **waits**: it stays `Ready`,
+keeps its attempt count, and is dispatched again after 2 s, with the wait
+reason `secret_keys`. The agent's next heartbeat refills the pool. The agent
+keeps at most 128 private keys and drops the oldest past that, so keys the
+server no longer holds (an agent row that was removed and registered again)
+do not pile up. The keys of an agent are deleted with its roster row.
 
 ## Authorization is tenant scope
 

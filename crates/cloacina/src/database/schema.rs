@@ -304,6 +304,21 @@ mod unified_schema {
         use diesel::sql_types::*;
         use crate::database::universal_types::{DbUuid, DbTimestamp, DbBool, DbBinary};
 
+        /// The one-time public secret keys of the fleet agents
+        /// (CLOACINA-T-1172): one pool per agent, shared by every server
+        /// replica. A dispatch takes a key by deleting its row.
+        fleet_agent_keys (agent_id, key_id) {
+            agent_id -> Text,
+            key_id -> Text,
+            public_key_b64 -> Text,
+            added_at -> DbTimestamp,
+        }
+    }
+
+    diesel::table! {
+        use diesel::sql_types::*;
+        use crate::database::universal_types::{DbUuid, DbTimestamp, DbBool, DbBinary};
+
         /// Agent pools (CLOACINA-T-1021). One row per (tenant, pool) that has
         /// settings; `settings` is a JSON object. The pool `default` needs
         /// no row.

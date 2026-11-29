@@ -986,6 +986,15 @@ pub async fn run(
          package artifact is gone."
     );
     metrics::describe_counter!(
+        "cloacina_fleet_secret_key_waits_total",
+        "Fleet dispatches of a task that binds a secret, put back in the \
+         queue because the chosen agent had no one-time secret key left \
+         (CLOACINA-T-1172). The task keeps its attempt, waits with the reason \
+         secret_keys and is tried again after 2 s; the agent's next heartbeat \
+         refills its pool. Sustained growth means an agent does not post new \
+         keys."
+    );
+    metrics::describe_counter!(
         "cloacina_fleet_work_reassigned_total",
         "In-flight delivery_outbox rows re-targeted from an evicted (dead) \
          agent to a live agent by the heartbeat sweeper's reclaim path \
@@ -3397,6 +3406,7 @@ mod tests {
 
     /// Router tests of the audit record (CLOACINA-T-1024).
     mod agent_ownership;
+
     /// The tasks route gives the error of each failed attempt (CLOACINA-T-1100).
     mod attempt_errors;
     mod audit_routes;
@@ -3404,6 +3414,9 @@ mod tests {
     mod authz_routes;
     /// Router tests of backfills (CLOACINA-T-1020).
     mod backfill_routes;
+    /// The one-time key pool is shared by the server replicas
+    /// (CLOACINA-T-1172).
+    mod fleet_key_pool;
     /// The package delete in each build state (CLOACINA-T-1122).
     mod package_delete;
     /// Who set a priority, and the limit that holds it (CLOACINA-T-1123).
@@ -4109,7 +4122,7 @@ mod tests {
                     protocol_version: None,
                     plugin_interface_version: None,
                 },
-                cloacina::security::ServerKeyPool::new(),
+                Vec::new(),
                 &crate::routes::agent::principal_of(&auth),
             )
             .await
@@ -4330,7 +4343,7 @@ mod tests {
                     protocol_version: None,
                     plugin_interface_version: None,
                 },
-                cloacina::security::ServerKeyPool::new(),
+                Vec::new(),
                 &owner_key,
             )
             .await

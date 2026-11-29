@@ -482,6 +482,17 @@ pub struct FleetExecutor {
     artifact_fetch_wait: Duration,
 }
 
+/// Why the secrets of a dispatch were not wrapped (CLOACINA-T-1172).
+#[derive(Debug)]
+enum SecretWrapError {
+    /// The attempt fails: no resolver, no grant, or a key or secret that
+    /// cannot be used.
+    Failed(String),
+    /// The task waits and keeps its attempt: the agent has no one-time key
+    /// left, or its pool could not be read.
+    Wait(TaskWaitReason),
+}
+
 impl FleetExecutor {
     pub fn new(
         dal: cloacina::dal::DAL,
@@ -549,11 +560,14 @@ impl FleetExecutor {
     /// CLOACI-T-0861 / D-5 — resolve + HPKE-wrap this task's `$secret`-referenced
     /// secrets to a ONE-TIME pooled key consumed from the selected agent.
     ///
-    /// Returns `(wrapped_secrets, Some(key_id))` on success. Fails closed (Err,
-    /// which the caller turns into a clean dispatch failure — NEVER plaintext,
-    /// NEVER a reused key) when: no resolver factory is configured, no
-    /// grant/resolver exists for the scope, or the agent's one-time key pool is
-    /// exhausted. All secrets in one dispatch wrap to the SAME key.
+    /// Returns `(wrapped_secrets, Some(key_id))` on success. Fails closed —
+    /// NEVER plaintext, NEVER a reused key — with
+    /// [`SecretWrapError::Failed`] (the caller fails the attempt) when no
+    /// resolver factory is configured or no grant/resolver exists for the
+    /// scope, and with [`SecretWrapError::Wait`] (the task waits and keeps
+    /// its attempt, CLOACINA-T-1172) when the agent's one-time key pool is
+    /// empty or cannot be read. All secrets in one dispatch wrap to the SAME
+    /// key.
     async fn wrap_task_secrets(
         &self,
         namespace: &TaskNamespace,
@@ -561,15 +575,15 @@ impl FleetExecutor {
         execution_id: &str,
         secret_names: &[String],
         grant: &SecretGrant,
-    ) -> Result<(Vec<WrappedSecret>, Option<String>), String> {
+    ) -> Result<(Vec<WrappedSecret>, Option<String>), SecretWrapError> {
         let Some(factory) = self.secret_resolver_factory.as_ref() else {
-            return Err(format!(
+            return Err(SecretWrapError::Failed(format!(
                 "task references {} secret(s) {:?} but this server has no secret \
                  resolver configured (CLOACINA_SECRET_KEK unset / secrets subsystem \
                  not wired) — refusing to dispatch (no plaintext fallback)",
                 secret_names.len(),
                 secret_names
-            ));
+            )));
         };
         let Some(resolver) = factory
             .resolver_for(
@@ -579,28 +593,77 @@ impl FleetExecutor {
             )
             .await
         else {
-            return Err(format!(
+            return Err(SecretWrapError::Failed(format!(
                 "no secret grants/resolver for tenant '{}' package '{}'",
                 namespace.tenant_id, namespace.package_name
-            ));
+            )));
         };
-        // Consume a ONE-TIME pooled key from the selected agent (D-5). Exhaustion
-        // fails the dispatch cleanly — the server never reuses a key or sends
-        // plaintext. The heartbeat replenish signal refills the pool for next time.
-        let Some(key) = self.agent_registry.consume_secret_key(agent_id) else {
-            return Err(format!(
-                "agent '{}' one-time secret-key pool is exhausted — refusing to \
-                 dispatch secrets (never reuse a key, never send plaintext)",
-                agent_id
-            ));
+        // Consume a ONE-TIME pooled key from the selected agent (D-5), from the
+        // pool every replica shares (CLOACINA-T-1172). An empty pool sends
+        // nothing — the server never reuses a key or sends plaintext — and the
+        // task waits; the heartbeat replenish signal refills the pool.
+        let key = match self.agent_registry.consume_secret_key(agent_id).await {
+            Ok(Some(key)) => key,
+            Ok(None) => {
+                return Err(SecretWrapError::Wait(TaskWaitReason::new(
+                    TaskWaitReason::SECRET_KEYS,
+                    format!(
+                        "agent {agent_id} has no one-time secret key left; the task waits \
+                         for the agent to add keys at its next heartbeat (a key is never \
+                         reused, a secret never sent in plain text)"
+                    ),
+                )));
+            }
+            Err(e) => {
+                return Err(SecretWrapError::Wait(TaskWaitReason::new(
+                    TaskWaitReason::DISPATCH_RETRY,
+                    format!(
+                        "the server could not read the one-time secret keys of agent \
+                         {agent_id} ({e}); it tries again"
+                    ),
+                )));
+            }
         };
-        let pubkey = decode_pool_public_key(&key)
-            .map_err(|e| format!("decode consumed pool public key: {e}"))?;
+        let pubkey = decode_pool_public_key(&key).map_err(|e| {
+            SecretWrapError::Failed(format!("decode consumed pool public key: {e}"))
+        })?;
         let wrapped =
             resolve_and_wrap_secrets(resolver.as_ref(), secret_names, execution_id, &pubkey)
                 .await
-                .map_err(|e| format!("resolve+wrap secrets: {e}"))?;
+                .map_err(|e| SecretWrapError::Failed(format!("resolve+wrap secrets: {e}")))?;
         Ok((wrapped, Some(key.key_id)))
+    }
+
+    /// CLOACINA-T-1172: the chosen agent has no one-time key for the task's
+    /// secrets (or the pool could not be read). Take the placement back and
+    /// put the task back in the queue with its attempt kept, like a wait for
+    /// capacity. The start is not stamped yet, so the task is still `Ready`.
+    async fn defer_for_secret_keys(
+        &self,
+        event: &TaskReadyEvent,
+        why: &TaskWaitReason,
+    ) -> ExecutionResult {
+        if why.code == TaskWaitReason::SECRET_KEYS {
+            metrics::counter!("cloacina_fleet_secret_key_waits_total").increment(1);
+        }
+        if let Err(e) = self
+            .dal
+            .task_execution()
+            .clear_fleet_placement(event.task_execution_id)
+            .await
+        {
+            warn!(
+                task_id = %event.task_execution_id,
+                error = %e,
+                "fleet: could not take the placement back; it ends with the claim"
+            );
+        }
+        info!(
+            task_id = %event.task_execution_id,
+            code = %why.code,
+            "fleet: the task waits: {}", why.message
+        );
+        self.defer_for_capacity(event, why).await
     }
 
     pub fn with_name(mut self, name: impl Into<String>) -> Self {
@@ -1455,7 +1518,12 @@ impl TaskExecutor for FleetExecutor {
                     .await
                 {
                     Ok(pair) => pair,
-                    Err(msg) => {
+                    // CLOACINA-T-1172: no key left on the agent: the task
+                    // waits with its attempt kept; it does not fail the run.
+                    Err(SecretWrapError::Wait(why)) => {
+                        return Ok(self.defer_for_secret_keys(&event, &why).await);
+                    }
+                    Err(SecretWrapError::Failed(msg)) => {
                         return Ok(self
                             .reconcile_error(
                                 &event,
@@ -2623,20 +2691,12 @@ mod tests {
         use cloacina::security::{AgentKeyPool, InMemorySecretResolver, resolve_and_wrap_secrets};
         use std::collections::BTreeMap;
 
-        // Agent mints a 1-key pool; this replica's registry stores the public
-        // entries (CLOACI-T-0916: the pool is replica-local; the roster row
-        // itself lives in the DB and is not touched by the pool paths).
+        // Agent mints a 1-key pool; the server holds the public entries. The
+        // server's pool is the shared table (CLOACINA-T-1172, tested in
+        // `fleet_agent_keys` and `tests::fleet_key_pool`); here the in-memory
+        // `ServerKeyPool` stands in for it, to test the wrap and the unwrap.
         let mut agent_pool = AgentKeyPool::new();
-        let entries = agent_pool.mint(1);
-        let registry = AgentRegistry::new(
-            cloacina::database::Database::new(
-                "postgres://cloacina:cloacina@localhost:15432/cloacina",
-                "cloacina",
-                1,
-            ),
-            std::time::Duration::from_secs(60),
-        );
-        assert_eq!(registry.replenish_secret_keys("a1", entries), 1);
+        let mut server_pool = cloacina::security::ServerKeyPool::from_entries(agent_pool.mint(1));
 
         // The "gated resolver" the factory would return — here an in-memory one
         // holding the resolved plaintext (stands in for SecretStoreResolver).
@@ -2648,9 +2708,7 @@ mod tests {
         )]));
 
         // Server side: consume ONE pooled key, wrap to it.
-        let key = registry
-            .consume_secret_key("a1")
-            .expect("a pooled key to consume");
+        let key = server_pool.consume().expect("a pooled key to consume");
         let pubkey = cloacina::security::decode_pool_public_key(&key).unwrap();
         let wrapped = resolve_and_wrap_secrets(&resolver, &["db".to_string()], "exec-7", &pubkey)
             .await
@@ -2669,8 +2727,8 @@ mod tests {
         );
 
         // One-time: the pool is now exhausted — a second dispatch gets no key
-        // (the executor would fail closed, never reuse/plaintext).
-        assert!(registry.consume_secret_key("a1").is_none());
+        // (the executor makes the task wait, never reuse/plaintext).
+        assert!(server_pool.consume().is_none());
     }
 
     // ── CLOACINA-T-1043: what an agent's refusal does to the task row ────────
@@ -2833,7 +2891,7 @@ mod tests {
                         protocol_version: None,
                         plugin_interface_version: None,
                     },
-                    cloacina::security::ServerKeyPool::new(),
+                    Vec::new(),
                     // CLOACINA-T-1050: the agent's tenant is its key's.
                     &cloacina::security::ownership::Principal {
                         key_id: uuid::Uuid::new_v4(),
@@ -4114,6 +4172,252 @@ mod tests {
                 let after = until_status(&a.dal, &event, "Completed").await;
                 assert_eq!(after.status, "Completed");
                 assert_eq!(packets(&a, &event).await.len(), 1);
+            }
+        }
+
+        // ── CLOACINA-T-1172: the one-time secret keys of the agent ──────────
+
+        mod secret_keys {
+            use super::*;
+            use cloacina::security::{AgentKeyPool, InMemorySecretResolver};
+            use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+            /// Resolves the one secret `db` for any scope that may read it.
+            struct OneSecret;
+
+            #[async_trait]
+            impl FleetSecretResolverFactory for OneSecret {
+                async fn resolver_for(
+                    &self,
+                    _tenant: &str,
+                    _package: &str,
+                    allowed: &BTreeSet<String>,
+                ) -> Option<Arc<dyn cloacina::SecretResolver>> {
+                    if !allowed.contains("db") {
+                        return None;
+                    }
+                    let mut fields = BTreeMap::new();
+                    fields.insert("password".to_string(), "pw-1".to_string());
+                    Some(Arc::new(InMemorySecretResolver::new(HashMap::from([(
+                        "db".to_string(),
+                        fields,
+                    )]))))
+                }
+            }
+
+            /// [`stack`] whose package declares the secret `db`, with an
+            /// executor that resolves it. The task has no retry: a failed
+            /// attempt fails the run. The agent's pool is empty.
+            async fn secret_stack() -> Stack {
+                use cloacina::database::schema::unified::workflow_packages;
+                use diesel::prelude::*;
+
+                let base = stack(RetryPolicy::builder().max_attempts(1).build()).await;
+                let document = serde_json::json!({
+                    "format_version": 1,
+                    "declared_secrets": ["db"],
+                })
+                .to_string();
+                let declared: Result<usize, diesel::result::Error> =
+                    cloacina::interact_on_backend!(base.dal, |conn| {
+                        diesel::update(
+                            workflow_packages::table
+                                .filter(workflow_packages::package_name.eq("full_pkg")),
+                        )
+                        .set(workflow_packages::metadata_document.eq(Some(document)))
+                        .execute(conn)
+                    });
+                assert_eq!(declared.unwrap(), 1);
+
+                let executor = Arc::new(
+                    FleetExecutor::new(
+                        base.dal.clone(),
+                        base.dal.clone(),
+                        Arc::new(AgentRegistry::new(base.db.clone(), Duration::from_secs(60))),
+                        base.coordinator.clone(),
+                        cloacina::delivery::WakeHandle::default(),
+                        TaskResultHandler::new(
+                            base.dal.clone(),
+                            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                            None,
+                        ),
+                        base.runtime.clone(),
+                    )
+                    .with_secret_resolver_factory(Arc::new(OneSecret)),
+                );
+                Stack {
+                    dal: base.dal,
+                    coordinator: base.coordinator,
+                    executor,
+                    db: base.db,
+                    runtime: base.runtime,
+                }
+            }
+
+            /// A `Ready` task on attempt 1 whose run binds the secret `db`.
+            async fn secret_task(dal: &DAL) -> TaskReadyEvent {
+                let mut initial = Context::<serde_json::Value>::new();
+                initial
+                    .insert("__cloacina_secret_refs__", serde_json::json!({"db": "db"}))
+                    .unwrap();
+                let context_id = dal.context().create(&initial).await.unwrap();
+                let workflow_id = dal
+                    .workflow_execution()
+                    .create(NewWorkflowExecution {
+                        workflow_name: "full_wf".into(),
+                        workflow_version: "1.0.0".into(),
+                        status: "Pending".into(),
+                        context_id,
+                    })
+                    .await
+                    .unwrap()
+                    .id;
+                let task_id = dal
+                    .task_execution()
+                    .create(NewTaskExecution {
+                        workflow_execution_id: workflow_id,
+                        task_name: TASK.into(),
+                        status: "Ready".into(),
+                        attempt: 1,
+                        max_attempts: 1,
+                        trigger_rules: r#"{"type":"Always"}"#.into(),
+                        task_configuration: "{}".into(),
+                    })
+                    .await
+                    .unwrap()
+                    .id;
+                TaskReadyEvent::new(task_id, workflow_id, TASK.to_string(), 1)
+            }
+
+            /// The agent has no key left: the task waits with its attempt
+            /// kept and the reason `secret_keys`, and nothing is sent. Before,
+            /// the attempt failed ("pool is exhausted") and so did the run.
+            #[tokio::test]
+            async fn a_task_whose_agent_has_no_key_waits_with_its_attempt() {
+                let stack = secret_stack().await;
+                let event = secret_task(&stack.dal).await;
+
+                stack
+                    .executor
+                    .execute(event.clone())
+                    .await
+                    .expect("the dispatch returns");
+
+                let after = row(&stack.dal, &event).await;
+                assert_eq!(after.status, "Ready", "the task waits; it did not fail");
+                assert_eq!(after.attempt, 1, "a wait for a key uses no attempt");
+                assert_eq!(after.last_error, None, "a wait is not an error");
+                assert_eq!(after.claimed_by, None, "the claim is released");
+                assert_eq!(after.started_at, None);
+                assert_eq!(
+                    after.wait_reason.as_deref(),
+                    Some(TaskWaitReason::SECRET_KEYS)
+                );
+                assert!(
+                    after
+                        .wait_message
+                        .as_deref()
+                        .is_some_and(|m| m.contains(AGENT)),
+                    "{:?}",
+                    after.wait_message
+                );
+                assert!(
+                    after.retry_at.is_some_and(|at| at.0 > chrono::Utc::now()),
+                    "the next dispatch try is delayed"
+                );
+                let recipient = format!("{}{}", AGENT_RECIPIENT_PREFIX, AGENT);
+                assert!(
+                    stack
+                        .dal
+                        .delivery_outbox()
+                        .list_open_for_recipient(&recipient, 10)
+                        .await
+                        .unwrap()
+                        .is_empty(),
+                    "no work packet is sent without its secrets"
+                );
+                // The placement is taken back: the agent's slot is free.
+                assert!(
+                    stack
+                        .dal
+                        .task_execution()
+                        .fleet_placements()
+                        .await
+                        .unwrap()
+                        .is_empty()
+                );
+            }
+
+            /// The agent posts keys through another replica; the next try
+            /// takes one, wraps the secret to it and the task completes on
+            /// attempt 1. The key is gone from the pool.
+            #[tokio::test]
+            async fn a_key_posted_through_another_replica_serves_the_next_try() {
+                let stack = secret_stack().await;
+                let event = secret_task(&stack.dal).await;
+                stack
+                    .executor
+                    .execute(event.clone())
+                    .await
+                    .expect("the dispatch returns");
+                assert_eq!(row(&stack.dal, &event).await.status, "Ready");
+
+                let mut agent_pool = AgentKeyPool::new();
+                let other_replica = AgentRegistry::new(stack.db.clone(), Duration::from_secs(60));
+                assert_eq!(
+                    other_replica
+                        .replenish_secret_keys(AGENT, agent_pool.mint(1))
+                        .await
+                        .unwrap(),
+                    1
+                );
+
+                let executor = stack.executor.clone();
+                let dispatched = event.clone();
+                let run = tokio::spawn(async move { executor.execute(dispatched).await });
+                let recipient = format!("{}{}", AGENT_RECIPIENT_PREFIX, AGENT);
+                let mut packet = None;
+                for _ in 0..400 {
+                    let open = stack
+                        .dal
+                        .delivery_outbox()
+                        .list_open_for_recipient(&recipient, 10)
+                        .await
+                        .unwrap_or_default();
+                    if let Some(push) = open.into_iter().next() {
+                        packet = Some(serde_json::from_slice::<WorkPacket>(&push.payload).unwrap());
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let packet = packet.expect("the work packet is sent");
+                let key_id = packet.secret_key_id.clone().expect("a key is named");
+                assert_eq!(packet.wrapped_secrets.len(), 1);
+                assert!(!packet.wrapped_secrets[0].ciphertext_b64.contains("pw-1"));
+                assert!(
+                    agent_pool.take(&key_id).is_some(),
+                    "the secret is wrapped to the agent's key"
+                );
+                assert_eq!(
+                    stack.dal.fleet_agent_keys().count(AGENT).await.unwrap(),
+                    0,
+                    "the key is used once"
+                );
+
+                agent_reports(
+                    &stack,
+                    &event,
+                    0,
+                    AgentOutcome::Success {
+                        context: serde_json::json!({}),
+                    },
+                )
+                .await;
+                run.await.unwrap().expect("the dispatch returns a result");
+                let after = row(&stack.dal, &event).await;
+                assert_eq!(after.status, "Completed");
+                assert_eq!(after.attempt, 1);
             }
         }
     }
