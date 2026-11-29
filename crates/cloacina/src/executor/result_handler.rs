@@ -91,6 +91,7 @@ use crate::error::ExecutorError;
 use crate::executor::context_size::{ContextKind, ContextSizeLimits, check_context_size};
 use crate::executor::types::ClaimedTask;
 use crate::retry::{RetryCondition, RetryPolicy};
+use cloacina_workflow::TASK_ATTEMPT_KEY;
 
 /// Bounded `reason` value of `cloacina_tasks_total` for a failed or retried
 /// task.
@@ -245,6 +246,13 @@ impl TaskResultHandler {
         // way. Over the hard limit the result becomes a failure: the context
         // is not saved, and the retry decision below refuses a retry.
         let mut context_size_bytes: Option<u64> = None;
+        // CLOACINA-T-1174: the attempt number is for this attempt only. It is
+        // removed before the context is measured and saved, so no later task
+        // and no run output sees it.
+        let outcome = outcome.map(|mut result_context| {
+            result_context.remove(TASK_ATTEMPT_KEY);
+            result_context
+        });
         let outcome = match outcome {
             Ok(result_context) => match check_context_size(
                 &self.context_limits,

@@ -148,6 +148,22 @@ Data flows between tasks through two main mechanisms:
    - Later dependencies override earlier ones
    - Implemented through the DependencyLoader's "latest wins" strategy
 
+### The Attempt Number
+
+The executor writes one key of its own into each input context:
+`task_attempt` (`cloacina_workflow::TASK_ATTEMPT_KEY`), the attempt number of
+the task that runs, `1` for the first run and `2` for the first retry. It
+writes it after the merge above, so it replaces any value an upstream task or
+the caller left under that key. The in-process executor and the fleet
+executor build the input context with the same code, so a task reads the same
+number in process and on an agent; on an agent it travels in the work packet.
+
+The key is read-only for the task. The executor removes it from the context
+the task returns, before the size check and the save, so the saved context of
+a task and the output of a run never hold it, and a later task never sees
+the attempt of an earlier one. Read it with `context.attempt()` in Rust
+(`Option<u32>`) and `context.attempt` in Python.
+
 ### Context Merge Algorithm
 
 When multiple upstream tasks feed into a single task (a "reduce" in the topology), their contexts are merged using a "latest wins" strategy:

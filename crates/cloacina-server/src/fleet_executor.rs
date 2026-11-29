@@ -2949,6 +2949,21 @@ mod tests {
             outcome: AgentOutcome,
             output: Option<cloacina::fleet::AttemptOutput>,
         ) -> i64 {
+            agent_reports_on_attempt(stack, event, after, outcome, output, 1)
+                .await
+                .0
+        }
+
+        /// [`agent_reports_with_output`] for a packet of `attempt`. Returns
+        /// the id of the outbox row and the packet (CLOACINA-T-1174).
+        async fn agent_reports_on_attempt(
+            stack: &Stack,
+            event: &TaskReadyEvent,
+            after: i64,
+            outcome: AgentOutcome,
+            output: Option<cloacina::fleet::AttemptOutput>,
+            attempt: i32,
+        ) -> (i64, WorkPacket) {
             let recipient = format!("{}{}", AGENT_RECIPIENT_PREFIX, AGENT);
             let mut found = None;
             for _ in 0..400 {
@@ -2972,7 +2987,10 @@ mod tests {
                 packet.task_execution_id,
                 event.task_execution_id.0.to_string()
             );
-            assert_eq!(packet.attempt, 1, "each dispatch is of attempt 1");
+            assert_eq!(
+                packet.attempt, attempt,
+                "the dispatch is of attempt {attempt}"
+            );
             // CLOACINA-T-1091: the packet tells the agent how much output to
             // keep.
             assert_eq!(
@@ -3014,7 +3032,7 @@ mod tests {
                 Ok(crate::fleet_coordinator::Accepted::Local),
                 "the executor waits for this report"
             );
-            push.id
+            (push.id, packet)
         }
 
         fn refused(reason: RefusalReason) -> AgentOutcome {
@@ -3467,6 +3485,79 @@ mod tests {
                     .last_error
                     .is_some_and(|e| e.contains("agent refused (RuntimeLoadFailed)"))
             );
+        }
+
+        // ── CLOACINA-T-1174: the attempt number in the work packet ───────────
+
+        /// The packet of attempt 1 carries 1 in the context, the packet of the
+        /// retry carries 2, and the saved result has no attempt number, even
+        /// when the agent's context returns one.
+        #[tokio::test]
+        async fn the_work_packet_carries_the_attempt_and_the_saved_result_does_not() {
+            use cloacina::TASK_ATTEMPT_KEY;
+
+            let stack = stack(policy(3, RetryCondition::AllErrors)).await;
+            let event = waiting_task(&stack.dal).await;
+
+            let executor = stack.executor.clone();
+            let dispatched = event.clone();
+            let run = tokio::spawn(async move { executor.execute(dispatched).await });
+            let (first, packet) = agent_reports_on_attempt(
+                &stack,
+                &event,
+                0,
+                AgentOutcome::Failure {
+                    message: "planned failure of attempt 1".into(),
+                    classification: cloacina::fleet::FailureClassification::TaskError,
+                },
+                None,
+                1,
+            )
+            .await;
+            run.await.unwrap().expect("the dispatch returns a result");
+            assert_eq!(packet.context[TASK_ATTEMPT_KEY], serde_json::json!(1));
+            let after = row(&stack.dal, &event).await;
+            assert_eq!(after.status, "Ready");
+            assert_eq!(after.attempt, 2);
+
+            let retry = TaskReadyEvent::new(
+                event.task_execution_id,
+                event.workflow_execution_id,
+                TASK.to_string(),
+                after.attempt,
+            );
+            let executor = stack.executor.clone();
+            let dispatched = retry.clone();
+            let run = tokio::spawn(async move { executor.execute(dispatched).await });
+            let (_, packet) = agent_reports_on_attempt(
+                &stack,
+                &retry,
+                first,
+                AgentOutcome::Success {
+                    context: serde_json::json!({"done": true, TASK_ATTEMPT_KEY: 2}),
+                },
+                None,
+                2,
+            )
+            .await;
+            run.await.unwrap().expect("the dispatch returns a result");
+            assert_eq!(packet.context[TASK_ATTEMPT_KEY], serde_json::json!(2));
+            assert_eq!(row(&stack.dal, &event).await.status, "Completed");
+
+            let metadata = stack
+                .dal
+                .task_execution_metadata()
+                .get_by_task_execution(event.task_execution_id)
+                .await
+                .unwrap();
+            let saved = stack
+                .dal
+                .context()
+                .read::<serde_json::Value>(metadata.context_id.expect("a saved context"))
+                .await
+                .unwrap();
+            assert_eq!(saved.get("done"), Some(&serde_json::json!(true)));
+            assert!(saved.get(TASK_ATTEMPT_KEY).is_none(), "{:?}", saved.data());
         }
 
         // ── CLOACINA-T-1137: the dependency context of the pinned version ───

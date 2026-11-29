@@ -394,6 +394,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A task reads its attempt number** (CLOACINA-T-1174). The executor writes
+  the attempt of the task that runs into its input context under the reserved
+  key `task_attempt`: 1 for the first run, 2 for the first retry. It does so in
+  process and on an agent, where the number travels in the work packet, so a
+  retry on another agent reads the next number. Rust reads it with
+  `context.attempt()`, Python with `context.attempt`. The executor removes the
+  key from the context a task returns, so it is not saved and a later task
+  does not see it. A team whose own code uses the key `task_attempt` loses
+  that value: the executor's number replaces it on the way in and drops it on
+  the way out. The behaviour suite's `standing_flaky` fixture now fails
+  `wobble` on attempt 1 only, in place of a note in its temporary folder.
 - **A waiting task says why** (CLOACINA-T-1148). While the agent fleet puts
   a task off, its row in `GET .../executions/{id}/tasks` has `wait_reason`,
   a code and a message (for example `no_capacity`, `no_agent`,
