@@ -349,6 +349,16 @@ agent **dead** after `--agent-liveness-misses` consecutive missed beats
 `delivery_outbox` row addressed to the dead agent is re-targeted to a live agent
 in the same tenant and reset to `pending`, so the relay re-pushes it.
 
+The sweep reads only the time of the last heartbeat. While Postgres is away the
+server can record no heartbeat, so the first sweep after it comes back can
+evict agents that are alive. An evicted agent learns it from its next
+heartbeat: the server answers `404 agent_not_registered`. The agent then logs
+one warning, closes its delivery socket and registers again under the same id,
+with the reconnect backoff (1 s, doubling to 30 s; it starts again at 1 s when
+the lost session had a heartbeat the server took). Its tasks in flight run on
+and report under that id. A `500` on a heartbeat is not a lost session: the
+agent keeps the session and tries again at the next beat.
+
 A live agent keeps its packets. Each heartbeat names the packets the agent has
 in work, and the server renews the lease of those rows, so the delivery sweeper
 does not push a packet again while its agent still works on it. A packet that

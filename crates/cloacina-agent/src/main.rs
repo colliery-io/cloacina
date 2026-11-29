@@ -694,6 +694,18 @@ async fn run(args: Args) -> Result<()> {
                 backoff = RECONNECT_BACKOFF_MIN;
                 tokio::time::sleep(RECONNECT_BACKOFF_MIN).await;
             }
+            // CLOACINA-T-1176: the server lost the session (the heartbeat
+            // logged why). Register again with the backoff. It starts again
+            // from the minimum when the server took a heartbeat of the lost
+            // session; a 404 on every heartbeat (a proxy, a wrong URL) makes
+            // it grow.
+            Err(e) if session_lost(&e).is_some() => {
+                if session_lost(&e).is_some_and(|lost| lost.taken_before) {
+                    backoff = RECONNECT_BACKOFF_MIN;
+                }
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(RECONNECT_BACKOFF_MAX);
+            }
             // CLOACINA-T-1086: the server does not accept this agent's
             // release. Its message names both releases. Try again slowly.
             Err(e) if is_version_refusal(&e) => {
@@ -721,8 +733,9 @@ async fn run(args: Args) -> Result<()> {
 }
 
 /// One register→connect→serve session. Returns `Ok(())` once a live WS session
-/// has ended (caller reconnects immediately) and `Err` if the session could not
-/// be established (caller backs off). The per-session heartbeat task is aborted
+/// has ended (caller reconnects immediately), [`SessionLost`] when a heartbeat
+/// finds that the server no longer knows the session (CLOACINA-T-1176), and
+/// `Err` if the session could not be established (caller backs off). The per-session heartbeat task is aborted
 /// on every exit path so it never outlives its registration.
 #[allow(clippy::too_many_arguments)]
 async fn connect_and_serve(
@@ -816,7 +829,7 @@ async fn connect_and_serve(
     //       key-pool top-up: each heartbeat response may ask the agent to
     //       replenish, and the loop proactively tops up when the local pool runs
     //       low.
-    let heartbeat = spawn_heartbeat_loop(
+    let mut heartbeat = spawn_heartbeat_loop(
         http.clone(),
         server_base.to_string(),
         args.api_key.clone(),
@@ -854,8 +867,20 @@ async fn connect_and_serve(
             key_pool.clone(),
         )
         .await
-    }
-    .await;
+    };
+
+    // CLOACINA-T-1176: the session also ends when the heartbeat finds that
+    // the server lost it. The socket can stay open then (its replica keeps
+    // it), so the socket alone would never end the session.
+    let session = tokio::select! {
+        result = session => result,
+        ended = &mut heartbeat => match ended {
+            Ok(HeartbeatEnd::SessionLost { taken_before }) => {
+                Err(anyhow::Error::new(SessionLost { taken_before }))
+            }
+            Err(e) => Err(anyhow!("heartbeat task ended: {e}")),
+        },
+    };
 
     heartbeat.abort();
     if let Some(task) = expiry_warning {
@@ -1080,6 +1105,35 @@ async fn post_result<R: PacketReport>(
     }
 }
 
+/// Why the heartbeat task of a session ended (CLOACINA-T-1176).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeartbeatEnd {
+    /// The server answered 404: it has no row for this agent.
+    SessionLost {
+        /// The server took a heartbeat of this session before.
+        taken_before: bool,
+    },
+}
+
+/// The error of a session that the server lost (CLOACINA-T-1176).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SessionLost {
+    /// The server took a heartbeat of this session before.
+    taken_before: bool,
+}
+
+impl std::fmt::Display for SessionLost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the server does not know this agent's session")
+    }
+}
+
+impl std::error::Error for SessionLost {}
+
+fn session_lost(err: &anyhow::Error) -> Option<SessionLost> {
+    err.downcast_ref::<SessionLost>().copied()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_heartbeat_loop(
     http: reqwest::Client,
@@ -1090,10 +1144,12 @@ fn spawn_heartbeat_loop(
     in_flight: Arc<AtomicU32>,
     interval: Duration,
     key_pool: Arc<AsyncMutex<AgentKeyPool>>,
-) -> tokio::task::JoinHandle<()> {
+) -> tokio::task::JoinHandle<HeartbeatEnd> {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let url = format!("{}/v1/agent/heartbeat", server);
+        let mut taken_before = false;
         loop {
             ticker.tick().await;
             let n = in_flight.load(Ordering::SeqCst);
@@ -1114,7 +1170,7 @@ fn spawn_heartbeat_loop(
                 worker_counts: warm.take_counts(),
             };
             let sent = http
-                .post(format!("{}/v1/agent/heartbeat", server))
+                .post(&url)
                 .bearer_auth(&api_key)
                 .json(&body)
                 .send()
@@ -1127,6 +1183,7 @@ fn spawn_heartbeat_loop(
             match sent {
                 Ok(resp) if resp.status().is_success() => {
                     debug!(in_flight = n, "heartbeat ok");
+                    taken_before = true;
                     // CLOACI-T-0861 / D-5 — honor the server's replenish signal AND
                     // proactively top up when the local pool runs low.
                     let requested = resp
@@ -1138,6 +1195,25 @@ fn spawn_heartbeat_loop(
                     if requested > 0 || local <= KEY_POOL_LOW_WATER {
                         maybe_replenish_keys(&http, &server, &api_key, &agent_id, &key_pool).await;
                     }
+                }
+                // CLOACINA-T-1176: 404 is the server's answer for an agent it
+                // has no row for (evicted by the liveness sweep, for example
+                // after a Postgres outage). The session is lost: end it, so
+                // the reconnect loop registers again. Another status (a 500
+                // while Postgres is away) keeps the session.
+                Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
+                    let text = resp.text().await.unwrap_or_default();
+                    let code = serde_json::from_str::<serde_json::Value>(&text)
+                        .ok()
+                        .and_then(|v| v.get("code").and_then(|c| c.as_str()).map(String::from));
+                    warn!(
+                        url = %url,
+                        agent_id = %agent_id,
+                        code = code.as_deref().unwrap_or("none"),
+                        "heartbeat 404: the server does not know this agent's session; \
+                         closing the session and registering again"
+                    );
+                    break HeartbeatEnd::SessionLost { taken_before };
                 }
                 Ok(resp) => warn!(status = %resp.status(), "heartbeat non-success"),
                 Err(e) => warn!(error = %e, "heartbeat request failed"),
@@ -4918,5 +4994,280 @@ mod tests {
             parse_args(&["--max-unpacked-bytes", "1073741824"]).max_unpacked_bytes,
             1_073_741_824
         );
+    }
+
+    // ── CLOACINA-T-1176: a heartbeat answered 404 starts a new session ───
+
+    /// Read one HTTP request: the head and the body the head announces.
+    async fn read_request(sock: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while let Ok(read) = sock.read(&mut chunk).await {
+            if read == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..read]);
+            let text = String::from_utf8_lossy(&buf).to_ascii_lowercase();
+            if let Some(head_end) = text.find("\r\n\r\n") {
+                let want = text
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if buf.len() >= head_end + 4 + want {
+                    break;
+                }
+            }
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    }
+
+    /// A stand-in server for whole sessions. It takes a register (and
+    /// records its body), gives a socket ticket, holds the delivery socket
+    /// open until the agent closes it, and answers the first `lost_beats`
+    /// heartbeats with the server's 404 for an unknown agent, then 200.
+    struct SessionServer {
+        url: String,
+        registers: Arc<std::sync::Mutex<Vec<String>>>,
+        heartbeats: Arc<AtomicU32>,
+        sockets_closed: Arc<AtomicU32>,
+    }
+
+    async fn session_server(lost_beats: u32) -> SessionServer {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let registers = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heartbeats = Arc::new(AtomicU32::new(0));
+        let sockets_closed = Arc::new(AtomicU32::new(0));
+        let (regs, beats, closed) = (
+            registers.clone(),
+            heartbeats.clone(),
+            sockets_closed.clone(),
+        );
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let (regs, beats, closed) = (regs.clone(), beats.clone(), closed.clone());
+                tokio::spawn(async move {
+                    // The delivery socket is the one GET.
+                    let mut first = [0u8; 4];
+                    loop {
+                        match sock.peek(&mut first).await {
+                            Ok(n) if n >= 4 => break,
+                            Ok(0) | Err(_) => return,
+                            Ok(_) => tokio::task::yield_now().await,
+                        }
+                    }
+                    if &first == b"GET " {
+                        let Ok(mut ws) = tokio_tungstenite::accept_async(sock).await else {
+                            return;
+                        };
+                        while let Some(Ok(_)) = ws.next().await {}
+                        closed.fetch_add(1, Ordering::SeqCst);
+                        return;
+                    }
+                    let request = read_request(&mut sock).await;
+                    let path = request.split_whitespace().nth(1).unwrap_or("").to_string();
+                    let (status, body) = match path.as_str() {
+                        "/v1/agent/register" => {
+                            regs.lock().unwrap().push(request.clone());
+                            (
+                                200,
+                                serde_json::json!({
+                                    "protocol_version": AGENT_PROTOCOL_VERSION,
+                                    "agent_id": "agent-1176",
+                                    "heartbeat_interval_seconds": 1,
+                                })
+                                .to_string(),
+                            )
+                        }
+                        "/v1/auth/ws-ticket" => (200, r#"{"ticket":"t"}"#.to_string()),
+                        "/v1/agent/heartbeat" => {
+                            if beats.fetch_add(1, Ordering::SeqCst) < lost_beats {
+                                (
+                                    404,
+                                    r#"{"error":"agent not registered: agent-1176 (re-register)","code":"agent_not_registered"}"#
+                                        .to_string(),
+                                )
+                            } else {
+                                (
+                                    200,
+                                    serde_json::json!({
+                                        "protocol_version": AGENT_PROTOCOL_VERSION,
+                                        "replenish_keys": 0,
+                                    })
+                                    .to_string(),
+                                )
+                            }
+                        }
+                        _ => (
+                            200,
+                            serde_json::json!({
+                                "protocol_version": AGENT_PROTOCOL_VERSION,
+                                "accepted": 0,
+                            })
+                            .to_string(),
+                        ),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n\
+                         content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+        SessionServer {
+            url,
+            registers,
+            heartbeats,
+            sockets_closed,
+        }
+    }
+
+    fn heartbeat_task(server: String) -> tokio::task::JoinHandle<HeartbeatEnd> {
+        spawn_heartbeat_loop(
+            reqwest::Client::new(),
+            server,
+            "key".into(),
+            "agent-a".into(),
+            1,
+            Arc::new(AtomicU32::new(0)),
+            Duration::from_millis(20),
+            empty_key_pool(),
+        )
+    }
+
+    /// The server answers 404 when it has no row for the agent: the
+    /// heartbeat task stops and says the session is lost.
+    #[tokio::test]
+    async fn a_heartbeat_answered_404_ends_the_heartbeat_task() {
+        let (server, hits) = result_server(vec![404]).await;
+        let ended = tokio::time::timeout(Duration::from_secs(3), heartbeat_task(server)).await;
+        assert!(
+            ended.is_ok(),
+            "the task still sends heartbeats after {} answers of 404",
+            hits.load(Ordering::SeqCst)
+        );
+        assert_eq!(
+            ended.unwrap().expect("the task does not panic"),
+            HeartbeatEnd::SessionLost {
+                taken_before: false
+            }
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "one heartbeat, then it stops"
+        );
+    }
+
+    /// A heartbeat taken before the 404 is reported, so the reconnect loop
+    /// starts its backoff from the minimum.
+    #[tokio::test]
+    async fn a_404_after_taken_heartbeats_says_so() {
+        let (server, _hits) = result_server(vec![200, 200, 404]).await;
+        let ended = tokio::time::timeout(Duration::from_secs(3), heartbeat_task(server))
+            .await
+            .expect("the task ends")
+            .expect("the task does not panic");
+        assert_eq!(ended, HeartbeatEnd::SessionLost { taken_before: true });
+    }
+
+    /// A 500 (Postgres away) is not a lost session: the task goes on.
+    #[tokio::test]
+    async fn a_heartbeat_answered_500_does_not_end_the_session() {
+        let (server, hits) = result_server(vec![500]).await;
+        let task = heartbeat_task(server);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!task.is_finished(), "a 500 must not end the session");
+        assert!(hits.load(Ordering::SeqCst) >= 2);
+        task.abort();
+    }
+
+    /// The case of the standing run: the delivery socket stays open and the
+    /// heartbeat gets 404. The session ends, the socket is closed, and the
+    /// next session registers again under the same agent id and stays up.
+    #[tokio::test]
+    async fn a_session_lost_by_the_server_ends_and_the_agent_registers_again() {
+        let server = session_server(1).await;
+        let args = Args::try_parse_from([
+            "cloacina-agent",
+            "--server",
+            server.url.as_str(),
+            "--api-key",
+            "key",
+        ])
+        .expect("arguments parse");
+        let http = reqwest::Client::new();
+        let in_flight = Arc::new(AtomicU32::new(0));
+        let cache = Arc::new(tempdir());
+        let pool = empty_key_pool();
+        let mut agent_id = None;
+
+        let first = tokio::time::timeout(
+            Duration::from_secs(5),
+            connect_and_serve(
+                &args,
+                &mut agent_id,
+                &http,
+                None,
+                &server.url,
+                "any-triple",
+                in_flight.clone(),
+                cache.clone(),
+                pool.clone(),
+            ),
+        )
+        .await
+        .expect("the session ends when the server has lost it");
+        let err = first.expect_err("a lost session is an error");
+        assert_eq!(
+            session_lost(&err),
+            Some(SessionLost {
+                taken_before: false
+            }),
+            "{err:#}"
+        );
+        assert_eq!(agent_id.as_deref(), Some("agent-1176"));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            server.sockets_closed.load(Ordering::SeqCst),
+            1,
+            "the socket of the lost session is closed"
+        );
+
+        // The next session: a new register under the same id; its heartbeat
+        // is taken, and the session stays up.
+        let second = tokio::time::timeout(
+            Duration::from_millis(1500),
+            connect_and_serve(
+                &args,
+                &mut agent_id,
+                &http,
+                None,
+                &server.url,
+                "any-triple",
+                in_flight,
+                cache,
+                pool,
+            ),
+        )
+        .await;
+        assert!(second.is_err(), "the new session stays up: {second:?}");
+        let registers = server.registers.lock().unwrap().clone();
+        assert_eq!(registers.len(), 2, "the agent registers again");
+        assert!(
+            registers[1].contains("\"agent_id\":\"agent-1176\""),
+            "the same id: {}",
+            registers[1]
+        );
+        assert!(server.heartbeats.load(Ordering::SeqCst) >= 2);
     }
 }
