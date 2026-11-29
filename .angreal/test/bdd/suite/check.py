@@ -15,8 +15,16 @@ and a JSON file, served on localhost.
       "kubeconfig": "/path/to/kubeconfig",
       "namespace": "cloacina-bdd-standing",
       "alerts_url": "http://127.0.0.1:18090/alerts",
-      "metrics_url": "http://127.0.0.1:19090/metrics"
+      "metrics_url": "http://127.0.0.1:19090/metrics",
+      "admin_keys": {"team_a": "...", "team_b": "...", "team_c": "..."},
+      "agent_keys": {"team_a": "...", "team_b": "...", "team_c": "..."}
     }
+
+`admin_keys` and `agent_keys` (each tenant's `admin` key and an `agent` key
+of the tenant that no agent uses) are optional: with them the checker tries
+each tenant's keys on each other tenant's routes on every pass, the tenant
+wall of the chapter "tenants" (CLOACINA-T-1113, `tenant_wall.py`). Without
+them the rules of the wall cannot judge.
 
 `kubeconfig` and `namespace` are optional: with them the checker also reads
 the pods' output with `kubectl logs` (the marks the tasks print, and the
@@ -49,9 +57,9 @@ if __package__ in (None, ""):
     # Run as a script: make the `suite` package importable, whatever the
     # current folder and whatever isolation flag Python was started with.
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from suite import engine, promises, report, rules, sources, workload
+    from suite import engine, promises, report, rules, sources, tenant_wall, workload
 else:
-    from . import engine, promises, report, rules, sources, workload
+    from . import engine, promises, report, rules, sources, tenant_wall, workload
 
 DEFAULT_OUT = "bdd-standing-report"
 DEFAULT_PORT = 8377
@@ -144,6 +152,18 @@ def channels(args):
             args.metrics_url or config.get("metrics_url"))
 
 
+def wall_keys(args):
+    """Each tenant's admin key and agent key for the tenant wall, from the
+    config file. Empty when the file has none."""
+    config = _read_json(args.config, "the config file") if args.config else {}
+    admin_keys = config.get("admin_keys") or {}
+    agent_keys = config.get("agent_keys") or {}
+    for name, keys in (("admin_keys", admin_keys), ("agent_keys", agent_keys)):
+        if not isinstance(keys, dict) or not all(isinstance(v, str) and v for v in keys.values()):
+            raise SystemExit(f"`{name}` in the config file must map a tenant to a key")
+    return admin_keys, agent_keys
+
+
 def list_rules(registry):
     lines = []
     judged = set()
@@ -215,6 +235,13 @@ def main(argv=None):
     elif registry.log_needs:
         print("warning: no kubeconfig; the rules that read the pods' output cannot judge",
               file=sys.stderr)
+    admin_keys, agent_keys = wall_keys(args)
+    wall = None
+    if admin_keys or agent_keys:
+        wall = tenant_wall.Wall(server, keys, admin_keys, agent_keys, out)
+    else:
+        print("warning: no admin_keys and agent_keys; the rules of the tenant wall cannot judge",
+              file=sys.stderr)
 
     served = None
     if args.port and not args.once:
@@ -227,7 +254,8 @@ def main(argv=None):
         while True:
             started = time.time()
             data = sources.collect(registry, api, database, keys, disturbances_path=disturbances,
-                                   logs=logs, alerts_url=alerts_url, metrics_url=metrics_url)
+                                   logs=logs, alerts_url=alerts_url, metrics_url=metrics_url,
+                                   wall=wall)
             if args.record:
                 sources.write_snapshot(os.path.join(out, "snapshots"), data)
             made = one_pass(registry, ledger, data, out, args.interval)

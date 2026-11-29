@@ -310,6 +310,16 @@ class Snapshot:
         return [(labels, value) for metric, labels, value in parse_metrics(entry.get("text") or "")
                 if metric == name]
 
+    def wall(self):
+        """What the checker's own calls across tenants answered
+        (`tenant_wall.py`, CLOACINA-T-1113)."""
+        entry = self.data.get("tenant_wall")
+        if entry is None:
+            raise Missing("the tenant wall was not tried in this pass")
+        if entry.get("error"):
+            raise Missing(f"the tenant wall was not tried: {entry['error']}")
+        return entry
+
     def windows(self, kind=None):
         return [w for w in self._windows if kind is None or w.kind == kind]
 

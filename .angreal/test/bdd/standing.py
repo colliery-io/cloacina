@@ -407,6 +407,7 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
 
         print(f"\n--- the tenants ({', '.join(workload.TENANTS)}), their agents, keys and compilers ---\n")
         world.chart_compilers = chart_actuator
+        world.agent_image = agent_ref
         world.provision_workload_tenants(compiler_ref, agent_ref=None if chart_actuator else agent_ref)
 
         print("\n--- build cloacinactl (host) ---\n")

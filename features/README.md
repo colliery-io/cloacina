@@ -10,6 +10,7 @@ deployment of server, compilers and agents.
 | `publishing/` | A team publishes its own jobs to a shared orchestrator (CLOACINA-T-1026) | `angreal test bdd publish`, or `angreal test bdd standing --chapter publishing` |
 | `operations/` | Alerts, the audit record, the backlog and the lag, retention, a server log with no task output (CLOACINA-T-1115) | `angreal test bdd standing --chapter operations` |
 | `standing/` | The standing workload of several teams (CLOACINA-T-1107) | `angreal test bdd standing` |
+| `tenants/` | A key or a task of one team reaches nothing of another: keys, agent routes, secrets, the agent's credentials, signing, network policies (CLOACINA-T-1113) | `angreal test bdd standing --chart-actuator --chapter tenants` |
 | `tenant_code/` | Tenant code runs only on the tenant's agents and in its compiler: one scenario for each claim of CLOACINA-A-0019 (CLOACINA-T-1079) | `angreal test bdd standing --chart-actuator --chapter tenant_code` |
 | `failure/` | An agent dies, the server restarts, Postgres goes away, and work survives (CLOACINA-T-1112) | `angreal test bdd standing --chapter failure` |
 | `run_once/` | A task runs one time: a long task, a task with no free agent, a task whose result reaches the other server replica (CLOACINA-T-1110) | `angreal test bdd standing --chapter run_once` |
@@ -24,6 +25,12 @@ The `capacity` scenario of a pool at its max needs `--chart-actuator`: the
 autoscaler writes the wait reason `pool_at_max`, and it runs only with the
 server's actuator. Without it the scenario fails at its first step with that
 reason.
+
+The `tenants` chapter publishes a signed ledger job to team A, adds one
+trusted signing key to team A and one to team B on each run, and starts
+short pods in the deployment's namespace and in team A's agent namespace to
+try the network policies. Its last scenario needs `--chart-actuator`: the
+compilers that the driver applies itself have no NetworkPolicy.
 
 The `failure` chapter makes its own disturbances through the runner of the
 disturbance schedule, so it acts on the suite's own cluster only. Its

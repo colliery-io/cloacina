@@ -1,0 +1,18 @@
+# Fixture of the behaviour suite's standing workload (CLOACINA-T-1113,
+# features/tenants/tenants.feature): a task that reports what it can reach of
+# another tenant, of its own tenant's undeclared secrets and of its agent's
+# credentials. It reports names, counts and status codes only, never a secret
+# value, a key or a file's content. The self-driving workflow starts it.
+[package]
+name = "standing-probe-py"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "standing_probe"
+language = "python"
+description = "behaviour suite fixture: a task that reports what it can reach of another tenant"
+author = "behaviour-suite"
+entry_module = "standing_probe.tasks"

@@ -50,7 +50,7 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(registry.problems(), [])
         self.assertEqual(rules.chapter_modules(),
                          ["capacity", "failure", "operations", "publishing", "run_once", "schedules",
-                          "standing", "tenant_code"])
+                          "standing", "tenant_code", "tenants"])
         ids = sorted(rule.id for rule in registry.rules)
         self.assertEqual(ids, ["capacity.fits_in_flight", "capacity.held_back_reasons",
                                "capacity.held_work_runs",
@@ -69,7 +69,10 @@ class RegistryTest(unittest.TestCase):
                                "schedules.interval", "schedules.on_time",
                                "standing.agents", "standing.schedules",
                                "standing.self_driving", "tenant_code.build_role_reach",
-                               "tenant_code.tenant_pool_role"])
+                               "tenant_code.tenant_pool_role", "tenants.ack_refused",
+                               "tenants.agent_credentials", "tenants.agent_routes",
+                               "tenants.declared_secrets", "tenants.key_matrix",
+                               "tenants.probe_reach"])
 
     def test_each_rule_names_its_sources(self):
         registry = rules.load()
@@ -306,6 +309,8 @@ class SourcesAwayTest(unittest.TestCase):
                                for name in data["admin"]["db"]}
         for tenant in data["tenants"].values():
             tenant["db"] = {name: {"error": "psql: connection refused"} for name in tenant["db"]}
+        # The tenant wall reads the agents and the rows from the database first.
+        data["tenant_wall"] = {"error": "the agents query failed: psql: connection refused"}
         for rule_id, verdict in judge(data).items():
             self.assertEqual(verdict.state, engine.UNKNOWN, rule_id)
 
@@ -394,7 +399,7 @@ class ReplayTest(unittest.TestCase):
             code, text = self.run_check(["--replay", HEALTHY, "--out", folder])
             self.assertEqual(code, 0, text)
             # No rule of this snapshot is a gap any more (CLOACINA-T-1080 is in).
-            self.assertIn("holds 23", text)
+            self.assertIn("holds 25", text)
             self.assertNotIn("holds now", text)
             with open(os.path.join(folder, "report", "report.json"), encoding="utf-8") as handle:
                 made = json.load(handle)

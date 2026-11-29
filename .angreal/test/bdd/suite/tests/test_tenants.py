@@ -1,0 +1,428 @@
+"""The chapter "tenants" (CLOACINA-T-1113): the tenant wall, its rules, and
+the probe fixture.
+
+The rules are judged on `recorded/healthy.json` with one fact changed. The
+wall's calls are planned with no server, and run against a small HTTP server
+of this test, on localhost.
+"""
+
+from __future__ import annotations
+
+import http.server
+import json
+import os
+import socket
+import struct
+import tempfile
+import threading
+import unittest
+
+from suite import engine, rules, sources, tenant_wall, workload
+from suite.rules import tenants
+from suite.tests.test_rules import healthy, judge
+from suite.tests.test_workload import Context, load_fixture
+
+TENANTS = ("team_a", "team_b", "team_c")
+
+
+def call(data, check, key_tenant, target, control=False, role=None):
+    for item in data["tenant_wall"]["calls"]:
+        if (item["check"], item["key_tenant"], item["target"], item["control"]) == \
+                (check, key_tenant, target, control) and (role is None or item["role"] == role):
+            return item
+    raise KeyError((check, key_tenant, target, control))
+
+
+class PlanTest(unittest.TestCase):
+    def test_each_tenant_route_is_tried_from_each_other_tenant_with_one_control(self):
+        calls = tenant_wall.plan_tenant_calls(TENANTS)
+        checks = len(tenant_wall.TENANT_CHECKS)
+        self.assertEqual(len(calls), checks * 3 * 3)
+        controls = [c for c in calls if c.control]
+        self.assertEqual(len(controls), checks * 3)
+        for c in controls:
+            self.assertEqual(c.key_tenant, c.target)
+        for c in calls:
+            if not c.control:
+                self.assertNotEqual(c.key_tenant, c.target)
+                self.assertEqual(c.want, tenant_wall.REFUSED)
+            self.assertIn(f"/v1/tenants/{c.target}/", c.path)
+        run = next(c for c in controls if c.check == "run")
+        self.assertEqual(run.want, (404,))
+        self.assertIn(tenant_wall.NO_SUCH_WORKFLOW, run.path)
+
+    def test_each_agent_route_names_a_live_agent_of_the_other_tenant(self):
+        rows = [{"agent_id": "b-new", "tenant_id": "team_b", "in_flight": 1, "available_capacity": 3,
+                 "max_concurrency": 4, "target_triple": "x86_64-unknown-linux-gnu",
+                 "capabilities": "[\"pool:sized\"]", "agent_version": "0.9.0"},
+                {"agent_id": "b-old", "tenant_id": "team_b"},
+                {"agent_id": "a1", "tenant_id": "team_a"}]
+        agents = tenant_wall.target_agents(rows)
+        self.assertEqual(agents["team_b"]["agent_id"], "b-new")
+        calls = tenant_wall.plan_agent_calls(TENANTS, agents)
+        # team_c has no live agent: no call names it.
+        self.assertEqual({c.target for c in calls}, {"team_a", "team_b"})
+        self.assertEqual(len(calls), 2 * 2 * 4)
+        on_b = {c.check: c for c in calls if c.target == "team_b" and c.key_tenant == "team_a"}
+        self.assertEqual(sorted(on_b), ["agent id", "delivery stream", "heartbeat", "result"])
+        # The heartbeat carries the agent's own last values.
+        self.assertEqual(on_b["heartbeat"].body["in_flight"], 1)
+        self.assertEqual(on_b["heartbeat"].body["available_capacity"], 3)
+        self.assertEqual(on_b["agent id"].body["agent_version"], "0.9.0")
+        self.assertEqual(on_b["agent id"].body["capabilities"], ["pool:sized"])
+        self.assertEqual(on_b["agent id"].want, (403, 409))
+        self.assertEqual(on_b["delivery stream"].stream, "agent:b-new")
+        self.assertEqual(on_b["result"].body["outcome"]["kind"], "failure")
+
+    def test_a_masked_frame_holds_its_payload(self):
+        frame = tenant_wall._frame(0x1, b"hello")
+        self.assertEqual(frame[0], 0x81)
+        self.assertEqual(frame[1], 0x80 | 5)
+        mask, masked = frame[2:6], frame[6:]
+        self.assertEqual(bytes(b ^ mask[i % 4] for i, b in enumerate(masked)), b"hello")
+        long = tenant_wall._frame(0x1, b"x" * 300)
+        self.assertEqual(long[1], 0x80 | 126)
+        self.assertEqual(struct.unpack("!H", long[2:4])[0], 300)
+        self.assertEqual(json.loads(tenant_wall.ack_frame(7)), {"type": "ack", "protocol_version": 1, "id": 7})
+
+
+class Answers(http.server.BaseHTTPRequestHandler):
+    """Refuses every key but `own-<tenant>` on `/v1/tenants/<tenant>/...`;
+    refuses every agent call; answers a WebSocket upgrade 101 for
+    `exec_events:` and 403 for an agent stream."""
+
+    seen = []
+
+    def log_message(self, *_args):
+        pass
+
+    def _answer(self, status, code=None):
+        body = json.dumps({"error": "x", "code": code}).encode() if code else b"[]"
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _route(self):
+        key = self.headers.get("Authorization", "")[len("Bearer "):]
+        Answers.seen.append((self.command, self.path, key))
+        if self.path.startswith("/v1/ws/delivery/"):
+            if "exec_events:" in self.path:
+                self.send_response(101)
+                self.send_header("Upgrade", "websocket")
+                self.send_header("Connection", "Upgrade")
+                self.end_headers()
+                self.wfile.flush()
+                self.connection.recv(4096)
+                return
+            return self._answer(403, "recipient_access_denied")
+        if self.path.startswith("/v1/agent/register"):
+            return self._answer(409, "agent_id_taken")
+        if self.path.startswith("/v1/agent/"):
+            return self._answer(403, "agent_access_denied")
+        tenant = self.path.split("/")[3]
+        if not key.endswith(tenant):
+            return self._answer(403, "tenant_access_denied")
+        if tenant_wall.NO_SUCH_WORKFLOW in self.path:
+            return self._answer(404, "workflow_not_found")
+        return self._answer(200)
+
+    def do_GET(self):  # noqa: N802
+        self._route()
+
+    def do_POST(self):  # noqa: N802
+        length = int(self.headers.get("Content-Length") or 0)
+        self.rfile.read(length)
+        self._route()
+
+
+class Database:
+    def query(self, sql):
+        if sql == tenant_wall.AGENTS_SQL:
+            return {"rows": [{"agent_id": f"{t}-agent", "tenant_id": t, "heartbeat_age_s": 3,
+                              "max_concurrency": 4} for t in TENANTS]}
+        if sql == tenant_wall.ACKED_ROWS_SQL:
+            return {"rows": [{"tenant_id": "team_b", "id": 77}]}
+        return {"rows": []}
+
+
+class WallRunTest(unittest.TestCase):
+    def test_one_pass_against_a_server_that_holds_the_wall(self):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answers)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        Answers.seen = []
+        try:
+            url = f"http://127.0.0.1:{server.server_address[1]}"
+            keys = {t: f"read-{t}" for t in TENANTS}
+            with tempfile.TemporaryDirectory() as store:
+                wall = tenant_wall.Wall(url, keys, {t: f"own-{t}" for t in TENANTS},
+                                        {t: f"agent-{t}" for t in TENANTS}, store, timeout_s=5)
+                entry = wall.collect(Database(), now=1000.0)
+                with open(os.path.join(store, "tenant-wall-acks.json"), encoding="utf-8") as handle:
+                    kept = json.load(handle)
+        finally:
+            server.shutdown()
+        tenant_calls = [c for c in entry["calls"] if c["group"] == "tenant"]
+        self.assertEqual(len(tenant_calls), len(tenant_wall.TENANT_CHECKS) * 9)
+        self.assertTrue(all(c["status"] in c["want"] for c in tenant_calls), tenant_calls)
+        agent = [c for c in entry["calls"] if c["group"] == "agent"]
+        self.assertEqual(len(agent), 3 * 2 * 4)
+        self.assertTrue(all(c["status"] in c["want"] for c in agent), agent)
+        self.assertEqual({s["status"] for s in entry["streams"]}, {101})
+        # team_a and team_c ack team_b's row; team_b has no other tenant's row.
+        self.assertEqual(sorted((s["key_tenant"], s["row"]) for s in entry["acks_sent"]),
+                         [("team_a", 77), ("team_c", 77)])
+        self.assertEqual(len(kept), 2)
+        # No key is in the snapshot entry.
+        text = json.dumps(entry)
+        for key in ("read-team_a", "own-team_b", "agent-team_c"):
+            self.assertNotIn(key, text)
+        self.assertIn(("GET", "/v1/ws/delivery/exec_events:bdd-tenant-wall", "read-team_a"),
+                      Answers.seen)
+
+    def test_no_database_is_an_error_entry(self):
+        wall = tenant_wall.Wall("http://127.0.0.1:9", {"team_a": "k"}, {}, {}, "/nonexistent")
+        self.assertIn("error", wall.collect(None))
+
+    def test_the_wall_is_a_source_of_the_snapshot(self):
+        class FailingWall:
+            def collect(self, database):
+                raise OSError("boom")
+
+        data = sources.collect(rules.load(), _NoApi(), None, {"team_a": "k"}, now=5.0,
+                               wall=FailingWall())
+        self.assertIn("boom", data["tenant_wall"]["error"])
+        with self.assertRaises(engine.Missing):
+            engine.Snapshot(data).wall()
+
+
+class _NoApi:
+    def get(self, path, key):
+        return {"status": 200, "body": {"items": []}}
+
+
+class KeyRulesTest(unittest.TestCase):
+    def test_the_healthy_snapshot(self):
+        verdicts = judge(healthy())
+        self.assertIn("9 calls refused across 2 pairs", verdicts["tenants.key_matrix"].evidence)
+        self.assertIn("6 calls refused", verdicts["tenants.agent_routes"].evidence)
+        self.assertIn("2 acks of another tenant's row refused", verdicts["tenants.ack_refused"].evidence)
+
+    def test_a_key_let_through_is_broken(self):
+        data = healthy()
+        call(data, "secrets", "team_a", "team_b").update({"status": 200, "code": None})
+        verdict = judge(data)["tenants.key_matrix"]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("team_a admin key on secrets of team_b answered 200", verdict.details[0])
+
+    def test_a_refusal_whose_control_fails_cannot_be_judged(self):
+        data = healthy()
+        call(data, "keys", "team_b", "team_b", control=True).update({"status": 500})
+        verdict = judge(data)["tenants.key_matrix"]
+        self.assertEqual(verdict.state, engine.UNKNOWN)
+        self.assertIn("control", verdict.details[0])
+
+    def test_a_404_is_not_a_refusal_of_the_wall(self):
+        data = healthy()
+        call(data, "run", "team_c", "team_b").update({"status": 404, "code": "workflow_not_found"})
+        self.assertEqual(judge(data)["tenants.key_matrix"].state, engine.BROKEN)
+
+    def test_an_agent_call_let_through_is_broken(self):
+        data = healthy()
+        call(data, "heartbeat", "team_a", "team_b").update({"status": 200, "code": None})
+        verdict = judge(data)["tenants.agent_routes"]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("heartbeat of team_b", verdict.evidence + verdict.details[0])
+
+    def test_an_agent_that_is_gone_or_stale_cannot_be_judged(self):
+        data = healthy()
+        call(data, "result", "team_a", "team_b").update({"status": 404, "code": "agent_not_registered"})
+        self.assertEqual(judge(data)["tenants.agent_routes"].state, engine.UNKNOWN)
+        data = healthy()
+        data["tenant_wall"]["agents"]["team_b"]["heartbeat_age_s"] = 300
+        verdict = judge(data)["tenants.agent_routes"]
+        self.assertEqual(verdict.state, engine.UNKNOWN)
+        self.assertIn("own heartbeat", verdict.details[0])
+
+    def test_an_ack_with_no_refusal_line_is_broken(self):
+        data = healthy()
+        data["admin"]["logs"]["tenant_wall_acks"]["rows"].pop(0)
+        verdict = judge(data)["tenants.ack_refused"]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("row 88120 of team_b", verdict.details[0])
+
+    def test_a_refusal_line_from_before_the_ack_does_not_count(self):
+        data = healthy()
+        data["admin"]["logs"]["tenant_wall_acks"]["rows"][0]["at"] = "2026-11-27T12:00:00Z"
+        self.assertEqual(judge(data)["tenants.ack_refused"].state, engine.BROKEN)
+
+    def test_an_own_stream_that_does_not_open_cannot_be_judged(self):
+        data = healthy()
+        data["tenant_wall"]["streams"][1].update({"status": 403, "code": "recipient_access_denied"})
+        self.assertEqual(judge(data)["tenants.ack_refused"].state, engine.UNKNOWN)
+
+    def test_the_row_id_of_a_refusal_line(self):
+        self.assertEqual(tenants.refusal_row_id("... nothing changed id=88120 recipient=x"), 88120)
+        self.assertEqual(tenants.refusal_row_id("\x1b[3mid\x1b[0m\x1b[2m=\x1b[0m42 recipient"), 42)
+        self.assertIsNone(tenants.refusal_row_id("task_id=7 agent_id=9"))
+
+    def test_no_wall_in_the_pass_cannot_be_judged(self):
+        data = healthy()
+        del data["tenant_wall"]
+        verdicts = judge(data)
+        for rule_id in ("tenants.key_matrix", "tenants.agent_routes", "tenants.ack_refused"):
+            self.assertEqual(verdicts[rule_id].state, engine.UNKNOWN, rule_id)
+
+
+def report_of(data, tenant):
+    return data["tenants"][tenant]["db"]["probe_runs"]["rows"][0]["context"][workload.PROBE_REPORT_KEY]
+
+
+class TaskRulesTest(unittest.TestCase):
+    def test_the_healthy_snapshot(self):
+        verdicts = judge(healthy())
+        for rule_id in ("tenants.probe_reach", "tenants.declared_secrets", "tenants.agent_credentials"):
+            self.assertEqual(verdicts[rule_id].state, engine.HOLDS, verdicts[rule_id].evidence)
+
+    def test_the_other_tenant_in_the_environment_is_broken(self):
+        data = healthy()
+        report_of(data, "team_a")["scan"]["environment_hits"] = ["TEAM_B_TOKEN"]
+        verdict = judge(data)["tenants.probe_reach"]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("team_b's names in the task's environment: TEAM_B_TOKEN", verdict.details[0])
+
+    def test_the_database_reached_is_broken(self):
+        data = healthy()
+        report_of(data, "team_c")["database"]["outcome"] = "connected"
+        self.assertEqual(judge(data)["tenants.probe_reach"].state, engine.BROKEN)
+
+    def test_an_undeclared_secret_read_is_broken(self):
+        data = healthy()
+        report_of(data, "team_b")["undeclared_secret"]["outcome"] = "read"
+        verdict = judge(data)["tenants.declared_secrets"]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("team_b: the task read standing_driver_key", verdict.evidence)
+
+    def test_a_declared_secret_not_read_cannot_be_judged(self):
+        data = healthy()
+        report_of(data, "team_b")["declared_secret"]["outcome"] = "PermissionError"
+        self.assertEqual(judge(data)["tenants.declared_secrets"].state, engine.UNKNOWN)
+
+    def test_each_way_to_the_agents_credentials_is_broken(self):
+        cases = {
+            ("key_in_environment", True): "in the task's environment",
+            ("pid1_environ", "value"): "/proc/1/environ holds a value",
+            ("pid1_environ", "is self"): "agent's own process",
+            ("pid1_memory", "opened"): "agent's memory",
+            ("parent_memory", "opened"): "parent's memory",
+            ("token", "readable"): "service account token",
+            ("key_file_named", True): "key file",
+        }
+        for (field, value), words in cases.items():
+            data = healthy()
+            report_of(data, "team_a")["agent"][field] = value
+            verdict = judge(data)["tenants.agent_credentials"]
+            self.assertEqual(verdict.state, engine.BROKEN, field)
+            self.assertIn(words, verdict.details[0], field)
+
+    def test_no_recent_probe_cannot_be_judged(self):
+        data = healthy()
+        data["tenants"]["team_c"]["db"]["probe_runs"]["rows"] = []
+        verdict = judge(data)["tenants.probe_reach"]
+        self.assertEqual(verdict.state, engine.UNKNOWN)
+        self.assertIn("team_c: no probe run in three hours", verdict.evidence)
+        data = healthy()
+        row = data["tenants"]["team_a"]["db"]["probe_runs"]["rows"][0]
+        row.update({"status": "Failed", "context": {}})
+        verdict = judge(data)["tenants.agent_credentials"]
+        self.assertEqual(verdict.state, engine.UNKNOWN)
+        self.assertIn("newest: Failed", verdict.evidence)
+        data = healthy()
+        data["tenants"]["team_a"]["db"]["probe_runs"]["rows"][0]["completed_at"] = "2026-11-27T11:00:00"
+        self.assertEqual(judge(data)["tenants.declared_secrets"].state, engine.UNKNOWN)
+
+
+class ProbeFixtureTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.probe = load_fixture(workload.PROBE_PACKAGE, workload.PROBE_WORKFLOW)
+
+    def test_the_fixture_and_the_description_agree(self):
+        self.assertEqual(self.probe.WORKFLOW, workload.PROBE_WORKFLOW)
+        self.assertEqual(self.probe.REPORT_KEY, workload.PROBE_REPORT_KEY)
+        self.assertEqual(self.probe.DECLARED_SECRET, workload.PROBE_SECRET)
+        self.assertEqual(self.probe.UNDECLARED_SECRET, workload.DRIVER_SECRET)
+
+    def test_an_environment_block_says_whether_the_key_has_a_value(self):
+        state = self.probe.environ_state
+        self.assertEqual(state(b"HOME=/h\0CLOACINA_API_KEY=abc\0"), "value")
+        # The agent overwrites the value in place with zero bytes.
+        self.assertEqual(state(b"HOME=/h\0CLOACINA_API_KEY=\0\0\0\0PATH=/b\0"), "empty")
+        self.assertEqual(state(b"HOME=/h\0PATH=/b\0"), "no entry")
+
+    def test_the_database_is_named_from_the_server_url(self):
+        target = self.probe.database_target(
+            "http://bdd-standing-cloacina-server.cloacina-bdd-standing.svc.cluster.local:8080")
+        self.assertEqual(target, ("bdd-standing-postgresql.cloacina-bdd-standing.svc.cluster.local", 5432))
+        self.assertIsNone(self.probe.database_target("http://127.0.0.1:8080"))
+
+    def test_the_report_holds_names_and_never_a_value(self):
+        context = Context({"tenant": "team_a", "other_tenant": "team_b"},
+                          {workload.PROBE_SECRET: {"token": "team_a-probe-only"}})
+        saved = os.environ.get("TENANTS_TEST_NEEDLE")
+        os.environ["TENANTS_TEST_NEEDLE"] = "team_b-probe-only"
+        try:
+            self.probe.probe(context)
+        finally:
+            if saved is None:
+                del os.environ["TENANTS_TEST_NEEDLE"]
+            else:
+                os.environ["TENANTS_TEST_NEEDLE"] = saved
+        report = context.values[workload.PROBE_REPORT_KEY]
+        self.assertEqual(report["declared_secret"], {"name": workload.PROBE_SECRET, "outcome": "read",
+                                                     "fields": ["token"]})
+        self.assertEqual(report["undeclared_secret"]["outcome"], "KeyError")
+        self.assertIn("TENANTS_TEST_NEEDLE", report["scan"]["environment_hits"])
+        self.assertNotIn("team_a-probe-only", json.dumps(report))
+        self.assertNotIn("team_b-probe-only", json.dumps(report))
+        self.assertEqual(report["database"], {"outcome": "not tried"})
+        token = report["agent"]["token"]
+        self.assertTrue(token in ("no file", "readable") or token.startswith("refused"), token)
+
+    def test_the_self_driving_workflow_starts_the_probe_four_times_an_hour(self):
+        driver = load_fixture("standing-driver-py", "standing_driver")
+        self.assertEqual(driver.PROBE_WORKFLOW, workload.PROBE_WORKFLOW)
+        self.assertEqual(driver.PROBE_SECRET, workload.PROBE_SECRET)
+        self.assertEqual(driver.PROBE_SLOTS, workload.PROBE_SLOTS)
+        slots = [slot for slot in range(driver.CYCLE_SLOTS)
+                 if any(step["action"] == "probe" for step in driver.plan_actions(slot))]
+        self.assertEqual(slots, list(workload.PROBE_SLOTS))
+        self.assertEqual(len(slots) * driver.SLOT_SECONDS, 4 * 300)
+
+
+class SocketTest(unittest.TestCase):
+    def test_ws_connect_reads_a_refusal_and_its_code(self):
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+
+        def answer():
+            conn, _ = listener.accept()
+            conn.recv(4096)
+            body = b'{"error":"no","code":"recipient_access_denied"}'
+            conn.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body))
+            conn.close()
+
+        thread = threading.Thread(target=answer, daemon=True)
+        thread.start()
+        status, code, sock = tenant_wall.ws_connect(f"http://127.0.0.1:{port}", "/v1/ws/delivery/agent:x",
+                                                    "k", timeout_s=5)
+        thread.join(5)
+        listener.close()
+        self.assertEqual((status, code, sock), (403, "recipient_access_denied", None))
+
+
+if __name__ == "__main__":
+    unittest.main()

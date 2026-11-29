@@ -27,7 +27,7 @@ It has three parts:
 | Run once | A task runs one time: a long task, a task with no free agent, a task whose result lands on another replica. |
 | Schedules | A schedule fires on time while other work is slow. A run knows its interval. A backlog drains in order at its limit. |
 | Failure | An agent dies mid-task and the task finishes on another agent. The server restarts and runs survive. Postgres goes away for minutes and nothing is lost or doubled beyond the stated rule. |
-| Tenants | A key of one team does nothing in another. A task of one team cannot read another team's packages or secrets. |
+| Tenants | A key of one team does nothing in another. A task of one team cannot read another team's packages or secrets. A package signed by a key its team trusts loads; one signed by another team's key is refused. A pod outside the allowed set reaches neither the server API, the compiler nor Postgres. The claims of the ADR on tenant code (the chapter `tenant_code`). |
 | Capacity | Work waits when a tenant is full and runs when capacity arrives. A task lands on an agent that fits it. |
 | Operations | A failed run raises an alert. Who did what is on record. The backlog and the lag are visible. Old history is removed when retention is set. |
 | Upgrade | The server is upgraded with runs in flight and they finish. |
@@ -54,6 +54,7 @@ compiler, its own keys and one secret. Each tenant runs the same packages:
 | `standing-flaky-py` | Python | every five minutes | Its first task fails once for each run and passes on a retry. At minutes 0 and 30 the run fails for good. |
 | `standing-hold-py` | Python | none | Holds an agent for two minutes. Started through the API. |
 | `standing-driver-py` | Python | every five minutes | The self-driving workflow. |
+| `standing-probe-py` | Python | four times an hour, started by the self-driving workflow | Reports what a task can reach of another tenant, of its own tenant's undeclared secret, and of its agent's key and token. Names, counts and status codes only. |
 
 The self-driving workflow acts on the server it runs on, with a write key
 of its own tenant that it reads from a tenant secret. In an hourly cycle it
@@ -61,7 +62,8 @@ publishes new versions of two packages (`standing-target-py` and
 `standing-target-rust`, whose source it carries), publishes one Rust version
 with a build error, goes back one version, and starts twelve holding jobs
 at once, which is more than the tenant's agents take. On every run it starts
-one run by hand and tries its key on another tenant. It writes each action,
+one run by hand and tries its key on another tenant, and four times an hour
+it starts the probe (the chapter `tenants`). It writes each action,
 with its status code, into its context under `standing_driver_actions`. The
 checker reads that list.
 
@@ -175,9 +177,27 @@ python3 -I .angreal/test/bdd/suite/check.py --config suite.json
   "database_url": "postgres://checker:PASSWORD@192.0.2.11:5432/cloacina",
   "keys": {"team_a": "KEY", "team_b": "KEY", "team_c": "KEY"},
   "kubeconfig": "/path/to/kubeconfig",
-  "namespace": "cloacina-bdd-standing"
+  "namespace": "cloacina-bdd-standing",
+  "admin_keys": {"team_a": "KEY", "team_b": "KEY", "team_c": "KEY"},
+  "agent_keys": {"team_a": "KEY", "team_b": "KEY", "team_c": "KEY"}
 }
 ```
+
+With `admin_keys` (each tenant's `admin` key) and `agent_keys` (an `agent`
+key of each tenant that no agent uses), the checker also tries each
+tenant's keys on each other tenant's routes on every pass: the tenant wall
+of the chapter `tenants` (`.angreal/test/bdd/suite/tenant_wall.py`). The
+read and admin keys go to the other tenants' packages, package source,
+executions, secrets, keys and runs; the agent key to the heartbeat, the
+result, the register and the delivery stream of a live agent of each other
+tenant. Each tenant's read key opens a delivery stream of its own and acks
+on it a row of each other tenant that is acknowledged already; the server's
+refusal line is read from the server replicas' output. Each refusal has a
+control: the same call with the tenant's own key, or the agent's own recent
+heartbeat. A refused call changes nothing, and so does each control: a
+list, a read, or a run of a workflow name that no tenant has. The snapshot
+keeps names, status codes and error codes only. `angreal test bdd standing`
+writes both into the checker's settings.
 
 With `kubeconfig` the checker also reads the pods' output with `kubectl
 logs`: the marks of each tenant's agent pods, and lines of the server
@@ -205,7 +225,8 @@ judge. `angreal test bdd standing --check` passes both.
 | `--metrics-url URL` | The server's `/metrics` (`metrics_url` in the config file). Without it the gauge rules cannot judge. |
 
 The checker needs one key for each tenant with the `read` role, and a
-database user that can read each tenant's schema. It uses the Python
+database user that can read each tenant's schema and `cloacina_global`.
+The tenant wall needs the admin and agent keys above. It uses the Python
 standard library only. Its keys and the database password are never written
 to the report or to a snapshot.
 

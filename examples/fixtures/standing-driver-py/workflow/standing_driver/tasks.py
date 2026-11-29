@@ -9,7 +9,9 @@ on the server it runs on, the way a team's own automation does:
 - once an hour it goes back one version;
 - it starts other workflows, several at once, to fill its tenant's agents;
 - every time, it starts one run by hand through the API, and tries its key on
-  another tenant.
+  another tenant;
+- four times an hour it starts the probe of the chapter "tenants"
+  (`standing_probe`), which reports what a task can reach of another tenant.
 
 It writes what it did into its context, under `standing_driver_actions`: a
 list of small records with names, versions and status codes. It never writes a
@@ -70,6 +72,11 @@ TARGET_WORKFLOWS = {"py": TARGET_PY_WORKFLOW, "rust": TARGET_RUST_WORKFLOW}
 HOLD_WORKFLOW = "standing_hold"
 HOLD_SECONDS = 120
 HOLD_BURST = 12
+
+# The probe of the chapter "tenants" (CLOACINA-T-1113), started in these slots.
+PROBE_WORKFLOW = "standing_probe"
+PROBE_SECRET = "standing_probe_secret"
+PROBE_SLOTS = (1, 4, 7, 10)
 
 # The name the broken Rust version calls and does not define: rustc names it.
 BROKEN_MARK = "standing_target_total_that_does_not_exist"
@@ -253,6 +260,8 @@ def plan_actions(slot):
         actions.append({"action": action, "kind": kind})
     actions.append({"action": "run_by_hand", "kind": "py"})
     actions.append({"action": "other_tenant", "kind": ""})
+    if slot in PROBE_SLOTS:
+        actions.append({"action": "probe", "kind": ""})
     return actions
 
 
@@ -396,6 +405,17 @@ def _other_tenant(context, server, key, other_tenant):
     return record
 
 
+def _start_probe(server, key, tenant, other_tenant):
+    """Start the probe of the chapter "tenants". Its declared secret is bound
+    by reference: no value travels in the context."""
+    context = {"tenant": tenant, "other_tenant": other_tenant,
+               PROBE_SECRET: {"$secret": PROBE_SECRET}}
+    status, body = _call(server, key, "POST", f"/v1/tenants/{tenant}/workflows/{PROBE_WORKFLOW}/execute",
+                         body={"context": context})
+    execution = body.get("execution_id") if isinstance(body, dict) else None
+    return {"action": "probe", "workflow": PROBE_WORKFLOW, "status": status, "execution_id": execution}
+
+
 def _mark(context, task):
     """One marked line for each start of a task body."""
     line = "STANDING_MARK " + json.dumps({
@@ -467,6 +487,8 @@ def act(context):
                 note(_run_by_hand(server, key, tenant, TARGET_WORKFLOWS[kind], {}))
             elif action == "other_tenant":
                 note(_other_tenant(context, server, key, context.get("other_tenant", "") or ""))
+            elif action == "probe":
+                note(_start_probe(server, key, tenant, context.get("other_tenant", "") or ""))
         except Exception as exc:  # noqa: BLE001 - one action that fails does not stop the rest
             note({"action": action, "error": exc.__class__.__name__})
 
