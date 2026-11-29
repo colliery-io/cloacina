@@ -1,80 +1,93 @@
 ---
 title: "Workflow Performance and Design Trade-offs"
-description: "Why task granularity, dependency structure, and context size shape the performance of a Cloacina workflow"
+description: "Why task size, dependency structure, context size, concurrency and the database backend shape the throughput of a workflow"
 sidebar:
   order: 40
 ---
 
-The way you decompose work into tasks — how coarse each task is, how tasks depend
-on each other, and how much data you thread through the context — has a larger
-effect on a workflow's throughput than most tuning knobs. This page explains
-*why*, so the concrete tuning steps in
-[Performance Optimization](../../../how-to/embed/performance-optimization/)
-make sense rather than reading as folklore.
+How you cut work into tasks, how the tasks depend on each other and how much
+data the context carries decide a workflow's throughput more than any
+setting. This page explains why. The settings themselves are in
+[Performance Optimization](../../../how-to/embed/performance-optimization/).
 
-## Task granularity
+## Task size
 
-Every task in Cloacina is scheduled, claimed, executed, and has its result
-context persisted to the database. That per-task machinery is fixed overhead
-that does not shrink with the amount of work the task does. A task that processes
-a single item pays the same scheduling and persistence cost as a task that
-processes a thousand.
+Each task is scheduled, claimed, run, and has its output context written to
+the database. That cost is fixed: a task that handles one item pays as much
+as a task that handles a thousand.
 
-This produces a straightforward trade-off:
+- **Too small.** With thousands of tiny tasks the engine spends most of its
+  time scheduling and writing, not on your work.
+- **Too large.** One huge task gives up parallelism and cheap restarts. A
+  failure late in it runs all of it again, and the scheduler has nothing to
+  spread across slots.
 
-- **Too fine-grained** — thousands of tiny tasks means the framework spends most
-  of its time scheduling and persisting rather than doing your work. Throughput
-  is dominated by overhead.
-- **Too coarse-grained** — one enormous task gives up parallelism and
-  restartability. A failure late in a giant task re-runs everything; the
-  scheduler has no independent units to spread across workers.
+Make tasks large enough to pay off the fixed cost and small enough to run in
+parallel and restart cheaply. When the work per item is small, handle many
+items in one task, in a loop.
 
-The goal is tasks large enough to amortize the fixed overhead but small enough to
-parallelize and to make restarts cheap. Batching many small items into one task
-(processing them in a loop) is usually the right move when the per-item work is
-small relative to the scheduling cost.
+## Dependencies and parallelism
 
-## Dependency structure and parallelism
+A task runs as soon as its declared dependencies are done. Tasks with no
+dependency between them can run at the same time, up to
+`max_concurrent_tasks`. So the shape of the graph sets how much parallelism
+there is.
 
-Cloacina executes tasks as soon as their declared dependencies are satisfied.
-Tasks with no dependency relationship between them are eligible to run
-concurrently (bounded by `max_concurrent_tasks`). This means the *shape* of your
-dependency graph directly determines how much parallelism is available.
-
-Declaring a dependency you don't actually need serializes two tasks that could
-have run side by side. The practical rule that follows: **declare only the
-dependencies a task genuinely requires.** Independent data-fetch steps should be
-siblings with no edges between them, converging only at the aggregation step that
-truly needs all of their outputs. A workflow authored this way exposes its
-natural parallelism to the scheduler; one over-constrained with incidental
-dependencies runs as a slow chain.
+A dependency a task does not need puts two tasks in a row that could run
+side by side. Declare only the dependencies a task needs: independent fetch
+steps are siblings with no edge between them, and meet only at the step that
+needs all their outputs.
 
 ## Context size
 
-The context is the data channel between tasks, and it is persisted at task
-boundaries so that execution can be recovered after a failure. That durability
-has a cost proportional to context size: a large context is serialized and
-written more than once over the life of a workflow.
+The context is written at each task boundary, so an execution can recover
+after a failure. That write costs in proportion to the context's size, and
+it happens many times over the life of an execution.
 
-The consequence is that the context is the wrong place for bulk data. Threading a
-large dataset through the context makes every task boundary pay to serialize and
-store it, even for tasks that never look at it. The better pattern is to keep the
-context small — pass *references* (a file path, an object-store key, a row range)
-rather than the payload itself, and store per-step summaries rather than full
-intermediate results. Bulk data lives in a store built for it; the context
-carries the pointers.
+So the context is the wrong place for bulk data: every boundary pays to
+serialize and store it, also for tasks that never read it. Pass references
+(a file path, an object-store key, a row range) and summaries, and keep the
+data in a store built for it. By default a context above 1 MiB logs a
+warning and one above 16 MiB fails the task.
 
-## Where this leaves the tuning knobs
+## Concurrency
 
-Because the dominant costs are structural — scheduling overhead per task,
-serialization per context write — runtime tuning (connection-pool sizing,
-concurrency limits) matters only once the workflow's *design* is already exposing
-its parallelism and keeping its context lean. Tune the design first, then the
-runtime. The concrete runtime parameters are in
-[Performance Optimization](../../../how-to/embed/performance-optimization/).
+`max_concurrent_tasks` (default 4) is how many tasks one runner runs at the
+same time.
 
-## Further reading
+- **CPU-bound tasks** gain little past the number of cores.
+- **I/O-bound tasks** (queries, API calls) spend most of their time waiting,
+  so they can use more slots than there are cores.
+- **On SQLite** every write takes the database's one write lock, so more
+  slots soon stop adding throughput: the tasks wait on the lock.
 
-- [Performance Optimization](../../../how-to/embed/performance-optimization/) — the concrete Cloacina tunables (pool params, `DefaultRunnerConfig` sizing).
-- [Computation Graph Performance](../../engine/performance/) — measured latency/throughput numbers for the engine pipeline.
-- [Configuration Reference](../../../reference/python-api/configuration/) — every configuration field.
+## SQLite and PostgreSQL
+
+SQLite has one writer at a time. Cloacina turns on WAL and a 30-second busy
+timeout on each connection, which lets readers run during a write and makes
+a writer wait for the lock instead of failing. It does not remove the single
+writer. SQLite fits one process and modest write load.
+
+PostgreSQL lets many writers run at the same time, so it holds throughput
+at higher concurrency and is the backend for several runners and for the
+server. See [Database Backends](../../service/database-backends/).
+
+## Design first, then settings
+
+The main costs are structural: a fixed cost per task and a write per context.
+Pool sizes and concurrency limits matter only once the design exposes its
+parallelism and keeps its context small.
+
+## Measure it
+
+`examples/performance/` holds three benchmark programs that run a batch of
+workflows on a `DefaultRunner` and print workflows per second: `simple` (one
+task), `pipeline` (three tasks in a row) and `parallel` (a fan-out of three
+tasks between a setup and a merge). Each takes `--iterations` and
+`--concurrency`. Build them with `--release`: a debug build is much slower.
+
+## See also
+
+- [Performance Optimization](../../../how-to/embed/performance-optimization/): pool sizes and `DefaultRunnerConfig`.
+- [Computation Graph Performance](../../engine/performance/): measured latency and throughput of graphs.
+- [Configuration Reference](../../../reference/python-api/configuration/): every configuration field.
