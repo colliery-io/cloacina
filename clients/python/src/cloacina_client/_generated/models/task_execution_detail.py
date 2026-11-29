@@ -26,7 +26,11 @@ class TaskExecutionDetail:
             when `started_at` is null (some runner configs don't stamp it).
         id (str): Task execution UUID.
         max_attempts (int):
-        status (str):
+        status (str): The task's status: `NotStarted`, `Ready`, `Running`, `Completed`,
+            `Failed`, `Skipped` or `Cancelled` in this release (`Cancelled`: the
+            run was cancelled before the task ended, CLOACINA-T-1166). The set is
+            open: a newer server may send another value, and a client shows it as
+            it is.
         task_name (str): Task identifier within the workflow.
         updated_at (str): Row-updated timestamp (RFC 3339) — always present; a fallback "end".
         attempt_errors (list[TaskAttemptErrorDetail] | Unset): The error of each failed attempt, oldest first; empty

@@ -1181,6 +1181,22 @@ impl Client {
             .await
     }
 
+    /// Cancel a run (CLOACINA-T-1166): its waiting tasks never start and
+    /// its running tasks are told to stop. A run that has ended is left as
+    /// it is: the answer has `cancelled: false`.
+    pub async fn cancel_execution(
+        &self,
+        exec_id: &str,
+        tenant: Option<&str>,
+    ) -> Result<cloacina_api_types::CancelExecutionResponse, ClientError> {
+        let t = self.tenant_of(tenant);
+        self.post_json(
+            &format!("/v1/tenants/{t}/executions/{exec_id}/cancel"),
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
     pub async fn get_execution_events(
         &self,
         exec_id: &str,

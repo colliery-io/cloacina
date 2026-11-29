@@ -50,6 +50,10 @@ enum ExecutionVerb {
     },
     /// Current state of a single execution.
     Status { id: String },
+    /// Cancel a run (CLOACINA-T-1166). Its waiting tasks never start; its
+    /// tasks on agents are told to stop. A run that has ended is left as it
+    /// is, and the answer says so (`cancelled: false`).
+    Cancel { id: String },
     /// Event trail for an execution.
     Events {
         id: String,
@@ -105,6 +109,15 @@ impl ExecutionCmd {
             ExecutionVerb::Status { id } => {
                 let body: serde_json::Value = client
                     .get(&format!("/v1/tenants/{tenant}/executions/{id}"))
+                    .await?;
+                render::object(&body, output)
+            }
+            ExecutionVerb::Cancel { id } => {
+                let body: serde_json::Value = client
+                    .post(
+                        &format!("/v1/tenants/{tenant}/executions/{id}/cancel"),
+                        &serde_json::json!({}),
+                    )
                     .await?;
                 render::object(&body, output)
             }
@@ -230,7 +243,22 @@ async fn follow_execution_events(
 
 #[cfg(test)]
 mod tests {
-    use super::output_text;
+    use super::{ExecutionCmd, ExecutionVerb, output_text};
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct TestCli {
+        #[command(flatten)]
+        cmd: ExecutionCmd,
+    }
+
+    /// CLOACINA-T-1166: `execution cancel <ID>`.
+    #[test]
+    fn cancel_takes_the_execution_id() {
+        let cli = TestCli::try_parse_from(["execution", "cancel", "an-id"]).unwrap();
+        assert!(matches!(cli.cmd.verb, ExecutionVerb::Cancel { id } if id == "an-id"));
+        assert!(TestCli::try_parse_from(["execution", "cancel"]).is_err());
+    }
 
     #[test]
     fn the_table_form_has_a_header_per_attempt_and_the_text_as_it_is() {

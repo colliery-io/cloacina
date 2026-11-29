@@ -2783,6 +2783,11 @@ fn registered_routes(
             "/tenants/{tenant_id}/executions/{exec_id}",
             crate::routes::executions::get_execution,
         )
+        // CLOACINA-T-1166: cancel a run.
+        .post(
+            "/tenants/{tenant_id}/executions/{exec_id}/cancel",
+            crate::routes::executions::cancel_execution,
+        )
         .get(
             "/tenants/{tenant_id}/executions/{exec_id}/events",
             crate::routes::executions::get_execution_events,
@@ -3404,6 +3409,8 @@ mod tests {
     mod authz_routes;
     /// Router tests of backfills (CLOACINA-T-1020).
     mod backfill_routes;
+    /// Router tests of the run cancel (CLOACINA-T-1166).
+    mod execution_cancel_routes;
     /// The package delete in each build state (CLOACINA-T-1122).
     mod package_delete;
     /// Who set a priority, and the limit that holds it (CLOACINA-T-1123).

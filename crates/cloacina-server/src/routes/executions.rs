@@ -29,9 +29,10 @@ use cloacina::dal::UnifiedRegistryStorage;
 use cloacina::executor::WorkflowExecutor;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use cloacina_api_types::{
-    ExecuteRequest, ExecuteResponse, ExecutionDetail, ExecutionEvent, ExecutionEventsResponse,
-    ExecutionSummary, ExecutionTasksResponse, ListExecutionsQuery, TaskAttemptOutputDetail,
-    TaskExecutionDetail, TaskOutputQuery, TaskOutputResponse, TenantListResponse,
+    CancelExecutionResponse, ExecuteRequest, ExecuteResponse, ExecutionDetail, ExecutionEvent,
+    ExecutionEventsResponse, ExecutionSummary, ExecutionTasksResponse, ListExecutionsQuery,
+    TaskAttemptOutputDetail, TaskExecutionDetail, TaskOutputQuery, TaskOutputResponse,
+    TenantListResponse,
 };
 
 use crate::AppState;
@@ -509,6 +510,129 @@ pub async fn get_execution(
         }
         Err(e) => ApiError::not_found("execution_not_found", format!("{}", e)).into_response(),
     }
+}
+
+/// POST /tenants/:tenant_id/executions/:id/cancel — cancel a run
+/// (CLOACINA-T-1166).
+///
+/// The run goes `Cancelled`, and each of its tasks that has not ended goes
+/// `Cancelled`: a waiting task never starts. A task that runs on an agent:
+/// the server stops its wait at once and tells the agent to stop the task;
+/// what the agent reports after changes nothing. A task that runs in the
+/// server's process runs to its end; its result changes nothing. A run that
+/// has ended is left as it is: the answer has `cancelled: false`.
+#[utoipa::path(
+    post,
+    path = "/v1/tenants/{tenant_id}/executions/{exec_id}/cancel",
+    tag = "executions",
+    params(
+        ("tenant_id" = String, Path, description = "Tenant identifier"),
+        ("exec_id" = String, Path, description = "Execution UUID"),
+    ),
+    responses(
+        (status = 200, description = "The run after the cancel", body = CancelExecutionResponse),
+        (status = 400, description = "Invalid execution ID", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "Tenant access or role denied", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Execution not found in this tenant", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+    ),
+    security(("api_key" = []))
+)]
+pub async fn cancel_execution(
+    State(state): State<AppState>,
+    Extension(_auth): Extension<AuthenticatedKey>,
+    Path((tenant_id, exec_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let id = match uuid::Uuid::parse_str(&exec_id) {
+        Ok(id) => id,
+        Err(_) => {
+            return ApiError::bad_request("invalid_request", "invalid execution ID")
+                .into_response();
+        }
+    };
+    let tenant_db = match state
+        .tenant_databases
+        .resolve(&tenant_id, &state.database)
+        .await
+    {
+        Ok(db) => db,
+        Err(e) => {
+            return ApiError::internal_logged("tenant database error", &e).into_response();
+        }
+    };
+    let dal = cloacina::dal::DAL::new(tenant_db);
+    let outcome = match dal
+        .workflow_execution()
+        .cancel_run(cloacina::database::universal_types::UniversalUuid(id))
+        .await
+    {
+        Ok(Some(outcome)) => outcome,
+        Ok(None) => {
+            return ApiError::not_found(
+                "execution_not_found",
+                format!("execution '{exec_id}' not found"),
+            )
+            .into_response();
+        }
+        Err(e) => {
+            return ApiError::internal_logged("cancel execution failed", &e).into_response();
+        }
+    };
+
+    // Decision 2 of CLOACINA-T-1166: the server stops waiting for a
+    // cancelled task's agent at once, as for a time limit it gave up on
+    // (CLOACINA-T-1028), and tells the agent to stop the task. The outbox is
+    // the server's global one.
+    let outbox_dal = cloacina::dal::DAL::new(state.database.clone());
+    for dispatch in &outcome.stopped_dispatches {
+        state.fleet_coordinator.cancel(dispatch.task_execution_id);
+        crate::fleet_executor::send_cancel(
+            &outbox_dal,
+            &state.delivery_wake,
+            &dispatch.task_execution_id.0.to_string(),
+            dispatch.packet_row_id,
+            &dispatch.agent_id,
+            Some(tenant_id.clone()),
+            &dispatch.dispatch_id,
+            "the run was cancelled",
+        )
+        .await;
+    }
+
+    let status = if outcome.cancelled {
+        "Cancelled".to_string()
+    } else {
+        outcome.previous_status.clone()
+    };
+    let agents_told = outcome.stopped_dispatches.len() as u64;
+    info!(
+        tenant_id = %tenant_id,
+        execution_id = %exec_id,
+        cancelled = outcome.cancelled,
+        tasks_cancelled = outcome.tasks_cancelled,
+        agents_told,
+        "execution cancel"
+    );
+    let event = AuditEvent::ok(audit_record::actions::EXECUTION_CANCEL, &exec_id).detail(
+        serde_json::json!({
+            "cancelled": outcome.cancelled,
+            "previous_status": outcome.previous_status,
+            "tasks_cancelled": outcome.tasks_cancelled,
+            "agents_told": agents_told,
+        }),
+    );
+    audit_record::note(Some(&tenant_id), event);
+
+    Json(CancelExecutionResponse {
+        tenant_id,
+        execution_id: exec_id,
+        status,
+        cancelled: outcome.cancelled,
+        tasks_cancelled: outcome.tasks_cancelled as u64,
+        agents_told,
+    })
+    .into_response()
 }
 
 /// GET /tenants/:tenant_id/executions/:id/events — execution event log.
