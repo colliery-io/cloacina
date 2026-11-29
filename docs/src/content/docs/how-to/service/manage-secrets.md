@@ -1,114 +1,121 @@
 ---
 title: "Manage Secrets"
-description: "Create, rotate, list, and delete tenant secrets with cloacinactl or the web UI — values are write-only and never enter argv."
+description: "Create, rotate, list, and delete tenant secrets with cloacinactl or the web UI. You can only write values, and values never go on the command line."
 sidebar:
   order: 26
 ---
 
-A **secret** is a named, tenant-scoped bundle of named fields (e.g.
-`db_prod = { host, user, password }`), encrypted at rest, that a workflow
-references by name. This guide covers creating, rotating, listing, and deleting
-secrets with `cloacinactl` and the web UI. For what a secret is and how its
-plaintext is kept out of logs, see
-[Secrets](../../../explanation/service/secrets/); to declare and read one
-from a workflow, see
-[Use Secrets in a Workflow](../../workflows/use-secrets/).
+A **secret** is a named set of fields in a tenant, for example
+`db_prod = { host, user, password }`. The server encrypts it at rest. A
+workflow refers to a secret by its name. This guide shows how to create,
+rotate, list and delete secrets with `cloacinactl` and the web UI. For what a
+secret is and how the server keeps the values out of logs, see
+[Secrets](../../../explanation/service/secrets/). To declare and read a secret
+in a workflow, see [Use Secrets in a Workflow](../../workflows/use-secrets/).
 
 ## Prerequisites
 
-- `cloacinactl` installed and a reachable server, authenticating with a tenant
-  **admin** key (managing secrets is admin-only self-service). Either pass
-  `--server`/`--api-key` on each command or save a profile (see
-  [Use CLI Profiles](../use-cli-profiles/)).
-- The server must have a **key-encryption key** configured. Set
-  `CLOACINA_SECRET_KEK` on `cloacina-server` to a base64 or hex encoding of
-  exactly 32 bytes:
+- `cloacinactl`, and a server that you can connect to, with a tenant
+  **admin** key. Only an admin can manage secrets. Give `--server` and
+  `--api-key` to each command, or save a profile. See
+  [Use CLI Profiles](../use-cli-profiles/).
+- Give `--tenant <name>` to each command. Without it, the commands use the
+  tenant `public`.
+- The server must have a key-encryption key (KEK). Set `CLOACINA_SECRET_KEK`
+  on `cloacina-server` to exactly 32 bytes, in base64 or in hex:
 
   ```bash
-  # base64 (either encoding is accepted)
+  # base64 (the server accepts the two encodings)
   export CLOACINA_SECRET_KEK="$(openssl rand -base64 32)"
   # or hex
   export CLOACINA_SECRET_KEK="$(openssl rand -hex 32)"
   ```
 
-  Keep this key stable and backed up: it wraps every tenant's data key, so
-  losing it makes existing secrets unrecoverable, and changing it invalidates
-  them. If it is unset or malformed, every secret route returns `503` and
-  workflow resolution fails closed.
+  Do not change this key, and keep a backup of it. It encrypts the data key of
+  each tenant. If you lose it, you cannot recover the secrets. If you change
+  it, the secrets become unusable. If the variable is missing or not valid,
+  each secret route returns `503`, and workflows cannot get secrets.
 
 ## Create a secret
 
-Values are never passed on the command line — that would leak them into shell
-history and the process table. Each `--field` (`-f`) instead names a **source**
+Do not put values on the command line. A value there goes into the shell
+history and the process table. Thus each `--field` (`-f`) gives a **source**
 for its value:
 
 | Form | Reads the value from |
 |------|----------------------|
-| `NAME=@path` | the file at `path` (one trailing newline is stripped) |
-| `NAME=-` | standard input (only one field may use `-`) |
-| `NAME` or `NAME=?` | an interactive prompt (echoed to stderr, value not printed) |
+| `NAME=@path` | the file at `path` (the CLI removes one trailing newline) |
+| `NAME=-` | standard input (only one field can use `-`) |
+| `NAME` or `NAME=?` | an interactive prompt on standard input (the prompt text goes to stderr) |
 
-A literal `NAME=value` is **rejected**.
+The CLI rejects a literal `NAME=value`.
+
+:::caution
+The interactive prompt does not hide what you type. The terminal shows the
+value. For a sensitive value, use a file or standard input.
+:::
 
 ```bash
-# password from a file, host/user from prompts
+# password from a file, host and user from prompts
 cloacinactl secret create db_prod \
   -f host -f user -f password=@/run/secrets/db_password \
-  --server http://127.0.0.1:8080 --api-key "$ADMIN_KEY"
+  --server http://127.0.0.1:8080 --api-key "$ADMIN_KEY" --tenant acme
 
-# a single field piped in from stdin
+# one field from standard input
 printf '%s' "$STRIPE_KEY" | cloacinactl secret create stripe -f api_key=- \
-  --server http://127.0.0.1:8080 --api-key "$ADMIN_KEY"
+  --server http://127.0.0.1:8080 --api-key "$ADMIN_KEY" --tenant acme
 ```
 
-The secret name is unique within the tenant; creating a second `db_prod`
-returns a conflict. The response is **metadata only** — the field names and
-timestamps, never the values you just set.
+A secret name is unique in the tenant. A second `db_prod` gets `409
+Conflict`. The response contains **metadata only**: the field names and the
+timestamps. It never contains the values.
 
 ## Rotate a secret
 
-Rotation replaces the whole field map in place. The next fire sees the new
-value; an in-flight execution keeps the copy it already resolved. There is no
-versioning, and no code or instance change is needed — workflows reference the
-secret by name.
+A rotation replaces all the fields of the secret. The next fire gets the new
+value. An execution in progress keeps the copy that it already has. There is
+no version history. You do not need to change code or an instance, because
+workflows refer to the secret by its name.
 
 ```bash
 cloacinactl secret rotate db_prod -f password=@/run/secrets/db_password_new \
-  --server http://127.0.0.1:8080 --api-key "$ADMIN_KEY"
+  --server http://127.0.0.1:8080 --api-key "$ADMIN_KEY" --tenant acme
 ```
 
 ## List and inspect
 
 ```bash
-cloacinactl secret list --server http://127.0.0.1:8080 --api-key "$ADMIN_KEY"
-cloacinactl secret get db_prod --server http://127.0.0.1:8080 --api-key "$ADMIN_KEY"
+cloacinactl secret list --server http://127.0.0.1:8080 --api-key "$ADMIN_KEY" --tenant acme
+cloacinactl secret get db_prod --server http://127.0.0.1:8080 --api-key "$ADMIN_KEY" --tenant acme
 ```
 
-Both show only names, field names, and timestamps — **never values**. Add
-`--output json` for scripting.
+The two commands show only names, field names and timestamps. They **never
+show values**. Add `--output json` for scripts.
 
 ## Delete a secret
 
 ```bash
-cloacinactl secret delete db_prod --server http://127.0.0.1:8080 --api-key "$ADMIN_KEY"
+cloacinactl secret delete db_prod --server http://127.0.0.1:8080 --api-key "$ADMIN_KEY" --tenant acme
 ```
 
-The CLI prompts for confirmation; pass `--force` to skip it in automation.
+The CLI asks for a confirmation. To skip it in automation, add `--force`.
 
 ## From the web UI
 
-The [embedded web UI](../embedded-ui/) has a **Secrets** view
-(admin-gated) that does the same thing: create a named secret with field rows,
-rotate an existing one, and delete. Value inputs are **write-only** — they are
-never populated from a read and the rotate form seeds the known field *names*
-with empty values, so a value is never shown back after creation.
+The [embedded web UI](../embedded-ui/) has a **Secrets** page with the same
+operations. You can create a named secret with field rows, rotate a secret and
+delete a secret. Only an admin can use these operations.
+
+The value inputs are write-only. A read never fills them. The rotate form shows
+the known field names with empty values. Thus the UI never shows a value after
+you create it.
 
 ## REST equivalents
 
-The CLI is a thin wrapper over these tenant-scoped endpoints (full details in
-the [HTTP API Reference](../../../reference/http-api/)). All require a
-tenant **admin** key; all return `503` when `CLOACINA_SECRET_KEK` is not
-configured; reads are metadata-only.
+The CLI calls these tenant endpoints. For the full details, see the
+[HTTP API Reference](../../../reference/http-api/). All of them need a tenant
+**admin** key. All of them return `503` when `CLOACINA_SECRET_KEK` is
+missing. The reads return metadata only.
 
 | Action | Method + path |
 |--------|---------------|
@@ -120,9 +127,10 @@ configured; reads are metadata-only.
 
 ## See also
 
-- [Secrets](../../../explanation/service/secrets/) — encryption at rest,
-  the no-leak guarantee, fleet delivery, and tenant-scope authorization.
-- [Use Secrets in a Workflow](../../workflows/use-secrets/)
-  — declaring and reading secrets, and binding them on an instance.
-- [Environment Variables](../../../reference/environment-variables/) —
-  `CLOACINA_SECRET_KEK` and the rest of the server configuration.
+- [Secrets](../../../explanation/service/secrets/): encryption at rest, the
+  guarantee that values do not leak, delivery to the fleet, and tenant
+  authorization.
+- [Use Secrets in a Workflow](../../workflows/use-secrets/): how to declare
+  and read secrets, and how to bind them on an instance.
+- [Environment Variables](../../../reference/environment-variables/):
+  `CLOACINA_SECRET_KEK` and the other server settings.
