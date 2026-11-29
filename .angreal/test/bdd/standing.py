@@ -255,7 +255,8 @@ def _disturb():
             settings["keys"],
             disturb.Record(str(REPORT_DIR / "disturbances.jsonl"),
                            str(REPORT_DIR / "disturbance-log.jsonl")),
-            read_keys=settings.get("read_keys"),
+            # No read keys: the roster (`GET /v1/agents`) needs `agents.read`,
+            # which the `read` role does not hold; the write keys do.
             stop_path=str(_hostdir() / "disturb.stop"),
             lock_path=str(_hostdir() / "disturb.lock"),
         )
