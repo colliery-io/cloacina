@@ -5,7 +5,8 @@ sidebar:
   order: 20
 ---
 
-The `DatabaseAdmin` module provides utilities for creating and managing per-tenant database users and schemas in PostgreSQL multi-tenant deployments.
+The `DatabaseAdmin` module makes and removes the database users and schemas of
+tenants. It works only with PostgreSQL.
 
 ## Overview
 
@@ -13,11 +14,15 @@ The `DatabaseAdmin` module provides utilities for creating and managing per-tena
 use cloacina::database::{Database, DatabaseAdmin, TenantConfig, TenantCredentials};
 ```
 
+The module is in the crate only when the `postgres` feature is on. The
+`postgres` feature is on by default. SQLite has no schemas, so this module
+has no SQLite form.
+
 ## Types
 
 ### DatabaseAdmin
 
-Administrative interface for tenant provisioning operations.
+The administration interface for tenant provisioning.
 
 ```rust
 pub struct DatabaseAdmin {
@@ -29,10 +34,13 @@ impl DatabaseAdmin {
     pub fn new(database: Database) -> Self;
 
     /// Create a complete tenant setup (schema + user + permissions + migrations)
-    pub fn create_tenant(&self, tenant_config: TenantConfig) -> Result<TenantCredentials, AdminError>;
+    pub async fn create_tenant(&self, tenant_config: TenantConfig) -> Result<TenantCredentials, AdminError>;
 
-    /// Remove a tenant (user + schema)
-    pub fn remove_tenant(&self, schema_name: &str, username: &str) -> Result<(), AdminError>;
+    /// Remove a tenant: its rows in the admin schema, its schema and its user
+    pub async fn remove_tenant(&self, schema_name: &str, username: &str) -> Result<(), AdminError>;
+
+    /// All non-system schemas (not `public`, not `cloacina_global`)
+    pub async fn list_tenant_schemas(&self) -> Result<Vec<String>, AdminError>;
 
     /// The tenant schemas that hold migrations: each non-system schema
     /// with a `__diesel_schema_migrations` table
@@ -47,16 +55,15 @@ impl DatabaseAdmin {
 }
 ```
 
-The API server calls `list_migrated_tenant_schemas` and
-`migrate_tenant_schema` at each start: it migrates the `public` schema and
-then each tenant schema. Each replica also calls
-`is_migrated_tenant_schema` and `migrate_tenant_schema` when it first opens
-a tenant. See
+At each start, the server migrates the `public` schema. Then it calls
+`list_migrated_tenant_schemas` and runs `migrate_tenant_schema` for each
+tenant schema. When a replica opens a tenant for the first time, it calls
+`is_migrated_tenant_schema` and `migrate_tenant_schema`. See
 [Upgrading the server](../../how-to/service/production-deployment/#upgrading-the-server).
 
 ### TenantConfig
 
-Configuration for creating a new tenant.
+The configuration of a new tenant.
 
 ```rust
 pub struct TenantConfig {
@@ -73,7 +80,7 @@ pub struct TenantConfig {
 
 ### TenantCredentials
 
-Credentials returned after tenant creation.
+The credentials that `create_tenant` gives back.
 
 ```rust
 pub struct TenantCredentials {
@@ -91,9 +98,12 @@ pub struct TenantCredentials {
 }
 ```
 
+The connection string has the host, port and database of the admin
+connection, with the credentials of the tenant user.
+
 ### AdminError
 
-Errors that can occur during database administration operations.
+The errors of the administration operations.
 
 ```rust
 #[derive(Debug, thiserror::Error)]
@@ -102,97 +112,115 @@ pub enum AdminError {
     Database(#[from] diesel::result::Error),
 
     #[error("Connection pool error: {0}")]
-    Pool(#[from] diesel::r2d2::PoolError),
+    Pool(String),
 
     #[error("SQL execution error: {message}")]
     SqlExecution { message: String },
 
     #[error("Invalid configuration: {message}")]
     InvalidConfig { message: String },
+
+    #[error("Invalid schema name: {0}")]
+    InvalidSchema(#[from] SchemaError),
+
+    #[error("Invalid username: {0}")]
+    InvalidUsername(#[from] UsernameError),
+
+    #[error("tenant '{name}' already exists")]
+    TenantExists { name: String },
 }
 ```
 
 ## Examples
 
-### Basic Tenant Creation
+### Make a tenant
 
 ```rust
 use cloacina::database::{Database, DatabaseAdmin, TenantConfig};
 
 // Create admin connection
 let admin_db = Database::new(
-    "postgresql://admin:admin_pass@localhost/cloacina",
+    "postgresql://admin:admin_pass@db.example.com/cloacina",
     "cloacina",
-    10
+    10,
 );
 let admin = DatabaseAdmin::new(admin_db);
 
 // Create tenant with auto-generated password
-let creds = admin.create_tenant(TenantConfig {
-    schema_name: "tenant_acme".to_string(),
-    username: "acme_user".to_string(),
-    password: "".to_string(), // Empty = auto-generate
-})?;
+let creds = admin
+    .create_tenant(TenantConfig {
+        schema_name: "tenant_acme".to_string(),
+        username: "acme_user".to_string(),
+        password: "".to_string(), // Empty = auto-generate
+    })
+    .await?;
 
-println!("Created tenant:");
-println!("  Username: {}", creds.username);
-println!("  Password: {}", creds.password);
-println!("  Connection: {}", creds.connection_string);
+println!("Username: {}", creds.username);
+println!("Connection: {}", creds.connection_string);
 ```
 
-### Custom Password
+### Set the password
 
 ```rust
-// Create tenant with custom password
-let creds = admin.create_tenant(TenantConfig {
-    schema_name: "tenant_xyz".to_string(),
-    username: "xyz_user".to_string(),
-    password: "custom_secure_password".to_string(),
-})?;
+let creds = admin
+    .create_tenant(TenantConfig {
+        schema_name: "tenant_xyz".to_string(),
+        username: "xyz_user".to_string(),
+        password: "custom_secure_password".to_string(),
+    })
+    .await?;
 ```
 
-### Remove Tenant
+### Remove a tenant
 
 ```rust
 // Remove tenant and all associated data
-admin.remove_tenant("tenant_xyz", "xyz_user")?;
+admin.remove_tenant("tenant_xyz", "xyz_user").await?;
 ```
 
-## Password Security
+## Passwords
 
-### Auto-Generated Passwords
+### Generated passwords
 
-When `password` is an empty string, a cryptographically secure password is generated:
+If `password` is an empty string, `create_tenant` makes a random password:
 
-- **Length**: 32 characters
-- **Character Set**: 62 characters — uppercase, lowercase, and digits only (symbols are excluded to avoid URL/connection-string escaping issues)
-- **Entropy**: ~190 bits
-- **Generator**: Uses `rand::rng()` (a CSPRNG seeded from the OS) for cryptographic randomness
+- **Length**: 32 characters.
+- **Character set**: 62 characters: upper case letters, lower case letters and
+  digits. The set has no symbols, so the password needs no escape in a URL.
+- **Entropy**: about 190 bits.
+- **Generator**: `rand::rng()`, a cryptographically secure generator that
+  the operating system seeds.
 
-### Password Handling
+### Password handling
 
-1. **No Storage**: Cloacina never stores passwords
-2. **PostgreSQL Hashing**: All passwords are hashed with SCRAM-SHA-256 by PostgreSQL
-3. **Immediate Return**: Credentials are returned to the admin for secure distribution
-4. **One-Time View**: The plaintext password is only available at creation time
+1. Cloacina does not store the tenant password.
+2. PostgreSQL keeps a hash of the password, as its `password_encryption`
+   setting tells it.
+3. `create_tenant` gives the password back in `TenantCredentials`. Send it to
+   the tenant through a secure channel.
+4. You can read the plain password only at creation time.
 
-## Database Operations
+## Database operations
 
-### What `create_tenant` Does
+### What `create_tenant` does
 
-The method performs these operations in a single transaction:
+`create_tenant` first checks the schema name and the username. It refuses the
+schema name `cloacina_global`. Then it does these steps in one transaction:
 
-1. **Create Schema**
+1. **Refuse a tenant that exists.** If a role with the username exists, the
+   call returns `AdminError::TenantExists`.
+
+2. **Make the schema.**
    ```sql
    CREATE SCHEMA IF NOT EXISTS tenant_xyz
    ```
 
-2. **Create User**
+3. **Make the user.**
    ```sql
    CREATE USER xyz_user WITH PASSWORD '...'
    ```
 
-3. **Grant Permissions**
+4. **Give the grants.**
    ```sql
    GRANT USAGE ON SCHEMA tenant_xyz TO xyz_user;
    GRANT CREATE ON SCHEMA tenant_xyz TO xyz_user;
@@ -202,13 +230,14 @@ The method performs these operations in a single transaction:
    ALTER DEFAULT PRIVILEGES IN SCHEMA tenant_xyz GRANT ALL ON SEQUENCES TO xyz_user;
    ```
 
-4. **Run Migrations**
-   - Sets search_path to the tenant schema
-   - Executes all Cloacina migrations in that schema
+5. **Run the migrations.**
+   - `SET LOCAL search_path TO tenant_xyz, public`. The change ends with the
+     transaction.
+   - Run each Cloacina migration in the schema, under the migration lock.
 
-5. **Make the Build Role** (CLOACINA-T-1063)
-   - `CREATE ROLE "tenant_xyz$build" LOGIN NOINHERIT`, with no password
-   - Grants on the tenant's build tables only:
+6. **Make the build role.**
+   - `CREATE ROLE "tenant_xyz$build" LOGIN NOINHERIT`, with no password.
+   - Give grants on the build tables of the tenant only:
    ```sql
    GRANT USAGE ON SCHEMA tenant_xyz TO "tenant_xyz$build";
    GRANT SELECT, UPDATE ON tenant_xyz.workflow_packages TO "tenant_xyz$build";
@@ -216,58 +245,82 @@ The method performs these operations in a single transaction:
    GRANT SELECT, INSERT, DELETE ON tenant_xyz.package_providers TO "tenant_xyz$build";
    GRANT SELECT, INSERT, DELETE ON tenant_xyz.package_artifacts TO "tenant_xyz$build";
    ```
-   The name is `build_role_name(schema)`: the schema name, lower case, with
-   `$build`. `migrate_tenant_schema` gives the grants again after each
-   migration run, and makes the role if it is absent; `ensure_build_role`
-   does the same for `public` (`public$build`). Both run under the migration
-   lock. `issue_build_password(schema)` sets a new random password and gives
-   it back; the server calls it each time it starts the tenant's compiler and
-   writes the password only into that compiler's URL.
 
-6. **Make the Server Role** (CLOACINA-T-1080)
-   - `CREATE ROLE "tenant_xyz$server" NOLOGIN NOINHERIT`: no password, no login
-   - `GRANT USAGE ON SCHEMA tenant_xyz`, then
+7. **Make the server role.**
+   - `CREATE ROLE "tenant_xyz$server" NOLOGIN NOINHERIT`: no password and no
+     login.
+   - `GRANT USAGE ON SCHEMA tenant_xyz`. Then
      `GRANT SELECT, INSERT, UPDATE, DELETE` on each table of
      `SERVER_ROLE_TABLES` in the tenant schema, and `USAGE` on the sequences
-     of those tables. No `CREATE`, no default privileges, and no grant on a
-     table of `SERVER_GLOBAL_TABLES` (keys, accounts, sessions, tickets,
-     audit rows, pools, limits, agents, the result inbox, signing and trusted
-     keys) or of `SERVER_BOOKKEEPING_TABLES` (the migration table and the
-     release row).
-   - The connected user becomes a member that may take the role:
-     `GRANT "tenant_xyz$server" TO CURRENT_USER WITH INHERIT FALSE, SET TRUE`
-     (Postgres 16 and later; a plain `GRANT` before 16).
-   The name is `server_role_name(schema)`: the schema name, lower case, with
-   `$server`. `migrate_tenant_schema` gives the grants again after each
-   migration run, and makes the role if it is absent, so a tenant made by an
-   older version gets it at the next server start. `ensure_server_role(schema)`
-   does the same on its own. The server's pool of the tenant connects as the
-   admin user and runs `SET ROLE "tenant_xyz$server"` at each checkout
-   (`Database::with_session_role`). The server makes `public$server` at
-   start, after the move of the global tables below.
+     of those tables.
+   - The role gets no `CREATE` and no default privileges. It gets no grant on
+     a table of `SERVER_GLOBAL_TABLES` or of `SERVER_BOOKKEEPING_TABLES`.
+     `SERVER_GLOBAL_TABLES` holds the API keys, accounts, sessions, tickets,
+     audit rows, pools, limits, agents, the result inbox, and the signing and
+     trusted keys. `SERVER_BOOKKEEPING_TABLES` holds the migration table and
+     the release row.
+   - The connected user becomes a member that can take the role. On
+     PostgreSQL 16 and later:
+     `GRANT "tenant_xyz$server" TO CURRENT_USER WITH INHERIT FALSE, SET TRUE`.
+     Before PostgreSQL 16, a plain `GRANT`.
+
+### The build role
+
+The name of the build role is `build_role_name(schema)`: the schema name in
+lower case, with `$build`. `migrate_tenant_schema` gives the grants again
+after each migration run. It also makes the role if the role is absent.
+`ensure_build_role(schema)` does the same for one schema. The server runs it
+for `public` (`public$build`) at start. Each of these runs under the
+migration lock.
+
+`issue_build_password(schema)` sets a new random password on the build role.
+It gives back a `BuildCredential` with the role and the password. The server
+calls it each time it starts the compiler of a tenant. The server writes the
+password only into the database URL of that compiler.
+
+### The server role
+
+The name of the server role is `server_role_name(schema)`: the schema name in
+lower case, with `$server`. `migrate_tenant_schema` gives the grants again
+after each migration run. It also makes the role if the role is absent. Thus
+a tenant from an older version gets the role at the next server start.
+`ensure_server_role(schema)` does the same for one schema.
+
+The server pool of a tenant connects as the admin user. At each checkout, it
+runs `SET ROLE "tenant_xyz$server"` (`Database::with_session_role`). The
+server makes `public$server` at start, after it moves the global tables.
 
 ### The global schema (server only)
 
 `split_global_schema()` moves the global tables (`SERVER_GLOBAL_TABLES`)
-from `public` into the schema `cloacina_global` (`GLOBAL_SCHEMA`), in one
-transaction under the migration lock. The server runs it at each start,
-after the migrations of `public`; a start with nothing to move changes
-nothing. It also makes `cloacina_global.delivery_outbox` once and moves to
-it every row of `public.delivery_outbox` that is not a run-finished notice
-(`recipient = 'alert_webhook'`). The mark `cloacina_global.cloacina_global_layout`
-(`id = 1`, `written_by`, `moved_at`) records the release; it is read with the
-release check of each schema: more than one minor ahead stops the start, one
-minor ahead changes nothing. A schema `cloacina_global` that holds migrations
-(a tenant of that name) stops it, and `create_tenant` refuses the name.
-`migrate_public_schema()` runs the migrations of `public` with the search
-path `public, cloacina_global`. Embedded use does not call either: its
-tables stay where its migrations made them.
+from `public` into the schema `cloacina_global` (`GLOBAL_SCHEMA`). It does
+this in one transaction under the migration lock. The server runs it at each
+start, after the migrations of `public`. If there is nothing to move, it
+changes nothing.
 
-The migrations of `public` change `public.delivery_outbox` only, not
-`cloacina_global.delivery_outbox`. So a Postgres migration that changes
-`delivery_outbox` also changes `cloacina_global.delivery_outbox`, guarded
-with `IF EXISTS`, since a fresh database and embedded use have no such
-table:
+`split_global_schema()` also makes `cloacina_global.delivery_outbox` one time.
+It moves to this table each row of `public.delivery_outbox` that is not a
+run-finished notice (`recipient = 'alert_webhook'`).
+
+The table `cloacina_global.cloacina_global_layout` (`id = 1`, `written_by`,
+`moved_at`) records the release that moved the tables. The release check of
+each schema reads it:
+
+- If the mark is more than one minor version ahead, the start stops.
+- If the mark is one minor version ahead, nothing changes.
+
+If a schema `cloacina_global` holds migrations (a tenant of that name), the
+start stops. `create_tenant` refuses this name.
+
+`migrate_public_schema()` runs the migrations of `public` with the search path
+`public, cloacina_global`. Embedded use calls neither function, so its tables
+stay where its migrations made them.
+
+The migrations of `public` change `public.delivery_outbox` only. They do not
+change `cloacina_global.delivery_outbox`. Thus a PostgreSQL migration that
+changes `delivery_outbox` must also change `cloacina_global.delivery_outbox`.
+Guard the second statement with `IF EXISTS`: a new database and embedded use
+have no such table.
 
 ```sql
 ALTER TABLE delivery_outbox ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
@@ -275,136 +328,152 @@ ALTER TABLE IF EXISTS cloacina_global.delivery_outbox
     ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0;
 ```
 
-The second statement runs in each schema's migration run, so it is written
-to run more than once. At each start, after the move, `split_global_schema()`
-compares the columns of the two tables (name, type, nullability; not
-defaults). A difference stops the start with an error that names both tables
-and each column that differs.
+The second statement runs in the migration run of each schema, so it must be
+safe to run more than one time. At each start, after the move,
+`split_global_schema()` compares the columns of the two tables: name, type and
+nullability, not defaults. If the columns differ, the start stops. The error
+names the two tables and each column that differs.
 
-### What `remove_tenant` Does
+### What `remove_tenant` does
 
-The method performs these operations in a single transaction, with each lock
-wait bounded to 5 s (`REMOVE_LOCK_TIMEOUT`):
+`remove_tenant` does these steps in one transaction. Each lock wait has a
+limit of 5 seconds (`REMOVE_LOCK_TIMEOUT`).
 
-1. **Delete the tenant's admin-schema rows** (`TENANT_ROWS`, `TENANT_FLEET_ROWS`): its API keys and their sessions, WebSocket tickets, local accounts, delivery outbox and reactor rows, agent limit, desired count, pools and agent rows, and the trusted keys, signing keys, package signatures, trust grants and secrets of its org. The tenant is `schema_name`. A table the admin schema does not have is skipped. Audit rows stay.
+1. **Delete the rows of the tenant in the admin schema** (`TENANT_ROWS`,
+   `TENANT_FLEET_ROWS`). These are its API keys and their sessions, WebSocket
+   tickets, local accounts, delivery outbox and reactor rows, agent limit,
+   desired count, pools and agent rows. They are also the trusted keys,
+   signing keys, package signatures, trust grants and secrets of the tenant.
+   The tenant is `schema_name`. If the admin schema does not have a table,
+   the step skips it. The audit rows stay.
 2. **Write one `tenant.removed` audit row**, while the schema exists.
-3. **Drop Schema**: `DROP SCHEMA IF EXISTS tenant_xyz CASCADE`
-4. **Drop User**: `DROP USER IF EXISTS xyz_user` (the user may have another name than the schema)
-5. **Drop the Build Role and the Server Role**: `DROP ROLE IF EXISTS
-   "tenant_xyz$build"`, `DROP ROLE IF EXISTS "tenant_xyz$server"`; their
-   grants went with the schema
+3. **Drop the schema**: `DROP SCHEMA IF EXISTS tenant_xyz CASCADE`.
+4. **Drop the user**: `DROP USER IF EXISTS xyz_user`. The username can be
+   different from the schema name.
+5. **Drop the build role and the server role**:
+   `DROP ROLE IF EXISTS "tenant_xyz$build"` and
+   `DROP ROLE IF EXISTS "tenant_xyz$server"`. Their grants went with the
+   schema.
 
-A failure rolls everything back and returns the error; a second call finishes
-the removal. A call for a tenant that is gone returns `Ok`.
-> **Production callers: use the HTTP route, not this library call.**
-> Per CLOACI-T-0581 and CLOACINA-T-1095, the server's `DELETE /v1/tenants/{name}` route
-> performs an orchestrated teardown around this call:
-> (1) revoke API keys for the tenant and tell every server to clear its key cache, (2) evict the tenant's
-> `DefaultRunner` from `TenantRunnerCache` with a bounded drain
-> (`--tenant-deletion-drain-timeout-s`, default 30s),
-> (3) evict the tenant's `Database` from `TenantDatabaseCache`,
-> (4) remove the tenant's compiler and agents under the fleet lock and call `remove_tenant_fleet_rows`,
-> then (5) call `DatabaseAdmin::remove_tenant` (this function).
-> Each step emits a structured audit event with duration. The bare
-> library call skips steps 1-4 and leaves in-process state stale.
-> Use it directly only for testing or for one-shot scripts where
-> no `cloacina-server` instance is holding tenant caches.
+If a step fails, the transaction rolls back and the call returns the error.
+A second call then finishes the removal. A call for a tenant that is gone
+returns `Ok`.
+
+:::caution
+In production, use the HTTP route, not this library call.
+:::
+
+The server route `DELETE /v1/tenants/{schema_name}` does these steps around
+this call:
+
+1. Revoke the API keys of the tenant and tell each server to clear its key
+   cache.
+2. Remove the `DefaultRunner` of the tenant from `TenantRunnerCache`. The
+   drain has a time limit (`--tenant-deletion-drain-timeout-s`, default 30
+   seconds).
+3. Remove the `Database` of the tenant from `TenantDatabaseCache`.
+4. Under the fleet lock, remove the compiler and the agents of the tenant,
+   and call `remove_tenant_fleet_rows`.
+5. Call `DatabaseAdmin::remove_tenant`.
+
+Each step writes an audit event with its duration. The library call alone
+does not do steps 1 to 4, so the state in a running server stays old. Use
+the library call only in tests, or in a script when no `cloacina-server`
+holds tenant caches.
 
 ## Requirements
 
-### PostgreSQL Requirements
+### PostgreSQL requirements
 
-- **Version**: PostgreSQL 10+ (for SCRAM-SHA-256 password hashing)
-- **Admin Privileges**: The admin user needs:
-  - `CREATEDB` privilege
-  - `CREATEROLE` privilege
-  - Permission to create schemas
-  - Permission to grant privileges
-  - The `ADMIN` option on each tenant's server role, to make itself a member
-    (CLOACINA-T-1080). On Postgres 16 and later the user that makes a role
-    with `CREATEROLE` gets it, so a server user that made the role needs
-    nothing more; a superuser is not needed. With a server role made by
-    another user, the tenant's migration run fails with `permission denied to
-    grant role`, and the server does not start: grant the server's user the role `WITH ADMIN OPTION`, or drop
-    the role and let the server make it. Before Postgres 16, `CREATEROLE`
-    alone allows the grant.
+The admin user needs these privileges:
 
-### Feature Requirements
+- `CREATEROLE`, to make the tenant user and the tenant roles.
+- `CREATE` on the database, to make schemas.
+- The right to give the grants above.
+- The `ADMIN` option on the server role of each tenant, to make itself a
+  member.
 
-- Only available when using the `postgres` feature
-- Not available for SQLite deployments
+On PostgreSQL 16 and later, the user that makes a role with `CREATEROLE` gets
+the `ADMIN` option on it. Thus a server user that made the role needs nothing
+more, and a superuser is not necessary. Before PostgreSQL 16, `CREATEROLE`
+alone allows the grant.
 
-## Error Handling
+If another user made the server role, the migration run of the tenant fails
+with `permission denied to grant role`. The server then does not start. To
+correct this, do one of these steps:
 
-### Common Errors
+- Grant the role to the server user `WITH ADMIN OPTION`.
+- Drop the role, and let the server make it.
 
-1. **User Already Exists**
+## Errors
+
+### Common errors
+
+1. **The tenant exists**
    ```
-   AdminError::SqlExecution { message: "Failed to create user 'xyz_user': ..." }
-   ```
-
-2. **Invalid Schema Name**
-   ```
-   AdminError::InvalidConfig { message: "Schema name cannot be empty" }
+   AdminError::TenantExists { name: "xyz_user" }
    ```
 
-3. **Insufficient Privileges**
+2. **The schema name is not valid**
    ```
-   AdminError::SqlExecution { message: "Failed to create schema: permission denied" }
+   AdminError::InvalidSchema(SchemaError::InvalidLength { .. })
    ```
 
-## Integration with DefaultRunner
+3. **The admin user has not enough privileges**
+   ```
+   AdminError::SqlExecution { message: "Failed to create schema 'tenant_xyz': permission denied ..." }
+   ```
 
-The credentials returned by `DatabaseAdmin` are designed to work seamlessly with `DefaultRunner`:
+## Use with DefaultRunner
+
+Give the credentials from `DatabaseAdmin` to `DefaultRunner::with_schema`:
 
 ```rust
-// Create tenant
-let creds = admin.create_tenant(config)?;
+use cloacina::executor::WorkflowExecutor;
+use cloacina::Context;
 
-// Use credentials with DefaultRunner
+let creds = admin.create_tenant(config).await?;
+
 let runner = DefaultRunner::with_schema(
     &creds.connection_string,
-    &creds.schema_name
-).await?;
+    &creds.schema_name,
+)
+.await?;
 
-// Execute workflows with full isolation
-runner.execute(workflow).await?;
+let result = runner.execute("my_workflow", Context::new()).await?;
 ```
 
-## Best Practices
+## Recommendations
 
-1. **Secure Credential Storage**: Store returned credentials in a secrets management system
-2. **Audit Logging**: Log tenant creation/deletion for compliance
-3. **Connection String Parsing**: Consider parsing the admin connection to build tenant connection strings
-4. **Error Recovery**: Wrap operations in proper error handling for production use
-5. **Resource Limits**: Monitor total connection count across all tenants
+1. Keep the credentials in a secrets manager.
+2. Monitor the total number of database connections of all tenants.
 
-## Python Bindings
+## Python bindings
 
-The Database Admin API is also available in Python with identical functionality:
+The Python package `cloaca` has the same API:
 
 ```python
 import cloaca
 
-# Create admin
-admin = cloaca.DatabaseAdmin("postgresql://admin:password@localhost/db")
+admin = cloaca.DatabaseAdmin("postgresql://admin:password@db.example.com/cloacina")
 
-# Create tenant
+# No password: the call makes one
 config = cloaca.TenantConfig(
     schema_name="tenant_acme",
     username="acme_user",
-    password=""  # Auto-generate
 )
 credentials = admin.create_tenant(config)
 
-# Use with Python runner
-runner = cloaca.DefaultRunner(credentials.connection_string)
+runner = cloaca.DefaultRunner.with_schema(
+    credentials.connection_string,
+    credentials.schema_name,
+)
 ```
 
-## See Also
+## See also
 
 - [Python Database Admin API](../python-api/database-admin/)
 - [Multi-Tenancy Architecture](../../explanation/service/multi-tenancy/)
 - [Multi-Tenant Setup Guide](../../how-to/service/multi-tenant-setup/)
 - [Python Multi-Tenancy Tutorial](../../tutorials/embed/06-multi-tenancy/)
-- [Per-Tenant Credentials Example](https://github.com/colliery-io/cloacina/tree/main/examples/per_tenant_credentials)
+- [Per-Tenant Credentials Example](https://github.com/colliery-io/cloacina/tree/main/examples/features/workflows/per-tenant-credentials)
