@@ -1,42 +1,46 @@
 ---
 title: "03 — Dependencies & parallelism"
-description: "Express a DAG with dependencies; independent tasks run in parallel."
+description: "Make a DAG with dependencies. Independent tasks run in parallel."
 sidebar:
   order: 13
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-The `dependencies` list on each [Task](../../../explanation/primitives/workflows/task/) defines
-the DAG edges. Tasks with no dependency between them run **in parallel**.
+The `dependencies` list on each [task](../../../explanation/primitives/workflows/task/) gives
+the edges of a DAG (directed acyclic graph). Tasks that do not depend on each other run **in parallel**.
 
-## A diamond
+## Step 1 — Write a diamond
 
-`fetch` → (`transform_a`, `transform_b` in parallel) → `combine`.
+The task `fetch` runs first. Then `transform_a` and `transform_b` run in parallel. Then `combine` runs.
 
 <Tabs>
 <TabItem label="Rust">
 ```rust
+use cloacina::{task, workflow, Context, TaskError};
+
 #[workflow(name = "diamond", description = "Fan out then fan in")]
 pub mod diamond {
     use super::*;
 
     #[task]
-    pub async fn fetch(ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> { Ok(()) }
+    pub async fn fetch(_ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> { Ok(()) }
 
     #[task(dependencies = ["fetch"])]
-    pub async fn transform_a(ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> { Ok(()) }
+    pub async fn transform_a(_ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> { Ok(()) }
 
     #[task(dependencies = ["fetch"])]
-    pub async fn transform_b(ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> { Ok(()) }
+    pub async fn transform_b(_ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> { Ok(()) }
 
     #[task(dependencies = ["transform_a", "transform_b"])]
-    pub async fn combine(ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> { Ok(()) }
+    pub async fn combine(_ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> { Ok(()) }
 }
 ```
 </TabItem>
 <TabItem label="Python">
 ```python
+import cloaca
+
 with cloaca.WorkflowBuilder("diamond") as builder:
     builder.description("Fan out then fan in")
 
@@ -55,9 +59,16 @@ with cloaca.WorkflowBuilder("diamond") as builder:
 </TabItem>
 </Tabs>
 
-`transform_a` and `transform_b` both depend only on `fetch`, so the engine runs
-them concurrently; `combine` waits for both. The DAG is validated when the
-workflow is built — cycles and missing tasks are rejected.
+## Step 2 — Run the workflow
+
+Run the workflow with a runner, as in [tutorial 01](../01-first-workflow/).
+
+`transform_a` and `transform_b` depend only on `fetch`. Thus the engine runs them at the
+same time. `combine` waits for the two tasks.
+
+Cloacina validates the DAG when it builds the workflow. It rejects a cycle and a dependency
+on a task that does not exist. In Rust, the `#[workflow]` macro also stops the compile
+if a task depends on a task that does not exist.
 
 ## Next
 

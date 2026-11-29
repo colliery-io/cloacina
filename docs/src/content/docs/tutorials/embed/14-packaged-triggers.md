@@ -6,19 +6,23 @@ sidebar:
   label: "14 — Packaged Triggers"
 ---
 
-In this tutorial, you'll learn how to define event-driven triggers alongside your Python workflows so they can be packaged and deployed to the Cloacina daemon. While [Tutorial 07](../07-event-triggers/) introduced triggers running directly in your Python process, this tutorial focuses on the packaging story — how triggers and workflows are declared, bundled, and auto-registered when loaded by the reconciler (the daemon component that discovers, validates, and registers packages).
+In this tutorial, you define triggers next to your Python tasks. Then you put them in a package
+and deploy the package to the Cloacina daemon.
+[Tutorial 07](../07-event-triggers/) showed the trigger API. This tutorial shows how to declare
+triggers and workflows in a package. The reconciler registers them when it loads the package.
+The reconciler is the part of the daemon that finds, validates and registers packages.
 
 ## Learning Objectives
 
-- Define triggers alongside tasks in a packaged workflow
-- Understand that `@cloaca.trigger` decorators *are* the declaration — there is no manifest trigger section
-- Package a trigger-bearing workflow as a `.cloacina` archive
-- See how the reconciler wires triggers to workflows on load
+- Define triggers next to tasks in a packaged workflow
+- Know that the `@cloaca.trigger` decorator *is* the declaration. The manifest has no trigger section.
+- Put a workflow with a trigger in a `.cloacina` archive
+- See how the reconciler connects triggers to workflows when it loads a package
 
 ## Prerequisites
 
-- Completion of [Tutorial 07: Event Triggers](../07-event-triggers/)
-- Familiarity with the daemon (see [Running the Daemon](../../../how-to/embed/running-the-daemon/))
+- You completed [Tutorial 07: Event Triggers](../07-event-triggers/).
+- You know the daemon. See [Running the Daemon](../../../how-to/embed/running-the-daemon/).
 
 ## Time Estimate
 
@@ -26,12 +30,15 @@ In this tutorial, you'll learn how to define event-driven triggers alongside you
 
 ## Step 1: Define the Workflow
 
-Start with a workflow that the trigger will fire. In your entry module
+Start with the workflow that the trigger fires. In your entry module
 (`workflow/data_ingest/tasks.py`), declare tasks with **bare `@cloaca.task`
-decorators at module level** — in a packaged workflow the loader builds the
-workflow context from `workflow_name` in `package.toml`, so you do *not* wrap
-tasks in a `WorkflowBuilder` (doing so would shadow the loader's context and the
-package would load with no tasks):
+decorators at module level**. In a packaged workflow, the loader makes the
+workflow context from `workflow_name` in `package.toml`.
+
+:::caution
+Do *not* put the tasks in a `WorkflowBuilder`. A `WorkflowBuilder` hides the context of the loader,
+and the package then loads with no tasks.
+:::
 
 ```python
 import cloaca
@@ -54,12 +61,12 @@ def load(context):
     return context
 ```
 
-This is a standard workflow — nothing special about triggers yet.
+This is a usual workflow. It has no trigger yet.
 
 ## Step 2: Define the Trigger
 
-Add a trigger at module level alongside the tasks. Triggers are registered
-independently from the workflow's task graph:
+Add a trigger at module level, next to the tasks. The loader registers triggers
+separately from the task graph of the workflow:
 
 ```python
 @cloaca.trigger(
@@ -92,31 +99,31 @@ def inbox_watcher():
     return cloaca.TriggerResult.skip()
 ```
 
-Notice the parameters: `name` identifies the trigger, **`on` names the workflow
-the trigger fires** (here `data_ingest`, matching `workflow_name` in
-`package.toml`), `poll_interval` controls how often the function is called, and
-`allow_concurrent=False` prevents overlapping executions. The `on` binding is the
-one to get right — if you omit it, the reconciler falls back to the trigger's own
-*name* (`inbox_watcher`) as the target workflow, which won't match `data_ingest`
-and nothing will fire. The decorator is the *only* place these are declared —
-there is no separate manifest entry to keep in sync.
+The parameters:
 
-## Step 3: Triggers Are Declared in Code, Not the Manifest
+- `name` identifies the trigger. If you leave it out, the name of the function is the name of the trigger.
+- **`on` names the workflow that the trigger fires.** Here it is `data_ingest`, the `workflow_name` in `package.toml`.
+- `poll_interval` sets how frequently the scheduler calls the function. The default is `30s`.
+- `allow_concurrent=False` stops a second execution for the same context while one is active.
 
-There is **no trigger section in the package manifest**. The `@cloaca.trigger`
-decorator *is* the declaration: when the reconciler imports your `entry_module`,
-the decorator registers the trigger (name, poll interval, config), and the
-reconciler reads the trigger's `on` value to persist a schedule row binding it to
-that workflow (`data_ingest`). The manifest (`package.toml`) carries only package
-identity + `[metadata]`; adding triggers to it (or a `package_type` key) is
-rejected at upload.
+Make sure that `on` is correct. If you leave out `on`, the reconciler uses the name of the trigger
+(`inbox_watcher`) as the workflow name. That name is not `data_ingest`, so nothing fires.
+The decorator is the *only* place where you declare these values. No manifest entry must agree with it.
 
-So the only thing to get right for triggers is that the `@cloaca.trigger`
-decorator runs at import time (module level) — same rule as `@cloaca.task`.
+## Step 3: Declare Triggers in Code, Not in the Manifest
+
+The package manifest has **no trigger section**. The `@cloaca.trigger` decorator *is* the declaration.
+The reconciler imports your `entry_module`, and the decorator records the trigger: its name, poll interval and configuration.
+Then the reconciler reads the `on` value of the trigger and writes a schedule that binds the trigger to that workflow (`data_ingest`).
+
+The manifest (`package.toml`) holds only the identity of the package and `[metadata]`.
+If the manifest has a `[[triggers]]` section or a `package_type` key, Cloacina rejects the package.
+
+Thus the decorator `@cloaca.trigger` must run when Python imports the module. Put it at module level, as you do with `@cloaca.task`.
 
 ## Step 4: Set Up the Package
 
-A `.cloacina` package is a top-level `package.toml` plus your module tree under
+A `.cloacina` package has a `package.toml` at the top, and your module tree in
 `workflow/`:
 
 ```
@@ -146,17 +153,20 @@ description = "File ingestion workflow with inbox watcher trigger"
 requires_python = ">=3.10"
 ```
 
-`entry_module` is the dotted path **relative to `workflow/`** that the loader
-imports for task + trigger discovery. See
-[Packaging Python Workflows](../../../how-to/embed/packaging-python-workflows/)
-for the full format and the build/deploy steps.
+`entry_module` is the dotted path, **relative to `workflow/`**, that the loader
+imports to find the tasks and triggers. If a Python package has no `entry_module`, the loader uses
+the package name with `_` in place of `-`, and `.tasks` after it. Here, that is `data_ingest.tasks`.
+
+The `[package]` keys `interface`, `interface_version` and `extension` have these values by default, so you can leave them out.
+See [Packaging Python Workflows](../../../how-to/embed/packaging-python-workflows/)
+for the full format and the steps to build and deploy.
 
 ## Step 5: Test Locally
 
-Before packaging, test the trigger and workflow in library mode. Because the
-module uses bare decorators, wrap the **import** in a `WorkflowBuilder` named to
-match `workflow_name` — this stands in for the context the packaged loader
-supplies (it is for in-process testing only, not part of the package):
+Before you make the package, test the workflow in your process. The module uses bare decorators.
+Thus put the **import** in a `WorkflowBuilder` with the same name as `workflow_name`.
+The `WorkflowBuilder` gives the context that the package loader gives. Use it only for local tests, not in the package.
+This test calls the trigger function directly. The runner does not poll the trigger.
 
 ```python
 import cloaca
@@ -186,32 +196,32 @@ def test_trigger_and_workflow():
 
 ## Step 6: Deploy to the Daemon
 
-Copy your `.cloacina` package into the daemon's watch directory. The reconciler will import your `entry_module`, which runs your `@cloaca.trigger` decorator at import time — registering the trigger and starting the poll loop automatically.
+Copy your `.cloacina` package into the `packages` directory of the daemon home (`~/.cloacina/packages/` by default).
+The reconciler imports your `entry_module`, and your `@cloaca.trigger` decorator runs.
+The reconciler then registers the trigger, and the scheduler starts to poll it.
 
 ```bash
 cp data-ingest-1.0.0.cloacina ~/.cloacina/packages/
 ```
 
-:::note[No Manifest Sync Needed]
-Because the `@cloaca.trigger` decorator is the declaration, there is no `triggers`
-array in `package.toml` to keep in agreement — and adding one (or a `package_type`
-key) is rejected at upload. Just make sure the decorator runs at import time.
+:::note[No manifest entry for triggers]
+The `@cloaca.trigger` decorator is the declaration. Thus `package.toml` has no `triggers`
+list that must agree with the code. If you add one, or a `package_type` key, Cloacina rejects the package.
+Make sure that the decorator runs when Python imports the module.
 :::
 
 ## What You Learned
 
-- `@cloaca.trigger` *is* the declaration — it registers the trigger when the module is imported, and its `on=` names the workflow the trigger fires
-- The manifest (`package.toml`) carries package identity + `[metadata]` only; no trigger section
-- Triggers are packaged alongside tasks in the same `.cloacina` archive
-- The reconciler imports your `entry_module` on load, which wires everything together
+- `@cloaca.trigger` *is* the declaration. It records the trigger when Python imports the module. Its `on=` names the workflow that the trigger fires.
+- The manifest (`package.toml`) holds only the identity of the package and `[metadata]`. It has no trigger section.
+- Triggers go in the same `.cloacina` archive as the tasks.
+- The reconciler imports your `entry_module` when it loads the package, and connects the triggers to the workflows.
 
 ## Where to go next
 
-This is an optional, packaging-focused follow-on to
-[07 — Event Triggers](../07-event-triggers/) — it takes the
-in-process trigger you learned there and ships it inside a `.cloacina` package. It's
-the end of the tutorial track.
+This optional tutorial follows [07 — Event Triggers](../07-event-triggers/).
+It puts a trigger in a `.cloacina` package. It is the last tutorial.
 
-- [Packaging Python Workflows](../../../how-to/embed/packaging-python-workflows/) — the full `package.toml` format and build steps
-- [Running the Daemon](../../../how-to/embed/running-the-daemon/) — deploy your package
-- [Package Format](../../../explanation/engine/package-format/) — what's inside a `.cloacina` archive
+- [Packaging Python Workflows](../../../how-to/embed/packaging-python-workflows/): the full `package.toml` format and the build steps
+- [Running the Daemon](../../../how-to/embed/running-the-daemon/): deploy your package
+- [Package Format](../../../explanation/engine/package-format/): the contents of a `.cloacina` archive

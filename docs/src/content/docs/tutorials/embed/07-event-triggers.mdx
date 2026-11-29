@@ -7,19 +7,24 @@ sidebar:
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-Cron fires workflows on a clock. A [trigger](../../../explanation/engine/trigger-rules/)
-fires one when a condition you define becomes true — a file arrives, a queue
-fills, a service goes unhealthy. The runner polls your trigger on an interval; you
-return `Fire` (with optional context) to run the workflow, or `Skip` to keep waiting.
+Cron fires a workflow at set times. A [trigger](../../../explanation/engine/trigger-rules/)
+fires a workflow when a condition that you define becomes true. For example, a file arrives,
+a queue fills, or a service stops. The runner polls your trigger at an interval.
+The trigger returns `Fire` to run the workflow, with an optional context. It returns `Skip` to wait for the next poll.
 
-## Define the workflow
+## Step 1 — Define the workflow
 
-The trigger fires this workflow. `process_file` reads the `filename` the trigger
-passes in via context.
+The trigger fires this workflow. The tasks read the `filename` that the trigger
+puts in the context.
 
 <Tabs>
 <TabItem label="Rust">
+The Rust code uses `tracing` and `chrono`. Add them to your dependencies.
+
 ```rust
+use cloacina::{task, workflow, Context, TaskError};
+use tracing::info;
+
 #[workflow(name = "file_processing", description = "Process incoming files")]
 pub mod file_processing {
     use super::*;
@@ -64,11 +69,11 @@ with cloaca.WorkflowBuilder("file_processing") as builder:
 </TabItem>
 </Tabs>
 
-## Define the trigger
+## Step 2 — Define the trigger
 
-A trigger checks a condition and returns a `TriggerResult`: `Fire(Some(ctx))` to run
-the workflow with that context, or `Skip` to poll again. Here a file watcher "finds" a
-file every fifth poll.
+A trigger examines a condition and returns a `TriggerResult`. `Fire(Some(ctx))` runs
+the workflow with that context. `Skip` waits for the next poll. In this example, a file watcher
+finds a file on each fifth poll.
 
 <Tabs>
 <TabItem label="Rust">
@@ -80,16 +85,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 // The poll fn has no `self`, so polling state lives in a module-level static.
 static FILE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-// `#[trigger]` generates the `Trigger` impl plus a zero-arg constructor and
-// submits it to the runtime inventory at compile time, so `Runtime::new()`
-// (inside `DefaultRunner`) auto-registers the *polling function* — you never
-// hand-construct the trigger. `on = "..."` declares which workflow it fires.
+// `#[trigger]` generates the `Trigger` impl and a constructor, and adds them
+// to the runtime inventory at compile time. `DefaultRunner` registers the
+// trigger from the inventory. `on = "..."` names the workflow that it fires.
 //
-// Auto-registration only makes the poll loop aware of the trigger. Binding it
-// to `file_processing` as a persisted schedule still takes one explicit
-// `scheduler.register_trigger(trigger, "file_processing")` call (shown below) —
-// pass the same name you put in `on`. Packaged workflows skip even that: the
-// daemon's reconciler reads `on` and creates the schedule row for you.
+// The runner does not yet bind the trigger to a workflow schedule. Step 3
+// does that with `register_trigger`.
 #[trigger(
     name = "file_watcher",
     on = "file_processing",
@@ -135,24 +136,26 @@ def file_watcher():
 </TabItem>
 </Tabs>
 
-In Python, `on=` is what binds the trigger to its workflow — it mirrors the Rust
-`#[trigger(on = "...")]`. If you leave it off, the scheduler falls back to the
-trigger's own *name* as the target workflow (which usually won't match your
-workflow), so always set `on` to the `WorkflowBuilder` name you want to fire.
+In Python, `on=` names the workflow that the trigger fires, as `on` does in Rust.
+Always set `on` to the name of the workflow. If a package trigger has no `on`,
+the reconciler uses the name of the trigger as the workflow name.
 
-With `allow_concurrent = false`, the runner hashes the fired context and skips a
-fire whose `(trigger_name, context_hash)` is already running — so the same file
-isn't processed twice. Put identifying data (a filename, an order id) in the context
-so dedup can tell fires apart.
+With `allow_concurrent = false`, the scheduler makes a hash of the context of each fire.
+If an execution with the same hash is active for the schedule, the scheduler skips the fire.
+Thus the workflow does not process the same file two times. Put data that identifies
+the event in the context, for example a filename or an order ID.
 
-## Register and run
+## Step 3 — Register the trigger and run
 
-Enable trigger scheduling on the runner, then register the trigger so the runner
-polls it. In Rust you bind the trigger to its target workflow explicitly with
-`scheduler.register_trigger(trigger, "file_processing")`. In Python the
-`@cloaca.trigger` decorator registers `file_watcher` at import time and its `on=`
-already names the target workflow, so constructing the runner is enough to start
-polling and dispatching — after that you manage the trigger at runtime.
+Trigger scheduling is on by default (`enable_trigger_scheduling` is `true`).
+
+In Rust, bind the trigger to its workflow with
+`scheduler.register_trigger(trigger, "file_processing")`. Use the same workflow name as in `on`.
+This call writes the schedule to the database. Then the scheduler polls the trigger and dispatches the workflow.
+
+In Python, `@cloaca.trigger` records the trigger when Python imports the module.
+The runner polls a recorded trigger when it loads the trigger from a package. See
+[14 — Packaged Triggers](../14-packaged-triggers/). The runner methods below manage the trigger schedules.
 
 <Tabs>
 <TabItem label="Rust">
@@ -162,7 +165,7 @@ use std::time::Duration;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Enable trigger scheduling so the runner spins up its poll loop.
+    // Trigger scheduling is on by default; the example sets it explicitly.
     let config = DefaultRunnerConfig::builder()
         .enable_trigger_scheduling(true)
         .trigger_base_poll_interval(Duration::from_secs(1))
@@ -200,8 +203,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```python
 import cloaca
 
-# The @cloaca.trigger decorator already registered file_watcher at import
-# time, so constructing the runner starts the poll loop for it.
 runner = cloaca.DefaultRunner("sqlite://triggers.db")
 
 # List the registered trigger schedules
@@ -221,22 +222,19 @@ runner.shutdown()
 </TabItem>
 </Tabs>
 
-The runner polls `file_watcher` on its interval. In the Rust example the
-`register_trigger` call binds it to `file_processing`, so on the fifth poll the
-trigger fires that workflow with the new filename in context and `validate_file` →
-`process_file` run with it. In Python the `on="file_processing"` in the decorator
-supplies that same binding, so the moment the runner starts the trigger both polls
-and dispatches to `file_processing`; `list_trigger_schedules`,
-`set_trigger_enabled`, and `get_trigger_execution_history` then let you inspect and
-control it at runtime.
+In the Rust example, the runner polls `file_watcher` every 2 seconds. On the fifth poll,
+the trigger fires `file_processing` with the new filename in the context.
+Then `validate_file` and `process_file` run.
+
+In Python, `list_trigger_schedules`, `set_trigger_enabled` and `get_trigger_execution_history`
+show and control the trigger schedules.
 
 ## Next
 
 - Back: **[06 — Multi-tenancy](../06-multi-tenancy/)**
 - Next: **[08 — Task deferral](../08-task-deferral/)**
-- A trigger fires one workflow on a condition. For **whole-graph, event-driven
-  traversal** — where the engine reacts to results and walks the graph — see the
-  Computation Graph tutorials:
+- A trigger fires one workflow on a condition. A computation graph runs in your
+  process when events arrive. See the computation graph tutorials:
   [10](../10-computation-graph/),
   [11](../11-accumulators/),
   [12](../12-full-pipeline/),

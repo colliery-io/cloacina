@@ -8,14 +8,14 @@ sidebar:
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-Run a one-task workflow inside your own process, against a local SQLite database.
-Pick your language — the engine is the same.
+Run a workflow with one task in your own process, on a local SQLite database.
+Select your language. The engine is the same.
 
 <Tabs>
 <TabItem label="Rust">
-Add the dependencies — `cloacina = "0.12"` and `cloacina-workflow = "0.12"`
-(the task macro generates code that references it directly), plus `tokio` and
-`serde_json` — then:
+Add these dependencies: `cloacina = "0.12"`, `cloacina-workflow = "0.12"`, `tokio`
+and `serde_json`. The task macro generates code that uses `cloacina-workflow` directly.
+Then write this program:
 
 ```rust
 use cloacina::executor::WorkflowExecutor;
@@ -51,7 +51,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 Run with `cargo run`.
 </TabItem>
 <TabItem label="Python">
-Install with `pip install cloaca`, then:
+Install the package with `pip install cloaca`. Then write `first_workflow.py`:
 
 ```python
 import cloaca
@@ -75,10 +75,10 @@ Run with `python first_workflow.py`.
 </TabItem>
 </Tabs>
 
-You just defined a workflow, ran it in-process, and persisted its state to SQLite.
+You defined a workflow and ran it in your process. The runner kept its state in SQLite.
 
 ## Next
 
-- **[Tutorials](../)** — build up from here, step by step.
-- **[Engine & Primitives](../../../engine/)** — what a Workflow, Task, Context, and Runner actually are.
-- Going to production embedded? **[Running embedded in production](../../../how-to/embed/)**.
+- **[Tutorials](../)**: continue step by step from here.
+- **[Engine & Primitives](../../../engine/)**: what a workflow, a task, a context and a runner are.
+- **[Running embedded in production](../../../how-to/embed/)**: read this before you use the embedded engine in production.

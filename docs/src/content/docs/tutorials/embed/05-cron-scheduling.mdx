@@ -1,24 +1,27 @@
 ---
 title: "05 — Cron Scheduling"
-description: "Run a workflow automatically on a time-based cron schedule."
+description: "Run a workflow automatically on a cron schedule."
 sidebar:
   order: 15
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-Cloacina has a built-in cron scheduler that runs inside your own process — no
-external crontab or task queue. You register a workflow against a cron
-expression, and the runner triggers it on schedule.
+Cloacina has a cron scheduler that runs in your own process. You do not need a crontab
+or a task queue. You register a workflow with a cron expression, and the runner fires it on the schedule.
 
-## Enable scheduling and register a workflow
+## Step 1 — Register a workflow on a schedule
 
-Define a one-task workflow, turn on cron scheduling in the runner, then register
-the workflow against a cron expression and a timezone. We use a fast demo
-interval here so you see executions immediately.
+Define a workflow with one task. Then register the workflow with a cron expression and a time zone.
+This example uses a short interval, so you see executions quickly.
+
+Cron scheduling is on by default (`enable_cron_scheduling` is `true`). The examples set
+it explicitly and make the poll interval shorter. The default poll interval is 30 seconds.
 
 <Tabs>
 <TabItem label="Rust">
+This example also uses `chrono`, `tracing` and `tracing-subscriber`. Add them to your dependencies.
+
 ```rust
 use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
 use cloacina::{task, workflow, Context, TaskError};
@@ -44,15 +47,13 @@ pub mod report_workflow {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt().init();
 
-    // Turn on cron scheduling in the runner config via the builder.
     let config = DefaultRunnerConfig::builder()
         .enable_cron_scheduling(true)
-        .cron_poll_interval(Duration::from_secs(5)) // check for due schedules every 5s
+        .cron_poll_interval(Duration::from_secs(5)) // look for due schedules every 5s
         .build()?;
 
     let runner = DefaultRunner::with_config("sqlite://cron.db", config).await?;
 
-    // Register the workflow against a cron expression + timezone.
     // "*/2 * * * *" is a 5-field cron: every 2 minutes.
     let schedule_id = runner
         .register_cron_workflow("report_workflow", "*/2 * * * *", "UTC")
@@ -60,7 +61,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!("Schedule created (ID: {}) - runs every 2 minutes", schedule_id);
 
     // Let it run, then shut down.
-    tokio::time::sleep(Duration::from_secs(120)).await;
+    tokio::time::sleep(Duration::from_secs(300)).await;
     runner.shutdown().await?;
     Ok(())
 }
@@ -82,16 +83,14 @@ with cloaca.WorkflowBuilder("daily_report") as builder:
         context.set("report_data", report_data)
         return context
 
-# Turn on cron scheduling in the runner config.
 config = cloaca.DefaultRunnerConfig(
     enable_cron_scheduling=True,
-    cron_poll_interval_seconds=5,  # check for due schedules every 5s
+    cron_poll_interval_seconds=5,  # look for due schedules every 5s
 )
-runner = cloaca.DefaultRunner.with_config(":memory:", config)
+runner = cloaca.DefaultRunner.with_config("sqlite://:memory:", config)
 
-# Register the workflow against a cron expression + timezone.
 # "*/30 * * * * *" is a 6-field cron (leading seconds): every 30 seconds.
-# Returns the new schedule's id.
+# The call returns the ID of the new schedule.
 schedule_id = runner.register_cron_workflow("daily_report", "*/30 * * * * *", "UTC")
 print(f"Cron schedule registered (ID: {schedule_id})")
 
@@ -102,63 +101,75 @@ runner.shutdown()
 </TabItem>
 </Tabs>
 
-Run it. The workflow fires on its own at each interval — you'll see the task's
-log line appear repeatedly without anyone triggering it.
+## Step 2 — Run the program
 
-Cloacina cron expressions take an **optional leading seconds field**, so both
-widths are valid:
+Run the program. The runner fires the workflow at each interval, and the log line of
+the task shows each time. Nothing else starts the workflow.
 
-- **5 fields** — `minute hour day-of-month month day-of-week`. `*/2 * * * *` is
-  every two minutes; `0 9 * * 1-5` is 9 AM on weekdays.
-- **6 fields** — `seconds minute hour day-of-month month day-of-week`, adding the
-  leading seconds field. `*/30 * * * * *` is every 30 seconds.
+## Cron expressions
 
-That is the only difference between the two examples above: the Rust
-`*/2 * * * *` (5-field) fires every two minutes, and the Python `*/30 * * * * *`
-(6-field, leading seconds) fires every 30 seconds — same dialect, one extra
-leading field. Use `"UTC"` unless business logic genuinely requires a local
-timezone.
+A Cloacina cron expression has an **optional seconds field** at the start. Thus two lengths are valid:
 
-## Handling missed executions
+- **5 fields**: `minute hour day-of-month month day-of-week`. `*/2 * * * *` is
+  every two minutes. `0 9 * * 1-5` is 9 AM on weekdays.
+- **6 fields**: `seconds minute hour day-of-month month day-of-week`.
+  `*/30 * * * * *` is every 30 seconds.
 
-If your process is down when a schedule was due, Cloacina can automatically
-re-run executions that were claimed but never finished. Turn on cron recovery in
-the config and cap how many missed intervals it will replay at once.
+The Rust example uses 5 fields and fires every two minutes. The Python example uses 6 fields and fires every 30 seconds.
+Use `"UTC"` as the time zone, unless your task needs a local time zone.
+
+## Missed fire times
+
+Two settings control the fire times that the scheduler misses:
+
+- The **catch-up policy** of the schedule. If no scheduler ran at some fire times,
+  `skip` (the default) fires the workflow one time. `run_all` fires it one time for each
+  missed fire time, oldest first.
+- **Cron recovery**. Sometimes a scheduler claims a fire time but does not start an execution for it.
+  Recovery fires the workflow again for that fire time. Recovery is on by default.
+
+In Python, set the catch-up policy when you register the schedule:
+
+```python
+runner.register_cron_workflow("daily_report", "0 6 * * *", "UTC", catchup_policy="run_all")
+```
+
+In Rust, use `register_cron_workflow_with_options` with a `CronScheduleOptions` value.
+
+These runner settings control recovery and catch-up:
 
 <Tabs>
 <TabItem label="Rust">
 ```rust
 let config = DefaultRunnerConfig::builder()
-    .enable_cron_scheduling(true)
-    .cron_enable_recovery(true)                    // re-run lost executions
-    .cron_recovery_interval(Duration::from_secs(30))
-    .cron_max_catchup_executions(50)               // missed fire times read per pass
+    .cron_enable_recovery(true)                       // default: true
+    .cron_recovery_interval(Duration::from_secs(30))  // default: 300 s
+    .cron_max_catchup_executions(50)                  // missed fire times per pass; default: 100
     .build()?;
 ```
 </TabItem>
 <TabItem label="Python">
 ```python
 config = cloaca.DefaultRunnerConfig(
-    enable_cron_scheduling=True,
-    cron_enable_recovery=True,            # re-run lost executions
-    cron_recovery_interval_seconds=30,
-    cron_max_catchup_executions=50,       # missed fire times read per pass
+    cron_enable_recovery=True,            # default: True
+    cron_recovery_interval_seconds=30,    # default: 300
+    cron_max_catchup_executions=50,       # missed fire times per pass; default: 100
 )
 ```
 </TabItem>
 </Tabs>
 
-For the full recovery-versus-catchup model, see
+For the full model of recovery and catch-up, see
 [Cron Scheduling](../../../explanation/engine/cron-scheduling/).
 
-Because scheduled runs are at-least-once, keep scheduled tasks idempotent — see
+Scheduled executions are at-least-once. Thus make scheduled tasks idempotent. See
 [04 — Error handling](../04-error-handling/).
 
-## What you learned / next
+## What you learned
 
-You enabled in-process cron scheduling, registered a workflow against a cron
-expression and timezone, and chose how missed executions are handled.
+You registered a workflow with a cron expression and a time zone. The runner in your process fired it.
+You also set how the scheduler handles missed fire times.
 
 - **Next:** [06 — Multi-tenancy](../06-multi-tenancy/)
-- How scheduling works under the hood: [Cron Scheduling](../../../explanation/engine/cron-scheduling/)
-- API surface: [Reference](../../../reference/)
+- How the scheduler works: [Cron Scheduling](../../../explanation/engine/cron-scheduling/)
+- API: [Reference](../../../reference/)

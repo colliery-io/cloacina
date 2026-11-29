@@ -5,30 +5,27 @@ sidebar:
   order: 18
 ---
 
-When a task spends most of its time waiting on I/O, an external service, or a
-file that hasn't arrived yet, you don't want it to hold a concurrency slot the
-whole time. A `#[task]` function can accept a `TaskHandle` and call
-`defer_until` to release its slot, poll a condition, and reclaim a slot once the
-condition is met — freeing the executor to run other tasks in the meantime.
+Sometimes a task waits for a long time, for example for I/O, an external service or a file.
+While it waits, the task must not hold a concurrency slot.
+A `#[task]` function can accept a `TaskHandle` and call `defer_until`.
+`defer_until` releases the slot and polls a condition. When the condition is true,
+it claims a slot again. While the task waits, the executor can run other tasks.
 
-:::note[Shown in Rust]
-This tutorial is shown in Rust only. `TaskHandle::defer_until` is a Rust-side
-capability; consult the [Python TaskHandle reference](../../../reference/python-api/task/)
-for the current Python parity status before relying on it from `cloaca`.
-:::
+This tutorial uses Rust. The [Python section](#python) at the end shows the same call in Python.
 
 ## Prerequisites
 
-- Completion of [Tutorial 01 — First Workflow](../01-first-workflow/)
-- Comfort with the `#[task]` and `#[workflow]` macros and Rust async/await
+- You completed [Tutorial 01 — First Workflow](../01-first-workflow/).
+- You know the `#[task]` and `#[workflow]` macros and Rust async/await.
 
-## A deferring task and its downstream consumer
+## Step 1 — Write a task that defers, and a downstream task
 
-`wait_for_data` takes a second parameter, `handle: &mut TaskHandle`. The macro
-detects a parameter named `handle` (or `task_handle`) and arranges for the
-executor to supply a `TaskHandle` at runtime. Inside the task, `defer_until`
-releases the slot and polls until the condition returns `true`. `process_data`
-is an ordinary task that runs once the deferred task completes.
+`wait_for_data` has a second parameter, `handle: &mut TaskHandle`. If the second parameter
+has the name `handle` or `task_handle`, the executor gives the task a `TaskHandle` at runtime.
+In the task, `defer_until` releases the slot and polls until the condition returns `true`.
+`process_data` is a usual task. It runs after the deferred task completes.
+
+The example uses `tracing`, `tracing-subscriber` and `chrono`. Add them to your dependencies.
 
 ```rust
 use cloacina::executor::WorkflowExecutor; // brings `execute` into scope
@@ -110,12 +107,14 @@ pub mod deferred_pipeline {
 }
 ```
 
-`defer_until` takes a condition closure that returns `impl Future<Output = bool>`
-and is invoked once every poll interval; it returns `Result<(), ExecutorError>`,
-which the example maps onto `TaskError`. The condition releases the slot on entry
-and reclaims one when it first returns `true` — here, after three polls.
+`defer_until` takes a condition closure and a poll interval. The closure returns
+`impl Future<Output = bool>`, and `defer_until` calls it one time in each poll interval.
+`defer_until` returns `Result<(), ExecutorError>`. The example changes the error into a `TaskError`.
 
-## Run the pipeline
+`defer_until` releases the slot when it starts. It claims a slot again when the condition first returns `true`.
+In this example, that occurs after three polls.
+
+## Step 2 — Run the workflow
 
 ```rust
 #[tokio::main]
@@ -143,8 +142,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The executor detects that `wait_for_data` requires a handle and provides one at
-runtime. Running it produces output like:
+The executor sees that `wait_for_data` needs a handle, and gives it one at
+runtime. The output is similar to this:
 
 ```text
 wait_for_data: Starting — will defer until data is ready
@@ -157,14 +156,41 @@ Status: Completed
 Processed 42 records
 ```
 
-The three polling lines confirm the task deferred and resumed; `Status:
-Completed` with 42 processed records confirms the slot was reclaimed and the
-downstream task ran. The full source lives at
+The three poll lines show that the task deferred and then continued.
+`Status: Completed` and the 42 records show that the task claimed a slot again
+and that the downstream task ran. The full source is in
 `examples/features/workflows/deferred-tasks/`.
 
-For the internal mechanics of slot tokens and the `defer_until` lifecycle, when
-deferral is and isn't worth the overhead, and patterns for real-world conditions,
-see [Task Deferral](../../../explanation/engine/task-deferral/).
+## Python
+
+In Python, if the second parameter of a task has the name `handle` or `task_handle`,
+the executor gives the task a `TaskHandle`. The condition is a function that returns a `bool`:
+
+```python
+import cloaca
+
+polls = {"n": 0}
+
+def data_ready():
+    polls["n"] += 1
+    return polls["n"] >= 3
+
+with cloaca.WorkflowBuilder("deferred_pipeline") as builder:
+    builder.description("Workflow with a deferred task")
+
+    @cloaca.task()
+    def wait_for_data(context, handle):
+        handle.defer_until(data_ready, poll_interval_ms=500)
+        context.set("external_data", {"status": "ready", "records": 42})
+        return context
+```
+
+The default of `poll_interval_ms` is 1000.
+
+## More information
+
+[Task Deferral](../../../explanation/engine/task-deferral/) tells how slots and the
+`defer_until` lifecycle work. It also tells when deferral is useful, and gives patterns for real conditions.
 
 ## Prev / Next
 
