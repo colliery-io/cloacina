@@ -137,6 +137,7 @@
         "capacity_in_flight": {"rows": [
           {"task": "4e1d0000-0000-4000-8000-0000000c0001", "task_name": "public::standing_rollup::rollup", "status": "Running", "pool": null, "cpu_request_millis": null, "memory_request_bytes": null, "fleet_agent_id": "agent-a1"}
         ]},
+        "capacity_held_back": {"rows": []},
         "last_runs": {"rows": [
           {"workflow_name": "standing_rollup", "runs": 36, "last_started": "2026-11-27T12:15:01.004"},
           {"workflow_name": "standing_extract", "runs": 72, "last_started": "2026-11-27T12:15:01.310"},
@@ -244,6 +245,7 @@
           {"workflow": "standing_rollup", "scheduled_time": "2026-11-27T11:30:00", "first_task_started": "2026-11-27T11:30:02.100"}
         ]},
         "capacity_in_flight": {"rows": []},
+        "capacity_held_back": {"rows": []},
         "last_runs": {"rows": [
           {"workflow_name": "standing_rollup", "runs": 36, "last_started": "2026-11-27T12:15:01.090"},
           {"workflow_name": "standing_extract", "runs": 72, "last_started": "2026-11-27T12:15:01.400"},
@@ -319,6 +321,9 @@
           {"task": "4e1d0000-0000-4000-8000-0000000c0002", "task_name": "team_c::capacity_sized::sized", "status": "Running", "pool": "sized", "cpu_request_millis": 250, "memory_request_bytes": 419430400, "fleet_agent_id": "agent-c2"},
           {"task": "4e1d0000-0000-4000-8000-0000000c0003", "task_name": "team_c::capacity_sized::sized", "status": "Running", "pool": "sized", "cpu_request_millis": 250, "memory_request_bytes": 419430400, "fleet_agent_id": "agent-c2"},
           {"task": "4e1d0000-0000-4000-8000-0000000c0004", "task_name": "team_c::standing_extract::load", "status": "Ready", "pool": null, "cpu_request_millis": null, "memory_request_bytes": null, "fleet_agent_id": "agent-c1"}
+        ]},
+        "capacity_held_back": {"rows": [
+          {"task": "4e1d0000-0000-4000-8000-0000000c0005", "task_name": "team_c::capacity_sized::sized", "status": "Ready", "pool": "sized", "fleet_agent_id": null, "wait_reason": "pool_at_max", "wait_message": "pool sized of tenant team_c is at its max of 1 agent(s): the autoscaler adds no agent for the tasks that wait; the task runs when an agent has room, or when the pool's max_agents is raised"}
         ]},
         "last_runs": {"rows": [
           {"workflow_name": "standing_rollup", "runs": 36, "last_started": "2026-11-27T12:15:01.150"},

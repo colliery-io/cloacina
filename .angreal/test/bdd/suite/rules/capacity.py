@@ -5,7 +5,9 @@ tenant's agents can take, once an hour (`workload.SLOT_ACTIONS`). For a few
 minutes the tenant is full. These rules judge, on every pass, what happened
 while a tenant was full: the held work ran, nothing failed for lack of
 room, the other tenants' schedules kept their time, waiting work went in
-priority order, and every task in flight is on an agent that fits it.
+priority order, and every task in flight is on an agent that fits it. A task
+that waits because a max holds back a scale-up says so, and a placed task
+does not (CLOACINA-T-1169).
 
 When a tenant is full is read from the rows, not from the driver's record:
 a tenant is full while one of its holds waits for an agent (created, and not
@@ -99,6 +101,18 @@ IN_FLIGHT_SQL = (
     "AND te.status IN ('Ready', 'Running')"
 )
 
+# Each task of the last three hours that carries a wait reason of a max that
+# holds back a scale-up (CLOACINA-T-1167). The autoscaler writes these codes
+# on the waiting tasks of a pool, and placement clears them.
+HELD_BACK_SQL = (
+    "SELECT te.id AS task, te.task_name, te.status, te.pool, te.fleet_agent_id, "
+    "te.wait_reason, te.wait_message "
+    "FROM {schema}.task_executions te "
+    "WHERE te.wait_reason IN ('pool_at_max', 'tenant_agent_limit') "
+    "AND te.created_at > now() - interval '3 hours' "
+    "ORDER BY te.created_at"
+)
+
 # The live agents, with their pool (a `pool:<name>` capability) and totals.
 # A global table, in the schema `cloacina_global` (CLOACINA-T-1080).
 LIVE_AGENTS_SQL = (
@@ -139,6 +153,30 @@ def charge(request, total, max_concurrency):
     if request is not None:
         return request
     return total // max(1, max_concurrency or 1)
+
+
+def held_back_faults(rows):
+    """What is wrong with the tasks that carry `pool_at_max` or
+    `tenant_agent_limit`: such a task waits (Ready, on no agent), and its
+    message names its pool and its max, or its tenant's limit. One line for
+    each fault."""
+    found = []
+    for row in rows:
+        code = row.get("wait_reason")
+        pool = row.get("pool") or DEFAULT_POOL
+        message = str(row.get("wait_message") or "")
+        name = f"{row.get('task_name')} ({code})"
+        if row.get("status") != "Ready" or row.get("fleet_agent_id"):
+            found.append(f"{name} is {row.get('status')}"
+                         + (f" on {row.get('fleet_agent_id')}" if row.get("fleet_agent_id") else "")
+                         + ": a placed task must not keep the code")
+        if code == "pool_at_max" and not (f"pool {pool} " in message and "max of " in message):
+            found.append(f"{name}: the message does not name the pool {pool} and its max: "
+                         f"{message[:200] or 'no message'}")
+        if code == "tenant_agent_limit" and "agent limit of " not in message:
+            found.append(f"{name}: the message does not name the agent limit: "
+                         f"{message[:200] or 'no message'}")
+    return found
 
 
 def full_windows(rows, now):
@@ -215,6 +253,7 @@ def register(registry):
     registry.need_db("capacity_failures", FAILURES_SQL)
     registry.need_db("capacity_scheduled_runs", SCHEDULED_RUNS_SQL)
     registry.need_db("capacity_in_flight", IN_FLIGHT_SQL)
+    registry.need_db("capacity_held_back", HELD_BACK_SQL)
     registry.need_admin_db("capacity_live_agents", LIVE_AGENTS_SQL)
 
     def windows_of(snapshot):
@@ -332,6 +371,26 @@ def register(registry):
         if not mixed:
             return unknown("no tenant had waiting holds of more than one priority")
         return holds(f"waiting holds of {mixed} tenants started in priority order")
+
+    @registry.rule("capacity.held_back_reasons", "capacity.waits", CHAPTER,
+                   tolerates=("kill_agent",),
+                   about="a task that waits because its pool is at its max, or its tenant at its "
+                         "agent limit, says so with the pool and the max, and loses the code "
+                         "once it is placed")
+    def held_back_reasons(snapshot):
+        wrong = []
+        carried = 0
+        for tenant in _shared.workload_tenants(snapshot):
+            rows = snapshot.db(tenant, "capacity_held_back")
+            carried += len(rows)
+            wrong.extend(f"{tenant}: {line}" for line in held_back_faults(rows))
+        if wrong:
+            return broken(f"{len(wrong)} faults in the wait reasons of a max", wrong)
+        if not carried:
+            # The autoscaler writes the codes; it runs only with an actuator.
+            return unknown("no task waits for a pool at its max or a tenant at its agent limit")
+        return holds(f"{carried} waiting tasks say that a max holds them back, each naming it, "
+                     "and no placed task keeps the code")
 
     @registry.rule("capacity.fits_in_flight", "capacity.fits", CHAPTER,
                    tolerates=("kill_agent",),

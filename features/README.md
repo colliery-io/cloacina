@@ -20,6 +20,11 @@ agent away in one scenario. Its compiler scenarios need `--chart-actuator`:
 the compilers that the driver applies itself connect with the admin
 database URL, not with the tenant's build role.
 
+The `capacity` scenario of a pool at its max needs `--chart-actuator`: the
+autoscaler writes the wait reason `pool_at_max`, and it runs only with the
+server's actuator. Without it the scenario fails at its first step with that
+reason.
+
 The `failure` chapter makes its own disturbances through the runner of the
 disturbance schedule, so it acts on the suite's own cluster only. Its
 Postgres scenario takes the database away for eleven minutes. Do not run it
