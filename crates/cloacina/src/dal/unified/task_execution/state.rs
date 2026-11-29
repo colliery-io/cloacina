@@ -29,6 +29,10 @@ use crate::error::ValidationError;
 use crate::models::execution_event::ExecutionEventType;
 use diesel::prelude::*;
 
+/// The status of a task of a cancelled run (CLOACINA-T-1166). No later write
+/// moves a task out of it.
+pub(crate) const CANCELLED: &str = "Cancelled";
+
 impl<'a> TaskExecutionDAL<'a> {
     /// Marks a task execution as completed.
     ///
@@ -62,18 +66,25 @@ impl<'a> TaskExecutionDAL<'a> {
                     task_executions::wait_message.eq(None::<String>),
                     task_executions::updated_at.eq(now),
                 );
+                // CLOACINA-T-1166: the result of a task of a cancelled run
+                // changes nothing.
                 let rows = if let Some(rid) = runner_id {
                     diesel::update(
                         task_executions::table
                             .find(task_id)
+                            .filter(task_executions::status.ne(CANCELLED))
                             .filter(task_executions::claimed_by.eq(Some(rid))),
                     )
                     .set(set_clause)
                     .execute(conn)?
                 } else {
-                    diesel::update(task_executions::table.find(task_id))
-                        .set(set_clause)
-                        .execute(conn)?
+                    diesel::update(
+                        task_executions::table
+                            .find(task_id)
+                            .filter(task_executions::status.ne(CANCELLED)),
+                    )
+                    .set(set_clause)
+                    .execute(conn)?
                 };
 
                 // Only insert event if the update was applied
@@ -147,18 +158,25 @@ impl<'a> TaskExecutionDAL<'a> {
                     task_executions::wait_message.eq(None::<String>),
                     task_executions::updated_at.eq(now),
                 );
+                // CLOACINA-T-1166: the failure of a task of a cancelled run
+                // changes nothing.
                 let rows = if let Some(rid) = runner_id {
                     diesel::update(
                         task_executions::table
                             .find(task_id)
+                            .filter(task_executions::status.ne(CANCELLED))
                             .filter(task_executions::claimed_by.eq(Some(rid))),
                     )
                     .set(set_clause)
                     .execute(conn)?
                 } else {
-                    diesel::update(task_executions::table.find(task_id))
-                        .set(set_clause)
-                        .execute(conn)?
+                    diesel::update(
+                        task_executions::table
+                            .find(task_id)
+                            .filter(task_executions::status.ne(CANCELLED)),
+                    )
+                    .set(set_clause)
+                    .execute(conn)?
                 };
 
                 // Only insert event if the update was applied
@@ -223,14 +241,22 @@ impl<'a> TaskExecutionDAL<'a> {
                 let task: UnifiedTaskExecution =
                     task_executions::table.find(task_id).first(conn)?;
 
-                // Update task status
-                diesel::update(task_executions::table.find(task_id))
-                    .set((
-                        task_executions::status.eq("Ready"),
-                        task_executions::waiting_since.eq(Some(now)),
-                        task_executions::updated_at.eq(now),
-                    ))
-                    .execute(conn)?;
+                // Update task status. CLOACINA-T-1166: a task of a cancelled
+                // run stays cancelled.
+                let rows = diesel::update(
+                    task_executions::table
+                        .find(task_id)
+                        .filter(task_executions::status.ne(CANCELLED)),
+                )
+                .set((
+                    task_executions::status.eq("Ready"),
+                    task_executions::waiting_since.eq(Some(now)),
+                    task_executions::updated_at.eq(now),
+                ))
+                .execute(conn)?;
+                if rows == 0 {
+                    return Ok(());
+                }
 
                 // Insert execution event
                 let event = NewUnifiedExecutionEvent {
@@ -277,7 +303,9 @@ impl<'a> TaskExecutionDAL<'a> {
             diesel::update(
                 task_executions::table
                     .filter(task_executions::id.eq(task_id))
-                    .filter(task_executions::started_at.is_null()),
+                    .filter(task_executions::started_at.is_null())
+                    // CLOACINA-T-1166: a cancelled task does not start.
+                    .filter(task_executions::status.ne(CANCELLED)),
             )
             .set((
                 task_executions::status.eq("Running"),
@@ -315,17 +343,25 @@ impl<'a> TaskExecutionDAL<'a> {
                 let task: UnifiedTaskExecution =
                     task_executions::table.find(task_id).first(conn)?;
 
-                // Update task status
-                diesel::update(task_executions::table.find(task_id))
-                    .set((
-                        task_executions::status.eq("Skipped"),
-                        task_executions::error_details.eq(&reason),
-                        task_executions::waiting_since.eq(None::<UniversalTimestamp>),
-                        task_executions::wait_reason.eq(None::<String>),
-                        task_executions::wait_message.eq(None::<String>),
-                        task_executions::updated_at.eq(now),
-                    ))
-                    .execute(conn)?;
+                // Update task status. CLOACINA-T-1166: a task of a cancelled
+                // run stays cancelled.
+                let rows = diesel::update(
+                    task_executions::table
+                        .find(task_id)
+                        .filter(task_executions::status.ne(CANCELLED)),
+                )
+                .set((
+                    task_executions::status.eq("Skipped"),
+                    task_executions::error_details.eq(&reason),
+                    task_executions::waiting_since.eq(None::<UniversalTimestamp>),
+                    task_executions::wait_reason.eq(None::<String>),
+                    task_executions::wait_message.eq(None::<String>),
+                    task_executions::updated_at.eq(now),
+                ))
+                .execute(conn)?;
+                if rows == 0 {
+                    return Ok(());
+                }
 
                 // Insert execution event with skip reason
                 let event_data = serde_json::json!({ "reason": reason }).to_string();

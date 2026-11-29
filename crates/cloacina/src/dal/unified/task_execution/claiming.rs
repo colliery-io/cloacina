@@ -23,7 +23,9 @@ use super::{HeartbeatResult, RunnerClaimResult, StaleClaim, TaskExecutionDAL};
 use crate::dal::unified::models::{
     NewUnifiedExecutionEvent, TaskAttemptError, UnifiedTaskExecution,
 };
-use crate::database::schema::unified::{execution_events, task_attempt_errors, task_executions};
+use crate::database::schema::unified::{
+    execution_events, task_attempt_errors, task_executions, workflow_executions,
+};
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use crate::error::ValidationError;
 use crate::models::execution_event::ExecutionEventType;
@@ -51,6 +53,20 @@ fn keeps_held_back_reason(current: Option<&str>, new: Option<&TaskWaitReason>) -
         }
         _ => false,
     }
+}
+
+/// The ids of the cancelled runs, as a subquery (CLOACINA-T-1166): the
+/// dispatcher's reads leave out their tasks.
+fn cancelled_runs() -> diesel::dsl::Select<
+    diesel::dsl::Filter<
+        workflow_executions::table,
+        diesel::dsl::Eq<workflow_executions::status, &'static str>,
+    >,
+    workflow_executions::id,
+> {
+    workflow_executions::table
+        .filter(workflow_executions::status.eq("Cancelled"))
+        .select(workflow_executions::id)
 }
 
 /// The heartbeat time before which a claim is stale.
@@ -109,6 +125,10 @@ impl<'a> TaskExecutionDAL<'a> {
                 // Get task info for event
                 let task: UnifiedTaskExecution =
                     task_executions::table.find(task_id).first(conn)?;
+                // CLOACINA-T-1166: a task of a cancelled run gets no retry.
+                if task.status == super::state::CANCELLED {
+                    return Ok(());
+                }
 
                 if let Some(text) = &error {
                     diesel::insert_into(task_attempt_errors::table)
@@ -123,18 +143,22 @@ impl<'a> TaskExecutionDAL<'a> {
                 }
 
                 // Update task retry state
-                diesel::update(task_executions::table.find(task_id))
-                    .set((
-                        task_executions::status.eq("Ready"),
-                        task_executions::attempt.eq(new_attempt),
-                        task_executions::retry_at.eq(Some(retry_at)),
-                        task_executions::waiting_since.eq(Some(retry_at)),
-                        task_executions::artifact_fetch_wait_since.eq(None::<UniversalTimestamp>),
-                        task_executions::started_at.eq(None::<UniversalTimestamp>),
-                        task_executions::completed_at.eq(None::<UniversalTimestamp>),
-                        task_executions::updated_at.eq(now),
-                    ))
-                    .execute(conn)?;
+                diesel::update(
+                    task_executions::table
+                        .find(task_id)
+                        .filter(task_executions::status.ne(super::state::CANCELLED)),
+                )
+                .set((
+                    task_executions::status.eq("Ready"),
+                    task_executions::attempt.eq(new_attempt),
+                    task_executions::retry_at.eq(Some(retry_at)),
+                    task_executions::waiting_since.eq(Some(retry_at)),
+                    task_executions::artifact_fetch_wait_since.eq(None::<UniversalTimestamp>),
+                    task_executions::started_at.eq(None::<UniversalTimestamp>),
+                    task_executions::completed_at.eq(None::<UniversalTimestamp>),
+                    task_executions::updated_at.eq(now),
+                ))
+                .execute(conn)?;
 
                 // Insert execution event with retry details
                 let event_data = serde_json::json!({
@@ -434,7 +458,9 @@ impl<'a> TaskExecutionDAL<'a> {
             diesel::update(
                 task_executions::table
                     .find(task_id)
-                    .filter(task_executions::claimed_by.is_null()),
+                    .filter(task_executions::claimed_by.is_null())
+                    // CLOACINA-T-1166: a task of a cancelled run is not run.
+                    .filter(task_executions::status.ne(super::state::CANCELLED)),
             )
             .set((
                 task_executions::claimed_by.eq(Some(runner_id)),
@@ -753,6 +779,8 @@ impl<'a> TaskExecutionDAL<'a> {
                     // while in-flight ones are skipped. claim_for_runner's atomic
                     // CAS remains the exactly-once guard for the residual race.
                     .filter(task_executions::claimed_by.is_null())
+                    // CLOACINA-T-1166: no task of a cancelled run starts.
+                    .filter(task_executions::workflow_execution_id.ne_all(cancelled_runs()))
                     .load(conn)
             })?;
 
@@ -780,6 +808,8 @@ impl<'a> TaskExecutionDAL<'a> {
                         .or(task_executions::waiting_since.le(now)),
                 )
                 .filter(task_executions::claimed_by.is_null())
+                // CLOACINA-T-1166: no task of a cancelled run starts.
+                .filter(task_executions::workflow_execution_id.ne_all(cancelled_runs()))
                 .order((
                     task_executions::workflow_priority.asc(),
                     task_executions::task_priority.asc(),

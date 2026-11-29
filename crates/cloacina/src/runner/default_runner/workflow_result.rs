@@ -118,6 +118,15 @@ impl DefaultRunner {
                             .map(|ts| ts.0)
                             .unwrap_or_else(chrono::Utc::now),
                     },
+                    // CLOACINA-T-1166: `TaskState` has no cancelled state; a
+                    // task of a cancelled run reads as skipped, with the reason.
+                    "Cancelled" => TaskState::Skipped {
+                        reason: "the run was cancelled".to_string(),
+                        skip_time: task_exec
+                            .completed_at
+                            .map(|ts| ts.0)
+                            .unwrap_or_else(chrono::Utc::now),
+                    },
                     _ => TaskState::Failed {
                         error: format!("Unknown status: {}", task_exec.status),
                         failure_time: chrono::Utc::now(),

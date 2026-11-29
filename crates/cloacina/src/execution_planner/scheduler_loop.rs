@@ -564,7 +564,11 @@ impl<'a> SchedulerLoop<'a> {
             .workflow_execution()
             .get_by_id(execution.id)
             .await?;
-        if current.status == "Completed" || current.status == "Failed" {
+        // CLOACINA-T-1166: a cancelled run stays cancelled.
+        if matches!(
+            current.status.as_str(),
+            "Completed" | "Failed" | "Cancelled"
+        ) {
             debug!(
                 "Workflow execution {} already in status '{}', skipping completion",
                 execution.id, current.status
