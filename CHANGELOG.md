@@ -507,6 +507,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The contexts of a task's dependencies merge in the declared order of the
+  dependencies, and a `context_value` trigger rule reads the same merge**
+  (CLOACINA-T-1196, CLOACINA-T-1197). Before, the task got the contexts in
+  the order the database returned them, so which dependency won a shared
+  scalar key was not defined; and the rule replaced each top-level key with
+  the later value, with no deep merge, so for a nested or shared key the rule
+  and the task could see different values. Now the dependency listed last
+  wins a shared scalar key, objects merge key by key and arrays combine, for
+  the task and for the rule. A rule over a dependency context that does not
+  parse is now an error, as it is for the task.
 - **A package version superseded before it was built ends `skipped`**
   (CLOACINA-T-1173). Before, it stayed `pending` for ever: the compiler does
   not build a superseded row. Now a newer publish or an activation sets a
