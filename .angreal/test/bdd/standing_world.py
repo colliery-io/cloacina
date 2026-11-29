@@ -71,6 +71,21 @@ class StandingWorld(PublishWorld):
                      expect=(200, 201))
         raise AssertionError(f"{tenant} did not reach a desired count of {count} agents")
 
+    def ensure_pool(self, tenant, pool):
+        """Make the agent pool `pool` of a tenant through the pool API, with a
+        max of 0 agents, when the tenant does not have it. A package whose
+        task names a pool the tenant does not have is refused at publish
+        (CLOACINA-T-1027). A pool that exists keeps its settings. The pool
+        stays after: the packages that name it stay valid, and with a max of
+        0 the server's actuator starts no agent for it. Returns True when this
+        call made the pool."""
+        path = f"/v1/tenants/{tenant}/pools/{pool}"
+        code, _ = self.api("GET", path, key=self.bootstrap_key, expect=(200, 404))
+        if code == 200:
+            return False
+        self.api("PUT", path, key=self.bootstrap_key, body={"max_agents": 0}, expect=(200,))
+        return True
+
     def agent_counts(self):
         """tenant -> registered agents, from the roster."""
         _, roster = self.api("GET", "/v1/agents", key=self.bootstrap_key, expect=(200,))

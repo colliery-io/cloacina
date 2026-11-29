@@ -36,8 +36,9 @@ class FakeKubectl:
     """Answers kubectl calls by their arguments, and keeps each one."""
 
     def __init__(self, config=None, server_pods=("bdd-standing-cloacina-server-a", "bdd-standing-cloacina-server-b"),
-                 agent_pods=None, logs=None, fail=()):
+                 agent_pods=None, logs=None, fail=(), server_replicas=2):
         self.calls = []
+        self.server_replicas = server_replicas
         self.config = GOOD_CONFIG if config is None else config
         self.server_pods = server_pods
         self.agent_pods = agent_pods or {}
@@ -63,6 +64,8 @@ class FakeKubectl:
         if args[:2] == ["config", "view"]:
             return 0, json.dumps(self.config), ""
         if args[:2] == ["get", "deployment"]:
+            if "json" in args:
+                return 0, json.dumps({"spec": {"replicas": self.server_replicas}}), ""
             return 0, f"deployment.apps/{args[2]}\n", ""
         if args[:2] == ["get", "pods"]:
             namespace = args[args.index("-n") + 1]
@@ -172,6 +175,19 @@ class DryRunTest(unittest.TestCase):
         self.assertIn("POST /v1/tenants/", text)
         self.assertIn("schedule: sound", text)
 
+    def test_the_dry_run_prints_the_server_down_window_a_scenario_asks_for(self):
+        text = disturb.plan_text(1_800_000_000.0)
+        tail = text.split("Asked for by a scenario only, not in the schedule:")[1]
+        self.assertIn("restart_server (down) of the server Deployment", tail)
+        self.assertIn("kubectl scale deployment/bdd-standing-cloacina-server --replicas=0 -n cloacina-bdd-standing",
+                      tail)
+        self.assertIn("kubectl scale deployment/bdd-standing-cloacina-server --replicas=N -n cloacina-bdd-standing",
+                      tail)
+        self.assertIn("kubectl rollout status deployment/bdd-standing-cloacina-server", tail)
+        self.assertIn("GET /ready", tail)
+        # The schedule itself is unchanged: the window is not one of its slots.
+        self.assertNotIn("(down)", text.split("Asked for by a scenario only")[0])
+
     def test_the_dry_run_touches_nothing(self):
         # plan_text takes no kubectl and no API: there is nothing it could call.
         with tempfile.TemporaryDirectory() as folder:
@@ -241,6 +257,38 @@ class ContainmentTest(unittest.TestCase):
         ]
         for args in allowed:
             self.assertIsNone(disturb.check_command(args), args)
+
+    def test_the_server_is_scaled_to_0_or_to_its_replica_count_only(self):
+        # Unknown count: no scale of the server at all.
+        for replicas in (None, 0, 11, "2"):
+            for count in (0, 2):
+                self.assertIsNotNone(
+                    disturb.check_command(disturb.server_scale_args(count), server_replicas=replicas),
+                    (replicas, count))
+        self.assertIsNone(disturb.check_command(disturb.server_scale_args(0), server_replicas=2))
+        self.assertIsNone(disturb.check_command(disturb.server_scale_args(2), server_replicas=2))
+        refused = [
+            disturb.server_scale_args(1),
+            disturb.server_scale_args(3),
+            ["scale", f"deployment/{disturb.SERVER_DEPLOYMENT}", "--replicas=0", "--replicas=5",
+             "-n", disturb.NAMESPACE],
+            ["scale", f"deployment/{disturb.SERVER_DEPLOYMENT}", "-n", disturb.NAMESPACE],
+            ["scale", f"deployment/{disturb.SERVER_DEPLOYMENT}", "--replicas=0", "-n",
+             disturb.tenant_namespace("team_a")],
+            ["scale", "deployment/cloacina-agent", "--replicas=0", "-n", disturb.NAMESPACE],
+            ["scale", f"deployment/{disturb.POSTGRES_DEPLOYMENT}", "--replicas=2", "-n", disturb.NAMESPACE],
+            ["scale", f"deployment/{disturb.POSTGRES_DEPLOYMENT}", "--replicas=0", "--replicas=5",
+             "-n", disturb.NAMESPACE],
+        ]
+        for args in refused:
+            self.assertIsNotNone(disturb.check_command(args, server_replicas=2), args)
+
+    def test_a_server_scale_before_the_count_is_read_never_reaches_kubectl(self):
+        with tempfile.TemporaryDirectory() as folder:
+            setup = Setup(folder)
+            with self.assertRaises(disturb.Refused):
+                setup.runner.kube.call(*disturb.server_scale_args(0))
+            self.assertEqual(setup.kubectl.calls, [])
 
     def test_a_refused_command_never_reaches_kubectl(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -446,6 +494,130 @@ class DisturbanceTest(unittest.TestCase):
             closed = setup.runner.run_now("postgres_away")
             self.assertFalse(closed["recovered"])
             self.assertIn("not ready", closed["outcome"])
+            self.assertIsNotNone(setup.runner.halted)
+
+    def test_the_server_is_down_until_the_time_asked_and_back_to_its_replicas(self):
+        # CLOACINA-T-1111 scenario 5: no replica serves across one fire time.
+        with tempfile.TemporaryDirectory() as folder:
+            setup = Setup(folder, kubectl=FakeKubectl(server_replicas=3))
+            seen = []
+            setup.kubectl.on_call = lambda args: seen.append(
+                (args[0], len(setup.lines()) if os.path.exists(setup.record_path) else 0))
+            until = setup.clock.now + 80
+            closed = setup.runner.run_now("restart_server", down_until=until)
+            scales = setup.kubectl.commands("scale")
+            self.assertEqual(scales, [disturb.server_scale_args(0), disturb.server_scale_args(3)])
+            # The record had its open line before the scale to zero.
+            self.assertIn(("scale", 1), seen)
+            # Down until the time asked, then the rollout and /ready.
+            self.assertGreaterEqual(setup.clock.now, until)
+            rollouts = setup.kubectl.commands("rollout")
+            self.assertEqual(rollouts, [disturb.rollout_args(disturb.SERVER_DEPLOYMENT, disturb.NAMESPACE)])
+            self.assertIn(("GET", "/ready", None, None), setup.api.calls)
+            self.assertEqual(setup.kubectl.commands("delete"), [])
+            lines = setup.lines()
+            self.assertEqual(len(lines), 2)
+            self.assertNotIn("end", lines[0])
+            self.assertEqual(closed["kind"], "restart_server")
+            self.assertEqual(closed["mode"], "down")
+            self.assertEqual(closed["replicas"], 3)
+            self.assertEqual(closed["down_until"], engine.format_time(until))
+            self.assertTrue(closed["recovered"])
+            self.assertIn("back to 3 replicas and ready", closed["outcome"])
+            self.assertIsNone(setup.runner.halted)
+            windows = engine.read_windows(json.dumps(line) for line in lines)
+            self.assertEqual([w.kind for w in windows], ["restart_server"])
+            for args in scales:
+                self.assertIsNone(disturb.check_command(args, server_replicas=3), args)
+
+    def test_a_stop_in_the_middle_brings_the_server_back(self):
+        with tempfile.TemporaryDirectory() as folder:
+            setup = Setup(folder)
+
+            def stop_after_scale(args):
+                if args[:2] == ["scale", f"deployment/{disturb.SERVER_DEPLOYMENT}"] \
+                        and args[2] == "--replicas=0":
+                    disturb.request_stop(setup.stop_path)
+
+            setup.kubectl.on_call = stop_after_scale
+            until = setup.clock.now + 80
+            closed = setup.runner.run_now("restart_server", down_until=until)
+            self.assertLess(setup.clock.now, until)
+            self.assertEqual([a[2] for a in setup.kubectl.commands("scale")], ["--replicas=0", "--replicas=2"])
+            self.assertIn("cut short by a stop", closed["outcome"])
+            self.assertEqual(setup.runner.record.open_entries(), [])
+
+    def test_ctrl_c_in_the_middle_brings_the_server_back(self):
+        with tempfile.TemporaryDirectory() as folder:
+            setup = Setup(folder)
+
+            def interrupt(seconds):
+                raise KeyboardInterrupt
+
+            setup.runner.sleep = interrupt
+            with self.assertRaises(KeyboardInterrupt):
+                setup.runner.run_now("restart_server", down_until=setup.clock.now + 80)
+            self.assertEqual([a[2] for a in setup.kubectl.commands("scale")][:2],
+                             ["--replicas=0", "--replicas=2"])
+            self.assertEqual(setup.runner.record.open_entries(), [])
+
+    def test_a_server_that_does_not_come_back_stops_the_schedule(self):
+        with tempfile.TemporaryDirectory() as folder:
+            setup = Setup(folder, api=FakeApi(ready=False))
+            closed = setup.runner.run_now("restart_server", down_until=setup.clock.now + 80)
+            self.assertFalse(closed["recovered"])
+            self.assertIn("not ready", closed["outcome"])
+            self.assertIsNotNone(setup.runner.halted)
+
+    def test_a_server_with_no_replica_count_is_not_taken_down(self):
+        for replicas in (0, None):
+            with tempfile.TemporaryDirectory() as folder:
+                setup = Setup(folder, kubectl=FakeKubectl(server_replicas=replicas))
+                self.assertIsNone(setup.runner.run_now("restart_server",
+                                                       down_until=setup.clock.now + 80))
+                self.assertEqual(setup.kubectl.commands("scale"), [])
+                self.assertFalse(os.path.exists(setup.record_path))
+                self.assertEqual(setup.lines(setup.log_path)[-1]["event"], "skipped")
+
+    def test_the_server_down_window_takes_no_pod_no_mode_and_a_short_time(self):
+        with tempfile.TemporaryDirectory() as folder:
+            setup = Setup(folder)
+            now = setup.clock.now
+            for kwargs in (dict(kind="postgres_away", down_until=now + 80),
+                           dict(kind="restart_server", down_until=now + 80, pod="bdd-standing-cloacina-server-a"),
+                           dict(kind="restart_server", down_until=now + 80, together=True),
+                           dict(kind="restart_server", down_until=now + 80, mode="force"),
+                           dict(kind="restart_server", down_until=now - 1),
+                           dict(kind="restart_server", down_until=now + disturb.SERVER_DOWN_MAX_SECONDS + 1)):
+                with self.assertRaises(disturb.Refused, msg=str(kwargs)):
+                    setup.runner.run_now(**kwargs)
+            self.assertEqual(setup.kubectl.calls, [])
+
+    def test_a_server_down_window_left_open_is_closed_and_the_server_restored_at_start(self):
+        with tempfile.TemporaryDirectory() as folder:
+            setup = Setup(folder)
+            setup.runner.record.open("restart_server", "the server Deployment, scaled to 0",
+                                     replicas=2, mode="down")
+            closed = setup.runner.recover_open()
+            self.assertEqual(len(closed), 1)
+            self.assertIn("left open", closed[0]["outcome"])
+            self.assertTrue(closed[0]["recovered"])
+            self.assertEqual(setup.kubectl.commands("scale"), [disturb.server_scale_args(2)])
+            self.assertEqual(setup.runner.record.open_entries(), [])
+        with tempfile.TemporaryDirectory() as folder:
+            # A plain restart left open is closed; nothing is scaled.
+            setup = Setup(folder)
+            setup.runner.record.open("restart_server", "server pod a", replicas=2, mode="force")
+            closed = setup.runner.recover_open()
+            self.assertTrue(closed[0]["recovered"])
+            self.assertEqual(setup.kubectl.commands("scale"), [])
+        with tempfile.TemporaryDirectory() as folder:
+            # No count on record: nothing is scaled, and the schedule stops.
+            setup = Setup(folder)
+            setup.runner.record.open("restart_server", "the server Deployment, scaled to 0", mode="down")
+            closed = setup.runner.recover_open()
+            self.assertFalse(closed[0]["recovered"])
+            self.assertEqual(setup.kubectl.commands("scale"), [])
             self.assertIsNotNone(setup.runner.halted)
 
     def test_filling_a_tenant_starts_more_held_runs_than_its_agents_take(self):

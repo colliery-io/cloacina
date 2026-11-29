@@ -135,8 +135,20 @@ Every step makes what is missing and leaves the rest, so the task can be run
 again on a deployment that is up.
 
 Each chapter's feature run writes `bdd-<chapter>-report.txt` at the root of
-the repository: each scenario as pass, known gap, new failure or unexpected
-pass, with the facts it observed.
+the repository: each scenario with its outcome and the facts it observed. The
+summary line counts each outcome.
+
+| Outcome | Meaning |
+|---|---|
+| pass | Every step held. |
+| new failure | A step failed in a scenario with no `@gap` tag. The run fails. |
+| known gap | A step failed in a scenario tagged `@gap` and a task code (or `@unfiled`). The run does not fail. |
+| unexpected pass | A scenario tagged `@gap` passed. The gap may be closed: check, then remove the tags. |
+| cannot judge | A step raised `CannotJudge`: the case the scenario needs is not there yet. The scenario stops. It is neither a pass nor a failure, and the run does not fail. A step that failed before it still makes the scenario a failure or a known gap. |
+
+The retention scenario of the Operations chapter reports "cannot judge"
+until team A has run for longer than the retention period of two days, so
+before the third day of the deployment.
 
 ## Run the checker
 
@@ -283,6 +295,7 @@ kind runs six times, on each tenant twice.
 |---|---|---|
 | `kill_agent` | The roster names an agent of the tenant with a task in flight; its agent id is its pod's name; that pod is deleted. Plain (SIGTERM: the agent drains its work) or with `--grace-period=0 --force` (the agent dies with it). | An agent dies mid-task and the task finishes on another agent. A long task runs one time. |
 | `restart_server` | One pod of the server Deployment is deleted, in the same two modes, and the Deployment is waited for. The standing deployment runs two server replicas (`--server-replicas 1` runs one). A scenario can ask for every server pod at once, each deleted by its name, in one window (the chapter `schedules`). | The server restarts and runs survive. A task whose result lands on another replica runs one time. A schedule fires on time. |
+| `restart_server`, mode `down` | Asked for by a scenario only, not in the schedule (schedules scenario 5). The runner reads the replica count of the server Deployment, scales it to zero, holds it until the time the scenario gives (a fire time and 30 s, at most ten minutes), scales it back to that count, and waits for its rollout and the server's `/ready`. The record line carries `mode: down`, `replicas` and `down_until`. | A fire that is due while no server runs is not lost. The rules that tolerate `restart_server` tolerate this window. |
 | `postgres_away` | The Postgres Deployment is scaled to zero for eleven minutes (two fire times of the five-minute schedules, so the catch-up policies give different answers), then back to one; the runner waits for it and for the server's `/ready`. | Postgres goes away and nothing is lost or doubled. A backlog drains in order. |
 | `fill_capacity` | Sixteen held runs of `standing_hold` are started through the API with the tenant's write key: twice what its agents take at once. | Work waits when a tenant is full and runs when capacity arrives. A task with no free agent runs one time. A schedule fires on time. |
 
@@ -300,7 +313,8 @@ and one cluster at `https://localhost:6443`, and the cluster holds the
 namespace `cloacina-bdd-standing` with the Deployment
 `bdd-standing-cloacina-server`. Each command is checked against a short
 list: the verbs (`get`, `logs`, `delete pod`, `scale` of the Postgres
-Deployment to 0 or 1, `rollout status`), the namespaces of the suite and of
+Deployment to 0 or 1, `scale` of the server Deployment to 0 or to the replica
+count the runner read from it before, `rollout status`), the namespaces of the suite and of
 its tenants, no `--all-namespaces`, no selector on a delete. The API it calls
 is on a loopback address. A refusal stops the schedule.
 
@@ -313,15 +327,16 @@ not done, and the log says why.
 
 **Stopping leaves nothing half done.** `--disturb-stop` writes a stop file.
 The runner reads it between steps: it ends the disturbance in hand, scales
-Postgres back if it is away, closes the record and exits. Ctrl-C does the
-same. A runner that starts closes any window an earlier runner left open,
-and brings Postgres back. One disturbance runs at a time, across processes:
+Postgres back if it is away and the server back to its replica count if it
+is down, closes the record and exits. Ctrl-C does the same. A runner that
+starts closes any window an earlier runner left open, and brings Postgres
+back, or the server back to the replica count on record. One disturbance runs at a time, across processes:
 while one runs, a lock file makes any other, from the schedule or from a
 scenario, a skip with a line in the log.
 
 If Postgres or the server does not come back, the record says so
 (`"recovered": false`), the schedule stops, and the runner prints the
-command that brings Postgres back. That is a finding of the run: bring the
+command that brings Postgres or the server back. That is a finding of the run: bring the
 deployment back by hand and file the task.
 
 ## The Failure chapter

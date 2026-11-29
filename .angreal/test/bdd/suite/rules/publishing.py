@@ -63,6 +63,11 @@ def register(registry):
                 if row is None:
                     wrong.append(f"{tenant}: {record.get('package')} {record.get('version')} was "
                                  "accepted and is not in the versions list")
+                elif row.get("superseded") and row.get("build_status") == "pending":
+                    # A newer version came before this one was built; the
+                    # compiler builds the newer one only. The team asked for
+                    # the newer one (Dylan, 2026-11-28; CLOACINA-T-1116).
+                    continue
                 elif row.get("build_status") != "success":
                     wrong.append(f"{tenant}: {record.get('package')} {record.get('version')}, "
                                  f"published at {record.get('at')}, is {row.get('build_status')}")

@@ -37,6 +37,8 @@ def fake_cloaca():
 
     for name in ("task", "trigger", "workflow_params", "workflow_secrets"):
         setattr(module, name, passthrough)
+    # Trigger rule builders give a plain description back, as cloaca's do.
+    module.task_success = lambda task_name: {"type": "TaskSuccess", "task_name": task_name}
     return module
 
 

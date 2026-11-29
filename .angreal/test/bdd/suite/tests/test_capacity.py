@@ -77,9 +77,49 @@ class FeatureTest(unittest.TestCase):
             self.assertIn("host", context.values[fixture.RESULT_KEY])
 
     def test_the_sizes_leave_room_for_two_sized_tasks_and_not_for_the_oversized_one(self):
-        self.assertEqual(chapter.SIZED_AGENT_MEMORY // chapter.SIZED_TASK_MEMORY, 2)
-        self.assertLess(chapter.SIZED_AGENT_MEMORY, 2048 * chapter.MIB)
-        self.assertGreaterEqual(chapter.ROOMY_AGENT_MEMORY, 2048 * chapter.MIB)
+        # What an agent offers is its total less its own 128Mi (CLOACINA-T-1028).
+        sized = chapter.offered_memory(chapter.SIZED_AGENT_MEMORY)
+        roomy = chapter.offered_memory(chapter.ROOMY_AGENT_MEMORY)
+        self.assertEqual(sized, 896 * chapter.MIB)
+        self.assertEqual(sized // chapter.SIZED_TASK_MEMORY, 2)
+        self.assertLess(sized, 2048 * chapter.MIB)
+        self.assertGreaterEqual(roomy, 2048 * chapter.MIB)
+
+
+class _PoolApi:
+    """A world with the pool API only: `pools` holds the tenant's pools."""
+
+    def __init__(self, pools):
+        self.bootstrap_key = "bootstrap"
+        self.pools = dict(pools)
+        self.calls = []
+
+    def api(self, method, path, *, key, body=None, expect=None):
+        self.calls.append((method, path, body))
+        pool = path.rsplit("/", 1)[-1]
+        if method == "GET":
+            return (200, {"pool": pool}) if pool in self.pools else (404, None)
+        self.pools[pool] = body
+        return 200, {"pool": pool}
+
+
+class PoolTest(unittest.TestCase):
+    def ensure(self, pools):
+        from bdd.standing_world import StandingWorld
+        world = _PoolApi(pools)
+        made = StandingWorld.ensure_pool(world, "team_a", chapter.POOL)
+        return made, world
+
+    def test_a_pool_the_tenant_does_not_have_is_made_with_no_agent(self):
+        made, world = self.ensure({})
+        self.assertTrue(made)
+        self.assertEqual(world.pools[chapter.POOL], {"max_agents": 0})
+        self.assertEqual(world.calls[-1][:2], ("PUT", "/v1/tenants/team_a/pools/sized"))
+
+    def test_a_pool_that_exists_keeps_its_settings(self):
+        made, world = self.ensure({chapter.POOL: {"max_agents": 1, "max_concurrency": 1}})
+        self.assertFalse(made)
+        self.assertEqual([call[0] for call in world.calls], ["GET"])
 
 
 class HelpersTest(unittest.TestCase):

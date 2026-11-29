@@ -17,6 +17,11 @@ Hard and soft steps. A failed `Given` or `When` stops the scenario: there is
 nothing to observe after it. A failed `Then` is recorded and the scenario goes
 on, so one run shows every expectation that does not hold.
 
+Cannot judge. A step raises `CannotJudge` when the case the scenario needs
+is not there yet (the deployment is too young, for example). The scenario
+stops and is reported as "cannot judge": it neither passes nor fails, and it
+does not fail the run. A step that failed before it still counts.
+
 This file needs the standard library only and no cluster.
 """
 
@@ -34,10 +39,17 @@ PASS = "pass"
 KNOWN_GAP = "known gap"
 NEW_FAILURE = "new failure"
 UNEXPECTED_PASS = "unexpected pass"
+CANNOT_JUDGE = "cannot judge"
+OUTCOMES = (PASS, KNOWN_GAP, NEW_FAILURE, UNEXPECTED_PASS, CANNOT_JUDGE)
 
 
 class GherkinError(Exception):
     pass
+
+
+class CannotJudge(Exception):
+    """Raised by a step when the scenario cannot be judged yet: the case it
+    needs is not there. The message says what is missing and when it will be."""
 
 
 class Step:
@@ -228,12 +240,15 @@ class ScenarioResult:
         self.failures = []  # (step, message)
         self.facts = []  # observed facts, in the order the steps noted them
         self.reached_then = False
-        self.skipped = []  # steps not run after a hard failure
+        self.skipped = []  # steps not run after a hard failure or a CannotJudge
+        self.cannot_judge = None  # (step, message) of the step that raised CannotJudge
         self.outcome = None
 
     def settle(self):
         failed = bool(self.failures)
-        if self.scenario.is_gap:
+        if self.cannot_judge is not None and not failed:
+            self.outcome = CANNOT_JUDGE
+        elif self.scenario.is_gap:
             self.outcome = KNOWN_GAP if failed else UNEXPECTED_PASS
         else:
             self.outcome = NEW_FAILURE if failed else PASS
@@ -283,6 +298,11 @@ def run(feature, registry, world, only=None, log=print):
                     log(f"    ok    {step}")
                 except KeyboardInterrupt:
                     raise
+                except CannotJudge as exc:
+                    message = str(exc).strip() or "the case the scenario needs is not there yet"
+                    result.cannot_judge = (step, message)
+                    log(f"    CANNOT JUDGE  {step}\n          {message}")
+                    stopped = True
                 except Exception as exc:  # noqa: BLE001 - any failure of a step is a result
                     result.failures.append((step, _message(exc)))
                     log(f"    FAIL  {step}\n          {_message(exc)}")
@@ -307,7 +327,7 @@ def report(feature, results):
         f"Feature file: {feature.path}",
         "",
     ]
-    counts = {PASS: 0, KNOWN_GAP: 0, NEW_FAILURE: 0, UNEXPECTED_PASS: 0}
+    counts = {outcome: 0 for outcome in OUTCOMES}
     for result in results:
         counts[result.outcome] += 1
         scenario = result.scenario
@@ -329,6 +349,14 @@ def report(feature, results):
             lines.append(f"   failed: {where}")
             for part in message.splitlines():
                 lines.append(f"           {part}")
+        if result.cannot_judge is not None:
+            step, message = result.cannot_judge
+            lines.append(f"   cannot judge: {step} (line {step.line})")
+            for part in message.splitlines():
+                lines.append(f"           {part}")
+            if result.outcome == CANNOT_JUDGE:
+                lines.append("   note: the promise was not judged on this run. This is not a pass "
+                             "and not a failure; run the scenario again when the case is there.")
         for step in result.skipped:
             lines.append(f"   not run: {step}")
         for fact in result.facts:
@@ -337,7 +365,8 @@ def report(feature, results):
     lines.append(
         "Summary: "
         f"{counts[PASS]} pass, {counts[KNOWN_GAP]} known gap, "
-        f"{counts[NEW_FAILURE]} new failure, {counts[UNEXPECTED_PASS]} unexpected pass "
+        f"{counts[NEW_FAILURE]} new failure, {counts[UNEXPECTED_PASS]} unexpected pass, "
+        f"{counts[CANNOT_JUDGE]} cannot judge "
         f"(of {len(results)} run, {len(feature.scenarios)} in the feature)"
     )
     if counts[UNEXPECTED_PASS]:
@@ -346,5 +375,6 @@ def report(feature, results):
 
 
 def run_failed(results):
-    """True when the run must fail: a scenario with no @gap tag failed."""
+    """True when the run must fail: a scenario with no @gap tag failed. A
+    scenario that cannot be judged does not fail the run."""
     return any(result.outcome == NEW_FAILURE for result in results)

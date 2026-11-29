@@ -10,7 +10,7 @@ and a JSON file, served on localhost.
 
     {
       "server": "http://127.0.0.1:18100",
-      "database_url": "postgres://user:password@127.0.0.1:15432/cloacina",
+      "database_url": "postgres://user:password@127.0.0.1:15442/cloacina",
       "keys": {"team_a": "...", "team_b": "...", "team_c": "..."},
       "kubeconfig": "/path/to/kubeconfig",
       "namespace": "cloacina-bdd-standing",

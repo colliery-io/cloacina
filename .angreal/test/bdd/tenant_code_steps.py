@@ -851,15 +851,15 @@ def _try_run(world):
 TEAM_D_SERVER = f"{TEAM_D}$server"
 
 
-@steps.then("the server's connections for team D use team D's server role")
+@steps.then("team D has a server role that the server's database user may take")
 def then_pool_role(world):
-    roles = {}
-    for name, pod in sorted(_server_pods(world).items()):
-        roles[name] = _roles_of_pod(world, pod)
-    world.note(f"Postgres roles of the server's connections: {roles}")
-    without = [name for name, found in roles.items() if TEAM_D_SERVER not in found]
-    assert len(without) < len(roles), (
-        f"no server connection uses the role {TEAM_D_SERVER}: the tenant's pool connects as {roles}")
+    # The pool logs in as the admin user and takes the role with `SET ROLE`
+    # at each checkout (CLOACINA-T-1080), so `pg_stat_activity` shows the
+    # login user only: the step reads the role and its membership instead.
+    code, out, err = _psql(world, f"SELECT pg_has_role(current_user, '{TEAM_D_SERVER}', 'MEMBER')")
+    assert code == 0, f"reading the role {TEAM_D_SERVER} failed: {err[:200]}"
+    world.note(f"the database user may take {TEAM_D_SERVER}: {out}")
+    assert out == "t", f"the server's database user may not take the role {TEAM_D_SERVER}"
 
 
 @steps.then("Postgres refuses team D's server role a read of another tenant's tables")
