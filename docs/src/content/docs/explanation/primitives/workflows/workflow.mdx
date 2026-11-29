@@ -109,8 +109,8 @@ def prepare(context):
 </Tabs>
 
 See [Declare Workflow Inputs](../../../../how-to/embed/declare-workflow-inputs/)
-for the full guide. (Validation is currently required-presence + top-level type;
-nested-schema validation is a planned follow-up.)
+for the full guide. The check covers required params and top-level types; it does
+not check nested schemas.
 
 ## Key facts
 
@@ -120,7 +120,7 @@ nested-schema validation is a planned follow-up.)
 - **Validation:** the DAG is validated when built — missing tasks, cycles, and
   unresolvable dependencies are rejected.
 - **Execution semantics:** at-least-once with recovery; tasks must be idempotent
-  under redelivery.
+  under redelivery. See [Task execution](../../../engine/dispatcher-architecture/).
 
 ## Build one
 

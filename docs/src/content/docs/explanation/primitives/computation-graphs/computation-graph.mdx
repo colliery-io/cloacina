@@ -1,18 +1,19 @@
 ---
 title: "Computation Graph"
-description: "An in-process, event-driven dataflow DAG — the whole traversal is the unit of execution."
+description: "An in-process, event-driven dataflow DAG; the whole traversal is the unit of execution."
 sidebar:
   order: 21
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-A **Computation Graph** is an in-process, deterministic, event-driven DAG. Unlike
-a [Workflow](../../workflows/workflow/) (where the task is the unit
-and state is persisted), a computation graph runs **as a single traversal** in
-memory, in response to an event. It is built from [Nodes](../node/)
-and is fired either by a [Reactor](../reactor/)
-or invoked directly from a workflow task.
+A **Computation Graph** is an in-process, event-driven DAG. Unlike a
+[Workflow](../../workflows/workflow/) (where the task is the unit and state is
+persisted), a computation graph runs **as a single traversal** in memory, in
+response to an event. It is built from [Nodes](../node/) and is fired either by
+a [Reactor](../reactor/) or called from a workflow task. For why it is a
+separate model, see
+[Computation graph architecture](../../../engine/architecture/).
 
 ## Mental model
 
@@ -87,11 +88,13 @@ copies them) where Rust takes references.
 ## Key facts
 
 - **Reactor-triggered or trigger-less.** A graph either subscribes to a reactor
-  (`trigger = reactor("…")`) or is trigger-less and invoked inline from a workflow
-  task.
+  (`trigger = reactor("…")`) or is [trigger-less](../../../engine/trigger-less-graphs/)
+  and called from a workflow task.
 - **Data is serialized.** Values that cross node boundaries implement
   `Serialize`/`Deserialize`; the cache stores bytes.
-- **Deterministic.** Given the same cache, the traversal is deterministic.
+- **Compiled routing.** The topology is resolved when the graph is built (at
+  compile time in Rust, when the `with` block exits in Python); there is no graph
+  walker at run time.
 
 ## Build one
 

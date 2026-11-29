@@ -1,38 +1,34 @@
 ---
 title: "Package Format"
-description: ".cloacina archive structure, package.toml schema, and how packages are loaded"
+description: "Why a .cloacina package is an archive of source, its layout, the package.toml schema, and how a package is loaded"
 sidebar:
   order: 20
-reviewer: "dstorey"
-review_date: "2026-06-14"
 ---
 
-This page is the canonical reference for the `.cloacina` package format: the
-archive layout, the `package.toml` manifest schema, and how the server/daemon
-load a package. It applies to **both** Rust and Python packages.
+A `.cloacina` package is a bzip2-compressed tar archive of **source**, not of a
+compiled binary. Everything sits under one top-level folder,
+`<name>-<version>/`, that holds a `package.toml` manifest and the source:
 
-## Overview
+- **Rust**: `Cargo.toml`, `build.rs` and `src/`. After upload, the compiler
+  (`cloacina-compiler`) builds the cdylib for each target platform and stores
+  the artifacts with the package. The archive holds no binary.
+- **Python**: a `workflow/` folder with the module tree, imported at load.
+  Nothing is compiled. Third-party dependencies come as a `pyproject.toml` and a
+  `requirements.lock`, from which the compiler vendors them, or as a `vendor/`
+  folder in the archive, one folder per platform.
 
-A `.cloacina` package is a **bzip2-compressed tar archive of source**, not a
-compiled binary. Inside, everything lives under a single top-level directory
-named `<name>-<version>/`. That directory always contains a **`package.toml`**
-manifest plus the workflow source:
+## Why source
 
-- **Rust** — `Cargo.toml`, `build.rs`, and `src/` (the cdylib is compiled by the
-  server's compiler *at load time*, not shipped in the archive).
-- **Python** — a `workflow/` directory holding your module tree (imported at load
-  time; nothing is compiled). Its third-party dependencies come as a
-  `pyproject.toml` and a `requirements.lock` that the compiler vendors from, or
-  as a `vendor/` directory in the archive, one folder per platform.
+An archive of source is the same for every platform. The compiler builds it for
+each target platform of its settings, so one upload serves a fleet of mixed
+platforms, and the binary is built against the interface crate of the server.
+The cost is a build step on the server for each Rust upload, and a lock file for
+Python dependencies so that the vendored set is the same on each build.
 
-The server reads `package.toml` to learn the package's identity and language,
-then compiles (Rust) or imports (Python) the source to discover tasks.
-
-:::note[package.toml is the manifest]
-There is no `manifest.json`. `package.toml` is the only manifest the server
-reads. It is parsed by `fidius_core::package::load_manifest` into the
-`CloacinaMetadata` schema described below.
-:::
+`package.toml` is the only manifest. It is parsed into `CloacinaMetadata`. What
+a package contains (its tasks, triggers, reactors, graphs) is not in the
+manifest: the loader learns it from the code, through the FFI methods of a Rust
+package or the decorators of a Python package.
 
 ## Archive Structure
 
@@ -51,11 +47,11 @@ analytics-workflow-1.0.0.cloacina   (bzip2 tar)
 ### Python package
 
 ```
-data-pipeline-1.0.0.cloacina        (bzip2 tar)
-└── data-pipeline-1.0.0/
+data-load-1.0.0.cloacina        (bzip2 tar)
+└── data-load-1.0.0/
     ├── package.toml
     ├── workflow/                    # REQUIRED — module tree lives here
-    │   └── data_pipeline/
+    │   └── data_load/
     │       ├── __init__.py
     │       └── tasks.py             # @cloaca.task / @cloaca.trigger
     ├── pyproject.toml               # optional — declares the dependencies
@@ -129,7 +125,7 @@ Every package has a top-level `package.toml` with two tables: `[package]`
 
 ```toml
 [package]
-name = "data-pipeline"
+name = "data-load"
 version = "1.0.0"
 interface = "cloacina-workflow-plugin"
 interface_version = 1
@@ -155,7 +151,7 @@ extension = "cloacina"
 [metadata]
 language = "rust"
 workflow_name = "analytics_workflow"
-description = "ETL pipeline for analytics data"
+description = "ETL workflow for analytics data"
 author = "you@example.com"
 ```
 
@@ -163,9 +159,9 @@ author = "you@example.com"
 # Python
 [metadata]
 language = "python"
-workflow_name = "data_pipeline"
-entry_module = "data_pipeline.tasks"
-description = "ETL pipeline for analytics data"
+workflow_name = "data_load"
+entry_module = "data_load.tasks"
+description = "ETL workflow for analytics data"
 author = "you@example.com"
 requires_python = ">=3.10"
 
@@ -210,12 +206,13 @@ Python), never in the manifest.
 
 ## How a Package Is Loaded
 
-1. The server/daemon receives the archive (upload, or the daemon's watch
-   directory) and extracts it.
-2. It reads `package.toml` and dispatches on `[metadata].language`.
-3. **Rust** — the compiler runs `cargo build` on the unpacked source, then loads
-   the resulting cdylib and calls its FFI entry points to enumerate tasks.
-   **Python** — the compiler vendors the dependencies of the lock file when
+1. The server receives the archive (an upload) and the compiler builds it; the
+   daemon reads it from its watch directory.
+2. The loader reads `package.toml` and dispatches on `[metadata].language`.
+3. **Rust**: the reconciler takes the artifact built for its platform, loads
+   the cdylib, and calls its FFI methods to list tasks, triggers, reactors and
+   graphs (see [Packages and the FFI boundary](../packaging/)).
+   **Python**: the compiler vendors the dependencies of the lock file when
    the package ships no `vendor/` folder. The loader unpacks the set of its
    platform, checks `requires_python` and the vendored Python version (of
    `[metadata.vendored]`, or of the set) against its interpreter, picks the
@@ -225,79 +222,18 @@ Python), never in the manifest.
    and the vendor folder to `sys.path` and imports `entry_module`; the
    `@cloaca.task` / `@cloaca.trigger` decorators register tasks and triggers
    as a side effect of import.
-4. Discovered tasks/triggers are registered and the workflow becomes available.
+4. The tasks and triggers it found are registered, and the workflow can run.
 
-Because discovery happens by **building/importing source**, registration must
-occur at import/macro-expansion time — not behind `if __name__ == "__main__"` or
-inside a function body.
+Because the loader finds the contents by loading the code, registration must
+happen at import or macro-expansion time: not behind
+`if __name__ == "__main__"` and not inside a function body.
 
-### Rust FFI entry points
+## See also
 
-Rust packages don't hand-write `#[no_mangle]` symbols. `cloacina::package!()`
-(invoked at crate root) and the `#[plugin_impl]` machinery emit the fidius plugin
-registry plus the entry points the host calls: `get_task_metadata`,
-`execute_task`, and the computation-graph/reactor/trigger metadata accessors.
-Fidius validates the interface hash before any call.
-
-## Building a Package
-
-### Rust — `cloacinactl package`
-
-```bash
-# Compile the workflow cdylib (wrapper around cargo build)
-cloacinactl package build .
-
-# Pack the source directory into a .cloacina archive
-cloacinactl package pack . --out analytics-workflow-1.0.0.cloacina
-```
-
-`pack` requires a `package.toml` in the directory and archives the source; it
-does not compile. (Compilation happens at load time on the server.)
-
-### Python — `cloacinactl package build` and `pack`
-
-```bash
-# Lock the dependencies of pyproject.toml into requirements.lock
-# (add --vendor to also install them into vendor/<platform>/)
-cloacinactl package build .
-
-# Pack the source directory into a .cloacina archive
-cloacinactl package pack . --out data-pipeline-1.0.0.cloacina
-```
-
-`build` reads `[metadata].language`; for `python` it compiles nothing and
-locks the dependencies that `pyproject.toml` declares, with `uv`, for Python
-3.11 by default. With `--vendor` it also vendors them, for `aarch64-linux` and
-`x86_64-linux` by default. A package with no dependencies needs no `build`.
-
-`pack` validates the `workflow/` layout (that the directory exists and
-`entry_module` resolves under it), `requires_python`, the
-`[metadata.vendored]` record and that dependencies have a lock file or a
-`vendor/` folder, and archives the source. A mis-laid-out package
-fails at pack time rather than at upload. The archive can also be built by
-hand — see
-[Packaging Python Workflows](../../../how-to/embed/packaging-python-workflows/).
-
-## Inspecting a Package
-
-```bash
-# Validate + inspect a local archive (unpacks it and checks the manifest)
-cloacinactl package validate analytics-workflow-1.0.0.cloacina
-
-# Manual — it's just a bzip2 tar
-tar -tjf analytics-workflow-1.0.0.cloacina            # list contents
-tar -xjOf analytics-workflow-1.0.0.cloacina \
-    analytics-workflow-1.0.0/package.toml             # read the manifest
-```
-
-> `cloacinactl package validate <file>` operates on a **local** `.cloacina`
-> archive. `cloacinactl package inspect <id>` is different — it queries a
-> **running server** for an already-registered workflow by id, not a local file.
-
-## Related Resources
-
-- [Creating Your First Package](../../../how-to/service/creating-your-first-package/) — scaffold/validate/pack/upload with `package new`
-- [Packaging Python Workflows](../../../how-to/embed/packaging-python-workflows/) — the full Python procedure
-- [Packaged Triggers](../../../tutorials/embed/14-packaged-triggers/) — triggers in a packaged Python workflow
-- [FFI System](../ffi-system/) — how the host calls into compiled packages
-- [Packaged Workflow Architecture](../packaged-workflow-architecture/) — load/registration internals
+- [Creating your first package](../../../how-to/service/creating-your-first-package/):
+  `package new`, `validate`, `pack`, `upload`.
+- [Packaging Python workflows](../../../how-to/embed/packaging-python-workflows/):
+  the Python steps, including `package build` and `--vendor`.
+- [Packaged triggers](../../../tutorials/embed/14-packaged-triggers/).
+- [Packages and the FFI boundary](../packaging/): how the host calls a
+  compiled package.

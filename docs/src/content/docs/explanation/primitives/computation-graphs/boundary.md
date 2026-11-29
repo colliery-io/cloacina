@@ -53,7 +53,7 @@ only thing the derive affects — boundary serialization on the wire is unchange
 
 Python boundaries are plain dicts, so there's no type to derive from. Declare the
 shape explicitly with `@cloaca.boundary_schema(field=type, …)` on the accumulator
-(CLOACI-T-0770) — the compiler parses it from source at build time into the same
+— the compiler parses it from source at build time into the same
 typed slot; at runtime it's a no-op:
 
 ```python

@@ -1,35 +1,33 @@
 ---
 title: "Engine Explanation"
-description: "How the engine works under the hood: the packaging format, FFI, and runtime seeding."
+description: "How the engine works and why: workflows and tasks, scheduling, computation graphs, packages and the FFI boundary."
 sidebar:
   order: 50
   label: "Explanation"
 ---
 
-Background on the engine internals that are independent of how you run it — the
-`.cloacina` packaging format and architecture, the FFI plugin system, and how the
-runtime is seeded from the macro/inventory registry.
+How the engine works, whichever way you run it, and why it is built that way.
 
-- [Architecture Overview](architecture-overview/)
-- [Workflow Versioning](workflow-versioning/)
-- [Context System](context-management/)
-- [Trigger Rules](trigger-rules/)
-- [Macro System](macro-system/)
-- [Computation Graph Architecture](architecture/)
-- [Python CG Decorator Surface](python-cg-decorator-surface/)
-- [Accumulator Design](accumulator-design/)
-- [Inventory and Runtime Seeding](inventory-and-runtime-seeding/)
-- [Package Format](package-format/)
-- [FFI System](ffi-system/)
-- [Packaged Workflow Architecture](packaged-workflow-architecture/)
-- [Guaranteed Cron Scheduling](guaranteed-execution-architecture/)
-- [Reactor Lifecycle](reactor-lifecycle/)
-- [Trigger-less Computation Graphs](trigger-less-graphs/)
-- [Packaging & FFI](packaging/)
-- [Task Execution](task-execution-sequence/)
-- [Task Deferral](task-deferral/)
-- [Dispatcher Architecture](dispatcher-architecture/)
-- [Graph Scheduling](computation-graph-scheduling/)
-- [Performance Characteristics](performance/)
+**Workflows and tasks**
+
+- [Architecture overview](architecture-overview/)
+- [Task execution](dispatcher-architecture/)
+- [Context](context-management/)
+- [Trigger rules](trigger-rules/)
+- [Task deferral](task-deferral/)
+- [Workflow versioning](workflow-versioning/)
+- [Cron scheduling](cron-scheduling/)
+
+**Computation graphs**
+
+- [Computation graph architecture](architecture/)
+- [Accumulator design](accumulator-design/)
+- [Reactor lifecycle](reactor-lifecycle/)
+- [Trigger-less graphs](trigger-less-graphs/)
 - [Subscription fan-out](subscription-fan-out/)
-- [Cron Scheduling Architecture](cron-scheduling/)
+
+**Packages**
+
+- [Package format](package-format/)
+- [Packages and the FFI boundary](packaging/)
+- [Macros and runtime seeding](inventory-and-runtime-seeding/)
