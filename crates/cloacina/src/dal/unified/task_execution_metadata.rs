@@ -328,6 +328,11 @@ impl<'a> TaskExecutionMetadataDAL<'a> {
     }
 
     /// Retrieves metadata and context data for multiple dependency tasks in a single query.
+    ///
+    /// The rows come in the order of `dependency_task_namespaces`, the
+    /// declared order of the dependencies (CLOACINA-T-1196). The context
+    /// merge reads them in this order, so the order the database returns
+    /// rows in does not decide which value of a shared key wins.
     pub async fn get_dependency_metadata_with_contexts(
         &self,
         workflow_id: UniversalUuid,
@@ -341,8 +346,9 @@ impl<'a> TaskExecutionMetadataDAL<'a> {
             .iter()
             .map(|ns| ns.to_string())
             .collect();
+        let declared_order = dependency_task_names.clone();
 
-        let results: Vec<(UnifiedTaskExecutionMetadata, Option<String>)> =
+        let mut results: Vec<(UnifiedTaskExecutionMetadata, Option<String>)> =
             crate::interact_on_backend!(self.dal, |conn| {
                 task_execution_metadata::table
                     .left_join(
@@ -357,6 +363,14 @@ impl<'a> TaskExecutionMetadataDAL<'a> {
                     ))
                     .load::<(UnifiedTaskExecutionMetadata, Option<String>)>(conn)
             })?;
+
+        // A stable sort on the declared position of each row's task.
+        results.sort_by_key(|(m, _)| {
+            declared_order
+                .iter()
+                .position(|name| *name == m.task_name)
+                .unwrap_or(usize::MAX)
+        });
 
         Ok(results.into_iter().map(|(m, c)| (m.into(), c)).collect())
     }
@@ -863,5 +877,71 @@ mod tests {
             .find(|(m, _)| m.task_execution_id == task_no_ctx.id)
             .unwrap();
         assert!(without_ctx.1.is_none());
+    }
+
+    /// CLOACINA-T-1196: the rows come in the order of the namespaces given,
+    /// not the order they were saved in.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn test_get_dependency_metadata_with_contexts_keeps_the_given_order() {
+        let dal = unique_dal().await;
+        let wf_exec = dal
+            .workflow_execution()
+            .create(NewWorkflowExecution {
+                workflow_name: "ctx_order_workflow".into(),
+                workflow_version: "1".into(),
+                status: "Running".into(),
+                context_id: None,
+            })
+            .await
+            .unwrap();
+        // Saved in name order; declared in another order.
+        let names = ["a", "b", "c"];
+        for name in names {
+            let task_name = format!("public::embedded::wf::{name}");
+            let task = dal
+                .task_execution()
+                .create(NewTaskExecution {
+                    workflow_execution_id: wf_exec.id,
+                    task_name: task_name.clone(),
+                    status: "Completed".into(),
+                    attempt: 1,
+                    max_attempts: 1,
+                    trigger_rules: r#"{"type":"Always"}"#.into(),
+                    task_configuration: "{}".into(),
+                })
+                .await
+                .unwrap();
+            dal.task_execution_metadata()
+                .create(NewTaskExecutionMetadata {
+                    task_execution_id: task.id,
+                    workflow_execution_id: wf_exec.id,
+                    task_name,
+                    context_id: None,
+                    context_size_bytes: None,
+                })
+                .await
+                .unwrap();
+        }
+
+        let declared = [
+            TaskNamespace::new("public", "embedded", "wf", "b"),
+            TaskNamespace::new("public", "embedded", "wf", "c"),
+            TaskNamespace::new("public", "embedded", "wf", "a"),
+        ];
+        let results = dal
+            .task_execution_metadata()
+            .get_dependency_metadata_with_contexts(wf_exec.id, &declared)
+            .await
+            .unwrap();
+        let order: Vec<&str> = results.iter().map(|(m, _)| m.task_name.as_str()).collect();
+        assert_eq!(
+            order,
+            [
+                "public::embedded::wf::b",
+                "public::embedded::wf::c",
+                "public::embedded::wf::a"
+            ]
+        );
     }
 }

@@ -60,13 +60,13 @@ A `context_value` condition reads the context of the dependencies:
 
 - No dependencies: the first context of the execution.
 - One dependency: the saved context of that task.
-- Several dependencies: the saved contexts in the declared order of the
-  dependencies, a later value replacing an earlier one for the same key.
+- Several dependencies: the merge of their saved contexts, in the declared
+  order of the dependencies.
 
-This is not the same merge as the input context the task then gets, which merges
-objects and arrays deeply and has no defined order (see
-[How contexts merge](../context-management/#how-contexts-merge)). Keep the keys a
-rule reads free of conflicts between dependencies.
+This is the same merge as the input context the task then gets (see
+[How contexts merge](../context-management/#how-contexts-merge)): objects and
+arrays merge deeply, and for a scalar key the dependency listed last wins. The
+rule and the task see one value.
 
 ## How a skip spreads
 

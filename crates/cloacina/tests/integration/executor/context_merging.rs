@@ -21,7 +21,7 @@ use cloacina::*;
 use serde_json::Value;
 use std::sync::Arc;
 
-use crate::fixtures::get_or_init_fixture;
+use crate::fixtures::{get_all_fixtures, get_or_init_fixture};
 
 // Simple task for workflow construction
 #[derive(Debug)]
@@ -263,6 +263,92 @@ async fn test_context_merging_latest_wins() {
 
     // Cleanup
     runner.shutdown().await.unwrap();
+}
+
+/// CLOACINA-T-1196: on each backend, two dependencies that set one key give
+/// the task the value of the dependency declared last, whatever order their
+/// contexts were saved in.
+#[tokio::test]
+async fn test_shared_key_takes_the_last_declared_dependency_on_each_backend() {
+    use cloacina::executor::{ClaimedTask, TaskContextBuilder};
+    use cloacina::models::task_execution::NewTaskExecution;
+    use cloacina::models::task_execution_metadata::NewTaskExecutionMetadata;
+    use cloacina::models::workflow_execution::NewWorkflowExecution;
+
+    for (backend, fixture) in get_all_fixtures().await {
+        let mut guard = fixture.lock().unwrap_or_else(|e| e.into_inner());
+        guard.reset_database().await;
+        guard.initialize().await;
+        let dal = cloacina::dal::DAL::new(guard.get_database());
+
+        let run = dal
+            .workflow_execution()
+            .create(NewWorkflowExecution {
+                workflow_name: "merge_order".into(),
+                workflow_version: "1.0.0".into(),
+                status: "Running".into(),
+                context_id: None,
+            })
+            .await
+            .unwrap()
+            .id;
+        let new_task = |name: &str, status: &str| NewTaskExecution {
+            workflow_execution_id: run,
+            task_name: name.to_string(),
+            status: status.to_string(),
+            attempt: 1,
+            max_attempts: 1,
+            trigger_rules: r#"{"type":"Always"}"#.into(),
+            task_configuration: "{}".into(),
+        };
+        let extract = TaskNamespace::new("public", "embedded", "merge_order", "extract");
+        let enrich = TaskNamespace::new("public", "embedded", "merge_order", "enrich");
+        // Saved in the reverse of the declared order.
+        for (ns, value) in [(&enrich, "enrich"), (&extract, "extract")] {
+            let row = dal
+                .task_execution()
+                .create(new_task(&ns.to_string(), "Completed"))
+                .await
+                .unwrap();
+            let mut ctx = Context::<Value>::new();
+            ctx.insert("source", Value::String(value.to_string()))
+                .unwrap();
+            let context_id = dal.context().create(&ctx).await.unwrap();
+            dal.task_execution_metadata()
+                .create(NewTaskExecutionMetadata {
+                    task_execution_id: row.id,
+                    workflow_execution_id: run,
+                    task_name: ns.to_string(),
+                    context_id,
+                    context_size_bytes: None,
+                })
+                .await
+                .unwrap();
+        }
+        let load = dal
+            .task_execution()
+            .create(new_task("public::embedded::merge_order::load", "Running"))
+            .await
+            .unwrap();
+        let claimed = ClaimedTask {
+            task_execution_id: load.id,
+            workflow_execution_id: run,
+            task_name: load.task_name.clone(),
+            attempt: 1,
+        };
+
+        for _ in 0..3 {
+            let built = TaskContextBuilder::new(dal.clone())
+                .build(&claimed, &[extract.clone(), enrich.clone()])
+                .await
+                .unwrap();
+            assert_eq!(
+                built.get("source"),
+                Some(&Value::String("enrich".to_string())),
+                "{backend}"
+            );
+        }
+    }
 }
 
 #[task(
