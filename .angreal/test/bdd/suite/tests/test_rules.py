@@ -174,11 +174,29 @@ class WorkloadRulesTest(unittest.TestCase):
 class PublishRulesTest(unittest.TestCase):
     def test_a_published_version_that_never_built(self):
         data = healthy()
-        version_row(data, "team_a", "py", "0.1.3")["build_status"] = "pending"
+        row = version_row(data, "team_a", "py", "0.1.3")
+        row["build_status"] = "pending"
+        row["superseded"] = False
         verdict = judge(data)["publishing.new_version_built"]
         self.assertEqual(verdict.state, engine.BROKEN)
         self.assertIn("standing-target-py 0.1.3", verdict.details[0])
         self.assertIn("is pending", verdict.details[0])
+
+    def test_a_version_superseded_before_its_build_is_no_fault(self):
+        # A newer version came first; the compiler builds the newer one only.
+        data = healthy()
+        row = version_row(data, "team_a", "py", "0.1.3")
+        row["build_status"] = "pending"
+        row["superseded"] = True
+        verdict = judge(data)["publishing.new_version_built"]
+        self.assertEqual(verdict.state, engine.HOLDS, verdict.evidence)
+
+    def test_a_superseded_version_whose_build_failed_is_still_a_fault(self):
+        data = healthy()
+        row = version_row(data, "team_a", "py", "0.1.3")
+        row["build_status"] = "failed"
+        row["superseded"] = True
+        self.assertEqual(judge(data)["publishing.new_version_built"].state, engine.BROKEN)
 
     def test_a_published_version_that_is_not_listed(self):
         data = healthy()
