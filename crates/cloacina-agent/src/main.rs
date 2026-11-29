@@ -5273,7 +5273,14 @@ mod tests {
             "{err:#}"
         );
         assert_eq!(agent_id.as_deref(), Some("agent-1176"));
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // The server sees the close a moment after the agent sends it; a slow
+        // CI runner can take longer than a fixed sleep, so wait for it.
+        let closed_by = tokio::time::Instant::now() + Duration::from_secs(5);
+        while server.sockets_closed.load(Ordering::SeqCst) == 0
+            && tokio::time::Instant::now() < closed_by
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         assert_eq!(
             server.sockets_closed.load(Ordering::SeqCst),
             1,
