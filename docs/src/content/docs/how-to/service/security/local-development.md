@@ -5,11 +5,11 @@ sidebar:
   label: "Local Development"
 ---
 
-By default, Cloacina does not require package signatures, making local development straightforward. This guide covers security considerations for development workflows.
+By default, Cloacina does not require package signatures. So local development needs no keys. This guide tells you about security in development and in continuous integration (CI).
 
-## Default Configuration
+## Default configuration
 
-The default security configuration disables signature requirements:
+The default security configuration does not require signatures:
 
 ```rust
 use cloacina::security::SecurityConfig;
@@ -18,20 +18,15 @@ use cloacina::security::SecurityConfig;
 let config = SecurityConfig::default();
 assert!(!config.require_signatures);
 
-// Explicit spelling of the same thing:
+// The same configuration, with a different name:
 let config = SecurityConfig::development();
 ```
 
-This allows you to:
-- Build, pack, and upload packages without signing
-- Iterate quickly during development
-- Run tests without key management overhead
+With this configuration, you can build, pack and upload packages without a signature. Your tests need no keys.
 
-## Development Workflow
+## Development procedure
 
-For day-to-day development, nothing security-related is needed: run your
-server **without** `--require-signatures` (the default) and use the
-normal authoring loop —
+In daily development, you need no security steps. Start the server **without** `--require-signatures` (the default). Then use the usual commands:
 
 ```bash
 cloacinactl package new my-workflow --lang rust
@@ -40,23 +35,15 @@ cloacinactl package pack my-workflow
 cloacinactl package upload my-workflow/my-workflow.cloacina
 ```
 
-An upload with no signature is accepted; only a server started with
-`--require-signatures` refuses it (see
-[Require signed packages](../../require-signed-packages/)). `package upload`
-sends the signature file beside the archive when there is one, and the
-server checks a signature that is sent.
+The server accepts an upload with no signature. Only a server with `--require-signatures` refuses it (see [Require signed packages](../../require-signed-packages/)). If a signature file is next to the archive, `package upload` sends it. The server verifies each signature that it gets.
 
-To sign from the command line, use `cloacinactl package pack --sign` or
-`package publish --sign`: see
-[Package signing](../package-signing/#sign-and-publish-a-package-with-cloacinactl).
-Everything below exercises the **library** signing API from Rust code.
+To sign from the command line, use `cloacinactl package pack --sign <KEY_FILE>` or `package publish --sign <KEY_FILE>`. See [Package signing](../package-signing/#sign-and-publish-a-package-with-cloacinactl). The sections below use the **library** signing API from Rust code.
 
-## Testing Signatures Locally
+## Test signatures locally
 
-If you want to test the signing machinery locally, use the library API
-from a small Rust program or test:
+To test the signing functions locally, use the library API from a small Rust program or a test.
 
-### 1. Generate a Local Keypair
+### 1. Generate a local key pair
 
 ```rust
 use cloacina::crypto::generate_signing_keypair;
@@ -65,16 +52,18 @@ let keypair = generate_signing_keypair();
 println!("Public key: {} bytes", keypair.public_key.len());
 println!("Fingerprint: {}", keypair.fingerprint);
 
-// Save keys for later use
+// Save the raw 32-byte keys for later use
 std::fs::write("dev-key.pub", &keypair.public_key)?;
 std::fs::write("dev-key.priv", &keypair.private_key)?;
 ```
 
-### 2. Sign Your Package
+These files hold the raw keys. `cloacinactl --sign` reads a PKCS#8 PEM key file. To write a PEM file from a raw private key, use `cloacina::crypto::encode_private_key_pem`.
+
+### 2. Sign your package
 
 ```rust
 use std::path::Path;
-use cloacina::security::{DbPackageSigner, PackageSigner, DetachedSignature};
+use cloacina::security::{DbPackageSigner, DetachedSignature, PackageSigner};
 
 let signer = DbPackageSigner::new(dal);
 let signature = signer.sign_package_with_raw_key(
@@ -83,12 +72,12 @@ let signature = signer.sign_package_with_raw_key(
     &public_key,
 )?;
 
-// Write detached signature sidecar
+// Write the detached signature file
 let detached = DetachedSignature::from_signature_info(&signature);
 detached.write_to_file(Path::new("./my-workflow/my-workflow.cloacina.sig"))?;
 ```
 
-### 3. Verify Locally
+### 3. Verify locally
 
 ```rust
 use std::path::Path;
@@ -103,43 +92,46 @@ let result = verify_package_offline(
 println!("Verified! Hash: {}", result.package_hash);
 ```
 
-## Testing Verification Failures
+## Test verification failures
 
-To test that verification correctly rejects invalid packages:
+This test makes sure that the verification refuses a changed package:
 
 ```rust
-#[test]
-fn test_tampered_package_fails() {
-    // Sign a package
-    let signature = sign_package(&package_path, &private_key, &public_key)?;
+use cloacina::security::{
+    DetachedSignature, PackageSigner, VerificationError, verify_package_offline,
+};
 
-    // Tamper with it
+#[test]
+fn test_tampered_package_fails() -> Result<(), Box<dyn std::error::Error>> {
+    // Sign a package
+    let signature = signer.sign_package_with_raw_key(&package_path, &private_key, &public_key)?;
+    DetachedSignature::from_signature_info(&signature).write_to_file(&sig_path)?;
+
+    // Change one byte
     let mut content = std::fs::read(&package_path)?;
     content[0] ^= 0xFF;
     std::fs::write(&package_path, &content)?;
 
-    // Verification should fail
+    // The verification fails
     let result = verify_package_offline(&package_path, &sig_path, &public_key);
     assert!(matches!(result, Err(VerificationError::TamperedPackage { .. })));
+    Ok(())
 }
 ```
 
-## CI/CD Integration
+## Continuous integration
 
-For CI environments:
+1. **Development and test jobs**: start the server without `--require-signatures`, and do not set `CLOACINA_REQUIRE_SIGNATURES`. Upload packages without a signature.
 
-1. **Development/test jobs**: run the server without
-   `--require-signatures` (leave `CLOACINA_REQUIRE_SIGNATURES` unset)
-   and upload unsigned packages.
+2. **Staging and production**: do these steps.
+   - Start the server with `--require-signatures`.
+   - Add the signing key to the trusted keys of each tenant (`cloacinactl trusted-key add`).
+   - Sign in your CI workflow with `cloacinactl package publish --sign`.
 
-2. **Staging/production**: start the server with `--require-signatures`,
-   add the signing key to each tenant's trusted keys
-   (`cloacinactl trusted-key add`), and sign in your pipeline with
-   `cloacinactl package publish --sign`. The private key is a secret of
-   the pipeline, written to a file that only the job's user can read:
+   Keep the private key as a CI secret. Write it to a file that only the user of the CI job can read:
 
    ```yaml
-   # .github/workflows/release.yml (sketch)
+   # .github/workflows/release.yml (example)
    - name: Sign and publish
      env:
        SIGNING_PRIVATE_KEY: ${{ secrets.SIGNING_PRIVATE_KEY }}
@@ -150,41 +142,54 @@ For CI environments:
        rm -f "$RUNNER_TEMP/release-key.pem"
    ```
 
-## Security Checklist for Production
+## Security checklist for production
 
-Before deploying to production:
+Before you deploy to production, do these steps:
 
-- [ ] Start the server with `--require-signatures`
-- [ ] Generate and securely store signing keys
-- [ ] Add each tenant's trusted public keys (`cloacinactl trusted-key add`)
-- [ ] Decide whether a server-wide org (`--verification-org-id`) is wanted: a key in it is trusted for every tenant
-- [ ] Store the 32-byte key-encryption master key in a secrets manager
-- [ ] Set up audit log monitoring (`package.load.*`, `verification.*`, `key.*` events)
-- [ ] Test verification in staging environment
-- [ ] Document key rotation procedures
+- [ ] Start the server with `--require-signatures`.
+- [ ] Generate the signing keys, and keep them in a safe location.
+- [ ] Add the trusted public keys of each tenant (`cloacinactl trusted-key add`).
+- [ ] Decide if you need a server-wide verification org (`--verification-org-id`). The server trusts a key of the verification org for each tenant.
+- [ ] Keep the 32-byte key-encryption master key in a secrets manager.
+- [ ] Monitor the audit events `package.load.*`, `verification.*` and `key.*`.
+- [ ] Test the verification in a staging environment.
+- [ ] Write the procedure to rotate the keys.
 
 ## Troubleshooting
 
-### "Signature not found"
+The library returns these `VerificationError` values. The server returns the error codes in brackets.
 
-The package has no signature. Either:
-- Sign the package before uploading
-- Disable signature requirements for development
+### "Signature not found" (`signature_required`)
 
-### "Untrusted signer"
+The package has no signature. Do one of these steps:
 
-The signing key is not trusted by this organization:
-- Trust the public key: `key_manager.trust_public_key(org_id, &pub_key, None).await?`
-- Or check if there's a trust ACL issue
+- Sign the package before you upload it.
+- In development, start the server without `--require-signatures`.
 
-### "Tampered package"
+### "Package signed by untrusted key" (`untrusted_signer`)
 
-The package content has changed since signing:
-- Re-sign the package after any modifications
-- Verify you're loading the correct file
+The tenant does not trust the signing key. Add the public key to the trusted keys of the tenant:
 
-### "Invalid signature"
+```bash
+cloacinactl trusted-key add --tenant <tenant> --pem-file signer.pub.pem --name release
+```
 
-Cryptographic verification failed:
-- Ensure the correct public key is being used
-- Check for data corruption in the signature file
+In library code, call `KeyManager::trust_public_key`.
+
+### "Package signed by a revoked key" (`signer_revoked`)
+
+A tenant revoked the signing key. Sign the package with a key that the tenant trusts.
+
+### "Package has been tampered with" (`package_tampered`)
+
+The package changed after you signed it.
+
+- Sign the package again after each change.
+- Make sure that you upload the correct file.
+
+### "Invalid signature" (`invalid_signature`)
+
+The cryptographic verification failed.
+
+- Make sure that you use the correct public key.
+- Make sure that the signature file has no damage.

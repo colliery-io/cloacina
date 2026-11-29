@@ -6,9 +6,7 @@ sidebar:
   label: "How-to Guides"
 ---
 
-Goal-oriented recipes for operators: production deployment, Kubernetes,
-multi-tenancy, package signing, the compiler and agent fleet, the web UI, and
-day-2 operations.
+Each guide tells an operator how to do one task. The guides are about production deployment, Kubernetes, tenants, package signing, the compiler, the agents, the web UI and daily operations.
 
 - [Creating Your First Package](creating-your-first-package/)
 - [Manage API Keys](manage-api-keys/)
@@ -22,7 +20,7 @@ day-2 operations.
 - [Multi-Tenant Recovery](multi-tenant-recovery/)
 - [Production Deployment](production-deployment/)
 - [Back Up and Restore](backup-and-restore/)
-- [Alert on a Failed Run](alert-on-a-failed-run/)
+- [Alert on a Failed Execution](alert-on-a-failed-run/)
 - [Load History with a Backfill](load-history-with-a-backfill/)
 - [Find a Task's Logs](find-a-tasks-logs/)
 - [Configure PostgreSQL Schema-Based Multi-Tenancy](multi-tenant-setup/)
@@ -30,6 +28,7 @@ day-2 operations.
 - [Security](security/)
   - [Package Signing](security/package-signing/)
   - [Local Development](security/local-development/)
+  - [Audit Record](security/audit-record/)
 - [Deploying the API Server](deploying-the-api-server/)
 - [Migrating from Library to Service Mode](migrating-to-service-mode/)
 - [Running the cloacina-server Docker image](running-the-server-image/)
@@ -40,3 +39,5 @@ day-2 operations.
 - [Decommission a tenant](decommission-a-tenant/)
 - [Require signed packages](require-signed-packages/)
 - [Use CLI profiles](use-cli-profiles/)
+- [Transport Security](transport-security/)
+- [Embedded Web UI](embedded-ui/)

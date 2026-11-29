@@ -1,53 +1,57 @@
 ---
 title: "Deploy the Web UI"
-description: "Deploy the Cloacina web UI: embedded in cloacina-server (default), the demo stack, and the optional standalone Helm chart."
+description: "Deploy the Cloacina web UI: it is embedded in cloacina-server. Run it in the demo stack, or point it at a server on a different origin."
 sidebar:
   order: 65
 ---
 
-The Cloacina web UI is **embedded in the `cloacina-server` binary**: one
-binary is the engine, the REST API, **and** the web control plane — same
-origin, no separate Nginx container, no CORS setup for the bundled UI. The
-standalone Nginx-served SPA container was retired; the embedded UI is the
-deployment path.
+The `cloacina-server` binary contains the Cloacina web UI. One binary gives
+the engine, the REST API and the web UI from one origin. You do not need a
+separate Nginx container. The bundled UI does not need Cross-Origin Resource
+Sharing (CORS) settings. There is no separate UI image and no UI Helm chart.
 
-For how the embedded UI works (enabling the `embedded-ui` feature, routing,
-caching, pointing it at a remote server), see
-[Embedded Web UI](../embedded-ui/). This guide covers the
-deployment surfaces: the demo stack and the optional standalone Helm chart.
+For how the embedded UI works (the `embedded-ui` feature, routes, caching),
+see [Embedded Web UI](../embedded-ui/). This guide shows the demo stack and
+how to use the UI with a server on a different origin.
 
 ## The demo stack
 
-`docker/docker-compose.demo.yml` is a self-contained "stand it up and watch
-it run" profile: postgres + server + **compiler** + a one-shot **fixtures
-packer** + the **seed harness** (loop mode). There is **no separate UI
-service** — the UI is served by the server itself:
+`docker/docker-compose.demo.yml` is a self-contained demo profile. It starts
+these services:
+
+- PostgreSQL, Kafka and a Dex OpenID Connect (OIDC) test issuer.
+- The server. The server also serves the UI.
+- Two compilers and a one-shot `fixtures` service that packs the demo packages.
+- Two one-shot seed harnesses (`harness`, `harness-acme`). Each loads packages
+  into a tenant and fires some executions.
+- A `driver` harness in loop mode. It fires an execution every 60 seconds.
+- A `producer` harness. It sends a continuous event stream to the accumulators
+  of the demo graphs.
+- Agents for the `public` and `acme` tenants.
+
+Start the stack:
 
 ```bash
 docker compose -f docker/docker-compose.demo.yml up --build
 ```
 
-The UI is then at <http://localhost:8080> (embedded — served by the server).
-The harness drives a mix of fast / slow / failing runs continuously, so the
-dashboard and live execution view always have something moving. The first
-build is heavy (the compiler and fixtures images compile the workspace once).
+Open the UI at <http://localhost:8080>. The dashboard and the live execution
+view always show activity. The first build is slow, because it compiles all the
+Rust crates once.
 
-## Serving the UI from a different origin
+## Serve the UI from a different origin
 
-There is no standalone UI image or chart — the embedded UI **is** the
-deployment path (the Nginx SPA container and its `cloacina-ui` chart were
-retired with CLOACI-I-0130/I-0141). If you want the control plane on a
-different origin than the server it operates, run a second
-`cloacina-server` (or point any embedded UI's connect screen at the target
-server's URL) and allow that origin on the target server:
+You can use the UI of one server to operate a different server (the target
+server).
 
-- Set `CLOACINA_CORS_ALLOWED_ORIGINS` (flag `--cors-allowed-origins`) on
-  the **target** server to the origin users load the UI from.
-- On the connect screen, edit the server URL to the target server's
-  public address; the API key and tenant scope the session as usual.
+1. On the target server, set `CLOACINA_CORS_ALLOWED_ORIGINS` (flag
+   `--cors-allowed-origins`) to the origin that users load the UI from.
+2. Open the UI. On the connect screen, change the server URL to the public
+   address of the target server.
+3. Sign in to the target server as usual, with a tenant.
 
 ## Version lockstep
 
-The UI is compiled into the server binary, so it is version-matched by
-construction — the `cloacina-ui` crate version tracks the workspace
-version, asserted in CI by `scripts/check_sdk_versions.py`.
+The server binary contains the compiled UI. Thus the UI always has the same
+version as the server. CI also runs `scripts/check_sdk_versions.py`. This
+script checks that `ui/package.json` has the version of the root `Cargo.toml`.

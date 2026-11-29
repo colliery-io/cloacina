@@ -1,34 +1,34 @@
 ---
 title: "How to Configure a Multi-Tenant Deployment"
-description: "Set up cloacina-server with per-tenant schema isolation, tenant-scoped API keys, and the operational caveats you need to know."
+description: "Set up cloacina-server with a schema for each tenant, tenant API keys, and the operational caveats that you must know."
 sidebar:
   order: 26
   label: "Configure a Multi-Tenant Deployment"
 ---
 
-This guide walks through provisioning a multi-tenant `cloacina-server`
-deployment: bootstrap key handling, tenant creation, scoped API keys,
-and the known isolation caveats you need to design around.
+This guide shows how to provision a multi-tenant `cloacina-server`
+deployment. It covers the bootstrap key, tenant creation, tenant API keys and
+the isolation caveats that your design must include.
 
 > **Prerequisites:**
-> - `cloacina-server` running with a PostgreSQL backend. SQLite is
->   single-tenant only; multi-tenancy requires Postgres schemas.
-> - PostgreSQL 14+ accessible from the server.
-> - An admin API key (the bootstrap key from first startup, or any
->   `is_admin=true` key).
+> - `cloacina-server` with a PostgreSQL database. SQLite has one tenant
+>   only. Multi-tenancy needs PostgreSQL schemas.
+> - A platform admin API key: the bootstrap key from the first start, or a
+>   different key with `is_admin=true`.
 
 ## Mental Model
 
-For the architectural design (per-schema isolation, the
-`TenantDatabaseCache`, the role/scope model, the rationale behind
-each choice), see [Multi-Tenancy Architecture](../../../explanation/service/multi-tenancy/).
-This guide focuses on the operational recipe.
+For the architecture (a schema for each tenant, the `TenantDatabaseCache`,
+the roles, and the reasons for each decision), see
+[Multi-Tenancy Architecture](../../../explanation/service/multi-tenancy/).
+This guide gives the operational procedure.
 
-## Step 1: Capture the Bootstrap Key
+## Step 1: Get the Bootstrap Key
 
-On first startup, `cloacina-server` writes the bootstrap admin key to
-`~/.cloacina/bootstrap-key` with mode `0600`. **This is the only time
-the plaintext is surfaced.**
+At the first start, `cloacina-server` writes the bootstrap admin key to
+`<home>/bootstrap-key` with mode `0600`. The default home is `~/.cloacina`.
+The flag `--home` or the variable `CLOACINA_HOME` changes it. The server never
+writes the key to the log.
 
 ```bash
 # Start the server (first time)
@@ -36,25 +36,24 @@ cloacinactl server start \
     --database-url 'postgres://cloacina:secret@localhost/cloacina' \
     --bind 127.0.0.1:8080
 
-# In another terminal, capture the key
+# In another terminal, read the key
 ADMIN_KEY=$(cat ~/.cloacina/bootstrap-key)
-chmod 600 ~/.cloacina/bootstrap-key   # already 0600, but verify
 ```
 
-Alternatively, supply your own bootstrap key via
-`--bootstrap-key clk_yourkey...` or the `CLOACINA_BOOTSTRAP_KEY`
-environment variable on first startup. On later starts the
-bootstrap path is skipped while a live platform admin key exists.
-Each bootstrap writes the file again, over an older file.
+You can also give your own bootstrap key at the first start. Use
+`--bootstrap-key clk_yourkey...` or the `CLOACINA_BOOTSTRAP_KEY` environment
+variable. At a subsequent start, the server does not run the bootstrap while
+a live platform admin key exists. Each bootstrap writes the file again, over
+an older file.
 
-> **Once captured, treat the key like a root password.** Store it in
-> your secret manager, then rotate it (caveat 5 below). There is no
-> way to retrieve it again.
+> **Keep the key as you keep a root password.** Put it in your secret
+> manager. Then rotate it (caveat 5 below). The server cannot show the key
+> again.
 
 ## Step 2: Create Tenants
 
-Each tenant gets a Postgres schema, a database user, permissions, and
-fresh migrations.
+For each tenant, the server makes a PostgreSQL schema, a database user and
+the grants, and runs the migrations. It also starts the runner of the tenant.
 
 ```bash
 cloacinactl tenant create acme \
@@ -68,35 +67,35 @@ cloacinactl tenant create globex \
 cloacinactl tenant list \
     --server http://127.0.0.1:8080 \
     --api-key "$ADMIN_KEY"
-# acme
-# globex
 ```
 
-The `tenant create` HTTP response includes the schema name and
-username but **not the password** (per SEC-08 / T-0557 Bug 2 fix).
-The password is set during provisioning; if you need it (e.g., for
-direct DB tooling), capture it via the database admin layer at
-provisioning time, not via this endpoint.
+The response of `tenant create` gives the name, the database username and the
+description. It does not give the database password. If you need the password
+(for example, for direct database tools), set it yourself with
+`tenant create --password <value>`. If you do not set it, the server makes a
+random password.
 
-## Step 3: Create Tenant-Scoped API Keys
+## Step 3: Create Tenant API Keys
 
-Tenant-scoped keys (recommended for application clients) can only
-access their assigned tenant. A platform admin key or an `admin` key
-of the tenant can create them. With `--tenant <name>`, `key create`
-calls `POST /v1/tenants/{name}/keys` and the key belongs to that
-tenant.
+A tenant key can get to its own tenant only. Use tenant keys for application
+clients. A platform admin key or an `admin` key of the tenant can create them.
+With `--tenant <name>`, `key create` calls `POST /v1/tenants/{name}/keys`, and
+the key belongs to that tenant.
 
 ```bash
-# Create a write-role key for acme's CI/CD
+# Create a write-role key for the CI/CD of acme
 cloacinactl key create acme-ci \
     --role write \
     --tenant acme \
     --server http://127.0.0.1:8080 \
     --api-key "$ADMIN_KEY"
-# created key: clk_xxx... (shown exactly once — capture it now)
+# created key: clk_xxx...
+# ID:          <key-id>
 # tenant:      acme
+# role:        write
+# NOTE: this is the only time the secret will be shown. Save it now.
 
-# Create a read-role key for acme's monitoring dashboards
+# Create a read-role key for the monitoring dashboards of acme
 cloacinactl key create acme-monitor \
     --role read \
     --tenant acme \
@@ -105,11 +104,14 @@ cloacinactl key create acme-monitor \
 ```
 
 Roles:
-- `read` — list/inspect workflows, executions, triggers; no writes.
-- `write` — execute workflows, upload packages, manage tenant
-  resources.
-- `admin` — tenant-admin: can create/revoke/list keys within the
-  tenant. **Distinct from `is_admin`** which is god-mode.
+- `read`: read workflows, executions, triggers, graphs and the fleet. No
+  writes.
+- `write`: all of `read`, and publish packages, run workflows, and operate
+  triggers, reactors and accumulators.
+- `admin`: all of `write`, and manage the keys, accounts, secrets and trusted
+  keys of the tenant, and read its audit log. This role is not the same as
+  `is_admin`, which gives access to all tenants.
+- `agent`: an agent uses this role to register. It gives no other access.
 
 ## Step 4: Configure Client Profiles
 
@@ -131,179 +133,189 @@ server = "https://cloacina.example.com"
 api_key = "env:CLOACINA_ADMIN_KEY"
 ```
 
-Clients then run with the appropriate profile:
+A profile has a server and an API key only. It has no tenant. Thus give
+`--tenant` to each tenant command. Without `--tenant`, the command uses the
+tenant `public`.
 
 ```bash
-cloacinactl --profile globex-prod workflow run nightly-etl
+cloacinactl --profile globex-prod --tenant globex workflow run nightly-etl
 
-# Or override per-command:
+# Or override the profile for one command:
 cloacinactl --server https://cloacina.example.com \
             --api-key env:ONE_OFF_KEY \
             --tenant acme \
             workflow list
 ```
 
-Profile resolution precedence: explicit `--server` / `--api-key`
-flags > named profile > `default_profile`. See [CLI Reference](../../../reference/cli/#profile-resolution).
+The order of precedence is: the `--server` and `--api-key` flags, then the
+profile of `--profile`, then `default_profile`. See
+[CLI Reference](../../../reference/cli/#global-flags).
 
-## Step 5: Per-Tenant Package Deployments
+## Step 5: Upload Packages for Each Tenant
 
-Packages are scoped to the tenant they're uploaded under:
+A package belongs to the tenant that you upload it to:
 
 ```bash
-# Acme's workflows go into Acme's schema
-cloacinactl --profile acme-prod \
+# The workflows of acme go into the schema of acme
+cloacinactl --profile acme-prod --tenant acme \
     package upload acme-etl-1.2.0.cloacina
 
-# Globex's workflows are completely separate
-cloacinactl --profile globex-prod \
+# The workflows of globex are fully separate
+cloacinactl --profile globex-prod --tenant globex \
     package upload globex-billing-3.0.0.cloacina
 ```
 
-Tenant-scoped keys can only `package upload` to their own tenant.
-The reconciler runs per-tenant, so package loads/unloads are
-isolated.
+A tenant key can upload packages to its own tenant only. Each tenant has its
+own reconciler. Thus the package loads and unloads of one tenant have no
+effect on the other tenants.
 
-## Operational Caveats You MUST Know
+## Operational Caveats
 
-Build your deployment around these. The full enumeration with
-implementation details lives in [HTTP API Reference → Operational
-Caveats](../../../reference/http-api/#operational-caveats);
-the deployment-relevant summary follows.
+Make your deployment agree with these caveats. For the full list with the
+implementation details, see
+[HTTP API Reference → Operational Caveats](../../../reference/http-api/#operational-caveats).
+This section gives a summary for deployment.
 
-### 1. Per-tenant execution is now the default (post-I-0106)
+### 1. Each tenant has its own runner
 
-> **Updated for CLOACI-I-0106 + T-0580.** This section previously
-> documented "Workflow execution scheduling is NOT tenant-scoped" as
-> an isolation gap. **That gap is closed.** Each tenant now has its
-> own `DefaultRunner` instance (own scheduler loop, executor pool,
-> per-tenant DB connection pool), held in `TenantRunnerCache` from
-> server start until the tenant is deleted. Workflow execution
-> lands in the tenant's schema, not in `public`.
+Each tenant has its own `DefaultRunner`: its own scheduler loop, task executor
+pool and database connection pool. The `TenantRunnerCache` holds the runner
+from the server start until you delete the tenant. The executions of a tenant
+go into the schema of that tenant, not into `public`.
 
-**Knobs you may want to tune:**
-- `--tenant-runner-cache-size` (default 256): a warning limit on
-  per-tenant runners. Every tenant has a runner on every replica and
-  none is stopped at the limit; above it the server logs a warning.
-  Each tenant uses up to 2 database connections on each replica —
-  count accordingly when sizing your Postgres `max_connections`.
-- For CPU/memory side-channel isolation (which Cloacina does **not**
-  provide between tenants on the same host), run a separate
-  `cloacina-server` per tenant. Schema isolation alone is fine for
-  most threat models — see [Security Model](../../../explanation/service/security-model/#multi-tenant-isolation) for the trade-offs.
+**Settings that you can tune:**
+- `--tenant-runner-cache-size` (`CLOACINA_TENANT_RUNNER_CACHE_SIZE`, default
+  256): a warning limit on the number of tenant runners. Each tenant has a
+  runner on each replica. The server stops no runner at the limit. Above the
+  limit, the server logs a warning.
+- Each tenant uses up to 2 database connections on each replica. Include
+  these connections when you set `max_connections` in PostgreSQL.
+- Cloacina does not isolate tenants on the same host from CPU and memory side
+  channels. For this isolation, run a separate `cloacina-server` for each
+  tenant. For most threat models, schema isolation is sufficient. See
+  [Security Model](../../../explanation/service/security-model/#multi-tenant-isolation)
+  for the trade-offs.
 
-### 2. Tenant teardown is orchestrated; no manual restart needed (post-T-0581)
+### 2. Tenant removal needs no restart
 
-> **Updated for CLOACI-T-0581.** This section previously documented
-> "`TenantDatabaseCache` never evicts — restart `cloacina-server`
-> after any tenant delete." **That guidance is stale.** The
-> `DELETE /v1/tenants/{name}` route now runs a 4-step orchestrated
-> teardown: (1) revoke API keys, (2) evict the runner from
-> `TenantRunnerCache` with a bounded graceful drain, (3) evict the
-> `Database` from `TenantDatabaseCache`, (4) drop schema + user.
+The `DELETE /v1/tenants/{name}` route removes a tenant in 5 steps:
 
-**Knob:** `--tenant-deletion-drain-timeout-s` (default 30s). Past
-this, the runner is hard-evicted and any task that ignored
-cooperative cancellation errors on its next DB write once step 4
-lands. Tune up for tenants with long-running workflows; tune down
-for fast teardown of small tenants.
+1. Revoke the API keys and the WebSocket tickets of the tenant.
+2. Remove the runner from `TenantRunnerCache`, with a limited drain time.
+3. Remove the `Database` from `TenantDatabaseCache`.
+4. Remove the compiler, the agents and the fleet rows of the tenant.
+5. Remove the rows of the tenant in the admin schema, then the schema and the
+   database user.
 
-**See:** [Decommission a tenant](../decommission-a-tenant/) for the full operator-side recipe.
+Each step is idempotent. If a step fails, send the request again. The
+completed steps stay done.
 
-### 3. Per-tenant trigger filtering is now tenant-scoped (post-T-0579)
+**Setting:** `--tenant-deletion-drain-timeout-s`
+(`CLOACINA_TENANT_DELETION_DRAIN_TIMEOUT_S`, default 30 seconds). After this
+time, the server removes the runner. A task that ignored the cooperative
+cancellation then gets an error at its next database write, after step 5
+removes the schema. Increase the value for tenants with long-running
+workflows. Decrease it for a fast removal of small tenants.
 
-> **Updated for CLOACI-T-0579.** Previously documented as "Trigger
-> list is global." It isn't anymore — `GET /v1/tenants/{id}/triggers`
-> routes through the tenant-scoped `Database` from
-> `TenantDatabaseCache`, so the underlying SQL hits the tenant's
-> schedules table, not a shared global table.
+**See:** [Decommission a tenant](../decommission-a-tenant/) for the full
+procedure.
 
-### 4. `/metrics` is unauthenticated
+### 3. The trigger list is tenant-scoped
 
-Reverse-proxy `/metrics` if your deployment requires access
-control. Sample Caddyfile:
+`GET /v1/tenants/{id}/triggers` uses the tenant `Database` from
+`TenantDatabaseCache`. Thus the query reads the schedules table in the schema
+of the tenant, not a shared table.
+
+### 4. `/metrics` has no authentication
+
+By default, the server serves `/metrics` on the `--bind` listener with no
+authentication. To keep it off the public listener, set `--metrics-bind`
+(`CLOACINA_METRICS_BIND`, for example `0.0.0.0:9090`). The server then serves
+`/metrics` only on that address, and the main listener answers `404`.
+
+You can also block `/metrics` in a reverse proxy. Example Caddyfile:
 
 ```text
 cloacina.example.com {
-    @metrics path /metrics
-    @internal remote_ip 10.0.0.0/8 192.168.0.0/16
-    handle @metrics {
-        reverse_proxy @internal localhost:8080
+    @metrics_external {
+        path /metrics
+        not remote_ip 10.0.0.0/8 192.168.0.0/16
     }
-
-    reverse_proxy /v1/* localhost:8080
-    reverse_proxy /health localhost:8080
-    reverse_proxy /ready localhost:8080
+    respond @metrics_external 403
+    reverse_proxy localhost:8080
 }
 ```
 
 ### 5. Rotate the bootstrap key
 
-The bootstrap path runs at a start when no live platform admin key
-exists: no key with `is_admin = true` that is unrevoked and
-unexpired. Tenant keys do not stop it.
+The bootstrap runs at a start when no live platform admin key exists. A live
+platform admin key is a key with `is_admin = true` that has no revocation and
+has not expired. Tenant keys do not stop the bootstrap.
 
-**Rotate the bootstrap key after the first start.** Make a second
-platform admin key, store it in your secret manager, then revoke the
-bootstrap key. No restart is needed.
+**Rotate the bootstrap key after the first start.** Make a second platform
+admin key, and put it in your secret manager. Then revoke the bootstrap key.
+You do not need a restart.
 
 ```bash
 cloacinactl key create ops-admin --platform-admin \
     --server http://127.0.0.1:8080 \
     --api-key "$ADMIN_KEY"
-# clk_xxx... (shown exactly once — store it now)
+# created key: clk_xxx...
+# ID:          <key-id>
+# role:        admin
+# platform admin: yes
 
 NEW_ADMIN_KEY=clk_xxx...
 cloacinactl key revoke <bootstrap-key-id> --force \
     --server http://127.0.0.1:8080 \
     --api-key "$NEW_ADMIN_KEY"
-rm ~/.cloacina/bootstrap-key
+/bin/rm -f ~/.cloacina/bootstrap-key
 ```
 
 The HTTP form is `POST /v1/auth/keys` with
 `{"name": "ops-admin", "role": "admin", "platform_admin": true}`. Only a
-platform admin key can call it. The new key has no tenant, role
-`admin` and `is_admin = true`, like the bootstrap key, and no expiry.
+platform admin key can call it. As the bootstrap key, the new key has no
+tenant, the role `admin` and `is_admin = true`. It has no expiry.
 
-The server refuses to revoke the last live platform admin key: the
-revoke answers `409 Conflict`. Make the new key first.
+The server does not revoke the last live platform admin key. The revoke
+request gets `409 Conflict`. Thus make the new key first.
 
-If you pinned the bootstrap key with `CLOACINA_BOOTSTRAP_KEY`, drop
-the variable (or the Kubernetes Secret) after the first start. A
-revoked key cannot be used again: a recovery start with the old
-value fails, and the log says to set a new value.
+If you set the bootstrap key with `CLOACINA_BOOTSTRAP_KEY`, remove the
+variable (or the Kubernetes Secret) after the first start. You cannot use a
+revoked key value again. A recovery start with the old value fails, and the
+log tells you to set a new value.
 
-**If every platform admin key is lost:** recovery needs database
-access. On the database:
+**If you lose all platform admin keys:** the recovery needs database access.
+On the database, run:
 
 ```sql
 UPDATE api_keys SET revoked_at = NOW()
 WHERE is_admin = true AND revoked_at IS NULL;
 ```
 
-Restart the server. No live platform admin key exists, so the
-bootstrap path runs again: it makes a new platform admin key from
-`CLOACINA_BOOTSTRAP_KEY` (a new value) or generates one, and writes
-the plaintext to `~/.cloacina/bootstrap-key`. Tenant keys keep
-working. Rotate the new key as above.
+Restart the server. No live platform admin key exists, so the bootstrap runs
+again. It makes a new platform admin key from a new
+`CLOACINA_BOOTSTRAP_KEY` value, or it generates a key. It writes the key to
+`<home>/bootstrap-key`. Tenant keys continue to work. Rotate the new key as
+above.
 
-> **Don't `DELETE FROM api_keys` directly.** Other rows can point at
-> key rows. Setting `revoked_at` is enough to start a new bootstrap.
+> **Do not run `DELETE FROM api_keys` directly.** Other rows can refer to key
+> rows. To start a new bootstrap, it is sufficient to set `revoked_at`.
 
 ## Verification
 
-After provisioning, smoke-test isolation:
+After you provision the tenants, do a check of the isolation:
 
 ```bash
-# Tenant key cannot access another tenant
+# A tenant key cannot get to a different tenant
 cloacinactl --profile acme-prod --tenant globex workflow list
 # → 403 Forbidden
 
-# Tenant key cannot create tenants
+# A tenant key cannot create tenants
 cloacinactl --profile acme-prod tenant create new-tenant
 # → 403 Forbidden
 
-# Admin key can do both
+# A platform admin key can do both
 cloacinactl --profile admin tenant list
 cloacinactl --profile admin --tenant globex workflow list
 # both succeed
@@ -311,7 +323,7 @@ cloacinactl --profile admin --tenant globex workflow list
 
 ## Related
 
-- [Multi-Tenancy Architecture](../../../explanation/service/multi-tenancy/) — schema isolation design.
-- [HTTP API Reference](../../../reference/http-api/) — the tenant + key endpoints, full operational caveats list.
-- [Production Deployment](../production-deployment/) — TLS termination, reverse proxy.
-- [Multi-Tenant Setup](../multi-tenant-setup/) — embedded-mode multi-tenancy via `DefaultRunner::with_schema`.
+- [Multi-Tenancy Architecture](../../../explanation/service/multi-tenancy/): the design of schema isolation.
+- [HTTP API Reference](../../../reference/http-api/): the tenant and key endpoints, and the full list of operational caveats.
+- [Production Deployment](../production-deployment/): Transport Layer Security (TLS) termination and the reverse proxy.
+- [Multi-Tenant Setup](../multi-tenant-setup/): multi-tenancy in embedded mode with `DefaultRunner::with_schema`.

@@ -5,20 +5,24 @@ sidebar:
   order: 20
 ---
 
-Operate Cloacina as a **service**: a `cloacina-server` control plane with an
-HTTP + WebSocket API, schema-per-tenant isolation, a web UI, package upload, and
-optional horizontal scale via the compiler and execution-agent fleet. You ship
-workflows to it as `.cloacina` packages.
+Operate Cloacina as a **service**. The server, `cloacina-server`, has these parts:
 
-If instead you want to run the engine inside your own application, see
-**[Embed the Library](../embed/)**. For the core objects both doors
-share, see **[Engine & Primitives](../engine/)**.
+- an HTTP and WebSocket API,
+- one database schema for each tenant,
+- a web UI,
+- package upload,
+- horizontal scale with the compiler and a fleet of agents, if you need it.
 
-**Who this is for:** operators running Cloacina as a server — standing it up,
-securing it, and keeping it healthy.
+You send workflows to the server as `.cloacina` packages.
 
-**Prerequisites:** familiarity with Docker and basic deployment practices; access
-to a PostgreSQL backend for multi-tenant production (SQLite is fine for a first run).
+If you want to run the engine in your application, see **[Embed the Library](../embed/)**. For the core objects that the two ways share, see **[Engine & Primitives](../engine/)**.
+
+**Who this is for:** operators who install, secure and operate a Cloacina server.
+
+**Prerequisites:**
+
+- Basic knowledge of Docker and of deployments.
+- For multi-tenant production, a PostgreSQL database. SQLite is sufficient for a first run.
 
 - [Quick Start](../tutorials/service/quick-start/)
 - [Tutorials](../tutorials/service/)
@@ -47,6 +51,7 @@ to a PostgreSQL backend for multi-tenant production (SQLite is fine for a first 
   - [Security](../how-to/service/security/)
     - [Package Signing](../how-to/service/security/package-signing/)
     - [Local Development](../how-to/service/security/local-development/)
+    - [Audit Record](../how-to/service/security/audit-record/)
   - [Deploying the API Server](../how-to/service/deploying-the-api-server/)
   - [Migrating from Library to Service Mode](../how-to/service/migrating-to-service-mode/)
   - [Running the cloacina-server Docker image](../how-to/service/running-the-server-image/)
@@ -57,6 +62,11 @@ to a PostgreSQL backend for multi-tenant production (SQLite is fine for a first 
   - [Decommission a tenant](../how-to/service/decommission-a-tenant/)
   - [Require signed packages](../how-to/service/require-signed-packages/)
   - [Use CLI profiles](../how-to/service/use-cli-profiles/)
+  - [Alert on a Failed Execution](../how-to/service/alert-on-a-failed-run/)
+  - [Load History with a Backfill](../how-to/service/load-history-with-a-backfill/)
+  - [Find a Task's Logs](../how-to/service/find-a-tasks-logs/)
+  - [Transport Security](../how-to/service/transport-security/)
+  - [Embedded Web UI](../how-to/service/embedded-ui/)
 - [Explanation](../explanation/service/)
   - [Reconciler Pipeline](../explanation/service/reconciler-pipeline/)
   - [Database Backends](../explanation/service/database-backends/)
@@ -67,4 +77,3 @@ to a PostgreSQL backend for multi-tenant production (SQLite is fine for a first 
   - [Execution-Agent Fleet](../explanation/service/execution-agent-fleet/)
   - [Multi-Tenancy Architecture](../explanation/service/multi-tenancy/)
   - [Performance Characteristics](../explanation/service/performance-characteristics/)
-- [Embedded Web UI](../how-to/service/embedded-ui/)
