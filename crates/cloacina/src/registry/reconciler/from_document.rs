@@ -846,6 +846,7 @@ mod tests {
         );
         let marker = |n| SignerRevokeMarker {
             revoked_keys: n,
+            revoked_trust_acls: 0,
             last_revoked_at: None,
         };
         let loaded = |r: &RegistryReconciler| {

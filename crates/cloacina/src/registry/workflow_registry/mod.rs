@@ -982,13 +982,14 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
     ) -> Result<Option<crate::registry::traits::SignerRevokeMarker>, RegistryError> {
         let trust = trust_database.unwrap_or(&self.database).clone();
         let key_manager = crate::security::DbKeyManager::new(crate::dal::DAL::new(trust));
-        let (revoked_keys, latest) = key_manager
+        let marker = key_manager
             .revoked_key_marker(org_ids)
             .await
             .map_err(|e| RegistryError::Internal(format!("revoke marker: {e}")))?;
         Ok(Some(crate::registry::traits::SignerRevokeMarker {
-            revoked_keys,
-            last_revoked_at: latest.map(|t| t.0),
+            revoked_keys: marker.revoked_keys,
+            revoked_trust_acls: marker.revoked_trust_acls,
+            last_revoked_at: marker.last_revoked_at.map(|t| t.0),
         }))
     }
 
