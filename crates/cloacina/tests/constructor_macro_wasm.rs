@@ -64,9 +64,12 @@ fn component() -> &'static [u8] {
     static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
     BYTES.get_or_init(|| {
         let fixture = fixture_dir();
+        // The fixture's own target dir, also when the caller sets
+        // CARGO_TARGET_DIR (CLOACINA-T-1161).
         let status = Command::new("cargo")
             .args(["build", "--lib", "--target", "wasm32-wasip2", "--release"])
             .current_dir(&fixture)
+            .env("CARGO_TARGET_DIR", fixture.join("target"))
             .status()
             .expect("spawn cargo build --target wasm32-wasip2");
         assert!(
@@ -88,6 +91,7 @@ fn macro_manifest_json() -> &'static str {
         let out = Command::new("cargo")
             .args(["run", "--quiet", "--bin", "emit_manifest"])
             .current_dir(fixture_dir())
+            .env("CARGO_TARGET_DIR", fixture_dir().join("target"))
             .output()
             .expect("spawn cargo run --bin emit_manifest");
         assert!(

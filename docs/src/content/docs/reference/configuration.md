@@ -58,7 +58,7 @@ command-line flags (most also accept an environment variable). The
 | `--task-output-retention-days` | `CLOACINA_TASK_OUTPUT_RETENTION_DAYS` | `30` | Days to keep the stored output of a task attempt, whether run-history retention is on or not (`0` = keep for ever). |
 | `--reconcile-interval-s` | — | runtime default | Seconds between reconciler passes. |
 | `--log-retention-days` | — | `14` | Daily-rotated log files to keep (`0` = unbounded). |
-| `--home` | — | `~/.cloacina` | Home directory for keys, logs, config. |
+| `--home` | `CLOACINA_HOME` | `~/.cloacina` | Home directory for keys, logs, config. The flag wins over the variable. |
 | `-v`, `--verbose` | — | off | Debug logging (overrides `RUST_LOG`). |
 
 The server binary has **no config file** of its own — flags and

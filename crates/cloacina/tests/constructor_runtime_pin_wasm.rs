@@ -92,9 +92,12 @@ fn dylib_ext() -> &'static str {
 fn build_native_fixture() -> (PathBuf, String) {
     let dir = examples_dir().join(NATIVE_PROVIDER);
 
+    // The fixture's own target dir, also when the caller sets
+    // CARGO_TARGET_DIR (CLOACINA-T-1161).
     let status = std::process::Command::new(env!("CARGO"))
         .arg("build")
         .current_dir(&dir)
+        .env("CARGO_TARGET_DIR", dir.join("target"))
         .status()
         .expect("spawn cargo build (native fixture)");
     assert!(status.success(), "native fixture build failed");
@@ -102,6 +105,7 @@ fn build_native_fixture() -> (PathBuf, String) {
     let out = std::process::Command::new(env!("CARGO"))
         .args(["run", "--quiet", "--bin", "emit_manifest"])
         .current_dir(&dir)
+        .env("CARGO_TARGET_DIR", dir.join("target"))
         .output()
         .expect("run emit_manifest");
     assert!(out.status.success(), "emit_manifest failed");

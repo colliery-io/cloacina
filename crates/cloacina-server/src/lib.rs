@@ -2056,10 +2056,11 @@ pub async fn run(
                         // Whole body is leader-gated: only the replica holding the
                         // advisory lock runs it; others skip this tick.
                         crate::autoscaler::leader::with_fleet_leadership(&loop_db, || async {
-                            // CLOACINA-T-1077: the tenants that keep one agent
-                            // for their poll triggers.
+                            // CLOACINA-T-1077, CLOACINA-T-1164: the tenants that
+                            // keep one agent for their poll triggers and Python
+                            // polling accumulators.
                             let poll_tenants: std::collections::HashSet<String> = if loop_poll_floor {
-                                match crate::fleet_poll_dispatcher::tenants_with_poll_triggers(
+                                match crate::fleet_poll_dispatcher::tenants_with_polls(
                                     &loop_db,
                                     &loop_tenant_databases,
                                 )
@@ -2067,7 +2068,7 @@ pub async fn run(
                                 {
                                     Ok(t) => t,
                                     Err(e) => {
-                                        warn!(error = %e, "fleet: tenants with poll triggers could not be read; no poll floor this tick");
+                                        warn!(error = %e, "fleet: tenants with poll triggers or polling accumulators could not be read; no poll floor this tick");
                                         std::collections::HashSet::new()
                                     }
                                 }

@@ -2214,8 +2214,13 @@ export interface components {
         };
         /** @description Response body for a successful manual reactor fire (CLOACI-T-0751). */
         FireReactorResponse: {
-            /** @description The mode that was applied. */
-            mode: components["schemas"]["FireMode"];
+            /**
+             * @description The mode that was applied: `force_fire` or `fire_with` in this
+             *     release. A newer server may send another value; a client reads it
+             *     and does not fail (CLOACINA-T-1162).
+             * @example force_fire
+             */
+            mode: string;
             /** @description Echoes the reactor name that was fired. */
             reactor: string;
             /** @description Source names whose values were injected (empty for `force_fire`). */
@@ -3153,7 +3158,7 @@ export interface components {
          *     The codes are an open set: a client shows an unknown code with its
          *     message. The codes of this release: `plugin_interface`, `no_agent`,
          *     `platform`, `too_large`, `no_capacity`, `agent_refused`,
-         *     `artifact_fetch`, `dispatch_retry`.
+         *     `artifact_fetch`, `dispatch_retry`, `pool_at_max`, `tenant_agent_limit`.
          */
         TaskWaitReason: {
             /** @description A short code, for example `no_capacity`. */

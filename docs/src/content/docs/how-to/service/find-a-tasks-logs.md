@@ -234,6 +234,11 @@ A log stack reads JSON lines without a parse rule.
 The agent writes its log to stdout. The server's flag sets the format of
 stderr; its log file under `--home` is JSON in both.
 
+The agent's text lines carry ANSI colour codes only when its stdout is a
+terminal and `NO_COLOR` is not set. A pod log or a file gets plain text. The
+same rule holds for the agent's worker processes, whose stdout is the pipe
+the agent reads: their lines reach the agent's log with no colour codes.
+
 In the Helm charts: `logFormat: json` in `cloacina-agent`, and
 `server.logFormat: json` in `cloacina-server`.
 

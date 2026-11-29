@@ -322,6 +322,99 @@ async fn the_pool_of_public_takes_its_server_role() {
     admin_dal_keys.expect("the admin DAL reads the keys");
 }
 
+/// The columns of a table, as `name type [not null]`, in name order.
+fn outbox_columns(scratch: &Scratch, schema: &str) -> Vec<String> {
+    diesel::sql_query(format!(
+        "SELECT attname || ' ' || format_type(atttypid, atttypmod) \
+         || CASE WHEN attnotnull THEN ' not null' ELSE '' END AS t \
+         FROM pg_attribute \
+         WHERE attrelid = to_regclass('{schema}.delivery_outbox') \
+         AND attnum > 0 AND NOT attisdropped ORDER BY attname"
+    ))
+    .get_results::<Text>(&mut scratch.connect())
+    .expect("columns")
+    .into_iter()
+    .map(|row| row.t)
+    .collect()
+}
+
+/// CLOACINA-T-1163: on a fresh database, after every migration and the
+/// move, `public.delivery_outbox` and `cloacina_global.delivery_outbox` have
+/// the same columns, and a second start passes the check.
+#[tokio::test]
+#[serial]
+async fn the_two_outboxes_agree_on_a_fresh_database() {
+    let scratch = Scratch::new();
+    let admin_db = scratch.admin_pool();
+    crate::startup_migrations::migrate_at_start(
+        &admin_db,
+        crate::startup_migrations::TenantSchemas::Named(&[]),
+    )
+    .await
+    .expect("migrations");
+    let first = crate::startup_migrations::split_global_at_start(&admin_db).await;
+    let second = crate::startup_migrations::split_global_at_start(&admin_db).await;
+    admin_db.close();
+    let public = outbox_columns(&scratch, "public");
+    let global = outbox_columns(&scratch, GLOBAL_SCHEMA);
+
+    first.expect("first split");
+    second.expect("second split");
+    assert!(!public.is_empty(), "public.delivery_outbox has columns");
+    assert_eq!(public, global);
+}
+
+/// CLOACINA-T-1163: a column added to `public.delivery_outbox` only stops
+/// the next start, with an error that names both tables and the column. The
+/// same column added to `cloacina_global.delivery_outbox`, as the
+/// contributor rule says, lets the start through.
+#[tokio::test]
+#[serial]
+async fn a_column_in_public_outbox_only_stops_the_start() {
+    let scratch = Scratch::new();
+    let admin_db = scratch.admin_pool();
+    crate::startup_migrations::migrate_at_start(
+        &admin_db,
+        crate::startup_migrations::TenantSchemas::Named(&[]),
+    )
+    .await
+    .expect("migrations");
+    crate::startup_migrations::split_global_at_start(&admin_db)
+        .await
+        .expect("split");
+    // A later migration of `public` that forgets the global outbox.
+    scratch
+        .connect()
+        .batch_execute(
+            "ALTER TABLE public.delivery_outbox ADD COLUMN probe_attempts INTEGER NOT NULL DEFAULT 0",
+        )
+        .expect("add a column to public's outbox");
+    let refused = crate::startup_migrations::split_global_at_start(&admin_db).await;
+    // The rule's second statement, run twice as each schema's run would.
+    for _ in 0..2 {
+        scratch
+            .connect()
+            .batch_execute(&format!(
+                "ALTER TABLE IF EXISTS {GLOBAL_SCHEMA}.delivery_outbox \
+                 ADD COLUMN IF NOT EXISTS probe_attempts INTEGER NOT NULL DEFAULT 0"
+            ))
+            .expect("add the column to the global outbox");
+    }
+    let passed = crate::startup_migrations::split_global_at_start(&admin_db).await;
+    admin_db.close();
+
+    let err = refused
+        .expect_err("a column in public's outbox only stops the start")
+        .to_string();
+    assert!(err.contains("probe_attempts"), "{err}");
+    assert!(err.contains("public.delivery_outbox"), "{err}");
+    assert!(
+        err.contains(&format!("{GLOBAL_SCHEMA}.delivery_outbox")),
+        "{err}"
+    );
+    passed.expect("the start passes once both outboxes have the column");
+}
+
 /// The reserved name: tenant create refuses it, and the start refuses a
 /// tenant schema of that name. A mark one minor ahead changes nothing; one
 /// more than a minor ahead stops the start.

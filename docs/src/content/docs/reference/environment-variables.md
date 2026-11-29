@@ -54,6 +54,7 @@ These are specified via `clap`'s `env = "..."` attribute and can be set as envir
 | Variable | CLI Flag | Default | Description |
 |----------|----------|---------|-------------|
 | `DATABASE_URL` | `--database-url` | None | Database connection URL |
+| `CLOACINA_HOME` | `--home` | `~/.cloacina` | Home directory for keys, logs and config. Also read by `cloacinactl` (global `--home`) and `cloacina-compiler`. The images set it |
 | `CLOACINA_BOOTSTRAP_KEY` | `--bootstrap-key` | None | Bootstrap admin API key |
 | `CLOACINA_METRICS_BIND` | `--metrics-bind` | None | Address of a separate listener for `/metrics`. When set, the main listener answers 404 for `/metrics` |
 | `CLOACINA_REQUIRE_SIGNATURES` | `--require-signatures` | off | Signature enforcement toggle |

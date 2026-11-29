@@ -994,6 +994,76 @@ mod postgres_impl {
             })
     }
 
+    #[derive(diesel::QueryableByName)]
+    struct ColumnRow {
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        column_name: String,
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        column_type: String,
+        #[diesel(sql_type = diesel::sql_types::Bool)]
+        not_null: bool,
+    }
+
+    /// The columns of the table `qualified`: name, type and nullability, by
+    /// name.
+    fn table_columns(
+        conn: &mut diesel::PgConnection,
+        qualified: &str,
+    ) -> Result<std::collections::BTreeMap<String, String>, AdminError> {
+        diesel::sql_query(
+            "SELECT attname::text AS column_name, \
+             format_type(atttypid, atttypmod) AS column_type, \
+             attnotnull AS not_null \
+             FROM pg_attribute \
+             WHERE attrelid = to_regclass($1) AND attnum > 0 AND NOT attisdropped",
+        )
+        .bind::<diesel::sql_types::Text, _>(qualified)
+        .get_results::<ColumnRow>(conn)
+        .map(|rows| {
+            rows.into_iter()
+                .map(|row| {
+                    let null = if row.not_null { "NOT NULL" } else { "NULL" };
+                    (row.column_name, format!("{} {null}", row.column_type))
+                })
+                .collect()
+        })
+        .map_err(|e| AdminError::SqlExecution {
+            message: format!("Failed to read the columns of {qualified}: {e}"),
+        })
+    }
+
+    /// The columns where `public.delivery_outbox` and
+    /// `cloacina_global.delivery_outbox` differ, one line each, or none when
+    /// they agree (CLOACINA-T-1163). Defaults are not compared: each `id`
+    /// takes its own sequence.
+    fn outbox_column_differences(
+        conn: &mut diesel::PgConnection,
+    ) -> Result<Vec<String>, AdminError> {
+        let public = table_columns(conn, "public.delivery_outbox")?;
+        let global = table_columns(conn, &format!("{GLOBAL_SCHEMA}.delivery_outbox"))?;
+        let mut differences = Vec::new();
+        for (name, shape) in &public {
+            match global.get(name) {
+                None => differences.push(format!(
+                    "'{name}' is in public.delivery_outbox only ({shape})"
+                )),
+                Some(other) if other != shape => differences.push(format!(
+                    "'{name}' is {shape} in public.delivery_outbox and {other} in \
+                     {GLOBAL_SCHEMA}.delivery_outbox"
+                )),
+                Some(_) => {}
+            }
+        }
+        for (name, shape) in &global {
+            if !public.contains_key(name) {
+                differences.push(format!(
+                    "'{name}' is in {GLOBAL_SCHEMA}.delivery_outbox only ({shape})"
+                ));
+            }
+        }
+        Ok(differences)
+    }
+
     fn run_sql(conn: &mut diesel::PgConnection, sql: &str) -> Result<usize, AdminError> {
         diesel::sql_query(sql)
             .execute(conn)
@@ -1115,6 +1185,26 @@ mod postgres_impl {
                 })?;
         }
 
+        // CLOACINA-T-1163: the migrations of `public` change
+        // `public.delivery_outbox` only. A migration that changes it must
+        // change `cloacina_global.delivery_outbox` too; a start where the two
+        // differ stops here.
+        if present(conn, "public.delivery_outbox")?
+            && present(conn, &format!("{GLOBAL_SCHEMA}.delivery_outbox"))?
+        {
+            let differences = outbox_column_differences(conn)?;
+            if !differences.is_empty() {
+                return Err(AdminError::InvalidConfig {
+                    message: format!(
+                        "public.delivery_outbox and {GLOBAL_SCHEMA}.delivery_outbox differ: {}. \
+                         A migration that changes delivery_outbox must change \
+                         {GLOBAL_SCHEMA}.delivery_outbox too",
+                        differences.join("; ")
+                    ),
+                });
+            }
+        }
+
         if write {
             diesel::sql_query(format!(
                 "INSERT INTO {GLOBAL_SCHEMA}.{GLOBAL_LAYOUT_TABLE} (id, written_by, moved_at) \
@@ -1149,6 +1239,8 @@ mod postgres_impl {
         /// - `cloacina_global.delivery_outbox` is made once, and every row of
         ///   `public.delivery_outbox` that is not a run-finished notice moves
         ///   to it;
+        /// - the columns of the two outboxes are compared (name, type,
+        ///   nullability): a difference stops the start (CLOACINA-T-1163);
         /// - the mark is raised to this release.
         pub async fn split_global_schema(&self) -> Result<GlobalSplit, AdminError> {
             let conn = self

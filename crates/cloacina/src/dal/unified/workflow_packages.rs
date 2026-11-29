@@ -1304,6 +1304,47 @@ impl<'a> WorkflowPackagesDAL<'a> {
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
         Ok(result)
     }
+
+    /// The Python polling accumulators of the packages in service in this
+    /// schema, as `(package, accumulator)` sorted (CLOACINA-T-1164). A
+    /// package in service is the active row (`build_status = 'success'`, not
+    /// superseded) with a stored metadata document: the row a server loads
+    /// from its document. A refused package is `failed`, a replaced one is
+    /// superseded, a deleted one is gone: none of them counts. A paused
+    /// package counts: its accumulators keep polling. The fleet keeps one
+    /// agent for a tenant with one, so their polls have an agent to run on.
+    pub async fn python_polling_accumulators_in_service(
+        &self,
+    ) -> Result<Vec<(String, String)>, RegistryError> {
+        let rows: Vec<(String, Option<String>)> = crate::interact_on_backend!(self.dal, |conn| {
+            workflow_packages::table
+                .filter(workflow_packages::build_status.eq("success"))
+                .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                .filter(workflow_packages::metadata_document.is_not_null())
+                .select((
+                    workflow_packages::package_name,
+                    workflow_packages::metadata_document,
+                ))
+                .load::<(String, Option<String>)>(conn)
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+        let mut out: Vec<(String, String)> = rows
+            .into_iter()
+            .filter_map(|(package, json)| {
+                let document: crate::registry::package_description::PackageDescription =
+                    serde_json::from_str(json.as_deref()?).ok()?;
+                Some(
+                    crate::registry::in_process::python_polling_accumulators(&document)
+                        .into_iter()
+                        .map(move |name| (package.clone(), name)),
+                )
+            })
+            .flatten()
+            .collect();
+        out.sort();
+        out.dedup();
+        Ok(out)
+    }
 }
 
 /// What fleet dispatch needs to know about the package version a task runs on
@@ -2045,6 +2086,121 @@ mod tests {
 
         assert_eq!(declared_secrets_of_document("{}"), Some(Vec::new()));
         assert_eq!(declared_secrets_of_document("not json"), None);
+    }
+
+    /// A stored metadata document whose reactor has the given accumulators.
+    #[cfg(feature = "sqlite")]
+    fn document_with_accumulators(language: &str, accumulators: &[(&str, &str)]) -> String {
+        let accumulators: Vec<serde_json::Value> = accumulators
+            .iter()
+            .map(|(name, kind)| {
+                serde_json::json!({"name": name, "accumulator_type": kind, "config": {}})
+            })
+            .collect();
+        serde_json::json!({
+            "format_version": 2,
+            "language": language,
+            "described_by": "test",
+            "package_name": "pkg",
+            "reactors": [{
+                "name": "rx",
+                "package_name": "pkg",
+                "reaction_mode": "when_any",
+                "accumulators": accumulators,
+            }],
+        })
+        .to_string()
+    }
+
+    #[cfg(feature = "sqlite")]
+    async fn set_document(dal: &DAL, id: Uuid, document: Option<String>) {
+        let pid = UniversalUuid(id);
+        crate::interact_on_backend!(dal, |conn| {
+            diesel::update(workflow_packages::table.filter(workflow_packages::id.eq(pid)))
+                .set(workflow_packages::metadata_document.eq(document))
+                .execute(conn)
+        })
+        .unwrap();
+    }
+
+    /// CLOACINA-T-1164: the Python polling accumulators of the packages in
+    /// service count; a Rust package, a package with no document, a
+    /// superseded or failed row and a deleted package do not.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn test_python_polling_accumulators_in_service() {
+        let dal = unique_dal().await;
+        let wp = dal.workflow_packages();
+        assert!(
+            wp.python_polling_accumulators_in_service()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let py = store_built(&dal, "prices", "1.0.0", "digest-p", Vec::new()).await;
+        set_document(
+            &dal,
+            py,
+            Some(document_with_accumulators(
+                "python",
+                &[("ticks", "polling"), ("alpha", "passthrough")],
+            )),
+        )
+        .await;
+        let rust = store_built(&dal, "rusty", "1.0.0", "digest-r", vec![1]).await;
+        set_document(
+            &dal,
+            rust,
+            Some(document_with_accumulators("rust", &[("ticks", "polling")])),
+        )
+        .await;
+        store_built(&dal, "undescribed", "1.0.0", "digest-u", Vec::new()).await;
+        let failed = store_built(&dal, "refused", "1.0.0", "digest-f", Vec::new()).await;
+        set_document(
+            &dal,
+            failed,
+            Some(document_with_accumulators("python", &[("feed", "polling")])),
+        )
+        .await;
+        let fid = UniversalUuid(failed);
+        crate::interact_on_backend!(dal, |conn| {
+            diesel::update(workflow_packages::table.filter(workflow_packages::id.eq(fid)))
+                .set(workflow_packages::build_status.eq("failed"))
+                .execute(conn)
+        })
+        .unwrap();
+
+        assert_eq!(
+            wp.python_polling_accumulators_in_service().await.unwrap(),
+            vec![("prices".to_string(), "ticks".to_string())]
+        );
+
+        // A superseded row does not count.
+        set_superseded(&dal, py, true).await;
+        assert!(
+            wp.python_polling_accumulators_in_service()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        set_superseded(&dal, py, false).await;
+        assert_eq!(
+            wp.python_polling_accumulators_in_service()
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // A deleted package does not count.
+        wp.delete_package_metadata_by_id(py).await.unwrap();
+        assert!(
+            wp.python_polling_accumulators_in_service()
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// An execution runs all its tasks on the version its first task was

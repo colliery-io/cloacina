@@ -769,10 +769,15 @@ mod tests {
             W::AGENT_REFUSED,
             W::ARTIFACT_FETCH,
             W::DISPATCH_RETRY,
+            W::POOL_AT_MAX,
+            W::TENANT_AGENT_LIMIT,
         ] {
             assert!(W::CODES.contains(&code), "{code}");
         }
-        assert_eq!(W::CODES.len(), 8);
+        assert_eq!(W::CODES.len(), 10);
+        for code in W::HELD_BACK.iter().chain(W::EXPLAINED_BY_A_MAX) {
+            assert!(W::CODES.contains(code), "{code}");
+        }
     }
 
     // ── plugin interface version (CLOACINA-T-1086) ───────────────────────────

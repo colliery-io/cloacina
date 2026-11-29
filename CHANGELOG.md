@@ -128,6 +128,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   /v1/tenants/{tenant_id}/pools/{pool}` answers a body it cannot read
   (an unknown field, a wrong type) with `400 invalid_pool_settings`, as the
   spec documents; it was `422`.
+- **`cloacina-api-types`: the fire answer carries an open mode**
+  (CLOACINA-T-1162). `FireReactorResponse.mode` is now `FireModeInfo`
+  (`ForceFire`, `FireWith`, or `Unknown` for a value the client does not
+  know), so a client reads the answer of a newer server. `FireMode` stays the
+  request type and still refuses an unknown value. The JSON is the same. In
+  the spec the answer's `mode` is a string, so the Python client's
+  `FireReactorResponse.mode` is a `str` and the TypeScript type is `string`.
+  A Rust caller that matched on `FireMode` matches on `FireModeInfo`.
 - **`cloacina-client`: `ClientError::Auth` and `ClientError::InvalidRequest`
   keep the error code** (CLOACINA-T-1141). Each holds an `ApiErrorDetail`
   with the server's `message` and its `code`, in place of a `String`.
@@ -399,6 +407,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a code and a message (for example `no_capacity`, `no_agent`,
   `plugin_interface`); the UI shows it under the task's status. It is `null`
   once the task is placed or starts. Migration 079 adds the columns.
+- **A task held back by a max says so** (CLOACINA-T-1167). When a pool's
+  `max_agents` or the tenant's agent limit holds back a scale-up, the
+  autoscaler writes `pool_at_max` (with the pool and the max) or
+  `tenant_agent_limit` (with the limit) on the pool's waiting tasks, and
+  clears it once the pool can grow again. A put-off for `no_capacity` or
+  `no_agent` keeps it.
 - **The compatibility promise** (CLOACINA-T-1046): a reference page on what a patch, a minor and a major may change, the schema rule, version skew, the upgrade order, and the full stop of the upgrade to 0.13.0.
 - **Agent and compiler images at each release** (CLOACINA-T-1088). A release
   publishes `ghcr.io/colliery-io/cloacina-agent` (from
@@ -420,6 +434,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `/var/lib/cloacina`, and one in the dev image in `/workspace/.cloacina`,
   not in `$HOME/.cloacina`. A compiler started where `CLOACINA_HOME` is set
   now uses that folder.
+- **`cloacina-server --home` and the `cloacinactl` global `--home` read
+  `CLOACINA_HOME`** (CLOACINA-T-1155). The flag wins over the variable. The
+  server image sets `CLOACINA_HOME=/home/cloacina/.cloacina`, which is the
+  folder it used before. A server or `cloacinactl` started where
+  `CLOACINA_HOME` is set now uses that folder; `cloacinactl server start` and
+  `compiler start` pass it on as `--home`.
 - **Warm workers hand over faster and pay no cold start at the job cap**
   (CLOACINA-T-1159). After a job the agent checks the worker's `TMPDIR` and
   empties it only when the job left something there; before, it emptied and
@@ -441,6 +461,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A stored pool row with a field the server does not know loads**
+  (CLOACINA-T-1162). A server rolled back one minor reads the pool settings
+  that a newer server stored, and drops the fields it does not know. Before,
+  the tenant's pools failed to load.
+- **Agent and worker text logs carry no ANSI colour codes off a terminal**
+  (CLOACINA-T-1168). Before, the text format always wrote colour codes, so a
+  pod log or a file held them, and the agent's log of each worker line held
+  the worker's codes. Now each process colours its text lines only when its
+  own stdout is a terminal and `NO_COLOR` is not set. A worker's stdout is the
+  pipe the agent reads, so worker lines have no codes. JSON is unchanged.
 - **The `tracing` and `log` lines of a packaged Rust task are written**
   (CLOACINA-T-1099). Before, they were lost: the package is a loaded library
   with its own `tracing` and `log`, and nothing was set there. Now the process
@@ -546,8 +576,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   poll to an agent of the tenant, which calls the poll function. Agents of
   this release register `job:accumulator_poll`; an older agent is never sent
   such a poll, and the poll emits nothing until an agent of this release runs.
-  The fleet's floor of one agent counts poll triggers only: keep one agent of
-  a tenant whose only polled code is a polling accumulator. A package the
+  The fleet's floor of one agent counts each loaded Python polling
+  accumulator as it counts a poll trigger (CLOACINA-T-1164): a tenant whose
+  only polled code is a polling accumulator keeps one agent. A package the
   previous release refused for its polling accumulator stays refused until a
   new version is uploaded.
 - **Chart: `/metrics` moves off the API port** (CLOACINA-T-1025,

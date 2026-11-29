@@ -39,6 +39,20 @@ fn reason_columns(reason: Option<&TaskWaitReason>) -> (Option<String>, Option<St
     }
 }
 
+/// Whether a put-off keeps the reason the row has (CLOACINA-T-1167): the row
+/// has a code the autoscaler wrote (a scale-up held back by a max), and the
+/// put-off's reason is one that max explains (`no_capacity`, `no_agent`). A
+/// put-off with another reason, or with none, writes its own.
+fn keeps_held_back_reason(current: Option<&str>, new: Option<&TaskWaitReason>) -> bool {
+    match (current, new) {
+        (Some(current), Some(new)) => {
+            TaskWaitReason::HELD_BACK.contains(&current)
+                && TaskWaitReason::EXPLAINED_BY_A_MAX.contains(&new.code.as_str())
+        }
+        _ => false,
+    }
+}
+
 /// The heartbeat time before which a claim is stale.
 fn stale_cutoff(threshold: std::time::Duration) -> UniversalTimestamp {
     UniversalTimestamp(
@@ -180,28 +194,50 @@ impl<'a> TaskExecutionDAL<'a> {
     /// [`defer_dispatch`](Self::defer_dispatch), and the row records why the
     /// task waits (CLOACINA-T-1148). The reason rides in the same write, so a
     /// put-off costs no extra write. `None` clears it.
+    ///
+    /// A `no_capacity` or `no_agent` put-off keeps a `pool_at_max` or
+    /// `tenant_agent_limit` the autoscaler wrote (CLOACINA-T-1167): the max
+    /// is why there is no room.
     pub async fn defer_dispatch_because(
         &self,
         task_id: UniversalUuid,
         not_before: UniversalTimestamp,
         reason: Option<&TaskWaitReason>,
     ) -> Result<bool, ValidationError> {
+        use diesel::connection::Connection;
+
         let now = UniversalTimestamp::now();
-        let (code, message) = reason_columns(reason);
+        let reason = reason.cloned();
         let rows: usize = crate::interact_on_backend!(self.dal, |conn| {
-            diesel::update(
-                task_executions::table
+            conn.transaction::<usize, diesel::result::Error, _>(|conn| {
+                let current: Option<Option<String>> = task_executions::table
                     .find(task_id)
-                    .filter(task_executions::status.eq("Ready")),
-            )
-            .set((
-                task_executions::retry_at.eq(Some(not_before)),
-                task_executions::started_at.eq(None::<UniversalTimestamp>),
-                task_executions::wait_reason.eq(code),
-                task_executions::wait_message.eq(message),
-                task_executions::updated_at.eq(now),
-            ))
-            .execute(conn)
+                    .select(task_executions::wait_reason)
+                    .first(conn)
+                    .optional()?;
+                let target = task_executions::table
+                    .find(task_id)
+                    .filter(task_executions::status.eq("Ready"));
+                if keeps_held_back_reason(current.flatten().as_deref(), reason.as_ref()) {
+                    return diesel::update(target)
+                        .set((
+                            task_executions::retry_at.eq(Some(not_before)),
+                            task_executions::started_at.eq(None::<UniversalTimestamp>),
+                            task_executions::updated_at.eq(now),
+                        ))
+                        .execute(conn);
+                }
+                let (code, message) = reason_columns(reason.as_ref());
+                diesel::update(target)
+                    .set((
+                        task_executions::retry_at.eq(Some(not_before)),
+                        task_executions::started_at.eq(None::<UniversalTimestamp>),
+                        task_executions::wait_reason.eq(code),
+                        task_executions::wait_message.eq(message),
+                        task_executions::updated_at.eq(now),
+                    ))
+                    .execute(conn)
+            })
         })?;
         Ok(rows > 0)
     }
@@ -325,22 +361,37 @@ impl<'a> TaskExecutionDAL<'a> {
     ) -> Result<bool, ValidationError> {
         use diesel::connection::Connection;
 
-        let (code, message) = reason_columns(reason);
+        let reason = reason.cloned();
         let rows: usize = crate::interact_on_backend!(self.dal, |conn| {
             conn.transaction::<usize, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
-                let kept: Option<(Option<UniversalTimestamp>, Option<UniversalTimestamp>)> =
-                    task_executions::table
-                        .find(task_id)
-                        .select((
-                            task_executions::waiting_since,
-                            task_executions::artifact_fetch_wait_since,
-                        ))
-                        .first(conn)
-                        .optional()?;
-                let Some((kept, kept_fetch_wait)) = kept else {
+                type Kept = (
+                    Option<UniversalTimestamp>,
+                    Option<UniversalTimestamp>,
+                    Option<String>,
+                    Option<String>,
+                );
+                let kept: Option<Kept> = task_executions::table
+                    .find(task_id)
+                    .select((
+                        task_executions::waiting_since,
+                        task_executions::artifact_fetch_wait_since,
+                        task_executions::wait_reason,
+                        task_executions::wait_message,
+                    ))
+                    .first(conn)
+                    .optional()?;
+                let Some((kept, kept_fetch_wait, kept_code, kept_message)) = kept else {
                     return Ok(0);
                 };
+                // CLOACINA-T-1167: a held-back code stays over a reason the
+                // max explains.
+                let (code, message) =
+                    if keeps_held_back_reason(kept_code.as_deref(), reason.as_ref()) {
+                        (kept_code, kept_message)
+                    } else {
+                        reason_columns(reason.as_ref())
+                    };
                 let waiting_since = kept.or(waiting_since).unwrap_or(now);
                 let fetch_wait_since = kept_fetch_wait.or(fetch_wait_since);
                 diesel::update(
