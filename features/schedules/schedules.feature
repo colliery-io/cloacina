@@ -11,10 +11,10 @@
 # of the checker's rule `schedules.on_time`. The first full run measures the
 # real lateness, and the limit is set from it in both places.
 #
-# Scenarios 5 and 6 restart both server replicas at once, through the runner
-# of the disturbance schedule (CLOACINA-T-1109). The runner writes each
-# restart to the disturbance record, so the checker does not count it as a
-# break.
+# Scenario 5 scales the server Deployment to zero across a fire time and back,
+# and scenario 6 restarts both server replicas at once, through the runner of
+# the disturbance schedule (CLOACINA-T-1109). The runner writes each window to
+# the disturbance record, so the checker does not count it as a break.
 #
 # A scenario tagged @gap does not hold today. It still runs. The second tag
 # names the Kairos task that owns the gap. When such a scenario passes, the
@@ -63,7 +63,7 @@ Feature: A schedule fires on time, a run knows its interval, and a backlog drain
 
   Scenario: A fire that is due while the server restarts is not lost
     Given the next fire time of the five-minute jobs is a minute away
-    When both server replicas are restarted together just before that fire time
+    When the server is scaled to zero from just before that fire time until 30 seconds after it
     And the server replicas are serving again
     Then no server replica was serving at that fire time
     And each five-minute schedule of team A has one run for that fire time

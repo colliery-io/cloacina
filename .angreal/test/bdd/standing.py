@@ -230,7 +230,7 @@ def _disturb_dry_run():
 def _disturb_stop():
     path = disturb.request_stop(str(_hostdir() / "disturb.stop"))
     print(f"asked the disturbance schedule to stop ({path}). It ends the disturbance in hand, "
-          "brings Postgres back if it is away, closes the record, and exits.")
+          "brings Postgres or the server back if it is down, closes the record, and exits.")
     return 0
 
 

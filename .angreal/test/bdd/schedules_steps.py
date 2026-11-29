@@ -8,9 +8,10 @@ are workflow instances, made and removed through the API with the team's own
 key.
 
 The restart scenarios ask the runner of the disturbance schedule
-(CLOACINA-T-1109) to delete every server pod at once; the runner writes the
-window to the disturbance record of the checker. They then open a port
-forward of their own to the new pods.
+(CLOACINA-T-1109) for their window: scenario 6 to delete every server pod at
+once, scenario 5 to scale the server Deployment to zero across a fire time
+and back. The runner writes the window to the disturbance record of the
+checker. They then open a port forward of their own to the new pods.
 
 The world is the standing workload's (`standing_world.StandingWorld`).
 """
@@ -46,6 +47,8 @@ TZ_INSTANCE = "schedules_tz"
 TZ = "Asia/Kathmandu"
 # A port of its own for the forward the restart scenarios open.
 FORWARD_PORT = 18110
+# Scenario 5 keeps the server down this long after the fire time.
+DOWN_AFTER_FIRE_SECONDS = 30
 DISTURBANCES = ("bdd-standing-report", "disturbances.jsonl")
 
 
@@ -459,9 +462,21 @@ def s5_near(world):
     world.note(f"the fire time {format_time(fire_time)} is 50 s away")
 
 
-@steps.when("both server replicas are restarted together just before that fire time")
-def s5_restart(world):
-    _restart_servers(world)
+@steps.when("the server is scaled to zero from just before that fire time until 30 seconds after it")
+def s5_down_window(world):
+    """The server Deployment scaled to 0 across the fire time and back to its
+    replicas, through the disturbance runner: one `restart_server` window,
+    mode `down` (Dylan, 2026-11-29, CLOACINA-T-1116 note n-19). Deleting the
+    pods was not enough: the new replicas were ready before the fire time."""
+    fire_time = world.scratch["fire_time"]
+    entry = _runner(world).run_now("restart_server", down_until=fire_time + DOWN_AFTER_FIRE_SECONDS)
+    assert entry is not None, ("the server was not taken down (another disturbance holds the lock, "
+                               "or no server pod runs); see bdd-standing-report/disturbance-log.jsonl")
+    world.scratch["restart_started"] = parse_time(entry.get("start"))
+    world.scratch["restart"] = entry
+    world.note(f"the server was down: {entry.get('id')}, {entry.get('start')} to "
+               f"{entry.get('end')}, {entry.get('outcome')}")
+    assert entry.get("recovered"), f"the server did not come back: {entry.get('outcome')}"
 
 
 @steps.when("both server replicas are restarted together")
