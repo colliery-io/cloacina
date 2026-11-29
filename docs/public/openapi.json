@@ -9997,7 +9997,7 @@
                 },
                 "build_status": {
                   "type": "string",
-                  "description": "`pending`, `building`, `success` or `failed`."
+                  "description": "`pending`, `building`, `success`, `failed` or `skipped`. `skipped`\n(CLOACINA-T-1173): a newer version superseded this one before it was\nbuilt, or while it was building; it is final, the version is never\nmade active, and `build_error` says why. A later release can add a\nvalue: a client shows a value it does not know as it is."
                 },
                 "compiled_at": {
                   "type": [
@@ -10991,7 +10991,7 @@
           },
           "build_status": {
             "type": "string",
-            "description": "`pending`, `building`, `success` or `failed`."
+            "description": "`pending`, `building`, `success`, `failed` or `skipped`. `skipped`\n(CLOACINA-T-1173): a newer version superseded this one before it was\nbuilt, or while it was building; it is final, the version is never\nmade active, and `build_error` says why. A later release can add a\nvalue: a client shows a value it does not know as it is."
           },
           "compiled_at": {
             "type": [

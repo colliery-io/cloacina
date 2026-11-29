@@ -461,6 +461,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A package version superseded before it was built ends `skipped`**
+  (CLOACINA-T-1173). Before, it stayed `pending` for ever: the compiler does
+  not build a superseded row. Now a newer publish or an activation sets a
+  waiting version's `build_status` to `skipped`, with "superseded by version X
+  before it was built" in `build_error`. A version superseded while it was
+  building also ends `skipped` when its build finishes or its heartbeat goes
+  stale; it is still never made active. `cloacinactl package versions` shows
+  the state `skipped`. Migration 087 sets the rows that are already superseded
+  and `pending` to `skipped`.
 - **A stored pool row with a field the server does not know loads**
   (CLOACINA-T-1162). A server rolled back one minor reads the pool settings
   that a newer server stored, and drops the fields it does not know. Before,
@@ -528,6 +537,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Database migration `077`** (CLOACINA-T-1085, Postgres and SQLite): two
   nullable columns on `workflow_packages`, `interface_checked_for` and
   `needs_new_build`.
+- **Database migration `087`** (CLOACINA-T-1173, Postgres and SQLite): no
+  schema change. Package rows that are superseded and `pending` get the build
+  status `skipped`, with "superseded by a newer version before it was built"
+  in `build_error`. A client that lists versions sees a build status it may
+  not know; `build_status` is a string.
 - **After a release that changes the plugin interface: change the pin,
   publish again** (CLOACINA-T-1085). This release changes the plugin
   interface from 7 (0.12) to 8. A Rust package built for the old interface

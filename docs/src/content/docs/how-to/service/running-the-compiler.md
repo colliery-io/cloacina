@@ -108,7 +108,9 @@ Default 600s. Tune per workload:
   900s+ may be needed for cold-cache builds.
 
 Builds that exceed the timeout are SIGKILL'd; the row's heartbeat
-stops and the existing stale-build sweeper resets it to `pending`.
+stops and the existing stale-build sweeper resets it to `pending`. A row
+that a newer version superseded while it was building ends `skipped`
+instead: it is not built again.
 The build can be retried, but the operator should investigate why a
 package needs >600s before raising the cap blindly.
 

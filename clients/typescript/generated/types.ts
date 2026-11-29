@@ -3392,7 +3392,13 @@ export interface components {
                  */
                 active: boolean;
                 build_error?: string | null;
-                /** @description `pending`, `building`, `success` or `failed`. */
+                /**
+                 * @description `pending`, `building`, `success`, `failed` or `skipped`. `skipped`
+                 *     (CLOACINA-T-1173): a newer version superseded this one before it was
+                 *     built, or while it was building; it is final, the version is never
+                 *     made active, and `build_error` says why. A later release can add a
+                 *     value: a client shows a value it does not know as it is.
+                 */
                 build_status: string;
                 /** @description Time the build succeeded (RFC 3339). */
                 compiled_at?: string | null;
@@ -3864,7 +3870,13 @@ export interface components {
              */
             active: boolean;
             build_error?: string | null;
-            /** @description `pending`, `building`, `success` or `failed`. */
+            /**
+             * @description `pending`, `building`, `success`, `failed` or `skipped`. `skipped`
+             *     (CLOACINA-T-1173): a newer version superseded this one before it was
+             *     built, or while it was building; it is final, the version is never
+             *     made active, and `build_error` says why. A later release can add a
+             *     value: a client shows a value it does not know as it is.
+             */
             build_status: string;
             /** @description Time the build succeeded (RFC 3339). */
             compiled_at?: string | null;
