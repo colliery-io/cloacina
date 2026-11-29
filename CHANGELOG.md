@@ -413,6 +413,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that value: the executor's number replaces it on the way in and drops it on
   the way out. The behaviour suite's `standing_flaky` fixture now fails
   `wobble` on attempt 1 only, in place of a note in its temporary folder.
+- **Each tenant connection names its Postgres role in `pg_stat_activity`**
+  (CLOACINA-T-1170). A tenant pool's checkout sets `application_name` to the
+  role it takes with `SET ROLE` (`<tenant>$server`), in the same batch, so a
+  check outside the server sees which role each connection uses. A checkout
+  that fails to take its role leaves `failed:<tenant>$server`. The server sets
+  the name; it is not proof of the role.
 - **A waiting task says why** (CLOACINA-T-1148). While the agent fleet puts
   a task off, its row in `GET .../executions/{id}/tasks` has `wait_reason`,
   a code and a message (for example `no_capacity`, `no_agent`,
