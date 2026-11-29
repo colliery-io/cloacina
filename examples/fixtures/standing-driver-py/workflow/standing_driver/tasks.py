@@ -421,7 +421,10 @@ def plan(context):
 
 
 @cloaca.workflow_secrets("standing_driver_key")
-@cloaca.task(dependencies=["plan"], retry_attempts=0, timeout_seconds=240)
+# Only after `plan` succeeded: a failed `plan` leaves no plan to act on
+# (Dylan, 2026-11-29; CLOACINA-T-1116).
+@cloaca.task(dependencies=["plan"], trigger_rules=cloaca.task_success("plan"),
+             retry_attempts=0, timeout_seconds=240)
 def act(context):
     _mark(context, "act")
     tenant = context.get("tenant", "") or ""
