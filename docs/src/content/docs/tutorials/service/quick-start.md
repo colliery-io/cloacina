@@ -1,59 +1,59 @@
 ---
 title: "Quick Start (Service)"
-description: "Get a cloacina-server running locally and hit it with the CLI in about five minutes."
+description: "Start a cloacina-server on your machine and send it requests in about five minutes."
 sidebar:
   order: 5
   label: "Quick Start"
 ---
 
-Stand up a `cloacina-server` against a local SQLite database, capture the
-bootstrap admin key, and confirm it answers. This is the fast path; the
-**[full tutorial](../01-deploy-a-server/)** walks the
-same ground in detail and adds tenants, packages, and executions.
+Start a `cloacina-server` on a local PostgreSQL database, get the bootstrap admin API key,
+and make sure that the server answers. This is the short path.
+The **[full tutorial](../01-deploy-a-server/)** gives the same steps in more detail,
+and adds a compiler, tenants, packages and executions.
 
-You'll need the `cloacinactl` and `cloacina-server` binaries on your `PATH`, plus
-`curl` (and optionally `jq`).
+You need the `cloacinactl` and `cloacina-server` binaries on your `PATH`, a PostgreSQL server,
+`curl` and, optionally, `jq`.
 
 ## 1. Start the server
 
-SQLite needs no setup — the server creates the file on first start:
+The `cloacina-server` binary of a release supports only PostgreSQL. Make a database, then start the server:
 
 ```bash
-export DATABASE_URL='sqlite:///tmp/cloacina-quickstart.db'
+createdb cloacina-quickstart
+export DATABASE_URL='postgres://localhost/cloacina-quickstart'
 
 cloacinactl server start --bind 127.0.0.1:8080 --database-url "$DATABASE_URL"
 ```
 
+Change the URL to the user and host of your PostgreSQL server.
 The server runs in the foreground. Open a second terminal for the next steps.
 
-## 2. Capture the bootstrap admin key
+## 2. Get the bootstrap admin API key
 
-On first startup with no API keys, the server writes a generated admin key to
-`~/.cloacina/bootstrap-key`. **This is the only time the plaintext is surfaced** —
-in a real deployment, move it into your secret manager immediately.
+At the first start, the server finds no live platform admin API key. Thus it makes an admin API key and writes it to
+`~/.cloacina/bootstrap-key`. The server shows the plaintext key **only in this file**.
+In a real deployment, put the key in your secret manager immediately.
 
 ```bash
 ADMIN_KEY=$(cat ~/.cloacina/bootstrap-key)
 echo "Admin key captured: ${ADMIN_KEY:0:8}..."
 ```
 
-## 3. Confirm it's up
+## 3. Make sure that the server is up
 
 ```bash
 curl -s http://127.0.0.1:8080/health | jq .
-# {"status": "ok"}
+# {"status": "ok", "version": "..."}
 
 curl -s http://127.0.0.1:8080/ready | jq .
 # {"status": "ready"}
 ```
 
-You now have a running server answering on `127.0.0.1:8080` with an admin key in
-hand. That's the door open.
+The server answers on `127.0.0.1:8080`, and you have an admin API key.
 
 ## Next
 
-- **[01 — Deploy a Server](../01-deploy-a-server/)** —
-  the full first tutorial: create a tenant, upload a `.cloacina` package, run an
-  execution, and verify it.
-- **[Service tutorials](../)** — build up from here, step by step.
-- **[Engine & Primitives](../../../engine/)** — what a Workflow, Package, and Runner actually are.
+- **[01 — Deploy a Server](../01-deploy-a-server/)**:
+  the full first tutorial. Start a compiler, create a tenant, upload a `.cloacina` package, and run and examine an execution.
+- **[Service tutorials](../)**: continue step by step from here.
+- **[Engine & Primitives](../../../engine/)**: what a workflow, a package and a runner are.

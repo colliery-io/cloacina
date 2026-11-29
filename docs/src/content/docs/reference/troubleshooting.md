@@ -5,174 +5,145 @@ sidebar:
   order: 56
 ---
 
-This guide covers common issues encountered when developing with or deploying Cloacina, organized by category. Each entry includes the symptom you observe, the underlying cause, and a step-by-step solution.
+This page lists common problems of Cloacina, in groups. Each entry gives the
+symptom, the cause and the solution.
 
 ---
 
-## Database Issues
+## Database
 
-### 1. Migration failed / schema errors on startup
+### 1. Migrations or schema errors at startup
 
 **Symptom:**
-
-```
-Database error: __diesel_schema_migrations does not exist
-```
-
-or
 
 ```
 Database connection failed: connection refused
 ```
 
-The runner fails to start and reports migration or schema-related errors.
+The runner does not start, or it reports a missing table.
 
 **Cause:**
 
-The database has not been initialized with the required schema, or the connection string is incorrect. This commonly happens when:
-- You are pointing at an empty database that has never had migrations run.
-- The PostgreSQL/SQLite service is not running.
-- The `DATABASE_URL` environment variable is set to a stale or incorrect path.
+- The PostgreSQL service is not running, or the SQLite file path is wrong.
+- The database URL points to the wrong database.
+- The runner was made with `DefaultRunner::with_database(...)`. This
+  constructor does not run migrations: the caller must migrate first.
 
 **Solution:**
 
-1. Verify the database service is running:
+1. Make sure that the database service runs:
    ```bash
    # PostgreSQL
    pg_isready -h localhost -p 5432
 
-   # SQLite — ensure the file path exists and is writable
+   # SQLite: the file path must exist and be writable
    ls -la /path/to/your/database.sqlite
    ```
-
-2. Run migrations. Cloacina applies migrations automatically on startup (e.g. `DefaultRunner::new` / builder `build()`). If you need to run them manually:
-   ```bash
-   # Directly via diesel
-   diesel migration run --database-url "$DATABASE_URL"
-   ```
-   Note: `DefaultRunner::with_database(...)` does **not** run migrations — the caller must have migrated first.
-
-3. If you see `__diesel_schema_migrations does not exist`, the database was likely created but never had migrations applied. Drop and recreate:
-   ```bash
-   diesel database reset --database-url "$DATABASE_URL"
-   ```
+2. Make the runner with `DefaultRunner::new` or `DefaultRunner::builder()`.
+   These run the migrations at startup.
+3. If you use `DefaultRunner::with_database(...)`, migrate the schema first.
+   For a tenant schema, `DatabaseAdmin::create_tenant` runs the migrations.
 
 ---
 
-### 2. "Database is locked" with SQLite (concurrent access)
+### 2. "database is locked" with SQLite
 
 **Symptom:**
 
 ```
-Database error: database is locked
+database is locked
 ```
 
-Multiple operations fail intermittently with lock errors when using the SQLite backend.
+Operations on the SQLite backend fail from time to time.
 
 **Cause:**
 
-SQLite allows only one writer at a time. When multiple runner instances or threads attempt concurrent writes, SQLite returns `SQLITE_BUSY`. This is especially common when:
-- Running multiple test processes against the same SQLite file.
-- Using SQLite in a multi-runner deployment (which is not supported).
-- The WAL mode is not enabled.
+SQLite allows only one writer at a time. Cloacina sets `journal_mode=WAL` and
+`busy_timeout=30000` on each SQLite connection, so a writer waits up to 30
+seconds for the lock. If two processes write to one SQLite file, the wait can
+still end with this error.
 
 **Solution:**
 
-1. **For development/testing:** Ensure each test uses its own database file. Cloacina's test harness creates temporary databases per test. Never share a SQLite file across concurrent processes.
-
-2. **Enable WAL mode** if you must use SQLite with moderate concurrency:
-   ```sql
-   PRAGMA journal_mode=WAL;
-   PRAGMA busy_timeout=5000;
-   ```
-
-3. **For production:** Switch to PostgreSQL. SQLite is suitable only for single-runner, single-tenant deployments:
+1. Give each test process its own database file. Do not share a SQLite file
+   between processes at the same time.
+2. Run one runner on one SQLite file.
+3. If you need more than one runner, use PostgreSQL:
    ```rust
-   let db = Database::new("postgresql://user:pass@localhost/cloacina").await?;
+   let db = Database::new("postgresql://user:pass@db.example.com/cloacina", "cloacina", 10);
    ```
 
 ---
 
-### 3. Connection pool exhausted
+### 3. All connections of the pool are in use
 
 **Symptom:**
 
-```
-Connection pool error: Pool::get() timed out after waiting for 30 seconds
-```
-
-or
-
-```
-Connection pool error: Unable to acquire connection from pool
-```
-
-Requests or task executions hang and then fail with pool errors.
+Requests or task executions hang, or they fail with an error that starts with
+`Connection pool error:`.
 
 **Cause:**
 
-All connections in the pool are in use and none are being returned. Common causes:
-- `db_pool_size` is set too low for your concurrency level.
-- Long-running transactions are holding connections.
-- A deadlock in application code prevents connections from being released.
+All connections of the pool are in use. These are the usual causes:
+
+- `db_pool_size` is too small for the concurrency.
+- Long transactions hold connections.
+- Application code keeps connections and does not release them.
 
 **Solution:**
 
-1. Increase the pool size in your runner configuration:
+1. Increase the pool size of the runner. The default is 10. On SQLite, the
+   pool size is always 4.
    ```rust
    let config = DefaultRunnerConfig::builder()
-       .db_pool_size(20)  // Default is 10
-       .build();
+       .db_pool_size(20)
+       .build()?;
    ```
-
-2. Ensure task code does not hold database connections across await points. Each DAL operation should acquire and release its connection within the same scope.
-
-3. Monitor pool metrics. If connections are leaking, check for panics in task code that may skip cleanup. Enable `RUST_LOG=deadpool=debug` to see pool activity.
-
-4. As a rule of thumb, set pool size to: `max_concurrent_tasks + 5` (headroom for scheduler, sweeper, and reconciler).
+2. Make the pool larger than `max_concurrent_tasks`. The scheduler, the
+   stale claim sweeper and the reconciler also use connections.
+3. Do not hold a database connection across an `await` in task code.
+4. To see the pool activity, set `RUST_LOG=deadpool=debug`.
 
 ---
 
-### 4. Stale claims blocking task execution
+### 4. Tasks stay in "Running" after a runner stops
 
 **Symptom:**
 
-Tasks remain in "Running" state indefinitely. New executions of the same workflow are blocked waiting for the stale task to complete. Logs may show:
+Tasks stay in the `Running` state for a long time. The logs can show:
 
 ```
-CRITICAL: Context saved but mark_completed failed — task may be re-executed by stale claim sweeper
+mark_failed FAILED after retries — task row stays Running until the stale-claim sweeper recovers it; workflow completion is delayed
 ```
 
 **Cause:**
 
-A runner instance crashed (or was killed with SIGKILL) while holding task claims. The heartbeat stopped updating, but the claim record was never released. Until the stale claim sweeper detects and clears these claims, those tasks block pipeline progress.
+A runner stopped (for example, a crash or `SIGKILL`) while it held task
+claims. Its heartbeat stopped, but the claim stays on the task row. The task
+waits until the stale claim sweeper releases the claim.
 
 **Solution:**
 
-1. **Wait for automatic recovery.** The stale claim sweeper runs at `stale_claim_sweep_interval` (default 30s) and marks claims as stale if the heartbeat is older than `stale_claim_threshold` (default 60s). Once released, the task will be rescheduled.
-
-2. **Tune thresholds** for faster detection. Both are builder methods on `DefaultRunnerConfigBuilder` (defaults 30s and 60s respectively). Note that `stale_claim_threshold` must exceed `heartbeat_interval` or `build()` fails:
+1. Wait for the stale claim sweeper. It runs each
+   `stale_claim_sweep_interval` (default 30 seconds). It releases a claim
+   whose heartbeat is older than `stale_claim_threshold` (default 60
+   seconds), and sets the task back to `Ready`. After its start, the sweeper
+   waits one `stale_claim_threshold` before it releases claims.
+2. To find stale claims faster, set lower values. `stale_claim_threshold`
+   must be greater than `heartbeat_interval` (default 10 seconds), or
+   `build()` returns an error.
    ```rust
    let config = DefaultRunnerConfig::builder()
        .stale_claim_sweep_interval(Duration::from_secs(15))
        .stale_claim_threshold(Duration::from_secs(30))
        .build()?;
    ```
-
-3. **Manual intervention** — if you need immediate recovery, reset stuck tasks:
-   ```sql
-   -- PostgreSQL
-   UPDATE task_executions
-   SET status = 'Ready', claimed_by = NULL, heartbeat_at = NULL
-   WHERE status = 'Running'
-     AND heartbeat_at < NOW() - INTERVAL '2 minutes';
-   ```
-
-4. **Always use fresh databases when testing packaged workflows.** Stale pipeline state from previous test runs causes misleading failures.
+3. Use a new database for each test run of packaged workflows. Old state
+   from an earlier run gives wrong failures.
 
 ---
 
-## Runtime Errors
+## Runtime errors
 
 ### 5. "Workflow not found" after registration
 
@@ -188,49 +159,44 @@ or
 Workflow not found in registry: my_workflow
 ```
 
-You registered a workflow but execution fails with "not found."
-
 **Cause:**
 
-This happens when:
-- The workflow was registered in a different runner instance (multi-tenant deployments without shared state).
-- The workflow package was registered in the database but the reconciler has not yet loaded it into the in-memory registry.
-- There is a name mismatch between registration and execution (e.g., module prefix differences).
+- You registered the workflow in another runner instance.
+- The package is in the database, but the reconciler has not loaded it yet.
+- The name at execution is not the registered name.
 
 **Solution:**
 
-1. **Check the reconciler interval.** After package registration, the reconciler must run before the workflow is available in-memory. Default interval is 5 seconds:
+1. Wait for the reconciler. It runs each `registry_reconcile_interval`
+   (default 5 seconds).
    ```rust
    let config = DefaultRunnerConfig::builder()
        .registry_reconcile_interval(Duration::from_secs(10))
        .build()?;
    ```
-
-2. **Verify the exact workflow name** including any namespace prefix:
+2. Use the exact registered workflow name:
    ```rust
-   // Registration name must match execution name exactly
-   runner.execute("my_package::my_workflow", context).await?;
+   runner.execute("my_workflow", context).await?;
    ```
-
-3. **Enable startup reconciliation** (on by default) to ensure packages are loaded before accepting work:
+3. Keep startup reconciliation on (the default). The runner then loads the
+   packages before it takes work.
    ```rust
    let config = DefaultRunnerConfig::builder()
        .registry_enable_startup_reconciliation(true)
-       .build();
+       .build()?;
    ```
-
-4. Check logs for reconciler activity:
+4. Read the reconciler logs:
    ```bash
    RUST_LOG=cloacina::registry::reconciler=debug cargo run
    ```
 
 ---
 
-### 6. Task panics not being caught (unwind safety)
+### 6. A task panics
 
 **Symptom:**
 
-The runner process crashes entirely rather than marking a task as failed. You see:
+A task panics:
 
 ```
 thread 'tokio-runtime-worker' panicked at 'index out of bounds: ...'
@@ -238,41 +204,34 @@ thread 'tokio-runtime-worker' panicked at 'index out of bounds: ...'
 
 **Cause:**
 
-By default, Cloacina executes tasks on blocking threads via `spawn_blocking` and catches panics with `std::panic::catch_unwind`. However, this only works if:
-- The task's `execute` method is `UnwindSafe` (a Rust safety guarantee ensuring data remains valid after a panic).
-- The panic occurs in Rust code (FFI panics are undefined behavior).
-- The panic does not corrupt shared state held across the unwind boundary.
-
-If a task holds a `&mut` reference or non-unwind-safe type across the panic point, the catch may not activate.
+The executor does not catch a panic in a task with `catch_unwind`. A panic
+does not give a `TaskError`, so the retry policy does not apply to it.
 
 **Solution:**
 
-1. **Ensure tasks are self-contained.** Avoid holding references to external mutable state within the `execute` method.
-
-2. **Use `AssertUnwindSafe` wrappers** if you need to pass non-unwind-safe types:
+1. Return a `TaskError` from the task. Do not panic.
+2. If the task calls synchronous code that can panic, catch the panic in the
+   task:
    ```rust
    use std::panic::AssertUnwindSafe;
 
-   async fn execute(&self, ctx: &mut Context<Value>) -> Result<(), TaskError> {
+   #[task]
+   pub async fn risky_step(context: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
        let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-           // potentially panicking code
+           // synchronous code that can panic
        }));
-       match result {
-           Ok(()) => Ok(()),
-           Err(_) => Err(TaskError::ExecutionFailed {
-               message: "Task panicked".to_string(),
-               task_id: self.name().to_string(),
-               timestamp: Utc::now(),
-           }),
-       }
+       result.map_err(|_| TaskError::ExecutionFailed {
+           message: "Task panicked".to_string(),
+           task_id: "risky_step".to_string(),
+           timestamp: chrono::Utc::now(),
+       })
    }
    ```
-
-3. **For Python tasks**, panics in PyO3 code will abort the process. Ensure Python code does not trigger Rust-level panics. Use proper error handling on the Python side.
+3. In Python tasks, raise a Python exception for an error.
 
 ---
 
-### 7. Context serialization failures (non-JSON types)
+### 7. Context serialization errors
 
 **Symptom:**
 
@@ -283,51 +242,44 @@ Serialization error: invalid type: ...
 or
 
 ```
-Context error in task my_task: Serialization error: key 'data' is not valid JSON
+Context error in task my_task: ...
 ```
 
 **Cause:**
 
-The `Context<T>` requires all stored values to be serializable to JSON (via `serde_json::Value`). Types that cannot be represented in JSON will fail:
-- Byte arrays (use base64 encoding instead)
-- Function pointers or closures
-- Types without `Serialize`/`Deserialize` derives
-- Infinity or NaN floating point values
+The context holds `serde_json::Value` values. A value that JSON cannot
+represent fails:
+
+- Byte arrays: encode them as base64.
+- Function pointers or closures.
+- Types without `Serialize` and `Deserialize`.
+- `NaN` and infinite floating point values.
 
 **Solution:**
 
-1. **Ensure all context types derive Serde traits:**
+1. Derive the Serde traits on each type that you put in the context, and use
+   `insert_as`:
    ```rust
    #[derive(Serialize, Deserialize)]
    struct MyData {
        name: String,
        count: u64,
    }
-   ```
 
-2. **For binary data**, encode as base64 before storing:
+   context.insert_as("my_data", MyData { name: "a".into(), count: 1 })?;
+   ```
+2. Encode binary data as base64:
    ```rust
    use base64::Engine;
    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-   ctx.insert("binary_data", encoded)?;
+   context.insert("binary_data", serde_json::json!(encoded))?;
    ```
-
-3. **For complex types**, implement custom serialization or store only the data needed for downstream tasks.
-
-4. **Check for NaN/Infinity** in floating point values — JSON does not support these:
-   ```rust
-   if value.is_nan() || value.is_infinite() {
-       return Err(TaskError::ExecutionFailed {
-           message: "Cannot serialize NaN/Infinity to JSON context".to_string(),
-           task_id: self.name().to_string(),
-           timestamp: Utc::now(),
-       });
-   }
-   ```
+3. For a complex type, keep only the data that the later tasks need.
+4. Check floating point values for `NaN` and infinity before you insert them.
 
 ---
 
-### 8. "Task timeout exceeded" — causes and tuning
+### 8. Task timeout or workflow timeout
 
 **Symptom:**
 
@@ -338,96 +290,86 @@ Task timeout: my_task exceeded 300s
 or
 
 ```
-Pipeline timeout after 3600s
+Workflow timeout after 3600s
 ```
-
-Tasks or entire pipelines are forcibly terminated after the timeout period.
 
 **Cause:**
 
-The default timeouts are:
-- **Task timeout** (`task_timeout`): 300 seconds (5 minutes)
-- **Workflow timeout** (`workflow_timeout`): 3600 seconds (1 hour) — applies only to the blocking `execute()` wait loop, not to `execute_async` handles.
+The default limits are:
 
-Tasks that perform long-running operations (large data transfers, external API calls with retries, ML training) may exceed these limits.
+- **Task timeout** (`task_timeout`): 300 seconds. A task with its own time
+  limit uses that limit.
+- **Workflow timeout** (`workflow_timeout`): 3600 seconds. It applies only to
+  the wait of the blocking `execute()` call, not to `execute_async`.
+
+A long task (a large data transfer, an external call with retries) can go
+past these limits.
 
 **Solution:**
 
-1. **Increase task timeout:**
+1. Increase the task timeout:
    ```rust
    let config = DefaultRunnerConfig::builder()
-       .task_timeout(Duration::from_secs(1800))  // 30 minutes
+       .task_timeout(Duration::from_secs(1800))
        .build()?;
    ```
-
-2. **Increase workflow timeout:**
+2. Increase the workflow timeout:
    ```rust
    let config = DefaultRunnerConfig::builder()
-       .workflow_timeout(Some(Duration::from_secs(7200)))  // 2 hours
+       .workflow_timeout(Some(Duration::from_secs(7200)))
        .build()?;
    ```
-
-3. **Disable workflow timeout** for unbounded workflows:
+3. To remove the workflow timeout, set it to `None`:
    ```rust
    let config = DefaultRunnerConfig::builder()
        .workflow_timeout(None)
        .build()?;
    ```
-
-4. **Better approach — break long tasks into smaller steps.** Save intermediate results to context keys so progress is recoverable:
-   ```rust
-   async fn execute(&self, ctx: &mut Context<Value>) -> Result<(), TaskError> {
-       for (i, chunk) in data.chunks(1000).enumerate() {
-           let result = process_chunk(chunk)?;
-           ctx.insert(format!("chunk_{i}"), result)?;  // Save progress to context
-       }
-       Ok(())
-   }
-   ```
+4. Divide a long task into smaller tasks.
 
 ---
 
-### 9. Deadlocked workflows (runtime circular dependencies)
+### 9. A workflow does not progress
 
 **Symptom:**
 
-A workflow runs indefinitely with no tasks progressing. All tasks show "Pending" or "Waiting" state. The scheduler log shows no tasks becoming ready.
+An execution runs, but no task moves. The tasks stay `Pending`. The scheduler
+log shows no task that becomes ready.
 
 **Cause:**
 
-While Cloacina detects cyclic dependencies at build time via `ValidationError::CyclicDependency`, runtime deadlocks can still occur when:
-- Tasks are waiting on context keys that are never written by upstream tasks (implicit dependencies).
-- Trigger rules reference task states that form a logical cycle not captured in the DAG.
-- External systems that tasks depend on are themselves blocked.
+Cloacina finds explicit dependency cycles at compile time and at validation
+(`ValidationError::CyclicDependency`). An execution can still stop when:
+
+- A task waits for a context key that no earlier task writes.
+- The trigger rules of tasks wait for each other.
+- An external system that a task needs is blocked.
 
 **Solution:**
 
-1. **Check for implicit dependencies.** If task B reads a context key that task A writes, but there is no explicit dependency edge from A to B, add it:
+1. If task B reads a context key that task A writes, declare the dependency:
    ```rust
-   workflow.add_dependency("task_b", "task_a")?;
+   #[task(dependencies = ["task_a"])]
+   pub async fn task_b(context: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
+       Ok(())
+   }
    ```
-
-2. **Inspect the workflow graph** for logical cycles:
+2. Validate the workflow:
    ```rust
-   // Validation catches explicit cycles
-   let result = workflow.validate();
-   if let Err(ValidationError::CyclicDependency { cycle }) = result {
+   if let Err(ValidationError::CyclicDependency { cycle }) = workflow.validate() {
        eprintln!("Cycle detected: {:?}", cycle);
    }
    ```
-
-3. **Add timeouts to trigger rules** so workflows fail loudly rather than hanging silently.
-
-4. **Enable debug logging** to see which tasks are blocked and why:
+3. Read the debug logs, to see which tasks wait:
    ```bash
    RUST_LOG=cloacina::executor=debug,cloacina::execution_planner=debug cargo run
    ```
 
 ---
 
-## Computation Graphs
+## Computation graphs
 
-### 10. "Unresolved module or unlinked crate cloacina_computation_graph"
+### 10. The crate cloacina_computation_graph is not found
 
 **Symptom:**
 
@@ -435,51 +377,48 @@ While Cloacina detects cyclic dependencies at build time via `ValidationError::C
 error[E0433]: failed to resolve: use of undeclared crate or module `cloacina_computation_graph`
 ```
 
-or linker errors mentioning `cloacina_computation_graph` symbols.
-
 **Cause:**
 
-The `#[computation_graph]` macro expands into code that references types from the `cloacina-computation-graph` crate. If your `Cargo.toml` does not include this dependency (or only depends on the top-level `cloacina` crate without the right re-exports), compilation fails.
+The `#[computation_graph]` macro expands into code that uses types of the
+`cloacina-computation-graph` crate. If the crate is not a dependency, the
+build fails.
 
 **Solution:**
 
-1. **For embedded mode** (using the full `cloacina` crate), ensure you import through Cloacina's re-exports:
-   ```rust
-   use cloacina::computation_graph::*;
-   ```
-
-2. **For packaged mode** (standalone cdylib), add the dependency explicitly:
-   ```toml
-   [dependencies]
-   cloacina-computation-graph = { version = "0.12" }
-   cloacina-macros = { version = "0.12" }
-   ```
-
-3. **Verify the feature flags** — computation graph support requires the `macros` feature (on by default):
+1. In embedded use, depend on `cloacina` with the `macros` feature (on by
+   default). `cloacina` re-exports the crate.
    ```toml
    [dependencies]
    cloacina = { version = "0.12", features = ["macros"] }
    ```
+2. In a package, add the dependency:
+   ```toml
+   [dependencies]
+   cloacina-computation-graph = "0.12"
+   cloacina-macros = "0.12"
+   ```
 
 ---
 
-### 11. Graph nodes not firing — reaction criteria not met
+### 11. The graph does not fire
 
 **Symptom:**
 
-The computation graph is loaded and the accumulators are receiving data, but the graph function never executes. No output is produced.
+The graph is loaded and the accumulators get data, but the graph function
+does not run.
 
 **Cause:**
 
-The graph scheduler fires the graph function only when the reaction criteria are satisfied:
-- **`when_any`**: At least one accumulator has received a new value since the last execution.
-- **`when_all`**: All declared accumulators have received at least one value.
+The reactor fires the graph only when its criteria are met:
 
-If using `when_all` and one source never publishes, the graph will never fire.
+- **`when_any`**: one or more sources have a new value since the last fire.
+- **`when_all`**: each declared source has a new value since the last fire.
+
+With `when_all`, if one source does not send, the graph does not fire.
 
 **Solution:**
 
-1. **Check the reaction mode** on the reactor that triggers your graph. The mode lives on `#[reactor(criteria = ...)]`; the graph macro references it by name:
+1. Check the criteria on the reactor. The graph names its reactor:
    ```rust
    #[cloacina_macros::reactor(
        name = "my_reactor",
@@ -493,23 +432,17 @@ If using `when_all` and one source never publishes, the graph will never fire.
        graph = { ... }
    )]
    ```
-
-2. **Verify all sources are publishing.** Enable debug logging for the scheduler:
+2. Make sure that each source sends. Read the scheduler debug logs:
    ```bash
    RUST_LOG=cloacina::computation_graph::scheduler=debug cargo run
    ```
-
-3. **Check the input cache** — if a source name in the graph does not match the actual accumulator name, the cache entry will never appear:
-   ```rust
-   // Graph expects "market_data" but publisher sends to "market-data"
-   // These do NOT match — use consistent naming
-   ```
-
-4. **For `when_all` mode**, ensure all sources produce at least one initial value. Consider using `when_any` during development for easier debugging.
+3. Make sure that the source names of the graph are the accumulator names.
+   `market_data` and `market-data` are two different names.
+4. With `when_all`, make sure that each source sends a first value.
 
 ---
 
-### 12. Accumulator not receiving events — channel closed
+### 12. A source is not in the cache
 
 **Symptom:**
 
@@ -517,39 +450,33 @@ If using `when_all` and one source never publishes, the graph will never fire.
 missing input: source 'my_source' not found in cache
 ```
 
-The accumulator exists but never receives data. Logs may show the channel was dropped or closed.
-
 **Cause:**
 
-The accumulator's internal channel was closed because:
-- The producer (publisher) was dropped before the graph started consuming.
-- The channel capacity was exhausted and the producer timed out (backpressure).
-- The graph was registered after the producer started, missing the initial messages.
+The graph reads a source that has no value in the InputCache of the reactor:
+
+- The source has not sent a boundary yet.
+- The source name in the graph is not the accumulator name.
 
 **Solution:**
 
-1. **Ensure registration order:** Register the computation graph before starting producers. The graph scheduler creates channels during graph registration.
-
-2. **Check channel capacity.** If using bounded channels, increase the buffer or switch to unbounded:
-   ```rust
-   // In scheduler configuration
-   let scheduler = ComputationGraphScheduler::new(config);
-   ```
-
-3. **Verify source names match exactly** between the publisher and the graph declaration. Source names are case-sensitive and use the `SourceName` type.
-
-4. **Check the payload encoding.** The computation-graph wire format is **bincode in all build profiles** (debug and release encode identically), so a debug producer feeding a release consumer is fine. If deserialization fails, the payload's Rust type doesn't match the accumulator's declared boundary type — compare the producer's serialized struct against the entry node's parameter type.
+1. Make sure that the source names match exactly. Source names are case
+   sensitive.
+2. Make sure that the accumulator sends a value.
+3. Check the payload type. The wire format is bincode in each build profile.
+   If deserialization fails, the Rust type of the payload is not the boundary
+   type of the accumulator. Compare the type that the producer serializes
+   with the parameter type of the entry node.
 
 ---
 
 ## Multi-tenancy
 
-### 13. "Schema does not exist" — first-time setup
+### 13. "schema does not exist"
 
 **Symptom:**
 
 ```
-Database error: schema "tenant_acme" does not exist
+schema "tenant_acme" does not exist
 ```
 
 or
@@ -560,11 +487,13 @@ relation "tenant_acme.task_executions" does not exist
 
 **Cause:**
 
-The tenant schema has not been provisioned. In Cloacina's multi-tenant PostgreSQL mode, each tenant operates in an isolated schema. Before a tenant can use the system, an administrator must create the schema and run migrations within it.
+Nobody has made the tenant schema yet. Each tenant has its own PostgreSQL
+schema. An administrator must make the schema and run its migrations before
+the tenant can use it.
 
 **Solution:**
 
-1. **Use the DatabaseAdmin API** to provision the tenant:
+1. Make the tenant with the `DatabaseAdmin` API:
    ```rust
    use cloacina::database::admin::{DatabaseAdmin, TenantConfig};
 
@@ -572,24 +501,18 @@ The tenant schema has not been provisioned. In Cloacina's multi-tenant PostgreSQ
    let credentials = admin.create_tenant(TenantConfig {
        schema_name: "tenant_acme".to_string(),
        username: "acme_user".to_string(),
-       password: String::new(),  // auto-generates secure password
+       password: String::new(), // empty: the call makes a password
    }).await?;
    ```
-
-2. **Via Python bindings** (PostgreSQL URLs only — `DatabaseAdmin` rejects SQLite):
+2. In Python (PostgreSQL URLs only):
    ```python
    import cloaca
 
    admin = cloaca.DatabaseAdmin(database_url)
-   config = cloaca.TenantConfig(
-       "tenant_acme",
-       "acme_user",
-       None,  # omitted password auto-generates a secure one
-   )
+   config = cloaca.TenantConfig("tenant_acme", "acme_user", None)  # None: the call makes a password
    creds = admin.create_tenant(config)
    ```
-
-3. **Verify the schema exists:**
+3. Make sure that the schema exists:
    ```sql
    SELECT schema_name FROM information_schema.schemata
    WHERE schema_name = 'tenant_acme';
@@ -597,42 +520,34 @@ The tenant schema has not been provisioned. In Cloacina's multi-tenant PostgreSQ
 
 ---
 
-### 14. Tenant isolation failures — using wrong runner instance
+### 14. Data of one tenant shows in another tenant
 
 **Symptom:**
 
-Workflows from tenant A are visible to tenant B, or tasks execute with the wrong tenant context. Data appears to "leak" between tenants.
+Workflows of tenant A show for tenant B, or tasks run with the wrong tenant.
 
 **Cause:**
 
-Each runner instance is bound to a specific tenant via its `search_path` or connection configuration. If runners share a connection pool or if a runner is misconfigured to use the wrong schema, isolation breaks.
+Each runner instance works on one schema. If a runner uses the wrong schema,
+the isolation breaks.
 
 **Solution:**
 
-1. **Each tenant requires its own runner instance** bound to its schema:
+1. Give each tenant its own runner, on its own schema:
    ```rust
-   // Tenant-specific runner (PostgreSQL schema isolation)
    let runner = DefaultRunner::with_schema(
-       "postgresql://acme_user:pass@host/db",
+       "postgresql://acme_user:pass@db.example.com/cloacina",
        "tenant_acme",
    ).await?;
    ```
-
-2. **Never share a `DefaultRunner` across tenants.** The runner's database pool is tied to one schema.
-
-3. **Verify isolation** by checking the current schema:
-   ```sql
-   SHOW search_path;  -- Should show the tenant's schema
-   ```
-
-4. **For the `default_tenant_id` in reconciler config**, ensure it matches the actual schema the runner operates in:
-   ```rust
-   // ReconcilerConfig default_tenant_id must match the connection's search_path
-   ```
+2. Do not share a `DefaultRunner` between tenants. The database pool of the
+   runner is for one schema.
+3. Make sure that the `default_tenant_id` of the reconciler configuration is
+   the schema of the runner.
 
 ---
 
-### 15. Admin API permissions — PostgreSQL role requirements
+### 15. Permission errors of the admin API
 
 **Symptom:**
 
@@ -640,47 +555,45 @@ Each runner instance is bound to a specific tenant via its `search_path` or conn
 SQL execution error: Failed to create schema 'tenant_new': permission denied for database cloacina
 ```
 
-or
-
-```
-Invalid configuration: permission denied to create role
-```
-
 **Cause:**
 
-The `DatabaseAdmin` operations require elevated PostgreSQL privileges. The admin connection must use a role that has:
-- `CREATE` privilege on the database (for schema creation)
-- `CREATEROLE` privilege (for creating tenant users)
-- Ownership or superuser access for granting permissions
+The `DatabaseAdmin` operations need more PostgreSQL privileges. The admin
+role must have:
+
+- `CREATE` on the database, to make schemas.
+- `CREATEROLE`, to make the tenant users and roles.
+- The right to give the grants of a tenant.
 
 **Solution:**
 
-1. **Create a dedicated admin role:**
+1. Make an admin role:
    ```sql
    CREATE ROLE cloacina_admin WITH LOGIN PASSWORD 'secure_pass' CREATEROLE;
    GRANT CREATE ON DATABASE cloacina TO cloacina_admin;
    GRANT ALL ON SCHEMA public TO cloacina_admin;
    ```
-
-2. **Use the admin role only for provisioning** — not for day-to-day runner operations:
+2. Use the admin role only to provision tenants. Use the tenant credentials
+   for the runner of a tenant:
    ```rust
-   // Admin connection (elevated privileges)
-   let admin_db = Database::new("postgresql://cloacina_admin:pass@host/cloacina").await?;
+   let admin_db = Database::new("postgresql://cloacina_admin:pass@db.example.com/cloacina", "cloacina", 10);
    let admin = DatabaseAdmin::new(admin_db);
 
-   // Tenant runner connection (limited privileges)
-   let tenant_db = Database::new(&credentials.connection_string).await?;
+   let tenant_db = Database::new(&credentials.connection_string, "cloacina", 10);
    ```
+3. Use valid names. Cloacina checks the names to prevent SQL injection:
+   - A schema name starts with a letter or an underscore, and has only
+     letters, digits and underscores.
+   - A username has the same rules. It also cannot be a reserved PostgreSQL
+     role name, for example `postgres` or `pg_monitor`.
 
-3. **Validate schema and username** before creation. Cloacina validates inputs to prevent SQL injection:
-   - Schema names: must start with a letter or underscore, contain only alphanumerics and underscores
-   - Usernames: same constraints, plus no reserved names (e.g., `postgres`, `admin`)
+For the full list of privileges, see the
+[DatabaseAdmin API Reference](../database-admin/#requirements).
 
 ---
 
-## Packaging
+## Packages
 
-### 16. "No bin target available for cargo run" — library vs binary crates
+### 16. "a bin target must be available for cargo run"
 
 **Symptom:**
 
@@ -688,80 +601,67 @@ The `DatabaseAdmin` operations require elevated PostgreSQL privileges. The admin
 error: a bin target must be available for `cargo run`
 ```
 
-When trying to `cargo run` a workflow package.
+You try `cargo run` on a workflow package.
 
 **Cause:**
 
-Workflow packages are compiled as `cdylib` (dynamic libraries), not binary executables. They are loaded by the runner at runtime, not run directly.
+A package is a library. The compiler builds it as a `cdylib`, and a runner
+loads it. You cannot run a package directly.
 
 **Solution:**
 
-1. **Packages are not meant to be run directly.** Pack the source
-   into a `.cloacina` archive and register it (upload to a server, or
-   drop it in a daemon watch directory):
+1. Pack the source into a `.cloacina` archive, and upload it to a server:
    ```bash
    cloacinactl package pack ./my-package
    cloacinactl package upload ./my-package/my-package.cloacina
    ```
-
-2. **Do not hand-add `[lib] crate-type` or a `packaged` feature.** In
-   the current authoring model the compiler injects the `cdylib`
-   crate-type and the `packaged` feature when it builds the package —
-   your source crate stays a plain library with
+   With `cloacinactl daemon`, put the archive in a watch directory.
+2. You do not need to add `[lib] crate-type` or a `packaged` feature. If the
+   `Cargo.toml` does not have them, the compiler adds them. Put
    `cloacina_workflow_plugin::package!()` at the crate root. See the
    [package! macro reference](../package-shell-macro/).
-
-3. **To check your package compiles locally:**
+3. To check that the package compiles on your computer:
    ```bash
    cloacinactl package build ./my-package --release
    ```
 
 ---
 
-### 17. Reconciler not loading packages — timing and polling interval
+### 17. The reconciler does not load a package
 
 **Symptom:**
 
-You registered a package via the API, but the workflow does not appear in the runner's task registry. Logs show:
-
-```
-Registered computation graph constructor: my_graph
-```
-
-but no corresponding "loaded workflow" message.
+You uploaded a package, but its workflow is not in the runner.
 
 **Cause:**
 
-The registry reconciler polls for new packages on a fixed interval (default: 5 seconds). After registration in the database, there is a short delay before the in-memory registry is updated. For Rust packages there is also a compile step in between: the workflow only loads once a `cloacina-compiler` instance has built it to `build_status = 'success'`.
+The reconciler polls for new packages each `registry_reconcile_interval`
+(default 5 seconds). It loads only a package with `build_status = 'success'`.
+A new package starts as `pending`, and a compiler must build it first.
 
 **Solution:**
 
-1. **Tune the reconcile interval** if needed:
+1. Make sure that a compiler runs. See
+   [Package uploads stay pending](#28-package-uploads-stay-pending).
+2. Set the reconcile interval if necessary:
    ```rust
    let config = DefaultRunnerConfig::builder()
        .registry_reconcile_interval(Duration::from_secs(5))
        .build()?;
    ```
-
-2. **Ensure startup reconciliation is enabled** (default: true). This runs a full reconciliation before the runner starts accepting work:
-   ```rust
-   .registry_enable_startup_reconciliation(true)
-   ```
-
-3. **Check reconciler logs:**
+3. Read the reconciler logs:
    ```bash
    RUST_LOG=cloacina::registry::reconciler=info cargo run
    ```
-
-4. **Verify the package is in the database:**
+4. Check the package in the database:
    ```sql
-   SELECT package_name, version, status FROM workflow_packages
+   SELECT package_name, version, build_status, build_error FROM workflow_packages
    WHERE package_name = 'my_package';
    ```
 
 ---
 
-### 18. Package version conflicts — same name/version already registered
+### 18. "Package already exists"
 
 **Symptom:**
 
@@ -769,40 +669,38 @@ The registry reconciler polls for new packages on a fixed interval (default: 5 s
 Package already exists: my_workflow v0.1.0
 ```
 
-Attempting to register a package that has the same name and version as one already in the registry.
-
 **Cause:**
 
-Cloacina enforces unique `(package_name, version)` pairs. Re-registering the same version is rejected to prevent accidentally overwriting a running package.
+Each `(package_name, version)` pair is unique. The registry refuses the same
+version again, so that it does not replace a running package.
 
 **Solution:**
 
-1. **Bump the version** in your package manifest:
+1. Increase the version in the package manifest:
    ```toml
    [package]
    name = "my_workflow"
-   version = "0.1.1"  # Increment from 0.1.0
+   version = "0.1.1"
    ```
-
-2. **Unregister the old version first** if you intentionally want to replace it (the registry trait methods are `unregister_workflow` / `register_workflow`, reached via the runner's registry handle):
+2. To replace a version, unregister it first. Get the registry from the
+   runner:
    ```rust
    let registry = runner.get_workflow_registry().await
        .expect("registry reconciler enabled");
    registry.unregister_workflow("my_workflow", "0.1.0").await?;
    registry.register_workflow(std::fs::read("updated.cloacina")?).await?;
    ```
-
-3. **Check for active executions** — a package cannot be unregistered while workflows are running:
+3. You cannot unregister a package while it has active executions:
    ```
    Package is in use: my_workflow v0.1.0 has 3 active executions
    ```
-   Wait for active executions to complete, or cancel them before unregistering.
+   Wait for the executions to end, or cancel them.
 
 ---
 
 ## Python (Cloaca)
 
-### 19. ImportError / SIGSEGV on import — Python version mismatch, rpath issues
+### 19. ImportError or SIGSEGV when you import cloaca
 
 **Symptom:**
 
@@ -817,24 +715,23 @@ or
 ImportError: /path/to/cloaca.so: undefined symbol: _Py_Dealloc
 ```
 
-or immediate crash on `import cloaca` without any Python traceback.
-
 **Cause:**
 
-This is typically caused by:
-
-1. **Python version mismatch:** The wheel was built with `abi3-py39` (stable ABI for Python 3.9+). Using Python 3.8 or earlier will fail.
-2. **OpenSSL/libpq conflicts:** When the PostgreSQL feature is enabled, the shared library links against system OpenSSL. If the Python environment has a different OpenSSL in its runtime library path (rpath), symbol conflicts cause SIGSEGV.
-3. **Fork safety with OpenSSL:** Importing `cloaca` after `fork()` (e.g., in multiprocessing) can trigger SIGSEGV due to OpenSSL's unsafe atexit handler. See [diesel#3441](https://github.com/diesel-rs/diesel/issues/3441).
+1. **Python version:** the wheel uses the stable ABI for Python 3.9 and later
+   (`abi3-py39`). Python 3.8 or earlier does not work.
+2. **OpenSSL and libpq:** with the `postgres` feature, the library links to
+   the system OpenSSL. If the Python environment loads another OpenSSL, the
+   symbols conflict.
+3. **`fork()`:** a `fork()` after the connection pool has started OpenSSL can
+   cause a SIGSEGV. See [diesel#3441](https://github.com/diesel-rs/diesel/issues/3441).
 
 **Solution:**
 
-1. **Verify Python version:**
+1. Check the Python version:
    ```bash
-   python --version  # Must be >= 3.9
+   python --version  # 3.9 or later
    ```
-
-2. **Check OpenSSL linkage:**
+2. Check the OpenSSL that the module links:
    ```bash
    # Linux
    ldd $(python -c "import cloaca; print(cloaca.__file__)")
@@ -842,158 +739,68 @@ This is typically caused by:
    # macOS
    otool -L $(python -c "import cloaca; print(cloaca.__file__)")
    ```
-   Ensure the OpenSSL version matches what libpq expects.
-
-3. **For fork-related SIGSEGV:** Import `cloaca` in the parent process before forking, or use `spawn` instead of `fork` for multiprocessing:
+   The OpenSSL version must be the one that libpq expects.
+3. For a SIGSEGV after `fork()`, use the `spawn` start method:
    ```python
    import multiprocessing
    multiprocessing.set_start_method("spawn")
    ```
-
-4. **If building from source**, ensure system OpenSSL is used (not vendored) to match libpq:
-   ```bash
-   # Do NOT set OPENSSL_STATIC=1
-   # Ensure openssl-sys links to system OpenSSL
-   cargo build --features extension-module
-   ```
-
-5. **Historical mitigations** (kept here for reference; not in the
-   current codebase):
-   - The pre-I-0096 codebase initialized OpenSSL early via `#[ctor]` in
-     `cloacina/src/database/connection.rs`. That file no longer exists
-     (`connection/` is now a directory) and the `ctor` dependency has
-     been dropped. The crash has not recurred; if it does, this
-     pattern is the known-good mitigation. See the [Native crash
-     troubleshooting (historical)](#native-crash-troubleshooting-historical)
-     subsection below for the full record and alternative approaches.
-   - Test packages were cached with `OnceLock` to force the forking
-     `package_workflow()` build to run before any DB connection init.
-     If the crash returns, restoring this caching pattern is a quick
-     workaround.
-
-6. **Debugging tips:**
-   - GDB slows execution enough to mask race conditions — if tests pass under GDB, suspect a timing issue.
-   - The SIGSEGV typically occurs during program exit when OpenSSL cleanup races with connection pool threads.
-   - Disable ASLR for reproducible crashes: `setarch $(uname -m) -R python -c "import cloaca"`
-   - Try AddressSanitizer: `RUSTFLAGS="-Z sanitizer=address" cargo build`
-
-#### Native crash troubleshooting (historical)
-
-> **Historical document, merged from `docs/SIGSEGV_TROUBLESHOOTING.md`.**
-> The `#[ctor]`-based OpenSSL early-init workaround described above was
-> removed when the crate moved from `ctor`-based to inventory-based
-> registration. The historical root-cause notes and alternative
-> approaches are preserved here in case the failure mode resurfaces in
-> CI or with a different libpq/OpenSSL combination.
-
-**Historical root cause.** Tests that call `package_workflow()` spawn
-cargo subprocesses via `fork()`. When this happens after the database
-connection pool has initialized OpenSSL/libpq, the fork can cause
-SIGSEGV on Linux due to OpenSSL's unsafe atexit handler. See
-[diesel#3441](https://github.com/diesel-rs/diesel/issues/3441).
-
-**Alternative approaches to try if the symptom resurfaces and the
-current fixes above don't resolve it:**
-
-1. **Pre-build test packages before test run** — use a `build.rs` or
-   pre-commit hook to build packages before tests start; store as
-   static test fixtures.
-2. **Disable ASLR in CI for debugging** — run with
-   `setarch $(uname -m) -R cargo test ...`. Makes the crash reproducible
-   if it's ASLR-dependent.
-3. **Use AddressSanitizer or ThreadSanitizer** — build with
-   `RUSTFLAGS="-Z sanitizer=address"` or `sanitizer=thread`. May reveal
-   the actual memory issue.
-4. **Use diesel_async** — switch from sync diesel with deadpool to
-   diesel_async. Different connection handling may avoid the issue.
-5. **Investigate bundled pq-sys behavior** — check whether
-   `pq-sys/bundled` has different OpenSSL linking behavior. May need
-   to match OpenSSL versions more carefully.
-6. **Isolated subprocess spawning** — spawn package builds in
-   completely isolated processes (not `fork`). Use `std::process::Command`
-   with explicit environment clearing.
-7. **Lazy database initialization** — delay database pool creation
-   until after all subprocess work is done. Restructure tests to do
-   all forking first.
-
-**Additional historical debugging notes:** check `ldd` output (Linux)
-or `otool -L` (macOS) on the loaded `cloaca` shared object to verify
-which OpenSSL version is linked — the SIGSEGV signature is consistent
-with a libpq ↔ OpenSSL version mismatch where the cleanup ordering at
-exit races with the connection pool drop path.
+4. If you build from source, use the system OpenSSL. Do not set
+   `OPENSSL_STATIC=1`.
 
 ---
 
-### 20. "Backend not available" — missing feature flags in wheel
+### 20. The wheel does not support a database URL
 
 **Symptom:**
 
-```python
->>> import cloaca
->>> runner = cloaca.DefaultRunner("postgresql://...")
-RuntimeError: Backend not available: postgres support was not compiled into this wheel
 ```
-
-or the same for a `sqlite://...` URL on a Postgres-only wheel.
+Unable to detect database backend from URL '...'. Expected postgres:// or postgresql:// (sqlite feature not enabled).
+```
 
 **Cause:**
 
-The Cloaca Python wheel is built with specific Cargo feature flags. A pre-built wheel may not include both backends:
+The wheel was built without one of the backend features:
 
-- `postgres` — PostgreSQL support (requires libpq)
-- `sqlite` — SQLite support (bundled libsqlite3)
+- `postgres`: PostgreSQL support (needs libpq).
+- `sqlite`: SQLite support (bundled libsqlite3).
 
-(There is no `kafka` feature — event-source backends ship as constructor provider crates, not core features.)
+There is no `kafka` feature: event sources are constructor provider crates.
 
 **Solution:**
 
-1. **Check which features are compiled in:**
-
-   The `cloaca` Python module does not currently expose a `features()` helper. To inspect which backend was compiled in, check whether `DefaultRunner` accepts a `postgresql://...` or `sqlite://...` URL — a wheel built without a given backend will raise at construction time. For container / packaged-Python deployments, inspect the wheel's metadata:
-
-   ```sh
-   pip show cloaca           # see installed wheel metadata
-   pip install cloaca
-   ```
-
-   The published wheel ships **both** backends (the wheel's maturin build enables `postgres`, `sqlite`, `macros`, and `extension-module`). There are no `cloaca[postgres]` / `cloaca[sqlite]` pip extras — the package defines no optional dependencies.
-
-2. **Build from source with required features:**
+1. The published wheel has the two backends. Its maturin build turns on
+   `postgres`, `sqlite`, `macros` and `extension-module`. The package has no
+   pip extras.
+2. To build from source with the two backends:
    ```bash
-   # Install maturin
    pip install maturin
-
-   # Build (defaults match the published wheel)
    maturin build --release --features "extension-module,postgres,sqlite,macros"
 
-   # Or develop mode
+   # Or in development mode
    maturin develop --features "extension-module,postgres,sqlite,macros"
    ```
-
-3. **For PostgreSQL on Linux**, ensure `libpq-dev` is installed:
+3. For PostgreSQL on Linux, install `libpq-dev`:
    ```bash
    sudo apt-get install libpq-dev
    ```
 
 ---
 
-### 21. Context type conversion errors between Python and Rust
+### 21. Context type errors between Python and Rust
 
 **Symptom:**
 
-```python
-RuntimeError: Failed to convert Python object to Rust type: 'dict' object cannot be converted to 'String'
-```
-
-or
+Setting a context value raises an error, or a task fails with:
 
 ```
-Context error in task py_task: Serialization error: ...
+Context error in task py_task: ...
 ```
 
 **Cause:**
 
-The Python-Rust boundary uses `pythonize` (PyO3 + serde) for type conversion. Python types must map cleanly to JSON-compatible Rust types:
+The Python bindings change values with `pythonize` (PyO3 and serde). A value
+must map to JSON:
 
 | Python | Rust/JSON |
 |--------|-----------|
@@ -1005,29 +812,23 @@ The Python-Rust boundary uses `pythonize` (PyO3 + serde) for type conversion. Py
 | `dict` | `Object` |
 | `list` | `Array` |
 
-Types that fail: `datetime` (not JSON-native), `bytes` (use base64), custom classes without `__dict__`.
+`datetime`, `bytes` and custom classes do not map.
 
 **Solution:**
 
-1. **Convert Python objects to JSON-friendly types before passing to context:**
+1. Change the value to a JSON type before you set it:
    ```python
-   import json
+   import base64
    from datetime import datetime
 
-   # Convert datetime to ISO string
    ctx["timestamp"] = datetime.now().isoformat()
-
-   # Convert bytes to base64
-   import base64
    ctx["data"] = base64.b64encode(raw_bytes).decode("utf-8")
    ```
-
-2. **For custom classes**, convert to dict:
+2. Change a custom class to a dict:
    ```python
-   ctx["my_obj"] = vars(my_object)  # or my_object.__dict__
+   ctx["my_obj"] = vars(my_object)
    ```
-
-3. **Avoid numpy arrays** — convert to lists first:
+3. Change a numpy array to a list:
    ```python
    ctx["array"] = my_numpy_array.tolist()
    ```
@@ -1036,151 +837,137 @@ Types that fail: `datetime` (not JSON-native), `bytes` (use base64), custom clas
 
 ## Performance
 
-### 22. Slow task scheduling — polling interval tuning
+### 22. Tasks start slowly
 
 **Symptom:**
 
-Tasks appear ready but take a long time (multiple seconds) to begin execution. There is visible latency between task completion and the next task starting.
+Ready tasks wait some seconds before they start. There is a delay between
+the end of one task and the start of the next.
 
 **Cause:**
 
-The scheduler polls for ready tasks at a fixed interval. The default `scheduler_poll_interval` is 100ms, which should be sufficient for most workloads. However:
-- If you overrode it to a larger value, scheduling latency increases.
-- High database query latency can make each poll cycle slow.
-- Too many concurrent pipelines competing for poll cycles.
+The scheduler polls for ready tasks at `scheduler_poll_interval` (default
+100 milliseconds). The delay grows when:
+
+- The interval has a larger value.
+- Each database query is slow.
 
 **Solution:**
 
-1. **Check and tune the poll interval:**
+1. Check the poll interval. The minimum is 10 milliseconds.
    ```rust
    let config = DefaultRunnerConfig::builder()
-       .scheduler_poll_interval(Duration::from_millis(50))  // Faster polling (min 10ms)
+       .scheduler_poll_interval(Duration::from_millis(50))
        .build()?;
    ```
-
-2. **Monitor database query time.** If each poll takes >50ms, the bottleneck is the database:
+2. Measure the query time. If each poll takes more than 50 milliseconds, the
+   database is the bottleneck:
    ```bash
    RUST_LOG=cloacina::execution_planner=trace cargo run
    ```
-
-3. **Ensure database indexes exist** on `task_executions.status` and `task_executions.pipeline_id`. Migrations create these, but verify:
+3. Make sure that the indexes of `task_executions` exist. The migrations make
+   them.
    ```sql
    SELECT indexname FROM pg_indexes WHERE tablename = 'task_executions';
    ```
-
-4. **For trigger-based scheduling**, the base poll interval is separate (default 1s):
+4. Trigger polls have their own base interval (default 1 second):
    ```rust
    .trigger_base_poll_interval(Duration::from_millis(500))
    ```
 
 ---
 
-### 23. High memory usage — large contexts being cloned
+### 23. High memory use from large contexts
 
 **Symptom:**
 
-Runner memory grows continuously as workflows execute. Each active pipeline consumes significantly more memory than expected.
+The memory of the runner grows while workflows run.
 
 **Cause:**
 
-The `Context<serde_json::Value>` is cloned for each task execution and stored with checkpoint state. If tasks insert large payloads (multi-MB JSON objects, encoded files), memory usage scales with: `context_size * active_tasks * retry_attempts`.
+The runner copies the context for each task. Large values in the context
+(JSON objects of many megabytes, encoded files) use memory for each task
+that runs.
 
 **Solution:**
 
-1. **Keep context payloads small.** Store large data externally (S3, filesystem) and keep only references in context:
+1. Keep the context small. Put large data in external storage, and keep only
+   a reference in the context:
    ```rust
-   // Instead of:
-   ctx.insert("huge_dataframe", large_json)?;
-
-   // Do:
-   ctx.insert("dataframe_path", "/tmp/output/frame_001.parquet")?;
+   context.insert("dataframe_path", serde_json::json!("/data/output/frame_001.parquet"))?;
    ```
-
-2. **Clean up intermediate results** in downstream tasks:
+2. Remove large values that the later tasks do not need:
    ```rust
-   // Remove large intermediate values no longer needed
-   ctx.remove("intermediate_result");
+   context.remove("intermediate_result");
    ```
-
-3. **Monitor per-pipeline memory** via structured logging and metrics.
-
-4. **Reduce max concurrent tasks** if memory is constrained:
+3. Watch the context size. The runner writes a warning for a context over
+   `context_warn_bytes` (default 1 MiB). It fails a context over
+   `context_max_bytes` (default 16 MiB).
+4. If memory is low, run fewer tasks at the same time:
    ```rust
-   .max_concurrent_tasks(2)  // Fewer concurrent pipelines = less memory
+   .max_concurrent_tasks(2)
    ```
 
 ---
 
-### 24. A cron schedule runs old fire times for a long time after downtime
+### 24. A cron schedule runs old fire times after downtime
 
 **Symptom:**
 
-After the runner restarts from extended downtime, one schedule runs again and again, each run for an older fire time, and its newest fire time does not run until the old ones are done. `cloacina_schedule_lag_seconds` is high and falls slowly.
+After a long downtime, one schedule runs again and again. Each run is for an
+older fire time. The newest fire time runs only after the old ones.
+`cloacina_schedule_lag_seconds` is high and goes down slowly.
 
 **Cause:**
 
-The schedule has `catchup_policy = "run_all"`. It runs each fire time it missed, oldest first, one run at a time, and no fire time is dropped. The default policy is `"skip"`, so a schedule does this only when it was declared with `run_all`.
+The schedule has `catchup_policy = "run_all"`. It runs each fire time that it
+missed, oldest first, one run at a time. It drops no fire time. The default
+policy is `"skip"`.
 
 **Solution:**
 
-1. **If the old fire times have no value**, declare the schedule with `skip` (the trigger attribute `catchup`, or `catchup_policy` on an instance). To drop a backlog that is already there, set `last_run_at` of the schedule row to now.
-
-2. **If they must run**, let the backlog drain. Each run gets the interval of its fire time in `interval_start` and `interval_end`.
-
-3. `cron_max_catchup_executions` does not shorten the backlog. It is how many missed fire times the scheduler reads per pass.
+1. If the old fire times have no value, declare the schedule with `skip`.
+   Use the trigger attribute `catchup`, or `catchup_policy` on an instance.
+   To drop a backlog that exists, set `last_run_at` of the schedule row to
+   now.
+2. If the old fire times must run, let the backlog drain. Each run gets the
+   interval of its fire time in `interval_start` and `interval_end`.
+3. `cron_max_catchup_executions` does not make the backlog shorter. It is the
+   number of missed fire times that the scheduler reads in one pass.
 
 ---
 
-## CI/Development
+## CI and development
 
-### 25. Pre-commit hook failures — formatting, license headers
+### 25. Pre-commit hooks fail
 
 **Symptom:**
 
-```
-error: formatting check failed
-  Diff in src/my_file.rs
-```
-
-or
-
-```
-error: missing license header in src/new_file.rs
-```
-
-Commits are rejected by pre-commit hooks.
+The pre-commit hooks refuse a commit.
 
 **Cause:**
 
-The repository enforces:
-- `cargo fmt` formatting on all Rust files.
-- Apache 2.0 license headers on all source files.
-- Clippy lint checks.
+The hooks of `.pre-commit-config.yaml` include:
+
+- `fmt` and `cargo-check` on Rust files.
+- `insert-license`: the Apache 2.0 license header on each `.rs` file.
+- `cargo-machete`, `ruff`, `yamllint`, `codespell` and whitespace checks.
 
 **Solution:**
 
-1. **Fix formatting:**
+1. Format the code:
    ```bash
    cargo fmt --all
    ```
-
-2. **Add license headers.** Every `.rs` file must start with:
-   ```rust
-   /*
-    *  Copyright 2025-2026 Colliery Software
-    *
-    *  Licensed under the Apache License, Version 2.0 (the "License");
-    *  ...
-    */
-   ```
-
-3. **Run the full check locally before committing:**
+2. Add the license header of `LICENSE-HEADER.txt` to each new `.rs` file.
+   The `insert-license` hook adds it when it is missing. Then stage the file
+   again.
+3. Run the lint suite before you commit:
    ```bash
    angreal lint all
    ```
-   (For the fuller pre-push loop, `angreal ci fast` runs lint + unit tests without Docker.)
-
-4. **For Clippy failures**, fix warnings or add targeted allow attributes:
+   `angreal ci fast` runs the lint suite and the unit tests, with no Docker.
+4. For a Clippy warning, correct the code, or add a specific allow attribute:
    ```rust
    #[allow(clippy::too_many_arguments)]
    fn complex_function(...) { }
@@ -1188,43 +975,35 @@ The repository enforces:
 
 ---
 
-### 26. Tutorial/example compilation failures after API changes
+### 26. Tutorials or examples do not compile after an API change
 
 **Symptom:**
 
 ```
-error[E0599]: no method named `old_method` found for struct `Runner`
+error[E0599]: no method named `old_method` found for struct `...`
 ```
-
-Tutorials or examples fail to compile after pulling recent changes.
 
 **Cause:**
 
-API changes in the core crates may not be reflected in the tutorial and example code immediately. The CI runs example tests, but there can be drift between development branches.
+An API changed in the engine crates, and the example code is not updated
+yet.
 
 **Solution:**
 
-1. **Check the latest API** in the reference documentation or by reading the relevant source:
+1. Read the current API in the reference pages, or in the source:
    ```bash
    cargo doc --open -p cloacina
    ```
-
-2. **Run the tutorial demos** to identify all breakages:
+2. Run the tutorial demos to find each break:
    ```bash
    angreal demos tutorials rust 01
    angreal demos tutorials python 01
    ```
-
-3. **Common API migration patterns:**
-   - Method renamed: Check the changelog or grep for the old name to find the replacement.
-   - New required parameter: Look at `DefaultRunnerConfig::builder()` for new fields with defaults.
-   - Type moved to new module: Use `cargo doc` to find the new location.
-
-4. **CI retry logic** exists for flaky tutorial tests. If a test fails intermittently but passes on retry, it is likely a timing issue rather than an API change.
+3. Read `CHANGELOG.md` for renamed methods and moved types.
 
 ---
 
-### 27. Docker services not starting — port conflicts
+### 27. Docker services do not start: port in use
 
 **Symptom:**
 
@@ -1232,15 +1011,13 @@ API changes in the core crates may not be reflected in the tutorial and example 
 Error starting userland proxy: listen tcp4 0.0.0.0:5432: bind: address already in use
 ```
 
-Docker Compose fails to start required services (PostgreSQL, Kafka, etc.).
-
 **Cause:**
 
-Another process (often a local PostgreSQL or Kafka installation) is already bound to the required port.
+Another process, often a local PostgreSQL or Kafka, uses the port.
 
 **Solution:**
 
-1. **Check what is using the port:**
+1. Find the process on the port:
    ```bash
    # Linux
    ss -tlnp | grep 5432
@@ -1248,196 +1025,290 @@ Another process (often a local PostgreSQL or Kafka installation) is already boun
    # macOS
    lsof -i :5432
    ```
-
-2. **Stop the conflicting service:**
-   ```bash
-   # Stop local PostgreSQL
-   brew services stop postgresql  # macOS
-   sudo systemctl stop postgresql  # Linux
-   ```
-
-3. **Or remap ports** in `docker-compose.yml`:
+2. Stop the local service, or map the container to another host port in the
+   compose file:
    ```yaml
    services:
      postgres:
        ports:
-         - "5433:5432"  # Use 5433 externally
+         - "5433:5432"
    ```
-   Then update your `DATABASE_URL`:
+   Then change the database URL:
    ```bash
    export DATABASE_URL="postgresql://user:pass@localhost:5433/cloacina"
    ```
-   Note: the repo's own dev stack (`.angreal/docker-compose.yaml`) already does this — its Postgres publishes on host port **15432** precisely to avoid colliding with a local Postgres on 5432; harness and test `DATABASE_URL`s use `localhost:15432`.
-
-4. **For CI environments**, ensure the service startup order is correct and previous containers are cleaned up:
-   ```bash
-   docker compose down -v && docker compose up -d
-   ```
+3. The development stack of the repository (`.angreal/docker-compose.yaml`)
+   publishes PostgreSQL on host port 15432, to prevent this conflict. The
+   harness and the tests use `localhost:15432`.
 
 ---
 
-## Service Mode
+## Service
 
-### 28. Rust package uploads stay "pending" forever
+### 28. Package uploads stay pending
 
 **Symptom:**
 
-You upload a Rust `.cloacina` package (`cloacinactl package upload` or `POST /v1/tenants/{t}/workflows`), the upload succeeds, but the workflow never becomes executable. `cloacinactl workflow list` never shows it, and the package row stays at `build_status = "pending"` indefinitely.
+You upload a `.cloacina` package (`cloacinactl package upload` or
+`POST /v1/tenants/{tenant_id}/workflows`). The upload succeeds, but the
+workflow does not become available. `cloacinactl workflow list` does not show
+it, and the package row stays at `build_status = 'pending'`.
 
 **Cause:**
 
-A `.cloacina` archive contains **source**, not a compiled library. Rust packages must be compiled by a running `cloacina-compiler` service, which polls the same database for `build_status = pending` rows. Without a compiler, nothing ever transitions the row — and the server emits no warning about the missing compiler.
+A new package starts as `pending`. A compiler (`cloacina-compiler`) must
+build it: it compiles a Rust package, and it vendors the dependencies of a
+Python package. The compiler polls the database for `pending` rows. With no
+compiler, the row does not change, and the server gives no warning. An upload
+with the same content as a package that already built starts as `success`.
 
 **Solution:**
 
-1. **Run a compiler service** against the same database:
+1. Run a compiler on the same database:
    ```bash
    cloacinactl compiler start --database-url "$DATABASE_URL"
    ```
-   (The Helm chart's `compiler.enabled` defaults to **false** — enable it, or uploads stay pending.)
-
-2. **Check compiler health and backlog:**
+   In the Helm chart, `compiler.enabled` is `false` by default. Set it to
+   `true`.
+2. Check the health and the queue of the compiler:
    ```bash
-   cloacinactl compiler status        # probes [compiler].local_addr
+   cloacinactl compiler status
    ```
-   Admins can also hit `GET /v1/compiler/status` on the server for `{status, pending, building, seconds_since_heartbeat, ...}`.
-
-3. **Python packages are unaffected** — the server installs the Python runtime itself and loads them without a compiler.
+   This command reads `[compiler].local_addr` of the configuration file. An
+   admin can also call `GET /v1/compiler/status` on the server.
 
 ---
 
-### 29. `default_executor=fleet` with no matching agents — silent non-execution
+### 29. The fleet executor runs nothing
 
 **Symptom:**
 
-The server runs with the fleet executor (the default, or `--default-executor fleet`), workflows accept executions, but nothing ever runs. Executions sit in Pending/Running with no task progress and no errors.
+The server uses the fleet executor (the default). Executions start, but no
+task runs. Executions stay `Pending` or `Running` with no error.
 
 **Cause:**
 
-The fleet executor dispatches **only to live agents registered under the same tenant** as the work. A tenant with zero registered agents gets no execution — work waits (and eventually times out) rather than failing fast. Note that `public` is a real tenant: work in the `public` tenant needs agents whose API key is scoped to `public` specifically; an agent keyed to another tenant (or a tenant-less key) serves nothing.
+The fleet executor dispatches only to live agents of the tenant of the work.
+If a tenant has no agent, its work waits. `public` is a tenant too: its work
+needs agents with an API key of `public`. An agent with the key of another
+tenant, or with no tenant, does not run it.
 
 **Solution:**
 
-1. **Check the roster** (admin): `GET /v1/agents` — confirm at least one live agent exists for the tenant in question.
-2. **Start an agent with a key scoped to that tenant:**
+1. As an admin, read the agent list: `GET /v1/agents`. Make sure that a live
+   agent of the tenant exists.
+2. Start an agent with an API key of that tenant:
    ```bash
-   cloacina-agent --server http://localhost:8080 --api-key <tenant-scoped-key>
+   cloacina-agent --server http://localhost:8080 --api-key <tenant-api-key>
    ```
-3. **Or run tasks in the server process**, on a server whose every tenant is trusted as much as the server: start it with `--single-trust`. Tenant code then runs in the server process (see [Tenant code and the server process](../../explanation/service/security-model/#tenant-code-and-the-server-process)).
+3. If each tenant of the server has the same trust as the server, start the
+   server with `--single-trust`. The tasks then run in the server process.
+   See [Tenant code and the server process](../../explanation/service/security-model/#tenant-code-and-the-server-process).
 
 ---
 
-### Server does not start: `--default-executor 'default' needs --single-trust`
+### 30. The server does not start: --default-executor 'default' needs --single-trust
 
-**Cause:** the in-process executor runs tenant tasks in the server process. Without single trust the server runs no tenant code (CLOACINA-T-1075).
+**Cause:**
 
-**Solution:** leave `--default-executor` unset, or set it to `fleet`, and run agents for each tenant. On a server whose every tenant is trusted as much as the server, add `--single-trust` (`CLOACINA_SINGLE_TRUST=true`, chart `server.singleTrust=true`).
+The in-process executor runs tenant tasks in the server process. Without
+single trust, the server runs no tenant code.
 
-### A workflow is not loaded: `not_loaded_reason`, or `build_error` says "is refused"
+**Solution:**
 
-**Cause:** without single trust the server loads a package from the metadata document its compiler stored. `not_loaded_reason` on the workflow detail says the document is not there yet (the compiler describes the package on its next pass) or could not be written. `build_status` `failed` with "is refused" in `build_error` names what the package uses that would run its code in the server: a stream accumulator on a native provider, a Python stream accumulator, or a polling accumulator in a Rust package (which has no poll code in a package). A package described by an earlier compiler is refused by that document's stricter rule: any bundled native provider, and any Python reactor, graph or accumulator. A refusal for a poll trigger comes from a server of the release before CLOACINA-T-1077, and one for a Python polling accumulator from a server of the release before CLOACINA-T-1156; both now poll on agents. Upload a new version to load such a package.
-
-**Solution:** for `not_loaded_reason`, check that the tenant's compiler runs, and is of the server's version. For a refusal, remove what the reason names, or run the server with `--single-trust`, and publish a new version of the package. For a refusal by an earlier compiler's document, upgrade the compiler and publish a new version. A package refused for its poll trigger or its Python polling accumulator loads once a new version is published.
-
-### A poll trigger does not fire: `last_poll_error` on the trigger
-
-**Cause:** on a server without single trust each poll runs on an agent of the trigger's tenant (CLOACINA-T-1077). `last_poll_error` in `GET /v1/tenants/{t}/triggers` says why the last poll gave no answer: the tenant has no live agent; its agents are of a release before poll packets (they do not register `job:poll`); every agent is full; no answer within `--fleet-poll-timeout-s` plus 10 s; the agent refused the poll; or the trigger returned an error. Nothing fires for such a poll.
-
-**Solution:** run an agent of the tenant, of this release. With an actuator the fleet loop keeps one for a tenant with a poll trigger; with self-registering agents keep one running. A poll that runs past its limit: make the poll faster, or raise `--fleet-poll-timeout-s`. `cloacina_fleet_polls_missed_total{reason}` counts the missed polls by reason.
-
-### A Python polling accumulator emits nothing on a server
-
-**Cause:** on a server without single trust its poll function runs on an agent of the tenant (CLOACINA-T-1156). A poll with no answer emits nothing that interval; the server logs `polling accumulator: no value this interval` with the reason: the tenant has no live agent; its agents are of a release before polls of polling accumulators (they do not register `job:accumulator_poll`); every agent is full; no answer within `--fleet-poll-timeout-s` plus 10 s; the agent refused the poll; the poll function raised or returned a value that is not JSON. A server with no agent fleet logs `polling accumulator not polled`. A poll function that returns `None` is no change, and emits nothing too.
-
-**Solution:** run an agent of the tenant, of this release. With an actuator the fleet loop keeps one for a tenant with a loaded polling accumulator (CLOACINA-T-1164); with self-registering agents keep one running. `cloacina_accumulator_polls_total{outcome}` shows what the accumulator gets: `emit`, `skip`, `missed`, `in_flight`.
+- Do not set `--default-executor`, or set it to `fleet`, and run agents for
+  each tenant.
+- If each tenant has the same trust as the server, add `--single-trust`
+  (`CLOACINA_SINGLE_TRUST=true`, chart value `server.singleTrust=true`).
 
 ---
 
-### 30. Pagination: `total` is the page size, not the collection count
+### 31. A workflow is not loaded: not_loaded_reason, or "is refused"
+
+**Cause:**
+
+Without single trust, the server loads a package from the metadata document
+that its compiler stored.
+
+- `not_loaded_reason` on the workflow detail tells why the server did not
+  load it. The document is not there yet (the compiler describes the package
+  on its next pass), or the compiler could not write it.
+- `build_status` `failed` with "is refused" in `build_error` names what the
+  package uses that runs its code in the server. This is a stream
+  accumulator on a native provider, a Python stream accumulator, or a polling
+  accumulator in a Rust package.
+- A package that an earlier compiler described has the stricter rule of that
+  document. It is refused for each bundled native provider, and for each
+  Python reactor, graph or accumulator.
+- A refusal for a poll trigger comes from a server of a release before
+  CLOACINA-T-1077. A refusal for a Python polling accumulator comes from a
+  server of a release before CLOACINA-T-1156. Both now poll on agents.
+
+**Solution:**
+
+1. For `not_loaded_reason`, make sure that the compiler of the tenant runs,
+   with the version of the server.
+2. For a refusal, remove what the reason names, or run the server with
+   `--single-trust`. Then publish a new version of the package.
+3. For a refusal from the document of an earlier compiler, upgrade the
+   compiler and publish a new version.
+4. For a package refused for its poll trigger or its Python polling
+   accumulator, publish a new version.
+
+---
+
+### 32. A poll trigger does not fire: last_poll_error
+
+**Cause:**
+
+On a server without single trust, each poll runs on an agent of the tenant of
+the trigger. `last_poll_error` in `GET /v1/tenants/{tenant_id}/triggers` tells
+why the last poll gave no answer:
+
+- The tenant has no live agent.
+- Its agents are of a release before poll packets (they do not register
+  `job:poll`).
+- Each agent is full.
+- No answer came within `--fleet-poll-timeout-s` plus 10 seconds.
+- The agent refused the poll.
+- The trigger returned an error.
+
+Such a poll fires nothing.
+
+**Solution:**
+
+1. Run an agent of the tenant, of this release. With an actuator, the fleet
+   loop keeps one agent for a tenant with a poll trigger. With agents that
+   register themselves, keep one agent running.
+2. If a poll runs past its limit, make the poll faster, or increase
+   `--fleet-poll-timeout-s`.
+3. `cloacina_fleet_polls_missed_total{reason}` counts the missed polls by
+   reason.
+
+---
+
+### 33. A Python polling accumulator sends nothing
+
+**Cause:**
+
+On a server without single trust, the poll function runs on an agent of the
+tenant. A poll with no answer sends nothing for that interval. The server
+logs `polling accumulator: no value this interval` with the reason:
+
+- The tenant has no live agent.
+- Its agents are of a release before accumulator polls (they do not register
+  `job:accumulator_poll`).
+- Each agent is full.
+- No answer came within `--fleet-poll-timeout-s` plus 10 seconds.
+- The agent refused the poll.
+- The poll function raised an error, or returned a value that is not JSON.
+
+A server with no agent fleet logs `polling accumulator not polled`. If the
+poll function returns `None`, there is no change, and it sends nothing.
+
+**Solution:**
+
+1. Run an agent of the tenant, of this release. With an actuator, the fleet
+   loop keeps one agent for a tenant with a loaded polling accumulator. With
+   agents that register themselves, keep one agent running.
+2. `cloacina_accumulator_polls_total{outcome}` shows the result of each
+   poll: `emit`, `skip`, `missed`, `in_flight`.
+
+---
+
+### 34. Pagination: total is the page size
 
 **Symptom:**
 
-A script pages through `GET /v1/tenants/{t}/executions` (or any list endpoint) using `total` to decide when to stop, and terminates after the first page — or loops forever.
+A script pages through `GET /v1/tenants/{tenant_id}/executions` (or another
+list endpoint) and uses `total` to stop. It stops after the first page, or it
+does not stop.
 
 **Cause:**
 
-List envelopes are `{"items": [...], "total": N}`, but `total` is set to the **size of the returned page**, not the table count. You cannot infer "more pages exist" from it.
+A list envelope is `{"items": [...], "total": N}`. `total` is the number of
+items on the returned page, not the number of rows of the table.
 
 **Solution:**
 
-Page with `limit`/`offset` and stop when a page comes back with fewer than `limit` items:
+Page with `limit` and `offset`. Stop when a page has fewer items than
+`limit`:
 
 ```bash
-# Stop when items.length < limit
 cloacinactl execution list --limit 50 --offset 0
 cloacinactl execution list --limit 50 --offset 50
 ```
 
 ---
 
-### 31. Broken `config.toml` silently ignored
+### 35. cloacinactl ignores a changed config.toml
 
 **Symptom:**
 
-You edited `~/.cloacina/config.toml` (added a profile, set a key), but cloacinactl behaves as if the file doesn't exist — typically failing with "no server configured" despite a `default_profile` being set.
+You changed `~/.cloacina/config.toml` (for example, you added a profile), but
+`cloacinactl` works as if the file is not there. For example, it fails with
+`no server configured` although `default_profile` is set.
 
 **Cause:**
 
-The config schema is `deny_unknown_fields`, so a single unknown or misspelled key rejects the **whole file** — and the loader treats a parse failure as "no config": it logs a `warn!` and falls back to defaults instead of erroring. Because most client commands don't initialize tracing, that warning is never printed.
+The configuration schema refuses unknown fields. One unknown or misspelled
+key makes the whole file fail to parse. The loader then writes a warning and
+uses the defaults. Most client commands do not start logging, so you do not
+see the warning.
 
 **Solution:**
 
-1. **Re-check the file against the schema** in the [CLI Reference](../cli/) — every key must be known; check section names (`[daemon]`, `[compiler]`, `[watch]`, `[server]`, `[profiles.<name>]`).
-2. **Run with `-v`** so the parse warning is actually emitted:
+1. Check each key of the file against the [CLI Reference](../cli/). The
+   sections are `[daemon]`, `[compiler]`, `[watch]`, `[server]` and
+   `[profiles.<name>]`.
+2. Run the command with `-v`, to see the parse warning:
    ```bash
    cloacinactl -v status
    ```
-3. **Prefer `cloacinactl config set` / `config profile set`** over hand-editing — they write only known keys.
+3. Use `cloacinactl config set` and `cloacinactl config profile set`. They
+   write only known keys.
 
 ---
 
-## Quick Reference: Error to Solution
+## Quick reference: error to solution
 
-| Error Message | Section |
+| Error message | Section |
 |---|---|
-| `Database error: database is locked` | [#2 SQLite concurrent access](#2-database-is-locked-with-sqlite-concurrent-access) |
-| `Connection pool error: Pool::get() timed out` | [#3 Connection pool exhausted](#3-connection-pool-exhausted) |
+| `database is locked` | [#2 SQLite](#2-database-is-locked-with-sqlite) |
+| `Connection pool error: ...` | [#3 Connection pool](#3-all-connections-of-the-pool-are-in-use) |
 | `Workflow not found: X` | [#5 Workflow not found](#5-workflow-not-found-after-registration) |
-| `Task timeout: X exceeded Ys` | [#8 Task timeout](#8-task-timeout-exceeded--causes-and-tuning) |
-| `Pipeline timeout after Xs` | [#8 Task timeout](#8-task-timeout-exceeded--causes-and-tuning) |
-| `Serialization error: ...` | [#7 Context serialization](#7-context-serialization-failures-non-json-types) |
-| `Circular dependency detected` | [#9 Deadlocked workflows](#9-deadlocked-workflows-runtime-circular-dependencies) |
-| `missing input: source 'X' not found in cache` | [#12 Accumulator not receiving](#12-accumulator-not-receiving-events--channel-closed) |
-| `Package already exists: X vY` | [#18 Package version conflicts](#18-package-version-conflicts--same-nameversion-already-registered) |
-| `Segmentation fault` on Python import | [#19 SIGSEGV on import](#19-importerror--sigsegv-on-import--python-version-mismatch-rpath-issues) |
-| `Backend not available` | [#20 Missing feature flags](#20-backend-not-available--missing-feature-flags-in-wheel) |
-| `schema "X" does not exist` | [#13 First-time tenant setup](#13-schema-does-not-exist--first-time-setup) |
-| `No bin target available` | [#16 Library vs binary crates](#16-no-bin-target-available-for-cargo-run--library-vs-binary-crates) |
-| Rust upload stuck at `build_status = pending` | [#28 No compiler service](#28-rust-package-uploads-stay-pending-forever) |
-| Fleet executor runs nothing | [#29 No same-tenant agents](#29-default_executorfleet-with-no-matching-agents--silent-non-execution) |
-| Pagination stops early / loops | [#30 `total` is page size](#30-pagination-total-is-the-page-size-not-the-collection-count) |
-| Edited config.toml has no effect | [#31 Broken config silently ignored](#31-broken-configtoml-silently-ignored) |
+| `Task timeout: X exceeded Ys` | [#8 Timeouts](#8-task-timeout-or-workflow-timeout) |
+| `Workflow timeout after Xs` | [#8 Timeouts](#8-task-timeout-or-workflow-timeout) |
+| `Serialization error: ...` | [#7 Context serialization](#7-context-serialization-errors) |
+| `Circular dependency detected` | [#9 No progress](#9-a-workflow-does-not-progress) |
+| `missing input: source 'X' not found in cache` | [#12 Source not in cache](#12-a-source-is-not-in-the-cache) |
+| `Package already exists: X vY` | [#18 Package already exists](#18-package-already-exists) |
+| `Segmentation fault` when you import cloaca | [#19 SIGSEGV on import](#19-importerror-or-sigsegv-when-you-import-cloaca) |
+| `Unable to detect database backend from URL` | [#20 Backend features](#20-the-wheel-does-not-support-a-database-url) |
+| `schema "X" does not exist` | [#13 Tenant schema](#13-schema-does-not-exist) |
+| `a bin target must be available` | [#16 Library crates](#16-a-bin-target-must-be-available-for-cargo-run) |
+| Upload stays at `build_status = 'pending'` | [#28 No compiler](#28-package-uploads-stay-pending) |
+| The fleet executor runs nothing | [#29 No agents of the tenant](#29-the-fleet-executor-runs-nothing) |
+| Pagination stops early or does not stop | [#34 `total` is the page size](#34-pagination-total-is-the-page-size) |
+| A changed config.toml has no effect | [#35 Config ignored](#35-cloacinactl-ignores-a-changed-configtoml) |
 
 ---
 
-## Getting More Help
+## More help
 
-If your issue is not covered here:
+If this page does not cover your problem:
 
-1. **Enable verbose logging:**
+1. Turn on verbose logs:
    ```bash
    RUST_LOG=cloacina=debug,cloacina::executor=trace cargo run
    ```
-
-2. **Check the error type hierarchy** in `crates/cloacina/src/error.rs` for the full set of structured errors.
-
-3. **Search existing issues** on the GitHub repository.
-
-4. **For SIGSEGV crashes**, run under a debugger or sanitizer:
+2. Read the error types in `crates/cloacina/src/error.rs`.
+3. Search the issues of the GitHub repository.
+4. For a SIGSEGV, run the program in a debugger or with a sanitizer:
    ```bash
-   # Address sanitizer (nightly only)
+   # AddressSanitizer (nightly only)
    RUSTFLAGS="-Z sanitizer=address" cargo +nightly test
 
-   # Under GDB
+   # In GDB
    gdb --args cargo test my_failing_test
    ```

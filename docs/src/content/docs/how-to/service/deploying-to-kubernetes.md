@@ -5,206 +5,238 @@ sidebar:
   order: 57
 ---
 
-The official Helm chart for `cloacina-server` is published as an OCI
-artifact to `ghcr.io/colliery-io/charts/cloacina-server`. This
-page covers install, configuration, and upgrade. The chart of the
-execution agents is published next to it, at
-`ghcr.io/colliery-io/charts/cloacina-agent`, with the same version.
+The release workflow publishes the official Helm chart of `cloacina-server` as
+an OCI artifact at `ghcr.io/colliery-io/charts/cloacina-server`. The chart of
+the agents is at `ghcr.io/colliery-io/charts/cloacina-agent`. Both charts have
+the version of the release. This page tells you how to install, configure and
+upgrade the server chart. The examples use `X.Y.Z` for the release version.
 
 ## Prerequisites
 
-- Kubernetes 1.27+
-- `kubectl` and `helm` 3.8+ (OCI support)
-- A reachable Postgres instance (managed RDS / Cloud SQL / etc., or use the bundled subchart for demos)
+- `kubectl`, and `helm` 3.8 or later (for OCI support).
+- A PostgreSQL server that the cluster can reach (a managed service, or the
+  bundled subchart for demonstrations).
 
-## Quick install
+## Install
 
-### Bring-your-own Postgres (recommended)
+Use one of the three procedures below. The chart fails if you choose none of
+them, or more than one.
+
+### Your own PostgreSQL (recommended)
 
 ```sh
 helm install cloacina \
   oci://ghcr.io/colliery-io/charts/cloacina-server \
-  --version 0.1.0 \
+  --version X.Y.Z \
   --set database.url=postgres://cloacina:cloacina@postgres.svc:5432/cloacina \
   --set fleet.actuator=kubernetes
 ```
 
-### With a `DATABASE_URL` Secret
+### A Secret with `DATABASE_URL`
+
+1. Create the Secret:
+
+   ```sh
+   kubectl create secret generic cloacina-db \
+     --from-literal=DATABASE_URL=postgres://cloacina:s3cr3t@postgres.svc:5432/cloacina
+   ```
+
+2. Install the chart:
+
+   ```sh
+   helm install cloacina \
+     oci://ghcr.io/colliery-io/charts/cloacina-server \
+     --version X.Y.Z \
+     --set databaseUrlSecretRef.name=cloacina-db \
+     --set fleet.actuator=kubernetes
+   ```
+
+### Bundled PostgreSQL (demonstration or development)
+
+:::caution
+Do not use the bundled PostgreSQL in production. The Helm values hold its
+credentials. Nothing backs up its PVC unless you run the backup yourself.
+:::
 
 ```sh
-kubectl create secret generic cloacina-db \
-  --from-literal=DATABASE_URL=postgres://cloacina:s3cr3t@postgres.svc:5432/cloacina
-
 helm install cloacina \
   oci://ghcr.io/colliery-io/charts/cloacina-server \
-  --version 0.1.0 \
-  --set databaseUrlSecretRef.name=cloacina-db \
-  --set fleet.actuator=kubernetes
-```
-
-### Bundled Postgres (demo / dev)
-
-```sh
-helm install cloacina \
-  oci://ghcr.io/colliery-io/charts/cloacina-server \
-  --version 0.1.0 \
+  --version X.Y.Z \
   --set postgresql.enabled=true \
   --set postgresql.auth.password=$(openssl rand -hex 16) \
   --set fleet.actuator=kubernetes
 ```
 
-This enables the bundled **in-tree** `postgresql` subchart — a Service + PVC around the official `docker.io/library/postgres` image (it replaced the Bitnami chart). **Don't use this in
-production** — the credentials are exposed via Helm values, and the
-PVC isn't backed up by anything you don't run yourself.
-
-The chart fails fast if you don't pick exactly one of these three paths.
+This turns on the `postgresql` subchart of the chart: a Deployment, a Service
+and a PVC for the official `docker.io/library/postgres` image.
 
 ## Where tenant tasks run
 
-The server runs no tenant code in its own process (see the
-[security model](../../../explanation/service/security-model/#tenant-code-and-the-server-process)):
-it loads each package from the metadata document its compiler stored and
-sends every task to an agent of the tenant. The chart fails at render unless
-the install says where the agents come from:
+The server runs no tenant code in its own process. It loads each package from
+the metadata document that its compiler stored, and it sends each task to an
+agent of the tenant. See the
+[security model](../../../explanation/service/security-model/#tenant-code-and-the-server-process).
+The chart fails at render unless you say where the agents come from:
 
 | Value | Agents | What runs in the server |
 |---|---|---|
-| `fleet.actuator=kubernetes` | the server makes them, in each tenant's namespace ([below](#fleet-actuator-kubernetes--rbac)) | no tenant code |
-| `fleet.externalAgents=true` | you run them, for example with the `cloacina-agent` chart ([Deploy an execution-agent fleet](../deploy-an-execution-agent-fleet/)) | no tenant code |
-| `server.singleTrust=true` | none needed | every tenant's packages are loaded and their tasks run in the server process |
+| `fleet.actuator=kubernetes` | the server makes them, in the namespace of each tenant ([below](#fleet-actuator-kubernetes--rbac)) | no tenant code |
+| `fleet.externalAgents=true` | you run them, for example with the `cloacina-agent` chart ([Deploy an agent fleet](../deploy-an-execution-agent-fleet/)) | no tenant code |
+| `server.singleTrust=true` | none | the packages of all tenants load in the server process, and their tasks run there |
 
-With `fleet.actuator=kubernetes` or `fleet.externalAgents=true` a task waits
-until an agent of its tenant can take it. A poll trigger's polls run on an
-agent of its tenant too: with `fleet.actuator=kubernetes` a tenant with a poll
-trigger keeps one agent; with `fleet.externalAgents=true` keep one agent of
-each such tenant running ([Poll triggers on agents](../../../explanation/service/execution-agent-fleet/#poll-triggers-on-agents)).
-A Python polling accumulator's poll function runs on an agent of its tenant
-as well, and a tenant with one keeps one agent in the same way ([Polling accumulators on agents](../../../explanation/service/execution-agent-fleet/#polling-accumulators-on-agents)).
-A package that uses a stream accumulator on a native provider, a Python
-stream accumulator, or a polling accumulator in a Rust package does not load:
-its `build_status` is `failed` and `build_error` names what it uses. Python
-reactors and graphs with other accumulators load, and their firings run on
-agents. A native provider that only a constructor-node task uses loads: the
-task runs on an agent.
+With `fleet.actuator=kubernetes` or `fleet.externalAgents=true`, a task waits
+until an agent of its tenant can take it.
 
-`server.singleTrust=true` is for a server whose every tenant is trusted as
-much as the server: one team, or one person. Each tenant's code then reaches
-the database, the secrets key and the other tenants' data. The chart passes
-`--single-trust` and the server logs a warning at start.
+- **Poll triggers.** The polls of a poll trigger run on an agent of its
+  tenant. With `fleet.actuator=kubernetes`, the server keeps one agent for a
+  tenant with a poll trigger. With `fleet.externalAgents=true`, keep one agent
+  of each such tenant running. See
+  [Poll triggers on agents](../../../explanation/service/execution-agent-fleet/#poll-triggers-on-agents).
+- **Python poll accumulators.** The poll function of a Python poll accumulator
+  also runs on an agent of its tenant. A tenant with one keeps one agent in
+  the same way. See
+  [Polling accumulators on agents](../../../explanation/service/execution-agent-fleet/#polling-accumulators-on-agents).
+- **Packages that do not load.** Some packages run code in the process that
+  loads them: a stream accumulator on a native provider, a Python stream
+  accumulator, or a poll accumulator in a Rust package. Such a package does
+  not load. Its `build_status` is `failed`, and `build_error` names the cause.
+- **Packages that load.** Python reactors and graphs with other accumulators
+  load, and their firings run on agents. A native provider that only a
+  constructor-node task uses loads: the task runs on an agent.
 
-### Upgrading from a chart with no single-trust setting
+`server.singleTrust=true` is for a server where you trust each tenant as much
+as the server: one team, or one person. The code of each tenant can then
+reach the database, the secrets key and the data of the other tenants. The
+chart gives `--single-trust`, and the server logs a warning at start.
 
-Before this setting a chart install ran every task in the server process
+### Upgrade from a chart with no single-trust setting
+
+Before this setting, a chart install ran each task in the server process
 (`fleet.actuator=none`, no executor set). After the upgrade:
 
-- `helm upgrade` with the old values fails at render until one of the three
-  values above is set.
-- To keep running tasks in the server, set `server.singleTrust=true`. Nothing
-  else changes.
-- To move tasks to agents, set `fleet.actuator=kubernetes` or run agents and
-  set `fleet.externalAgents=true`. Upgrade the compiler with the server: the
-  server loads a package only once its compiler has stored the package's
-  metadata document, and the compiler describes the packages built before on
-  its own ([Running the Compiler](../running-the-compiler/)). Until then the
+- `helm upgrade` with the old values fails at render until you set one of the
+  three values above.
+- To keep tasks in the server, set `server.singleTrust=true`. Nothing else
+  changes.
+- To move tasks to agents, set `fleet.actuator=kubernetes`, or run agents and
+  set `fleet.externalAgents=true`. Upgrade the compiler with the server. The
+  server loads a package only after its compiler has stored the metadata
+  document of the package. The compiler describes the earlier packages itself
+  ([Running the Compiler](../running-the-compiler/)). Until then the
   workflow detail gives `not_loaded_reason`.
-- Without single trust, a package with code that would run in the server (the
-  list above) is refused at its first load and gets `build_status` `failed`.
-  The refusal stays when the setting changes: to load it with single trust
-  after a refusal, publish a new version of it. Set `server.singleTrust=true`
-  before the upgrade to keep such packages in service.
-- A package described by an earlier compiler keeps the stricter rule of that
-  document until its compiler describes it again: any bundled native provider
-  and any Python reactor, graph or accumulator refuse it. Upgrade the compiler
-  first, so its pass describes the packages again before the server loads
-  them.
-- A package with a poll trigger loads and polls on the tenant's agents. One
-  that a server of the release before refused for its poll trigger stays
-  refused: publish a new version of it.
+- Without single trust, the server refuses a package with code that would run
+  in the server (the list above) at its first load. The package then gets
+  `build_status` `failed`. The refusal stays when the setting changes. To load
+  such a package with single trust after a refusal, publish a new version of
+  it. To keep such packages in service, set `server.singleTrust=true` before
+  the upgrade.
+- An earlier compiler may have described a package. Until a new compiler
+  describes it again, that document keeps a stricter rule: any bundled native
+  provider and any Python reactor, graph or accumulator make the server
+  refuse the package. Upgrade the compiler first, so that its pass describes
+  the packages again before the server loads them.
+- A package with a poll trigger loads and polls on the agents of the tenant.
+  If the server of the previous release refused the package for its poll
+  trigger, the refusal stays: publish a new version of it.
 - With `CLOACINA_DEFAULT_EXECUTOR=default` in `server.extraEnv`, the server
   does not start without `server.singleTrust=true`.
 
-## Pinning the bootstrap API key
+## Pin the bootstrap API key
 
-By default, `cloacina-server` generates a random platform admin API key
-on first start and writes it to `/home/cloacina/.cloacina/bootstrap-key`
-in the pod that logged `Bootstrap admin key written`. The key is not
-logged. The home is an `emptyDir`: the file is lost when the pod
-restarts, so read it at once:
+By default, `cloacina-server` makes a random platform admin API key at its
+first start. It writes the key to `/home/cloacina/.cloacina/bootstrap-key` in
+the pod that logged `Bootstrap admin key written`. The log line does not hold
+the key. The home folder is an `emptyDir`, so a restart of the pod deletes the
+file. Read it at once:
 
 ```sh
 kubectl exec <pod> -- cat /home/cloacina/.cloacina/bootstrap-key
 ```
 
-To pin one instead:
+To pin a key that you choose:
 
-```sh
-kubectl create secret generic cloacina-bootstrap \
-  --from-literal=bootstrap-key=$(openssl rand -hex 32)
+1. Create a Secret with the key:
 
-helm upgrade --install cloacina \
-  oci://ghcr.io/colliery-io/charts/cloacina-server \
-  --version 0.1.0 \
-  --set apiKeySecretRef.name=cloacina-bootstrap \
-  --reuse-values
-```
+   ```sh
+   kubectl create secret generic cloacina-bootstrap \
+     --from-literal=bootstrap-key=$(openssl rand -hex 32)
+   ```
 
-The chart wires the secret into the container as
-`CLOACINA_BOOTSTRAP_KEY`.
+2. Upgrade the release with the Secret:
 
-Then rotate the key: make a second platform admin key with
-`cloacinactl key create <name> --platform-admin`, store it, revoke the
-bootstrap key, and drop `apiKeySecretRef` and the Secret. A revoked
-value cannot be used again: a later bootstrap with it fails the start.
-See [Configure a multi-tenant deployment](../configure-multi-tenant-deployment/#5-rotate-the-bootstrap-key).
+   ```sh
+   helm upgrade --install cloacina \
+     oci://ghcr.io/colliery-io/charts/cloacina-server \
+     --version X.Y.Z \
+     --set apiKeySecretRef.name=cloacina-bootstrap \
+     --reuse-values
+   ```
 
-## Ingress + TLS
+The chart gives the Secret to the container as `CLOACINA_BOOTSTRAP_KEY`.
 
-```yaml
-# values-prod.yaml
-ingress:
-  enabled: true
-  className: nginx
-  hosts:
-    - host: cloacina.example.com
-      paths:
-        - path: /
-          pathType: Prefix
-  tls:
-    - secretName: cloacina-tls
-      hosts:
-        - cloacina.example.com
-```
+Then rotate the key:
 
-```sh
-helm upgrade --install cloacina \
-  oci://ghcr.io/colliery-io/charts/cloacina-server \
-  --version 0.1.0 \
-  --values values-prod.yaml
-```
+1. Make a second platform admin key with
+   `cloacinactl key create <name> --platform-admin`, and store it.
+2. Revoke the bootstrap key.
+3. Remove `apiKeySecretRef` and the Secret.
 
-cert-manager users can wire issuance via the standard
-`cert-manager.io/cluster-issuer` annotation under `ingress.annotations`.
+The server never accepts a revoked value again: a later bootstrap with it
+fails the start. See
+[Configure a multi-tenant deployment](../configure-multi-tenant-deployment/#5-rotate-the-bootstrap-key).
 
-`ingress.tls` covers clients outside the cluster. Inside the cluster the
-server listens on plain HTTP: agents and server replicas need a service
-mesh or a gateway for TLS. See [Transport Security](../transport-security/).
+## Ingress and TLS
+
+1. Write the Ingress values:
+
+   ```yaml
+   # values-prod.yaml
+   ingress:
+     enabled: true
+     className: nginx
+     hosts:
+       - host: cloacina.example.com
+         paths:
+           - path: /
+             pathType: Prefix
+     tls:
+       - secretName: cloacina-tls
+         hosts:
+           - cloacina.example.com
+   ```
+
+2. Apply them:
+
+   ```sh
+   helm upgrade --install cloacina \
+     oci://ghcr.io/colliery-io/charts/cloacina-server \
+     --version X.Y.Z \
+     --values values-prod.yaml
+   ```
+
+With cert-manager, put the annotation `cert-manager.io/cluster-issuer` in
+`ingress.annotations` to get the certificate.
+
+`ingress.tls` is for clients outside the cluster. In the cluster the server
+serves plain HTTP. For TLS between the agents and the server replicas, use a
+service mesh or a gateway. See [Transport Security](../transport-security/).
 
 ## Network policies
 
-The chart closes its ports by default (CLOACINA-T-1069). The policies need a
-CNI that enforces NetworkPolicy.
+The chart closes its ports by default. The policies need a CNI that enforces
+NetworkPolicy.
 
-| Knob | Default | Effect |
+| Value | Default | Effect |
 |------|---------|--------|
-| `server.networkPolicy.enabled` | `true` | The API port (8080) is open only to the server pods, the agents of the tenant namespaces (with `fleet.actuator=kubernetes`) and `server.networkPolicy.from`. `false`: open to every source |
-| `server.networkPolicy.from` | `[]` | NetworkPolicy peers allowed to the API port: the ingress controller or gateway, agents you run yourself, tools |
-| `compiler.networkPolicy.from` | `[]` | Peers allowed to the chart compiler's port (9000, `/health` and `/v1/status`). Empty: nobody. Used with `server.networkPolicy.enabled` |
-| `postgresql.networkPolicy.enabled` | `true` | Bundled Postgres (5432) is open only to the server pods, the chart's compiler, the tenant compilers and `postgresql.networkPolicy.from` |
-| `postgresql.networkPolicy.from` | `[]` | More peers allowed to bundled Postgres |
+| `server.networkPolicy.enabled` | `true` | Only these can reach the API port (8080): the server pods, the agents of the tenant namespaces (with `fleet.actuator=kubernetes`) and `server.networkPolicy.from`. `false`: open to all sources |
+| `server.networkPolicy.from` | `[]` | NetworkPolicy peers that can reach the API port: the ingress controller or gateway, agents that you run, tools |
+| `compiler.networkPolicy.from` | `[]` | Peers that can reach the port of the chart's compiler (9000, `/health` and `/v1/status`). Empty: none. Used with `server.networkPolicy.enabled` |
+| `postgresql.networkPolicy.enabled` | `true` | Only these can reach the bundled PostgreSQL (5432): the server pods, the chart's compiler, the tenant compilers and `postgresql.networkPolicy.from` |
+| `postgresql.networkPolicy.from` | `[]` | More peers that can reach the bundled PostgreSQL |
 | `postgresql.auth.password` | `""` | Empty: a generated password, kept in the Secret `<release>-postgresql` across upgrades |
 
-Name the ingress controller, or the ingress traffic from outside the
-cluster stops at the policy:
+Name the ingress controller. If you do not, the policy stops the ingress
+traffic from outside the cluster:
 
 ```yaml
 server:
@@ -215,56 +247,56 @@ server:
             kubernetes.io/metadata.name: ingress-nginx
 ```
 
-### Upgrading to closed network policies
+### Upgrade to closed network policies
 
-On a CNI that enforces NetworkPolicy, an install that reached the API port
-from other pods must set before the upgrade:
+If your CNI enforces NetworkPolicy, and other pods reached the API port
+before, set these values before the upgrade:
 
-- `server.networkPolicy.from`: the ingress controller or gateway, agents
-  from the `cloacina-agent` chart or run by hand, in-cluster tools;
+- `server.networkPolicy.from`: the ingress controller or gateway, agents from
+  the `cloacina-agent` chart or agents that you run, tools in the cluster;
 - `compiler.networkPolicy.from`: a reader of the compiler's `/v1/status`;
-- `postgresql.networkPolicy.from`: other clients of bundled Postgres;
+- `postgresql.networkPolicy.from`: other clients of the bundled PostgreSQL;
 - or `server.networkPolicy.enabled=false` and
   `postgresql.networkPolicy.enabled=false` to keep the ports open.
 
-Bundled Postgres keeps the password it has: the chart reads it from its
-Secret. `kubectl port-forward` is not affected by the policies.
+The bundled PostgreSQL keeps its password: the chart reads it from its
+Secret. The policies do not change `kubectl port-forward`.
 
-## Probes + signatures + tenants
+## Probes, signatures and tenants
 
-| Knob | Default | Effect |
+| Value | Default | Effect |
 |------|---------|--------|
-| `livenessProbe`, `readinessProbe`, `startupProbe` | `/health` (liveness/startup) and `/ready` (readiness) HTTP | Override per-probe; set to `null` to disable |
-| `server.requireSignatures` | `false` | Reject unsigned packages |
-| `server.verificationOrgId` | `""` | Server-wide trusted org UUID (optional); a key in it is trusted for every tenant |
-| `server.tenantRunnerCacheSize` | `256` | Warning limit on per-tenant `DefaultRunner` instances; none is stopped at the limit |
-| `retention.runHistoryDays` | `0` | Days to keep a finished run; `0` keeps run history for ever. See [Run history retention](../production-deployment/#run-history-retention) |
+| `livenessProbe`, `readinessProbe`, `startupProbe` | `/health` (liveness and startup) and `/ready` (readiness), HTTP | Change each probe; set it to `null` to remove it |
+| `server.requireSignatures` | `false` | Refuse unsigned packages |
+| `server.verificationOrgId` | `""` | A server-wide trusted organization UUID (optional); a key in it is trusted for each tenant |
+| `server.tenantRunnerCacheSize` | `256` | Warning limit on tenant `DefaultRunner` instances; the server stops no runner at the limit |
+| `retention.runHistoryDays` | `0` | Days to keep a finished execution; `0` keeps run history for ever. See [Run history retention](../production-deployment/#run-history-retention) |
 | `fleetTaskTimeLimits.defaultSeconds` / `.maxSeconds` | `300` / `86400` | Time limits of fleet tasks |
-| `alertWebhook.url`, `alertWebhook.secretRef` | `""` | Alert webhook and its signing secret from a Secret. See [Alert on a Failed Run](../alert-on-a-failed-run/) |
-| `context.warnBytes` | `1048576` | Size in bytes above which a task context is logged as a warning and counted (`0` = off) |
-| `context.maxBytes` | `16777216` | Largest size in bytes of a task context; a task with a larger one fails and is not retried (`0` = off) |
+| `alertWebhook.url`, `alertWebhook.secretRef` | `""` | The alert webhook, and its signing secret from a Secret. See [Alert on a Failed Run](../alert-on-a-failed-run/) |
+| `context.warnBytes` | `1048576` | Size in bytes above which the server logs a warning for a task context and counts it (`0` = off) |
+| `context.maxBytes` | `16777216` | Largest size in bytes of a task context; a task with a larger context fails, with no retry (`0` = off) |
 
-See `values.yaml` for the full reference.
+See `values.yaml` for all values.
 
 ## Metrics and Prometheus
 
-`/metrics` has no authentication, and its labels hold tenant names,
-workflow names and other names that tenants choose. The chart keeps it
-off the API port by default:
+`/metrics` has no authentication. Its labels hold tenant names, workflow names
+and other names that tenants choose. By default the chart keeps it off the
+API port:
 
-- The server starts with `--metrics-bind 0.0.0.0:9090`. `/metrics` is
-  served on port 9090 only, and `:8080/metrics` answers 404.
+- The server starts with `--metrics-bind 0.0.0.0:9090`. It serves `/metrics`
+  only on port 9090, and `:8080/metrics` answers 404.
 - The ClusterIP Service `<fullname>-metrics` exposes port 9090. The API
   Service and the Ingress do not.
-- The NetworkPolicy of the server pods opens port 9090 only to the peers
-  in `metrics.networkPolicy.from`. The list is empty by default, so no pod
-  can reach the metrics port until you name your Prometheus. The API port
+- The NetworkPolicy of the server pods opens port 9090 only to the peers in
+  `metrics.networkPolicy.from`. The list is empty by default, so no pod can
+  reach the metrics port until you name your Prometheus. The API port
   follows `server.networkPolicy` (see [Network policies](#network-policies)).
 
 ### Let Prometheus scrape
 
-Name the pods that may scrape, and turn on the `ServiceMonitor` if you
-run the Prometheus operator:
+Name the pods that can scrape. If you run the Prometheus operator, turn on
+the `ServiceMonitor`:
 
 ```yaml
 metrics:
@@ -285,227 +317,248 @@ The `ServiceMonitor` selects the Service `<fullname>-metrics`, port
 operator, point a scrape job at
 `<fullname>-metrics.<namespace>.svc:9090/metrics`.
 
-With `compiler.enabled=true` the compiler pods get the same treatment:
-`--metrics-bind` on `metrics.port`, the Service
-`<fullname>-compiler-metrics` (port `cmp-metrics`), a second
-`ServiceMonitor` named `<fullname>-compiler`, and a NetworkPolicy that
-opens the compiler's bind port only to `compiler.networkPolicy.from` and
-the metrics port only to the peers in `metrics.networkPolicy.from`.
+With `compiler.enabled=true`, the compiler pods get the same setup:
 
-| Knob | Default | Effect |
+- `--metrics-bind` on `metrics.port`;
+- the Service `<fullname>-compiler-metrics` (port `cmp-metrics`);
+- a second `ServiceMonitor`, `<fullname>-compiler`;
+- a NetworkPolicy that opens the bind port of the compiler only to
+  `compiler.networkPolicy.from`, and the metrics port only to
+  `metrics.networkPolicy.from`.
+
+| Value | Default | Effect |
 |------|---------|--------|
 | `metrics.enabled` | `true` | Starts the server (and the compiler, when enabled) with `--metrics-bind 0.0.0.0:<port>`. Adds the container port and the ClusterIP metrics Service. `:8080/metrics` answers 404 |
 | `metrics.port` | `9090` | Port of the metrics listener |
-| `metrics.networkPolicy.enabled` | `true` | The metrics port of the server pods (and the compiler pods) is open only to `from`. Used with `metrics.enabled=true`. `false`: open to every source. Takes effect on a CNI that enforces NetworkPolicy |
-| `metrics.networkPolicy.from` | `[]` | NetworkPolicy peers that may reach the metrics port. Empty admits nobody |
-| `serviceMonitor.enabled` | `false` | Emits a `ServiceMonitor` for the metrics Service |
+| `metrics.networkPolicy.enabled` | `true` | Only `from` can reach the metrics port of the server pods (and the compiler pods). Used with `metrics.enabled=true`. `false`: open to all sources. Needs a CNI that enforces NetworkPolicy |
+| `metrics.networkPolicy.from` | `[]` | NetworkPolicy peers that can reach the metrics port. Empty: none |
+| `serviceMonitor.enabled` | `false` | Adds a `ServiceMonitor` for the metrics Service |
 
 ### Who can reach the metrics port
 
-- Agents that the fleet actuator provisions run in namespaces named
-  `cloacina-tenant-<tenant>`, labelled `cloacina.managed: "true"`. Their
-  own NetworkPolicy (`fleet.networkPolicy.enabled`, on by default)
-  allows egress only to cluster DNS and to the server pods on the API
-  port. Port 9090 is not in that list.
-- The server NetworkPolicy closes port 9090 to every pod that is not in
-  `from`. This covers agents installed with the `cloacina-agent` chart,
-  agents in a cluster where `fleet.networkPolicy.enabled=false`, and
-  every other workload.
-- Both policies need a CNI that enforces NetworkPolicy. On a CNI that
-  does not, the metrics port is reachable from every pod in the cluster;
-  the API port still answers 404 for `/metrics`.
+- The agents that the fleet actuator makes run in namespaces with the name
+  `cloacina-tenant-<tenant>` and the label `cloacina.managed: "true"`. Their
+  own NetworkPolicy (`fleet.networkPolicy.enabled`, on by default) allows
+  egress only to cluster DNS and to the server pods on the API port. Port 9090
+  is not in that list.
+- The server NetworkPolicy closes port 9090 to each pod that is not in
+  `from`. This includes agents from the `cloacina-agent` chart, agents in a
+  cluster with `fleet.networkPolicy.enabled=false`, and all other workloads.
+- Both policies need a CNI that enforces NetworkPolicy. On a CNI that does
+  not, each pod in the cluster can reach the metrics port. The API port still
+  answers 404 for `/metrics`.
 
 ### `/metrics` on the API port
 
-`metrics.enabled=false` puts `/metrics` back on port 8080, where every
-client that can reach the API can read it, each tenant's agents
-included. The chart then renders no metrics Service and no metrics rule
-in the NetworkPolicy, and the `ServiceMonitor` scrapes the API Service on
-port `http`: list Prometheus in `server.networkPolicy.from`.
+`metrics.enabled=false` puts `/metrics` back on port 8080. Each client that
+can reach the API can then read it, the agents of each tenant too. The chart
+then renders no metrics Service and no metrics rule in the NetworkPolicy. The
+`ServiceMonitor` scrapes the API Service on port `http`, so add Prometheus to
+`server.networkPolicy.from`.
 
-### Upgrading from a chart where `metrics.enabled` was `false`
+### Upgrade from a chart with `metrics.enabled=false`
 
-- Scrape `<fullname>-metrics:9090/metrics`, not
-  `<fullname>:8080/metrics`. A scrape of the API port gets 404.
-- With `serviceMonitor.enabled=true` the chart moves the `ServiceMonitor`
-  to the metrics Service on upgrade.
-- Add the Prometheus pods to `metrics.networkPolicy.from`. Until then
-  the NetworkPolicy refuses the scrape.
-- The server image must have `--metrics-bind`: a release after 0.12.0.
-  With an older image, set `metrics.enabled=false`.
+- Scrape `<fullname>-metrics:9090/metrics`, not `<fullname>:8080/metrics`. A
+  scrape of the API port gets 404.
+- With `serviceMonitor.enabled=true`, the upgrade moves the `ServiceMonitor`
+  to the metrics Service.
+- Add the Prometheus pods to `metrics.networkPolicy.from`. Until you do, the
+  NetworkPolicy refuses the scrape.
+- The server image must have `--metrics-bind`: a release after 0.12.0. With an
+  older image, set `metrics.enabled=false`.
 
 ## The compiler and Python dependencies
 
-With `compiler.enabled=true` the chart's compiler vendors the dependencies of
-a Python package that is published with a `requirements.lock` and no `vendor/`
-folder. Its image must hold `uv`. By default it downloads the wheels from PyPI,
-for `aarch64-linux` and `x86_64-linux` and Python 3.11.
+With `compiler.enabled=true`, the chart's compiler vendors the dependencies of
+a Python package that has a `requirements.lock` and no `vendor/` folder. Its
+image must hold `uv`. By default it downloads the wheels from PyPI, for
+`aarch64-linux` and `x86_64-linux` and Python 3.11.
 
-| Knob | Default | Effect |
+| Value | Default | Effect |
 |------|---------|--------|
 | `compiler.python.platforms` | `[]` | The platforms to vendor for (`--python-platform`). Empty: `aarch64-linux` and `x86_64-linux` |
-| `compiler.python.version` | `""` | The Python the wheels are for (`--python-version`). Empty: `3.11` |
-| `compiler.python.indexUrl` | `""` | The package index (`CLOACINA_COMPILER_PYTHON_INDEX_URL`). Empty: PyPI. For a URL with a password, set the variable from a Secret through `compiler.extraEnv` |
+| `compiler.python.version` | `""` | The Python of the wheels (`--python-version`). Empty: `3.11` |
+| `compiler.python.indexUrl` | `""` | The package index (`CLOACINA_COMPILER_PYTHON_INDEX_URL`). Empty: PyPI. For a URL with a password, set the variable from a Secret in `compiler.extraEnv` |
 | `compiler.python.wheelDir` | `""` | A folder of wheel files in the compiler image (`--python-wheel-dir`): one more source next to the index, or the only source with `offline` |
 | `compiler.python.offline` | `false` | No network for Python builds (`--python-offline`). Needs `wheelDir`, or a `uv` cache in the image |
-| `compiler.python.uvCacheDir` | `/tmp/uv-cache` | The cache folder of `uv` (`--python-uv-cache-dir`), on the pod's `/tmp` volume |
+| `compiler.python.uvCacheDir` | `/tmp/uv-cache` | The cache folder of `uv` (`--python-uv-cache-dir`), on the `/tmp` volume of the pod |
 
-The image recipe for a compiler that carries its wheels, and what the compiler
-downloads, are in
-[Running the Compiler](../running-the-compiler/#python-packages-vendoring-dependencies).
+[Running the Compiler](../running-the-compiler/#python-packages-vendoring-dependencies)
+gives the recipe for a compiler image that carries its wheels, and tells you
+what the compiler downloads.
 
 ## Fleet actuator (Kubernetes) + RBAC
 
-The server can provision and autoscale a per-tenant pool of `cloacina-agent`
-workloads itself, instead of you running agents by hand (the agent
-self-management control plane, CLOACI-I-0127). On Kubernetes this is the
-**Kubernetes fleet actuator**. `fleet.actuator` is `none` by default: no
-ServiceAccount, no RBAC and no actuator env are rendered. An install with
-`none` sets `fleet.externalAgents=true` or `server.singleTrust=true`
-([Where tenant tasks run](#where-tenant-tasks-run)). (The Docker actuator is
-dev-only and is **not** offered through this chart.)
+The server can make and scale a pool of `cloacina-agent` workloads for each
+tenant, so that you do not run agents yourself. On Kubernetes this is the
+**Kubernetes fleet actuator**. `fleet.actuator` is `none` by default. With
+`none`, the chart renders no ServiceAccount, no RBAC and no actuator
+environment. An install with `none` sets `fleet.externalAgents=true` or
+`server.singleTrust=true` ([Where tenant tasks run](#where-tenant-tasks-run)).
+The chart does not offer the Docker actuator: it is for development only.
 
-### Enable it
+### Turn it on
 
 ```sh
 helm upgrade --install cloacina \
   oci://ghcr.io/colliery-io/charts/cloacina-server \
-  --version 0.1.0 \
+  --version X.Y.Z \
   --reuse-values \
   --set fleet.actuator=kubernetes
 ```
 
-Setting `fleet.actuator=kubernetes` makes the chart:
+With `fleet.actuator=kubernetes`, the chart:
 
-1. Render the ServiceAccount + least-privilege RBAC below and run the server pod
-   as that ServiceAccount.
-2. Wire the actuator env into the container: `CLOACINA_FLEET_ACTUATOR=kubernetes`,
-   `CLOACINA_AGENT_IMAGE` (from `fleet.agentImage`, default
-   `ghcr.io/colliery-io/cloacina-agent:latest`), and
-   `CLOACINA_AGENT_SERVER_URL` (from `fleet.agentServerUrl`, defaulting to this
-   release's in-cluster Service DNS).
-3. Render the agent-pod hardening + per-tenant NetworkPolicy knobs (see
-   [Hardened agent pods + NetworkPolicy](#hardened-agent-pods--networkpolicy)).
+1. Renders the ServiceAccount and the least-privilege RBAC below, and runs the
+   server pod as that ServiceAccount.
+2. Gives the actuator environment to the container:
+   `CLOACINA_FLEET_ACTUATOR=kubernetes`, `CLOACINA_AGENT_IMAGE` (from
+   `fleet.agentImage`, default `ghcr.io/colliery-io/cloacina-agent:latest`),
+   and `CLOACINA_AGENT_SERVER_URL` (from `fleet.agentServerUrl`; by default
+   the DNS name of the Service of this release in the cluster).
+3. Renders the hardening of the agent pods and the values of the NetworkPolicy
+   of each tenant (see
+   [Hardened agent pods and NetworkPolicy](#hardened-agent-pods--networkpolicy)).
 
 | Value | Default | Effect |
 |------|---------|--------|
 | `fleet.actuator` | `none` | `none` (off) or `kubernetes`. |
 | `fleet.externalAgents` | `false` | `true`: you run the agents; the chart renders with `fleet.actuator=none`. |
 | `server.singleTrust` | `false` | `true`: tenant code runs in the server process (`--single-trust`). |
-| `fleet.agentImage` | `ghcr.io/colliery-io/cloacina-agent:latest` | Agent image the actuator runs per tenant. |
-| `fleet.agentServerUrl` | `""` (→ Service DNS) | URL injected into agents as `CLOACINA_SERVER`. |
-| `fleet.agentDrainSeconds` | `""` | Seconds a managed agent drains on SIGTERM. Rendered as the server's `CLOACINA_AGENT_DRAIN_S` when set; the agent pods' grace period is this plus 15. Setting it rolls the agent pods once. |
-| `fleet.agentLogFormat` | `text` | Format of the agents' log lines: `text` or `json`. Rendered as the server's `CLOACINA_AGENT_LOG_FORMAT` when it is not `text`; the actuator sets the same variable on each agent pod. See [Find a Task's Logs](../find-a-tasks-logs/#json-log-lines). |
-| `fleet.serviceAccount.name` | `""` (→ `<fullname>-fleet`) | Override the fleet ServiceAccount name. |
-| `fleet.serviceAccount.annotations` | `{}` | Annotations on that ServiceAccount (e.g. IRSA / Workload Identity). |
-| `fleet.agentResources` | requests `250m`/`256Mi`, limits `1`/`1Gi` | Resource requests/limits applied to every agent pod (rendered as `CLOACINA_AGENT_*`). |
-| `fleet.networkPolicy.enabled` | `true` | Install the per-tenant agent NetworkPolicy (deny ingress; egress to DNS + server only). |
-| `fleet.networkPolicy.dnsNamespace` | `kube-system` | Namespace the policy allows port-53 egress to. |
+| `fleet.agentImage` | `ghcr.io/colliery-io/cloacina-agent:latest` | The agent image that the actuator runs for each tenant. |
+| `fleet.agentServerUrl` | `""` (the DNS name of the Service) | The URL that the agents get as `CLOACINA_SERVER`. |
+| `fleet.agentDrainSeconds` | `""` | Seconds that a managed agent drains on SIGTERM. The chart gives it to the server as `CLOACINA_AGENT_DRAIN_S` when it is set. The grace period of the agent pods is this value plus 15. A change rolls the agent pods one time. |
+| `fleet.agentLogFormat` | `text` | Format of the log lines of the agents: `text` or `json`. When it is not `text`, the chart gives it to the server as `CLOACINA_AGENT_LOG_FORMAT`, and the actuator sets the same variable on each agent pod. See [Find a Task's Logs](../find-a-tasks-logs/#json-log-lines). |
+| `fleet.graphFirings` | `inline` | Where an agent runs a computation-graph firing: `inline` (in the agent process) or `worker` (in a worker process). The chart gives it to the server as `CLOACINA_FLEET_GRAPH_FIRINGS`. |
+| `fleet.serviceAccount.name` | `""` (`<fullname>-fleet`) | The name of the fleet ServiceAccount. |
+| `fleet.serviceAccount.annotations` | `{}` | Annotations on that ServiceAccount (for example IRSA or Workload Identity). |
+| `fleet.agentResources` | requests `250m`/`256Mi`, limits `1`/`1Gi` | Resource requests and limits of each agent pod (given as `CLOACINA_AGENT_*`). |
+| `fleet.networkPolicy.enabled` | `true` | Install the agent NetworkPolicy of each tenant (no ingress; egress to DNS and the server only). |
+| `fleet.networkPolicy.dnsNamespace` | `kube-system` | The namespace that the policy allows port 53 egress to. |
 
-### Per-tenant namespaces
+### Tenant namespaces
 
-The actuator gives each tenant its **own** namespace, `cloacina-tenant-<t>`
-(the tenant id is sanitized to a DNS-1123 label). Inside it the actuator manages
-one Deployment per [agent pool](../../../explanation/service/execution-agent-fleet/#agent-pools)
-and one agent-key Secret. The pool `default` is the Deployment `cloacina-agent`,
-as before pools; another pool is `cloacina-agent-<pool>`. Scaling a pool patches
-its Deployment's `replicas`. Tenant isolation is the namespace boundary — the
-actuator only ever touches the requesting tenant's namespace.
+The actuator gives each tenant its **own** namespace, `cloacina-tenant-<t>`.
+It changes the tenant name into a DNS-1123 label. In the namespace, the
+actuator manages one Deployment for each
+[agent pool](../../../explanation/service/execution-agent-fleet/#agent-pools)
+and one Secret with the agent key. The pool `default` is the Deployment
+`cloacina-agent`. Another pool is `cloacina-agent-<pool>`. To scale a pool,
+the actuator patches the `replicas` of its Deployment. The namespace is the
+boundary between tenants: the actuator only changes the namespace of the
+tenant that asks.
 
-`fleet.agentImage` and `fleet.agentResources` are the server-wide defaults. A
-pool's settings override them for that pool: resources, max concurrency, image,
-a ServiceAccount with annotations, pod labels and annotations and the
-`automountServiceAccountToken` switch (for a cloud workload identity; see
-[Give a pool a cloud identity](../deploy-an-execution-agent-fleet/#give-a-pool-a-cloud-identity)),
-and extra egress rules. A platform admin sets them through the
+`fleet.agentImage` and `fleet.agentResources` are the server-wide defaults.
+The settings of a pool override them for that pool. A pool can set:
+
+- resources, max concurrency and image;
+- a ServiceAccount with annotations;
+- pod labels and annotations, and the `automountServiceAccountToken` switch
+  (for a cloud workload identity; see
+  [Give a pool a cloud identity](../deploy-an-execution-agent-fleet/#give-a-pool-a-cloud-identity));
+- more egress rules.
+
+A platform admin sets them through the
 [pool API](../../../reference/http-api/#agent-pools) or
-`cloacinactl tenant pool set`; see
+`cloacinactl tenant pool set`. See
 [Size the agents: pools](../deploy-an-execution-agent-fleet/#size-the-agents-pools).
-The actuator applies them on its next tick, and a changed setting rolls the
-pool's Deployment. An upgrade to a version with pools does not roll the
-existing Deployment: with no settings the manifest is unchanged.
+The actuator applies them at its next tick, and a changed setting rolls the
+Deployment of the pool. An upgrade to a version with pools does not roll the
+Deployment that exists: with no settings, the manifest does not change.
 
-### The exact RBAC the chart grants
+### The RBAC that the chart grants
 
-`fleet.actuator=kubernetes` renders a `ServiceAccount`, a `ClusterRole`, and a
-`ClusterRoleBinding` (a ClusterRole — not a namespaced Role — because creating
-per-tenant namespaces is a cluster-scoped operation). There is **no**
-cluster-admin and **no** wildcard verb or resource; every rule is enumerated:
+`fleet.actuator=kubernetes` renders a `ServiceAccount`, a `ClusterRole` and a
+`ClusterRoleBinding`. It is a ClusterRole, not a Role in one namespace,
+because the creation of tenant namespaces is a cluster-scoped operation. There
+is **no** cluster-admin and **no** wildcard verb or resource. The table lists
+each rule:
 
 | API group | Resource | Verbs | Why |
 |---|---|---|---|
-| (core) | `namespaces` | `create`, `patch` | Ensure each tenant's namespace via server-side apply (a single create-or-update call, authorized as `create`+`patch`). No `get`/`list`/`delete`. |
-| `apps` | `deployments` | `create`, `delete`, `get`, `patch` | Ensure each pool's agent Deployment (server-side apply) and `patch` its replica count to scale; `get` reads the ready-replica count, the id of the agent key that the pod template names, and the rollout status, which the actuator waits on before it revokes a replaced agent key. `delete` removes the Deployment of a pool that an admin removes, by name, after the server checked that the pool has no agents; a tenant's deprovision still scales to zero. No `list`. |
-| (core) | `serviceaccounts` | `create`, `patch` | Ensure the ServiceAccount a pool names, with the pool's annotations (server-side apply). No `get`/`list`/`delete`: the ServiceAccount stays when its pool is removed. |
-| (core) | `secrets` | `create`, `patch` | Ensure the per-tenant agent-key Secret (server-side apply) delivered to pods as `CLOACINA_API_KEY`. Addressed by its known name — no `get`/`list`/`update`/`delete`. |
-| `networking.k8s.io` | `networkpolicies` | `create`, `delete`, `patch` | Ensure the per-tenant agent NetworkPolicy and each pool's own NetworkPolicy (server-side apply). `delete` removes the policy of a removed pool, by name. Granted whenever `fleet.actuator=kubernetes` so toggling `fleet.networkPolicy.enabled` later never needs an RBAC change. No `get`/`list`. |
-| (core) | `persistentvolumeclaims` | `create`, `delete`, `get` | The cache claim `cloacina-compiler-cache` of a tenant's compiler: read to see whether it exists, made once, deleted with the tenant. No `patch`: a claim that exists is never changed. No `list`/`update`. |
-| (core) | `pods` | `list`, `patch` | Before a pool loses agents, list its agent pods by their app label and set `controller.kubernetes.io/pod-deletion-cost` on them, so the ReplicaSet deletes the pods of idle agents first. No `get`/`delete`: the ReplicaSet deletes the pod when the replica count drops. |
+| (core) | `namespaces` | `create`, `patch` | Make sure that the namespace of each tenant exists, with server-side apply (one create-or-update call, authorized as `create` and `patch`). No `get`, `list` or `delete`. |
+| `apps` | `deployments` | `create`, `delete`, `get`, `patch` | Make sure that the agent Deployment of each pool exists (server-side apply), and `patch` its replica count to scale it. `get` reads the count of ready replicas, the ID of the agent key that the pod template names, and the rollout status. The actuator waits for the rollout before it revokes a replaced agent key. `delete` removes, by name, the Deployment of a pool that an admin removes, after the server checked that the pool has no agents. A deprovision of a tenant still scales to zero. No `list`. |
+| (core) | `serviceaccounts` | `create`, `patch` | Make sure that the ServiceAccount that a pool names exists, with the annotations of the pool (server-side apply). No `get`, `list` or `delete`: the ServiceAccount stays when its pool goes. |
+| (core) | `secrets` | `create`, `patch` | Make sure that the agent-key Secret of each tenant exists (server-side apply). The pods get it as `CLOACINA_API_KEY`. The actuator uses its known name, with no `get`, `list`, `update` or `delete`. |
+| `networking.k8s.io` | `networkpolicies` | `create`, `delete`, `patch` | Make sure that the agent NetworkPolicy of each tenant and the NetworkPolicy of each pool exist (server-side apply). `delete` removes the policy of a removed pool, by name. The chart grants it whenever `fleet.actuator=kubernetes`, so a later change of `fleet.networkPolicy.enabled` needs no RBAC change. No `get` or `list`. |
+| (core) | `persistentvolumeclaims` | `create`, `delete`, `get` | The cache claim `cloacina-compiler-cache` of the compiler of a tenant. `get` checks if it exists. The actuator makes it one time, and deletes it with the tenant. No `patch`: the actuator never changes a claim that exists. No `list` or `update`. |
+| (core) | `pods` | `list`, `patch` | Before a pool loses agents, the actuator lists the agent pods of the pool by their app label. It sets `controller.kubernetes.io/pod-deletion-cost` on them, so that the ReplicaSet deletes the pods of idle agents first. No `get` or `delete`: the ReplicaSet deletes the pod when the replica count goes down. |
 
-Without the `pods` rule (a ClusterRole from an older chart) the actuator
-cannot steer which pod goes: a pool with a busy agent then keeps its pods,
-and a pool with no busy agent scales down as before.
+Without the `pods` rule (a ClusterRole from an older chart), the actuator
+cannot select which pod goes. A pool with a busy agent then keeps its pods. A
+pool with no busy agent scales down as before.
 
-The ClusterRole is cluster-wide, so the `serviceaccounts` rule lets the server
-write a ServiceAccount's annotations in any namespace, as the `secrets` rule
-lets it write Secrets. The actuator writes only in tenant namespaces. If you
-upgrade the chart from a version before pools, the new verbs come with it; a
-server that runs with the old ClusterRole fails the reconcile of a pool that
-names a ServiceAccount, and cannot remove a pool.
+The ClusterRole applies to the full cluster. So the `serviceaccounts` rule
+lets the server write the annotations of a ServiceAccount in any namespace, as
+the `secrets` rule lets it write Secrets. The actuator writes only in tenant
+namespaces. An upgrade of the chart from a version before pools brings the new
+verbs. With the old ClusterRole, a server fails to reconcile a pool that names
+a ServiceAccount, and cannot remove a pool.
 
 ### Hardened agent pods + NetworkPolicy
 
-The agent pods the actuator creates are hardened to clear a PodSecurity
-**`restricted`** cluster, and each tenant namespace is network-isolated by
-default. This is **defense-in-depth** — the server-side ABAC (NFR-004) remains
-the real tenant-isolation boundary; none of it weakens a server-side check.
+The actuator hardens the agent pods that it makes, so that they pass a
+PodSecurity **`restricted`** cluster. By default it also isolates the network
+of each tenant namespace. This is **defense in depth**: the access checks of
+the server stay the real boundary between tenants. None of the hardening
+makes a check of the server weaker.
 
-- **`securityContext`.** Pods run non-root as uid/gid `10001` (the agent image's
-  user) with `seccompProfile: RuntimeDefault`; containers drop all capabilities,
-  forbid privilege escalation, and use a `readOnlyRootFilesystem`. The agent's
-  writable paths (`$HOME` for the unpacked `workflow/`+`vendor/` tree and cdylib
-  cache, plus `/tmp`) are backed by `emptyDir` volumes.
-- **No service account token.** Pods set `automountServiceAccountToken: false`;
-  the agent never calls the Kubernetes API.
-- **Resources.** Requests/limits come from `fleet.agentResources`. The defaults
-  account for the agent's embedded CPython interpreter (PyO3) — bump
-  `fleet.agentResources.limits.memory` for heavy vendored dependencies.
-- **No probes.** The agent is a WebSocket client with no health endpoint, so the
-  pods carry no kubelet probe; the server tracks liveness via heartbeat/eviction.
-- **NetworkPolicy** (`fleet.networkPolicy.enabled`, default on). Per tenant
-  namespace: **deny all ingress**, and **allow egress only** to cluster DNS
-  (UDP+TCP 53 in `fleet.networkPolicy.dnsNamespace`) and the `cloacina-server`
-  pods on the server port — the single path agents need to register, heartbeat,
-  and stream work. The actuator learns the server's coordinates from
-  `CLOACINA_SERVER_NAMESPACE` (this release's namespace) and
-  `CLOACINA_SERVER_POD_SELECTOR` (the server's pod labels), both rendered by the
-  chart. Set `fleet.networkPolicy.enabled=false` to skip the policy (the RBAC
-  verb stays granted, so you can re-enable without a redeploy of RBAC).
-- **Extra egress per pool.** Each pool has its own NetworkPolicy,
-  `cloacina-agent-pool-<pool>`, that selects the pool's pods and allows the
-  CIDR blocks of the pool's `extra_egress` setting (for object storage, a
+- **`securityContext`.** The pods run as uid and gid `10001` (the user of the
+  agent image), not as root, with `seccompProfile: RuntimeDefault`. The
+  containers drop all capabilities, prevent privilege escalation, and use a
+  `readOnlyRootFilesystem`. The agent writes to `$HOME` (the unpacked
+  `workflow/` and `vendor/` tree, and the cache of compiled libraries) and to
+  `/tmp`. Both are `emptyDir` volumes.
+- **No ServiceAccount token.** The pods set
+  `automountServiceAccountToken: false`. The agent never calls the Kubernetes
+  API.
+- **Resources.** The requests and limits come from `fleet.agentResources`.
+  The defaults include the embedded CPython interpreter (PyO3) of the agent.
+  For heavy vendored dependencies, increase
+  `fleet.agentResources.limits.memory`.
+- **No probes.** The agent is a WebSocket client with no health endpoint, so
+  the pods have no kubelet probe. The server tracks liveness with heartbeats
+  and eviction.
+- **NetworkPolicy** (`fleet.networkPolicy.enabled`, on by default). For each
+  tenant namespace, the policy **denies all ingress**. It **allows egress
+  only** to cluster DNS (UDP and TCP 53 in `fleet.networkPolicy.dnsNamespace`)
+  and to the `cloacina-server` pods on the server port. The agents need only
+  this path to register, send heartbeats and get work. The actuator finds the
+  server from `CLOACINA_SERVER_NAMESPACE` (the namespace of this release) and
+  `CLOACINA_SERVER_POD_SELECTOR` (the pod labels of the server). The chart
+  renders both. To skip the policy, set `fleet.networkPolicy.enabled=false`.
+  The RBAC verb stays granted, so you can turn the policy on again with no
+  RBAC change.
+- **More egress for each pool.** Each pool has its own NetworkPolicy,
+  `cloacina-agent-pool-<pool>`. It selects the pods of the pool and allows the
+  CIDR blocks of the `extra_egress` setting of the pool (for object storage, a
   catalog, a cloud API). With no rules it allows nothing more, so the default
-  stays DNS and the server only. It is written only when the tenant policy is.
+  stays DNS and the server only. The actuator writes it only when it writes
+  the tenant policy.
 
-> **Restricted clusters.** Because the agent pods are already `restricted`-clean,
-> you can safely label tenant namespaces `pod-security.kubernetes.io/enforce: restricted`.
+> **Restricted clusters.** The agent pods pass `restricted`, so you can label
+> tenant namespaces `pod-security.kubernetes.io/enforce: restricted`.
 
-### A compiler per tenant
+### A compiler for each tenant
 
-With `fleet.actuator=kubernetes` the server runs one compiler for each
-tenant, `public` included (`fleet.compiler.enabled`, default `true`): a
-Deployment `cloacina-compiler` in the tenant's namespace
-(`cloacina-tenant-public` for `public`) with `--tenant-schema <tenant>`. The
-chart's own compiler (`compiler.enabled`) is then not rendered. It is rendered
-only with the fleet compilers off, for `public`, with the chart's database URL:
-the single-trust install.
-The server creates it when the tenant's build queue first has a package, sets
-it to 0 replicas when the queue has been empty for
-`fleet.compiler.cooldownSeconds`, and deletes it when the tenant is removed. A
-package published to a tenant created after install is built with no manual
-step. A deployment with `T` tenants runs between 0 and `T` tenant compilers,
-one for each tenant that has a package to build or built one in the last
-cooldown.
+With `fleet.actuator=kubernetes`, the server runs one compiler for each
+tenant, `public` included (`fleet.compiler.enabled`, default `true`). Each
+compiler is a Deployment `cloacina-compiler` in the namespace of the tenant
+(`cloacina-tenant-public` for `public`), with `--tenant-schema <tenant>`.
+
+- The chart then does not render its own compiler (`compiler.enabled`). It
+  renders it only when the fleet compilers are off: for `public`, with the
+  database URL of the chart, in the single-trust install.
+- The server creates the compiler of a tenant when the build queue of the
+  tenant first has a package.
+- It sets the compiler to 0 replicas when the queue has been empty for
+  `fleet.compiler.cooldownSeconds`.
+- It deletes the compiler when you remove the tenant.
+
+A package that you publish to a tenant created after the install gets its
+build with no manual step. A deployment with `T` tenants runs between 0 and
+`T` tenant compilers. Each is for a tenant that has a package to build, or
+that built one in the last cooldown.
 
 ```yaml
 fleet:
@@ -513,187 +566,190 @@ fleet:
   compiler:
     enabled: true
     cooldownSeconds: 300
-    # Where builds fetch crates from: internet | all | none
+    # Where builds get crates from: internet | all | none
     egress: internet
 ```
 
 | Value | Default | Purpose |
 |---|---|---|
-| `fleet.compiler.enabled` | `true` | Run a compiler per tenant. |
+| `fleet.compiler.enabled` | `true` | Run a compiler for each tenant. |
 | `fleet.compiler.image.repository`, `.tag` | the image of `compiler.image` | The compiler image. |
-| `fleet.compiler.cargoFlags` | `[build, --lib]` | The whole cargo flag list of a build. An empty list keeps the compiler's `build --release --lib --frozen --offline`. |
-| `fleet.compiler.vendorDir` | `""` | A cargo home inside the image for offline builds (`--vendor-dir`). |
-| `fleet.compiler.targetDir` | `/workspace/target` | The cargo target directory; an `emptyDir` is mounted there. |
-| `fleet.compiler.buildTimeoutSeconds` | `0` (the compiler's 600) | Wall-clock limit of one build. |
-| `fleet.compiler.cooldownSeconds` | `300` | How long a tenant's queue must be empty before its compiler is set to 0 replicas. |
-| `fleet.compiler.cacheSize` | `8Gi` | Size limit of each cache volume (cargo home, target directory). |
-| `fleet.compiler.hardened` | `true` | Not root, read-only root filesystem, no capabilities, writable paths on `emptyDir` volumes. |
-| `fleet.compiler.resources` | `500m`/`1Gi` requests, `2`/`4Gi` limits | Requests and limits of the compiler container. |
-| `fleet.compiler.databaseUrlSecretRef` | empty (the server's URL) | A Secret in the release namespace with a URL that says where the tenant compilers reach the database. Its user and password are not used: each compiler connects as its tenant's build role. |
+| `fleet.compiler.cargoFlags` | `[build, --lib]` | The full cargo flag list of a build. An empty list keeps the compiler's `build --release --lib --frozen --offline`. |
+| `fleet.compiler.vendorDir` | `""` | A cargo home in the image for offline builds (`--vendor-dir`). |
+| `fleet.compiler.targetDir` | `/workspace/target` | The cargo target folder when there is no cache claim, on an `emptyDir`. With the claim it is `/var/cloacina/cache/target`. |
+| `fleet.compiler.buildTimeoutSeconds` | `0` (the compiler's 600) | The wall-clock limit of one build. |
+| `fleet.compiler.cooldownSeconds` | `300` | How long the queue of a tenant must be empty before the server sets its compiler to 0 replicas. |
+| `fleet.compiler.cacheSize` | `8Gi` | Size limit of each cache `emptyDir` (cargo home, target folder), when there is no cache claim. |
+| `fleet.compiler.hardened` | `true` | Not root, read-only root filesystem, no capabilities, the writable paths on volumes. |
+| `fleet.compiler.resources` | requests `500m`/`1Gi`, limits `2`/`4Gi` | Requests and limits of the compiler container. |
+| `fleet.compiler.databaseUrlSecretRef` | empty (the URL of the server) | A Secret in the release namespace with a URL that tells the tenant compilers where the database is. The compilers do not use its user and password: each compiler connects as the build role of its tenant. |
 | `fleet.compiler.egress` | `internet` | Crate egress of the compiler pods: `internet` (TCP 443 to public IPv4 addresses), `all`, or `none`. |
-| `fleet.compiler.egressCidrs` | `[]` | More egress CIDR blocks, every port (a mirror, a git host, a proxy). |
-| `fleet.compiler.databaseCidrs` | `[]` | CIDR blocks of the database; empty allows the database port to every destination. |
-| `fleet.compiler.cacheClaim.enabled` | `true` | A PersistentVolumeClaim `cloacina-compiler-cache` per tenant compiler for its cargo home, target directory and `uv` cache: kept across scale to 0, deleted with the tenant. Hardened pods only. `false`: `emptyDir`s. |
-| `fleet.compiler.cacheClaim.size` | `20Gi` | Requested size of the claim. |
-| `fleet.compiler.cacheClaim.storageClass` | `""` (the cluster's default class) | Storage class of the claim. |
+| `fleet.compiler.egressCidrs` | `[]` | More egress CIDR blocks, all ports (a mirror, a git host, a proxy). |
+| `fleet.compiler.databaseCidrs` | `[]` | CIDR blocks of the database. Empty: the database port is open to all destinations. |
+| `fleet.compiler.cacheClaim.enabled` | `true` | A PersistentVolumeClaim `cloacina-compiler-cache` for each tenant compiler, for its cargo home, target folder and `uv` cache. The claim stays when the compiler goes to 0, and goes with the tenant. Hardened pods only. `false`: `emptyDir` volumes. |
+| `fleet.compiler.cacheClaim.size` | `20Gi` | The requested size of the claim. |
+| `fleet.compiler.cacheClaim.storageClass` | `""` (the default class of the cluster) | The storage class of the claim. |
 | `fleet.compiler.homeSize` | `4Gi` | Size limit of the home volume of a hardened pod, where the build folder is. |
-| `fleet.compiler.python.platforms` | `[]` (the compiler's `aarch64-linux`, `x86_64-linux`) | Platforms to vendor Python dependencies for. |
-| `fleet.compiler.python.version` | `""` (the compiler's 3.11) | The Python the wheels are for. |
+| `fleet.compiler.python.platforms` | `[]` (the compiler's `aarch64-linux`, `x86_64-linux`) | The platforms to vendor Python dependencies for. |
+| `fleet.compiler.python.version` | `""` (the compiler's 3.11) | The Python of the wheels. |
 | `fleet.compiler.python.indexUrl`, `.indexUrlSecretRef` | `""` (PyPI) | The package index; the server puts it in the Secret `cloacina-compiler-db`. |
-| `fleet.compiler.python.wheelDir` | `""` | A folder of wheels inside the image. |
+| `fleet.compiler.python.wheelDir` | `""` | A folder of wheels in the image. |
 | `fleet.compiler.python.offline` | `false` | No network for Python builds; with `hardened` it needs `wheelDir`. |
-| `fleet.compiler.python.uvCacheDir` | `""` (hardened: `/var/cloacina/uv-cache`) | The `uv` cache folder. |
-| `fleet.compiler.python.cacheSize` | `4Gi` | Size limit of the `uv` cache volume of a hardened pod. |
+| `fleet.compiler.python.uvCacheDir` | `""` (hardened: `/var/cloacina/cache/uv` on the claim, or `/var/cloacina/uv-cache` with no claim) | The `uv` cache folder. |
+| `fleet.compiler.python.cacheSize` | `4Gi` | Size limit of the `uv` cache volume of a hardened pod with no claim. |
 
-See [Python in the compilers the server makes](../running-the-compiler/#python-in-the-compilers-the-server-makes)
-for the image, the egress each mode needs, the space and the cost of a cold
-start.
+[Python in the compilers the server makes](../running-the-compiler/#python-in-the-compilers-the-server-makes)
+tells you about the image, the egress of each mode, the space and the cost of
+a cold start.
 
-What the server writes in a tenant namespace for the compiler:
+What the server writes for the compiler in a tenant namespace:
 
-- the Deployment `cloacina-compiler`, whose pod template carries the
-  annotation `cloacina.io/build-credential`;
-- the Secret `cloacina-compiler-db`, with the URL of the tenant's build role
-  (`<tenant>$build`) the pod reads as `DATABASE_URL`, and the Python index URL
-  (key `python-index-url`) when one is set. The server sets a new password
-  each time it starts the compiler, writes the Secret only then, and keeps no
-  copy. The role reaches the four build tables of the tenant's schema and
-  nothing else;
-- the PersistentVolumeClaim `cloacina-compiler-cache` (with
-  `fleet.compiler.cacheClaim.enabled` and `hardened`), made once with `create`
-  after a `get`, and deleted with the tenant. This needs the RBAC rule on
-  `persistentvolumeclaims` (`create`, `delete`, `get`) that the chart renders
-  with the actuator;
-- the NetworkPolicy `cloacina-compiler` (when `fleet.networkPolicy.enabled`):
-  no ingress; egress to DNS, to the database port, and to where crates come
-  from by `fleet.compiler.egress` and `fleet.compiler.egressCidrs`.
+- The Deployment `cloacina-compiler`. Its pod template has the annotation
+  `cloacina.io/build-credential`.
+- The Secret `cloacina-compiler-db`. It holds the URL of the build role of the
+  tenant (`<tenant>$build`), which the pod reads as `DATABASE_URL`. When a
+  Python index URL is set, it also holds that URL (key `python-index-url`).
+  The server sets a new password each time it starts the compiler, writes the
+  Secret only then, and keeps no copy. The role can reach the six build tables
+  of the schema of the tenant and nothing else.
+- The PersistentVolumeClaim `cloacina-compiler-cache` (with
+  `fleet.compiler.cacheClaim.enabled` and `hardened`). The server makes it one
+  time with `create` after a `get`, and deletes it with the tenant. This needs
+  the RBAC rule on `persistentvolumeclaims` (`create`, `delete`, `get`) that
+  the chart renders with the actuator.
+- The NetworkPolicy `cloacina-compiler` (when `fleet.networkPolicy.enabled`):
+  no ingress; egress to DNS, to the database port, and to the crate sources
+  that `fleet.compiler.egress` and `fleet.compiler.egressCidrs` allow.
 
-These need no RBAC verb beyond the table above. The server has no `delete` on
-Secrets, so when a tenant is removed it writes an empty value over
-`cloacina-compiler-db`. It does so with a patch, on each call of the tenant
-delete: a Secret that exists is emptied whatever is left of the Deployment,
-and no Secret is made for a tenant that has none.
+These need no RBAC verb other than the table above. The server has no
+`delete` on Secrets. So when you remove a tenant, the server writes an empty
+value over `cloacina-compiler-db`. It does this with a patch, at each call of
+the tenant delete. It empties a Secret that exists, whatever remains of the
+Deployment. It makes no Secret for a tenant that has none.
 
-The cache volumes are `emptyDir`s: each start of a tenant's compiler is a cold
-start, and its first build downloads and compiles every dependency.
+With the cache claim (the default), the cargo home, the target folder and the
+`uv` cache are on the claim. They stay when the server sets the compiler to 0.
+Only the first start of the compiler of a tenant, or a start on a new claim,
+is a cold start. With no claim, these caches are `emptyDir` volumes. Each
+start of the compiler of a tenant is then a cold start, and its first build
+downloads and compiles each dependency.
 
-With the cache claim (the default) the cargo home, the target directory and
-the `uv` cache are on the claim instead, and are kept when the compiler is
-scaled to 0: only the first start of a tenant's compiler, or a start on a new
-claim, is cold.
-
-With `postgresql.enabled` the chart gives the tenant compilers the bundled
+With `postgresql.enabled`, the chart gives the tenant compilers the bundled
 database by its full Service name. With `database.url` or
 `databaseUrlSecretRef`, the host in the URL must resolve from the tenant
 namespaces.
 
-The details (the scale rules, the pod, the database credential, an install
-with no route to a registry) are in
-[Run cloacina-compiler in Production](../running-the-compiler/#how-many-compilers-a-deployment-runs).
+[Run cloacina-compiler in Production](../running-the-compiler/#how-many-compilers-a-deployment-runs)
+gives the details: the scale rules, the pod, the database credential, and an
+install with no route to a registry.
 
 ### Fail-closed guard
 
-The actuator validates its substrate at boot and **refuses to start** on a
-mismatch — so a misconfiguration is a loud crash, never silent wrong-scaling. In
-particular, `CLOACINA_FLEET_ACTUATOR=kubernetes` requires the server to be
-running in-cluster (a service-account token mount); it errors out otherwise.
-Because the chart only sets `kubernetes` when it also binds the ServiceAccount,
-the in-cluster path is satisfied by construction. See
+At start, the actuator checks the platform that it runs on. On a mismatch it
+**refuses to start**, so a wrong configuration stops the server and never
+scales the wrong platform. `CLOACINA_FLEET_ACTUATOR=kubernetes` needs a server
+in the cluster (`KUBERNETES_SERVICE_HOST`, or a ServiceAccount token mount).
+Otherwise the server exits with an error. The chart sets `kubernetes` only
+together with the ServiceAccount, so a chart install meets this condition. See
 [Execution-Agent Fleet](../../../explanation/service/execution-agent-fleet/#pluggable-actuators--substrate-guard)
-for the concept and
+for the concept, and
 [Environment Variables](../../../reference/environment-variables/#fleet-actuator--autoscaler)
-for the autoscaler tuning knobs.
+for the settings of the autoscaler.
 
-## High availability (multi-replica)
+## High availability (many replicas)
 
-The server is safe to run with `replicaCount > 1`, with **no session affinity
-required**: the reconciler/autoscaler leader is gated by a Postgres advisory
-lock (ADR CLOACI-A-0008); WebSocket auth tickets, the execution-agent fleet
-roster, and OIDC login flows are all Postgres-backed, so any request or
-heartbeat can land on any replica; and work packets ride the durable delivery
-outbox to whichever replica holds the recipient's socket. Readiness (`/ready`)
-is scoped to platform health (DB reachability) — a crashed computation graph
-does not eject replicas from the load-balancer pool (it stays visible via
-`GET /v1/health/graphs`). See
-[Horizontal Scaling](../../../explanation/service/horizontal-scaling/)
-for the two deliberate residuals (replica-local fleet secret key pools;
-reactive-layer placement, CLOACI-T-0851). When you raise the
-replica count the chart adds two HA primitives automatically:
+You can run the server with `replicaCount > 1`, with **no session affinity**:
+
+- A PostgreSQL advisory lock selects the leader of the reconciler and the
+  autoscaler.
+- WebSocket tickets, the agent roster and OIDC login flows are in PostgreSQL,
+  so any request or heartbeat can go to any replica.
+- Work packets go through the durable delivery outbox to the replica that
+  holds the socket of the recipient.
+- Readiness (`/ready`) checks only the health of the platform (the database
+  and the Python runtime). A crashed computation graph does not remove a
+  replica from the load balancer. `GET /v1/health/graphs` shows it.
+
+See [Horizontal Scaling](../../../explanation/service/horizontal-scaling/)
+for the two known limits: the fleet secret key pools are local to each
+replica, and the placement of reactors. When you increase the replica count,
+the chart adds two items for high availability:
 
 | Value | Default | Effect |
 |------|---------|--------|
-| `podDisruptionBudget.enabled` | `true` | Render a PodDisruptionBudget — **only** when `replicaCount > 1` (a PDB over a single replica would wedge node drains). |
-| `podDisruptionBudget.minAvailable` | `1` | Minimum server replicas kept available during voluntary disruptions (drains, rolling updates). |
-| `affinity` | `{}` (→ default) | When unset, the chart applies a **soft** pod-anti-affinity that prefers spreading replicas across hostnames (`topologyKey: kubernetes.io/hostname`, preferred — never blocks scheduling). Set `affinity` to override. |
+| `podDisruptionBudget.enabled` | `true` | Renders a PodDisruptionBudget, **only** when `replicaCount > 1`. A PDB over one replica would block node drains. |
+| `podDisruptionBudget.minAvailable` | `1` | The fewest server replicas that stay available during voluntary disruptions (drains, rolling updates). |
+| `affinity` | `{}` (the default rule) | When not set, the chart applies a **soft** pod anti-affinity. It prefers to put replicas on different hosts (`topologyKey: kubernetes.io/hostname`, preferred, so it never blocks the scheduler). Set `affinity` to replace it. |
 
 ```sh
 helm upgrade --install cloacina \
   oci://ghcr.io/colliery-io/charts/cloacina-server \
-  --version 0.1.0 --reuse-values \
+  --version X.Y.Z --reuse-values \
   --set replicaCount=3
 ```
 
-> **No HorizontalPodAutoscaler.** The chart intentionally ships none. Server
-> *fleet* scaling is driven by the control-plane autoscaler, which sees the
-> waiting work of each tenant's pools and what it requests, which an HPA's
-> CPU/memory metrics cannot. Scale the
-> server *replica* count by hand (or your own policy) for HTTP/HA headroom.
+> **No HorizontalPodAutoscaler.** The chart has none. The autoscaler of the
+> server scales the agent pools. It sees the waiting work of the pools of each
+> tenant and what that work requests. The CPU and memory metrics of an HPA
+> cannot show this. Set the server *replica* count yourself (or with your own
+> policy) for HTTP capacity and availability.
 
 ## Upgrades
 
-**0.13.0 is a full stop.** Scale the server Deployment to zero, wait for
-every pod to end, then upgrade and scale back up. The first 0.13.0 start
-moves the global tables into the schema `cloacina_global`, and a 0.12 pod
-does not work after it (see the 0.13.0 upgrade note in
-[Production Deployment](../production-deployment/#upgrading-the-server)).
+**0.13.0 is a full stop.** Scale the server Deployment to zero. Wait until
+each pod has stopped. Then upgrade and scale up again. The first 0.13.0 start
+moves the global tables into the schema `cloacina_global`. After that, a 0.12
+pod does not work. See the 0.13.0 upgrade note in
+[Production Deployment](../production-deployment/#upgrading-the-server).
 
 ```sh
 helm upgrade cloacina \
   oci://ghcr.io/colliery-io/charts/cloacina-server \
-  --version 0.2.0 \
+  --version X.Y.Z \
   --reuse-values
 ```
 
-The deployment uses `RollingUpdate` with `maxSurge=1` /
-`maxUnavailable=0`, so the existing pod stays serving until the new
-one is healthy. Database migrations run on container start, for the
-`public` schema and then for each tenant schema; the
-startup probe gives the new pod up to 5 minutes (60 × 5s) to come up.
-Pods that start together run the migrations once: they run under a
-PostgreSQL advisory lock, and a pod that waited for the lock finds
-nothing left to do. If a tenant schema cannot be migrated, the new pod
-logs the tenant's name and exits, and the existing pod keeps serving.
-A tenant created through the old pod while the new pod runs is migrated
-by the new pod when it first opens that tenant.
+The Deployment uses `RollingUpdate` with `maxSurge=1` and
+`maxUnavailable=0`. The old pod serves until the new pod is healthy.
 
-The old pod keeps working on the schema that the new pod migrated: each
-migration of a minor leaves the previous minor's server working, and a
-server on a schema exactly one minor ahead of it starts with no migration.
-A server more than one minor behind the schema refuses to start and names
-both releases ([Schema versions](../production-deployment/#schema-versions)).
+- The new container runs the database migrations at start: first for the
+  `public` schema, then for each tenant schema.
+- The startup probe gives the new pod up to 5 minutes (60 × 5 s) to start.
+- Pods that start together run the migrations one time. The migrations run
+  under a PostgreSQL advisory lock, and a pod that waited for the lock finds
+  nothing to do.
+- If the server cannot migrate a tenant schema, the new pod logs the name of
+  the tenant and exits. The old pod continues to serve.
+- If you create a tenant through the old pod while the new pod runs, the new
+  pod migrates it when it first opens that tenant.
 
-Before the upgrade, stop the compilers and pause package uploads. Bring them back once every server pod runs the new
-version. A compiler runs no migration: one that starts before the server
-has migrated waits for it, up to 10 minutes.
+The old pod continues to work on the schema that the new pod migrated. Each
+migration of a minor keeps the server of the previous minor working. A server
+on a schema exactly one minor ahead of it starts with no migration. A server
+more than one minor behind the schema refuses to start and names both
+releases ([Schema versions](../production-deployment/#schema-versions)).
+
+Before the upgrade, stop the compilers and stop package uploads. Start them
+again when each server pod runs the new version. A compiler runs no
+migration. If it starts before the server has migrated, it waits for the
+server, up to 10 minutes.
 
 ## Uninstall
+
+:::caution
+With `postgresql.enabled=true`, `helm uninstall` also deletes the PVC of the
+bundled PostgreSQL, and its data. Make a backup first.
+:::
 
 ```sh
 helm uninstall cloacina
 ```
 
-If `postgresql.enabled=true`, the bundled Postgres PVC is preserved
-by default. Delete it manually if you no longer need the data:
-
-```sh
-kubectl delete pvc -l app.kubernetes.io/instance=cloacina
-```
-
 ## See also
 
-- [Deploying the API Server](../deploying-the-api-server/) —
-  CLI-level configuration reference (auth, signatures, multi-tenancy)
-- [Running the cloacina-server Docker image](../running-the-server-image/) —
-  the underlying image the chart deploys
-- [Production Deployment](../production-deployment/) —
-  scaling and operational hardening
+- [Deploying the API Server](../deploying-the-api-server/): the configuration
+  of the server binary (authentication, signatures, tenants).
+- [Running the cloacina-server Docker image](../running-the-server-image/):
+  the image that the chart deploys.
+- [Production Deployment](../production-deployment/): scale and harden the
+  server.

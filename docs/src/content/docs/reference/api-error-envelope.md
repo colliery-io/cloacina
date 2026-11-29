@@ -5,18 +5,18 @@ sidebar:
   order: 11
 ---
 
-Every error response from the Cloacina HTTP API (`/v1/*` endpoints) uses the same `ApiError` envelope. This is the canonical place to look up:
+The server (`cloacina-server`) answers an error on a `/v1/*` route with the `ApiError` envelope. This page gives:
 
-- The response body shape.
-- The `x-request-id` header that ties responses to server-side log lines.
-- Every error `code` string emitted by the routes, the HTTP status it maps to, and the conditions under which it appears.
-- Client-side retry guidance.
+- The shape of the response body.
+- The `x-request-id` header, which connects a response to the server log.
+- Each error `code` that the routes send, its HTTP status, and when it occurs.
+- Advice for client retries.
 
-The implementation lives at `crates/cloacina-server/src/routes/error.rs`.
+The code of the envelope is in `crates/cloacina-server/src/routes/error.rs`.
 
 ## Envelope shape
 
-Every error response — regardless of route or status code — has this JSON body:
+An error response of a route handler has this JSON body:
 
 ```json
 {
@@ -25,122 +25,200 @@ Every error response — regardless of route or status code — has this JSON bo
 }
 ```
 
-Both fields are always present. `error` is operator-facing prose; `code` is the stable, parseable enum value clients should switch on. The HTTP status code is the canonical signal for category (4xx vs 5xx); `code` discriminates within a category.
+The two fields are always present. `error` is a message for a person. `code` is a stable value for a client to match. The HTTP status gives the class of the error (4xx or 5xx). `code` gives the error in that class.
+
+:::note
+Most routes that read a JSON body do not use the envelope for a body that they cannot read. They send the plain-text rejection of the web framework (status `400`, `415` or `422`). The key routes (`POST /v1/auth/keys`, `POST /v1/tenants/{tenant_id}/keys`, `PATCH /v1/tenants/{tenant_id}/keys/{key_id}`) and `PUT /v1/tenants/{tenant_id}/pools/{pool}` answer such a body in the envelope. A request body over the body limit also gets a plain-text `413`, except a package upload, which gets `413 package_too_large`.
+:::
 
 ## Request correlation: `x-request-id`
 
-Every response — successful and erroring alike — carries an `x-request-id` response header set by the `request_id_middleware` (outermost middleware layer, wraps every endpoint including `/health`, `/ready`, `/metrics`, and the `/v1/*` nest). The same ID appears in the server's structured logs as the `request_id` field on every span emitted while processing that request.
+The outermost middleware (`request_id_middleware`) adds an `x-request-id` header to each response. This includes successful responses, `/health`, `/ready`, `/metrics` and every `/v1/*` route. The server log has the same ID as the `request_id` field of each line of that request.
 
-**Client guidance:** capture the `x-request-id` header on every non-2xx response. When filing a support ticket or correlating an outage, that ID is the only identifier that ties a client-observed failure to the server's logs.
+The server makes a new UUID for each request. It does not read an `x-request-id` header that the client sends.
 
-The middleware honours an inbound `x-request-id` header if the client supplies one; otherwise it generates a UUID. Clients integrating Cloacina behind their own request-tracing system can therefore propagate a parent trace ID end-to-end.
+**Client advice:** Keep the `x-request-id` header of each non-2xx response. Only this ID connects a failure on the client to the lines in the server log.
 
 ## Error code catalog
 
-Codes are grouped by the surface that emits them. Within a status-code class the `code` field discriminates the specific failure; clients can switch on `code` for programmatic retry/recovery, or fall back to the HTTP status for generic handling.
+The tables group the codes by HTTP status. A client can match `code` to retry or recover. A client can also use only the HTTP status.
 
 ### 400 Bad Request
 
-| Code | Routes | When it fires |
+| Code | Routes | When it occurs |
 |---|---|---|
-| `invalid_request` | `POST /v1/tenants/{tenant_id}/workflows`, `GET /v1/tenants/{tenant_id}/executions/{exec_id}`, `GET /v1/tenants/{tenant_id}/executions/{exec_id}/events` | Malformed body, empty multipart payload, or unparsable path parameter (e.g., non-UUID execution ID). |
-| `invalid_key_id` | `DELETE /v1/auth/keys/{key_id}` | Path parameter is not a valid UUID. |
-| `invalid_pagination` | `GET /v1/tenants/{tenant_id}/executions`, `GET /v1/tenants/{tenant_id}/triggers` | `?limit=` outside `[1, 1000]` or `?offset=` negative. The error message names the violated bound. |
-| `tenant_creation_failed` | `POST /v1/tenants` | The name is not a valid tenant name. A name that exists answers `409 tenant_exists`; a database failure answers `500 internal_error`. |
-| `tenant_removal_failed` | `DELETE /v1/tenants/{schema_name}` | The name is not a valid tenant name. A failed schema drop answers `500 internal_error`; a retry resumes from the failure point (each step is idempotent). |
-| `execution_failed` | `POST /v1/tenants/{tenant_id}/workflows/{name}/execute` | Tenant runner refused the execution (workflow not registered for the tenant, validation error in submitted context, etc.). |
-| `upload_failed` | `POST /v1/tenants/{tenant_id}/workflows` | Package registration via the tenant's `WorkflowRegistry` failed (manifest invalid, duplicate version, etc.). |
-| `python_dependencies_not_locked` | `POST /v1/tenants/{tenant_id}/workflows` | A Python package declares dependencies in `pyproject.toml` and ships no `vendor/` folder, and has no `requirements.lock`, or a lock file that fails the compiler's checks: an option line, a URL or a path, a pin with no `--hash`, or a dependency it does not pin. The message names the lock file or the line, and the command that writes the lock (`cloacinactl package build`). Nothing is stored. The same checks as `cloacinactl package validate` and the compiler. (CLOACINA-T-1097) |
-| `workflow_input_invalid` | `POST /v1/tenants/{tenant_id}/workflows/{name}/execute` | A declared workflow param is missing or its top-level type doesn't match the declared schema; the message names the offending field(s). (CLOACI-T-0757) |
-| `secret_not_declared` | `POST /v1/tenants/{tenant_id}/workflows/{name}/execute`, `POST /v1/tenants/{tenant_id}/workflows/{name}/instances` | The context or params bind a secret (`{"$secret": "<stored>"}`) under a name the workflow's package does not declare. The message names the binding and the package, and shows how to declare it. No run and no instance is made. (CLOACINA-T-1134) |
-| `reactor_input_invalid` | `POST /v1/health/reactors/{name}/fire` | The injected event doesn't match the reactor's declared input interface. (CLOACI-T-0758) |
-| `accumulator_input_invalid` | `POST /v1/health/accumulators/{name}/inject` | The injected event doesn't match the accumulator's declared input interface. (CLOACI-T-0759) |
-| `invalid_callback` | `GET /v1/auth/callback` | The OIDC callback is missing `code` or `state`. |
-| `malformed_signature` | `POST /v1/tenants/{tenant_id}/workflows` | The `signature` field of the upload is not a detached signature, is larger than 16 KiB, or names a version or an algorithm the server does not know. |
+| `invalid_request` | Many routes | The body or the multipart payload is not valid for the route, the package file is empty, or a path ID is not a UUID (an execution, a task or a backfill). On the key routes: a key request with no name or role, a platform admin key with a role other than `admin`, or a tenant key with `platform_admin`. On the trusted-key route: not exactly one key field, or a name longer than 255 bytes. On the audit routes: `since` or `until` is not an RFC 3339 time. |
+| `invalid_key_id` | `DELETE /v1/auth/keys/{key_id}`, `DELETE` and `PATCH /v1/tenants/{tenant_id}/keys/{key_id}`, `DELETE /v1/tenants/{tenant_id}/trusted-keys/{key_id}` | The path parameter is not a UUID. |
+| `invalid_account_id` | `DELETE /v1/tenants/{tenant_id}/accounts/{account_id}`, `POST .../accounts/{account_id}/password` | The path parameter is not a UUID. |
+| `invalid_expires_at` | `POST /v1/auth/keys`, `POST /v1/tenants/{tenant_id}/keys` | `expires_at` is not an RFC 3339 time, or it is not in the future. |
+| `invalid_priority` | `POST .../workflows/{name}/execute`, `POST .../workflows/{name}/instances`, `POST .../workflows/{name}/backfills`, the key routes | A priority or a `max_priority` is outside 0 to 10. |
+| `invalid_pagination` | `GET /v1/tenants/{tenant_id}/executions`, `.../triggers`, `.../workflows/{name}/instances`, `.../workflows/{name}/backfills`, `GET /v1/audit`, `GET /v1/tenants/{tenant_id}/audit` | `?limit=` is outside its range (`1` to `1000`; `1` to `200` on the audit routes), or `?offset=` is negative. The message names the bound. |
+| `tenant_creation_failed` | `POST /v1/tenants` | The name is not a valid tenant name. A name that exists gets `409 tenant_exists`. A database failure gets `500 internal_error`. |
+| `tenant_removal_failed` | `DELETE /v1/tenants/{schema_name}` | The name is not a valid tenant name. The server starts no teardown step. A failed step gets `500 internal_error`. A retry continues from the failed step, because each step is idempotent. |
+| `execution_failed` | `POST /v1/tenants/{tenant_id}/workflows/{name}/execute` | The tenant runner refused the execution. The message gives the cause. |
+| `workflow_input_invalid` | `POST .../workflows/{name}/execute` | A declared workflow param is missing, or its top-level type is not the declared type. The message names the fields. (CLOACI-T-0757) |
+| `invalid_interval` | `POST .../workflows/{name}/execute` | The context sets `interval_start` or `interval_end`, and they are not two RFC 3339 times with the end after the start. |
+| `secret_not_declared` | `POST .../workflows/{name}/execute`, `POST .../workflows/{name}/instances` | The context or the params bind a secret (`{"$secret": "<stored>"}`) under a name that the package of the workflow does not declare. The message names the binding and the package, and shows how to declare it. The server makes no execution and no instance. (CLOACINA-T-1134) |
+| `invalid_schedule_options` | `POST .../workflows/{name}/instances` | `catchup_policy` or `max_active_runs` has a wrong value, or it has no `cron`. |
+| `invalid_instance_name` | `POST .../workflows/{name}/instances` | `instance_name` is empty. |
+| `instance_params_invalid` | `POST .../workflows/{name}/instances` | `params` does not match the declared params of the workflow. |
+| `invalid_cron` | `POST .../workflows/{name}/instances`, `POST .../workflows/{name}/backfills` | The cron expression or the timezone is not valid. |
+| `invalid_backfill` | `POST .../workflows/{name}/backfills`, `POST .../backfills/{id}/retry` | The range, the limit or the cron source of the backfill is not valid. See [Backfills](../http-api/#backfills). |
+| `backfill_params_invalid` | `POST .../workflows/{name}/backfills` | `params` is not an object, or it does not match the declared params of the workflow. |
+| `upload_failed` | `POST /v1/tenants/{tenant_id}/workflows` | The registry refused the package (for example an invalid manifest or a version that exists). |
+| `python_dependencies_not_locked` | `POST /v1/tenants/{tenant_id}/workflows` | A Python package declares dependencies in `pyproject.toml` and has no `vendor/` folder. It has no `requirements.lock`, or its lock file fails the checks of the compiler: an option line, a URL or a path, a pin with no `--hash`, or a dependency with no pin. The message names the lock file or the line, and the command that writes the lock (`cloacinactl package build`). The server stores nothing. `cloacinactl package validate` and the compiler do the same checks. (CLOACINA-T-1097) |
+| `malformed_signature` | `POST /v1/tenants/{tenant_id}/workflows` | The `signature` field of the upload is not a detached signature, it is larger than 16 KiB, or it names a version or an algorithm that the server does not know. |
 | `invalid_public_key` | `POST /v1/tenants/{tenant_id}/trusted-keys` | The PEM is not an Ed25519 public key, or `public_key` is not 64 hexadecimal characters. |
+| `trigger_event_invalid` | `POST /v1/tenants/{tenant_id}/triggers/{name}/fire` | `event` does not match the declared pass-through schema of the trigger. |
+| `reactor_input_invalid` | `POST /v1/health/reactors/{name}/fire` | An input does not match the declared input interface of the reactor. (CLOACI-T-0758) |
+| `empty_inputs` | `POST /v1/health/reactors/{name}/fire` | The mode is `fire_with` and `inputs` is empty. |
+| `accumulator_input_invalid` | `POST /v1/health/accumulators/{name}/inject` | The event does not match the declared input interface of the accumulator. (CLOACI-T-0759) |
+| `invalid_input` | `POST /v1/health/reactors/{name}/fire`, `POST /v1/health/accumulators/{name}/inject` | The server cannot encode a value to the wire format of the boundary. |
+| `invalid_pool_settings` | `PUT /v1/tenants/{tenant_id}/pools/{pool}` | The body is not a valid pool settings object. The message names the field. |
+| `invalid_callback` | `GET /v1/auth/callback` | The OpenID Connect (OIDC) callback has no `code` or no `state`. |
+| `not_refreshable` | `POST /v1/auth/refresh` | The key is not a login key. Only a key that a login made can be refreshed. |
+| `protocol_version_mismatch` | The `POST /v1/agent/*` routes | The agent sends a `protocol_version` that the server does not support. |
+| `invalid_task_execution_id` | `POST /v1/agent/result` | `task_execution_id` is not a UUID. |
+| `not_a_work_packet` | `POST /v1/agent/undecodable` | The delivery row holds no work packet. |
+| `platform_required` | `GET /v1/agent/python-vendor/{digest}` | The request has no `?platform=`. |
 
 ### 401 Unauthorized
 
-| Code | Routes | When it fires |
+| Code | Routes | When it occurs |
 |---|---|---|
-| `unauthorized` | All authenticated routes | Missing/malformed `Authorization` header, invalid bearer token, revoked API key, or expired WebSocket ticket. Auth-cache failures (DB unavailable) also map here with a more specific message. |
+| `unauthorized` | Each route that needs a key | The `Authorization` header is missing or not `Bearer`, the API key is not valid or is revoked, or a WebSocket ticket is missing, used or expired. |
+| `key_expired` | Each route that needs a key | The `expires_at` of the API key has passed. |
+
+A database error during the key check gives `500 internal_error`, not `401`.
 
 ### 403 Forbidden
 
-| Code | Routes | When it fires |
+| Code | Routes | When it occurs |
 |---|---|---|
-| `admin_required` | `POST /v1/tenants`, `DELETE /v1/tenants/{schema_name}`, `POST /v1/tenants/{tenant_id}/keys` (when caller is not the tenant) | Operation requires an `is_admin = true` key. |
-| `tenant_access_denied` | All `/v1/tenants/{tenant_id}/*` routes | Authenticated key exists but does not have access to the requested tenant. |
-| `insufficient_permissions` | Tenant-scoped write routes (`execute_workflow`, package upload, etc.) | Authenticated key can read the tenant but lacks write/admin role. |
-| `identity_not_mapped` | `GET /v1/auth/callback` | A validated OIDC identity matched no rule in the god-owned tenant allowlist (`CLOACINA_OIDC_MAP`). (CLOACI-I-0118) |
-| `signature_verification_failed` | `POST /v1/tenants/{tenant_id}/workflows` | Generic verification failure that doesn't match a more specific code below. |
-| `signature_required` | `POST /v1/tenants/{tenant_id}/workflows` | The upload has no `signature` field and the server requires signed packages. Sign the package and send its signature. |
-| `untrusted_signer` | `POST /v1/tenants/{tenant_id}/workflows` | The signer's key is not known to the tenant, nor to the server-wide org if one is set. A key that only another tenant trusts gets this answer too. |
-| `signer_revoked` | `POST /v1/tenants/{tenant_id}/workflows` | The signer's key is a revoked trusted key of the tenant or of the server-wide org, and neither holds it live. |
-| `invalid_signature` | `POST /v1/tenants/{tenant_id}/workflows` | Cryptographic signature check failed against the trusted key. |
-| `package_tampered` | `POST /v1/tenants/{tenant_id}/workflows` | The uploaded bytes do not match the hash the signature was made for. |
-| `signature_verification_error` | `POST /v1/tenants/{tenant_id}/workflows` | Verification path hit an unexpected error (DAL failure, key-lookup error). Treat as transient; retry with backoff. |
-| (custom WS reasons) | `GET /v1/ws/accumulator/{name}`, `GET /v1/ws/reactor/{name}` | WebSocket upgrade rejected; the message names the specific reason (`tenant_mismatch`, `not_authorized`, `ticket_expired`, etc., aligned with the `cloacina_ws_auth_failures_total` metric labels). |
+| `admin_required` | The platform routes, for example `POST /v1/tenants`, `GET /v1/tenants`, `DELETE /v1/tenants/{schema_name}`, the `/v1/auth/keys` routes, `GET /v1/audit`, `GET /v1/compiler/status`, `POST` and `DELETE .../limits`, `PUT` and `DELETE .../pools/{pool}` | The key is not a platform admin key (`is_admin = true`). |
+| `tenant_access_denied` | Each `/v1/tenants/{tenant_id}/*` route; the agent and delivery routes | The key is not a key of the tenant in the path, and it is not a platform admin key. On the agent and delivery routes: the key has no tenant. |
+| `insufficient_permissions` | Each route that needs a key | The role of the key does not hold the permission of the route. |
+| `authz_unclassified` | Any `/v1/*` route | The route has no row in the authorization table. The server does not start with such a route, so a client does not see this code in normal use. |
+| `priority_above_limit` | The key routes | `max_priority` is a higher priority than the highest priority that the caller may set. |
+| `identity_not_mapped` | `GET /v1/auth/callback` | A valid OIDC identity matches no rule in the tenant allowlist (`CLOACINA_OIDC_MAP`). (CLOACI-I-0118) |
+| `signature_required` | `POST /v1/tenants/{tenant_id}/workflows` | The upload has no `signature` field, and the server needs signed packages. Sign the package and send its signature. |
+| `untrusted_signer` | `POST /v1/tenants/{tenant_id}/workflows` | The tenant does not know the key of the signer, and the server-wide verification org (`--verification-org-id`) does not know it. A key that only another tenant trusts gets the same answer. |
+| `signer_revoked` | `POST /v1/tenants/{tenant_id}/workflows` | The key of the signer is a revoked trusted key of the tenant or of the verification org, and neither has it as a live key. |
+| `invalid_signature` | `POST /v1/tenants/{tenant_id}/workflows` | The cryptographic check of the signature against the trusted key failed. |
+| `package_tampered` | `POST /v1/tenants/{tenant_id}/workflows` | The uploaded bytes do not match the hash that the signature is for. |
+| `signature_verification_error` | `POST /v1/tenants/{tenant_id}/workflows` | Another verification failure, for example a failed key lookup. The message gives the cause. |
+| `endpoint_access_denied` | `GET /v1/ws/accumulator/{name}`, `GET /v1/ws/reactor/{name}` | The authorization policy of the accumulator or the reactor does not allow the key. |
+| `recipient_access_denied` | `GET /v1/ws/delivery/{recipient}` | The key may not open this delivery recipient. |
+| `accumulator_access_denied` | `POST /v1/health/accumulators/{name}/inject` | The authorization policy of the accumulator does not allow the key. |
+| `reactor_op_denied` | `POST /v1/health/reactors/{name}/fire` | The authorization policy of the reactor does not allow this operation for the key. |
+| `agent_no_tenant` | `POST /v1/agent/register` | The key has no tenant. |
+| `agent_access_denied` | `POST /v1/agent/heartbeat`, `.../keys`, `.../result`, `.../undecodable` | Another key holds the agent. |
 
 ### 404 Not Found
 
-| Code | Routes | When it fires |
+| Code | Routes | When it occurs |
 |---|---|---|
-| `key_not_found` | `DELETE /v1/auth/keys/{key_id}` | Key ID is well-formed but no key exists with that ID, or the key was already revoked. |
-| `execution_not_found` | `GET /v1/tenants/{tenant_id}/executions/{exec_id}` | Execution row missing from the tenant's schema. |
-| `trigger_not_found` | `GET /v1/tenants/{tenant_id}/triggers/{name}` | No schedule row with that name in the tenant's schema. |
-| `workflow_not_found` | `GET /v1/tenants/{tenant_id}/workflows/{name}`, `DELETE /v1/tenants/{tenant_id}/workflows/{name}/{version}` | Tenant registry has no entry for `name` (or `(name, version)` for delete, in any build state). |
-| `trusted_key_not_found` | `DELETE /v1/tenants/{tenant_id}/trusted-keys/{key_id}` | No trusted key with that id in this tenant. The id of another tenant's key gives the same answer. |
+| `not_found` | Any path with no route | No route matches the request. |
+| `key_not_found` | `DELETE /v1/auth/keys/{key_id}`, `DELETE` and `PATCH /v1/tenants/{tenant_id}/keys/{key_id}` | No live key has this ID (in this tenant, on the tenant routes). |
+| `account_not_found` | `DELETE .../accounts/{account_id}`, `POST .../accounts/{account_id}/password` | The tenant has no account with this ID. |
+| `secret_not_found` | `GET`, `PUT` and `DELETE .../secrets/{name}` | The tenant has no secret with this name. |
+| `trusted_key_not_found` | `DELETE /v1/tenants/{tenant_id}/trusted-keys/{key_id}` | The tenant has no trusted key with this ID. The ID of a key of another tenant gives the same answer. |
+| `pool_not_found` | `GET` and `DELETE .../pools/{pool}` | The tenant has no agent pool with this name. |
+| `workflow_not_found` | `GET .../workflows/{name}`, `.../source`, `.../versions`, `.../pause`, `.../resume`, `.../execute`, `DELETE .../workflows/{name}/{version}` | The tenant registry has no entry for `name`, or for `name` and `version` on a delete. |
+| `workflow_version_not_found` | `POST .../workflows/{name}/versions/{version}/activate` | The package has no such version. |
+| `instance_not_found` | `GET` and `DELETE .../instances/{instance}` | The workflow has no instance with this name. |
+| `backfill_not_found` | `GET .../backfills/{id}`, `.../cancel`, `.../retry` | The workflow has no backfill with this ID in this tenant. |
+| `execution_not_found` | `GET /v1/tenants/{tenant_id}/executions/{exec_id}` | The schema of the tenant has no execution with this ID. |
+| `trigger_not_found` | `GET .../triggers/{name}`, `.../pause`, `.../resume`, `.../fire` | No schedule has this name. On `fire`: the trigger drives no workflow. |
+| `graph_not_found` | `GET /v1/health/graphs/{name}` | No loaded graph has this name for the caller. |
+| `reactor_not_found` | `POST /v1/health/reactors/{name}/fire`, `GET .../fires`, `GET .../fires/timeseries` | No loaded reactor has this name for the caller. |
+| `accumulator_not_found` | `POST /v1/health/accumulators/{name}/inject` | No loaded accumulator has this name for the caller. |
+| `agent_not_registered` | `POST /v1/agent/heartbeat`, `.../keys`, `.../result`, `.../undecodable` | The agent ID is not registered. Register again. |
+| `delivery_row_not_found` | `POST /v1/agent/undecodable` | No delivery row with this ID is addressed to this agent. |
+| `artifact_not_found`, `source_not_found`, `package_not_found` | `GET /v1/agent/artifact/{digest}`, `.../source/{digest}`, `.../python-vendor/{digest}`, `.../providers/{digest}` | No stored object has this digest. |
 
 ### 409 Conflict
 
-| Code | Routes | When it fires |
+| Code | Routes | When it occurs |
 |---|---|---|
-| `tenant_exists` | `POST /v1/tenants` | A tenant of this name exists. The message names the tenant. |
-| `tenant_namespace_taken` | `POST /v1/tenants` | A tenant of another name has this name's Kubernetes namespace. The message names the other tenant and the namespace. (CLOACINA-T-1070) |
-| `workflow_paused` | `POST /v1/tenants/{tenant_id}/workflows/{name}/execute` | The workflow (or its schedule) is paused; resume it before executing. (CLOACI-T-0749) |
-| `package_building` | `DELETE /v1/tenants/{tenant_id}/workflows/{name}/{version}` | The compiler is building the package version. Nothing is removed; delete it when the build ends. |
-| `trusted_key_exists` | `POST /v1/tenants/{tenant_id}/trusted-keys` | The tenant already has this key, live or revoked. |
-| `package_in_use` | `DELETE /v1/tenants/{tenant_id}/workflows/{name}/{version}` | An execution that has not finished (not `Completed`, `Failed` or `Cancelled`) is pinned to this version, so its later tasks need the version's row and artifacts. Nothing is removed. The message names the version and the number of executions. Retry after they finish, or cancel them. (CLOACINA-T-1098) |
+| `tenant_exists` | `POST /v1/tenants` | A tenant with this name exists. The message names the tenant. |
+| `tenant_namespace_taken` | `POST /v1/tenants` | A tenant with another name has the Kubernetes namespace of this name. The message names the other tenant and the namespace. (CLOACINA-T-1070) |
+| `last_platform_admin_key` | `DELETE /v1/auth/keys/{key_id}` | The key is the last live platform admin key. Make another one first. |
+| `secret_exists` | `POST /v1/tenants/{tenant_id}/secrets` | The tenant has a secret with this name. |
+| `trusted_key_exists` | `POST /v1/tenants/{tenant_id}/trusted-keys` | The tenant has this key, live or revoked. |
+| `pool_has_agents` | `DELETE /v1/tenants/{tenant_id}/pools/{pool}` | The pool has agents. The message says why. |
+| `at_capacity` | `POST /v1/tenants/{tenant_id}/fleet/provision` | `desired_count` is at the effective limit. |
+| `workflow_paused` | `POST .../workflows/{name}/execute` | The workflow or its schedule is paused. Resume it before you execute it. (CLOACI-T-0749) |
+| `workflow_version_not_built` | `POST .../workflows/{name}/versions/{version}/activate` | The version has no successful build. |
+| `package_building` | `DELETE .../workflows/{name}/{version}` | The compiler builds the package version now. The server removes nothing. Delete it when the build ends. |
+| `package_in_use` | `DELETE .../workflows/{name}/{version}` | An execution that has not finished (not `Completed`, `Failed` or `Cancelled`) is pinned to this version, and its next tasks need the row and the artifacts of the version. The server removes nothing. The message names the version and the number of executions. Retry when they finish, or cancel them. (CLOACINA-T-1098) |
+| `instance_exists` | `POST .../workflows/{name}/instances` | The workflow has an instance with this name. |
+| `backfill_has_no_failed_interval` | `POST .../backfills/{id}/retry` | The backfill has no failed interval. |
+| `agent_id_taken` | `POST /v1/agent/register` | Another tenant or another key holds this agent ID. |
+
+### 413 Payload Too Large
+
+| Code | Routes | When it occurs |
+|---|---|---|
+| `package_too_large` | `POST /v1/tenants/{tenant_id}/workflows` | The upload is larger than `--max-package-bytes`. The message gives the size and the limit. |
+
+### 429 Too Many Requests
+
+| Code | Routes | When it occurs |
+|---|---|---|
+| `login_throttled` | `POST /v1/auth/local/login` | Too many login attempts failed. The `Retry-After` header gives the wait in seconds. |
 
 ### 500 Internal Server Error
 
-| Code | Routes | When it fires |
+| Code | Routes | When it occurs |
 |---|---|---|
-| `internal_error` | All routes | Catch-all for failures the server cannot turn into a more specific code: tenant database resolve failure, registry I/O error, deserialization panic caught by the framework, etc. The `error` message field holds a fixed text that names the operation, never the text of the underlying error. The server log holds the cause, under the `request_id` that the `x-request-id` response header gives. |
+| `internal_error` | All routes | The server cannot give a more specific code: for example the tenant database is not available, the registry has an I/O error, or the key check has a database error. The `error` field holds a fixed text that names the operation. It never holds the text of the cause. The server log holds the cause, under the `request_id` of the `x-request-id` response header. |
 
 ### 501 Not Implemented
 
-| Code | Routes | When it fires |
+| Code | Routes | When it occurs |
 |---|---|---|
-| `oidc_disabled` | `GET /v1/auth/oidc/login`, `GET /v1/auth/callback` | OIDC single sign-on is not configured on this server (no `CLOACINA_OIDC_ISSUER`, or discovery failed at startup). (CLOACI-I-0118) |
+| `oidc_disabled` | `GET /v1/auth/oidc/login`, `GET /v1/auth/callback` | The server has no OIDC login: `CLOACINA_OIDC_ISSUER` is not set, or the discovery failed at start. (CLOACI-I-0118) |
+| `refresh_unsupported` | `POST /v1/auth/refresh` | The server cannot refresh a login key of this provider. |
 
-## Client retry guidance
+### 503 Service Unavailable
+
+| Code | Routes | When it occurs |
+|---|---|---|
+| `secrets_not_configured` | The `/v1/tenants/{tenant_id}/secrets` routes | `CLOACINA_SECRET_KEK` is not set or is not valid. |
+
+## Client retry advice
 
 | HTTP status | `code` examples | Retry? |
 |---|---|---|
-| 400 | `invalid_request`, `invalid_pagination`, `tenant_creation_failed` | **No.** Fix the request and retry only after correction. |
-| 401 `unauthorized` | (same) | **No.** Rotate or refresh credentials; the request is broken without new auth material. |
-| 403 (admin/tenant/permissions) | `admin_required`, `tenant_access_denied`, `insufficient_permissions` | **No.** The key lacks the role; talk to your operator. |
-| 403 (signature) | `signature_required`, `invalid_signature`, `untrusted_signer`, `signer_revoked`, `package_tampered` | **No.** Fix the signing pipeline; the package will fail identically on retry. |
-| 403 `signature_verification_error` | | **Yes, with backoff.** Indicates a transient DAL/key-lookup error. |
-| 404 | `*_not_found` | **No.** Verify the resource exists at the path you requested; check tenant scoping. |
-| 500 `internal_error` | | **Yes, with exponential backoff** (start 500ms, max 30s, give up after ~5 attempts). Log the `x-request-id` on every retry. |
+| 400 | `invalid_request`, `invalid_pagination`, `tenant_creation_failed` | **No.** Correct the request first. |
+| 401 | `unauthorized`, `key_expired` | **No.** Get a new key or a new ticket. |
+| 403 (role or tenant) | `admin_required`, `tenant_access_denied`, `insufficient_permissions` | **No.** The key does not have the role. Speak to your operator. |
+| 403 (signature) | `signature_required`, `invalid_signature`, `untrusted_signer`, `signer_revoked`, `package_tampered` | **No.** Correct the signature or the trusted keys. A retry fails in the same way. |
+| 403 | `signature_verification_error` | **Yes, with backoff,** when the message names a lookup or database failure. |
+| 404 | `*_not_found` | **No.** Make sure that the resource exists at the path, in the correct tenant. |
+| 409 | `package_building`, `package_in_use` | **Yes, later.** Retry when the build or the executions end. |
+| 429 | `login_throttled` | **Yes, after the `Retry-After` time.** |
+| 500 | `internal_error` | **Yes, with exponential backoff.** Start at 500 ms, use a maximum of 30 s, and stop after approximately 5 attempts. Log the `x-request-id` of each attempt. |
+| 503 | `secrets_not_configured` | **No.** The operator must set `CLOACINA_SECRET_KEK`. |
 
-## WebSocket auth failures
+## WebSocket upgrade failures
 
-WebSocket upgrades (`/v1/ws/accumulator/{name}`, `/v1/ws/reactor/{name}`) reject with the same `ApiError` envelope **before** the upgrade completes; the response is an ordinary HTTP `401`/`403` with the JSON body above. Post-upgrade frame-level errors are emitted as JSON messages inside the WebSocket stream — see [WebSocket Protocol](../websocket-protocol/) for that shape.
+The WebSocket routes (`/v1/ws/accumulator/{name}`, `/v1/ws/reactor/{name}`, `/v1/ws/delivery/{recipient}`) refuse a bad upgrade request **before** the upgrade, with an ordinary HTTP `401` or `403` and the envelope above. After the upgrade, the server sends errors inside the WebSocket stream. See [WebSocket Protocol](../websocket-protocol/) for that shape.
 
-The `reason` field in the message text on `403`s aligns with the labels on `cloacina_ws_auth_failures_total` so operator dashboards and audit logs use the same vocabulary:
+The server counts each refused upgrade in the `cloacina_ws_auth_failures_total` metric, with a `reason` label. The `reason` is not in the response body.
 
-- `ticket_expired` — the single-use ticket from `POST /v1/auth/ws-ticket` expired before the upgrade.
-- `invalid_signature` — the ticket's signature didn't verify.
-- `tenant_mismatch` — the caller's key isn't authorized for the tenant scope embedded in the requested resource.
-- `not_authorized` — the caller's key lacks the role required for this WS endpoint.
+| `reason` label | Response | Cause |
+|---|---|---|
+| `invalid_signature` | `401 unauthorized` (or `401 key_expired`) | The bearer API key is not valid. |
+| `ticket_expired` | `401 unauthorized` | The ticket of `?token=` is used, expired or not known. |
+| `not_authorized` | `401 unauthorized` | The request has no bearer key and no ticket. |
+| `not_authorized` | `403` | The role of the key does not hold the permission of the route. |
+| `tenant_mismatch` | `403 endpoint_access_denied` | The authorization policy of the accumulator or the reactor does not allow the key. |
 
 ## See also
 
-- [HTTP API Reference](../http-api/) — endpoint surface; every error response shown there is rendered in this envelope.
-- [WebSocket Protocol](../websocket-protocol/) — frame format and post-upgrade error shape.
-- [CLI Reference](../cli/) — CLI exit codes derived from these HTTP statuses (1 for user error, 2 for transport, 3 for not-found, 4 for auth, 5 for other server reject).
-- [Metrics Catalog](../metrics-catalog/) — `cloacina_api_requests_total{status=…}` for tracking the rate of each HTTP status.
+- [HTTP API Reference](../http-api/): the routes. Their error responses use this envelope.
+- [WebSocket Protocol](../websocket-protocol/): the frame format and the errors after the upgrade.
+- [CLI Reference](../cli/): the exit codes of `cloacinactl` for these HTTP statuses (1 for a user error, 2 for a network error, 3 for not found, 4 for an auth failure, 5 for another refusal of the server).
+- [Metrics Catalog](../metrics-catalog/): `cloacina_api_requests_total{status=…}` gives the rate of each HTTP status.

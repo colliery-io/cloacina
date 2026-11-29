@@ -5,12 +5,12 @@ sidebar:
   order: 35
 ---
 
-Computation graphs are Cloacina's event-driven data processing primitive. A graph defines a DAG of async node functions that execute when upstream data arrives. Two macros work together:
+A computation graph is the event-driven data primitive of Cloacina. A graph is a DAG of async node functions. The graph runs when new data arrives from upstream. Two macros work together:
 
-- **`#[reactor]`** declares a firing criterion as a top-level primitive — a named bundle of accumulators plus a `criteria = when_any(...) | when_all(...)` expression.
-- **`#[computation_graph]`** compiles a module of node functions into a single async function and subscribes it to a reactor via `trigger = reactor("name")`.
+- **`#[reactor]`** declares a reactor: a named set of accumulators and a firing rule `criteria = when_any(...) | when_all(...)`.
+- **`#[computation_graph]`** compiles a module of node functions into one async function. With `trigger = reactor("name")`, it subscribes the graph to a reactor.
 
-The previously bundled `react = ...` clause on `#[computation_graph]` has been removed: reactors are declared separately and the graph references them by string name.
+The `react = ...` clause of `#[computation_graph]` does not exist now. If you use it, the macro gives a compile error with a migration message. Declare the reactor on its own, and refer to it by its name.
 
 ```rust
 use cloacina::computation_graph::types::{serialize, GraphResult, InputCache, SourceName};
@@ -27,7 +27,7 @@ use cloacina::computation_graph::reactor::{
 
 ## #[reactor] Macro
 
-The `#[reactor]` attribute macro is applied to a unit struct. It declares a named firing primitive: which accumulator sources feed it and what criteria fire its subscribers. One or more `#[computation_graph]` declarations can reference the same reactor by its string `name`.
+Put the `#[reactor]` attribute macro on a unit struct. The macro declares a named reactor: the accumulator sources that feed it, and the rule that fires its subscribers. One or more `#[computation_graph]` declarations can refer to the same reactor by its `name`.
 
 ### Full Syntax
 
@@ -44,24 +44,44 @@ pub struct MyReactor;
 
 | Argument | Required | Description |
 |----------|----------|-------------|
-| `name = "..."` | yes | String identifier referenced by graphs via `trigger = reactor("...")` and used for runtime registration. |
-| `accumulators = [a, b, ...]` | yes | The accumulator source names this reactor consumes from. |
-| `criteria = when_any(...) \| when_all(...)` | yes | Firing rule (see table below). The accumulator identifiers inside must be a subset of `accumulators`. |
+| `name = "..."` | yes | The reactor name. A graph refers to it with `trigger = reactor("...")`. The runtime registers the reactor under this name. It cannot be empty. |
+| `accumulators = [a, b, ...]` | yes | The accumulator source names that the reactor reads. The list cannot be empty. A name given two times is a compile error. |
+| `criteria = when_any(...) \| when_all(...)` | yes | The firing rule. See the table below. The list in the parentheses is optional. `criteria = when_any` means all the accumulators. Each name in the list must be in `accumulators`. |
+| `from = "..."`, `constructor = "..."` | no | A reference to a WASM reactor constructor. Set both or neither. The `evaluate` of the constructor then replaces `criteria` as the firing rule. |
+| `config = { key = value, ... }` | no | The config of the reactor constructor, bound by name at load. Valid only with `constructor`. |
+| `grants = { ... }` | no | The tenant capability grants of the reactor constructor. Valid only with `constructor`. |
+| `runtime = "wasm" \| "native"` | no | The trust-tier pin of the reactor constructor. Valid only with `constructor`. |
+
+Another argument is a compile error.
 
 | Mode | Syntax | Behavior |
 |------|--------|----------|
-| `when_any` | `criteria = when_any(alpha, beta)` | Fire when **any** listed source has new data |
-| `when_all` | `criteria = when_all(alpha, beta)` | Fire only when **all** listed sources have new data |
+| `when_any` | `criteria = when_any(alpha, beta)` | The reactor fires when **one or more** sources have new data. |
+| `when_all` | `criteria = when_all(alpha, beta)` | The reactor fires only when **all** sources have new data. |
+
+The macro checks the names in the `criteria` list, but the registration does not keep the list. The reactor applies the mode to all its `accumulators`.
+
+The macro adds the constructor reference only in an embedded build. In a packaged build (`feature = "packaged"`), the registration has no constructor reference, and the reactor uses `criteria`.
 
 ### Emitted Code
 
-The macro preserves the struct and emits an `impl cloacina_computation_graph::Reactor` block exposing `name`, the accumulator list, and the reaction mode as `const`s, plus an `inventory::submit!` of `ReactorEntry` so the runtime registry picks it up at startup. See `#[computation_graph]` below for the matching `trigger = reactor("name")` clause.
+The macro keeps the struct. It also emits these items:
+
+- an `impl cloacina_computation_graph::Reactor` block with the constants `NAME`, `ACCUMULATORS` and `REACTION_MODE`
+- an `inventory::submit!` of `ReactorEntry`, so that the runtime registry finds the reactor at startup
+
+Refer to `#[computation_graph]` below for the `trigger = reactor("name")` clause.
 
 ---
 
 ## #[computation_graph] Macro
 
-The `#[computation_graph]` attribute macro is applied to a module containing async node functions. It declares graph topology, subscribes to a previously declared reactor via `trigger = reactor("name")`, validates the graph at compile time, and generates a compiled async function.
+Put the `#[computation_graph]` attribute macro on a module with async node functions. The macro does these steps:
+
+1. It reads the graph topology.
+2. If the graph has `trigger = reactor("name")`, it subscribes the graph to that reactor.
+3. It checks the graph at compile time.
+4. It generates a compiled async function.
 
 ### Full Syntax
 
@@ -85,19 +105,22 @@ pub mod my_graph {
 }
 ```
 
+The macro accepts only the fields `trigger` and `graph`. You must set `graph`. A field given two times is a compile error.
+
 ### `trigger` Attribute
 
-The `trigger` attribute names the reactor that fires this graph. The string passed to `reactor("...")` must match the `name = "..."` on a `#[reactor]` declaration somewhere in the crate (or in a dependency that gets seeded into the runtime registry).
+The `trigger` attribute names the reactor that fires this graph. The string in `reactor("...")` must be the `name = "..."` of a `#[reactor]` declaration. The declaration can be in the crate, or in a dependency that the runtime registry loads.
 
 | Syntax | Meaning |
 |--------|---------|
-| `trigger = reactor("my_reactor")` | Subscribe this graph to the reactor named `my_reactor` |
+| `trigger = reactor("my_reactor")` | The graph subscribes to the reactor named `my_reactor`. |
+| no `trigger` | The graph is trigger-less. See [Trigger-less graphs](#trigger-less-graphs). |
 
-The accumulator names used in entry node parenthesized inputs must be a subset of the accumulators declared on the referenced reactor.
+The macro does not compare the graph with the reactor. The reconciler checks the binding at load time. The cache inputs of the entry nodes must be accumulators of the reactor.
 
 ### `graph` Attribute
 
-The `graph` attribute declares the topology using a DSL inside braces. Each line declares edges between nodes.
+The `graph` attribute declares the topology in a small language inside braces. Each line declares edges between nodes.
 
 #### Linear Edges
 
@@ -108,9 +131,10 @@ graph = {
 }
 ```
 
-- `entry(source_name)` -- parenthesized names are cache inputs read from `InputCache`
-- `->` -- linear connection; output of left node feeds as input to right node
-- Nodes with no outgoing edges are automatically detected as terminal nodes
+- `entry(source_name)`: the names in the parentheses are cache inputs from the `InputCache`.
+- `->`: a linear edge. The output of the left node is an input of the right node.
+- The macro finds the terminal nodes itself: a node with no outgoing edge is a terminal node.
+- Each line must have `->` or `=>`. A bare node name is a compile error.
 
 #### Routing Edges (Enum Dispatch)
 
@@ -123,10 +147,11 @@ graph = {
 }
 ```
 
-- `=>` -- routing connection; the node returns a Rust enum
-- Each `Variant -> target` maps an enum variant to a downstream node
-- The variant's inner data is passed to the target node
-- Each routing branch can have its own terminal nodes
+- `=>`: a routing edge. The node returns a Rust enum.
+- Each `Variant -> target` sends one enum variant to one downstream node.
+- The target node gets a reference to the inner data of the variant.
+- Each routing branch can have its own terminal nodes.
+- A routing edge with no variant is a compile error.
 
 #### Fan-Out (One Node to Many)
 
@@ -137,7 +162,7 @@ graph = {
 }
 ```
 
-A node can appear as the source in multiple edge declarations. Its output is cloned to all downstream nodes.
+A node can be the source of two or more edges. The node runs one time. Each downstream node gets a reference to the same output.
 
 #### Fan-In (Many Nodes to One)
 
@@ -148,7 +173,7 @@ graph = {
 }
 ```
 
-Multiple nodes can feed into the same downstream node. The downstream node receives all upstream outputs as separate arguments.
+Two or more nodes can feed the same downstream node. The downstream node gets each upstream output as a separate argument.
 
 #### Diamond Graphs
 
@@ -161,11 +186,11 @@ graph = {
 }
 ```
 
-Fan-out and fan-in can be combined. Topological sort guarantees correct execution order.
+You can use fan-out and fan-in together. The macro sorts the nodes in topological order, so each node runs after its upstream nodes.
 
 ### Generated Function
 
-The macro generates a compiled async function named `{module_name}_compiled`:
+The macro generates a compiled async function with the name `{module_name}_compiled`:
 
 ```rust
 pub async fn my_graph_compiled(
@@ -173,14 +198,11 @@ pub async fn my_graph_compiled(
 ) -> GraphResult
 ```
 
-This function executes all nodes in topological order and returns terminal outputs in `GraphResult::Completed { outputs }`.
+This function runs all nodes in topological order. It returns the terminal outputs in `GraphResult::Completed { outputs, outputs_json }`. `outputs` holds the typed values. `outputs_json` holds a JSON copy of each value. If a terminal value does not serialize, its JSON copy is `null`.
 
 ### Generated Registration
 
-In embedded mode (not `feature = "packaged"`), the macro emits an
-`inventory::submit!` entry of type `ComputationGraphEntry`. At startup,
-`cloacina::Runtime::seed_from_inventory()` walks every entry in the
-inventory section and registers a constructor under the graph's name:
+The macro emits an `inventory::submit!` entry of type `ComputationGraphEntry`. In an embedded build, `cloacina::Runtime::seed_from_inventory()` reads each entry at startup. It registers a constructor under the name of the graph module:
 
 ```rust
 cloacina_workflow_plugin::inventory::submit! {
@@ -190,23 +212,46 @@ cloacina_workflow_plugin::inventory::submit! {
             graph_fn: std::sync::Arc::new(|cache| Box::pin(async move {
                 my_graph_compiled(&cache).await
             })),
-            trigger_reactor: None,
-            accumulator_names: vec!["source1".to_string(), "source2".to_string()],
+            trigger_reactor: Some("my_reactor".to_string()),
+            accumulator_names: Vec::new(),
             reaction_mode: "when_any".to_string(),
         },
+        graph_data_json: "...",   // the node and edge topology, as JSON
+        input_interface: ...,     // one input slot for each cache source
     }
 }
 ```
 
-The `inventory` mechanism replaces the earlier `#[ctor]`-based path —
-no `ctor = "0.2"` dependency is required, and the `cloacina_macros`
-crate emits these entries directly. See [Inventory and Runtime
-Seeding](../../explanation/engine/inventory-and-runtime-seeding/)
-for the rationale behind the flip.
+`trigger_reactor` names the reactor. The reconciler gets the accumulators and the mode from the reactor at load time.
 
-In packaged mode (`feature = "packaged"`), the same constructor is
-walked at FFI call time by the [`cloacina_workflow_plugin::package!()`](../package-shell-macro/)
-shell macro instead of being seeded into a process-local `Runtime`.
+The `inventory` entries replace the older `#[ctor]` path. No `ctor` dependency is necessary. See [Inventory and Runtime Seeding](../../explanation/engine/inventory-and-runtime-seeding/) for the reasons.
+
+In a packaged build (`feature = "packaged"`), the macro emits the same entry. The [`cloacina_workflow_plugin::package!()`](../package-shell-macro/) shell reads it when the host calls the plugin. The constructor does not go into a `Runtime` of the process.
+
+### Trigger-less graphs
+
+A graph with no `trigger` is trigger-less. A workflow task invokes it directly with `#[task(invokes = computation_graph("name"))]`.
+
+- The compiled function takes `context: &Context<Value>`, not an `InputCache`.
+- An entry node gets the context as its first argument, for example `(ctx: &Context<Value>)`.
+- A trigger-less graph cannot have cache inputs. A cache input in the topology is a compile error.
+- Each terminal value must implement `Serialize`. The graph converts it to a `serde_json::Value`. If the conversion fails, the graph panics.
+- The macro registers a `TriggerlessGraphEntry` with the names of the terminal nodes.
+
+```rust
+#[cloacina_macros::computation_graph(graph = { entry -> output })]
+pub mod enrich {
+    use super::*;
+
+    pub async fn entry(ctx: &Context<Value>) -> u64 {
+        ctx.get("count").and_then(|v| v.as_u64()).unwrap_or(0)
+    }
+
+    pub async fn output(count: &u64) -> u64 {
+        count + 1
+    }
+}
+```
 
 ### Complete Example
 
@@ -267,11 +312,15 @@ let result = pricing_pipeline_compiled(&cache).await;
 
 ## Node Functions
 
-Every function in a `#[computation_graph]` module is a node. All node functions must be `pub async fn`. The macro validates that every function in the module appears in the graph topology and every node in the topology has a corresponding function.
+Each `fn` item in a `#[computation_graph]` module is a node. Write each node as a `pub async fn`. The macro does these checks:
+
+- Each node in the topology must have a function in the module.
+- Each function in the module must be in the topology. Put helper functions outside the module.
+- The module must have inline content (`mod name { ... }`, not `mod name;`).
 
 ### Entry Node Signature
 
-Entry nodes read directly from the `InputCache`. Cache inputs are declared in the topology with parenthesized source names. Each cache input becomes an `Option<&T>` parameter:
+An entry node reads directly from the `InputCache`. The topology declares the cache inputs as source names in parentheses. Each cache input becomes an `Option<&T>` parameter:
 
 ```rust
 pub async fn entry_node(
@@ -282,11 +331,11 @@ pub async fn entry_node(
 }
 ```
 
-The `Option` is `None` when the source has no data in the cache yet. Entry nodes have no incoming edges from other nodes.
+The `Option` is `None` when the source has no data in the cache. It is also `None` when the cached bytes do not deserialize to `T`. An entry node has no incoming edges from other nodes.
 
 ### Interior Node Signature
 
-Interior nodes receive the output of their upstream node(s) as `&T` references:
+An interior node gets the output of each upstream node as a `&T` reference:
 
 ```rust
 pub async fn process(input: &UpstreamOutput) -> MyOutput {
@@ -294,7 +343,7 @@ pub async fn process(input: &UpstreamOutput) -> MyOutput {
 }
 ```
 
-If the node has both cache inputs and upstream inputs, cache inputs come first:
+If the node has cache inputs and upstream inputs, the cache inputs come first:
 
 ```rust
 pub async fn enriched_process(
@@ -307,7 +356,7 @@ pub async fn enriched_process(
 
 ### Terminal Node Signature
 
-Terminal nodes have the same signature as interior nodes. They are identified automatically as nodes with no outgoing edges. Their return value is collected into `GraphResult::Completed { outputs }`:
+A terminal node has the same signature as an interior node. The macro finds each node with no outgoing edges and marks it as a terminal node. The graph puts the return value into `GraphResult::Completed { outputs, .. }`:
 
 ```rust
 pub async fn final_output(input: &ProcessedData) -> FinalResult {
@@ -317,7 +366,7 @@ pub async fn final_output(input: &ProcessedData) -> FinalResult {
 
 ### Routing Node Signature
 
-A routing node returns a Rust enum. Each variant carries data that is passed to the corresponding downstream node:
+A routing node returns a Rust enum. Each variant holds data. The graph gives a reference to that data to the downstream node of the variant:
 
 ```rust
 #[derive(Debug, Clone)]
@@ -336,7 +385,7 @@ pub async fn decision(
 
 ### Blocking Nodes
 
-Annotate a node with `#[node(blocking)]` to run it on `spawn_blocking`. Use this for CPU-intensive work that would block the async runtime. The async runtime uses a small pool of worker threads. CPU-intensive synchronous code on these threads blocks other async tasks. `#[node(blocking)]` moves the node to a separate blocking thread pool, keeping the async runtime responsive.
+Put `#[node(blocking)]` on a node to run it with `tokio::task::spawn_blocking`. Use it for CPU-heavy work. The async runtime has a small pool of worker threads. Synchronous CPU-heavy code on these threads blocks the other async tasks. `#[node(blocking)]` moves the node to the blocking thread pool. If a blocking node panics, the graph returns `GraphError::NodeExecution`.
 
 ```rust
 #[node(blocking)]
@@ -347,12 +396,11 @@ pub async fn heavy_computation(input: &LargeDataSet) -> ProcessedResult {
 
 ### Type Constraints
 
-All types flowing through a computation graph must satisfy:
+- A cache input type must implement `DeserializeOwned`. The cache keeps bincode bytes.
+- A terminal type must be `Send + 'static`. If it implements `Serialize`, `outputs_json` holds its JSON copy.
+- The compiled function returns a `Send` future. Thus each value that a node holds across an `.await` must be `Send`.
 
-- `Serialize + Deserialize` -- for cache storage and wire format
-- `Send + Sync + 'static` -- for async runtime compatibility
-
-Routing enum types do not need `Serialize`/`Deserialize` since they are only used within a single graph execution (not persisted to the cache).
+A routing enum does not need `Serialize` or `Deserialize`. It exists only in one run of the graph. The cache does not keep it.
 
 ---
 
@@ -360,7 +408,7 @@ Routing enum types do not need `Serialize`/`Deserialize` since they are only use
 
 ### InputCache
 
-The input cache holds the last-seen serialized value per accumulator source. The reactor updates it continuously; the compiled graph function receives a snapshot.
+The input cache holds the last serialized value of each accumulator source. The reactor updates it. The compiled graph function gets a snapshot.
 
 ```rust
 use cloacina::computation_graph::types::InputCache;
@@ -382,17 +430,24 @@ let raw: Option<&[u8]> = cache.get_raw("alpha");
 // Create an isolated snapshot (clone)
 let snapshot: InputCache = cache.snapshot();
 
+// Replace all entries with the entries of another cache
+cache.replace_all(snapshot);
+
 // Query size
 let count: usize = cache.len();
 let empty: bool = cache.is_empty();
 
 // List all source names
 let sources: Vec<&SourceName> = cache.sources();
+
+// Read all entries: raw bytes, or each value as a JSON string
+let raw_map = cache.entries_raw();
+let json_map: HashMap<String, String> = cache.entries_as_json();
 ```
 
 ### SourceName
 
-Identifies an accumulator source by name. Used as the key in `InputCache`.
+`SourceName` is the name of an accumulator source. It is the key of the `InputCache`.
 
 ```rust
 use cloacina::computation_graph::types::SourceName;
@@ -405,15 +460,15 @@ let s: &str = name.as_str();
 
 ### GraphResult
 
-The return type of compiled graph functions.
+`GraphResult` is the return type of a compiled graph function.
 
 ```rust
 use cloacina::computation_graph::types::GraphResult;
 
 match result {
-    GraphResult::Completed { outputs } => {
+    GraphResult::Completed { outputs, outputs_json } => {
         // outputs: Vec<Box<dyn Any + Send>>
-        // Downcast to expected types:
+        // outputs_json: Vec<serde_json::Value>
         for output in &outputs {
             if let Some(val) = output.downcast_ref::<MyOutputType>() {
                 // use val
@@ -427,7 +482,7 @@ match result {
 
 // Constructors:
 let ok = GraphResult::completed(vec![Box::new(42u32) as Box<dyn std::any::Any + Send>]);
-let empty = GraphResult::completed_empty();
+let ok_json = GraphResult::completed_with_json(outputs, outputs_json);
 let err = GraphResult::error(GraphError::MissingInput("alpha".to_string()));
 
 // Predicates:
@@ -435,23 +490,23 @@ result.is_completed();
 result.is_error();
 ```
 
+`GraphResult::completed` sets `outputs_json` to an empty list.
+
 ### GraphError
 
-Error variants that can occur during graph execution.
+These errors can occur when a graph runs.
 
 | Variant | Meaning |
 |---------|---------|
-| `Serialization(String)` | Failed to serialize a value for the cache |
-| `Deserialization(String)` | Failed to deserialize bytes from the cache |
-| `MissingInput(String)` | A required source was not found in the cache |
-| `NodeExecution(String)` | A node function panicked or returned an error |
-| `Execution(String)` | General graph execution failure |
+| `Serialization(String)` | A value did not serialize for the cache. |
+| `Deserialization(String)` | Bytes from the cache did not deserialize. |
+| `MissingInput(String)` | The cache has no entry for a required source. |
+| `NodeExecution(String)` | A node function panicked or returned an error. |
+| `Execution(String)` | The graph failed for another reason. |
 
 ### serialize / deserialize
 
-Serialization helpers used by the cache and wire format. The wire is
-**bincode in every build profile** — debug and release encode
-identically, so mixed-profile producers and consumers interoperate.
+The cache and the boundary wire use these helpers. The format is **bincode in all build profiles**. Debug builds and release builds use the same bytes, so producers and consumers of different profiles work together.
 
 ```rust
 use cloacina::computation_graph::types::{serialize, deserialize};
@@ -467,48 +522,45 @@ let value: MyType = deserialize(&bytes)?;
 
 ## Accumulator Types
 
-Accumulators are long-lived processes that consume events from sources and push serialized boundaries to the reactor.
+An accumulator is a long-running process. It reads events from a source and sends serialized boundaries to the reactor.
 
 ### Accumulator Trait
 
-The core trait for passthrough and event-processing accumulators:
+This is the core trait for passthrough accumulators and event-processing accumulators:
 
 ```rust
 #[async_trait::async_trait]
 pub trait Accumulator: Send + 'static {
-    /// The raw event type consumed from the source.
-    type Event: DeserializeOwned + Send + 'static;
-
     /// The typed boundary produced for the reactor.
     type Output: Serialize + Send + 'static;
 
-    /// Process a received event and optionally produce a boundary.
-    fn process(&mut self, event: Self::Event) -> Option<Self::Output>;
+    /// Process raw event bytes and optionally produce a boundary.
+    fn process(&mut self, event: Vec<u8>) -> Option<Self::Output>;
 
-    /// Optional initialization (restore state from checkpoint).
+    /// Called on startup before the first receive.
     async fn init(&mut self, _ctx: &AccumulatorContext) -> Result<(), AccumulatorError> {
         Ok(())
     }
 }
 ```
 
-Implement `process()` to transform incoming events into boundaries. Return `None` to suppress output (filtering). Return `Some(output)` to emit a boundary to the reactor.
+`process()` gets the raw bytes of each event. The implementation deserializes the bytes. Return `None` to send no boundary. Return `Some(output)` to send a boundary to the reactor. The runtime calls `process()` one event at a time.
 
 ### Passthrough Accumulator
 
-The simplest accumulator -- events pass through unchanged or with minimal transformation:
+A passthrough accumulator is the simplest type. It sends each event with no change, or with a small change:
 
 ```rust
 struct PricingAccumulator;
 
 #[async_trait::async_trait]
 impl Accumulator for PricingAccumulator {
-    type Event = PricingUpdate;
     type Output = PricingSignal;
 
-    fn process(&mut self, event: PricingUpdate) -> Option<PricingSignal> {
+    fn process(&mut self, event: Vec<u8>) -> Option<PricingSignal> {
+        let update: PricingUpdate = serde_json::from_slice(&event).ok()?;
         Some(PricingSignal {
-            price: event.mid_price,
+            price: update.mid_price,
             change_pct: 0.0,
         })
     }
@@ -517,7 +569,7 @@ impl Accumulator for PricingAccumulator {
 
 #### `#[passthrough_accumulator]` Macro
 
-Generates the struct and trait impl from a plain function:
+This macro generates the struct and the trait implementation from a plain function:
 
 ```rust
 #[cloacina_macros::passthrough_accumulator]
@@ -527,9 +579,13 @@ fn pricing(event: PricingUpdate) -> PricingSignal {
 // Generates: PricingAccumulator struct implementing Accumulator
 ```
 
+The generated `process()` reads each event as JSON into the parameter type. If an event is not valid JSON for that type, the accumulator drops it.
+
+All the accumulator macros emit an `AccumulatorEntry` in each build mode. The generated struct exists only in an embedded build. In a packaged build, the host gives the accumulator runtime.
+
 ### PollingAccumulator Trait
 
-For pull-based data sources (databases, APIs) that are polled on a timer:
+Use this trait for a pull source, for example a database or an API. A timer starts each poll:
 
 ```rust
 #[async_trait::async_trait]
@@ -555,28 +611,28 @@ async fn check_config() -> Option<ConfigSnapshot> {
 // Generates: CheckConfigAccumulator struct implementing PollingAccumulator
 ```
 
-Supported interval suffixes: `ms` (milliseconds), `s` (seconds), `m` (minutes).
+Always set `interval`. The function must return `Option<T>`. The interval suffixes are `ms` (milliseconds), `s` (seconds) and `m` (minutes).
 
 ### BatchAccumulator Trait
 
-Buffers incoming events and processes them in batches on flush:
+A batch accumulator keeps the events in a buffer. At each flush, it processes the buffer as one batch:
 
 ```rust
 #[async_trait::async_trait]
 pub trait BatchAccumulator: Send + 'static {
-    type Event: DeserializeOwned + Send + 'static;
     type Output: Serialize + Send + 'static;
 
-    /// Process a batch of events. Called on flush (timer, size, or signal).
-    fn process_batch(&mut self, events: Vec<Self::Event>) -> Option<Self::Output>;
+    /// Process a batch of raw event bytes. Called on flush.
+    fn process_batch(&mut self, events: Vec<Vec<u8>>) -> Option<Self::Output>;
 }
 ```
 
-Flush triggers:
-- Timer-based `flush_interval`
-- Buffer size threshold (`max_buffer_size`)
-- Explicit signal from the reactor (after each graph execution)
-- Shutdown (drains remaining buffer)
+The runtime never calls `process_batch` with an empty batch. These events start a flush:
+
+- the timer of `flush_interval`
+- a full buffer (`max_buffer_size`)
+- a signal on the flush channel. The reactor sends this signal after each graph run, to each sender that `with_batch_flush_senders` gave it.
+- shutdown, which drains the buffer
 
 #### `#[batch_accumulator]` Macro
 
@@ -589,9 +645,11 @@ fn aggregate_trades(events: Vec<TradeEvent>) -> Option<TradeSummary> {
 // Generates: AggregateTradesAccumulator struct implementing BatchAccumulator
 ```
 
+Always set `flush_interval`. `max_buffer_size` is optional. The parameter must be `Vec<T>`, and the function must return `Option<T>`. The generated `process_batch` reads each event as JSON and drops each event that does not parse. The generated struct has a `config()` function that returns the `BatchAccumulatorConfig`.
+
 ### StreamAccumulator
 
-For accumulators backed by a streaming source (e.g., Kafka):
+Use a stream accumulator for a streaming source, for example Kafka.
 
 #### `#[stream_accumulator]` Macro
 
@@ -607,56 +665,64 @@ Arguments:
 
 | Argument | Required | Description |
 |----------|----------|-------------|
-| `type` | yes | Backend type (e.g., `"kafka"`) |
-| `topic` | yes | Stream topic to consume from |
-| `group` | no | Consumer group (defaults to `{fn_name}_group`) |
-| `state` | no | State type for stateful processing |
+| `type` | yes | The backend type, for example `"kafka"`. |
+| `topic` | yes | The stream topic. |
+| `group` | no | The consumer group. The default is `{fn_name}_group`. |
+| `state` | no | A state type. With `state = T`, the function takes `(event, &mut T)`, and `new(initial_state)` makes the struct. |
+
+The generated `process()` reads each event as JSON. It drops each event that does not parse.
 
 ### StateAccumulator
 
-A specialized accumulator that maintains a bounded `VecDeque<T>` of historical values, persisted via the DAL:
+A state accumulator keeps a bounded `VecDeque<T>` of past values. It saves the list through the data access layer (DAL) at each write, and it loads the list at startup. It sends the full list to the reactor as its boundary:
 
 ```rust
 pub struct StateAccumulator<T> {
     buffer: VecDeque<T>,
-    capacity: i32, // -1 = unbounded
+    capacity: i32,
 }
 ```
+
+| `capacity` | Behavior |
+|------------|----------|
+| above 0 | Bounded. At the limit, the accumulator removes the oldest value. |
+| below 0, for example -1 | Unbounded. |
+| 0 | Write-only. The accumulator sends no history to the reactor. |
 
 #### `#[state_accumulator]` Macro
 
 ```rust
 #[cloacina_macros::state_accumulator(capacity = 10)]
-fn previous_outputs() -> VecDeque<DecisionOutput>;
+pub fn previous_outputs() -> VecDeque<DecisionOutput> {
+    VecDeque::new()
+}
 // Generates: PreviousOutputsStateAccumulator with create() and name() methods
 ```
 
-Use `capacity = -1` for unbounded history.
+Always set `capacity`. The function must have a body and must return `VecDeque<T>`.
 
 ### EventSource Trait
 
-For accumulators that actively pull events from an external source:
+Use this trait for an accumulator that pulls events from an external source:
 
 ```rust
 #[async_trait::async_trait]
 pub trait EventSource: Send + 'static {
-    type Event: Send + 'static;
-
     async fn run(
         self,
-        events: mpsc::Sender<Self::Event>,
+        events: mpsc::Sender<Vec<u8>>,
         shutdown: watch::Receiver<bool>,
     ) -> Result<(), AccumulatorError>;
 }
 ```
 
-Use with `accumulator_runtime_with_source()` to run the event source on its own task alongside the processor.
+Use it with `accumulator_runtime_with_source()`. The event source runs on its own task, next to the processor. If `run` returns, the runtime shuts down.
 
 ---
 
 ## Reactor API
 
-The reactor is the execution engine that wires accumulators to a compiled graph. It evaluates reaction criteria, manages the input cache, and calls the compiled graph function.
+The `Reactor` type is the runtime engine that connects accumulators to a compiled graph. It applies the firing rule, keeps the input cache and calls the compiled graph function.
 
 ### Creation
 
@@ -698,12 +764,15 @@ let reactor = Reactor::new(graph_fn, criteria, strategy, boundary_rx, manual_rx,
 
 | Method | Purpose |
 |--------|---------|
-| `with_graph_name(String)` | Sets the name used for DAL persistence keying |
-| `with_expected_sources(Vec<SourceName>)` | Seeds dirty flags for `WhenAll` correctness |
-| `with_dal(DAL)` | Enables cache persistence and crash recovery |
-| `with_health(watch::Sender)` | Enables health state reporting |
-| `with_accumulator_health(Vec<...>)` | Enables startup gating and degraded mode detection |
-| `with_batch_flush_senders(Vec<...>)` | Signals batch accumulators after each execution |
+| `with_graph_name(String)` | Sets the name that is the key of the saved cache in the DAL. |
+| `with_expected_sources(Vec<SourceName>)` | Sets the sources that `WhenAll` waits for. Without it, `WhenAll` waits only for the sources it has seen. |
+| `with_dal(DAL)` | Turns on cache persistence and crash recovery. |
+| `with_tenant_id(Option<String>)` | Sets the tenant of the firings. |
+| `with_health(watch::Sender<ReactorHealth>)` | Turns on health reports. |
+| `with_accumulator_health(Vec<(String, watch::Receiver<AccumulatorHealth>)>)` | Turns on startup gating and the detection of degraded mode. |
+| `with_batch_flush_senders(Vec<mpsc::Sender<()>>)` | Sends a flush signal to the batch accumulators after each run. |
+| `with_evaluator(Arc<dyn ReactorFireDecider>)` | Replaces the `WhenAny` / `WhenAll` rule with a firing hook, for example a WASM reactor constructor. |
+| `with_graph_executor(Arc<dyn GraphExecutor>)` | Sets where the firings run. The default is in process. |
 
 ### Running the Reactor
 
@@ -711,38 +780,43 @@ let reactor = Reactor::new(graph_fn, criteria, strategy, boundary_rx, manual_rx,
 // Get a handle before running (for WebSocket queries)
 let handle = reactor.handle();
 
-// Run (consumes the reactor, blocks until shutdown)
+// Run (consumes the reactor, returns at shutdown)
 tokio::spawn(reactor.run());
 ```
 
 ### ReactorHandle
 
-Provides shared access to reactor state for external queries:
+`ReactorHandle` gives shared access to the state of the reactor:
 
 ```rust
 let state: HashMap<String, String> = handle.get_state().await;
+let (fires, last_fire_unix_ms): (u64, Option<i64>) = handle.stats();
 let paused: bool = handle.is_paused();
 handle.pause();
 handle.resume();
 ```
 
+A paused reactor does not run the graph. It continues to accept boundaries.
+
 ### InputStrategy
 
 | Strategy | Behavior |
 |----------|----------|
-| `InputStrategy::Latest` | One slot per source, overwritten on update. Always fires with the freshest data. |
-| `InputStrategy::Sequential` | Boundaries preserved in order. One graph execution per queued boundary. |
+| `InputStrategy::Latest` | One slot for each source. Each update replaces the slot. The graph always runs with the newest data. |
+| `InputStrategy::Sequential` | The reactor keeps the boundaries in order. The graph runs one time for each queued boundary. |
 
 ### ReactionCriteria
 
+`ReactionCriteria` is a re-export of `cloacina_computation_graph::ReactionMode`.
+
 | Criteria | Behavior |
 |----------|----------|
-| `ReactionCriteria::WhenAny` | Fire when any source has new data (dirty flag set) |
-| `ReactionCriteria::WhenAll` | Fire only when all expected sources have new data |
+| `ReactionCriteria::WhenAny` | The reactor fires when one or more sources have new data. |
+| `ReactionCriteria::WhenAll` | The reactor fires only when all expected sources have new data. |
 
 ### ManualCommand
 
-External commands sent to the reactor:
+Send these commands to the reactor from outside:
 
 ```rust
 use cloacina::computation_graph::reactor::ManualCommand;
@@ -756,14 +830,14 @@ manual_tx.send(ManualCommand::FireWith(custom_cache)).await;
 
 ### Reactor Health States
 
-The reactor reports its health via a `watch` channel:
+The reactor reports its health on a `watch` channel:
 
 | State | Meaning |
 |-------|---------|
-| `Starting` | Loading cache from DAL, spawning accumulators |
-| `Warming { healthy, waiting }` | Some accumulators healthy, waiting for others |
-| `Live` | All accumulators healthy, evaluating criteria normally |
-| `Degraded { disconnected }` | Was live, an accumulator disconnected. Running with stale data. |
+| `Starting` | The reactor loads the cache from the DAL and starts the accumulators. |
+| `Warming { healthy, waiting }` | Some accumulators are healthy. The reactor waits for the others. |
+| `Live` | All accumulators are healthy. The reactor applies the firing rule. |
+| `Degraded { disconnected }` | The reactor was live, and an accumulator disconnected. The reactor runs with old data. |
 
 ### Channel Architecture
 
@@ -786,7 +860,7 @@ ManualCommand ──→ manual_rx ──→ Reactor (ForceFire / FireWith)
 
 ### Accumulator Runtime
 
-Spawn an accumulator with the full runtime (socket receiver + merge channel + processor):
+This example starts an accumulator with the full runtime: a socket receiver, a merge channel and a processor.
 
 ```rust
 let (boundary_tx, boundary_rx) = mpsc::channel(32);
@@ -806,31 +880,34 @@ tokio::spawn(accumulator_runtime(
     MyAccumulator, ctx, socket_rx, AccumulatorRuntimeConfig::default(),
 ));
 
-// Push events via socket channel
-socket_tx.send(serialize(&my_event).unwrap()).await.unwrap();
+// Push events through the socket channel. MyAccumulator reads them as JSON.
+socket_tx.send(serde_json::to_vec(&my_event).unwrap()).await.unwrap();
 ```
+
+`AccumulatorRuntimeConfig::default()` sets `merge_channel_capacity` to 1024.
 
 ---
 
 ## Runtime registration
 
-Registration is inventory-driven. Each `#[reactor]` and `#[computation_graph]`
-macro emits an `inventory::submit!` entry (`ReactorEntry` /
-`ComputationGraphEntry`; see [Generated Registration](#generated-registration)
-above). At startup the runtime registers each reactor and graph by name from
-those entries — `Runtime::seed_from_inventory()` in embedded mode, or walked at
-FFI-load time via `cloacina_workflow_plugin::package!()` in packaged mode. Declaring the macros
-is sufficient; no manual registration calls are required.
+The `inventory` entries drive the registration. Each `#[reactor]` macro emits a `ReactorEntry`. Each `#[computation_graph]` macro emits a `ComputationGraphEntry`. See [Generated Registration](#generated-registration) above.
+
+At startup, the runtime registers each reactor and each graph by name from those entries:
+
+- In an embedded build, `Runtime::seed_from_inventory()` reads the entries.
+- In a packaged build, `cloacina_workflow_plugin::package!()` reads them when the host loads the library.
+
+The macros are sufficient. You do not call a registration function.
 
 ---
 
 ## Packaging (for .cloacina packages)
 
-Computation graphs can be compiled into standalone `.cloacina` packages (cdylib shared libraries) for deployment to the Cloacina server without recompilation.
+You can compile computation graphs into `.cloacina` packages. The server loads a package with no new build of the server.
 
 ### Package Cargo.toml
 
-A graph package uses the same minimal shell as a workflow package — no `[lib] crate-type`, no `[features]` table, no `build.rs`. The compiler injects the `cdylib` crate-type and the `packaged` feature when it builds the package:
+A graph package needs no `[lib] crate-type`, no `[features]` table and no `build.rs`. The compiler adds the `cdylib` and `rlib` crate types and the `packaged` feature when it builds the package. The generated code uses `cloacina_computation_graph` paths, so the package must depend on that crate:
 
 ```toml
 [package]
@@ -839,13 +916,15 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-cloacina-workflow = { version = "0.12", features = ["packaged", "macros"] }
+cloacina-computation-graph = "0.12"
+cloacina-macros = "0.12"
+cloacina-workflow = { version = "0.12", features = ["packaged"] }
 cloacina-workflow-plugin = "0.12"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 ```
 
-Invoke the shell macro un-gated at the crate root of `src/lib.rs`:
+Call the shell macro at the crate root of `src/lib.rs`, with no `cfg` gate:
 
 ```rust
 cloacina_workflow_plugin::package!();
@@ -853,23 +932,18 @@ cloacina_workflow_plugin::package!();
 
 ### FFI Exports
 
-The graph is exposed to the fidius plugin system by the unified
-[`cloacina_workflow_plugin::package!()`](../package-shell-macro/)
-shell macro — **not** by a per-macro `_ffi` module. Older packages had
-each `#[computation_graph]` emit its own `_ffi` module with a
-`fidius_plugin_registry!()`; the single `package!()` invocation now
-replaces that per-macro emission with one `CloacinaPlugin` impl for the
-whole crate. That impl's FFI vtable includes:
+The [`cloacina_workflow_plugin::package!()`](../package-shell-macro/) shell macro exposes the graph to the fidius plugin system. Each `#[computation_graph]` does **not** emit its own `_ffi` module now. The one `package!()` call emits one `CloacinaPlugin` implementation for the whole crate. Its foreign function interface (FFI) vtable has these graph methods:
 
 | Method | Purpose |
 |--------|---------|
-| `get_task_metadata()` | Returns empty (CG packages have no workflow tasks) |
-| `get_graph_metadata()` | Returns graph name, reaction mode, accumulator declarations |
-| `execute_graph(request)` | Builds InputCache from request, executes compiled graph, returns results |
+| `get_graph_metadata()` | Returns the graph name, the reaction mode and the accumulator declarations. |
+| `execute_graph(request)` | Makes an `InputCache` from the request, runs the compiled graph and returns the results. |
+
+The [FFI Vtable Reference](../ffi-vtable/) gives all the methods.
 
 ### Graph Metadata in package.toml
 
-A graph package carries a `package.toml` whose graph configuration lives in the `[metadata]` block. `graph_name` is what distinguishes a computation-graph package from a workflow package; `reaction_mode` and `input_strategy` configure the reactor:
+A graph package has a `package.toml`. The graph settings are in the `[metadata]` table:
 
 ```toml
 [package]
@@ -887,39 +961,49 @@ reaction_mode = "when_any"
 input_strategy = "latest"
 ```
 
-The manifest schema is validated with `deny_unknown_fields`, so a legacy `[package] type = "computation_graph"` field or `[graph]` / `[[graph.accumulators]]` tables are rejected — accumulator sources are declared in the `#[reactor]` macro, not the manifest.
+- `reaction_mode` is `"when_any"` or `"when_all"`.
+- `input_strategy` is `"latest"` or `"sequential"`. The reconciler applies it when it loads the graph.
+- `[[metadata.accumulators]]` entries change the type and the config of an accumulator, by name. The reconciler merges them with the declarations of the package.
+- For a Python package, `graph_name` with `entry_module` marks a computation-graph package. A Rust package declares its graph through `get_graph_metadata()`.
+
+The parser of the manifest uses `deny_unknown_fields`. Thus it refuses an old `[package] type = "computation_graph"` field, and old `[graph]` or `[[graph.accumulators]]` tables. Declare the accumulator sources in the `#[reactor]` macro.
 
 ### How the Reconciler Loads Packaged Graphs
 
-1. The reconciler discovers `.cloacina` packages in the configured package directory
-2. For packages whose `[metadata].graph_name` is set, `build_declaration_from_ffi()` loads the cdylib via fidius and creates a `ComputationGraphDeclaration`
-3. The `ComputationGraphScheduler` spawns accumulators + reactor from the declaration
-4. On each reactor fire, `execute_graph()` is called via FFI on the loaded plugin
-5. The plugin deserializes the cache, runs the compiled graph, and returns serialized terminal outputs
+1. The reconciler loads a `.cloacina` package.
+2. If `get_graph_metadata()` returns graph metadata, the reconciler merges the `[[metadata.accumulators]]` overrides into it.
+3. `build_declaration_from_ffi()` loads the library through fidius and makes a `ComputationGraphDeclaration`.
+4. The `ComputationGraphScheduler` starts the accumulators and the reactor from the declaration.
+5. At each fire of the reactor, the host calls `execute_graph()` on the loaded plugin.
+6. The plugin reads the cache, runs the compiled graph and returns the terminal outputs.
 
-The FFI boundary always uses JSON strings regardless of build profile. The plugin internally re-serializes into the graph's native wire format, which is bincode in all build profiles.
+The FFI boundary always uses JSON strings, in all build profiles. In the plugin, the cache uses the native wire format of the graph, which is bincode in all build profiles.
 
 ---
 
 ## Topology Validation
 
-The macro performs compile-time validation:
+The macros do these checks at compile time:
 
 | Check | Error |
 |-------|-------|
-| Every node in the graph has a function in the module | `"node 'X' is referenced in the graph topology but no function with that name exists"` |
-| Every function in the module appears in the graph | `"function 'X' exists in the module but is not referenced in the graph topology"` |
-| No cycles in the graph | `"cycle detected in graph: nodes involved in cycle: X, Y"` |
-| At least one entry node exists | `"computation graph has no entry nodes"` |
-| Routing edges have at least one variant | `"routing edge must have at least one variant"` |
-| No duplicate `trigger` or `graph` attributes | `"duplicate 'trigger' field"` |
-| Valid reaction mode (on the reactor) | `"unknown reaction mode 'X', expected 'when_any' or 'when_all'"` |
+| Each node in the graph has a function in the module | `"node 'X' is referenced in the graph topology but no function with that name exists in the module"` |
+| Each function in the module is in the graph | `"function 'X' exists in the module but is not referenced in the graph topology. ..."` |
+| The graph has no cycle | `"cycle detected in graph: nodes involved in cycle: X, Y"` |
+| The graph has one or more entry nodes | `"computation graph has no entry nodes (all nodes have incoming edges — possible cycle)"` |
+| Each routing edge has one or more variants | `"routing edge must have at least one variant"` |
+| Each line has `->` or `=>` | `"expected '->' or '=>' after node 'X'. ..."` |
+| No `trigger` or `graph` field given two times | `"duplicate 'trigger' field"`, `"duplicate 'graph' field"` |
+| The `graph` field is present | `"missing 'graph' field"` |
+| No other field | `"unknown field 'X', expected 'trigger' or 'graph'"` |
+| A trigger-less graph has no cache inputs | `"trigger-less computation graphs cannot declare cache inputs ..."` |
+| A valid reaction mode (on the reactor) | `"unknown reaction mode 'X', expected 'when_any' or 'when_all'"` |
 
 ---
 
 ## Routing Example (Complete)
 
-A market maker decision engine with enum dispatch:
+This example is a market-maker decision engine with enum dispatch:
 
 ```rust
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -992,4 +1076,4 @@ pub mod market_maker {
 }
 ```
 
-The macro generates a `match` on the enum, routing variant data to the appropriate downstream node. Each branch executes its target node and pushes the result into `__terminal_results`.
+The macro generates a `match` on the enum. Each arm gives the variant data to its downstream node. Each arm runs its target node and adds the result to the terminal outputs.

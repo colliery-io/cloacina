@@ -6,22 +6,22 @@ sidebar:
   label: "SDKs"
 ---
 
-Run cloacina-server as a managed orchestration service and call into it from your own backend, scripts, or UI. Three first-party SDKs are generated from (and version-locked to) the server's [OpenAPI contract](../../openapi.json):
+Run the server as a managed service and call it from your backend, your scripts, or your UI. Three first-party software development kits (SDKs) use the [OpenAPI contract](../../openapi.json) of the server. Each SDK has the same version as the server:
 
 | SDK | Package | Install |
 |---|---|---|
 | [Rust](rust/) | `cloacina-client` on crates.io | `cargo add cloacina-client` |
 | [Python](python/) | `cloacina-client` on PyPI | `pip install cloacina-client` |
-| [TypeScript](typescript/) | `@cloacina/client`, in-repo (`clients/typescript`) — not on npm | [build from the repo](typescript/) |
+| [TypeScript](typescript/) | `@cloacina/client`, in the repository (`clients/typescript`), not on npm | [build from the repository](typescript/) |
 
-**Version lockstep:** SDK `X.Y.Z` is generated from, contract-tested against, and only supported on `cloacina-server X.Y.Z`. There is no independent SDK release cadence.
+**Version lockstep:** SDK `X.Y.Z` comes from the contract of `cloacina-server X.Y.Z`. The project tests it against that server version only, and supports it on that version only. The SDKs have no separate release schedule.
 
-**Don't confuse the consumption modes.** These SDKs are *service clients* — they talk to a running server over HTTP/WebSocket. Embedding the workflow engine in your process is a different mode: the `cloacina` Rust crate or the `cloaca` Python package.
+**Two modes of use.** These SDKs are *service clients*: they talk to a running server over HTTP and WebSocket. To run the workflow engine in your own process, use the `cloacina` Rust crate or the `cloaca` Python package.
 
 ## Shared concepts
 
-- **Auth** is an API key sent as `Authorization: Bearer <key>`; tenant scope rides the key and the URL path. WebSocket connections never carry the long-lived key — every SDK mints a single-use, 60-second ticket (`POST /v1/auth/ws-ticket`) per connection.
-- **Errors** follow one envelope: `{"error": "<human message>", "code": "<machine code>"}`. Each SDK surfaces both fields on its typed error.
-- **Lists** are paged `{items, total}` envelopes; each SDK ships a pagination iterator.
-- **Live events** stream over the [substrate delivery WebSocket](../websocket-protocol/) with at-least-once semantics — every SDK's wrapper handles dedup, acks, and reconnection for you.
-- **The contract is enforced**, not aspirational: every endpoint and WS lifecycle is exercised against a live server in CI (`angreal test sdk-contract`), and generated code is diffed against the committed spec on every PR.
+- **Authentication:** each request sends an API key as `Authorization: Bearer <key>`. The key and the URL path set the tenant. A WebSocket connection never sends the API key. For each connection, the SDK gets a single-use ticket that is valid for 60 seconds (`POST /v1/auth/ws-ticket`).
+- **Errors** use one envelope: `{"error": "<human message>", "code": "<machine code>"}`. Each SDK gives both fields on its typed error.
+- **Lists** come in `{items, total}` envelopes. The Python and TypeScript SDKs have an iterator that reads all pages of executions.
+- **Live events** come over the [delivery WebSocket](../websocket-protocol/) with at-least-once delivery. The wrapper of each SDK removes duplicates, sends acks, and reconnects.
+- **The contract has checks:** the nightly CI run calls each endpoint and each WebSocket lifecycle on a live server (`angreal test sdk-contract`). On each pull request, CI compares the committed TypeScript types with a fresh generation from the committed spec.

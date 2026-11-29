@@ -42,7 +42,7 @@ runner.shutdown().await?;
 ```python
 import cloaca
 
-runner = cloaca.DefaultRunner("sqlite:///app.db")
+runner = cloaca.DefaultRunner("sqlite://app.db")
 result = runner.execute("greeting", cloaca.Context())
 print(result.status)
 runner.shutdown()

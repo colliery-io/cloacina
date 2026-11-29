@@ -1,100 +1,119 @@
 ---
 title: "04 — Error handling & retries"
-description: "Fail a task, and configure automatic retries with backoff."
+description: "Make a task fail, and set automatic retries with backoff."
 sidebar:
   order: 14
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-A task that returns an error (Rust) or raises (Python) is marked failed. Configure
-**retries** on the task to recover from transient failures.
+If a task returns an error (Rust) or raises an exception (Python), the attempt fails.
+Set **retries** on the task to recover from temporary failures.
 
-## A task that retries
+## Step 1 — Write a task that retries
 
-To *see* retries fire, the task has to actually fail. Here `flaky` fails its first
-two attempts and succeeds on the third — so with `retry_attempts = 3` the workflow
-still completes. A module-level counter tracks the attempt across retries (the task
-function takes no `self`, so per-task state lives in a static / module global).
+To see a retry, the task must fail. In this example, `flaky` fails on its first two
+attempts and completes on the third attempt. With `retry_attempts = 3`, the task can have
+three attempts, so the workflow completes.
+
+A task function has no `self`. Thus a static (Rust) or a module global (Python) counts the attempts.
 
 <Tabs>
 <TabItem label="Rust">
+Add `chrono = "0.4"` to your dependencies for the timestamp.
+
 ```rust
+use cloacina::{task, workflow, Context, TaskError};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 // Attempt counter shared across retries of `flaky`.
 static ATTEMPTS: AtomicU32 = AtomicU32::new(0);
 
-#[task(
-    retry_attempts = 3,
-    retry_backoff = "exponential",
-    retry_delay_ms = 500,
-)]
-pub async fn flaky(ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
-    let attempt = ATTEMPTS.fetch_add(1, Ordering::SeqCst) + 1;
-    if attempt < 3 {
-        // Fail the first two attempts; the runner retries per the policy.
-        return Err(TaskError::ExecutionFailed {
-            message: format!("transient failure (attempt {attempt})"),
-            task_id: "flaky".to_string(),
-            timestamp: chrono::Utc::now(),
-        });
+#[workflow(name = "retry_demo", description = "A task that retries")]
+pub mod retry_demo {
+    use super::*;
+
+    #[task(
+        retry_attempts = 3,
+        retry_backoff = "exponential",
+        retry_delay_ms = 500,
+    )]
+    pub async fn flaky(_ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
+        let attempt = ATTEMPTS.fetch_add(1, Ordering::SeqCst) + 1;
+        if attempt < 3 {
+            // Fail the first two attempts; the runner retries per the policy.
+            return Err(TaskError::ExecutionFailed {
+                message: format!("transient failure (attempt {attempt})"),
+                task_id: "flaky".to_string(),
+                timestamp: chrono::Utc::now(),
+            });
+        }
+        println!("flaky succeeded on attempt {attempt}");
+        Ok(())
     }
-    info!("flaky succeeded on attempt {attempt}");
-    Ok(())
 }
 ```
 </TabItem>
 <TabItem label="Python">
 ```python
+import cloaca
+
 # Attempt counter shared across retries of `flaky`.
 _attempts = {"flaky": 0}
 
-@cloaca.task(
-    retry_attempts=3,
-    retry_backoff="exponential",
-    retry_delay_ms=500,
-)
-def flaky(context):
-    _attempts["flaky"] += 1
-    attempt = _attempts["flaky"]
-    if attempt < 3:
-        # Fail the first two attempts; the runner retries per the policy.
-        raise RuntimeError(f"transient failure (attempt {attempt})")
-    print(f"flaky succeeded on attempt {attempt}")
-    return context
+with cloaca.WorkflowBuilder("retry_demo") as builder:
+    builder.description("A task that retries")
+
+    @cloaca.task(
+        retry_attempts=3,
+        retry_backoff="exponential",
+        retry_delay_ms=500,
+    )
+    def flaky(context):
+        _attempts["flaky"] += 1
+        attempt = _attempts["flaky"]
+        if attempt < 3:
+            # Fail the first two attempts; the runner retries per the policy.
+            raise RuntimeError(f"transient failure (attempt {attempt})")
+        print(f"flaky succeeded on attempt {attempt}")
+        return context
 ```
 </TabItem>
 </Tabs>
 
-Run it and the runner logs a scheduled retry after each failure, then the success
-on the third attempt:
+## Step 2 — Run the workflow and read the log
+
+Run the workflow with a runner, as in [tutorial 01](../01-first-workflow/).
+After each failure, the runner writes a log line for the retry. Then the task completes on the third attempt:
 
 ```
-INFO  Scheduled retry for task flaky in 500ms (attempt 2)
-INFO  Scheduled retry for task flaky in 1s (attempt 3)
-INFO  flaky succeeded on attempt 3
+INFO  Scheduled retry for task flaky in 512.3ms (attempt 2)
+INFO  Scheduled retry for task flaky in 1.04s (attempt 3)
+flaky succeeded on attempt 3
 ```
 
-The delay grows between attempts because the backoff is `exponential` (the exact
-values include a little jitter). Without the counter — a task body that always
-returns `Ok(())` — nothing fails, so you'd never see these lines.
+The backoff is `exponential`, so the delay doubles after each attempt.
+Jitter adds a small random time to each delay, so the values change on each run.
 
-Retries back off between attempts (`fixed` / `linear` / `exponential`). By default
-a task retries on **any** error; set `retry_condition = "transient"` to retry only
-transient failures (timeouts, connection/network errors). Because execution is
-**at-least-once**, a task may run more than once — keep it idempotent.
+## Retry settings
+
+- `retry_attempts` is the maximum number of attempts, including the first. The default is 3.
+- `retry_backoff` is `fixed`, `linear` or `exponential`. The default is `exponential`.
+- `retry_delay_ms` is the first delay. The default is 1000.
+- `retry_condition` is `all` by default: the task retries on all errors. Set
+  `retry_condition = "transient"` to retry only temporary failures, for example timeouts and connection errors.
+
+Execution is **at-least-once**, so a task can run more than one time. Make each task idempotent.
 
 ## What you learned
 
-You can now define tasks, pass data, express a DAG, and handle failure — embedded
-in your own process. That's the foundation; the rest of the track builds on it.
+You can define tasks, pass data, make a DAG and recover from failures in your own process.
+The next tutorials use these skills.
 
 ## Next
 
-- **[05 — Cron scheduling](../05-cron-scheduling/)** — run a workflow on a schedule.
+- **[05 — Cron scheduling](../05-cron-scheduling/)**: run a workflow on a schedule.
 - Retry patterns: [Conditional Retries](../../../how-to/embed/conditional-retries/)
 
-The track continues through scheduling, multi-tenancy, triggers, deferral, and the
-registry (05–09), then computation graphs (10–13). The
-[tutorials index](../) lists the full sequence.
+Tutorials 05–09 teach scheduling, multi-tenancy, triggers, deferral and the registry.
+Tutorials 10–13 teach computation graphs. The [tutorials index](../) lists all the tutorials.

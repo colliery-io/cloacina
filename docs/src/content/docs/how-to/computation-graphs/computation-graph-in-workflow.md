@@ -7,26 +7,26 @@ sidebar:
 
 ## Problem
 
-You have a workflow whose tasks run on cron or in response to other triggers, and one step is a multi-node computation graph: a deterministic, compile-time-validated DAG that reads some input, fans out, and produces one or more terminal outputs. You want the graph to run as a node *inside* the workflow — input from the task's context, terminal outputs back into the task's context — without standing up an accumulator and reactor.
+You have a workflow whose tasks run on a cron schedule or from other triggers. One step of it is a computation graph with many nodes. The graph is deterministic and the compiler validates it. It reads an input, fans out, and makes one or more terminal outputs. You want to run the graph as a step inside the workflow, with no accumulator and no reactor. The graph reads its input from the context of the task and writes its terminal outputs back to that context.
 
-This is the **embedded computation graph** pattern. The graph is declared trigger-less (no `trigger = reactor(...)` clause) and invoked from a workflow task via `invokes = computation_graph("name")`. There is no reactor, no accumulator, no event loop — the graph is a deterministic function the task calls and waits on.
+This is the embedded computation graph pattern. You declare the graph with no trigger (no `trigger = reactor(...)` clause). A workflow task calls it with `invokes = computation_graph("name")`. There is no reactor, no accumulator and no event loop. The graph is a deterministic function that the task calls and waits for.
 
-## When to use this vs. a standalone reactor-bound graph
+## When to use this pattern, and when to use a graph with a reactor
 
-| | Embedded CG in workflow task | Standalone CG bound to reactor |
+| | Graph in a workflow task | Graph bound to a reactor |
 |---|---|---|
-| **Triggered by** | The workflow that owns the task (cron, manual, upstream task) | A reactor firing on accumulator deliveries |
-| **Input source** | The task's `Context<Value>` (or `dict` in Python) | An `InputCache` populated by accumulators |
-| **Lifecycle** | Subsumed by the workflow — retries, timeouts, completion all flow through workflow machinery | Long-running scheduler-supervised primitive |
-| **Use when** | The graph is one deterministic step in a larger pipeline | The graph traversal is the quantum of execution |
+| **Started by** | The workflow that owns the task (cron, manual, upstream task) | A reactor that fires on accumulator data |
+| **Input source** | The `Context<Value>` of the task (`ctx` in Python) | An `InputCache` that accumulators fill |
+| **Lifecycle** | The workflow controls it: retries, timeouts and completion | The scheduler supervises it as a long-running item |
+| **Use when** | The graph is one deterministic step in a larger workflow | One traversal of the graph is the unit of work |
 
-If you find yourself reaching for "I want this graph to run once when an upstream task completes," you want this pattern. If you find yourself reaching for "I want this graph to run every time three accumulator inputs all see new data within a window," you want the standalone reactor-bound form from [Tutorial 12](../../../tutorials/embed/12-full-pipeline/).
+Use this pattern when the graph must run one time after an upstream task completes. Use the reactor-bound form of [Tutorial 12](../../../tutorials/embed/12-full-pipeline/) when the graph must run each time its accumulators get new data.
 
-## Declaration shape
+## Declaration
 
 ### Rust
 
-A trigger-less graph omits the `trigger =` clause entirely:
+A trigger-less graph has no `trigger =` clause:
 
 ```rust
 use cloacina::Context;
@@ -44,8 +44,8 @@ pub struct Confirmation { pub published: bool, pub value: f64 }
 pub mod scoring_graph {
     use super::*;
 
-    /// Entry node of a trigger-less graph: receives the workflow task's
-    /// Context directly. Pull whatever inputs you need by key.
+    /// Entry node of a trigger-less graph: it receives the context of the
+    /// workflow task. Read the inputs that you need by key.
     pub async fn entry(ctx: &Context<Value>) -> Score {
         let raw = ctx
             .get("input_value")
@@ -60,7 +60,7 @@ pub mod scoring_graph {
 }
 ```
 
-The workflow task names the graph by string and gets the invocation generated for it:
+The workflow task names the graph with a string. The macro generates the call:
 
 ```rust
 #[cloacina_macros::task(
@@ -69,29 +69,29 @@ The workflow task names the graph by string and gets the invocation generated fo
 async fn run_scoring(
     context: &mut cloacina_workflow::Context<serde_json::Value>,
 ) -> Result<(), cloacina_workflow::TaskError> {
-    // Pre-work runs *before* the graph fires. Optional.
+    // This work runs before the graph. It is optional.
     assert!(context.get("input_value").is_some());
     Ok(())
 }
 ```
 
-After this task runs:
+When this task runs, these steps occur:
 
-1. The user body executes (pre-work). It can read or insert into `context`.
-2. The macro-generated invocation runs the compiled graph with `context` as the entry node's input.
-3. Each terminal node's output is serialized and written back into `context` under that node's name — here, `context.get("output")` returns the `Confirmation` struct as JSON.
+1. Your function body runs. It can read and write `context`.
+2. The generated call runs the graph. The entry node gets a copy of `context`.
+3. The macro writes the output of each terminal node to `context`, under the name of the node. Here, `context.get("output")` returns the `Confirmation` struct as JSON.
 
-If the graph has multiple terminal nodes, each lands under its own name. Downstream tasks in the workflow consume them by key.
+If the graph has more than one terminal node, each output goes under its own name. Downstream tasks of the workflow read the outputs by key.
 
 ### Optional post-invocation hook
 
-If you need a post-step that runs *after* the graph but *before* `on_success`, pass `post_invocation`:
+To run a step after the graph and before `on_success`, set `post_invocation`:
 
 ```rust
 async fn after_scoring(
     ctx: &mut cloacina_workflow::Context<serde_json::Value>,
 ) -> Result<(), cloacina_workflow::TaskError> {
-    // ctx already contains the graph's terminal outputs.
+    // ctx already contains the terminal outputs of the graph.
     let _ = ctx.insert("post_hook_ran", serde_json::json!(true));
     Ok(())
 }
@@ -107,11 +107,11 @@ async fn run_scoring_with_post(
 }
 ```
 
-Execution order: user body → graph invocation → `post_invocation` hook → `on_success`.
+The order is: your function body, the graph, the `post_invocation` hook, `on_success`. If you set `post_invocation` without `invokes`, the macro gives a compile error. If the hook returns an error, the task fails with `TaskError::ExecutionFailed`.
 
 ### Python
 
-The Python surface mirrors the Rust shape. Declare a trigger-less graph (no `reactor=` kwarg on the builder), bind it from a task with `invokes=`:
+The Python form has the same shape. Declare a trigger-less graph (no `reactor=` argument on the builder). Bind it to a task with `invokes=`:
 
 ```python
 import cloaca
@@ -119,7 +119,7 @@ import cloaca
 with cloaca.WorkflowBuilder("scoring_workflow") as wf:
     wf.description("Score then publish")
 
-    # Trigger-less graph: no reactor= kwarg on the builder.
+    # Trigger-less graph: no reactor= argument on the builder.
     scoring_graph = cloaca.ComputationGraphBuilder(
         "scoring_graph",
         graph={"score": {}},
@@ -133,33 +133,33 @@ with cloaca.WorkflowBuilder("scoring_workflow") as wf:
 
     @cloaca.task(invokes=scoring_graph)
     def run_scoring(ctx):
-        # Pre-work runs before the graph fires.
+        # This work runs before the graph.
         return ctx
 ```
 
-After `run_scoring` executes, `final_context["score"]` holds the terminal `score` node's return dict. Multiple terminals each land under their own name.
+After `run_scoring` runs, `final_context["score"]` holds the dict that the terminal node `score` returns. Each terminal node puts its output under its own name.
 
-`@cloaca.task` also accepts `post_invocation=callable` for the post-graph hook.
+`@cloaca.task` also accepts `post_invocation=callable` for the hook after the graph. The `with` block of the graph must come before the `@cloaca.task` that invokes it.
 
-## How input and output are adapted
+## How the input and the output change form
 
-The context-to-graph and graph-to-context adapter is a JSON round-trip. The entry node receives the task's context directly (`&Context<Value>` in Rust, `ctx` dict in Python); the macro does not unpack the context for you. Pull the keys you need.
+The adapter between the context and the graph uses JSON. The entry node gets the context of the task (`&Context<Value>` in Rust, `ctx` in Python). The macro does not unpack the context for you. Read the keys that you need.
 
-Terminal outputs are serialized with `serde_json::to_value` (Rust) or the standard Python JSON path. **A terminal that cannot be serialized panics the task**: the macro generates `to_value(&result).unwrap_or_else(|_| panic!("..."))` for trigger-less terminals. Workflow executor machinery turns the panic into `TaskError::ExecutionFailed`, which engages the workflow's retry policy.
+Rust serializes each terminal output with `serde_json::to_value`. Python uses the standard JSON path. **A terminal output that does not serialize causes a panic in the task.** For trigger-less terminals, the macro generates `to_value(&result).unwrap_or_else(|e| panic!(...))`.
 
-A consequence: terminal types must implement `Serialize`. If you need to pass a non-serializable value to a downstream task, serialize it explicitly inside the terminal node and have the downstream task deserialize.
+Thus each terminal type must implement `Serialize`. To give a value that does not serialize to a downstream task, serialize it yourself in the terminal node. Then deserialize it in the downstream task.
 
-## What the macro will reject
+## What fails
 
-The trigger-less graph contract is enforced both at compile time (Rust) and at task-registration time (Python):
+The checks of a trigger-less graph occur at different times in Rust and in Python.
 
-- **`invokes = computation_graph("R")`** where `R` is a *reactor-triggered* graph: rejected. Reactor-triggered graphs implement a different trait surface and don't expose the compiled-function handle the task adapter needs.
-- **`invokes = computation_graph("missing")`**: registration error — the graph name must resolve.
-- **Graph entry node with the wrong signature**: a trigger-less graph's entry node must take `&Context<Value>` (Rust) / a single `ctx` argument (Python). The macro will not compile / register otherwise.
+- **The graph name does not resolve, or it names a reactor-triggered graph.** In Rust, the macro does not check the name at compile time. The task fails at run time with `TaskError::ExecutionFailed`, and the message says that the graph `is not registered as a trigger-less graph in this runtime`. In Python, `@cloaca.task` raises an error at decoration time. The error says that the graph is not registered or that it is reactor-triggered.
+- **The entry node has the wrong signature.** The entry node of a trigger-less graph must take `&Context<Value>` in Rust, or one `ctx` argument in Python. A trigger-less graph in Rust cannot declare cache inputs: the macro gives a compile error.
+- **The graph returns an error.** The task fails with `TaskError::ExecutionFailed`, and the message names the graph.
 
 ## Worked example
 
-Putting it together — a workflow that fetches a batch, scores it via an embedded CG, then publishes:
+This workflow gets a batch, scores it with an embedded graph, then publishes the result:
 
 ```rust
 #[cloacina_macros::computation_graph(graph = { entry -> output })]
@@ -209,11 +209,10 @@ mod nightly_report {
 }
 ```
 
-`fetch_batch` populates the context; `score_batch` invokes the graph (its terminal `output` lands in the context as the JSON-ified `Confirmation`); `publish` reads it. Workflow retry, timeout, and heartbeat semantics apply to `score_batch` exactly as they would to any other task — if the graph panics or its terminal cannot serialize, the task fails and the workflow's retry policy engages.
+`fetch_batch` writes the batch to the context. `score_batch` invokes the graph, and the terminal `output` goes into the context as the JSON form of `Confirmation`. `publish` reads it. The retry, timeout and heartbeat rules of the workflow apply to `score_batch` as to all other tasks. If the graph fails, the task fails and the retry policy of the workflow applies.
 
 ## Related
 
-- [Tutorial 10 — Your First Computation Graph](../../../tutorials/embed/10-computation-graph/) — the standalone, reactor-bound form.
-- [Tutorial 12 — Full Multi-Source Pipeline](../../../tutorials/embed/12-full-pipeline/) — when the graph traversal is the quantum.
-- [Trigger-less Graphs (explanation)](../../../explanation/engine/trigger-less-graphs/) — design notes on why trigger-less graphs are a first-class primitive.
-- [CLOACI-S-0011 — Cloacina primitive nomenclature](https://github.com/colliery-io/cloacina/blob/main/.metis/specifications/CLOACI-S-0011/specification.md) — the two execution quanta and where this pattern fits.
+- [Tutorial 10: Your First Computation Graph](../../../tutorials/embed/10-computation-graph/): the form that a reactor drives.
+- [Tutorial 12: a full multi-source graph](../../../tutorials/embed/12-full-pipeline/): when one traversal of the graph is the unit of work.
+- [Trigger-less Graphs (explanation)](../../../explanation/engine/trigger-less-graphs/): why trigger-less graphs are a primitive of their own.

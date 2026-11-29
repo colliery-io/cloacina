@@ -5,59 +5,56 @@ sidebar:
   order: 15
 ---
 
-Both `cloacina-server` and `cloacina-compiler` expose metrics in the
-standard Prometheus text exposition format at `GET /metrics`. Both
-endpoints are public (no auth) so Prometheus can scrape them without
-credential management. By default `/metrics` is on each binary's main
-listener; `--metrics-bind` on either binary serves it only on a separate
-address, and the main listener then answers 404 for it.
+The server (`cloacina-server`) and the compiler (`cloacina-compiler`) give
+their metrics at `GET /metrics`, in the Prometheus text format. The two
+endpoints need no API key, so Prometheus can read them with no credentials.
 
-`cloacinactl daemon` does **not** expose `/metrics` — it's a
-hobbyist-tier local process per ADR-0005 (Deployment-Mode Trust
-Model); observe it via logs. If a "daemon-as-service" deployment mode
-emerges, revisit.
+By default, `/metrics` is on the main listener of each binary. If you set
+`--metrics-bind`, the binary serves `/metrics` only on that address. The main
+listener then answers 404 for `/metrics`.
 
-The exposition format of both binaries is version-checked in CI via
-`angreal test metrics-format`, which boots each one and pipes `/metrics`
-through `promtool check metrics`. If that job fails, a recent metric
-change broke the format — see T-0536 (server) + T-0591 (compiler) for
-how the check is wired.
+`cloacinactl daemon` has no `/metrics` endpoint. Read its logs.
+
+The CI job `metrics-format` runs `angreal test metrics-format`. This task
+starts the server and the compiler and sends each `/metrics` output to
+`promtool check metrics`. If the job fails, a metric change broke the format.
 
 ## Metric reference
 
-All metric names are prefixed `cloacina_`. All labels have bounded
-cardinality — no task IDs or package names are used as labels. Adding a new
-metric should preserve this invariant; see
-[Adding a metric](#adding-a-metric) at the bottom.
+Each metric name starts with `cloacina_`. Each label has a limited set of
+values. No metric uses a task ID or a package name as a label. A new metric
+must keep this rule: see [Add a metric](#add-a-metric).
 
-Two labels come from names that a tenant or an operator chooses
-(CLOACINA-T-1024):
+Two labels come from names that a tenant or an operator chooses:
 
-- `tenant` is the tenant schema of the runner that emits the metric
-  (`public` for the default schema and for an embedded runner). One value
-  per tenant: the count is the number of tenants an admin has created.
-- `workflow` is the workflow name. A tenant chooses it in the package it
-  uploads, so it is capped: the first 100 names seen for a tenant in a
-  server process keep their name, each later one is counted under
-  `workflow="other"`. The set starts empty after a restart. `unknown` is
-  used when a task name has no workflow part.
+- `tenant` is the tenant schema of the runner that records the metric. The
+  value is `public` for the default schema and for an embedded runner. There
+  is one value for each tenant.
+- `workflow` is the workflow name. A tenant chooses it in its package, so the
+  server limits it. The first 100 names of a tenant in a server process keep
+  their name. The server counts each later name as `workflow="other"`. The
+  set starts empty after a restart. The value is `unknown` when a task name
+  has no workflow part.
 
-Series per counter are at most tenants × 101 workflows × the `status` and
-`reason` values. If that is too many for your Prometheus, drop the `workflow`
-label at scrape time with a `metric_relabel_configs` `labeldrop` rule.
+A counter has at most this number of series: tenants × 101 workflows × the
+`status` and `reason` values. If that is too many for your Prometheus, drop
+the `workflow` label with a `metric_relabel_configs` `labeldrop` rule.
 
-Every metric with the `tenant` label grows with the number of tenants; no
-setting caps it. The server writes a histogram as a Prometheus summary: each
-label set is 9 series (7 `quantile` values, `_sum` and `_count`). So
-`cloacina_context_size_bytes` (`kind`, `tenant`) is 18 series for each tenant
-that has run a task: 1,000 tenants give 18,000. A gauge with only the `tenant`
-label is one series for each tenant.
+Each metric with the `tenant` label grows with the number of tenants. No
+setting limits it.
 
-The server's cardinality test (`test_i0099_cardinality_within_ceiling`) counts
-the label sets of one tenant: it leaves the `tenant` label and the `quantile`
-label of a summary out of a label set, and fails a metric that then has more
-than 64 label sets (256 for the two API request metrics). It is a limit of the
-test, on the labels other than `tenant`; a running server has no such limit.
+The server writes each histogram as a Prometheus summary, not with buckets.
+Each label set is 9 series: 7 `quantile` values, `_sum` and `_count`. There
+is no `_bucket` series. For example, `cloacina_context_size_bytes` (`kind`,
+`tenant`) is 18 series for each tenant that has run a task. 1,000 tenants give
+18,000 series. A gauge with only the `tenant` label is one series for each
+tenant.
+
+The server test `test_i0099_cardinality_within_ceiling` counts the label sets
+of one tenant. It does not count the `tenant` label or the `quantile` label.
+The test fails a metric that has more than 64 label sets. The limit for the
+two API request metrics is 256. This limit is in the test only. A running
+server has no such limit.
 
 ### Counters
 
@@ -66,14 +63,14 @@ test, on the labels other than `tenant`; a running server has no such limit.
 | `cloacina_workflows_total` | `status`, `reason`, `workflow`, `tenant` | Total workflow executions. `status` ∈ `completed`, `failed`. `reason` is `ok` on success, `dependency_failed` on failure (workflow failure is always downstream of task failure). `workflow` is the workflow name (capped, see above); `tenant` is the tenant schema. |
 | `cloacina_tasks_total` | `status`, `reason`, `workflow`, `tenant` | Total task attempts, counted where the result is written, so a task run in-process and a task run by a fleet agent are counted the same way. `status` ∈ `completed`, `failed`, `retried` (the attempt failed and a retry is scheduled). `reason` is `ok` on success, or one of: `task_error`, `timeout`, `validation_failed`, `infrastructure`, `context_load_failed`, `context_too_large` (a context over the hard size limit), `task_not_found`, `claim_lost`, `unknown`. `workflow` and `tenant` as above. A dispatch that is put off for capacity is not an attempt and is not counted. |
 | `cloacina_api_requests_total` | `method`, `status` | Total HTTP API requests. `method` is the HTTP verb; `status` is the numeric HTTP status code. |
-| `cloacina_scheduler_claim_attempts_total` | `outcome` | Total task claim attempts. `outcome` ∈ `claimed` (claim succeeded), `contended` (another runner already held the claim), `empty` (scheduler tick found no ready tasks to dispatch). |
+| `cloacina_scheduler_claim_attempts_total` | `outcome` | Task claim attempts. `outcome` ∈ `claimed` (the runner claimed the task), `contended` (another runner holds the claim), `error` (the claim query failed; the task stays Ready for the next tick), `empty` (a scheduler tick found no ready tasks). |
 | `cloacina_scheduler_heartbeat_writes_total` | — | Total successful heartbeat writes by the per-task heartbeat loop. Failed heartbeats are recorded only in logs. |
 | `cloacina_scheduler_stale_claims_swept_total` | — | Total stale claims released by the stale-claim sweeper. Each increment corresponds to one task whose runner heartbeat had expired and was reset to Ready. |
 | `cloacina_supervisor_restarts_total` | `graph`, `component`, `reason` | Total computation-graph supervisor restarts. `component` ∈ `reactor` or an accumulator name. `reason` is `panic` (JoinError::is_panic), `error` (any other terminated handle), or `shutdown_timeout` (graceful-shutdown path). |
 | `cloacina_accumulator_events_total` | `graph`, `accumulator`, `kind` | Total events processed by computation-graph accumulators. `kind` ∈ `passthrough`, `stream`, `polling`, `batch`. `graph` is the deployed graph name (or `embedded` for runtimes without a DAL). |
 | `cloacina_accumulator_checkpoint_writes_total` | `graph`, `accumulator` | Total successful checkpoint writes via `CheckpointHandle::save` or `persist_boundary`. Failed writes appear only in logs. |
 | `cloacina_reactor_fires_total` | `graph`, `reactor`, `strategy` | Total reactor fires (graph executions). `strategy` ∈ `when_any`, `when_all`, `sequential` — projects the (criteria × input_strategy) axes onto a single bounded label. |
-| `cloacina_reactor_deduped_events_total` | `graph`, `reactor`, `source` | Boundary events the reactor rejected as duplicates of an already-seen emission sequence. **Reserved** — the reactor-side dedup path lands as a follow-up to T-0413; the metric is registered today so dashboards and alert rules can be authored against the eventual name. |
+| `cloacina_reactor_deduped_events_total` | `graph`, `reactor`, `source` | Reserved for boundary events that the reactor rejects as duplicates. The server describes this counter, but no code records it, so it has no series. |
 | `cloacina_ws_messages_total` | `endpoint`, `direction` | WebSocket framed messages by `endpoint` (`accumulator` \| `reactor`) and `direction` (`in` \| `out`). Ping/pong handled by axum are excluded. |
 | `cloacina_ws_auth_failures_total` | `reason` | Rejected WebSocket upgrade requests. `reason` ∈ `ticket_expired`, `invalid_signature`, `tenant_mismatch`, `not_authorized`. |
 | `cloacina_reactor_persist_failures_total` | `graph`, `reactor`, `kind` | Reactor state-persistence failures. `kind` ∈ `cache_serialize`, `dirty_serialize`, `seq_serialize`, `save`. The reactor downgrades to `Degraded` after 5 consecutive failures and recovers on the next success. |
@@ -81,25 +78,24 @@ test, on the labels other than `tenant`; a running server has no such limit.
 | `cloacina_context_merge_failures_total` | `kind` | Failures merging dependency contexts. `kind` ∈ `parse` (JSON deserialize failed — fails the task as `ContextLoadFailed`), `merge` (Context API rejected an insert/update; counted but does not fail the task). Closes COR-11. |
 | `cloacina_context_size_warnings_total` | `tenant` | Task contexts over the warning size (`--context-warn-bytes`, default 1 MiB) and not over the hard limit. Counted for the context a task returns and for the input context built for a task. Each one also writes a warn log with the task, the size and the largest keys. Growth means a workflow passes data in its context that belongs in storage. See [Context size limits](../../explanation/engine/context-management/#context-size-limits). CLOACINA-T-1047. |
 | `cloacina_audit_write_errors_total` | — | Audit rows that could not be written to `audit_events`. The action itself still ran; its audit row is missing. Alert on any increase. See [Read the Audit Record](../../how-to/service/security/audit-record/). |
-| `cloacina_fleet_agents_evicted_total` | — | Execution-agent fleet: agents removed by the heartbeat sweeper after their heartbeat went stale (older than `--agent-liveness-misses` × the advertised interval). Sustained non-zero means agents are dying or losing connectivity. CLOACI-I-0114 / T-0634. |
-| `cloacina_fleet_work_reassigned_total` | — | Execution-agent fleet: in-flight `delivery_outbox` rows re-targeted from an evicted (dead) agent to a live agent by the sweeper's reclaim path. Tracks how much work crashed agents shed onto the rest of the fleet. CLOACI-T-0634. |
-| `cloacina_fleet_dispatches_taken_over_total` | `outcome` | Execution-agent fleet: dispatches whose server replica stopped (claim heartbeat older than 60 s), taken up by another replica. `outcome` ∈ `waiting` (the packet is open; this replica waits for the report), `stored_report` (the report was stored while no replica waited; this replica applies it), `lost` (no report comes; the stale-claim sweep sends the task again). Rises at each server restart or rolling upgrade with fleet tasks in flight. A series appears after its first takeover. CLOACINA-T-1084. |
-| `cloacina_fleet_orphan_results_total` | — | Execution-agent fleet: agent reports that no dispatch on any replica waited for (the report of an older dispatch of a task, a second report, or a report for a dispatch that no replica took over). Counted when the stored report is deleted by age, about 15 minutes after it came. The report changes no state. Each one is work that ran and was not used. CLOACINA-T-1013, CLOACINA-T-1015. |
-| `cloacina_fleet_cancels_sent_total` | — | Execution-agent fleet: cancel messages the server sent to an agent for a dispatch whose result wait ended with no report. The agent kills the task's worker process. Each one is an attempt that an agent did not report in the task's time limit plus 30 seconds. CLOACINA-T-1028. |
-| `cloacina_fleet_worker_starts_total` | `start` | Execution-agent fleet: jobs (tasks and graph firings) that agents ran in a worker process, from the agents' heartbeats. `start` ∈ `cold` (a new worker process, which loads the package), `warm` (a [warm worker](../../explanation/service/execution-agent-fleet/#warm-workers) that kept the package loaded). Inline jobs are not counted. A low share of `warm` means jobs pay the package load. A series appears after its first count. CLOACINA-T-1126. |
-| `cloacina_fleet_warm_workers_retired_total` | `reason` | Execution-agent fleet: warm workers that agents ended, from the agents' heartbeats. `reason` ∈ `idle`, `max_jobs`, `memory` (it held more memory after a job than its agent allows), `dirty` (a job changed the environment or left a process running), `pool_full`, `pressure` (the agent was above 80% of its memory), `dead`, `other`. A worker killed with its job (memory limit, time limit, cancel) is not counted. A series appears after its first count. CLOACINA-T-1126. |
-| `cloacina_fleet_refused_results_total` | `reason` | Execution-agent fleet: agent reports for a dispatch this replica waits for that were refused because of their sender. `reason` ∈ `other_tenant` (the agent is in another tenant than the dispatch), `not_the_target` (the work packet is not addressed to that agent). The report changes no state and is not stored. An honest agent does not cause one. A series appears after its first refusal. CLOACINA-T-1050. |
+| `cloacina_fleet_agents_evicted_total` | — | Fleet: agents removed by the heartbeat sweeper after their heartbeat went stale (older than `--agent-liveness-misses` × the advertised interval). Sustained non-zero means agents are dying or losing connectivity. CLOACI-I-0114 / T-0634. |
+| `cloacina_fleet_work_reassigned_total` | — | Fleet: in-flight `delivery_outbox` rows re-targeted from an evicted (dead) agent to a live agent by the sweeper's reclaim path. Tracks how much work crashed agents shed onto the rest of the fleet. CLOACI-T-0634. |
+| `cloacina_fleet_dispatches_taken_over_total` | `outcome` | Fleet: dispatches whose server replica stopped (claim heartbeat older than 60 s), taken up by another replica. `outcome` ∈ `waiting` (the packet is open; this replica waits for the report), `stored_report` (the report was stored while no replica waited; this replica applies it), `lost` (no report comes; the stale-claim sweep sends the task again). Rises at each server restart or rolling upgrade with fleet tasks in flight. A series appears after its first takeover. CLOACINA-T-1084. |
+| `cloacina_fleet_orphan_results_total` | — | Fleet: agent reports that no dispatch on any replica waited for (the report of an older dispatch of a task, a second report, or a report for a dispatch that no replica took over). Counted when the stored report is deleted by age, about 15 minutes after it came. The report changes no state. Each one is work that ran and was not used. CLOACINA-T-1013, CLOACINA-T-1015. |
+| `cloacina_fleet_cancels_sent_total` | — | Fleet: cancel messages the server sent to an agent for a dispatch whose result wait ended with no report. The agent kills the task's worker process. Each one is an attempt that an agent did not report in the task's time limit plus 30 seconds. CLOACINA-T-1028. |
+| `cloacina_fleet_worker_starts_total` | `start` | Fleet: jobs (tasks and graph firings) that agents ran in a worker process, from the agents' heartbeats. `start` ∈ `cold` (a new worker process, which loads the package), `warm` (a [warm worker](../../explanation/service/execution-agent-fleet/#warm-workers) that kept the package loaded). Inline jobs are not counted. A low share of `warm` means jobs pay the package load. A series appears after its first count. CLOACINA-T-1126. |
+| `cloacina_fleet_warm_workers_retired_total` | `reason` | Fleet: warm workers that agents ended, from the agents' heartbeats. `reason` ∈ `idle`, `max_jobs`, `memory` (it held more memory after a job than its agent allows), `dirty` (a job changed the environment or left a process running), `pool_full`, `pressure` (the agent was above 80% of its memory), `dead`, `other`. A worker killed with its job (memory limit, time limit, cancel) is not counted. A series appears after its first count. CLOACINA-T-1126. |
+| `cloacina_fleet_refused_results_total` | `reason` | Fleet: agent reports for a dispatch this replica waits for that were refused because of their sender. `reason` ∈ `other_tenant` (the agent is in another tenant than the dispatch), `not_the_target` (the work packet is not addressed to that agent). The report changes no state and is not stored. An honest agent does not cause one. A series appears after its first refusal. CLOACINA-T-1050. |
 | `cloacina_trigger_polls_total` | `outcome` | Polls of poll triggers by the scheduler. `outcome` ∈ `fire`, `skip`, `error` (no answer, or the trigger's error; the reason is in the trigger's `last_poll_error`), `in_flight` (an interval skipped because the last poll of the trigger still runs). CLOACINA-T-1077. |
-| `cloacina_fleet_polls_total` | `answer` | Execution-agent fleet: polls of poll triggers and of Python polling accumulators sent to agents. `answer` ∈ `fire`, `skip` (a trigger), `emit`, `skip` (an accumulator: a value, or no change), `failed` (the code returned an error on the agent), `missed` (no answer: see `cloacina_fleet_polls_missed_total`). Each poll is one dispatch. CLOACINA-T-1077, CLOACINA-T-1156. |
-| `cloacina_fleet_polls_missed_total` | `reason` | Execution-agent fleet: polls that got no answer, so nothing fired or was emitted. `reason` ∈ `no_build` (no active build of the package), `no_agent` (no live agent of the tenant that runs such polls has a free slot), `enqueue`, `no_answer` (no answer within `--fleet-poll-timeout-s` plus 10 s), `refused` (the agent did not run it), `bad_answer`. Sustained `no_agent` means the tenant has no agent of this release running. CLOACINA-T-1077, CLOACINA-T-1156. |
+| `cloacina_fleet_polls_total` | `answer` | Fleet: polls of poll triggers and of Python polling accumulators sent to agents. `answer` ∈ `fire`, `skip` (a trigger), `emit`, `skip` (an accumulator: a value, or no change), `failed` (the code returned an error on the agent), `missed` (no answer: see `cloacina_fleet_polls_missed_total`). Each poll is one dispatch. CLOACINA-T-1077, CLOACINA-T-1156. |
+| `cloacina_fleet_polls_missed_total` | `reason` | Fleet: polls that got no answer, so nothing fired or was emitted. `reason` ∈ `no_build` (no active build of the package), `no_agent` (no live agent of the tenant that runs such polls has a free slot), `enqueue`, `no_answer` (no answer within `--fleet-poll-timeout-s` plus 10 s), `refused` (the agent did not run it), `bad_answer`. Sustained `no_agent` means the tenant has no agent of this release running. CLOACINA-T-1077, CLOACINA-T-1156. |
 | `cloacina_accumulator_polls_total` | `outcome` | Polls of Python polling accumulators sent to agents, as the accumulator in the server sees them. `outcome` ∈ `emit`, `skip` (no change), `missed` (no answer; the reason is logged), `in_flight` (an interval skipped because the last poll still ran). CLOACINA-T-1156. |
-| `cloacina_fleet_poll_floor_tenants` | — | Gauge. Tenants held at one agent or more because they have a poll trigger or a loaded Python polling accumulator, as read on the last tick of the fleet loop. Set only by the replica that led the tick. CLOACINA-T-1077, CLOACINA-T-1164. |
-| `cloacina_fleet_pool_scaled_total` | `direction` | Execution-agent fleet: changes of a pool's agent count by the autoscaler. `direction` ∈ `up` (waiting work that does not fit), `down` (back to the pool's min after it was idle for `CLOACINA_AUTOSCALE_IDLE_S`). Counted only by the replica that led the tick. A series appears after its first change. CLOACINA-T-1029. |
-| `cloacina_fleet_undecodable_packets_total` | `kind` | Execution-agent fleet: work packets that their agent could not decode and reported with `POST /v1/agent/undecodable`. `kind` ∈ `agent_work` (a task), `agent_graph` (a graph firing), `agent_poll` (a poll of a poll trigger). The dispatch fails at once with an error that names the two versions. Any value above zero means a server and an agent of different versions: run the same version on both. A series appears after its first packet. CLOACINA-T-1058. |
-| `cloacina_fleet_refused_undecodable_total` | — | Execution-agent fleet: `POST /v1/agent/undecodable` calls that named a delivery row not addressed to the calling agent in its tenant. Nothing changes. An honest agent does not cause one. CLOACINA-T-1058. |
+| `cloacina_fleet_pool_scaled_total` | `direction` | Fleet: changes of a pool's agent count by the autoscaler. `direction` ∈ `up` (waiting work that does not fit), `down` (back to the pool's min after it was idle for `CLOACINA_AUTOSCALE_IDLE_S`). Counted only by the replica that led the tick. A series appears after its first change. CLOACINA-T-1029. |
+| `cloacina_fleet_undecodable_packets_total` | `kind` | Fleet: work packets that their agent could not decode and reported with `POST /v1/agent/undecodable`. `kind` ∈ `agent_work` (a task), `agent_graph` (a graph firing), `agent_poll` (a poll of a poll trigger). The dispatch fails at once with an error that names the two versions. Any value above zero means a server and an agent of different versions: run the same version on both. A series appears after its first packet. CLOACINA-T-1058. |
+| `cloacina_fleet_refused_undecodable_total` | — | Fleet: `POST /v1/agent/undecodable` calls that named a delivery row not addressed to the calling agent in its tenant. Nothing changes. An honest agent does not cause one. CLOACINA-T-1058. |
 | `cloacina_priority_held_total` | `tenant` | Runs that started at a lower [priority](../../explanation/priority/) than the one asked for, because who asked may not set that priority: a run request above the limit of its key, or a package that declares more than a package may. One for each such run. CLOACINA-T-1045. |
-| `cloacina_fleet_dispatch_deferred_total` | — | Execution-agent fleet: dispatch tries put back in the queue because no agent could take the task (no live agent of its tenant had a free slot, or the chosen agent was full). The task keeps its attempt count and is tried again after 2 s. Sustained growth means a tenant needs more agents. CLOACINA-T-1012. |
-| `cloacina_fleet_artifact_fetch_refusals_total` | — | Execution-agent fleet: dispatches that an agent refused because it could not fetch the task's package artifact or source. The task waits and is dispatched again, with no use of a retry attempt, for up to `--fleet-artifact-fetch-wait-s` per attempt; the refusal at or past that limit fails the attempt and is counted too. A short burst is a server restart or an artifact still on its way; sustained growth means agents cannot reach the server's artifact route, or a package artifact is gone. CLOACINA-T-1064. |
+| `cloacina_fleet_dispatch_deferred_total` | — | Fleet: dispatch tries put back in the queue because no agent could take the task (no live agent of its tenant had a free slot, or the chosen agent was full). The task keeps its attempt count and is tried again after 2 s. Sustained growth means a tenant needs more agents. CLOACINA-T-1012. |
+| `cloacina_fleet_artifact_fetch_refusals_total` | — | Fleet: dispatches that an agent refused because it could not fetch the task's package artifact or source. The task waits and is dispatched again, with no use of a retry attempt, for up to `--fleet-artifact-fetch-wait-s` per attempt; the refusal at or past that limit fails the attempt and is counted too. A short burst is a server restart or an artifact still on its way; sustained growth means agents cannot reach the server's artifact route, or a package artifact is gone. CLOACINA-T-1064. |
 | `cloacina_tenant_compiler_starts_total` | — | Per-tenant compilers started by the fleet loop: one for each time a tenant's build queue got work while its compiler was not running. Each start is a cold start: the compiler's cargo caches are empty. A high rate against the build rate means the cooldown (`CLOACINA_TENANT_COMPILER_COOLDOWN_S`) is shorter than the gap between a tenant's publishes. CLOACINA-T-1034. |
 | `cloacina_delivery_outbox_sweep_runs_total` | — | Delivery-outbox sweeper: total sweep passes executed. Complements the `cloacina_delivery_outbox_open` gauge. |
 | `cloacina_delivery_outbox_sweep_redeliveries_total` | — | Delivery-outbox sweeper: total outbox rows re-delivered by a sweep pass (e.g. after a missed acknowledgement). |
@@ -143,7 +139,7 @@ test, on the labels other than `tenant`; a running server has no such limit.
 | `cloacina_accumulator_buffer_depth` | `graph`, `accumulator` | Current internal buffer size for buffered accumulators. Meaningful for `batch` and stateful `stream` kinds; `passthrough` and `polling` emit `0` from runtime startup so dashboards see a stable series per (graph, accumulator). |
 | `cloacina_reactor_cache_age_seconds` | `graph`, `reactor`, `source` | Age in seconds of the most-recent emission per source held in the reactor's input cache. Refreshed on every boundary arrival (all known sources re-emitted, so silent sources show increasing staleness). |
 | `cloacina_ws_connections_active` | `endpoint` | Currently open WebSocket connections. `endpoint` ∈ `accumulator`, `reactor`. RAII-guarded so panics inside the handler still decrement on Drop. |
-| `cloacina_fleet_pool_agents_desired` | `tenant`, `pool` | Execution-agent fleet: the agent count the autoscaler wants for the pool, as set on the last tick of the fleet loop ([How a pool scales](../../explanation/service/execution-agent-fleet/#how-a-pool-scales)). Set only by the replica that led the tick, and only with the autoscaler on. CLOACINA-T-1029. |
+| `cloacina_fleet_pool_agents_desired` | `tenant`, `pool` | Fleet: the agent count the autoscaler wants for the pool, as set on the last tick of the fleet loop ([How a pool scales](../../explanation/service/execution-agent-fleet/#how-a-pool-scales)). Set only by the replica that led the tick, and only with the autoscaler on. CLOACINA-T-1029. |
 | `cloacina_fleet_pool_agents_ready` | `tenant`, `pool` | Live agents of the pool (registered and heartbeating) on the last tick. Below `cloacina_fleet_pool_agents_desired` while agents start. CLOACINA-T-1029. |
 | `cloacina_fleet_pool_cpu_requested_millis` | `tenant`, `pool` | CPU, in millicores, of the pool's tasks in flight and waiting, each as it counts on an agent of the pool (its request, or one slot's share). `0` for a pool whose agents report no CPU total. CLOACINA-T-1029. |
 | `cloacina_fleet_pool_cpu_offered_millis` | `tenant`, `pool` | CPU, in millicores, that the pool's live agents report. CLOACINA-T-1029. |
@@ -151,6 +147,7 @@ test, on the labels other than `tenant`; a running server has no such limit.
 | `cloacina_fleet_pool_memory_offered_bytes` | `tenant`, `pool` | Memory, in bytes, that the pool's live agents offer to tasks (their memory less their own share). CLOACINA-T-1029. |
 | `cloacina_fleet_pool_waiting_tasks` | `tenant`, `pool` | The pool's tasks that are Ready and on no agent, as the autoscaler read them on the last tick. Read the age with `cloacina_oldest_waiting_task_age_seconds`. CLOACINA-T-1029. |
 | `cloacina_fleet_pool_waiting_unplaceable_tasks` | `tenant`, `pool` | Waiting tasks that request more than one agent of their pool holds: more agents cannot place them, and they do not scale the pool. Above `0` means the pool was made smaller after the package was published; raise the pool's limits or lower the request. CLOACINA-T-1029. |
+| `cloacina_fleet_poll_floor_tenants` | — | Fleet: tenants that the fleet loop keeps at one agent or more, because they have a poll trigger or a loaded Python polling accumulator. The value is from the last tick of the fleet loop. Only the replica that led the tick sets it. CLOACINA-T-1077, CLOACINA-T-1164. |
 | `cloacina_tenant_compiler_tenants_pending` | — | Tenants whose build queue has a `pending` or `building` package, read on each tick of the fleet loop. The `public` schema is not counted. Set only by the replica that led the tick, and only when the server runs a compiler per tenant. A value that stays above 0 while `cloacina_tenant_compiler_starts_total` does not move means compilers do not start or do not finish. CLOACINA-T-1034. |
 | `cloacina_python_runtime_wedged` | — | `1` when the embedded Python interpreter of the process is wedged (an import that could not be interrupted holds it), else `0`. Set to `0` when a Python runtime starts. While it is `1`, Python package loads in the process hang or fail and `/ready` answers 503: restart the process. |
 | `cloacina_delivery_outbox_open` | — | Current count of non-`acked` rows in `delivery_outbox` (`pending` + `delivered`) — the durable push queue that carries fleet work packets to agents. Sustained growth means delivery is wedged (no live agent for the recipient, or the relay isn't draining). CLOACI-I-0115. |
@@ -173,23 +170,20 @@ sum by (reason) (
 
 ### Task p95 duration
 
-```promql
-histogram_quantile(
-  0.95,
-  sum by (le) (rate(cloacina_task_duration_seconds_bucket[5m]))
-)
-```
-
-### API request p95 latency by method
+The server writes histograms as summaries, so read the `quantile` label.
+Each server process gives its own quantile. Use `max` to see the worst process.
 
 ```promql
-histogram_quantile(
-  0.95,
-  sum by (le, method) (rate(cloacina_api_request_duration_seconds_bucket[5m]))
-)
+max(cloacina_task_duration_seconds{quantile="0.95"})
 ```
 
-### Currently in-flight work
+### API request p95 duration by method
+
+```promql
+max by (method) (cloacina_api_request_duration_seconds{quantile="0.95"})
+```
+
+### Work in flight now
 
 ```promql
 sum(cloacina_active_workflows)
@@ -244,7 +238,7 @@ Alert when a cron schedule is more than 2 minutes past its due time.
 cloacina_schedule_lag_seconds > 120
 ```
 
-### Task failure breakdown (which reason is dominant?)
+### Task failures by reason
 
 ```promql
 sum by (reason) (
@@ -252,11 +246,10 @@ sum by (reason) (
 )
 ```
 
-### Scheduler claim contention rate
+### Scheduler claim contention
 
-High `contended` rates indicate two or more runners are racing for the
-same tasks; persistent non-zero `empty` rates are healthy — they just
-mean there is no pending work in the outbox.
+A high `contended` rate shows that two or more runners try to claim the same
+tasks. A steady `empty` rate is normal: it shows that no task is ready.
 
 ```promql
 sum by (outcome) (
@@ -264,23 +257,21 @@ sum by (outcome) (
 )
 ```
 
-### Stale-claim sweep activity
+### Stale claim sweeps
 
-A non-zero rate of stale claims released means a runner is crashing or
-losing its heartbeat — investigate executor logs for the affected
-window.
+A rate above zero shows that a runner stopped or lost its heartbeat. Read
+the executor logs for that time.
 
 ```promql
 rate(cloacina_scheduler_stale_claims_swept_total[5m])
 ```
 
-### Graphs currently in Degraded state
+### Graphs in the Degraded state
 
-The supervisor downgrades a reactor to `Degraded` after 5 consecutive
-persist failures (see I-0108 / T-0590) and recovers on the next
-success. This query lists every graph currently reporting Degraded
-health — operators triage by checking the matching `*_persist_failures_total`
-counters by `kind`.
+The supervisor sets a reactor to `Degraded` after 5 persist failures in a
+row. The reactor goes back to `healthy` on the next success. This query
+lists each graph that is `Degraded` now. To find the cause, read the
+`*_persist_failures_total` counters by `kind`.
 
 ```promql
 cloacina_component_health{component="reactor",state="degraded"} == 1
@@ -288,89 +279,74 @@ cloacina_component_health{component="reactor",state="degraded"} == 1
 
 ## Compiler metrics
 
-`cloacina-compiler` exposes the following `cloacina_compiler_*` family
-on its own `/metrics` endpoint (default `127.0.0.1:9000`, shared with
-`/health` and `/v1/status`).
+The compiler gives the `cloacina_compiler_*` metrics on its own `/metrics`
+endpoint. By default, this endpoint is on the `--bind` address
+(`127.0.0.1:9000`), with `/health` and `/v1/status`.
 
 ### Counters
 
 | Name | Labels | Description |
 |------|--------|-------------|
-| `cloacina_compiler_builds_total` | `status` | Total cargo builds executed. `status` ∈ `ok`, `failed`, `timed_out`. Timed-out rows are left for the stale-build sweeper. |
-| `cloacina_compiler_sweep_resets_total` | — | Stale builds reset to `pending` by the sweeper. Each increment corresponds to one row reclaimed. Sustained non-zero rate indicates worker crashes or hung builds. |
+| `cloacina_compiler_builds_total` | `status` | Cargo builds. `status` ∈ `ok`, `failed`, `timed_out`. The compiler leaves a timed-out row for the stale build sweeper. |
+| `cloacina_compiler_sweep_resets_total` | — | Stale builds that the sweeper set back to `pending`, one for each row. A steady rate above zero shows compiler crashes or builds that hang. |
 | `cloacina_compiler_describes_total` | `status` | Describes of packages built before the package metadata document existed, read from their stored build. `status` ∈ `ok`, `failed`. A failed describe is recorded on the package (`describe_error`). |
 | `cloacina_compiler_interface_checks_total` | `status` | Rust packages in service built for another plugin interface, after their one rebuild from kept source. `status` ∈ `rebuilt` (the rebuild has this release's interface; no publish needed), `needs_new_build` (the package is marked; its team publishes again). |
-| `cloacina_compiler_heartbeat_failures_total` | — | Heartbeat-update failures from the builder. Repeated failures starve `build_claimed_at` and the sweeper will eventually reclaim the row. |
+| `cloacina_compiler_heartbeat_failures_total` | — | Heartbeat updates of a build that failed. If they fail again and again, `build_claimed_at` gets old and the sweeper takes the row back. |
 
 ### Histograms
 
 | Name | Labels | Description |
 |------|--------|-------------|
-| `cloacina_compiler_build_duration_seconds` | — | Wall-clock duration of `execute_build` — covers the cargo subprocess from spawn through artifact persistence. Independent of result status. |
+| `cloacina_compiler_build_duration_seconds` | — | Wall-clock duration of `execute_build`: from the start of the cargo process to the save of the artifact. The compiler records it for each result status. |
 
 ### Gauges
 
 | Name | Labels | Description |
 |------|--------|-------------|
-| `cloacina_compiler_queue_depth` | `state` | Build queue size. `state` ∈ `queued`, `building`. SQL-derived — re-seeded every sweep tick from `compiled_data` row counts (REC-06 pattern), so it cannot drift on crash. |
+| `cloacina_compiler_queue_depth` | `state` | Build queue size. `state` ∈ `queued`, `building`. The compiler reads the counts from the database at each sweep tick, so a crash does not make the value wrong. |
 
-### Example PromQL — compiler build rate by outcome
+### Example PromQL: compiler build rate by status
 
 ```promql
 sum by (status) (rate(cloacina_compiler_builds_total[5m]))
 ```
 
-### Example PromQL — compiler build p95 duration
+### Example PromQL: compiler build p95 duration
 
 ```promql
-histogram_quantile(
-  0.95,
-  sum by (le) (rate(cloacina_compiler_build_duration_seconds_bucket[5m]))
-)
+max(cloacina_compiler_build_duration_seconds{quantile="0.95"})
 ```
 
-## Current gaps
+## Gaps
 
-Computation-graph observability for the full event-driven stack ships
-in CLOACI-I-0099. The remaining gaps are reactor-side dedup wiring
-(the `cloacina_reactor_deduped_events_total` metric is registered but
-its emit path lands as a follow-up to T-0413) and any operator-defined
-SLO/alert rules (out of scope for the metrics surface itself).
-Operators running CG workloads should rely on logs plus
-`/v1/health/graphs` and `/v1/health/accumulators` for observability
-until CLOACI-I-0099 (Computation Graph Observability) is fully
-realized. Scheduler-loop signals (claim attempts, heartbeat writes,
-stale claim sweeps) are now covered by the `cloacina_scheduler_*`
-family above. See I-0099 for the remaining planned metric set.
+No code records `cloacina_reactor_deduped_events_total`. For more data on
+computation graphs, read the logs and the routes `/v1/health/graphs`,
+`/v1/health/reactors` and `/v1/health/accumulators`.
 
-The audit that produced the current state is CLOACI-T-0498.
+## Add a metric
 
-## Adding a metric
+1. Describe the metric with `metrics::describe_counter!`,
+   `describe_histogram!` or `describe_gauge!`. Put server metrics in
+   `crates/cloacina-server/src/lib.rs`. Put engine metrics next to the code
+   that records them. The global recorder collects them.
+2. Keep the label values in a limited set. Use enums or values from package
+   or tenant metadata. Never use event keys, raw paths or free user input.
+3. For a workflow name, use `cloacina::metric_labels::workflow_label`. This
+   function limits the values for each tenant.
+4. For the tenant, use `DAL::tenant_label`.
+5. Add a row to this page with a description for operators.
+6. If the metric is for an alert or a dashboard, add an example PromQL query.
+7. Before you push, run `angreal test metrics-format`. The CI job
+   `metrics-format` in `.github/workflows/cloacina.yml` runs the same check.
 
-When introducing a new metric:
-
-1. Register it with `metrics::describe_counter!` / `describe_histogram!` /
-   `describe_gauge!` in the appropriate startup path (server metrics go in
-   `crates/cloacina-server/src/lib.rs`; core-engine metrics go wherever the
-   emission lives and are picked up by the global recorder).
-2. Keep label cardinality bounded. Labels must be enums or derived from
-   package/tenant metadata — **never** event keys, raw paths, or free-form
-   user input. For a workflow name use
-   `cloacina::metric_labels::workflow_label`, which caps the values per
-   tenant; for the tenant use `DAL::tenant_label`.
-3. Update this document with a row, an operator-facing description, and at
-   least one example PromQL query if the metric is meant to drive an alert
-   or dashboard.
-4. Run `angreal test metrics-format` locally before pushing. The same
-   check runs in CI (`metrics-format` job in `.github/workflows/cloacina.yml`).
-5. The [release gate](../../contributing/release-gate/) reads this page: a
-   metric name or label in the code that has no row here fails it, and so
-   does a row that no code registers or records. A name or label removed from
-   this page since the last release needs a `CHANGELOG.md` entry.
+The [release gate](../../contributing/release-gate/) reads this page. The
+gate fails when the code has a metric name or label with no row here. The
+gate also fails when this page has a row that no code describes or records.
+If you remove a name or a label from this page after a release, add a
+`CHANGELOG.md` entry.
 
 ## Related
 
-- [Compiler + Server Deployment Runbook](../../how-to/service/compiler-deployment-runbook/) — how to deploy and operate the metric-emitting binaries.
-- [Performance Tuning](../../how-to/service/performance-tuning/) — uses these metrics to drive tuning decisions.
-- [Workflows: Observability](../../how-to/embed/observe-execution-state/) — workflow-author perspective on which metrics matter when.
-- ADR-0005 — Deployment-mode trust model (`/metrics` posture per deployment mode).
+- [Compiler and Server Deployment Runbook](../../how-to/service/compiler-deployment-runbook/): deploy and operate the binaries that give these metrics.
+- [Performance Tuning](../../how-to/service/performance-tuning/): use these metrics to tune the system.
+- [Observe Execution State](../../how-to/embed/observe-execution-state/): the metrics that matter to a workflow author.

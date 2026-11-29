@@ -5,7 +5,7 @@ sidebar:
   order: 30
 ---
 
-The `cloacina-testing` crate provides a lightweight, in-process test runner that executes tasks in dependency order without any database, scheduler, or background threads. It is designed for unit testing task logic.
+The `cloacina-testing` crate gives a small test runner that runs in your test process. It runs tasks in dependency order. It needs no database, no scheduler, and no background threads. Use it for unit tests of task logic.
 
 ## Overview
 
@@ -14,7 +14,7 @@ use cloacina_testing::{TestRunner, TestResult, TaskOutcome};
 use cloacina_workflow::Context;
 ```
 
-Add to your `Cargo.toml`:
+Add the crate to your `Cargo.toml`:
 
 ```toml
 [dev-dependencies]
@@ -22,12 +22,11 @@ cloacina-testing = "0.12"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 
-(Inside the cloacina repo itself, workspace members use a `path`
-dependency instead.)
+In the cloacina repository, the workspace members use a `path` dependency.
 
 ## TestRunner
 
-A no-DB, in-process task executor for unit tests. Runs tasks sequentially in topological (dependency) order.
+`TestRunner` runs tasks one after the other in topological (dependency) order. It needs no database.
 
 ```rust
 pub struct TestRunner { /* private */ }
@@ -49,17 +48,21 @@ impl TestRunner {
 }
 ```
 
+`TestRunner` also implements `Default`.
+
 ### Behavior
 
-- Tasks are executed **sequentially** in topological order
-- **Context propagation**: each task receives the context produced by the previous task
-- **Failure cascading**: if a task fails, all transitive dependents are marked `Skipped`
-- **Unregistered dependencies** are silently ignored, allowing you to test subsets of a workflow
-- **Cycle detection**: returns `TestRunnerError::CyclicDependency` if the dependency graph has cycles
+- The runner executes the tasks **one at a time**, in topological order.
+- **Context propagation:** each task gets the context of the last task that completed. If a task fails, the runner keeps the context from before that task.
+- **Failure cascade:** if a task fails, the runner marks each transitive dependent `Skipped` and does not execute it.
+- **Unregistered dependencies:** the runner ignores a dependency that you did not register. Thus you can test a subset of a workflow.
+- **Cycle detection:** if the dependencies make a cycle, `run` returns `TestRunnerError::CyclicDependency`.
+- **Task IDs:** the runner uses the ID of the task as the key. If you register two tasks with the same ID, the second replaces the first.
+- **No tasks:** if you register no tasks, `run` returns the initial context and no outcomes.
 
 ## TestResult
 
-The result of running tasks through a `TestRunner`.
+`TestResult` is the result of a `TestRunner::run` call.
 
 ```rust
 pub struct TestResult {
@@ -78,11 +81,11 @@ You can index a `TestResult` by task ID:
 assert!(result["my_task"].is_completed());
 ```
 
-Panics if the task ID is not found.
+If the task ID is not in the result, the index panics.
 
 ## TaskOutcome
 
-The outcome of a single task execution.
+`TaskOutcome` is the outcome of one task.
 
 ```rust
 pub enum TaskOutcome {
@@ -101,9 +104,11 @@ impl TaskOutcome {
 }
 ```
 
+`TaskError` comes from `cloacina_workflow`.
+
 ## Assertion Helpers
 
-Convenience methods on `TestResult` for cleaner test assertions. All panic with descriptive messages on failure.
+These methods on `TestResult` make test assertions shorter. If an assertion fails, the method panics with a message that names the task and its outcome.
 
 ```rust
 impl TestResult {
@@ -132,15 +137,11 @@ pub enum TestRunnerError {
 
 ## Boundary and Mock Utilities
 
-The following types ship unconditionally (the crate defines no cargo
-features). `BoundaryEmitter` and `MockDataConnection` are re-exported
-at the crate root; `ComputationBoundary` and `ConnectionDescriptor`
-live at `cloacina_testing::boundary::ComputationBoundary` and
-`cloacina_testing::mock::ConnectionDescriptor`.
+The crate has no cargo features, thus these types are always available. The crate root re-exports `BoundaryEmitter` and `MockDataConnection`. `ComputationBoundary` is at `cloacina_testing::boundary::ComputationBoundary`. `ConnectionDescriptor` is at `cloacina_testing::mock::ConnectionDescriptor`.
 
 ### BoundaryEmitter
 
-Simulates detector output for testing continuous/event-driven tasks. Produces a `Context` matching the format an accumulator's `drain()` would produce.
+`BoundaryEmitter` simulates detector output for tests of event-driven tasks. It makes a `Context` in the format that the `drain()` of an accumulator makes.
 
 ```rust
 pub struct BoundaryEmitter { /* private */ }
@@ -162,9 +163,14 @@ impl BoundaryEmitter {
 }
 ```
 
+`into_context` writes one key, `__boundaries`. Its value is a JSON array with one object for each boundary, in the order of the calls:
+
+- A time range is `{"type": "time_range", "start": "<RFC 3339>", "end": "<RFC 3339>"}`.
+- An offset range is `{"type": "offset_range", "start": <i64>, "end": <i64>}`.
+
 ### ComputationBoundary
 
-Placeholder type representing a slice of data to process.
+`ComputationBoundary` is a placeholder type for a slice of data to process.
 
 ```rust
 pub enum ComputationBoundary {
@@ -175,7 +181,7 @@ pub enum ComputationBoundary {
 
 ### MockDataConnection
 
-A mock data connection for testing tasks that interact with external data sources.
+`MockDataConnection` is a mock connection for tests of tasks that read from external data sources.
 
 ```rust
 pub struct MockDataConnection<T: Any + Send + Sync + Clone> { /* private */ }

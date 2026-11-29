@@ -1,14 +1,12 @@
 ---
 title: "Embedded Explanation"
-description: "How the embedded engine works: the runtime, the PyO3 boundary, and the trade-offs."
+description: "How the embedded engine works: the Python runtime and the performance trade-offs of a workflow."
 sidebar:
   order: 40
   label: "Explanation"
 ---
 
-Understanding-oriented background for running Cloacina in-process: the runtime
-architecture, the Python (PyO3) boundary and GIL trade-offs, and why the embedded
-posture is shaped the way it is.
+Background for running Cloacina in your own process.
 
-- [Python Runtime Architecture](python-runtime-architecture/)
-- [Workflow Performance and Design Trade-offs](performance/)
+- [Python Runtime Architecture](python-runtime-architecture/): the PyO3 boundary and the GIL.
+- [Workflow Performance and Design Trade-offs](performance/): task size, context size, concurrency and the backend.

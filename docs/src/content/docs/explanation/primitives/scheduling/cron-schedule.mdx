@@ -9,8 +9,10 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 A **Cron schedule** runs a [Workflow](../../workflows/workflow/) on a
 time-based schedule (a cron expression + timezone), with a **catch-up policy** for
-runs missed while the process was down: **skip** (ignore them) or **run-all**
-(replay them, up to a bound).
+runs missed while the process was down: **skip** (one run for the missed time,
+the rest dropped) or **run-all** (each missed fire time runs, oldest first). For
+how a fire is claimed, handed off and recovered, see
+[Cron scheduling](../../../engine/cron-scheduling/).
 
 ## Interfaces
 
@@ -63,11 +65,10 @@ runner.delete_cron_schedule(schedule_id)
   `last_run_at`, `created_at`, `updated_at`.
 - **Timezone of a packaged cron trigger:** the schedule is registered in the
   trigger's `timezone` (UTC when the trigger names none).
-- **Parity:** Python packages can also declare cron triggers —
-  `@cloaca.trigger(on="...", cron="...", timezone="...")` (added in
-  CLOACI-T-0688; the reconciler routes cron-bearing triggers to the cron
-  scheduler). Note `cloacinactl package new` offers a cron scaffold for Rust
-  only — hand-author the decorator in a Python package.
+- **Python packages** declare cron triggers with
+  `@cloaca.trigger(on="...", cron="...", timezone="...")`.
+  `cloacinactl package new` offers a cron scaffold for Rust only; write the
+  decorator by hand in a Python package.
 
 ## See also
 

@@ -1,143 +1,102 @@
 ---
 title: "Reconciler Pipeline"
-description: "The six-step ordered load and unload pipeline the registry reconciler runs per package, and why the order is fixed."
+description: "The ordered steps the registry reconciler runs to load and unload a package, the two ways it reads a package, and why the order is fixed."
 sidebar:
   order: 21
 ---
 
-The `RegistryReconciler` is the host-side component that turns a
-`.cloacina` package on disk into running constructors in the host
-`Runtime` and live entries in the computation-graph scheduler. It is
-also the component that *unwinds* a package cleanly when it's
-unloaded. Both directions run the same six steps, in opposite order.
+The `RegistryReconciler` turns a stored `.cloacina` package into registered
+tasks, a workflow, schedules, reactors and a graph, and takes them away
+again when the package is unloaded. Each runner has one. It polls its
+registry (every 5 seconds by default, `registry_reconcile_interval`) and
+loads each new package version and unloads each removed one.
 
-## The six steps
+- On `cloacina-server`, each tenant's runner has a reconciler over the
+  tenant's packages in the database.
+- On `cloacinactl daemon`, the reconciler reads the packages of the daemon's
+  watch directory.
 
-Per package, on **load**:
+## Two ways to read a package
 
-1. **Cron triggers** — read via FFI method 5
-   (`get_trigger_metadata`); cron-shaped entries
-   (`cron_expression: Some(...)`) are routed to the cron scheduler
-   through the configured `CronWorkflowRegistrar`. Each cron schedule
-   gets a database row keyed by `cron_schedule_id`; the scheduler
-   begins firing the workflow at the declared cadence.
+A package's metadata (its tasks, triggers, reactors and graph) is in its
+code. How the reconciler reads it depends on whether it may run that code.
 
-2. **Custom-poll triggers** — non-cron entries from the same FFI
-   call get a host-side `FfiTriggerImpl` adapter, which holds the
-   trigger's metadata (poll interval, allow-concurrent flag) and
-   proxies `Trigger::poll()` back into the plugin via FFI method 6.
-   Custom triggers register against the host's polling scheduler.
+- **From the metadata document (server default).** The tenant's compiler
+  describes each package in a child process and stores a metadata document
+  with the build. The server reads only that document: it opens no library
+  and imports no Python module. Tasks are registered with no code behind
+  them and run on the tenant's agents. See
+  [Tenant code and the server process](../security-model/#tenant-code-and-the-server-process).
+- **In process (daemon, and a server with `--single-trust`).** The
+  reconciler opens the package's library and reads its metadata through the
+  plugin interface ([FFI Vtable Reference](../../../reference/ffi-vtable/)),
+  or imports the Python package.
 
-3. **Reactors** — read via FFI method 4 (`get_reactor_metadata`).
-   For each declaration, the reconciler builds a
-   `ReactorRegistration` and calls
-   `ComputationGraphScheduler::load_reactor()`, which spawns the
-   reactor task, wires up its accumulators, and registers the reactor
-   under its declared endpoint keys.
+Before either, with `--require-signatures`, the reconciler checks the
+package's signature against the tenant's trusted keys and refuses a package
+that does not pass.
 
-4. **Trigger-less computation graphs** — read via FFI method 7
-   (`get_triggerless_graph_metadata`). For each, the reconciler builds
-   a `TriggerlessGraphRegistration` whose `graph_fn` invokes FFI
-   method 8 (`invoke_triggerless_graph`) on every call, and registers
-   it in the host `Runtime`. Workflow tasks declared with
-   `#[task(invokes = "graph_name")]` consume these.
+## The load order
 
-5. **Reactor-bound computation graphs** — read via FFI method 2
-   (`get_graph_metadata`). For each bundled-form CG (one per
-   cdylib), the reconciler calls
-   `ComputationGraphScheduler::load_graph()`, which binds the graph
-   to its declared upstream reactor (which **must already be loaded**
-   from step 3 — that's why this step comes after).
+In process, a Rust package loads in this order:
 
-6. **Workflows** — read via FFI method 0 (`get_task_metadata`).
-   The reconciler registers `DynamicLibraryTask` constructors in the
-   host `Runtime` per task and registers the workflow itself. Trigger
-   subscription validation runs here: any `#[workflow(triggers =
-   ["foo"])]` subscription must resolve against a trigger registered
-   in steps 1 or 2.
+1. **Cron schedules.** Each cron trigger becomes a schedule row. Poll
+   triggers get their schedule rows here too.
+2. **Poll triggers.** Each one is registered with the trigger scheduler.
+3. **Reactors.** Each reactor is started with its accumulators in the graph
+   scheduler.
+4. **Graphs with no trigger.** These are graphs that a task invokes
+   (`#[task(invokes = "...")]`).
+5. **The reactor-bound graph.** It binds to its reactor, which must be
+   loaded already. Constructor nodes the package declares are resolved here
+   too.
+6. **Tasks and the workflow.** The tasks are registered, then the workflow,
+   and the workflow's trigger subscriptions are checked.
 
-**Unload runs steps 6 → 1**, reversing each side effect:
+From the metadata document the order is: cron schedules, reactors, the
+graph, then tasks, the workflow and its subscriptions, then poll triggers
+(whose code runs on agents). Before any of it the server refuses a package
+whose code would have to run in the server process.
 
-- Workflows + tasks unregistered.
-- Reactor-bound CGs unbound from their reactors.
-- Trigger-less CGs unregistered.
-- Reactors torn down (scheduler-side `unload_reactor()` plus the
-  runtime-side constructor cleanup; see [Reactor
-  Lifecycle](../../engine/reactor-lifecycle/)).
-- Custom triggers unregistered from the polling scheduler.
-- Cron schedules deleted from the database.
+## Why the order is fixed
 
-## Why this ordering
+Each step depends only on steps before it:
 
-The forward order encodes the dependency graph between subsystems:
+- A workflow can subscribe to a trigger (`triggers = ["my_trigger"]`). The
+  check fails unless the trigger is registered, so triggers load before the
+  workflow.
+- A graph names its reactor. `load_graph()` fails with "reactor 'X' not
+  loaded" unless the reactor runs, so reactors load before graphs.
+- A task that invokes a graph needs the graph registered, so graphs with no
+  trigger load before tasks.
 
-- A workflow may declare `triggers = ["my_trigger"]`. That trigger
-  must already be registered by the time the workflow loads, otherwise
-  validation fails. **Triggers before workflows.**
-- A reactor-bound CG declares
-  `trigger = reactor(MyReactor)`. The reactor must already be
-  loaded in the scheduler, otherwise `load_graph()` errors with
-  "reactor 'MyReactor' not loaded." **Reactors before CGs.**
-- Trigger-less CGs are independent of reactors, so they can load any
-  time — but a workflow task with `#[task(invokes = "my_graph")]`
-  expects the graph to be in the runtime registry. **Trigger-less
-  CGs before workflows.**
+## Unload
 
-The unload reversal is the same dependency graph followed backwards:
-you cannot delete a reactor while a CG still subscribes to it, so
-CG-from-reactor unbinding (step 5 reversed) runs before reactor
-teardown (step 3 reversed).
+Unload goes the other way: the workflow, graphs with no trigger, the graph
+(unbound from its reactor), the package's own reactors, triggers and cron
+schedule rows, then the tasks (which drops the loaded library).
 
-## Failure isolation
+A reactor that another package's graph still binds to is not torn down:
+`unload_reactor` refuses with
+`reactor 'X' has N bound subscriber(s): [...]; unbind them first`. The rest
+of the package is unloaded, the reconciler keeps the refused reactors on its
+record, and tries again on its next pass. Unload the subscribing package
+first.
 
-Each step is fail-fast within the package. If step 3 fails (e.g., a
-reactor with an invalid accumulator declaration), the reconciler
-unwinds steps 1–2 (cron + custom triggers) before returning the
-error, leaving the host in a clean state. Steps 1–6 are not atomic —
-there's no transaction wrapping the load — but the unload symmetry
-gives you the equivalent: a partial load is followed by a partial
-unload that leaves no residue.
+## Failures
 
-Cross-package failures are also bounded. Loading package B never
-mutates state owned by package A. Unloading package A while B has a
-CG bound to A's reactor is rejected with a clear error message
-(`"reactor 'foo' has 1 bound subscriber(s): ['bar']; unbind them
-first"`); operators must unload B first.
+A load that fails at any step is not recorded as loaded. The schedule rows
+it made are removed, so a failed load leaves no schedule firing. A row that
+existed before the load (a reload of a version) keeps its `next_run_at` and
+`last_run_at`. One package's load never changes what another package
+registered.
 
-## Inputs the reconciler tracks
+The reconciler records what each load registered (task namespaces, workflow
+name, trigger names, schedule ids, reactor names, graph names), so unload
+undoes exactly that, also when the package file is gone or replaced.
 
-For each loaded package, the reconciler keeps a `PackageState`
-struct that records every side effect, so unload knows exactly what
-to undo:
+## See also
 
-- `task_namespaces` — for runtime task unregistration.
-- `workflow_name` — for workflow unregistration.
-- `trigger_names` — for custom-poll trigger unregistration.
-- `cron_schedule_ids` — for cron schedule deletion.
-- `reactor_names` — for scheduler-side and runtime-side reactor
-  teardown.
-- `graph_name` — for `unload_graph()`.
-- `triggerless_graph_names` — for trigger-less CG unregistration.
-
-Without this state tracking, unload would have to introspect the
-plugin's metadata again — which is fine in the happy path but
-catastrophic if the plugin file has been deleted or replaced before
-unload runs.
-
-## Calling the reconciler
-
-In the local daemon (`cloacinactl daemon start`), the reconciler is
-started with a filesystem-backed registry that watches the daemon's
-package directory. In the HTTP server (`cloacinactl server start`),
-the reconciler is started with a database-backed registry that polls
-for new package rows.
-
-Both paths run the same six-step pipeline. The difference is only the
-source of "load this package now" signals — filesystem-watcher events
-vs. database-polled rows.
-
-## Related
-
-- [FFI Vtable Reference](../../../reference/ffi-vtable/) — the methods the reconciler calls in each step.
-- [Reactor Lifecycle](../../engine/reactor-lifecycle/) — step 3 detail.
-- [Inventory and Runtime Seeding](../../engine/inventory-and-runtime-seeding/) — how step 6 differs between embedded and packaged paths.
+- [FFI Vtable Reference](../../../reference/ffi-vtable/): the plugin methods read in process.
+- [Reactor Lifecycle](../../engine/reactor-lifecycle/): how a reactor starts and stops.
+- [Inventory and Runtime Seeding](../../engine/inventory-and-runtime-seeding/): embedded registration compared with packaged loading.

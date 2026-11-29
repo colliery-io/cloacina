@@ -5,118 +5,167 @@ sidebar:
   order: 19
 ---
 
-A computation graph (CG) is normally a standalone, reactor-triggered primitive — but per CLOACI-I-0101 a workflow task can **embed a CG inline**, running the compiled graph function as part of the workflow's quantum. The graph executes once per task invocation (no reactor, no standalone trigger surface), the workflow's task context is passed in as the graph's input, and the graph's terminal-node output becomes the task's output context.
+A computation graph is usually a standalone primitive that a reactor fires.
+But a workflow task can also **embed a graph** (CLOACI-I-0101). The task then
+runs the compiled graph function as a part of the task. The graph runs one
+time for each execution of the task, with no reactor and no trigger of its
+own. The graph gets the task context as its input, and the outputs of the
+terminal nodes go back into the task context.
 
-Use this when a workflow needs the determinism of a compiled DAG inside a single workflow step (multi-stage scoring, deterministic ETL transforms with branching, validation pipelines) but doesn't need the event-driven reactor surface.
+Use this form when a workflow needs a compiled, deterministic graph in one
+task, but does not need a reactor. Examples are multi-stage scoring,
+deterministic data transforms with branches, and validation steps.
 
 ## Background
 
-Per CLOACI-S-0011, **a computation graph is a DAG where the traversal is the quantum of scheduling and execution.** The standalone form has a reactor that owns the input cache + dirty flags. The embedded form swaps that out — the workflow task is the trigger; the graph runs once, deterministically, with the input context the task received.
+**A computation graph is a directed acyclic graph (DAG),
+and one traversal is the unit of schedule and execution.** In the standalone
+form, a reactor keeps the input cache and the dirty flags. In the embedded
+form, the workflow task is the trigger. The graph runs one time, with the
+context that the task received.
 
-| Property | Standalone CG (reactor-triggered) | Embedded CG (workflow task) |
+| Property | Standalone graph (reactor fires it) | Embedded graph (workflow task) |
 |---|---|---|
-| Triggered by | A reactor firing on accumulator deliveries | The workflow task that invokes it |
-| Input source | Reactor's `InputCache` populated by accumulators | The task's `Context<Value>` |
-| Lifecycle | Long-running scheduler-supervised primitive | Subsumed by the workflow — retries, timeouts, completion all flow through workflow machinery |
-| Use when | The graph traversal is the quantum of work | The graph is one deterministic step in a larger pipeline |
+| Fired by | A reactor, when accumulators deliver data | The workflow task that invokes it |
+| Input source | The `InputCache` of the reactor, filled by accumulators | The `Context<Value>` of the task |
+| Lifecycle | A long-running primitive that the scheduler supervises | Part of the task: retries, timeouts and completion are those of the task |
+| Use when | The traversal is the unit of work | The graph is one deterministic step in a larger workflow |
 
-The embedded form is **subsumed by the workflow's quantum** — it has no separate fast-fire path, no reactor, no standalone health surface. The graph runs synchronously inside the task; if the task is retried, the graph re-executes; if the task times out, the graph is cancelled mid-traversal.
+The embedded graph is a part of the task. It has no fast-fire path, no
+reactor and no health endpoint of its own. The graph runs inside the task.
+If the runner retries the task, the graph runs again. If the task times out,
+the graph stops with the task.
 
 ## Prerequisites
 
-- A `#[computation_graph]` declared in your crate (or imported via a packaged CG plugin).
-- A workflow with a task that should invoke that graph.
-- Both must be in the same registry — embedded-mode graphs in the same crate, packaged graphs loaded by the same daemon/server.
+- A trigger-less `#[computation_graph]` in your crate, or a trigger-less
+  graph in a package.
+- A workflow with a task that invokes the graph.
+- The graph must be registered in the same process as the task when the
+  task runs. For a graph in your crate, this is automatic. For a graph in a
+  package, the runner (or the server) must load that package.
 
-## Steps
+## Procedure
 
-### 1. Declare the computation graph as you normally would
+### 1. Declare a trigger-less computation graph
+
+Do not add a `trigger = reactor("...")` clause. The graph has the name of its
+module. Each entry node takes `ctx: &Context<Value>` as its only argument. A
+trigger-less graph cannot declare cache inputs such as `score(orderbook)`:
 
 ```rust
-use cloacina::computation_graph;
+use cloacina::{computation_graph, Context};
+use serde::{Deserialize, Serialize};
 
-#[computation_graph(
-    name = "decision_graph",
-    graph = {
-        score(orderbook, pricing) -> normalize,
-        normalize -> dispatch,
-    },
-)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Normalized {
+    pub value: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Score {
+    pub value: f64,
+    pub squared: f64,
+}
+
+#[computation_graph(graph = {
+    normalize -> score,
+})]
 pub mod decision_graph {
-    pub use super::nodes::{score, normalize, dispatch};
+    use super::*;
+
+    /// The entry node reads the context of the task that invokes the graph.
+    pub async fn normalize(ctx: &Context<serde_json::Value>) -> Normalized {
+        let raw = ctx.get("raw_value").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        Normalized { value: raw / 100.0 }
+    }
+
+    pub async fn score(input: &Normalized) -> Score {
+        Score { value: input.value, squared: input.value * input.value }
+    }
 }
 ```
 
-Note: no `trigger = reactor("...")` clause. An embedded CG doesn't need a reactor declaration — the workflow task is its trigger.
-
 ### 2. Invoke the graph from a `#[task]`
+
+Use `invokes = computation_graph("name")`. The name is a string literal, the
+name of the graph module:
 
 ```rust
 use cloacina::{task, workflow, Context, TaskError};
 use serde_json::Value;
 
-#[task(
-    invokes = computation_graph("decision_graph"),
-)]
-pub async fn score_inputs(ctx: &mut Context<Value>) -> Result<(), TaskError> {
-    // The macro's expansion takes care of:
-    //   1. Reading the task's input context and translating each key to a
-    //      named source the graph expects (the keys must match the graph's
-    //      entry-node source names).
-    //   2. Calling the compiled graph function with the snapshot.
-    //   3. Decoding the terminal node's output back into JSON and inserting
-    //      it into the task's context.
-    //
-    // You typically leave this body empty — the macro provides the
-    // invocation wiring. If you need to massage the input before the call,
-    // mutate `ctx` here before falling through.
-    Ok(())
-}
-
 #[workflow(
     name = "score_and_dispatch",
-    tasks = [score_inputs, /* downstream tasks consume score_inputs output */],
+    description = "Workflow that invokes a trigger-less computation graph",
 )]
 pub mod score_and_dispatch {
-    pub use super::score_inputs;
+    use super::*;
+
+    #[task]
+    pub async fn prep(ctx: &mut Context<Value>) -> Result<(), TaskError> {
+        ctx.insert("raw_value", serde_json::json!(250.0))?;
+        Ok(())
+    }
+
+    #[task(
+        dependencies = ["prep"],
+        invokes = computation_graph("decision_graph"),
+    )]
+    pub async fn score_inputs(ctx: &mut Context<Value>) -> Result<(), TaskError> {
+        // The body runs first. Then the code that the macro adds runs the
+        // graph with a copy of the context. It writes the output of each
+        // terminal node into the context, under the name of that node.
+        Ok(())
+    }
 }
 ```
 
-### 3. (Optional) Massage the context before / after the invocation
+The task body runs before the graph. Use the body to prepare the context.
+After the graph completes, the context of `score_inputs` has the key `score`
+with the output of the terminal node `score`. Tasks downstream read it.
 
-If the task body has prep / cleanup work that should run on the same task invocation:
+### 3. (Optional) Change the context after the graph
+
+To run code after the graph, add `post_invocation`:
 
 ```rust
 #[task(
+    dependencies = ["prep"],
     invokes = computation_graph("decision_graph"),
     post_invocation = enrich_output,
 )]
 pub async fn score_inputs(ctx: &mut Context<Value>) -> Result<(), TaskError> {
-    // Pre-invocation prep: normalize input shape, fetch external state, etc.
-    ctx.insert("orderbook", fetch_orderbook_snapshot().await?)?;
+    // Work before the graph: prepare the input keys.
     Ok(())
-    // After this returns, the macro invokes the graph with the current ctx.
-    // After the graph returns, `enrich_output` is called with the output ctx.
 }
 
 async fn enrich_output(ctx: &mut Context<Value>) -> Result<(), TaskError> {
-    // Post-invocation: stamp metadata, validate output, etc.
-    ctx.insert("processed_at", chrono::Utc::now().to_rfc3339())?;
+    // Work after the graph: add fields, validate the output.
+    ctx.insert("processed_at", serde_json::json!(chrono::Utc::now().to_rfc3339()))?;
     Ok(())
 }
 ```
 
-The `post_invocation` callback runs after the graph completes, with the merged output context. Use it for cross-cutting concerns (audit fields, validation) that should apply to every embedded-graph invocation.
+The `post_invocation` function runs after the graph completes. It gets the
+merged context: the graph outputs and the changes of the task body. It runs
+before `on_success`. If it returns an error, the task fails. If you set
+`post_invocation` without `invokes`, the macro gives a compile error.
 
-### 4. (Python equivalent)
+### 4. (Optional) Use Python
 
-The Python surface mirrors the Rust shape. Declare a graph with the `ComputationGraphBuilder` context manager (no `reactor=` kwarg, since this is the embedded form), define the nodes with `@cloaca.node` inside the `with` block (node names come from the function names and must match the graph dict's keys), then bind the **builder object** from a task with `invokes=`:
+The Python API has the same shape:
+
+1. Declare the graph with `cloaca.ComputationGraphBuilder`. Do not give the
+   `reactor=` argument.
+2. In a `with` block, declare the nodes with `@cloaca.node`. The function
+   names must agree with the keys of the `graph` dict.
+3. Give the `ComputationGraphBuilder` object to `@cloaca.task(invokes=...)`.
 
 ```python
 import cloaca
 
-# Embedded graph — no reactor= kwarg. Edges wire node outputs to the next
-# node; a task-invoked graph's entry node receives the task Context.
+# Embedded graph: no reactor= argument. The entry node gets the task context.
 decision_graph = cloaca.ComputationGraphBuilder("decision_graph", graph={
     "score": {"next": "normalize"},
     "normalize": {"next": "dispatch"},
@@ -125,70 +174,79 @@ decision_graph = cloaca.ComputationGraphBuilder("decision_graph", graph={
 
 with decision_graph:
     @cloaca.node
-    def score(ctx):            # entry node: gets the invoking task's Context
+    def score(ctx):            # entry node: gets the context of the task
         return {"score": 0.7}
 
     @cloaca.node
-    def normalize(score):      # downstream nodes: one arg per upstream output
+    def normalize(score):      # downstream node: gets the upstream output
         return {"normalized": score["score"]}
 
     @cloaca.node
-    def dispatch(normalized):  # terminal: its return value lands in the task
-        return normalized      # context under the node's name ("dispatch")
+    def dispatch(normalized):  # terminal node: the return value goes into
+        return normalized      # the task context under "dispatch"
 
 @cloaca.task(invokes=decision_graph)
 def score_inputs(ctx):
-    # Same as Rust — the decorator's expansion handles invocation wiring.
-    pass
+    # The decorator runs the graph after this body.
+    return ctx
 ```
 
-Notes on the Python surface:
+Notes on the Python API:
 
-- Node names come from the decorated function names and must match the graph dict's keys.
-- `invokes=` takes the `ComputationGraphBuilder` instance (anything exposing a `NAME` attribute), not a string.
-- The `with` block must have run before the `@cloaca.task` decorator that references it — the decorator validates at decoration time that the graph is registered and trigger-less (graphs declared with `reactor=` are rejected).
+- `invokes=` takes the `ComputationGraphBuilder` object, not a string.
+- The `with` block must run before the `@cloaca.task` decorator that refers
+  to it.
+- The decorator checks the graph when it runs. If the graph is not
+  registered, or if it has a `reactor=`, the decorator raises an error.
+- `@cloaca.task` also accepts `post_invocation=`. It requires `invokes=`.
 
-See [Python CG tutorial](../../../tutorials/embed/10-computation-graph/) for the Python authoring side.
+For more about Python graphs, see the
+[Python computation graph tutorial](../../../tutorials/embed/10-computation-graph/).
 
 ## Verification
 
-The embedded CG is invisible to operational surfaces — it doesn't appear in `cloacinactl graph list` (that command lists reactor-triggered graphs only) and doesn't have its own health endpoint. Verify the invocation worked by checking the workflow execution log:
+An embedded graph has no operational surface. `cloacinactl graph list` does
+not show it, and it has no health endpoint. To make sure that the graph ran,
+examine the execution:
 
 ```sh
 cloacinactl --profile prod execution status <exec_id>
 ```
 
-The task that invoked the graph should show `Completed` (or `Failed` if the graph errored). Per-node graph errors are propagated as task errors with the failing node's name in the error message.
+The task that invokes the graph shows `Completed`. If the graph failed, the
+task shows `Failed`.
 
-## Error handling
+## Errors
 
-| Failure mode | What happens |
+| Failure | Result |
 |---|---|
-| A graph node returns an error | The task fails with the node's error. Workflow retries (if configured) re-run the entire task — the graph re-traverses from entry nodes. |
-| The graph's terminal node returns malformed JSON | The macro's output adapter returns a typed error per CLOACI-I-0110. The task fails with `ContextError::Serialization`. |
-| The task is cancelled (timeout, claim loss per T-0487) | The graph traversal is cancelled at the next `await` boundary. |
-| The graph references a node that doesn't exist | Compile-time error — the macro validates the topology at expansion time. |
+| A graph node returns an error | The task fails with the message `computation_graph '<name>' invocation failed: <error>`. If the task has retries, the runner runs the full task again, and the graph starts again from its entry nodes. |
+| No trigger-less graph with the name is registered when the task runs | The task fails with the message `computation_graph '<name>' is not registered as a trigger-less graph in this runtime; ...`. |
+| The `post_invocation` function returns an error | The task fails with the message `post_invocation callback failed: ...`. |
+| The topology refers to a node that does not exist | The `#[computation_graph]` macro gives a compile error. |
 
-The graph itself has no retry semantics — retry is a workflow-task concern. Configure `retry_attempts` / `retry_backoff` on the `#[task]` as usual.
+The graph has no retry policy of its own. Retries are a property of the
+task. Set `retry_attempts` and `retry_backoff` on the `#[task]`.
 
-## When to use this vs the standalone reactor-triggered form
+## Embedded form or standalone form
 
-| You want | Reach for |
+| You want | Use |
 |---|---|
-| The graph as one deterministic step inside a larger workflow | This recipe (embedded `invokes = computation_graph(...)`) |
-| The graph to fire on every accumulator boundary, in-process minimum-latency | Standalone with `#[computation_graph(trigger = reactor("name"))]` — see [Tutorial 10](../../../tutorials/embed/10-computation-graph/) |
-| A workflow to fire on a reactor firing (durable, not in-process) | [Subscribe a workflow to a reactor](../subscribe-workflow-to-reactor/) |
+| The graph as one deterministic step in a larger workflow | This procedure (`invokes = computation_graph(...)`) |
+| The graph to fire on each accumulator boundary, in-process, with minimum latency | A standalone graph with `#[computation_graph(trigger = reactor("name"))]`. See [Tutorial 10](../../../tutorials/embed/10-computation-graph/). |
+| A workflow that a reactor firing starts (durable, not in-process) | [Subscribe a workflow to a reactor](../subscribe-workflow-to-reactor/) |
 
-## What this how-to does NOT cover
+## Not in this guide
 
-- **Authoring the graph itself.** See [Tutorial 10 — Your First Computation Graph](../../../tutorials/embed/10-computation-graph/).
-- **Hand-calling the compiled graph function.** That's the library-API path; this recipe is about the macro-driven embedded form.
-- **Packaged-CG-from-workflow.** Loading a packaged CG and invoking it from a workflow is the same recipe, but the package must be loaded by the runner before the workflow registers.
+- **How to write the graph.** See [Tutorial 10 — Your First Computation Graph](../../../tutorials/embed/10-computation-graph/).
+- **How to call the compiled graph function directly.** That is the library
+  API. This guide is about the embedded form that the macro makes.
+- **A graph in a package.** The procedure is the same. The runner must load
+  the package before the task runs.
 
 ## See also
 
-- [Trigger-less Graphs](../../../explanation/engine/trigger-less-graphs/) — the explanation doc for the embedded-CG form.
-- [Computation Graph as Workflow Task](../../computation-graphs/computation-graph-in-workflow/) — sister how-to from the CG side.
-- [Macro Reference](../../../reference/macros/) — full `#[task(invokes = computation_graph(...))]` syntax.
-- **CLOACI-I-0101** — Decouple computation graph from reactor; enable embedded CG workflow tasks.
-- **CLOACI-S-0011** — primitive nomenclature spec.
+- [Trigger-less Graphs](../../../explanation/engine/trigger-less-graphs/) — the explanation of the embedded form.
+- [Computation Graph as Workflow Task](../../computation-graphs/computation-graph-in-workflow/) — the related guide from the graph side.
+- [Macro Reference](../../../reference/macros/) — the full `#[task(invokes = computation_graph(...))]` syntax.
+- Full example: [`examples/features/computation-graphs/cg-feature-tour`](https://github.com/colliery-io/cloacina/tree/main/examples/features/computation-graphs/cg-feature-tour).

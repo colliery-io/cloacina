@@ -7,96 +7,43 @@ reviewer: "dstorey"
 review_date: "2026-05-18"
 ---
 
-Thank you for your interest in contributing to Cloacina! This guide will help you understand our contribution process and ensure your contributions are as effective as possible.
+This section tells you how to contribute to Cloacina.
 
-## Planning is Metis-tracked
+## Before you start
 
-Cloacina's planning and work tracking is done in [Metis](https://github.com/colliery-io/metis), the Flight Levels work management system. Initiatives, tasks, ADRs, and specifications live in `.metis/` and are the source of truth for what's being worked on and why. If your contribution is more than a quick fix, open a Metis initiative (or comment on an existing one) before writing code.
+If your change is more than a small fix, open a GitHub issue first. Tell the maintainers what you plan to do. They can then give feedback before you write code, and two people do not do the same work.
 
-## Documentation nomenclature must match CLOACI-S-0011
+## Development tools
 
-Cloacina's nomenclature is locked by specification [`CLOACI-S-0011`](https://github.com/colliery-io/cloacina/blob/main/.metis/specifications/CLOACI-S-0011/specification.md). When writing docs or comments, never use the banned phrases (`reactive scheduler`, `reactive computation graph`, `reactive subsystem`); always use `reactor`, `computation graph`, and `traversal` per the spec. PR reviewers will flag any drift.
+The project uses [angreal](https://github.com/angreal/angreal) for its tasks: build, test, docs and demos. Install it:
 
-## Repository Features and Resources
+```bash
+pip install angreal
+```
 
-Cloacina provides several tools and resources to help you get started and maintain high-quality contributions:
+To see all the tasks, run `angreal tree`.
 
-### Development Tools
-- **Angreal**: Our development environment management tool that helps set up and maintain consistent development environments. Use it to ensure your local setup matches our development standards.
+## Make your change
 
-  **Installation**:
-  ```bash
-  pip install angreal
-  ```
+1. Fork the repository.
+2. Make a branch for your change.
+3. Make your change.
+4. Write or update the tests.
+5. Make sure that all the tests pass.
+6. Update the documentation.
 
-  Run `angreal tree` after install to discover the project's task tree (build, test, docs, demos). Angreal helps manage dependencies, development tools, and common tasks. It ensures all contributors have a consistent development experience.
+Follow the code style and the patterns that the code has now. Write comments and API documentation for the code that you add.
 
-## Before You Start
+## Documentation
 
-1. **Open an Issue First**
-   - Before beginning any work, please open an issue to describe what you plan to do
-   - This allows maintainers to provide feedback and ensure your contribution aligns with project goals
-   - It also helps prevent duplicate work and ensures your time is well spent
+Each change that adds a feature or changes a behaviour also updates the documentation. This can be a how-to guide, an explanation page or a tutorial. The maintainers do not merge a pull request until its documentation is complete. For the structure, the style and the docs tasks, see [Documentation](documentation/).
 
-## Making Your Contribution
+- **A new Prometheus metric**: add a row to the [metrics catalog](../reference/metrics-catalog/), with the metric, its labels and one example PromQL query. The `metrics-format` CI job (`angreal test metrics-format`) checks the exposition format. The [release gate](release-gate/) fails when the catalog does not have a metric or a label of the code. It also fails when a catalog row has no code.
+- **A change to the HTTP API, a chart value, a metric, a version constant, a migration or a server flag**: see the [release gate](release-gate/). A break needs a `CHANGELOG.md` entry that names it.
+- **A Postgres migration that changes `delivery_outbox`**: also change `cloacina_global.delivery_outbox`, with `IF EXISTS`. The server does not start while the two tables are different. See [the global schema](../reference/database-admin/#the-global-schema-server-only).
 
-1. **Development Process**
-   - Fork the repository
-   - Create a new branch for your feature or fix
-   - Make your changes
-   - Write or update tests as needed
-   - Ensure all tests pass
-   - Update documentation as necessary
+## Submit your change
 
-2. **Code Quality Requirements**
-   - Write clear, maintainable code
-   - Include comprehensive tests for new functionality
-   - Follow existing code style and patterns
-   - Document technical artifacts (code comments, API documentation, etc.)
-
-3. **Documentation**
-   - Documentation is a first-class citizen in our project - it's not an afterthought
-   - All contributions must include appropriate documentation updates
-   - If your contribution adds new features or changes behavior, you may need to add:
-     - How-to guides
-     - Explanatory documentation
-     - Tutorials for new users
-   - **Adding a Prometheus metric?** Also update the
-     [Metrics Catalog](../reference/metrics-catalog/)
-     — add a row describing the metric, its labels, and one example PromQL
-     query. The `angreal test metrics-format` CI job validates exposition
-     format; the [release gate](release-gate/) fails when a metric or a
-     label in the code is missing from the catalog, or a catalog row has no
-     code.
-   - **Changing the HTTP API, a chart value, a metric, a version constant, a
-     migration or a server flag?** See the [release gate](release-gate/):
-     a break needs a `CHANGELOG.md` entry that names it.
-   - **A Postgres migration that changes `delivery_outbox`** also changes
-     `cloacina_global.delivery_outbox`, guarded with `IF EXISTS`; the server
-     does not start while the two tables differ. See
-     [the global schema](../reference/database-admin/#the-global-schema-server-only).
-   - We're happy to help guide you through the documentation process, but we won't merge PRs until documentation meets our standards
-   - Keep documentation clear, concise, and up-to-date
-   - For detailed documentation guidelines, including API documentation and cross-linking, see our [Documentation Guidelines](documentation/)
-
-## Submitting Your Changes
-
-1. **Pull Request Process**
-   - Submit a pull request with a clear description of your changes
-   - Reference any related issues
-   - Ensure CI checks pass
-   - Be responsive to feedback and requested changes
-
-2. **Review Process**
-   - Maintainers will review your PR
-   - They may request changes or improvements
-   - Be prepared to iterate on your changes based on feedback
-
-## Questions?
-
-If you have any questions about contributing, feel free to:
-- Comment on the relevant issue
-- Reach out to maintainers
-- Check existing documentation
-
-Thank you for helping make Cloacina better!
+1. Open a pull request. Describe your change, and name the issues that it is about.
+2. Make sure that the CI checks pass.
+3. A maintainer reviews the pull request. Make the changes that the review asks for.

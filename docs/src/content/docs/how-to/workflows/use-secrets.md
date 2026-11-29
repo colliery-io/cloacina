@@ -1,34 +1,38 @@
 ---
 title: "Use Secrets in a Workflow"
-description: "Declare the secrets a workflow needs, read them from a task through the resolution accessor, and bind them per instance with a $secret reference."
+description: "Declare the secrets a workflow needs, read them from a task through the secret accessor, and bind them per instance with a $secret reference."
 sidebar:
   order: 20
 ---
 
-A [secret](../../../explanation/service/secrets/) is the encrypted sibling
-of a parameter: a named bundle of named fields a workflow references **by name**
-rather than carrying in the clear. This guide covers the three authoring steps —
-declaring the secrets a workflow requires, reading their values inside a task,
-and binding a concrete secret to an instance.
+A [secret](../../../explanation/service/secrets/) is an encrypted set of named
+fields. A workflow refers to a secret **by name** and does not carry its value.
+This guide shows three things:
 
-For creating and rotating the secrets themselves, see
+1. Declare the secrets that a workflow needs.
+2. Read the values of a secret in a task.
+3. Bind a stored secret to an instance or an execution.
+
+To create, rotate or delete the secrets, see
 [Manage Secrets](../../service/manage-secrets/).
 
 ## Declare required secrets
 
-Declare the secrets a workflow needs next to its params. Declared secrets ride
-in the packaged manifest as encrypted, required input slots, so the runtime
-knows which secrets a workflow expects — but their values are delivered through
-a separate channel, never as params.
+Declare the secrets of a workflow next to its params. The package manifest
+holds each declared secret as an encrypted, required input slot. The runtime
+thus knows which secrets a workflow expects. The values do not go in the
+params: the runtime delivers them through a separate channel.
 
-On `cloacina-server` the declaration is required to read a secret: a task
-reads only the secrets its package declares. A name the package does not
-declare is refused with `secret not granted`, also when a stored secret of
-that name exists in the tenant. A package that declares no secret reads none.
+On `cloacina-server`, a task reads only the secrets that its package declares.
+The server refuses a name that the package does not declare with
+`secret not granted`, also when the tenant holds a stored secret of that name.
+A package that declares no secret reads no secret.
 
-**Rust** — add a `secrets(...)` list to `#[workflow(...)]`:
+**Rust**: add a `secrets(...)` list to `#[workflow(...)]`.
 
 ```rust
+use cloacina_workflow::{Context, TaskError, task, workflow};
+
 #[workflow(
     name = "reach_out",
     params(region: String = "us-east-1".to_string()),
@@ -39,19 +43,20 @@ pub mod reach_out {
 
     #[task(id = "call_api", dependencies = [])]
     pub async fn call_api(context: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
-        // ... read secrets here (see below)
+        // Read the secrets here (see below).
         Ok(())
     }
 }
 ```
 
-A declared secret name may not collide with a declared param name, and duplicate
-secret names are rejected at compile time.
+The macro gives a compile error in these cases:
 
-**Python** — apply `@cloaca.workflow_secrets(...)`, stacked above a
-`@cloaca.task` function in the workflow's packaged source (the same placement
-convention as `@cloaca.workflow_params`; there is no `@cloaca.workflow`
-decorator):
+- A secret name is the same as a declared param name.
+- A secret name occurs two times in the list.
+
+**Python**: put `@cloaca.workflow_secrets(...)` above a `@cloaca.task`
+function in the packaged source of the workflow. Use the same position as for
+`@cloaca.workflow_params`. Python has no `@cloaca.workflow` decorator.
 
 ```python
 @cloaca.workflow_secrets("db_prod", "stripe_key")
@@ -60,65 +65,79 @@ def call_api(context):
     ...
 ```
 
-The compiler parses the decorator from source at build time into the same
-encrypted manifest slots as the Rust form; at runtime it is a no-op
-pass-through, so importing a package that uses it never fails.
+The compiler reads the decorator from the source when it builds the package.
+It writes the same encrypted manifest slots as the Rust form. At run time, the
+decorator does nothing and gives back the function. Thus an import of the
+package does not fail because of it.
 
 ## Read a secret from a task
 
-Task bodies read resolved secrets through the `Context` secret accessor. The
-returned map is handed to the task and is **never** written into the context's
-serialized data, so it cannot reach `schedules.params`, the fires log, or
-execution history.
+A task reads a secret through the secret accessors of `Context`. The accessor
+gives the value to the task only. It does not write the value into the
+serialized data of the context. Thus the value cannot get into
+`schedules.params`, the fires log or the execution history.
+
+The Rust accessors return `SecretAccessError`. `TaskError` has no conversion
+from it, so map the error yourself:
 
 ```rust
-// Whole secret: a { field: value } map.
-let db = context.secret("db_prod").await?;
+// The full secret: a { field: value } map.
+let db = context.secret("db_prod").await.map_err(|e| TaskError::Unknown {
+    task_id: "call_api".to_string(),
+    message: format!("secret resolution failed: {e}"),
+})?;
 let host = &db["host"];
 
-// A single field directly.
-let password = context.secret_field("db_prod", "password").await?;
+// One field.
+let password = context
+    .secret_field("db_prod", "password")
+    .await
+    .map_err(|e| TaskError::Unknown {
+        task_id: "call_api".to_string(),
+        message: format!("secret resolution failed: {e}"),
+    })?;
 ```
 
-**Python** — the `cloaca` `Context` exposes the same two accessors. They call
-through to the same resolver, so reads have full parity with Rust (including
-`$secret` alias-awareness):
+**Python**: the `cloaca` `Context` has the same two accessors. They call the
+same resolver as Rust, and they also follow `$secret` references:
 
 ```python
 @cloaca.task(id="call_api")
 def call_api(context):
-    # Whole secret: a { field: value } dict.
+    # The full secret: a { field: value } dict.
     db = context.secret("db_prod")
     host = db["host"]
 
-    # A single field directly.
+    # One field.
     password = context.secret_field("db_prod", "password")
 ```
 
-The resolved value is returned to the task only; like the Rust accessor, it is
-never written into the context's serialized data.
+The accessors return an error in these cases:
 
-`secret(...)` errors clearly when no resolver is configured on the deployment
-(`CLOACINA_SECRET_KEK` unset), when the name is not found or not granted, and
-`secret_field(...)` when the secret exists but lacks the requested field. In
-Python these surface as `RuntimeError` (not configured / backend error),
-`KeyError` (secret or field not found), and `PermissionError` (name not granted).
+| Case | Rust `SecretAccessError` | Python exception |
+|---|---|---|
+| The deployment has no resolver (for example, `CLOACINA_SECRET_KEK` is not set) | `NotConfigured` | `RuntimeError` |
+| The backend fails | `Backend` | `RuntimeError` |
+| No secret has the name | `NotFound` | `KeyError` |
+| The secret has no field of that name (`secret_field` only) | `FieldNotFound` | `KeyError` |
+| The scope does not grant the name | `NotGranted` | `PermissionError` |
 
-On `cloacina-server`, a task may read, for each name its package declares, the
-stored secret the run binds to that name, or the stored secret of that name
-when the run binds none. Any other name is not granted:
+On `cloacina-server`, a task can read a secret for each name that its package
+declares. If the execution binds a stored secret to the name, the task reads
+that secret. If the execution binds none, the task reads the stored secret of
+that name. Each other name is not granted:
 
 ```text
 secret not granted: b_secret: package `orders` does not declare it; a task reads only the secrets its package declares (`secrets(...)` in `#[workflow]`, `@cloaca.workflow_secrets(...)` in Python)
 ```
 
-On the fleet, the server refuses the dispatch of a task whose context binds a
-secret its package does not declare, and the agent refuses any name the work
-packet does not carry. Each refusal by the server writes an audit row with the
-action `secret.refused`.
+On the agent fleet, the server refuses to dispatch a task if its context binds
+an undeclared secret. The agent refuses each name that the work packet does not
+carry. For each refusal, the server writes an audit row with the action
+`secret.refused`.
 
-On the embedded / in-process path, the host wires the resolver into the runner —
-for example from `CLOACINA_SECRET_KEK`:
+On the embedded path, the host gives the resolver to the runner. This example
+reads the key from `CLOACINA_SECRET_KEK`:
 
 ```rust
 use cloacina::security::{SecretStore, SecretStoreResolver};
@@ -129,15 +148,20 @@ if let Some(resolver) = SecretStoreResolver::from_env(store, org_id)? {
 }
 ```
 
-On the service path, the server attaches the resolver for you (directly for
-in-process execution, or via the per-execution envelope wrap for the
-[fleet](../../../explanation/service/execution-agent-fleet/)).
+`SecretStoreResolver::from_env` returns `Ok(None)` when `CLOACINA_SECRET_KEK`
+is not set. It returns an error when the value is not a 32-byte key in base64
+or hex.
+
+On the service path, the server attaches the resolver. It attaches it directly
+for in-process execution. For the
+[agent fleet](../../../explanation/service/execution-agent-fleet/), it puts the
+secrets in the encrypted envelope of each execution.
 
 ## Bind a secret to an instance
 
-A [workflow instance](../../../explanation/primitives/scheduling/workflow-instances/) binds
-values to a workflow's declared surface. To bind a **secret** instead of a plain
-value, use a `$secret` **reference** in place of the value:
+A [workflow instance](../../../explanation/primitives/scheduling/workflow-instances/)
+binds values to the declared params of a workflow. To bind a **secret**, put a
+`$secret` **reference** in place of the value:
 
 ```json
 {
@@ -146,62 +170,70 @@ value, use a `$secret` **reference** in place of the value:
 }
 ```
 
-`region` is an ordinary param; `dst_credentials` is a *reference* to the secret
-named `s3_prod`. At fire time the reference is routed away from the plaintext
-param map into a separate name-to-name alias map (which carries no values), so
-the task can read it by its declared binding name:
+`region` is a plain param. `dst_credentials` is a reference to the secret
+`s3_prod`. When the trigger fires, the runtime does not put the reference in
+the plain param map. It puts it in a separate alias map, which holds names only.
+The task then reads the secret by its declared binding name:
 
 ```rust
-// Resolves the mapped secret `s3_prod` behind the local binding `dst_credentials`.
-let creds = context.secret("dst_credentials").await?;
+// Reads the secret `s3_prod` through the local binding `dst_credentials`.
+let creds = context.secret("dst_credentials").await.map_err(|e| TaskError::Unknown {
+    task_id: "copy".to_string(),
+    message: format!("secret resolution failed: {e}"),
+})?;
 ```
 
-A `$secret` value must be exactly `{"$secret": "<name>"}` (a single key mapping
-to a non-empty string); anything else is rejected as malformed.
+A `$secret` value must be exactly `{"$secret": "<name>"}`: one key with a
+string value that is not empty. The runtime refuses each other form as a
+malformed secret reference.
 
-The same reference goes in the context of a direct run
-(`POST /v1/tenants/{tenant_id}/workflows/{name}/execute`): a workflow that
+Use the same reference in the context of a direct execution
+(`POST /v1/tenants/{tenant_id}/workflows/{name}/execute`). A workflow that
 declares a secret runs only when the context holds a reference for it.
 
 ```json
 { "context": { "dst_credentials": { "$secret": "s3_prod" } } }
 ```
 
-A declared secret with no reference is refused with `400`
-`workflow_input_invalid`. The message names the secret and shows the reference
-to add:
+If the context has no reference for a declared secret, the server returns
+`400` `workflow_input_invalid`. The message names the secret and shows the
+reference to add:
 
 ```text
 invalid execution context: secret 'dst_credentials' is declared by the workflow but not bound: add a reference for it, {"dst_credentials": {"$secret": "<name of a stored secret>"}}
 ```
 
-Creating an instance without the reference is refused with the same message.
+The server returns the same message when you create an instance without the
+reference.
 
-A reference for a name the package does not declare is refused with `400`
-`secret_not_declared`, by the execute route and by the instance route. No run
-and no instance is made. The message names the binding and the package, and
-shows how to declare it:
+If a reference names a binding that the package does not declare, the server
+returns `400` `secret_not_declared`. The execute route and the instance route
+both do this check. The server makes no execution and no instance. The message
+names the binding and the package, and shows how to declare it:
 
 ```text
 secret binding `lake`: package `orders` v1.2.0 does not declare it; a run binds only the secrets its package declares (`secrets(lake)` in `#[workflow]`, `@cloaca.workflow_secrets("lake")` in Python)
 ```
 
-The routes read the declaration of the package's active version, from its
-stored metadata document. A package with no stored document, or with no built
-version, has no declaration: each reference is refused. An instance is checked
-when it is created; each fire runs on the version active at that time.
+The routes read the declaration from the stored metadata document of the active
+version of the package. A package with no stored document, or with no built
+version, has no declaration. The routes then refuse each reference. The server
+checks an instance when you create it. Each fire runs on the version that is
+active at that time.
 
-A task that asks for a name that no stored secret and no reference matches gets
-`secret not found: <name>`, followed by the same reference form. This composes
-with the rest of the instance model — rotating `s3_prod` takes effect on the
-next fire with no change to the instance or the workflow, because the binding
-names the secret rather than embedding its value.
+If no stored secret and no reference match the name that a task asks for, the
+task gets `secret not found: <name>`. The same reference form follows the
+message.
+
+A binding names a secret and does not hold its value. Thus, when you rotate
+`s3_prod`, the next fire uses the new value. The instance and the workflow do
+not change.
 
 ## See also
 
-- [Secrets](../../../explanation/service/secrets/) — the security model:
-  encryption at rest, the no-leak guarantee, and fleet delivery.
-- [Manage Secrets](../../service/manage-secrets/) — create,
-  rotate, list, and delete secrets.
-- [Workflow Instances](../../../explanation/primitives/scheduling/workflow-instances/) — the
-  instance model `$secret` references compose with.
+- [Secrets](../../../explanation/service/secrets/): the security model, with
+  encryption at rest, the no-leak guarantee and fleet delivery.
+- [Manage Secrets](../../service/manage-secrets/): create, rotate, list and
+  delete secrets.
+- [Workflow Instances](../../../explanation/primitives/scheduling/workflow-instances/):
+  the instance model that `$secret` references work with.

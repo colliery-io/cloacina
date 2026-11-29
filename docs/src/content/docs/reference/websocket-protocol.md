@@ -6,30 +6,34 @@ sidebar:
   label: "WebSocket Protocol"
 ---
 
-Cloacina exposes three WebSocket endpoints. The **accumulator** endpoint allows external producers to push events into graph accumulators. The **reactor** endpoint allows operators to send manual commands (force-fire, pause, resume) and query reactor state. The **substrate delivery** endpoint streams at-least-once push deliveries from the server's transactional outbox to a named recipient — this is how execution events reach `cloacinactl execution events --follow` and SDK subscribers.
+The server (`cloacina-server`) has three WebSocket endpoints:
 
-All endpoints authenticate on the HTTP upgrade request before promoting to a WebSocket connection.
+- The **accumulator** endpoint lets an external producer push events into an accumulator of a computation graph.
+- The **reactor** endpoint lets an operator send manual commands (fire, pause, resume) to a reactor and read its state.
+- The **delivery** endpoint streams deliveries from the transactional outbox of the server to a named recipient, at least once. `cloacinactl execution events --follow` and the SDK subscribers get execution events through it.
 
-Machine-readable JSON Schemas for every message variant are published alongside this document — see [Message Schemas](#message-schemas).
+Each endpoint authenticates the HTTP upgrade request before the server changes the connection to a WebSocket.
+
+This documentation site publishes a JSON Schema for each message variant. See [Message Schemas](#message-schemas).
 
 ## Endpoint Overview
 
 | Endpoint | Purpose | Frame type |
 |---|---|---|
-| `GET /v1/ws/accumulator/{name}` | Push events to a named accumulator | Binary or Text |
+| `GET /v1/ws/accumulator/{name}` | Push events to a named accumulator | Binary (JSON payload) |
 | `GET /v1/ws/reactor/{name}` | Send commands to a named reactor | Text (JSON) |
-| `GET /v1/ws/delivery/{recipient}` | Subscribe to outbox deliveries addressed to `{recipient}` | Text (JSON, versioned envelope) |
+| `GET /v1/ws/delivery/{recipient}` | Subscribe to the outbox deliveries for `{recipient}` | Text (JSON, versioned envelope) |
 
-**Base URL:** `ws://host:port` (or `wss://` with TLS termination)
+**Base URL:** `ws://host:port` (or `wss://` behind a TLS termination)
 
-**Authentication** is required on both endpoints and is validated during the HTTP upgrade handshake. Two methods are supported:
+**Authentication** is necessary on each endpoint. The server checks it during the HTTP upgrade. A request gives one of these two credentials:
 
-| Method | Header/Param | Example |
+| Method | Header or parameter | Example |
 |---|---|---|
-| Bearer token | `Authorization` header | `Authorization: Bearer clk_a1b2c3...` |
-| Query parameter | `?token=` | `?token=clk_a1b2c3...` |
+| API key | `Authorization` header | `Authorization: Bearer clk_a1b2c3...` |
+| Single-use ticket | `?token=` | `?token=f47ac10b-58cc-4372-a567-0e02b2c3d479` |
 
-Browsers cannot set custom headers on WebSocket upgrade requests, so the query parameter method exists for browser-based clients. Server-to-server clients should prefer the `Authorization` header.
+A browser cannot set a header on a WebSocket upgrade request, so a browser client uses a ticket. The value of `?token=` is always a ticket. The server never accepts an API key in the query string. A server-to-server client can use the `Authorization` header.
 
 ---
 
@@ -40,7 +44,7 @@ Browsers cannot set custom headers on WebSocket upgrade requests, so the query p
 The client sends a standard HTTP/1.1 upgrade request:
 
 ```http
-GET /v1/ws/accumulator/orderbook?token=clk_abc123 HTTP/1.1
+GET /v1/ws/accumulator/orderbook?token=f47ac10b-58cc-4372-a567-0e02b2c3d479 HTTP/1.1
 Host: localhost:8080
 Upgrade: websocket
 Connection: Upgrade
@@ -50,48 +54,48 @@ Sec-WebSocket-Version: 13
 
 ### 2. Authentication Validation
 
-Before completing the upgrade, the server:
+Before the server completes the upgrade, it does these steps:
 
-1. Extracts the token from the `Authorization: Bearer` header (preferred) or `?token=` query parameter
-2. Hashes the token with SHA-256
-3. Checks the LRU cache (256 entries, 30-second TTL)
-4. On cache miss, validates against the database
-5. Checks the permission the route needs, like a REST route:
+1. It reads the credential. A `Bearer ` (or `bearer `) value in the `Authorization` header goes first. If there is no such header, the server reads the ticket from `?token=`.
+2. For an API key, it hashes the key with SHA-256, looks in the key cache (256 entries, 30-second time to live), and then looks in the database.
+3. For a ticket, it consumes the ticket from the database. Each server replica can consume a ticket that any replica issued.
+4. It checks the permission of the route, as for a REST route:
    - `/v1/ws/accumulator/{name}` needs `accumulators.inject` (role `write` or `admin`).
-   - `/v1/ws/reactor/{name}` needs `graphs.read` to connect (role `read`, `write` or `admin`). A `ForceFire`, `FireWith`, `Pause` or `Resume` command needs `reactors.operate` (role `write` or `admin`); a key of role `read` gets an error response to such a command and can still send `GetState`.
-   - `/v1/ws/delivery/{recipient}` needs the permission of the recipient's kind: `agent:<id>` needs `agent.act` (role `agent`), `exec_events:<id>` needs `executions.read`, `ops_metrics:global` needs `ops.read`.
-6. Checks per-endpoint authorization policy (tenant scoping, explicit producer/operator lists)
+   - `/v1/ws/reactor/{name}` needs `graphs.read` to connect (role `read`, `write` or `admin`). A `force_fire`, `fire_with`, `pause` or `resume` command needs `reactors.operate` (role `write` or `admin`). A key of role `read` gets an error response to such a command, and it can still send `get_state`.
+   - `/v1/ws/delivery/{recipient}` needs the permission of the kind of recipient: `agent:<id>` needs `agent.act` (role `agent`), `exec_events:<id>` needs `executions.read`, and `ops_metrics:<scope>` needs `ops.read`.
+5. It checks the authorization policy of the endpoint (tenant scope, lists of allowed keys).
 
-If authentication fails, the server returns an HTTP error response (not a WebSocket close frame) since the upgrade has not yet completed:
+If a check fails, the server sends an HTTP error response, not a WebSocket close frame, because the upgrade is not complete:
 
 | HTTP Status | Cause |
 |---|---|
-| `401 Unauthorized` | Missing token, invalid/revoked API key |
-| `403 Forbidden` | Valid key whose role does not hold the permission, or that is not authorized for this endpoint |
+| `401 Unauthorized` | No credential, an API key that is not valid or is revoked or expired, or a ticket that is used or expired |
+| `403 Forbidden` | The role of the key does not hold the permission, or the policy of the endpoint does not allow the key |
 
 ### 3. Connection Establishment
 
-On success, the server responds with `101 Switching Protocols` and the connection is upgraded to WebSocket.
+If all checks pass, the server responds with `101 Switching Protocols`. The connection is then a WebSocket.
+
+An accumulator endpoint can answer `307 Temporary Redirect` instead. This occurs when another server replica owns the reactor of the accumulator. The `Location` header gives the URL of the same endpoint on that replica. Connect to that URL. The connection then stays on that replica. If the owner replica has not published its address, the server accepts the connection and forwards each frame through the durable outbox.
 
 ### 4. Ping/Pong Heartbeat
 
-Axum handles WebSocket ping/pong frames automatically at the transport layer. The server does not send application-level heartbeats. Clients may send WebSocket ping frames per RFC 6455; the server will respond with pong frames transparently.
+The web framework of the server answers WebSocket ping frames with pong frames. The server sends no heartbeats of its own. A client can send ping frames as RFC 6455 specifies.
 
 ### 5. Graceful Disconnection
 
-Either side may initiate closure by sending a WebSocket close frame (opcode `0x8`). The server logs disconnection and cleans up internal state. Clients should send a close frame before dropping the TCP connection.
+Each side can close the connection with a WebSocket close frame (opcode `0x8`). The server logs the disconnection and releases its state for the connection. Send a close frame before you close the TCP connection.
 
 ### 6. Close Codes
 
 | Code | Meaning | Sent by |
 |---|---|---|
-| `1000` | Normal closure | Client or Server |
-| `1001` | Going away (server shutdown) | Server |
-| `4400` | Invalid client frame (delivery endpoint — unparsable JSON) | Server |
-| `4404` | Accumulator/reactor name not registered | Server |
-| `4426` | Unsupported `protocol_version` in `hello` (delivery endpoint) | Server |
+| `1000` | Normal closure | Client |
+| `4400` | The client frame is not valid (delivery endpoint: JSON that cannot be parsed) | Server |
+| `4404` | The accumulator is not registered, or the replica that owns it cannot be reached | Server |
+| `4426` | The `hello` frame has a `protocol_version` that the server does not support (delivery endpoint) | Server |
 
-The custom code `4404` is sent when the named endpoint exists in the URL but has no registered handler in the `EndpointRegistry` (the graph was unloaded or never loaded). `4400` and `4426` apply to the substrate delivery endpoint only.
+The server sends `4404` on the accumulator endpoint when the endpoint registry has no accumulator with the name of the URL (the graph is not loaded). `4400` and `4426` apply only to the delivery endpoint.
 
 ---
 
@@ -99,21 +103,13 @@ The custom code `4404` is sent when the named endpoint exists in the URL but has
 
 **Endpoint:** `GET /v1/ws/accumulator/{name}`
 
-The accumulator endpoint is a **write-only** interface for external producers. Clients send event data; the server forwards it to all graph accumulators registered under that name.
+The accumulator endpoint only receives data. The client sends events. The server forwards each event to all accumulators with that name in the tenant of the key.
 
 ### Client to Server: Event Submission
 
-The server accepts **binary** frames only (opcode `0x82`). A text
-frame (opcode `0x81`) is not forwarded — the server logs "text frames
-not supported — send JSON as binary frame" and ignores it.
+The server accepts only **binary** frames (opcode `0x82`). The server does not forward a text frame (opcode `0x81`). It logs "text frames not supported — send JSON as binary frame" and ignores the frame.
 
-**Payload format:** JSON, carried in the binary frame. The payload
-bytes are forwarded as-is to the accumulator, which deserializes the
-JSON into its declared boundary type (e.g., `OrderBook`) at the socket
-boundary — the build profile is irrelevant (the *internal*
-computation-graph wire is always bincode; the conversion happens
-server-side). Field names must exactly match the Rust struct's `serde`
-field names (snake_case by default).
+**Payload format:** JSON in the binary frame. The server forwards the bytes without change. The accumulator deserializes the JSON into its declared boundary type (for example `OrderBook`). The field names must be the same as the `serde` field names of the Rust struct (snake_case by default).
 
 **Example JSON payload:**
 
@@ -130,21 +126,22 @@ Bytes 2-5: mask_key     (4 random bytes)
 Bytes 6+:  payload XOR masked
 ```
 
-Client frames **must** be masked per RFC 6455 section 5.3.
+A client frame **must** be masked, as RFC 6455 section 5.3 specifies.
 
 ### Server to Client: Responses
 
-The accumulator endpoint does **not** send acknowledgment frames on success. It is a fire-and-forget interface. The server logs delivery internally (number of recipients reached).
+The accumulator endpoint sends **no** acknowledgment frames for a successful event. The server logs the number of accumulators that received the event.
 
-On failure, the server sends a **close frame** with a reason:
+If the server cannot forward the event, it sends a **close frame** with a reason:
 
 | Close Code | Reason | Meaning |
 |---|---|---|
-| `4404` | `accumulator '{name}' not registered` | No accumulators registered under this name |
+| `4404` | `accumulator '{name}' not registered` | No accumulator with this name is registered. |
+| `4404` | `accumulator '{name}' not reachable` | Another replica owns the accumulator, and the server cannot forward the event to it. |
 
-The server closes the connection after sending this frame. The client should not attempt to send further messages.
+The server then closes the connection. Do not send more messages on it.
 
-**Backpressure:** If an accumulator's internal channel is full (`try_send` fails with `Full`), the message is dropped silently on the server side. The client receives no indication. This is a deliberate design choice for high-throughput scenarios where occasional message loss is acceptable. Monitor the server logs for `"accumulator channel full, dropping message"` warnings.
+**Backpressure:** If the internal channel of an accumulator is full, the server drops the message. The client gets no signal. The server logs the warning `"accumulator channel full, dropping message"`.
 
 ---
 
@@ -152,33 +149,27 @@ The server closes the connection after sending this frame. The client should not
 
 **Endpoint:** `GET /v1/ws/reactor/{name}`
 
-The reactor endpoint is a **bidirectional** JSON command/response interface for operators. Clients send commands as text frames; the server responds with a JSON result for each command.
+The reactor endpoint is a JSON command and response interface in both directions. The client sends each command as a text frame. The server sends one JSON result for each command.
 
 ### Client to Server: Commands
 
-Commands are sent as **text frames** containing JSON. The command type is indicated by the `"command"` field (internally tagged enum, snake_case variants).
+A command is a text frame that contains JSON. The `"command"` field gives the command type (an internally tagged enum with snake_case variants).
 
 | Command | JSON | Effect |
 |---|---|---|
-| Force Fire | `{"command": "force_fire"}` | Execute the graph immediately, ignoring firing conditions |
-| Fire With | `{"command": "fire_with", "cache": {...}}` | Execute with a specific input cache snapshot |
-| Get State | `{"command": "get_state"}` | Return the current input cache state |
-| Pause | `{"command": "pause"}` | Stop the reactor from firing (continues accepting boundaries) |
-| Resume | `{"command": "resume"}` | Resume a paused reactor |
+| Force Fire | `{"command": "force_fire"}` | Run the graph now, with no check of the firing conditions |
+| Fire With | `{"command": "fire_with", "cache": {...}}` | Run the graph with the given input cache |
+| Get State | `{"command": "get_state"}` | Return the current input cache |
+| Pause | `{"command": "pause"}` | Stop the fires of the reactor. The reactor continues to receive boundaries. |
+| Resume | `{"command": "resume"}` | Start the fires of a paused reactor again |
 
-> **Pause/resume is WebSocket-only.** There is no REST route for
-> pausing or resuming a reactor — the HTTP surface offers only manual
-> fire (`POST /v1/health/reactors/{name}/fire`) and read-only
-> inspection. Likewise, **reactor → workflow subscriptions have no
-> HTTP API at all**: subscriptions are managed exclusively through the
-> embedded runner APIs
-> (`subscribe_workflow_to_reactor` / `unsubscribe_workflow_from_reactor` /
-> `list_reactor_subscriptions` in Rust, and their `cloaca` Python
-> equivalents).
+:::note
+Only this WebSocket endpoint pauses and resumes a reactor. The REST API has a manual fire (`POST /v1/health/reactors/{name}/fire`) and read-only routes, but no pause or resume route. The REST API also has no route for the subscriptions of a workflow to a reactor. The runner API manages them: `subscribe_workflow_to_reactor`, `unsubscribe_workflow_from_reactor` and `list_reactor_subscriptions` in Rust, and the same methods in the `cloaca` Python package.
+:::
 
 **FireWith cache format:**
 
-The `cache` field is a map of source names to byte arrays (base64-encoded in JSON):
+The `cache` field maps each source name to an array of byte values (integers from 0 to 255):
 
 ```json
 {
@@ -189,19 +180,19 @@ The `cache` field is a map of source names to byte arrays (base64-encoded in JSO
 }
 ```
 
-Each value is the serialized boundary bytes for that source, as `Vec<u8>`.
+Each value is the serialized boundary of that source, as a `Vec<u8>`.
 
 ### Server to Client: Responses
 
-Every command receives exactly one response as a text frame. Responses use the `"type"` field (internally tagged enum, snake_case variants).
+The server sends exactly one response to each command, as a text frame. The `"type"` field gives the response type (an internally tagged enum with snake_case variants).
 
 | Response | JSON | Meaning |
 |---|---|---|
-| Fired | `{"type": "fired"}` | Graph execution was triggered |
-| State | `{"type": "state", "cache": {...}}` | Current input cache (JSON string map) |
-| Paused | `{"type": "paused"}` | Reactor is now paused |
-| Resumed | `{"type": "resumed"}` | Reactor is now resumed |
-| Error | `{"type": "error", "message": "..."}` | Command failed |
+| Fired | `{"type": "fired"}` | The reactor fired the graph |
+| State | `{"type": "state", "cache": {...}}` | The current input cache (a map of strings) |
+| Paused | `{"type": "paused"}` | The reactor is paused |
+| Resumed | `{"type": "resumed"}` | The reactor is not paused |
+| Error | `{"type": "error", "message": "..."}` | The command failed |
 
 **State response cache format:**
 
@@ -214,11 +205,14 @@ Every command receives exactly one response as a text frame. Responses use the `
 }
 ```
 
-Values are JSON string representations of the cached boundary data.
+Each value is a string form of the cached boundary data.
 
 ### Per-Command Authorization
 
-Each command is independently authorized against the reactor's policy. A key may be permitted to `get_state` but denied `force_fire`. If a command is denied, the response is:
+The server checks each command two times:
+
+1. The role check. A command that changes state needs `reactors.operate`. If the key does not hold it, the response is `{"type": "error", "message": "insufficient permissions: this command needs reactors.operate"}`, and the server writes a `denied` audit row.
+2. The policy check. The policy of the reactor can allow a key only some operations. If it refuses the operation, the response is:
 
 ```json
 {
@@ -227,47 +221,47 @@ Each command is independently authorized against the reactor's policy. A key may
 }
 ```
 
-The connection remains open -- only the individual command is rejected.
+The connection stays open. The server refuses only that command. The server writes an audit row for each fire, pause and resume that succeeds.
 
 ---
 
-## Substrate Delivery Endpoint
+## Delivery Endpoint
 
 **Endpoint:** `GET /v1/ws/delivery/{recipient}`
 
-The delivery endpoint is the client side of the interservice communication substrate (CLOACI-S-0012): a transactional outbox in the server database, drained by a relay, pushed over WebSocket to whichever connection has registered for `{recipient}`. It carries a **versioned envelope** — every frame in both directions includes a `protocol_version` field (currently `1`).
+The delivery endpoint is the client side of the communication substrate between services (CLOACI-S-0012). The server writes each message to a transactional outbox in its database. A relay reads the outbox and pushes each row over the WebSocket of the connection for `{recipient}`. Each frame in the two directions has a **versioned envelope** with a `protocol_version` field (now `1`).
 
-Authentication matches the other endpoints (Bearer header or `?token=` — typically a [single-use ticket](#websocket-ticket-flow)). The kind of the recipient decides the permission the key needs: `agent:<id>` needs `agent.act`, `exec_events:<id>` needs `executions.read`, `ops_metrics:global` needs `ops.read`; a recipient of another kind is refused with `403`. The tenant scope is inferred from the authenticated key and enforced against each outbox row's `tenant_id`.
+The authentication is the same as on the other endpoints: a Bearer header or a [single-use ticket](#websocket-ticket-flow) in `?token=`. The kind of recipient sets the permission that the key needs: `agent:<id>` needs `agent.act`, `exec_events:<id>` needs `executions.read`, and `ops_metrics:<scope>` needs `ops.read`. The server refuses a recipient of another kind with `403 insufficient_permissions`. The server takes the tenant from the key, and sends only the outbox rows of that tenant. A key with no tenant that is not a platform admin key gets `403 tenant_access_denied`.
 
 ### Recipients: Who May Subscribe
 
-The server checks the recipient against the authenticated key before the upgrade. A key that may not open the recipient gets `403` with code `recipient_access_denied`. A ticket carries the id of the key that minted it, so the check is the same for a ticket and a Bearer token.
+The server checks the recipient against the key before the upgrade. A key that may not open the recipient gets `403` with the code `recipient_access_denied`. A ticket carries the ID of the key that got it, so the check is the same for a ticket and a Bearer key.
 
 | Recipient | Carries | Who may subscribe | A second subscriber |
 |---|---|---|---|
-| `agent:<agent_id>` | The work packets of one fleet agent | Only the key that registered that agent. A key of another tenant, another key of the same tenant and a platform admin key are refused, and so is an agent id that is not registered. | Replaces the first. The rows are work for one process; an agent that reconnects takes over from its old connection. |
-| `exec_events:<execution_id>` | The events of one workflow execution | A key with a tenant, or a platform admin key. The connection receives only the rows of its own tenant, so the id of another tenant's execution gives an empty stream. A key with no tenant that is not a platform admin is refused. | Is added beside the first. Every connected subscriber of the tenant receives each event, and the first `ack` settles the row. |
-| `ops_metrics:<scope>` | Operations snapshots, not stored in the outbox | Any authenticated key. A key receives the view of its own tenant. | Is added beside the first. Every connection receives each snapshot. |
-| Any other recipient | — | No key. Rows of other recipients (alert notices, accumulator events) are read inside the server only. | — |
+| `agent:<agent_id>` | The work packets of one fleet agent | Only the key that registered that agent. The server refuses a key of another tenant, another key of the same tenant, a platform admin key, and an agent ID that is not registered. | Replaces the first. The rows are work for one process. An agent that connects again takes over from its old connection. |
+| `exec_events:<execution_id>` | The events of one workflow execution | A key with a tenant, or a platform admin key. The connection receives only the rows of its own tenant, so the ID of an execution of another tenant gives an empty stream. | Connects next to the first. Each connected subscriber of the tenant receives each event, and the first `ack` settles the row. |
+| `ops_metrics:<scope>` | Operations snapshots, which the outbox does not store | A key that holds `ops.read`. The key receives the view of its own tenant. | Connects next to the first. Each connection receives each snapshot. |
+| Any other recipient | — | No key. Only the server reads the rows of other recipients (alert notices, accumulator events). | — |
 
 ### Protocol Versioning
 
-- Every frame carries `protocol_version`. The current version is **1**; it is bumped on backwards-incompatible changes.
-- The server's `welcome` frame announces the version it speaks.
-- A client *should* send `hello` declaring its version after connecting. The server validates it: an unsupported version closes the connection with code **`4426`** (`unsupported protocol_version`), so a version-mismatched SDK fails loudly instead of silently misreading frames.
-- Unparsable client frames close the connection with code **`4400`**.
+- Each frame has `protocol_version`. The current version is **1**. A change that is not backward compatible increases it.
+- The `welcome` frame of the server gives the version that the server uses.
+- After it connects, a client *should* send `hello` with its version. If the server does not support the version, it closes the connection with code **`4426`** (`unsupported protocol_version`). Thus an SDK with a different version fails clearly, and does not read frames incorrectly.
+- If the server cannot parse a client frame, it closes the connection with code **`4400`**.
 
 ### Server to Client: `welcome` and `push`
 
-The first frame on every connection is `welcome`:
+The first frame on each connection is `welcome`:
 
 ```json
 {"type": "welcome", "protocol_version": 1, "max_known_id": 0}
 ```
 
-`max_known_id` is advisory (a dedup-window sizing hint); v1 servers send `0`.
+`max_known_id` is only a hint for the size of a deduplication window. A server of version 1 sends `0`.
 
-Each subsequent frame is a `push` — one outbox row addressed to this recipient:
+Each next frame is a `push`: one outbox row for this recipient.
 
 ```json
 {
@@ -281,7 +275,7 @@ Each subsequent frame is a `push` — one outbox row addressed to this recipient
 }
 ```
 
-`payload_b64` is the base64-encoded raw payload bytes. The inner format is producer-defined and discriminated by `kind` — execution events are JSON.
+`payload_b64` holds the raw payload bytes in base64. The producer sets the inner format, and `kind` names it. Execution events are JSON.
 
 ### Client to Server: `hello` and `ack`
 
@@ -289,52 +283,52 @@ Each subsequent frame is a `push` — one outbox row addressed to this recipient
 {"type": "hello", "protocol_version": 1, "since_id": null}
 ```
 
-`since_id` is an advisory cursor for future cursor-based catch-up; v1 servers ignore it (resync is handled server-side, below).
+`since_id` is a cursor for a later catch-up feature. A server of version 1 ignores it. The server does the resync itself (see below).
 
-After processing a `push`, the client acknowledges it by row id:
+When the client has processed a `push`, it acknowledges the row by its ID:
 
 ```json
 {"type": "ack", "protocol_version": 1, "id": 42}
 ```
 
-Acks are **idempotent** — re-acking an acked or unknown row is a no-op.
+An ack is **idempotent**: an ack of a row that is acked, or of a row that is not known, has no effect.
 
-An ack applies only to a row addressed to the connection's own recipient and tenant. An ack that names any other row changes nothing; the server logs it and counts it in `cloacina_delivery_refused_acks_total`. When an evicted agent's work packet is re-targeted to another agent, the row belongs to the new agent: the old agent's ack no longer applies.
+An ack applies only to a row for the recipient and the tenant of the connection. An ack of another row changes nothing. The server logs it and counts it in `cloacina_delivery_refused_acks_total`. When the server sends the work packet of an evicted agent to another agent, the row belongs to the new agent. An ack from the old agent then does not apply.
 
-### Delivery Semantics: At-Least-Once + Resync
+### Delivery Semantics: At Least Once, and Resync
 
-Delivery is **at-least-once**. A recipient may see the same `push` more than once across disconnect/reconnect cycles and must deduplicate on `id`.
+Delivery is **at least once**. A recipient can receive the same `push` more than one time when it disconnects and connects again. The recipient must remove duplicates by `id`.
 
-On every (re)connect, the server resets all `delivered`-but-unacked rows for the authenticated `(recipient, tenant)` back to `pending` and wakes the relay, which re-pushes them through the normal path. There are no separate resync frames — after `welcome`, the client simply sees a stream of `push` frames that includes any unacked backlog. A safety-net sweeper additionally redelivers rows stuck in `delivered` past a staleness threshold (60 s by default), counted from the last delivery. A fleet agent acks a work packet when the work ends, which can be later than the threshold; its heartbeat renews the lease of the rows it works on, so they are not redelivered while the agent is alive.
+At each connection, the server sets all rows of the `(recipient, tenant)` that are `delivered` and not acked back to `pending`. It then wakes the relay, which pushes them again in the normal way. There are no special resync frames: after `welcome`, the client receives `push` frames, and they include the backlog that is not acked. A sweeper also delivers again each row that stays `delivered` longer than a time limit (60 s by default) after its last delivery. A fleet agent acks a work packet when the work ends, which can be after that limit. The heartbeat of the agent renews the lease of the rows that it works on, so the sweeper does not deliver them again while the agent is alive.
 
-**Backpressure:** each connection has a bounded push channel. When it fills, rows simply remain `pending` in the outbox and are delivered when the client catches up — nothing is dropped (unlike the accumulator endpoint).
+**Backpressure:** Each connection has a bounded push channel. When the channel is full, the rows stay `pending` in the outbox. The server delivers them when the client catches up. The server drops nothing, which is different from the accumulator endpoint.
 
-**Subscribers per recipient:** the [recipient table](#recipients-who-may-subscribe) gives the rule for each kind. `agent:<agent_id>` has one connection per `(recipient, tenant)`: a new connection takes over and the previous connection's channel closes. `exec_events:<execution_id>` and `ops_metrics:*` accept several connections, so two people, or two browser tabs, on one tenant can follow the same stream. For `exec_events` a row counts as delivered when at least one connected subscriber took it; a subscriber that connects later, or whose push channel is full at that moment, does not receive that row unless it is redelivered.
+**Subscribers per recipient:** The [recipient table](#recipients-who-may-subscribe) gives the rule for each kind. `agent:<agent_id>` has one connection for each `(recipient, tenant)`: a new connection takes over, and the channel of the old connection closes. `exec_events:<execution_id>` and `ops_metrics:*` accept more than one connection. Thus two persons, or two browser tabs, of one tenant can follow the same stream. For `exec_events`, a row is delivered when at least one connected subscriber received it. A subscriber that connects later, or whose push channel is full at that time, does not get that row unless the server delivers it again.
 
 ### Execution-Events Subscription
 
-Workflow execution events are delivered through this endpoint using the recipient convention:
+This endpoint delivers the events of a workflow execution to this recipient:
 
 ```
 exec_events:<execution_id>
 ```
 
-Flow (this is exactly what `cloacinactl execution events <id> --follow` does):
+`cloacinactl execution events <id> --follow` does these steps:
 
-1. `POST /v1/auth/ws-ticket` to mint a single-use ticket.
-2. Connect to `wss://host/v1/ws/delivery/exec_events%3A<execution_id>?token=<ticket>` (the `:` may be percent-encoded as `%3A`; both forms are accepted).
-3. Read `push` frames; base64-decode `payload_b64` into a JSON execution event.
-4. `ack` each frame by `id`.
+1. It sends `POST /v1/auth/ws-ticket` to get a single-use ticket.
+2. It connects to `wss://host/v1/ws/delivery/exec_events%3A<execution_id>?token=<ticket>`. The `:` can be percent-encoded as `%3A`. The server accepts the two forms.
+3. It reads the `push` frames, and decodes the base64 of `payload_b64` into a JSON execution event.
+4. It sends an `ack` for each frame, by `id`.
 
-The connection stays open after the execution completes; close it client-side when a terminal event is observed.
+The connection stays open after the execution ends. Close it on the client side when a terminal event arrives.
 
-Several clients of one tenant can follow the same execution at the same time. Each receives every event pushed while it is connected. One `ack` settles a row for all of them, and an ack of a row that another follower already acked is a no-op.
+More than one client of a tenant can follow the same execution at the same time. Each one receives each event that the server pushes while it is connected. One `ack` settles a row for all of them. An ack of a row that another follower acked has no effect.
 
 ---
 
 ## Message Schemas
 
-JSON Schema (draft 2020-12) for every message variant, served by this documentation site and checked into the repository under `docs/public/schemas/ws/`:
+This documentation site serves a JSON Schema (draft 2020-12) for each message variant. The repository has them in `docs/public/schemas/ws/`:
 
 | Schema | Covers |
 |---|---|
@@ -343,7 +337,7 @@ JSON Schema (draft 2020-12) for every message variant, served by this documentat
 | [`reactor-command.schema.json`](../../schemas/ws/reactor-command.schema.json) | `force_fire`, `fire_with`, `get_state`, `pause`, `resume` |
 | [`reactor-response.schema.json`](../../schemas/ws/reactor-response.schema.json) | `fired`, `state`, `paused`, `resumed`, `error` |
 
-Accumulator frames have no fixed schema — the payload is JSON matching the registered boundary type's shape, sent as a binary frame (the server converts to the internal bincode wire).
+Accumulator frames have no fixed schema. The payload is JSON in the shape of the registered boundary type, in a binary frame.
 
 ---
 
@@ -351,69 +345,61 @@ Accumulator frames have no fixed schema — the payload is JSON matching the reg
 
 ### Connection-Level Errors
 
-These occur during the HTTP upgrade phase (before WebSocket is established):
+These errors occur during the HTTP upgrade, before the WebSocket exists:
 
 | HTTP Status | JSON Body | Cause |
 |---|---|---|
-| `401` | `{"error": "missing auth token", "code": "unauthorized"}` | No token in header or query param |
-| `401` | `{"error": "invalid or revoked API key", "code": "unauthorized"}` | Token not found in DB |
-| `403` | `{"error": "not authorized for accumulator 'X'", "code": "endpoint_access_denied"}` | Valid key, wrong permissions |
-| `403` | `{"error": "not authorized for reactor 'X'", "code": "endpoint_access_denied"}` | Valid key, wrong permissions |
+| `401` | `{"error": "missing auth token", "code": "unauthorized"}` | No Bearer header and no `?token=` |
+| `401` | `{"error": "invalid bearer token", "code": "unauthorized"}` | The Bearer API key is not known or is revoked |
+| `401` | `{"error": "the API key has expired", "code": "key_expired"}` | The `expires_at` of the Bearer API key has passed |
+| `401` | `{"error": "invalid or expired WebSocket ticket", "code": "unauthorized"}` | The ticket is used, expired or not known |
+| `403` | `{"error": "insufficient permissions", "code": "insufficient_permissions"}` | The role of the key does not hold the permission of the route |
+| `403` | `{"error": "not authorized for accumulator 'X'", "code": "endpoint_access_denied"}` | The policy of the accumulator does not allow the key |
+| `403` | `{"error": "not authorized for reactor 'X'", "code": "endpoint_access_denied"}` | The policy of the reactor does not allow the key |
 | `403` | `{"error": "this key may not open this delivery recipient", "code": "recipient_access_denied"}` | Delivery endpoint: the key may not subscribe to the recipient (see the [recipient table](#recipients-who-may-subscribe)) |
 
 ### Message-Level Errors
 
-After the WebSocket connection is established:
+These errors occur after the WebSocket exists:
 
 | Endpoint | Error | Behavior |
 |---|---|---|
-| Accumulator | Name not registered | Close frame `4404` + connection closed |
-| Accumulator | Channel full | Message dropped silently (logged server-side) |
-| Reactor | Invalid JSON | Error response: `{"type": "error", "message": "invalid command: ..."}` |
-| Reactor | Unknown command variant | Error response with serde parse error |
-| Reactor | Operation denied | Error response, connection stays open |
+| Accumulator | Name not registered | Close frame `4404`, then the server closes the connection |
+| Accumulator | Text frame | The server ignores the frame and logs a warning |
+| Accumulator | Channel full | The server drops the message and logs a warning |
+| Reactor | JSON that is not valid, or an unknown command | Error response: `{"type": "error", "message": "invalid command: ..."}` |
+| Reactor | Role or policy refuses the command | Error response. The connection stays open. |
 | Reactor | No reactor handle | Error response: `{"type": "error", "message": "no reactor handle for 'X'"}` |
-| Delivery | Unparsable client frame | Close frame `4400` + connection closed |
-| Delivery | Unsupported `protocol_version` in `hello` | Close frame `4426` + connection closed |
+| Delivery | Client frame that cannot be parsed | Close frame `4400`, then the server closes the connection |
+| Delivery | `hello` with an unsupported `protocol_version` | Close frame `4426`, then the server closes the connection |
 
 ### Reconnection Strategies
 
-The server does not implement automatic reconnection. Clients should implement exponential backoff:
+The server does not connect again for the client. Use exponential backoff in the client:
 
-1. On close code `4404`: The accumulator/reactor is not loaded. Retry after verifying the graph is deployed via `GET /v1/health/accumulators`.
-2. On close code `1001`: Server is shutting down. Reconnect with backoff.
-3. On unexpected disconnection: Reconnect with exponential backoff (start 100ms, max 30s).
-4. On `401`/`403` during upgrade: Do not retry with the same token. Obtain a fresh ticket or verify key validity.
+1. If the close code is `4404`, the accumulator is not loaded. Make sure that the graph is loaded (`GET /v1/health/accumulators`), then connect again.
+2. If the connection closes for another reason, connect again with exponential backoff (start at 100 ms, use a maximum of 30 s).
+3. If the upgrade gets `401` or `403`, do not retry with the same credential. Get a new ticket, or make sure that the key is valid.
 
 ---
 
 ## Authentication
 
-### Bearer Token (Header)
+### API Key (Header)
 
-Pass the API key directly in the HTTP upgrade request:
+Send the API key in the HTTP upgrade request:
 
 ```
 Authorization: Bearer clk_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6
 ```
 
-Best for server-to-server communication where headers are fully controllable.
-
-### Query Parameter
-
-Pass the token as a URL query parameter:
-
-```
-ws://localhost:8080/v1/ws/accumulator/orderbook?token=clk_a1b2c3d4...
-```
-
-Required for browser WebSocket clients that cannot set custom headers. Note that the token will appear in server access logs and potentially in proxy logs.
+Use this method for server-to-server communication, where the client controls the headers.
 
 ### WebSocket Ticket Flow
 
-For enhanced security, exchange a long-lived API key for a short-lived, single-use ticket:
+A browser client cannot set a header, so it exchanges its API key for a short-lived, single-use ticket. Then the API key does not appear in a URL.
 
-**Step 1:** Request a ticket via REST (requires existing Bearer auth):
+**Step 1:** Get a ticket through REST. This request needs a Bearer API key:
 
 ```http
 POST /v1/auth/ws-ticket HTTP/1.1
@@ -429,7 +415,7 @@ Authorization: Bearer clk_a1b2c3d4...
 }
 ```
 
-**Step 2:** Use the ticket as the `?token=` parameter on WebSocket upgrade:
+**Step 2:** Give the ticket as the `?token=` parameter of the WebSocket upgrade:
 
 ```
 ws://localhost:8080/v1/ws/accumulator/orderbook?token=f47ac10b-58cc-4372-a567-0e02b2c3d479
@@ -437,55 +423,54 @@ ws://localhost:8080/v1/ws/accumulator/orderbook?token=f47ac10b-58cc-4372-a567-0e
 
 **Ticket properties:**
 
-- Single-use: consumed on first connection attempt
-- TTL: 60 seconds from issuance
-- Carries the same identity and permissions as the issuing key
-- UUID format (not prefixed with `clk_`)
+- Single use: the first upgrade that gives the ticket consumes it.
+- Time to live: 60 seconds from when the server issues it.
+- The server stores the ticket in its database. A ticket from one server replica works on each replica.
+- The ticket has the identity and the permissions of the key that got it.
+- The format is a UUID, with no `clk_` prefix.
 
-This flow avoids exposing long-lived API keys in URLs while still supporting browser clients.
+The ticket can appear in the access logs of the server and of a proxy. It is single use and expires after 60 seconds.
 
 ### Authorization Policies
 
-Each endpoint has an authorization policy configured at registration time:
+Each accumulator and reactor endpoint gets an authorization policy at its registration:
 
-- **allow_all_authenticated:** Any valid API key can connect (single-tenant default)
-- **Tenant-scoped:** Only keys belonging to specific tenants are authorized
-- **Explicit key lists:** Only specific API key IDs are authorized (accumulators use `allowed_producers`, reactors use `allowed_operators`)
-- **Admin keys:** Always authorized regardless of policy (god mode)
+- **`allow_all_authenticated`:** Each valid key can connect (the single-tenant default).
+- **Tenant scope (`allowed_tenants`):** Only keys of the named tenants can connect.
+- **Lists of keys:** Only the named API key IDs can connect (`allowed_producers` for an accumulator, `allowed_operators` for a reactor).
+- **Platform admin keys:** A policy always allows a platform admin key.
 
-Reactor endpoints additionally support **per-key operation restrictions** -- a key may be authorized to connect but limited to a subset of commands (e.g., `get_state` only).
+A reactor policy can also limit a key to some operations (`operation_permissions`). Such a key can connect, but it can send only the permitted commands (for example only `get_state`).
 
 ---
 
 ## Rate Limiting
 
-Rate limiting is **not currently enforced at the WebSocket layer**. The server accepts messages as fast as the client can send them, subject to:
+The WebSocket endpoints have **no** rate limit. The server accepts messages as fast as the client sends them. These limits apply:
 
-- **Channel backpressure:** Each accumulator has a bounded channel (configured at graph registration). When the channel is full, messages are dropped. This acts as implicit rate limiting.
+- **Channel backpressure:** Each accumulator has a bounded channel. When the channel is full, the server drops messages.
 - **TCP flow control:** Standard TCP backpressure applies if the server cannot process frames fast enough.
 
-Clients sending faster than the graph can execute will experience silent message loss (accumulator) or increased latency (reactor commands queue in the channel).
-
-The `ApiError::too_many_requests` constructor exists in the error module, indicating rate limiting may be added in future versions at the HTTP upgrade layer.
-
-Until native rate limiting is implemented, use a reverse proxy (nginx, envoy) to enforce connection and message rate limits on WebSocket endpoints.
+If a client sends faster than the graph can run, accumulator messages are lost, and reactor commands wait longer. To limit connections and message rates, put a reverse proxy (for example nginx or Envoy) in front of the WebSocket endpoints.
 
 ---
 
 ## Example Client Code
 
+The examples read a ticket from the `TICKET` environment variable. Get it from `POST /v1/auth/ws-ticket` before each connection.
+
 ### Rust (tokio-tungstenite)
 
 ```rust
-use futures_util::{SinkExt, StreamExt};
+use futures_util::SinkExt;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let token = std::env::var("TOKEN")?;
+    let ticket = std::env::var("TICKET")?;
     let url = format!(
         "ws://localhost:8080/v1/ws/accumulator/orderbook?token={}",
-        token
+        ticket
     );
 
     let (mut ws, _response) = connect_async(&url).await?;
@@ -503,7 +488,7 @@ async fn main() -> anyhow::Result<()> {
 }
 ```
 
-### Rust -- Reactor Commands
+### Rust: Reactor Commands
 
 ```rust
 use futures_util::{SinkExt, StreamExt};
@@ -511,17 +496,17 @@ use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let token = std::env::var("TOKEN")?;
+    let ticket = std::env::var("TICKET")?;
     let url = format!(
         "ws://localhost:8080/v1/ws/reactor/price_signal?token={}",
-        token
+        ticket
     );
 
     let (mut ws, _) = connect_async(&url).await?;
 
     // Send a GetState command
     let cmd = serde_json::json!({"command": "get_state"});
-    ws.send(Message::Text(cmd.to_string())).await?;
+    ws.send(Message::Text(cmd.to_string().into())).await?;
 
     // Read the response
     if let Some(Ok(Message::Text(resp))) = ws.next().await {
@@ -531,7 +516,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Force fire
     let cmd = serde_json::json!({"command": "force_fire"});
-    ws.send(Message::Text(cmd.to_string())).await?;
+    ws.send(Message::Text(cmd.to_string().into())).await?;
 
     if let Some(Ok(Message::Text(resp))) = ws.next().await {
         println!("Response: {}", resp);
@@ -551,8 +536,8 @@ import os
 import websockets
 
 async def send_events():
-    token = os.environ["TOKEN"]
-    uri = f"ws://localhost:8080/v1/ws/accumulator/orderbook?token={token}"
+    ticket = os.environ["TICKET"]
+    uri = f"ws://localhost:8080/v1/ws/accumulator/orderbook?token={ticket}"
 
     async with websockets.connect(uri) as ws:
         # Send events as binary frames (JSON bytes)
@@ -566,7 +551,7 @@ async def send_events():
 asyncio.run(send_events())
 ```
 
-### Python -- Reactor Commands
+### Python: Reactor Commands
 
 ```python
 import asyncio
@@ -575,8 +560,8 @@ import os
 import websockets
 
 async def reactor_control():
-    token = os.environ["TOKEN"]
-    uri = f"ws://localhost:8080/v1/ws/reactor/price_signal?token={token}"
+    ticket = os.environ["TICKET"]
+    uri = f"ws://localhost:8080/v1/ws/reactor/price_signal?token={ticket}"
 
     async with websockets.connect(uri) as ws:
         # Get current state
@@ -604,15 +589,15 @@ asyncio.run(reactor_control())
 
 ### websocat (CLI testing)
 
-[websocat](https://github.com/vi/websocat) is useful for interactive testing:
+Use [websocat](https://github.com/vi/websocat) for interactive tests. The accumulator endpoint needs binary frames, so give `--binary` there:
 
 ```bash
-# Connect to accumulator and send a JSON event
+# Connect to an accumulator and send a JSON event as a binary frame
 echo '{"best_bid": 100.10, "best_ask": 100.15}' | \
-  websocat "ws://localhost:8080/v1/ws/accumulator/orderbook?token=${TOKEN}"
+  websocat --binary "ws://localhost:8080/v1/ws/accumulator/orderbook?token=${TICKET}"
 
-# Interactive reactor session
-websocat "ws://localhost:8080/v1/ws/reactor/price_signal?token=${TOKEN}"
+# Interactive reactor session (text frames)
+websocat "ws://localhost:8080/v1/ws/reactor/price_signal?token=${TICKET}"
 # Then type commands:
 # {"command": "get_state"}
 # {"command": "force_fire"}
@@ -626,9 +611,9 @@ websocat "ws://localhost:8080/v1/ws/reactor/price_signal?token=${TOKEN}"
 
 | Aspect | Accumulator | Reactor |
 |---|---|---|
-| Direction | Client -> Server (unidirectional) | Bidirectional (command/response) |
-| Client frame type | Binary (`0x82`) or Text (`0x81`) | Text (`0x81`) only |
+| Direction | Client to server only | Both directions (command and response) |
+| Client frame type | Binary (`0x82`) only; the server ignores text | Text (`0x81`) only |
 | Client payload | JSON boundary data in a binary frame | JSON `ReactorCommand` |
-| Server responses | None (close frame on error only) | JSON `ReactorResponse` per command |
-| Multiplexing | Broadcast to all accumulators with same name | Single reactor per name |
-| Masking | Required (RFC 6455) | Required (RFC 6455) |
+| Server responses | None (a close frame on an error only) | One JSON `ReactorResponse` for each command |
+| Multiplexing | Sent to all accumulators with the same name in the tenant | One reactor for each name |
+| Masking | Necessary (RFC 6455) | Necessary (RFC 6455) |

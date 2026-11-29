@@ -5,75 +5,85 @@ sidebar:
   order: 50
 ---
 
-This guide explains how to tune Cloacina's configuration for different workload profiles. All values referenced here come from `DefaultRunnerConfig` and the scheduler internals -- nothing is fabricated.
+This page tells you how to tune the configuration of the runner
+(`DefaultRunnerConfig`) for different kinds of work. The defaults on this
+page come from `DefaultRunnerConfig` and the scheduler code.
 
-## 1. Concurrency Tuning
+`DefaultRunnerConfig::builder()...build()` returns a `Result`. The build
+fails if a value is out of bounds: `max_concurrent_tasks` or `db_pool_size` is
+0, `scheduler_poll_interval` is below 10 ms, `stale_claim_threshold` is not
+greater than `heartbeat_interval`, or `cron_max_catchup_executions` is above
+1000. The examples use `?`.
 
-The `max_concurrent_tasks` setting (default: **4**) controls how many tasks can execute simultaneously across all active workflows. This is the single most impactful knob for throughput.
+## 1. Concurrency
 
-### How to size based on workload
+The `max_concurrent_tasks` setting (default **4**) sets how many tasks can run
+at the same time, across all active executions. For throughput, this is the
+most important setting.
 
-| Workload Type | Recommended Setting | Rationale |
+### Size it for your work
+
+| Kind of work | Value to start with | Reason |
 |--------------|---------------------|-----------|
-| CPU-bound (ML inference, image processing) | CPU cores | Exceeding core count causes context switching without gain |
-| IO-bound (API calls, DB queries, file reads) | CPU cores x 2 | Tasks spend most time waiting, so oversubscription is beneficial |
-| Mixed | CPU cores x 1.5 | Balance between CPU saturation and IO wait utilization |
+| CPU-bound (ML inference, image processing) | number of CPU cores | More tasks than cores only adds context switches |
+| IO-bound (API calls, database queries, file reads) | CPU cores × 2 | Tasks wait most of the time, so more tasks than cores help |
+| Mixed | CPU cores × 1.5 | A balance between CPU use and IO wait |
 
-### Slot management and deferred tasks
+### Slots and waiting tasks
 
-The executor uses a semaphore-based slot system. When a task completes (success or failure), its slot is released immediately. Tasks in `Ready` state wait for available slots before dispatching. The scheduler pushes tasks via the dispatcher as soon as dependencies are satisfied and a slot is available.
+The executor uses a semaphore of slots. When a task ends (success or
+failure), it releases its slot at once. A task in the `Ready` state waits for
+a free slot before the dispatcher sends it. The scheduler sends a task through
+the dispatcher when its dependencies are complete and a slot is free.
 
-Key insight: if you have workflows with sequential task chains (A -> B -> C), a single workflow only occupies one slot at a time. Concurrency helps when you run many workflows simultaneously or when workflows have parallel fan-out stages.
+An execution with a chain of tasks (A → B → C) uses only one slot at a time.
+More concurrency helps when many executions run at the same time, or when a
+workflow has parallel stages.
 
-### Practical example
+### Example
 
 ```rust
-use std::time::Duration;
 use cloacina::runner::DefaultRunnerConfig;
 
-// For an 8-core machine running IO-bound tasks:
+// An 8-core machine with IO-bound tasks:
 let config = DefaultRunnerConfig::builder()
-    .max_concurrent_tasks(16)  // 8 cores x 2
-    .build();
+    .max_concurrent_tasks(16)  // 8 cores × 2
+    .build()?;
 
-// For an 8-core machine running CPU-bound tasks:
+// An 8-core machine with CPU-bound tasks:
 let config = DefaultRunnerConfig::builder()
-    .max_concurrent_tasks(8)   // match core count
-    .build();
+    .max_concurrent_tasks(8)   // the number of cores
+    .build()?;
 ```
 
-### Observed scaling behavior
+## 2. Scheduler
 
-From the performance test suite (SQLite backend):
+The `scheduler_poll_interval` (default **100 ms**) sets how often the
+scheduler loop looks at the active executions, checks which tasks are ready,
+and sends ready tasks to the executors. The lowest value is 10 ms.
 
-- Near-linear scaling up to 8 workers with ~89% efficiency
-- 16.6x throughput improvement at 32x concurrency increase (diminishing returns)
-- Performance degradation at 64 workers due to database contention
-- Optimal efficiency in the 4-8 range for SQLite; higher for PostgreSQL
+### Latency against CPU
 
-## 2. Scheduler Optimization
-
-The `scheduler_poll_interval` (default: **100ms**) controls how frequently the scheduler loop checks for active pipelines, evaluates task readiness, and dispatches ready tasks to executors.
-
-### The latency vs CPU tradeoff
-
-| Interval | Use Case | Tradeoff |
+| Interval | Use | Effect |
 |----------|----------|----------|
-| 10-50ms | Real-time/interactive workflows | Lower latency, higher CPU and DB query load |
-| 100ms (default) | General purpose | Good balance for most workloads |
-| 250-500ms | Batch processing, low-priority jobs | Minimal overhead, higher scheduling latency |
-| 1000ms+ | Background maintenance workflows | Very low overhead, seconds of scheduling delay |
+| 10-50 ms | Real-time or interactive workflows | Lower latency, more CPU and more database queries |
+| 100 ms (default) | General use | A good balance for most work |
+| 250-500 ms | Batch work, tasks of low priority | Less overhead, more scheduling latency |
+| 1000 ms or more | Background maintenance workflows | Very low overhead, seconds of scheduling delay |
 
-### What happens each poll cycle
+### What one poll does
 
-Each scheduler tick:
-1. Queries for all active pipeline executions
-2. Batch-loads pending tasks across all active pipelines
-3. Groups tasks by pipeline and evaluates trigger rules
-4. Marks tasks as Ready when dependencies are satisfied
-5. Dispatches all Ready tasks to executors via the dispatcher
+At each tick, the scheduler:
 
-The scheduler implements exponential backoff on errors (up to 30 seconds max) with a circuit-breaker pattern that logs a warning after 5 consecutive failures.
+1. Reads all active executions.
+2. Loads the pending tasks of all active executions in one batch.
+3. Groups the tasks by execution and checks the trigger rules.
+4. Sets a task to `Ready` when its dependencies are complete.
+5. Sends all `Ready` tasks to the executors through the dispatcher.
+
+On an error, the scheduler waits longer before the next try (exponential
+backoff, at most 30 seconds). After 5 errors in a row it logs a warning
+(circuit-breaker).
 
 ### Configuration
 
@@ -81,46 +91,47 @@ The scheduler implements exponential backoff on errors (up to 30 seconds max) wi
 use std::time::Duration;
 use cloacina::runner::DefaultRunnerConfig;
 
-// Low-latency: check every 50ms
+// Low latency: check every 50 ms
 let config = DefaultRunnerConfig::builder()
     .scheduler_poll_interval(Duration::from_millis(50))
-    .build();
+    .build()?;
 
-// Batch processing: check every 500ms
+// Batch work: check every 500 ms
 let config = DefaultRunnerConfig::builder()
     .scheduler_poll_interval(Duration::from_millis(500))
-    .build();
+    .build()?;
 ```
 
-### Impact on database query frequency
+### Database queries per poll
 
-At 100ms poll interval with N active pipelines, expect roughly 10 query batches per second. Each batch involves:
-- 1 query for active executions
-- 1 batch query for pending tasks across all pipelines
-- N completion checks (one per pipeline)
-- Variable Ready-task dispatch queries
+At an interval of 100 ms, the scheduler runs about 10 query batches each
+second. With N active executions, each batch has:
 
-Increasing the interval proportionally reduces this load.
+- 1 query for the active executions;
+- 1 batch query for the pending tasks of all executions;
+- N completion checks (one for each execution);
+- some queries to dispatch `Ready` tasks.
 
-## 3. Database Performance
+A longer interval gives fewer queries in the same proportion.
 
-### Pool sizing
+## 3. Database
 
-The `db_pool_size` (default: **10**) controls the number of connections in the pool. Size this based on:
+### Pool size
+
+The `db_pool_size` (default **10**) sets the number of connections in the
+pool. Use this rule:
 
 ```
 db_pool_size >= max_concurrent_tasks + background_services + headroom
 ```
 
-Background services that consume connections:
-- Scheduler loop: 1-2 connections per tick
-- Cron scheduler: 1 connection per poll
-- Registry reconciler: 1 connection per reconcile cycle
-- Stale claim sweeper: 1 connection per sweep
-- Stale-claim sweeper (sole task-recovery path post-T-0502): 1 connection per sweep
-- Cron recovery service: 1 connection during cron recovery cycles
+These background services use connections:
 
-A practical formula:
+- the scheduler loop;
+- the cron scheduler;
+- the registry reconciler;
+- the stale claim sweeper (the only path that recovers tasks);
+- the cron recovery service.
 
 ```rust
 use cloacina::runner::DefaultRunnerConfig;
@@ -128,66 +139,70 @@ use cloacina::runner::DefaultRunnerConfig;
 // For 16 concurrent tasks:
 let config = DefaultRunnerConfig::builder()
     .max_concurrent_tasks(16)
-    .db_pool_size(25)  // 16 tasks + 5 background + 4 headroom
-    .build();
+    .db_pool_size(25)  // 16 tasks + 5 background services + 4 headroom
+    .build()?;
 ```
 
-### PostgreSQL vs SQLite performance
+### PostgreSQL and SQLite
 
-| Characteristic | SQLite | PostgreSQL |
+| Property | SQLite | PostgreSQL |
 |---------------|--------|------------|
-| Concurrent writes | Serialized (single-writer lock) | MVCC (multiple concurrent writers) |
-| Optimal concurrency | 4-8 workers | 16-64 workers |
-| Connection overhead | Minimal (file-based) | Per-connection memory (~5-10MB) |
-| Network latency | None (in-process) | Present (even on localhost) |
-| WAL mode | Enabled automatically on every connection | N/A (uses MVCC) |
-| Best for | Development, single-node, low concurrency | Production, multi-node, high concurrency |
+| Concurrent writes | One writer at a time (a lock) | Many writers at the same time (MVCC) |
+| Network latency | None (in the process) | Yes (also on localhost) |
+| WAL mode | On for each connection | Not applicable (MVCC) |
+| Best for | Development, one node, low concurrency | Production, many nodes, high concurrency |
 
-### SQLite WAL configuration
+### SQLite WAL
 
-No URL parameters are needed (or interpreted): Cloacina sets
-`PRAGMA journal_mode=WAL` and `PRAGMA busy_timeout=30000` on every SQLite
-connection automatically (`crates/cloacina/src/database/connection/mod.rs`).
+Cloacina sets `PRAGMA journal_mode=WAL` and `PRAGMA busy_timeout=30000` on
+each SQLite connection. You give no URL parameter, and Cloacina reads none:
 
 ```
 sqlite:///path/to/cloacina.db
 ```
 
-WAL mode allows concurrent readers during writes. The busy timeout (30s) prevents immediate `SQLITE_BUSY` errors under contention.
+In WAL mode, readers can read while a writer writes. The busy timeout (30
+seconds) prevents an immediate `SQLITE_BUSY` error when connections compete.
 
-### Connection pool behavior
+### The connection pool
 
-The pool uses deadpool with the following behavior:
-- Connections are created lazily up to `db_pool_size`
-- Idle connections are reused (no connection-per-query overhead)
-- Pool exhaustion blocks the caller until a connection is returned
-- PostgreSQL connections support schema-based isolation (`SET search_path`)
+The pool is a `deadpool` pool:
 
-If you see pool exhaustion warnings in logs, increase `db_pool_size` or reduce `max_concurrent_tasks`.
+- It makes connections when it needs them, up to `db_pool_size`.
+- It uses idle connections again, so a query does not open a new connection.
+- When the pool has no free connection, the caller waits until a connection
+  comes back.
+- On PostgreSQL, each connection runs `SET search_path` (and `SET ROLE` for a
+  tenant pool) when the pool gives it out.
 
-## 4. Timeout Configuration
+If the log shows warnings that the pool is exhausted, increase `db_pool_size`
+or decrease `max_concurrent_tasks`.
 
-### Task timeout
+## 4. Time limits
 
-The `task_timeout` (default: **300 seconds / 5 minutes**) is the maximum wall-clock time for a single task execution. If exceeded, the task is marked as failed and eligible for retry according to its retry policy.
+### Time limit of a task
+
+The `task_timeout` (default **300 seconds**, 5 minutes) is the longest time
+that one task can run. If a task runs longer, the runner sets it to failed.
+The retry policy of the task then decides if it runs again.
 
 ```rust
 use std::time::Duration;
 use cloacina::runner::DefaultRunnerConfig;
 
-// Short timeout for fast tasks (API calls)
+// A short limit for fast tasks (API calls)
 let config = DefaultRunnerConfig::builder()
     .task_timeout(Duration::from_secs(30))
-    .build();
+    .build()?;
 
-// Long timeout for ML training tasks
+// A long limit for ML training tasks
 let config = DefaultRunnerConfig::builder()
     .task_timeout(Duration::from_secs(1800))  // 30 minutes
-    .build();
+    .build()?;
 ```
 
-One task can set a time limit of its own, which replaces `task_timeout` for
-that task:
+A task can set its own time limit. For that task, it replaces
+`task_timeout`:
 
 ```rust
 #[task(timeout_seconds = 1800)] // 30 minutes for this task only
@@ -198,149 +213,171 @@ async fn train_model(context: &mut Context<Value>) -> Result<(), TaskError> {
 ```
 
 In Python: `@cloaca.task(timeout_seconds=1800)`. On an
-[execution-agent fleet](../../../explanation/service/execution-agent-fleet/#time-limits-and-retries)
-the limit of a task that sets none is the server's `--fleet-task-timeout-s`
-(default 300), and `--fleet-task-timeout-max-s` caps every task.
+[agent fleet](../../../explanation/service/execution-agent-fleet/#time-limits-and-retries),
+a task that sets no limit gets the server's `--fleet-task-timeout-s`
+(default 300). `--fleet-task-timeout-max-s` is the highest limit that a task
+can get.
 
-### Pipeline timeout
+### Time limit of an execution
 
-The `workflow_timeout` (default: **Some(3600 seconds / 1 hour)**) is the maximum time for an entire workflow execution from start to finish. Set to `None` to disable.
+The `workflow_timeout` (default **`Some(3600 seconds)`**, 1 hour) is the
+longest time of one execution, from start to end. Set it to `None` for no
+limit.
 
 ```rust
 use std::time::Duration;
 use cloacina::runner::DefaultRunnerConfig;
 
-// Strict pipeline timeout for SLA-bound workflows
+// A strict limit for workflows with a service level agreement
 let config = DefaultRunnerConfig::builder()
-    .workflow_timeout(Some(Duration::from_secs(600)))  // 10 minutes total
-    .build();
+    .workflow_timeout(Some(Duration::from_secs(600)))  // 10 minutes in total
+    .build()?;
 
-// No pipeline timeout (tasks still have individual timeouts)
+// No limit for the execution (each task still has its own limit)
 let config = DefaultRunnerConfig::builder()
     .workflow_timeout(None)
-    .build();
+    .build()?;
 ```
 
-### Interaction with retries
+### Time limits and retries
 
-When a task times out:
-1. The task is marked as Failed
-2. If the retry policy allows (attempt < max_attempts), it transitions back to Ready with an exponential backoff delay (`retry_at` timestamp)
-3. The scheduler picks it up on the next poll after `retry_at` passes
-4. Each retry attempt counts toward the pipeline timeout
+When a task passes its time limit:
 
-If `workflow_timeout` expires while a task is waiting for retry, the entire pipeline is failed. Size your pipeline timeout to accommodate worst-case retry scenarios:
+1. The runner sets the task to `Failed`.
+2. If the retry policy allows it (attempt < max_attempts), the task goes back
+   to `Ready` with an exponential backoff delay (the `retry_at` timestamp).
+3. The scheduler takes the task at the first poll after `retry_at`.
+4. Each retry counts toward the time limit of the execution.
+
+If `workflow_timeout` expires while a task waits for a retry, the execution
+fails. Make the limit of the execution large enough for the worst case of
+retries:
 
 ```
 workflow_timeout >= (task_timeout * max_attempts * num_sequential_tasks) + scheduling_overhead
 ```
 
-## 5. Cron Scheduling Performance
+## 5. Cron schedules
 
 ### Poll interval
 
-The `cron_poll_interval` (default: **30 seconds**) controls how often the cron scheduler evaluates all registered schedules and launches due executions.
+The `cron_poll_interval` (default **30 seconds**) sets how often the cron
+scheduler checks all registered schedules and starts the executions that are
+due.
 
 ```rust
 use std::time::Duration;
 use cloacina::runner::DefaultRunnerConfig;
 
-// Sub-minute precision needed
+// For schedules that need precision below one minute
 let config = DefaultRunnerConfig::builder()
     .cron_poll_interval(Duration::from_secs(10))
-    .build();
+    .build()?;
 
-// Only hourly schedules, minimize DB load
+// Only hourly schedules: fewer database queries
 let config = DefaultRunnerConfig::builder()
     .cron_poll_interval(Duration::from_secs(60))
-    .build();
+    .build()?;
 ```
 
-### Catchup execution limits
+### Catch-up
 
-Catch-up applies to schedules with the `run_all` policy only; the default policy, `skip`, runs once after downtime. A `run_all` schedule runs each missed fire time, oldest first, one run at a time, so downtime does not start a storm: a schedule that runs every minute has 1,440 fire times to work through after 24 hours, and it runs them one after another.
+Catch-up applies only to schedules with the `run_all` policy. With the
+default policy, `skip`, a schedule runs one time after downtime. A `run_all`
+schedule runs each fire time that it missed, the oldest first, one execution
+at a time, so downtime does not start a storm. For example, a schedule that
+runs every minute has 1,440 fire times after 24 hours of downtime. It runs
+them one after the other.
 
-`cron_max_catchup_executions` (default: **100**) is how many missed fire times the scheduler takes from the cron expression in one pass. It is a batch size. It does not cap the catch-up and it does not drop fire times: the ones beyond it stay due.
+`cron_max_catchup_executions` (default **100**, at most 1000) is the number of
+missed fire times that the scheduler takes from the cron expression in one
+pass. It is a batch size. It does not limit the catch-up, and it drops no
+fire time: the fire times after the batch stay due.
 
 ```rust
-use std::time::Duration;
 use cloacina::runner::DefaultRunnerConfig;
 
 let config = DefaultRunnerConfig::builder()
     .cron_max_catchup_executions(20)
-    .build();
+    .build()?;
 ```
 
-To not catch up at all, use the `skip` policy on the schedule.
+For no catch-up, use the `skip` policy on the schedule.
 
-### Cron recovery settings
+### Cron recovery
 
-The cron recovery system detects and re-runs lost executions:
+Cron recovery finds lost executions and runs them again:
 
 | Parameter | Default | Purpose |
 |-----------|---------|---------|
-| `cron_enable_recovery` | `true` | Enable/disable recovery entirely |
-| `cron_recovery_interval` | 300s (5 min) | How often to scan for lost executions |
-| `cron_lost_threshold_minutes` | 10 | Minutes before an execution is considered lost |
-| `cron_max_recovery_age` | 86400s (24h) | Ignore executions older than this |
-| `cron_max_recovery_attempts` | 3 | Give up after this many recovery retries |
+| `cron_enable_recovery` | `true` | Turns recovery on or off |
+| `cron_recovery_interval` | 300 s (5 min) | How often recovery looks for lost executions |
+| `cron_lost_threshold_minutes` | 10 | Minutes before recovery treats an execution as lost |
+| `cron_max_recovery_age` | 86400 s (24 h) | Recovery ignores executions older than this |
+| `cron_max_recovery_attempts` | 3 | Recovery stops after this number of tries |
 
-For high-frequency schedules (every minute or less), ensure `cron_lost_threshold_minutes` is larger than the expected execution duration to avoid false positives.
+For schedules that fire every minute or more often, set
+`cron_lost_threshold_minutes` above the expected duration of an execution.
+Otherwise recovery can treat a running execution as lost.
 
-### Database impact of high-frequency schedules
+### Database load of frequent schedules
 
-Each cron poll:
-- Queries all registered schedules
-- Checks last execution time for each
-- Creates new workflow executions for due schedules
-- Writes catchup records if behind
+At each poll, the cron scheduler:
 
-With 100 registered schedules at 30-second poll interval, expect ~3-4 queries per second. Scale `db_pool_size` accordingly.
+- reads all registered schedules;
+- checks the last execution time of each;
+- creates new executions for the schedules that are due;
+- writes catch-up records when it is behind.
 
-## 6. Registry and Reconciler
+Increase `db_pool_size` for many schedules.
 
-### Reconciliation interval
+## 6. Registry and reconciler
 
-The `registry_reconcile_interval` (default: **5 seconds**) controls how often the reconciler scans for new or updated workflow packages.
+### Reconcile interval
+
+The `registry_reconcile_interval` (default **5 seconds**) sets how often the
+reconciler looks for new or changed packages.
 
 ```rust
 use std::time::Duration;
 use cloacina::runner::DefaultRunnerConfig;
 
-// Faster hot-reload during development
+// Development: a short interval to load new packages quickly
 let config = DefaultRunnerConfig::builder()
     .registry_reconcile_interval(Duration::from_secs(10))
-    .build();
+    .build()?;
 
-// Production: packages change infrequently
+// Production: packages do not change often
 let config = DefaultRunnerConfig::builder()
     .registry_reconcile_interval(Duration::from_secs(300))  // 5 minutes
-    .build();
+    .build()?;
 ```
 
-### Startup reconciliation
+### Reconcile at start
 
-The `registry_enable_startup_reconciliation` (default: **true**) causes the runner to scan and load all packages on startup before accepting work. This ensures all workflows are available immediately but adds startup time proportional to the number of packages.
+With `registry_enable_startup_reconciliation` (default **true**), the runner
+loads all packages at start. All workflows are then available at once, but
+the start takes longer when there are many packages.
 
-To reduce startup time in environments where packages are loaded lazily:
+To make the start shorter:
 
 ```rust
 use cloacina::runner::DefaultRunnerConfig;
 
 let config = DefaultRunnerConfig::builder()
     .registry_enable_startup_reconciliation(false)
-    .build();
+    .build()?;
 ```
 
-### Storage backend performance
+### Storage backend
 
-| Backend | Read Perf | Write Perf | Best For |
-|---------|-----------|------------|----------|
-| `"filesystem"` (default) | Fast (direct I/O) | Fast (file write) | Single-node, simple deployments |
-| `"sqlite"` | Fast (indexed) | Moderate (WAL writes) | Single-node with transactional guarantees |
-| `"postgres"` | Moderate (network) | Moderate (network) | Multi-node shared registry |
+| `registry_storage_backend` | Where the runner keeps package archives |
+|---------|-----------|
+| `"filesystem"` (default) | In `registry_storage_path`, or in the folder `cloacina_registry` of the system temporary folder when no path is set |
+| `"database"` (also `"sqlite"` or `"postgres"`) | In the database of the runner |
 
-For filesystem storage, set `registry_storage_path` to a fast local disk (SSD/NVMe), not a network mount:
+For `filesystem`, set `registry_storage_path` to a fast local disk (SSD or
+NVMe), not a network mount. The default path is in the temporary folder.
 
 ```rust
 use std::path::PathBuf;
@@ -349,42 +386,47 @@ use cloacina::runner::DefaultRunnerConfig;
 let config = DefaultRunnerConfig::builder()
     .registry_storage_backend("filesystem")
     .registry_storage_path(Some(PathBuf::from("/var/lib/cloacina/registry")))
-    .build();
+    .build()?;
 ```
 
-## 7. Computation Graph Performance
+## 7. Computation graphs
 
-Computation graphs run as long-lived event-driven pipelines separate from the workflow scheduler. Their performance characteristics differ from request-response workflows. Workflows are batch-oriented with database-backed state; computation graphs are streaming with in-memory state. Workflow tuning focuses on database throughput; CG tuning focuses on channel capacity and reactor latency.
+A computation graph runs for a long time and reacts to events. It runs apart
+from the workflow scheduler. A workflow keeps its state in the database. A
+graph keeps its state in memory. To tune workflows, you tune database
+throughput. To tune graphs, you tune channel capacity and reactor latency.
 
-### Boundary channel capacity
+### Channel capacity
 
-The boundary channel between accumulators and the reactor defaults to **256 slots** (set in the Graph Scheduler's `load_graph` method). The merge channel within each accumulator defaults to **1024 slots** (`AccumulatorRuntimeConfig::default()`).
+The boundary channel between the accumulators and the reactor has **256
+slots** (set in `load_graph` of the graph scheduler). The merge channel in
+each accumulator has **1024 slots** by default
+(`AccumulatorRuntimeConfig::default()`).
 
-If accumulators produce data faster than the reactor processes it, the channel fills and backpressure slows the producers. Signs of channel saturation:
-- Accumulator health transitioning to Disconnected
-- Increasing memory usage under sustained load
-- Events arriving late at the reactor
+If the accumulators make data faster than the reactor can use it, the channel
+fills and backpressure slows the producers.
 
-To handle high-throughput sources, increase `merge_channel_capacity`:
+For sources with high throughput, increase `merge_channel_capacity`:
 
 ```rust
 use cloacina::computation_graph::accumulator::AccumulatorRuntimeConfig;
 
 let config = AccumulatorRuntimeConfig {
-    merge_channel_capacity: 4096,  // 4x default for high-volume sources
+    merge_channel_capacity: 4096,  // 4 × the default, for sources with high volume
 };
 ```
 
-### Batch accumulator tuning
+### Batch accumulators
 
-Batch accumulators buffer events and flush on signal, timer, or size threshold:
+A batch accumulator keeps events in a buffer and flushes them on a signal, on
+a timer or at a size:
 
-| Parameter | Default | Impact |
+| Parameter | Default | Effect |
 |-----------|---------|--------|
-| `flush_interval` | None | Timer-based flush (e.g., every 100ms) |
-| `max_buffer_size` | None | Size-triggered flush (e.g., every 1000 events) |
+| `flush_interval` | None | Flush on a timer (for example every 100 ms) |
+| `max_buffer_size` | None | Flush at a size (for example every 1000 events) |
 
-For high-throughput streams, set both to bound memory and latency:
+For streams with high throughput, set both to limit memory and latency:
 
 ```rust
 use std::time::Duration;
@@ -396,74 +438,92 @@ let config = BatchAccumulatorConfig {
 };
 ```
 
-### Reactor execution strategy
+### Input strategy of the reactor
 
-The `InputStrategy` affects how the reactor processes boundaries:
+The `InputStrategy` sets how the reactor uses boundaries:
 
-- **Latest**: One slot per source, overwritten on each update. Fires with the freshest data. Best for real-time dashboards where only the latest value matters.
-- **Sequential**: Boundaries preserved in order, one execution per boundary. Best for event sourcing where every boundary must be processed.
+- **Latest**: one slot for each source. Each update writes over the slot. The
+  reactor fires with the newest data. Use it for a real-time dashboard where
+  only the newest value is important.
+- **Sequential**: the reactor keeps the boundaries in order, and runs one
+  traversal for each boundary. Use it for event sourcing, where each boundary
+  must have a traversal.
 
-`Latest` is more performant under high load because it coalesces rapid updates. `Sequential` guarantees no boundary is skipped but can fall behind if the graph function is slower than the incoming rate.
+Under high load, `Latest` is faster because it joins rapid updates.
+`Sequential` skips no boundary, but it falls behind if the graph function is
+slower than the rate of input.
 
-### Graph compilation overhead
+### Graph compilation
 
-Graph compilation (converting the DSL into a `CompiledGraphFn`) is a one-time cost at load time. The compiled function is a simple closure over the input cache -- there is no per-execution compilation overhead. For packaged graphs, compilation happens during reconciliation, not at runtime.
+The runner compiles a graph (from the DSL into a `CompiledGraphFn`) one time,
+when it loads the graph. The compiled function is a closure over the input
+cache. A traversal does not compile again. For a packaged graph, the
+compilation occurs during reconciliation.
 
-### Reactor health polling
+### Health polls of the reactor
 
-The reactor polls accumulator health every **100ms** during startup gating (waiting for all accumulators to become Live). After going Live, the degraded-mode monitor polls every **1 second** to detect disconnected accumulators. These intervals are not configurable but have negligible overhead.
+At start, the reactor checks the health of the accumulators every **100 ms**
+until all accumulators are `Live`. After that, a monitor checks every
+**1 second** for disconnected accumulators. You cannot change these
+intervals.
 
-## 8. Monitoring Performance
+## 8. Monitoring
 
-### Key metrics to watch
+### Metrics to watch
 
-Cloacina emits the following metrics via the `metrics` crate:
+Cloacina writes these metrics through the `metrics` crate:
 
 | Metric | Type | Labels | What it tells you |
 |--------|------|--------|-------------------|
-| `cloacina_tasks_total` | Counter | `status`, `reason`, `workflow`, `tenant` | Task completion rates |
-| `cloacina_workflows_total` | Counter | `status`, `reason`, `workflow`, `tenant` | Workflow completion rates |
-| `cloacina_waiting_tasks` | Gauge | `tenant`, `pool`, `priority` | Tasks that are ready and wait for capacity (an agent or an executor slot) |
+| `cloacina_tasks_total` | Counter | `status`, `reason`, `workflow`, `tenant` | The rate of finished tasks |
+| `cloacina_workflows_total` | Counter | `status`, `reason`, `workflow`, `tenant` | The rate of finished executions |
+| `cloacina_waiting_tasks` | Gauge | `tenant`, `pool`, `priority` | Ready tasks that wait for capacity (an agent or an executor slot) |
 | `cloacina_oldest_waiting_task_age_seconds` | Gauge | `tenant`, `pool`, `priority` | How long the oldest of them has waited |
 | `cloacina_schedule_lag_seconds` | Gauge | `tenant` | How late the most overdue cron schedule is |
 
-Monitor these alongside system metrics:
-- **Queue depth**: `cloacina_waiting_tasks` for tasks in `Ready` state that wait for capacity; workflows in `Pending` (query the database)
-- **Execution latency**: Time from workflow submission to completion
-- **Pool utilization**: Connection pool wait times (available via deadpool metrics)
-- **Scheduler loop duration**: Time spent in each poll cycle (visible at `debug` log level)
+Watch these values with the system metrics:
 
-### Log levels for performance diagnosis
+- **Queue depth:** `cloacina_waiting_tasks` for `Ready` tasks that wait for
+  capacity. For executions in `Pending`, query the database.
+- **Execution latency:** the time from the start of an execution to its end.
+- **Pool use:** the wait time for a connection from the pool.
+- **Duration of a scheduler loop:** the `debug` log level shows each cycle.
+
+### Log levels to find the cause of slow work
 
 ```bash
-# Production: minimal overhead
+# Production
 RUST_LOG=cloacina=info
 
-# Diagnose scheduling delays
+# Find the cause of scheduling delays
 RUST_LOG=cloacina::execution_planner=debug
 
-# Diagnose task execution issues
+# Find the cause of task problems
 RUST_LOG=cloacina::executor=debug
 
-# Full detail (significant overhead -- never in production)
+# All details (a large overhead: never in production)
 RUST_LOG=cloacina=trace
 ```
 
-The `debug` level on the scheduler loop logs each cycle's outcome ("Scheduling loop completed successfully"), which is useful for measuring actual poll timing but adds ~1KB/s of log volume at 100ms intervals.
+At the `debug` level, the scheduler loop logs the result of each cycle
+(`Scheduling loop completed successfully`). Use it to measure the real poll
+timing. At an interval of 100 ms, this adds 10 log lines each second.
 
-### OpenTelemetry overhead
+### OpenTelemetry
 
-If using the `metrics` crate with an OpenTelemetry exporter:
-- Counter increments are effectively free (atomic add)
-- Histogram observations add minor allocation for bucket sorting
-- Export intervals control network overhead -- use 10-30 second export intervals in production
-- The tracing spans on the runner (`runner_task`) add ~200ns per span creation
+If you use the `metrics` crate with an OpenTelemetry exporter:
 
-## 9. Production Recommendations
+- A counter increment is an atomic add.
+- A histogram observation also sorts into buckets.
+- The export interval sets the network overhead. In production, use an export
+  interval of 10 to 30 seconds.
+- The runner makes a tracing span (`runner_task`) for each task.
 
-### Low-latency profile (target: <100ms scheduling delay)
+## 9. Production profiles
 
-For interactive workflows where users wait for results:
+### Low latency (target: less than 100 ms scheduling delay)
+
+For interactive workflows where users wait for the result:
 
 ```rust
 use std::time::Duration;
@@ -475,21 +535,23 @@ let config = DefaultRunnerConfig::builder()
     .task_timeout(Duration::from_secs(30))
     .workflow_timeout(Some(Duration::from_secs(120)))
     .db_pool_size(30)
-    .enable_cron_scheduling(false)       // disable if not needed
-    .enable_registry_reconciler(false)   // load workflows at startup only
+    .enable_cron_scheduling(false)       // turn off if you do not use it
+    .enable_registry_reconciler(false)   // load workflows at start only
     .enable_claiming(true)
     .heartbeat_interval(Duration::from_secs(5))
-    .build();
+    .build()?;
 ```
 
-Requirements:
-- PostgreSQL (SQLite serializes writes, adding latency under load)
-- SSD-backed storage for the database
-- Network latency to PostgreSQL < 1ms (co-located or same availability zone)
+What it needs:
 
-### High-throughput profile (target: >1000 workflows/min)
+- PostgreSQL (SQLite has one writer at a time, which adds latency under load).
+- SSD storage for the database.
+- Network latency to PostgreSQL below 1 ms (the same host or the same
+  availability zone).
 
-For batch-style processing with many concurrent workflows:
+### High throughput (target: more than 1000 executions each minute)
+
+For batch work with many executions at the same time:
 
 ```rust
 use std::time::Duration;
@@ -506,19 +568,22 @@ let config = DefaultRunnerConfig::builder()
     .registry_reconcile_interval(Duration::from_secs(120))
     .enable_claiming(true)
     .heartbeat_interval(Duration::from_secs(10))
-    .build();
-// stale_claim_sweep_interval (default 30s) and stale_claim_threshold
-// (default 60s) also have builder setters if you need to tune failover.
+    .build()?;
+// stale_claim_sweep_interval (default 30 s) and stale_claim_threshold
+// (default 60 s) also have builder setters to tune failover.
 ```
 
-Requirements:
-- PostgreSQL with connection pooling (PgBouncer in transaction mode)
-- Database connection limit >= (num_runners x db_pool_size) + application connections
-- Horizontal scaling: run multiple runner instances with `enable_claiming(true)` for work distribution
+What it needs:
 
-### Batch processing profile (minimize resource usage)
+- PostgreSQL.
+- A database connection limit of at least (number of runners ×
+  `db_pool_size`) plus the connections of other applications.
+- Horizontal scale: run many runner instances with `enable_claiming(true)`,
+  so that they share the work.
 
-For nightly/weekly batch jobs where latency does not matter:
+### Batch work (low resource use)
+
+For nightly or weekly batch work where latency is not important:
 
 ```rust
 use std::time::Duration;
@@ -527,38 +592,26 @@ use cloacina::runner::DefaultRunnerConfig;
 let config = DefaultRunnerConfig::builder()
     .max_concurrent_tasks(4)
     .scheduler_poll_interval(Duration::from_millis(500))
-    .task_timeout(Duration::from_secs(1800))       // 30 min per task
-    .workflow_timeout(Some(Duration::from_secs(14400)))  // 4 hours total
+    .task_timeout(Duration::from_secs(1800))       // 30 min for each task
+    .workflow_timeout(Some(Duration::from_secs(14400)))  // 4 hours in total
     .db_pool_size(10)
     .cron_poll_interval(Duration::from_secs(60))
-    .cron_max_catchup_executions(1)     // read one missed fire time per pass
+    .cron_max_catchup_executions(1)     // read one missed fire time in each pass
     .registry_reconcile_interval(Duration::from_secs(300))
-    .enable_claiming(false)             // single node, no claiming overhead
-    .build();
+    .enable_claiming(false)             // one node: no claim overhead
+    .build()?;
 ```
 
-Requirements:
-- SQLite is acceptable for single-node batch deployments
-- Minimal memory footprint (~50MB baseline)
-- Can run on smaller instances (2-4 cores)
+SQLite is acceptable for batch work on one node.
 
-### Database hardware recommendations
+### PostgreSQL settings for Cloacina
 
-| Deployment | Database | CPU | Memory | Storage |
-|-----------|----------|-----|--------|---------|
-| Development | SQLite | Any | Any | Any |
-| Single-node production | PostgreSQL | 2+ cores | 4GB+ | SSD |
-| High-throughput production | PostgreSQL | 4+ cores | 16GB+ | NVMe SSD |
-| Multi-tenant production | PostgreSQL | 8+ cores | 32GB+ | NVMe SSD, IOPS provisioned |
-
-### PostgreSQL tuning for Cloacina workloads
-
-Key PostgreSQL settings to consider:
+These PostgreSQL settings are a start point:
 
 ```ini
-# Connection handling
-max_connections = 200              # >= sum of all runner pool sizes + overhead
-idle_in_transaction_session_timeout = '30s'  # prevent leaked connections
+# Connections
+max_connections = 200              # >= the sum of all runner pool sizes + overhead
+idle_in_transaction_session_timeout = '30s'  # stops leaked connections
 
 # Write performance
 synchronous_commit = on            # keep on for durability; off only for benchmarks
@@ -566,32 +619,36 @@ wal_level = replica                # allows streaming replication
 checkpoint_completion_target = 0.9
 
 # Query performance
-effective_cache_size = 12GB        # ~75% of available RAM
-shared_buffers = 4GB               # ~25% of available RAM
-work_mem = 64MB                    # per-operation sort/hash memory
+effective_cache_size = 12GB        # about 75% of the RAM
+shared_buffers = 4GB               # about 25% of the RAM
+work_mem = 64MB                    # memory for each sort or hash
 ```
 
-### Connection pooling with PgBouncer
+### Connection pools with PgBouncer
 
-PgBouncer is a lightweight PostgreSQL connection pooler that sits between your application and PostgreSQL, multiplexing many client connections over fewer server connections.
+PgBouncer is a connection pooler for PostgreSQL. It sits between the
+application and PostgreSQL, and sends many client connections over fewer
+server connections.
 
-For deployments with multiple runner instances, place PgBouncer between runners and PostgreSQL:
+When a Cloacina pool gives out a connection, it runs `SET search_path` (and
+`SET ROLE` for a tenant pool). These are session settings. In PgBouncer
+`transaction` mode, a session setting does not stay with the client between
+transactions, so a later query can run with a different schema. Use
+`session` mode:
 
 ```ini
 [pgbouncer]
-pool_mode = transaction    # required -- Cloacina uses SET search_path per-transaction
-max_client_conn = 400      # total clients across all runners
-default_pool_size = 40     # connections to PostgreSQL per database
-reserve_pool_size = 5      # extra connections for burst load
-reserve_pool_timeout = 3   # seconds before using reserve pool
+pool_mode = session        # Cloacina sets search_path and role for each session
+max_client_conn = 400      # all clients of all runners
+default_pool_size = 40     # connections to PostgreSQL for each database
+reserve_pool_size = 5      # more connections for bursts of load
+reserve_pool_timeout = 3   # seconds before PgBouncer uses the reserve pool
 server_idle_timeout = 300  # close idle server connections after 5 min
 ```
 
-Use `transaction` mode (not `session` mode) because Cloacina issues `SET search_path` within transactions for schema-based multi-tenancy. Session mode would leak schema settings between clients.
+### Horizontal scale with task claims
 
-### Horizontal scaling with task claiming
-
-When running multiple runner instances for horizontal scaling:
+When you run many runner instances:
 
 ```rust
 use std::time::Duration;
@@ -601,22 +658,27 @@ let config = DefaultRunnerConfig::builder()
     .max_concurrent_tasks(16)
     .enable_claiming(true)
     .heartbeat_interval(Duration::from_secs(10))
-    .stale_claim_threshold(Duration::from_secs(60))     // must exceed heartbeat_interval
+    .stale_claim_threshold(Duration::from_secs(60))     // must be greater than heartbeat_interval
     .stale_claim_sweep_interval(Duration::from_secs(30))
     .runner_id(Some("runner-east-1".to_string()))
     .runner_name(Some("East Region Runner 1".to_string()))
-    .build();
+    .build()?;
 ```
 
-The claiming system ensures:
-- Each task is executed by exactly one runner
-- Heartbeats prove liveness (default: every 10 seconds)
-- Stale claims are reclaimed after the threshold (default: 60 seconds, must be > heartbeat interval)
-- The sweep interval (default: 30 seconds) controls how quickly a crashed runner's tasks are redistributed
+The claim system:
 
-Tune `stale_claim_threshold` based on your longest expected network partition or GC pause. Too short and you get duplicate executions; too long and failover is slow.
+- makes sure that one runner runs each task;
+- uses heartbeats to show that a runner is alive (default: every 10 seconds);
+- takes back a claim after the threshold (default: 60 seconds; it must be
+  greater than the heartbeat interval);
+- uses the sweep interval (default: 30 seconds) to set how fast another
+  runner gets the tasks of a crashed runner.
 
-## Summary of Defaults
+Set `stale_claim_threshold` from your longest expected network partition or
+pause. If it is too short, a task can run twice. If it is too long, failover
+is slow.
+
+## Summary of defaults
 
 | Parameter | Default | Unit |
 |-----------|---------|------|
@@ -638,9 +700,9 @@ Tune `stale_claim_threshold` based on your longest expected network partition or
 | `stale_claim_sweep_interval` | 30 | seconds |
 | `stale_claim_threshold` | 60 | seconds |
 
-## Related Resources
+## Related resources
 
-- [Explanation: Performance Characteristics](../../../explanation/service/performance-characteristics/)
+- [Explanation: Workflow Performance and Design Trade-offs](../../../explanation/embed/performance/)
 - [Explanation: Database Backends](../../../explanation/service/database-backends/)
 - [How-to: Production Deployment](../production-deployment/)
 - [How-to: Multi-Tenant Setup](../multi-tenant-setup/)

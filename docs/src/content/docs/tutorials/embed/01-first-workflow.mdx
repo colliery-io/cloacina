@@ -1,20 +1,20 @@
 ---
 title: "01 — Your First Workflow"
-description: "Define a task, assemble it into a workflow, and run it in-process — in Rust or Python."
+description: "Define a task, put it in a workflow, and run it in your own process, in Rust or Python."
 sidebar:
   order: 11
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-Build and run a single-task workflow embedded in your own process. The engine is
-identical in both languages; pick your tab.
+In this tutorial, you build and run a workflow with one task in your own process.
+The engine is the same in the two languages. Select your tab.
 
-## What you'll build
+## What you build
 
-A workflow named `greeting` with one task that writes a message into the
-[Context](../../../explanation/primitives/workflows/context/), executed by a
-[Runner](../../../explanation/primitives/workflows/runner/) against SQLite.
+You build a workflow with the name `greeting`. Its one task writes a message into the
+[context](../../../explanation/primitives/workflows/context/). A
+[runner](../../../explanation/primitives/workflows/runner/) executes the workflow on SQLite.
 
 ## Step 1 — Add Cloacina
 
@@ -23,28 +23,32 @@ A workflow named `greeting` with one task that writes a message into the
 ```toml
 [dependencies]
 cloacina = "0.12"
+cloacina-workflow = "0.12"
 tokio = { version = "1", features = ["full"] }
 serde_json = "1"
 ```
-The backend is chosen at runtime from the database URL — no feature flags.
+The `#[workflow]` and `#[task]` macros generate code that uses `cloacina-workflow`
+directly, so add it as a dependency.
+Cloacina selects the database backend from the database URL at runtime. You do not set a feature flag.
 </TabItem>
 <TabItem label="Python">
 ```bash
 pip install cloaca          # SQLite + PostgreSQL
 ```
-Pre-built wheels for Linux and macOS on Python 3.9–3.12.
+Pre-built wheels exist for Linux (x86_64) and macOS (Apple silicon).
+The wheels use the stable Python ABI (application binary interface) and work on Python 3.9 and later.
 </TabItem>
 </Tabs>
 
 ## Step 2 — Define a task and a workflow
 
-A [Task](../../../explanation/primitives/workflows/task/) is an `async` function with an `id`;
-a [Workflow](../../../explanation/primitives/workflows/workflow/) names a set of tasks.
+A [task](../../../explanation/primitives/workflows/task/) is a function with an `id`.
+A [workflow](../../../explanation/primitives/workflows/workflow/) names a set of tasks.
 
 <Tabs>
 <TabItem label="Rust">
-The `#[workflow]` module attribute names the workflow; `#[task]` functions inside
-it are its tasks:
+The `#[workflow]` attribute on a module names the workflow. Each `#[task]` function
+in the module is a task of the workflow:
 
 ```rust
 use cloacina::{task, workflow, Context, TaskError};
@@ -62,8 +66,8 @@ pub mod greeting {
 ```
 </TabItem>
 <TabItem label="Python">
-The `WorkflowBuilder` context manager assembles `@cloaca.task` functions declared
-inside it (registered automatically on exit):
+The `WorkflowBuilder` context manager collects each `@cloaca.task` function that you
+declare in it. It registers the workflow when the `with` block ends:
 
 ```python
 import cloaca
@@ -79,10 +83,10 @@ with cloaca.WorkflowBuilder("greeting") as builder:
 </TabItem>
 </Tabs>
 
-## Step 3 — Run it
+## Step 3 — Run the workflow
 
-Create a [Runner](../../../explanation/primitives/workflows/runner/) against SQLite and execute
-the workflow by name.
+Create a [runner](../../../explanation/primitives/workflows/runner/) on SQLite.
+Then execute the workflow by its name.
 
 <Tabs>
 <TabItem label="Rust">
@@ -108,7 +112,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 </TabItem>
 <TabItem label="Python">
 ```python
-runner = cloaca.DefaultRunner("sqlite:///app.db")
+runner = cloaca.DefaultRunner("sqlite://app.db")
 result = runner.execute("greeting", cloaca.Context())
 print("status:", result.status)
 print("context:", result.final_context)
@@ -117,13 +121,14 @@ runner.shutdown()
 </TabItem>
 </Tabs>
 
-You'll see a completed status and the `message` value in the final context.
+The output shows a completed status and the `message` value in the final context.
+The URL `sqlite://app.db` makes the file `app.db` in the current directory.
 
 ## What you learned
 
-- A **task** is an async function with an `id`; a **workflow** names a set of tasks.
-- A **runner** executes a workflow against a database (SQLite here) and persists
-  state — so execution survives restarts.
+- A **task** is a function with an `id`. A **workflow** names a set of tasks.
+- A **runner** executes a workflow and keeps its state in a database (SQLite here).
+  The state stays in the database after the process stops.
 
 ## Next
 

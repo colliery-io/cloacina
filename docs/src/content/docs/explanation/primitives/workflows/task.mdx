@@ -123,9 +123,9 @@ def extract(context):
 
 The parsing is best-effort and **degrades gracefully** — it is never required and
 never fails the build. A task with no doc-comment contributes no docs; a source
-file that fails to parse simply contributes nothing rather than erroring. The
+file that fails to parse contributes nothing rather than an error. The
 extractor lives in `crates/cloacina-compiler/src/doc_parse.rs` and runs against
-the unpacked package source at build time (CLOACI-I-0126 / T-0752).
+the unpacked package source at build time.
 
 ## Key facts
 

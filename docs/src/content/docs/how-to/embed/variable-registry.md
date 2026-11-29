@@ -6,15 +6,15 @@ sidebar:
   label: "Variable Registry (var/var_or)"
 ---
 
-The variable registry resolves configuration values from `CLOACINA_VAR_` environment variables at runtime, keeping secrets and environment-specific settings out of your workflow code.
+The variable registry reads configuration values from `CLOACINA_VAR_` environment variables at runtime. Thus you keep secrets and settings for each environment out of the workflow code.
 
 ## Prerequisites
 
-- A working workflow (Rust or Python)
+- A workflow in Rust or Python
 
 ## Convention
 
-All variables use the `CLOACINA_VAR_` prefix:
+Each variable has the `CLOACINA_VAR_` prefix:
 
 ```bash
 export CLOACINA_VAR_KAFKA_BROKER=localhost:9092
@@ -23,7 +23,7 @@ export CLOACINA_VAR_API_KEY=abc123
 export CLOACINA_VAR_MODEL_THRESHOLD=0.85
 ```
 
-In your code, you reference the name **without** the prefix.
+In your code, use the name **without** the prefix.
 
 ## Rust API
 
@@ -48,7 +48,7 @@ let threshold: f64 = var_or("MODEL_THRESHOLD", "0.5").parse().unwrap();
 
 ### Template Resolution
 
-Expand `{{ VAR_NAME }}` placeholders in configuration strings:
+`resolve_template` replaces each `{{ VAR_NAME }}` placeholder in a string with the value of the variable:
 
 ```rust
 use cloacina::var::resolve_template;
@@ -58,7 +58,9 @@ let url = resolve_template("postgres://user@{{ HOST }}:{{ PORT }}/mydb")?;
 // Result: "postgres://user@db.example.com:5432/mydb"
 ```
 
-If any referenced variables are missing, `resolve_template` returns `Err(Vec<VarNotFound>)` listing all unresolved names. Unresolved placeholders are preserved literally in the output. Unclosed `{{` without a matching `}}` is copied through unchanged (no error).
+If a variable is missing, `resolve_template` returns `Err(Vec<VarNotFound>)` with each missing name. A `{{` without a closing `}}` stays in the output unchanged, and it is not an error.
+
+Spaces inside `{{ }}` have no effect: `{{  HOST  }}` gives the same value as `{{ HOST }}`. There is no escape syntax. Each `{{ ... }}` pair is a variable reference.
 
 ## Python API
 
@@ -79,9 +81,11 @@ broker = cloaca.var("KAFKA_BROKER")
 threshold = float(cloaca.var_or("MODEL_THRESHOLD", "0.5"))
 ```
 
+The Python API has no template function.
+
 ## Use Cases
 
-### Per-Environment Database Connections
+### Database Connections for Each Environment
 
 ```python
 @cloaca.task()
@@ -94,7 +98,7 @@ def load_data(context):
     return context
 ```
 
-### Per-Tenant Credentials
+### Credentials for Each Tenant
 
 ```python
 @cloaca.task()
@@ -109,11 +113,17 @@ def call_api(context):
 ### Configuration Thresholds
 
 ```rust
+use cloacina::{task, var_or, Context, TaskError};
+
 #[task(id = "evaluate_model")]
 async fn evaluate(context: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
     let threshold: f64 = var_or("CONFIDENCE_THRESHOLD", "0.8")
         .parse()
-        .map_err(|e| TaskError::execution(format!("bad threshold: {e}")))?;
+        .map_err(|e| TaskError::ExecutionFailed {
+            message: format!("bad threshold: {e}"),
+            task_id: "evaluate_model".into(),
+            timestamp: chrono::Utc::now(),
+        })?;
 
     let score = context.get("score").unwrap().as_f64().unwrap();
     context.insert("passed", serde_json::json!(score >= threshold))?;
@@ -121,23 +131,15 @@ async fn evaluate(context: &mut Context<serde_json::Value>) -> Result<(), TaskEr
 }
 ```
 
-### Template Strings in Configuration
+### Templates in Accumulator Configuration
 
-Configuration strings can reference variables with `{{ VAR_NAME }}` syntax. This is expanded at load time using `resolve_template()` against the host's environment variables:
-
-```rust
-let config = resolve_template("broker={{ KAFKA_BROKER }}:{{ KAFKA_PORT }}")?;
-// With CLOACINA_VAR_KAFKA_BROKER=localhost and CLOACINA_VAR_KAFKA_PORT=9092
-// Result: "broker=localhost:9092"
-```
-
-Whitespace inside `{{ }}` is trimmed — `{{  HOST  }}` resolves the same as `{{ HOST }}`. There is no escape syntax; `{{` is always treated as a variable reference.
+A provider stream accumulator in a packaged computation graph can use `{{ VAR_NAME }}` in its config values. When the runner loads the accumulator, it calls `resolve_template()` on each config value. The runner reads the environment variables of the host process. If a variable is missing, the accumulator does not start, and the runner logs an error.
 
 ## Error Handling
 
 ### Rust
 
-`var()` returns `Result<String, VarNotFound>`. The error message includes the expected environment variable name:
+`var()` returns `Result<String, VarNotFound>`. The error message gives the name of the environment variable:
 
 ```
 required variable 'KAFKA_BROKER' not set (expected env var CLOACINA_VAR_KAFKA_BROKER)
@@ -145,13 +147,13 @@ required variable 'KAFKA_BROKER' not set (expected env var CLOACINA_VAR_KAFKA_BR
 
 ### Python
 
-`cloaca.var()` raises `KeyError` with a message like:
+`cloaca.var()` raises `KeyError` with the same message:
 
 ```
-KeyError: "CLOACINA_VAR_KAFKA_BROKER not set"
+KeyError: "required variable 'KAFKA_BROKER' not set (expected env var CLOACINA_VAR_KAFKA_BROKER)"
 ```
 
-Use `cloaca.var_or()` if the value is truly optional.
+If the value is optional, use `cloaca.var_or()`.
 
 ## See Also
 

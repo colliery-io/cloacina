@@ -1,13 +1,14 @@
 ---
 title: "Service Tutorials"
-description: "Learn to deploy and operate Cloacina as a service, by doing."
+description: "Learn to deploy and operate Cloacina as a service, step by step."
 sidebar:
   order: 20
   label: "Tutorials"
 ---
 
-Guided paths for standing up and operating a Cloacina server: deploy a server,
-use the web UI, provision tenants, package and upload workflows, and scale out.
+These tutorials teach you to start and operate a Cloacina server.
+You deploy a server and use the web UI. You upload packaged workflows and computation graphs.
+Then you send events to graphs, and bind a graph to a reactor of a different package.
 
 - [01 - Deploy a Server](01-deploy-a-server/)
 - [02 - The Web UI](02-the-web-ui/)

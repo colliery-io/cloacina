@@ -6,47 +6,54 @@ sidebar:
   label: "Use cloacina-compiler Locally"
 ---
 
-This guide shows how to use the `cloacinactl package` commands to
-check, validate, and pack `.cloacina` archives on your laptop or in
-CI, without running the long-lived `cloacina-compiler` service. This
-is the path most developers want for iterating on a workflow before
-deploying it.
+This page tells you how to check, validate and pack `.cloacina` archives on
+your computer or in continuous integration (CI) with the `cloacinactl
+package` commands. You do not run the `cloacina-compiler` service for these
+steps. Use them to find errors in a workflow before you publish it.
 
-> **The key fact:** a `.cloacina` archive is a **source** archive
-> (tar + bzip2). The shared library is compiled **server-side** by the
-> `cloacina-compiler` service after upload — nothing you build locally
-> ships in the archive. Local `package build` is purely a
-> catch-errors-early compile check.
+> **The key fact:** a `.cloacina` archive is a **source** archive (tar and
+> bzip2). The `cloacina-compiler` service compiles the shared library after
+> the upload. Nothing that you compile locally goes into the archive. A local
+> `package build` of a Rust package is only a check that finds compile errors
+> early.
 
 ## Prerequisites
 
-- Rust toolchain (stable) for Rust packages; nothing extra for Python
-  packages.
+- For Rust packages: a stable Rust toolchain.
+- For Python packages: `uv` on `PATH` (or set `CLOACINA_UV` to the `uv`
+  program).
 - `cloacinactl` on your `PATH`.
-- A package source tree in the canonical shape — scaffold one with
+- A package source tree in the canonical shape. To make one, use
   `cloacinactl package new` (see
   [Creating Your First Package](../creating-your-first-package/)).
-  Rust packages need **no** `[lib] crate-type`, no `packaged` feature,
-  and no `build.rs`: the compiler service injects the build wiring.
+  A Rust package needs **no** `[lib] crate-type`, no `packaged` feature and no
+  `build.rs`: the compiler adds the build wiring.
 
-## The Three-Step Local Loop
+## The local loop
 
-```bash
-cd path/to/my-workflow
+Do these steps in the package folder:
 
-# 1. (Rust only) Compile check — catches errors before upload.
-cloacinactl package build .
+1. Build the package. This step finds errors before the upload.
 
-# 2. Validate the source tree against the canonical package format.
-cloacinactl package validate .
+   ```bash
+   cloacinactl package build .
+   ```
 
-# 3. Pack the source + manifest into a .cloacina archive.
-cloacinactl package pack .
-```
+2. Validate the source tree against the canonical package format:
+
+   ```bash
+   cloacinactl package validate .
+   ```
+
+3. Pack the source and the manifest into a `.cloacina` archive:
+
+   ```bash
+   cloacinactl package pack .
+   ```
 
 `package validate` also accepts a packed archive
-(`cloacinactl package validate ./my-workflow.cloacina`), so you can
-smoke-test the artifact you're about to upload.
+(`cloacinactl package validate ./my-workflow.cloacina`). Use it to check the
+archive that you upload.
 
 ## Step 1: `package build`
 
@@ -54,67 +61,72 @@ smoke-test the artifact you're about to upload.
 cloacinactl package build <DIR> [--release]
 ```
 
-A thin wrapper over `cargo build` run in `<DIR>`. For Python packages
-(`[metadata].language = "python"` or inferred) it is a no-op — there
-is nothing to compile locally.
+- **Rust package:** the command runs `cargo build` in `<DIR>`. `--release`
+  builds the release profile; the default is debug.
+- **Python package** (`language = "python"` in `package.toml`): there is
+  nothing to compile. The command locks the dependencies of `pyproject.toml`
+  into `requirements.lock` with `uv`. With `--vendor` it also installs them
+  into `vendor/<platform>/`, so the package carries them. With `--locked` it
+  uses the `requirements.lock` of the package as it is. With `--no-lock` it
+  reads no `pyproject.toml` and changes nothing.
 
-This step is optional: the server-side compiler performs the real
-build. Running it locally just means you find compile errors on your
-laptop instead of in the server's build queue.
+The compiler service does the real build. For a Rust package, a local build
+is optional: it shows compile errors on your computer, not in the build queue
+of the server. For a Python package, the compiler vendors only what
+`requirements.lock` names, so make the lock file before you publish.
 
-**Common failure modes:**
+**Common failures:**
 
-- `package.toml` missing → the language probe errors before invoking
-  cargo.
-- Dependencies still reference `cloacina` (the full crate) instead of
-  the slim packaged pair (`cloacina-workflow` +
-  `cloacina-workflow-plugin`) → slow builds and a bloated artifact.
-  See [Migrating to Service Mode](../migrating-to-service-mode/).
+- No `package.toml`: the command stops before it starts `cargo`.
+- The dependencies name `cloacina` (the full crate), not the packaged pair
+  (`cloacina-workflow` and `cloacina-workflow-plugin`). The build is then slow
+  and the library is large. See [Migrating to Service Mode](../migrating-to-service-mode/).
 
 ## Step 2: `package validate`
 
 ```text
-cloacinactl package validate <DIR | ARCHIVE>
+cloacinactl package validate <DIR | ARCHIVE> [--python-version <MAJOR.MINOR>]
 ```
 
-Checks the source tree (or archive) against the canonical package
-format without uploading: manifest schema, Python `workflow/` module
-layout, rejected legacy keys (`package_type`, `[[metadata.triggers]]`),
-and common footguns.
+The command checks the source tree or the archive against the canonical
+package format. It uploads nothing. It checks the manifest schema, the layout
+of the Python `workflow/` module and common errors. It refuses legacy keys
+(`package_type`, `[[metadata.triggers]]`). For a Python package,
+`--python-version` is the Python of the agents. The command checks
+`requires_python` and the vendored dependencies against it.
 
 ## Step 3: `package pack`
 
 ```text
-cloacinactl package pack <DIR> [--out <PATH>] [--sign <KEY>]
+cloacinactl package pack <DIR> [--out <PATH>] [--sign <KEY_FILE>]
 ```
 
-Validates, then packs the **source tree** into a `.cloacina` archive
-(tar + bzip2, manifest resolved to its full form). Build output, VCS
-dirs, and prior archives are excluded automatically.
+The command validates the source tree, then packs it into a `.cloacina`
+archive (tar and bzip2, with the manifest in its full form). It leaves out
+`target`, `.git`, `node_modules`, `__pycache__` and earlier `.cloacina`
+archives.
 
 ```bash
 # Default output: <DIR>/<name>.cloacina
 cloacinactl package pack .
 
-# Custom output path
+# Another output path
 cloacinactl package pack . --out /tmp/my-workflow-1.0.0.cloacina
 ```
 
-> **`--sign` fails hard.** Workflow-package signing is not implemented
-> (tracked under I-0103): passing `--sign` makes `package pack` (and
-> `package publish`) exit non-zero with an error telling you to remove
-> the flag. Do not script around it — there is currently no way to
-> produce a signed workflow package from the CLI, even though the
-> server can *require* signatures (`--require-signatures`). See
-> [Package Signing](../security/package-signing/)
-> for the current state.
+`--sign <KEY_FILE>` signs the archive and writes the signature next to it, as
+`<archive>.sig`. The key file is an unencrypted Ed25519 private key in PKCS#8
+PEM (`openssl genpkey -algorithm ed25519`) that only its owner can read. The
+key stays on your computer. `package upload` sends `<archive>.sig` with the
+archive when the file is there. See
+[Package Signing](../security/package-signing/).
 
-The packed archive is the artifact you upload to the server
-(`package upload`) or drop into a daemon's watch directory.
+You upload the packed archive to the server (`package upload`), or put it in
+the watch folder of a daemon.
 
-## One-Shot: `package publish`
+## Publish in one command: `package publish`
 
-When you want build + pack + upload in a single command:
+To build, pack and upload in one command:
 
 ```bash
 cloacinactl package publish . \
@@ -124,41 +136,41 @@ cloacinactl package publish . \
     --api-key env:CLOACINA_API_KEY
 ```
 
-Equivalent to running `package build`, `package pack`, and
-`package upload` in sequence. Useful in deploy scripts. (Remember the
-upload only becomes runnable once a `cloacina-compiler` service builds
-it — see below.)
+The command does `package build`, `package pack` and `package upload` in that
+order. `--sign <KEY_FILE>` signs the archive and sends the signature with the
+upload. The uploaded package runs only after a `cloacina-compiler` service
+completes its build (see below).
 
-## When You Still Need `cloacina-compiler`
+## When you need `cloacina-compiler`
 
-The compiler service is not optional for **running** Rust packages: an
-uploaded Rust package sits at `build_status = pending` until a
-`cloacina-compiler` process polling the same database claims and
-builds it. What's local-optional is only the pre-upload authoring
-loop above.
+The compiler service is necessary to **run** a package. An uploaded package,
+Rust or Python, stays at `build_status = pending` until a `cloacina-compiler`
+process on the same database claims it and completes the build. For a Python
+package the compiler vendors the dependencies of `requirements.lock` and
+reads the metadata of the package. The local loop above is optional.
 
-Run the service (locally or in your deployment) when:
+Run the service, locally or in your deployment, when:
 
-- You want an uploaded Rust package to actually load and execute.
-- Multiple authors submit packages and you want centralized,
-  reproducible builds.
-- You want to enforce build-time policy (vendored dependencies,
-  resource limits, timeouts).
+- You want an uploaded package to load and run.
+- Many authors publish packages, and you want builds in one place that give
+  the same result each time.
+- You want to apply a build policy (vendored dependencies, resource limits,
+  time limits).
+
+To start the service locally:
 
 ```bash
 cloacinactl compiler start --database-url "$DATABASE_URL"
 ```
 
-Python packages skip the compiler entirely — the server imports them
-directly at reconcile time.
-
-See [Run cloacina-compiler in Production](../running-the-compiler/) for the service-side deployment posture: threat model, vendor curation, resource limits, audit-event reference.
+For the service in production (threat model, vendored crates, resource limits,
+audit events), see [Run cloacina-compiler in Production](../running-the-compiler/).
 
 ## Related
 
-- [Creating Your First Package](../creating-your-first-package/) — scaffold → validate → pack → upload from zero.
-- [Migrating to Service Mode](../migrating-to-service-mode/) — converting an embedded workflow crate to the packaged shape.
-- [`package!()` Macro Reference](../../../reference/package-shell-macro/) — what the compiled plugin actually exports.
-- [Reconciler Pipeline](../../../explanation/service/reconciler-pipeline/) — what happens when a package is loaded.
-- [CLI Reference](../../../reference/cli/) — full `cloacinactl package` flag list.
-- [Compiler Deployment Runbook](../compiler-deployment-runbook/) — running `cloacina-compiler` as a service.
+- [Creating Your First Package](../creating-your-first-package/): make, validate, pack and upload a package.
+- [Migrating to Service Mode](../migrating-to-service-mode/): change an embedded workflow crate into the packaged shape.
+- [`package!()` Macro Reference](../../../reference/package-shell-macro/): what the compiled plugin exports.
+- [The reconciler](../../../explanation/service/reconciler-pipeline/): what happens when the server loads a package.
+- [CLI Reference](../../../reference/cli/): all flags of `cloacinactl package`.
+- [Compiler Deployment Runbook](../compiler-deployment-runbook/): run `cloacina-compiler` as a service.
