@@ -51,7 +51,7 @@ Examine the [`WorkflowResult`](../pipeline-result/) that `execute()` returns:
 ```python
 import cloaca
 
-runner = cloaca.DefaultRunner("sqlite:///app.db")
+runner = cloaca.DefaultRunner("sqlite://app.db")
 result = runner.execute("my_workflow", cloaca.Context())
 
 if result.status != "Completed":
@@ -84,7 +84,7 @@ except ValueError as e:
 try:
     url = cloaca.var("DATABASE_URL")   # reads CLOACINA_VAR_DATABASE_URL
 except KeyError:
-    url = "sqlite:///default.db"
+    url = "sqlite://default.db"
 ```
 
 Each category is a built-in exception, so the usual Python patterns apply.

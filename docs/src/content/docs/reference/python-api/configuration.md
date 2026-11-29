@@ -82,11 +82,11 @@ To give a configuration, use the static method `with_config`.
 import cloaca
 
 # Default configuration
-runner = cloaca.DefaultRunner("sqlite:///workflows.db")
+runner = cloaca.DefaultRunner("sqlite://workflows.db")
 
 # Custom configuration
 config = cloaca.DefaultRunnerConfig(max_concurrent_tasks=8, db_pool_size=20)
-runner = cloaca.DefaultRunner.with_config("sqlite:///workflows.db", config)
+runner = cloaca.DefaultRunner.with_config("sqlite://workflows.db", config)
 ```
 
 ### with_schema (PostgreSQL tenants)
@@ -111,10 +111,10 @@ Put the connection parameters in the URL.
 
 ```python
 # SQLite in memory (tests)
-cloaca.DefaultRunner("sqlite:///:memory:")
+cloaca.DefaultRunner("sqlite://:memory:")
 
-# SQLite in a file, with SQLite URL parameters
-cloaca.DefaultRunner("sqlite:///workflows.db?journal_mode=WAL")
+# SQLite in a file. The runner ignores URL parameters and sets WAL itself.
+cloaca.DefaultRunner("sqlite://workflows.db")
 
 # PostgreSQL
 cloaca.DefaultRunner("postgresql://user:pass@localhost:5432/cloaca")
@@ -124,7 +124,7 @@ cloaca.DefaultRunner("postgresql://user:pass@localhost:5432/cloaca")
 When the `with` block ends, the runner calls `shutdown()`.
 
 ```python
-with cloaca.DefaultRunner("sqlite:///workflows.db") as runner:
+with cloaca.DefaultRunner("sqlite://workflows.db") as runner:
     result = runner.execute("my_workflow", cloaca.Context())
 ```
 
@@ -177,7 +177,7 @@ To register and manage a cron schedule, use the methods of a `DefaultRunner`.
 The read methods return plain dicts.
 
 ```python
-runner = cloaca.DefaultRunner("sqlite:///workflows.db")
+runner = cloaca.DefaultRunner("sqlite://workflows.db")
 
 # Register. The method returns the schedule ID (str).
 schedule_id = runner.register_cron_workflow(
@@ -284,7 +284,7 @@ Give the name in the same case as the environment variable.
 import cloaca
 
 # Reads CLOACINA_VAR_DATABASE_URL (the name is in upper case, as in the variable)
-database_url = cloaca.var_or("DATABASE_URL", "sqlite:///default.db")
+database_url = cloaca.var_or("DATABASE_URL", "sqlite://default.db")
 
 runner = cloaca.DefaultRunner(database_url)
 ```

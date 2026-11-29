@@ -18,7 +18,7 @@ argument `when`. It is a CEL expression that the scheduler evaluates against eac
 ```python
 import cloaca
 
-runner = cloaca.DefaultRunner("sqlite:///app.db")
+runner = cloaca.DefaultRunner("sqlite://app.db")
 
 # No filter: each reactor firing dispatches the workflow.
 runner.subscribe_workflow_to_reactor("pricing", "alert_workflow")

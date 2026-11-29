@@ -70,12 +70,15 @@ the default tenant). The server keeps at most 100 workflow names for each
 tenant and uses `other` after that. See the
 [Metrics Catalog](../../../reference/metrics-catalog/).
 
-### Histograms
+### Durations
+
+The server exports each duration as a Prometheus summary. There is no
+`_bucket` series. Read a quantile from the `quantile` label.
 
 ```text
-cloacina_api_request_duration_seconds_bucket{method,status,le}
-cloacina_workflow_duration_seconds_bucket{le}
-cloacina_task_duration_seconds_bucket{le}
+cloacina_api_request_duration_seconds{method,status,quantile}
+cloacina_workflow_duration_seconds{quantile}
+cloacina_task_duration_seconds{quantile}
 ```
 
 ### Gauges
@@ -96,8 +99,7 @@ sum(rate(cloacina_tasks_total{status="failed"}[5m]))
   / sum(rate(cloacina_tasks_total[5m])) > 0.05
 
 # p99 task duration
-histogram_quantile(0.99,
-    rate(cloacina_task_duration_seconds_bucket[5m]))
+cloacina_task_duration_seconds{quantile="0.99"}
 
 # Failed executions, with the workflow and tenant to name in the alert
 sum by (tenant, workflow) (
