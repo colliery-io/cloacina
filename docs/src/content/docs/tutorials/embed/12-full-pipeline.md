@@ -1,49 +1,46 @@
 ---
-title: "12 — Full Multi-Source Pipeline"
-description: "Connect two accumulators to a single reactor and handle optional multi-source inputs in a computation graph"
+title: "12 — A Graph with Many Sources"
+description: "Connect two accumulators to one reactor, and handle optional inputs from many sources in a computation graph"
 sidebar:
   order: 22
 ---
 
-In this tutorial you'll build a full event-driven multi-source pipeline with two independent data sources — an order book feed and a pricing feed — both flowing into a single reactor. The graph fires whenever either source delivers new data, combining both into a trading signal.
+In this tutorial, you build a computation graph with two independent data sources: an order book feed and a pricing feed.
+The two sources send data to one reactor. The graph fires when one of the sources sends new data.
+It combines the data of the two sources into a trading signal.
 
-:::note[Shown in Rust]
-This tutorial is shown in Rust only. The same multi-source `when_any` pattern is
-fully supported in Python (`cloaca`) — compose it from the Python halves of
-[Accumulators](../11-accumulators/) and
-[Routing](../13-routing/). A dedicated Python walkthrough
-for this topic is not yet written.
-:::
+This tutorial uses Rust only. For the Python API of accumulators and reactors, see
+[Accumulators](../11-accumulators/) and [Routing](../13-routing/).
 
-## What you'll learn
+## What you learn
 
-- How multiple accumulators share a single boundary channel
-- `when_any` with multiple sources: the graph fires on any update
-- Entry nodes with multiple `Option<&T>` inputs — handling missing data gracefully
-- How `InputStrategy::Latest` keeps the cache current across independent sources
-- Observing that earlier sources remain cached when later ones arrive
+- How many accumulators use one boundary channel
+- `when_any` with many sources: the graph fires on each update
+- Entry nodes with many `Option<&T>` inputs, and how to handle missing data
+- How `InputStrategy::Latest` keeps the newest value of each source in the cache
+- How the cache keeps the value of a source when a different source sends data
 
 ## Prerequisites
 
-- Completion of [Tutorial 11 — Accumulators](../11-accumulators/)
+- You completed [Tutorial 11 — Accumulators](../11-accumulators/).
 
 ## The complete example
 
-The full source lives at [`examples/tutorials/computation-graphs/library/09-full-pipeline`](https://github.com/colliery-io/cloacina/tree/main/examples/tutorials/computation-graphs/library/09-full-pipeline).
+The full source is in [`examples/tutorials/computation-graphs/library/09-full-pipeline`](https://github.com/colliery-io/cloacina/tree/main/examples/tutorials/computation-graphs/library/09-full-pipeline).
 
-To run it:
+To run it, use this command from the root of the repository:
 
 ```bash
 angreal demos tutorials rust 09
 ```
 
-> The on-disk example keeps its original number (`09`); these tutorials were renumbered, so the command number won't match the tutorial number — that's expected.
+The example directory keeps its old number (`09`). Thus the command number is not the same as the tutorial number.
 
 ---
 
 ## Step 1: Define boundary types for two sources
 
-This pipeline combines order book data with a separate pricing feed.
+This graph combines order book data with a separate pricing feed.
 
 ```rust
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,9 +70,10 @@ pub struct TradingSignal {
 
 ---
 
-## Step 2: Declare the multi-source graph
+## Step 2: Declare the graph with two sources
 
-The reactor lists both `orderbook` and `pricing` as accumulators and as the `criteria` arguments, and the graph entry node lists them as inputs.
+The reactor lists `orderbook` and `pricing` as accumulators and as the arguments of `criteria`.
+The entry node of the graph lists them as inputs.
 
 ```rust
 #[cloacina_macros::reactor(
@@ -135,13 +133,15 @@ pub mod market_pipeline {
 }
 ```
 
-The key difference from Tutorial 10: `combine` takes two `Option<&T>` parameters. The graph fires when _either_ source updates, so one of them may not have a value yet. Your code must handle `None` gracefully.
+The important difference from tutorial 10: `combine` takes two `Option<&T>` parameters.
+The graph fires when _one_ of the sources sends data. Thus the other source can have no value yet.
+Your code must handle `None`.
 
 ---
 
 ## Step 3: Two passthrough accumulators
 
-Each accumulator is a simple passthrough — the real logic lives in the graph.
+Each accumulator only passes the data through. The logic is in the graph.
 
 ```rust
 struct OrderBookAccumulator;
@@ -176,7 +176,8 @@ impl cloacina::computation_graph::Accumulator for PricingAccumulator {
 
 ## Step 4: One boundary channel, two accumulators
 
-The critical insight here: both accumulators send to the **same** `boundary_tx`. Each uses its own `BoundarySender` with a different `SourceName`. The reactor receives all messages on one channel and dispatches by name.
+The two accumulators send to the **same** `boundary_tx`. Each one has its own `BoundarySender` with a different `SourceName`.
+The reactor receives all messages on one channel and puts each value in the cache entry of its name.
 
 ```rust
 // Shared boundary channel — both accumulators send to the same reactor
@@ -219,7 +220,7 @@ let _pr_handle = tokio::spawn(accumulator_runtime(
 ));
 ```
 
-You clone `boundary_tx` for the first accumulator and move the original into the second. The channel stays open as long as either sender is alive.
+Clone `boundary_tx` for the first accumulator, and move the original into the second. The channel stays open while one of the senders exists.
 
 ---
 
@@ -262,18 +263,20 @@ let _reactor_handle = tokio::spawn(reactor.run());
 
 ---
 
-## Step 6: Push events and observe caching behaviour
+## Step 6: Send events and see the cache
 
 ```rust
-// Push order book first — pricing is still None in the graph
+use std::time::Duration;
+
+// Send the order book first. Pricing is still None in the graph.
 println!("1. Push order book (pricing not yet available):");
 ob_socket_tx
     .send(serialize(&OrderBookUpdate { best_bid: 100.0, best_ask: 100.10 }).unwrap())
     .await.unwrap();
 tokio::time::sleep(Duration::from_millis(150)).await;
-// → graph fires, orderbook=Some(...), pricing=None → WAIT
+// → graph fires, orderbook=Some(new), pricing=None → WAIT
 
-// Push pricing — now both sources have data
+// Send pricing. Now the two sources have data.
 println!("2. Push pricing (both sources now available):");
 pr_socket_tx
     .send(serialize(&PricingUpdate { mid_price: 100.05 }).unwrap())
@@ -281,30 +284,37 @@ pr_socket_tx
 tokio::time::sleep(Duration::from_millis(150)).await;
 // → graph fires, orderbook=Some(cached), pricing=Some(new) → TRADE
 
-// Push updated order book — reactor fires again with cached pricing + new orderbook
+// Send a new order book. The reactor fires with the cached pricing.
 println!("3. Push updated order book (wider spread):");
 ob_socket_tx
     .send(serialize(&OrderBookUpdate { best_bid: 99.50, best_ask: 100.50 }).unwrap())
     .await.unwrap();
 tokio::time::sleep(Duration::from_millis(150)).await;
-// → graph fires, orderbook=Some(new), pricing=Some(cached) → WAIT or MONITOR
+// → graph fires, orderbook=Some(new), pricing=Some(cached) → TRADE
 
-// Push pricing update that diverges from order book
+// Send a price that is 5% away from the order book mid price.
 println!("4. Push pricing update (divergent from order book):");
 pr_socket_tx
     .send(serialize(&PricingUpdate { mid_price: 105.00 }).unwrap())
     .await.unwrap();
 tokio::time::sleep(Duration::from_millis(150)).await;
-// → graph fires, orderbook=Some(cached), pricing=Some(new divergent) → WAIT
+// → graph fires, orderbook=Some(cached), pricing=Some(new) → TRADE, confidence 0.95
 ```
 
-Notice what happens at step 2: you only push `pricing`, but `orderbook` is still in the cache from step 1. The reactor retains all sources between firings — `InputStrategy::Latest` overwrites on update but never clears.
+In step 2, you send only `pricing`, but the cache still has `orderbook` from step 1.
+The reactor keeps all sources between fires. `InputStrategy::Latest` replaces a value on each update, but it never clears the cache.
 
 ---
 
 ## Expected output
 
+The confidence is `1 - |mid_price - pricing_mid| / mid_price`.
+In step 3, the mid price is 100.00 and the pricing is 100.05, so the confidence is 1.00.
+In step 4, the pricing is 105.00, so the confidence is 0.95. This is more than 0.8, so the signal is `TRADE`.
+
 ```
+=== Tutorial 09: Full Reactive Pipeline ===
+
 Pipeline running: 2 accumulators → 1 reactor → compiled graph
 
 1. Push order book (pricing not yet available):
@@ -316,29 +326,31 @@ Pipeline running: 2 accumulators → 1 reactor → compiled graph
    Fires: 2
 
 3. Push updated order book (wider spread):
-    -> Signal: WAIT (confidence: 0.00)
+    -> Signal: TRADE (confidence: 1.00)
    Fires: 3
 
 4. Push pricing update (divergent from order book):
-    -> Signal: WAIT (confidence: 0.00)
+    -> Signal: TRADE (confidence: 0.95)
    Fires: 4
 
 Shutting down...
 Total fires: 4
+
+=== Tutorial 09 Complete ===
 ```
 
 ---
 
 ## Summary
 
-You've built a full event-driven multi-source pipeline:
+You built a computation graph with two sources:
 
-- Two accumulators share one boundary channel using `boundary_tx.clone()` for all but the last
-- Each accumulator uses its own `BoundarySender` with a distinct `SourceName`
-- The reactor's `InputCache` retains each source's latest value between firings
-- Entry nodes handle `Option<&T>` inputs so the graph can fire before all sources have data
-- `ReactionCriteria::WhenAny` fires on any source update; older cached values fill in the rest
+- Two accumulators use one boundary channel. Each accumulator except the last gets `boundary_tx.clone()`.
+- Each accumulator has its own `BoundarySender` with a different `SourceName`.
+- The `InputCache` of the reactor keeps the newest value of each source between fires.
+- Entry nodes take `Option<&T>` inputs. Thus the graph can fire before all sources have data.
+- `ReactionCriteria::WhenAny` fires on each update of a source. The cache gives the values of the other sources.
 
 ## What's next?
 
-- [Tutorial 13 — Routing](../13-routing/): add conditional branching with enum dispatch — route the graph down different paths based on the decision node's output
+- [Tutorial 13 — Routing](../13-routing/): add branches with enum dispatch. The output of a decision node selects the path through the graph.

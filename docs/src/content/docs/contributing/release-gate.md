@@ -5,24 +5,15 @@ sidebar:
   order: 63
 ---
 
-While Cloacina is 0.x, a patch release breaks nothing and a minor release may
-break, with each break in `CHANGELOG.md`. The release gate holds a pull
-request to that: it compares the head with the last release tag, lists each
-change that can break a user, and fails when a break is not named in the
-changelog. What a release may change is the
-[Compatibility Promise](../../reference/compatibility-promise/); the gate
-checks the parts of it that a diff shows.
+While Cloacina is 0.x, a patch release breaks nothing. A minor release can break, and `CHANGELOG.md` names each break. The release gate enforces this rule on each pull request. It compares the head with the last release tag and lists each change that can break a user. It fails when the changelog does not name a break.
 
-The gate is `scripts/check_release_compat.py`. It runs in the workflow
-`.github/workflows/release-gate.yml` on each pull request to `main` and to an
-integration branch (`burn-down-*`), and at release in the `verify-version`
-job of `.github/workflows/unified_release.yml`.
+The [Compatibility Promise](../../reference/compatibility-promise/) says what a release can change. The gate checks the parts of it that a diff shows.
+
+The gate is `scripts/check_release_compat.py`. The workflow `.github/workflows/release-gate.yml` runs it on each pull request to `main` and to an integration branch (`burn-down-*`). At release, the `verify-version` job of `.github/workflows/unified_release.yml` runs it.
 
 ## What it compares
 
-The base is the last `v*` tag reachable from the head
-(`git describe --tags --abbrev=0 --match 'v*'`). Each file is read at the tag
-with `git show <tag>:<path>` and compared with the head.
+The base is the last `v*` tag that the head can reach (`git describe --tags --abbrev=0 --match 'v*'`). The gate reads each file at the tag with `git show <tag>:<path>` and compares it with the head.
 
 | Surface | Files | A break: needs an entry | Reported, no entry needed in a minor |
 |---|---|---|---|
@@ -30,36 +21,31 @@ with `git show <tag>:<path>` and compared with the head.
 | Chart values | `charts/cloacina-server/values.yaml`, `charts/cloacina-agent/values.yaml` | a key removed or renamed; a value that became a map | a default changed |
 | Chart render | the release's `values.yaml` of each chart | `helm template` of the head chart with that file fails | the head chart refuses it with its own `fail` or `required` message |
 | Metrics | `docs/src/content/docs/reference/metrics-catalog.md` | a metric removed or renamed; a label removed; a kind changed | |
-| Version constants | `plugin_interface(version = …)`, `AGENT_PROTOCOL_VERSION`, `DELIVERY_PROTOCOL_VERSION`, `PACKAGE_DESCRIPTION_VERSION`, the `*_CONSTRUCTOR_INTERFACE_VERSION` constants | a number changed | |
+| Version constants | `plugin_interface(version = …)`, `AGENT_PROTOCOL_VERSION`, `DELIVERY_PROTOCOL_VERSION`, `PACKAGE_DESCRIPTION_VERSION`, the `*_INTERFACE_VERSION` constants of `crates/cloacina-constructor-contract` | a number changed | |
 | Migrations | `crates/cloacina/src/database/migrations/{postgres,sqlite}/` | a folder added (an upgrade note) | |
 | Server flags | `crates/cloacina-server/src/main.rs` and the server code | a flag removed or renamed; its environment variable removed or renamed; an environment variable the code no longer names | a default changed |
 
-Some checks read the head only, and fail with no way to mark them:
+Some checks read the head only. They fail, and you cannot mark them:
 
-- a metric name or label in the code that is not in the metrics catalog, or a
-  catalog row that no code registers or records. The code is every `.rs`
-  file under `crates/`, less the `tests` and `benches` folders, `tests.rs`
-  files, and each file from its first `#[cfg(test)]` module on. A metric
-  name must be a string literal or a `const` of the same file;
-- a released migration folder removed, renamed, or with a changed `up.sql`;
-- the [server flags page](../../reference/server-flags/) that differs from the
-  server command. Regenerate it with
-  `python3 scripts/check_release_compat.py flags --write`;
-- a changelog with no `## [Unreleased]` section.
+- A metric name or label in the code that is not in the metrics catalog, or a catalog row that no code registers or records. The code is every `.rs` file under `crates/`, except the `tests` and `benches` folders, the `tests.rs` files, and each file from its first `#[cfg(test)]` module on. A metric name must be a string literal or a `const` of the same file.
+- A released migration folder that is removed, renamed, or has a changed `up.sql`.
+- A [server flags page](../../reference/server-flags/) that is different from the server command. To write the page again, run `python3 scripts/check_release_compat.py flags --write`. To check it only, use `flags --check`.
+- A changelog with no `## [Unreleased]` section.
 
 ## Mark an intended break
 
-Name the thing in backticks in `## [Unreleased]` of `CHANGELOG.md`: a break
-under `### Changed (breaking)`, with the step the user takes; a migration
-under `### Upgrade notes`. A name in another section does not count. One
-entry may name several things. Each failure says which name to write and in
-which section, for example:
+Write the name of the thing in backticks in `## [Unreleased]` of `CHANGELOG.md`:
+
+- Put a break under `### Changed (breaking)`, with the step that the user does.
+- Put a migration under `### Upgrade notes`.
+
+The gate ignores a name in a different section. One entry can name more than one thing. Each failure tells you the name to write and the section, for example:
 
 ```text
 FAIL charts/cloacina-server/values.yaml: value `server.drainSeconds` removed or renamed since v0.13.0; name `server.drainSeconds` under `## [Unreleased]` / `### Changed (breaking)`
 ```
 
-The names the gate looks for:
+The names that the gate looks for:
 
 | Change | Name |
 |---|---|
@@ -72,8 +58,7 @@ The names the gate looks for:
 | A migration | its number, `064`, or its folder name |
 | A flag or an environment variable | `--default-executor` or `CLOACINA_DEFAULT_EXECUTOR` |
 
-A changed default needs no entry in a minor; when it asks the user to act,
-say so under `### Upgrade notes`.
+A changed default needs no entry in a minor release. If the user must do something because of it, write that under `### Upgrade notes`.
 
 ## Run it
 
@@ -82,39 +67,38 @@ pip install pyyaml
 python3 scripts/check_release_compat.py                  # against the last v* tag
 python3 scripts/check_release_compat.py --base v0.12.0   # against another tag
 python3 scripts/check_release_compat.py --skip-render    # with no helm
+python3 scripts/check_release_compat.py --warn-only      # report, and exit 0
 python3 -I scripts/tests/test_check_release_compat.py    # its unit tests
 ```
 
-The render needs `helm` and the chart dependencies
-(`helm dependency update charts/cloacina-server`). The exit code is 0 when
-nothing fails, 1 when something fails, 2 when no tag is found: a clone needs
-the tags (`git fetch --tags`; in a workflow, `fetch-depth: 0`).
+The render needs `helm` and the chart dependencies (`helm dependency update charts/cloacina-server`).
 
-The workflow has a switch, `RELEASE_GATE_WARN_ONLY`. While it is `"true"`,
-the gate prints its failures as warnings and the job passes. With
-`"false"`, a failure fails the job. At release the gate is always enforced.
+The exit codes are:
 
-`ci.yml` does not run on a pull request that changes only `docs/**`,
-`*.md` or `CHANGELOG.md`. The release gate has no such filter, so a pull
-request that only edits the changelog or the metrics catalog runs it.
+| Code | Meaning |
+|---|---|
+| 0 | Nothing fails. |
+| 1 | A check fails. |
+| 2 | The gate cannot find a `v*` tag, or the base tag does not exist. |
+
+A clone needs the tags: run `git fetch --tags`, or set `fetch-depth: 0` in a workflow.
+
+The workflow has a switch, `RELEASE_GATE_WARN_ONLY`. If it is `"true"`, the gate shows its failures as warnings and the job passes. If it is `"false"`, a failure fails the job. At release, a failure always fails the job.
+
+`ci.yml` does not run on a pull request that changes only `docs/**`, `*.md` or `CHANGELOG.md`. The release gate has no such filter. So a pull request that changes only the changelog or the metrics catalog runs the gate.
 
 ## A release bump
 
-`angreal release bump X.Y.Z` sets every version touchpoint to `X.Y.Z` and
-moves the changelog: `## [Unreleased]` becomes `## [X.Y.Z] - <date>`, with
-its empty subsections dropped, and a new empty `## [Unreleased]` with
-`### Changed (breaking)` and `### Upgrade notes` goes above it.
+`angreal release bump X.Y.Z` sets every version touchpoint to `X.Y.Z` and moves the changelog:
 
-When the workspace version differs from the last tag (the bump pull request,
-and every pull request after it until the tag), the gate reads
-`## [X.Y.Z]` in place of `## [Unreleased]`, and also fails when:
+- `## [Unreleased]` becomes `## [X.Y.Z] - <date>`, without its empty subsections.
+- A new empty `## [Unreleased]`, with `### Changed (breaking)` and `### Upgrade notes`, goes above it.
 
-- `CHANGELOG.md` has no `## [X.Y.Z]`, or no `## [Unreleased]` above it;
-- `## [Unreleased]` has entries: they are not in the release;
-- the release is a patch (same minor as the last tag) and the gate lists any
-  change at all, marked or not, or `## [X.Y.Z]` has entries under
-  `### Changed (breaking)`. Cut a minor instead.
+The workspace version can be different from the last tag. This is true for the bump pull request and for each pull request after it, until the tag. Then the gate reads `## [X.Y.Z]` in place of `## [Unreleased]`. It also fails when:
 
-At release, `verify-version` runs
-`python3 scripts/check_release_compat.py --release vX.Y.Z`: the base is the
-tag before `vX.Y.Z`, and the same rules apply.
+- `CHANGELOG.md` has no `## [X.Y.Z]`, or no `## [Unreleased]` above it.
+- `## [Unreleased]` has entries, because they are not in the release.
+- The release is a patch (the same minor as the last tag), and the gate lists a change, marked or not. Make a minor release instead.
+- The release is a patch, and `## [X.Y.Z]` has entries under `### Changed (breaking)`.
+
+At release, `verify-version` runs `python3 scripts/check_release_compat.py --release vX.Y.Z`. The base is the tag before `vX.Y.Z`, and the same rules apply. The gate also fails when `vX.Y.Z` is not the workspace version.

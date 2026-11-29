@@ -1,42 +1,48 @@
 ---
 title: "Author a Constructor Provider"
-description: "How to write a provider crate that ships N constructor members in one WASM component, and consume them by name with capability grants."
+description: "How to write a provider crate that ships one or more constructor members in one WASM component, and use a member by name with capability grants."
 sidebar:
   order: 10
 ---
 
-This guide shows how to author a **provider** — a suite of constructor members
-compiled into one WASM component — and how a workflow consumes a member by name.
+A **provider** is a set of constructor members in one crate. For the WASM
+tier, the crate compiles to one WebAssembly (WASM) component. This guide shows
+how to write a provider, and how a workflow uses one of its members by name.
 
-A single provider crate can expose **many** constructors. They share one component
-and one `provider.json` index; a consumer picks one with `constructor = "<name>"`.
-A single-constructor provider is just a suite of one.
+One provider crate can have **many** constructors. They share one component and
+one `provider.json` index. A workflow selects one member with
+`constructor = "<name>"`. A provider with one constructor is a set of one.
 
 ## The authoring model
 
-- **A provider is a suite.** You author N `#[constructor]` members in one crate and
-  aggregate them with one `constructor_provider!(...)` declaration.
-- **`from` names the provider crate; `constructor` names the member.** At the call
-  site, `from = "<provider crate>"` resolves the provider package and
-  `constructor = "<name>"` selects the member. The provider name **is** the provider
-  crate's Cargo package name — the same string resolves the Cargo dependency at build
-  time and the bundled package at load time.
-- **Naming convention.** Name the crate `cloacina-provider-<name>` (e.g.
-  `cloacina-provider-fs`); the provider name defaults to it. This is a discovery
-  convention, not an enforced rule.
-- **The mechanics are free.** Every member shares one per-kind fidius interface;
-  the chosen member's name travels in the `configure` payload, so adding members
-  costs nothing at the interface/loader layer.
+- **A provider is a set of members.** Write each member with `#[constructor]` in
+  one crate. Then declare the provider with one `constructor_provider!(...)`.
+- **`from` names the provider crate. `constructor` names the member.** In the
+  workflow, `from = "<provider crate>"` finds the provider package, and
+  `constructor = "<name>"` selects the member.
+- **The provider name is the Cargo package name of the provider crate.** The
+  compiler uses this name to find the Cargo dependency. The loader uses the same
+  name to find the provider package.
+- **Naming convention.** Name the crate `cloacina-provider-<name>`, for example
+  `cloacina-provider-fs`. The provider name defaults to the crate name. This
+  convention helps people find providers. The code does not enforce it.
+- **More members cost nothing in the interface.** All members of one kind share
+  one fidius interface. The `configure` payload carries the name of the selected
+  member.
 
-## 1. Author the members
+## 1. Write the members
 
-Each member is a struct plus the one body method for its kind. Fields are either
-`#[config]` (bound once per instance at load) or `#[param(required|optional)]`
-(pulled from the runtime context — `task` kind only).
+Each member is a struct and one body method for its kind. Each field has one of
+these attributes:
+
+- `#[config]`: the workflow binds the value one time, when the loader loads the
+  instance.
+- `#[param(required)]` or `#[param(optional)]`: the member reads the value from
+  the runtime context. Only `kind = task` members can have `#[param]` fields.
 
 ```rust
-use cloacina_macros::{constructor, constructor_provider};
 use cloacina_constructor_contract::ConstructorError;
+use cloacina_macros::{constructor, constructor_provider};
 
 #[constructor(kind = task, name = "read_file", version = "0.1.0")]
 pub struct ReadFile {
@@ -69,57 +75,81 @@ impl WriteFile {
 }
 ```
 
-## 2. Declare the provider suite
+`#[constructor]` accepts these arguments: `kind`, `mode`, `name`, `version`,
+`contract`, `fidius_crate`, `interface`, `interface_version`, `description` and
+`author`.
 
-One `constructor_provider!` per crate aggregates the members into the component,
-grouped by kind, and emits the `provider.json` index. Omit `name` and it defaults to
-the crate's Cargo package name (`cloacina-provider-fs`) — the string a consumer's
-`from` resolves:
+## 2. Declare the provider
+
+Use one `constructor_provider!` in each crate. It puts the members in the
+component, grouped by kind, and makes the `provider.json` index.
 
 ```rust
 constructor_provider!(
-    version = "0.1.0",
     task = [ReadFile, WriteFile],
-    // trigger = [...], accumulator = [...], reactor = [...] for other kinds
+    // Other kinds: trigger = [...], accumulator = [...], reactor = [...],
+    // stream_accumulator = [...].
 );
 ```
 
-The crate is a standalone `crate-type = ["cdylib", "rlib"]` package with a small
-`emit_manifest` host bin that prints `__provider_manifest()` — the packaging step
-reads it to write `provider.json`.
+The macro accepts these arguments: `name`, `version`, `component`, `contract`,
+`fidius_crate`, `task`, `trigger`, `accumulator`, `reactor` and
+`stream_accumulator`. If you do not set `name`, it is the Cargo package name of
+the crate (here `cloacina-provider-fs`). If you do not set `version`, it is the
+Cargo package version. A workflow's `from` refers to the name and the version.
+
+The crate has `crate-type = ["cdylib", "rlib"]`. It also has a small host binary,
+`emit_manifest`, that prints `__provider_manifest()`. The packaging step reads
+that output to write `provider.json`.
 
 ## 3. Distribute the provider
 
-**You usually don't package the provider by hand.** A provider is distributed
-as an ordinary Cargo crate (crates.io, git, or a path). When a packaged
-workflow depends on it and references a member, the **compiler** resolves it
-from the dependency graph, builds it to `wasm32-wasip2`, and bundles it into
-the workflow package automatically — see
+**Usually, you do not package the provider yourself.** Publish the provider as
+a normal Cargo crate, on crates.io, in git or at a path. A packaged workflow
+lists the provider crate as a dependency and uses a member. The **compiler**
+then finds the crate in the dependency graph and builds it to `wasm32-wasip2`.
+It puts the result in the workflow package. See
 [Consume a Constructor Provider](../consume-a-provider/).
 
-(To be clear: the **workflow** package itself is still packed and uploaded
-exactly as always — that remains the front door for distributing workflows.
-What the compiler removes is the *second* channel: hand-packaging providers
-and staging them on the server. The provider rides inside the workflow
-package.)
+You still pack and upload the **workflow** package as usual. You do not need to
+package the provider and stage it on the server: the provider goes in the
+workflow package.
 
-For the **embedded** path (no server/compiler), package it explicitly:
+For the **embedded** path, with no server and no compiler, package the provider
+yourself:
 
 ```bash
 cloacinactl constructor package ./cloacina-provider-fs --sign-key key.secret
 ```
 
-This builds the crate to `wasm32-wasip2`, emits `provider.json` (both members),
-assembles a `runtime = "wasm"` package, optionally Ed25519-signs it, and packs a
-`cloacina-provider-fs-0.1.1.cloacina` archive you can stage on a provider
-search path.
+This command does these steps:
 
-## 4. Consume a member with grants
+1. It builds the crate to `wasm32-wasip2`.
+2. It writes `provider.json` with the two members.
+3. It makes a `runtime = "wasm"` package.
+4. If you give `--sign-key`, it signs the package.
+5. It writes an archive, for example `cloacina-provider-fs-0.1.1.cloacina`, and
+   prints its path.
 
-Inside a `#[workflow]`, a `constructor!(...)` node instantiates ONE member. The
-consumer supplies `config` (bound by name) and default-closed `grants` — the
-constructor code is identical regardless of who instantiates it; only the grants
-decide what the sandbox may reach.
+Put the archive on a provider search path. The loader reads the search path from
+`set_provider_search_path`, then from `CLOACINA_PROVIDER_PATH`. The default is
+the `providers` folder of the current directory.
+
+| Flag | Default | Effect |
+|---|---|---|
+| `<crate_dir>` | (required) | The provider crate. |
+| `--out <path>` | none | The output path of the archive. |
+| `--sign-key <path>` | none | The key that signs the package. Without it, the package is unsigned. |
+| `--manifest-bin <name>` | `emit_manifest` | The binary that prints the provider manifest. |
+| `--debug` | off | Build in debug mode. The default is a release build. |
+| `--native` | off | Build a native provider (see below). |
+
+## 4. Use a member with grants
+
+In a `#[workflow]`, each `constructor!(...)` node makes an instance of ONE
+member. The workflow gives the `config` values by name and the `grants`.
+With no grants, the sandbox reaches nothing. The constructor code is the same for each
+workflow that uses it. Only the grants control what the sandbox can reach.
 
 ```rust
 #[workflow(name = "granted")]
@@ -131,12 +161,12 @@ pub mod granted {
         from = "cloacina-provider-fs@0.1.1",
         constructor = "read_file",
         config = { path = "/data/secret.txt" },
-        grants = { fs = ["ro:/data"] },   // omit → default-closed, the read is denied
+        grants = { fs = ["ro:/data"] },   // Without grants, the sandbox denies the read.
     );
 }
 ```
 
-Selecting the other member is just a different `constructor = "..."`:
+To select the other member, change `constructor = "..."`:
 
 ```rust
 constructor!(
@@ -145,56 +175,58 @@ constructor!(
     constructor = "write_file",
     config = { path = "/data/out.txt" },
     grants = { fs = ["rw:/data"] },
-    dependencies = ["seed"],             // an upstream task supplies the `contents` param
+    dependencies = ["seed"],             // An upstream task gives the `contents` param.
 );
 ```
 
-Both `read_file` and `write_file` resolve from the **same** provider package and
-component — one download, two members, coexisting independently.
+`read_file` and `write_file` come from the **same** provider package and
+component. The loader gets the package one time, and the two members work
+independently.
 
-The `@0.1.0` suffix is an enforced version pin (exact or segment-prefix — `@0.1`
-matches 0.1.x but not 0.10.x); a mismatch fails at build and at load naming both
-versions.
+The `@<version>` suffix is a version pin, and the compiler and the loader both
+enforce it. The pin matches the same version, or a version that starts with
+the pin and a dot. Thus `@0.1` matches 0.1.x but not 0.10.x. If the version is
+different, the build and the load fail, and the error names both versions.
 
-## Native providers — the trusted tier
+## Native providers: the trusted tier
 
-Some providers cannot be WASM: anything wrapping a native C library
-(librdkafka, a database driver, a GPU runtime) has no `wasm32-wasip2` target.
-For these, a provider can be **native**: a host cdylib the engine loads
-in-process.
+Some providers cannot be WASM. For example, a provider that uses a native C
+library (librdkafka, a database driver, a GPU runtime) has no `wasm32-wasip2`
+target. Such a provider can be **native**: a host cdylib that the engine loads
+in its own process.
 
-The two tiers differ in exactly one thing — trust:
+The two tiers differ in trust only:
 
 | | **wasm** (default) | **native** |
 |---|---|---|
-| Runs | sandboxed component | in-process cdylib (`dlopen`) |
-| Capability grants | **enforced** (default-closed) | **advisory only** |
-| Trust required | none — the sandbox contains it | same as any packaged Rust workflow cdylib |
-| Can wrap C deps | no | yes |
+| Runs as | a sandboxed component | an in-process cdylib (`dlopen`) |
+| Capability grants | **enforced** (closed by default) | **advisory only** |
+| Trust required | none: the sandbox contains it | the same as for a packaged Rust workflow cdylib |
+| Can use C dependencies | no | yes |
 
-`cloacinactl constructor package` prints the tier, and the loader logs
-`loaded NATIVE constructor provider (trusted, unsandboxed in-process)` at load —
-deploy native providers only from sources you'd trust with host code.
+`cloacinactl constructor package` prints the tier. At load, the loader logs
+`loaded NATIVE constructor provider (trusted, unsandboxed in-process; grants advisory)`.
+Deploy a native provider only from a source that you trust with host code.
 
-A native provider makes three declarations the WASM form doesn't need:
+A native provider needs three declarations that the WASM form does not need:
 
 ```toml
 # Cargo.toml
 [package.metadata.cloacina]
-runtime = "native"        # tells the compiler's bundler to build a host cdylib
+runtime = "native"        # The compiler builds a host cdylib.
 
 [features]
-default = ["native"]      # gates the native glue the macros emit
+default = ["native"]      # Turns on the native code that the macros make.
 native = []
 
 [dependencies]
-# fidius HOST SDK (instead of the target-gated guest SDK)
+# The fidius HOST SDK (not the guest SDK, which is for wasm32 only).
 fidius-core = "0.5"
 fidius-macro = "0.5"
-rdkafka = "0.39"          # the whole point: the C dep ships IN the provider
+rdkafka = "0.39"          # The C dependency goes in the provider.
 ```
 
-Package it explicitly with `--native`:
+To package it yourself, add `--native`:
 
 ```bash
 cloacinactl constructor package ./cloacina-provider-kafka --native --sign-key key.secret
@@ -202,26 +234,26 @@ cloacinactl constructor package ./cloacina-provider-kafka --native --sign-key ke
 
 ### Log lines of a native provider
 
-A native provider logs with the `tracing` macros or the `log` crate, as any
-Rust code does. The process that loads the provider writes each line with its
-own logger and filter, in the span of the call: the line of a task member
-carries the ids of the task. The native glue of `constructor_provider!` sets
-this up at load; the provider sets no subscriber or logger itself.
+A native provider logs with the `tracing` macros or the `log` crate, as all
+Rust code does. The process that loads the provider writes each line. It uses
+its own logger and filter, in the span of the call. Thus a line of a task
+member carries the IDs of the task. The native code of `constructor_provider!`
+sets this up at load. The provider does not set a subscriber or a logger.
 
-- A line from the `source` iterator of a stream accumulator is written with no
-  ids: the iterator runs on its own thread.
-- A provider built against `cloacina-constructor-contract` 0.12 or earlier
-  writes no lines. Build it again against the current `cloacina-macros` and
-  `cloacina-constructor-contract` to get them.
-- `println!` and `eprintln!` go to the process's stdout and stderr.
-- A wasm provider's lines are not written.
+- A line from the `source` iterator of a stream accumulator has no IDs, because
+  the iterator runs on its own thread.
+- A provider that you built against a `cloacina-constructor-contract` with no
+  `host_log` module writes no lines. Build it again against the current
+  `cloacina-macros` and `cloacina-constructor-contract`.
+- `println!` and `eprintln!` go to the stdout and the stderr of the process.
+- The engine does not write the log lines of a wasm provider.
 
-## Stream accumulators — loop-owning sources
+## Stream accumulators: sources that own the loop
 
-A per-event accumulator (`kind = accumulator`) transforms one event per
-`ingest` call. An event **source** — a Kafka consumer, a socket listener — owns
-its own loop instead. Declare it with `mode = stream` and write a single
-`source` method returning an iterator of boundary-JSON strings:
+A per-event accumulator (`kind = accumulator`) changes one event for each
+`ingest` call. An event **source**, for example a Kafka consumer or a socket
+listener, owns its loop. Declare it with `mode = stream`. Write one `source`
+method that returns an iterator of boundary JSON strings:
 
 ```rust
 #[constructor(kind = accumulator, mode = stream, name = "kafka_source", version = "0.1.0")]
@@ -233,50 +265,50 @@ pub struct KafkaSource {
 
 impl KafkaSource {
     fn source(&self) -> impl Iterator<Item = String> {
-        // Build the consumer from the bound config; the iterator OWNS it
-        // (an `-> impl Iterator` return can't borrow `&self`), so dropping
-        // the stream tears the consumer down.
+        // Make the consumer from the bound config. The iterator OWNS it
+        // (an `-> impl Iterator` return cannot borrow `&self`). When the
+        // engine drops the stream, the consumer stops.
         let consumer = connect(&self.broker, &self.topic, &self.group);
         std::iter::from_fn(move || match consumer.poll(POLL_TIMEOUT) {
-            Some(Ok(msg)) => Some(payload_string(msg)), // one boundary event
-            Some(Err(e))  => { log(e); Some(String::new()) } // keepalive
-            None          => Some(String::new()),            // keepalive
+            Some(Ok(msg)) => Some(payload_string(msg)), // One boundary event.
+            Some(Err(e))  => { log(e); Some(String::new()) } // Keepalive.
+            None          => Some(String::new()),            // Keepalive.
         })
     }
 }
 
 constructor_provider!(
-    version = "0.1.0",
     stream_accumulator = [KafkaSource],
 );
 ```
 
-Two rules of the shape:
+`connect`, `payload_string`, `log` and `POLL_TIMEOUT` are your own code.
+A stream accumulator member cannot have `#[param]` fields.
 
-- **Blocking is fine.** The engine pumps a native stream on a dedicated OS
-  thread — a `poll()` that blocks never touches the async runtime.
-- **Yield `""` on poll timeouts.** An empty string is a *keepalive tick* the
-  engine skips: it lets an idle stream notice shutdown within one poll window
-  instead of parking its thread forever.
+Obey these two rules:
 
-Stream accumulators are native-only today (WASM streaming parity is planned).
-The complete implementation is
-`providers/cloacina-provider-kafka`.
+- **The source can block.** The engine reads a native stream on a separate OS
+  thread. A `poll()` that blocks does not stop the async runtime.
+- **Return `""` when a poll times out.** The engine skips an empty string. It is
+  a *keepalive tick*: it lets an idle stream see a shutdown within one poll
+  interval. Without it, the thread can wait forever.
 
-## Worked example
+Stream accumulators work only in native providers. For a complete
+implementation, see `providers/cloacina-provider-kafka`.
 
-A complete, runnable example lives at
-`providers/cloacina-provider-fs` (the `cloacina-provider-fs`
-suite) and `examples/constructor-contract/fs-grant-demo` (three workflows: a
-granted read, a denied read, and a granted write via the second member). Run it
-with `cargo run` in the demo crate.
+## Worked examples
 
-For the NATIVE + stream tier, the worked example is
-`providers/cloacina-provider-kafka` consumed by
-`examples/features/computation-graphs/cg-feature-tour` (run it end to end with
-`angreal demos features cg-feature-tour`).
+- `providers/cloacina-provider-fs` is the `cloacina-provider-fs` provider.
+- `examples/constructor-contract/fs-grant-demo` uses it in three workflows: a
+  read with a grant, a read with no grant, and a write with the second member.
+  Run it with `cargo run` in the demo crate.
+- For the native tier and a stream accumulator, see
+  `providers/cloacina-provider-kafka`. The
+  `examples/features/computation-graphs/cg-feature-tour` example uses it. Run
+  that example with `angreal demos features cg-feature-tour`.
 
-The [Seed Providers](../../../explanation/primitives/constructors/seed-providers/) — one canonical provider
-per primitive kind — are the reference implementations for authoring each kind
-(trigger: `cloacina-provider-sensor`, accumulator: `cloacina-provider-extract`,
-reactor: `cloacina-provider-quorum`).
+The [Constructors & Providers](../../../explanation/primitives/constructors/)
+give one provider for each primitive kind. They are the reference
+implementations for each kind: `cloacina-provider-sensor` for a trigger,
+`cloacina-provider-extract` for an accumulator and `cloacina-provider-quorum`
+for a reactor. Their source is in `examples/constructor-contract/`.

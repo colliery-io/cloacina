@@ -6,7 +6,7 @@ sidebar:
   label: "Rust SDK"
 ---
 
-The same client `cloacinactl` is built on, published as a crate. DTOs come from `cloacina-api-types` — the crate the server's handlers build their responses from, so request/response shapes cannot drift. Pin the crate to your server's minor version (version lockstep: SDK `X.Y.Z` is supported only on `cloacina-server X.Y.Z`).
+`cloacinactl` uses this client. The project publishes it as a crate. The data transfer objects (DTOs) come from `cloacina-api-types`. The handlers of the server use the same crate for their responses, thus the request and response shapes always agree. Pin the crate to the version of your server: the project supports SDK `X.Y.Z` only on `cloacina-server X.Y.Z`.
 
 ## Tutorial: execute a workflow and follow its events
 
@@ -44,14 +44,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## How-to
 
-**Authenticate from a cloacinactl profile** (resolves `env:`/`file:` key schemes exactly like the CLI):
+**Authenticate from a `cloacinactl` profile.** `ClientBuilder` reads `~/.cloacina/config.toml`. It resolves the `env:` and `file:` key schemes in the same way as the CLI.
 
 ```rust
 let client = cloacina_client::ClientBuilder::from_cloacinactl_profile(None, Some("prod"))?
     .build()?;
 ```
 
-**Paginate executions:**
+**List executions.** The Rust SDK has no iterator for all pages. Set `limit` and `offset` in the query.
 
 ```rust
 use cloacina_client::types::ListExecutionsQuery;
@@ -64,7 +64,7 @@ let page = client
     .await?;
 ```
 
-**Read the audit record** (`list_tenant_audit` for one tenant with a tenant admin key; `list_audit` for every tenant with a platform admin key):
+**Read the audit record.** Use `list_tenant_audit` with a tenant admin key to read one tenant. Use `list_audit` with a platform admin key to read all tenants.
 
 ```rust
 use cloacina_client::types::ListAuditQuery;
@@ -81,9 +81,9 @@ let every_tenant = client
     .await?;
 ```
 
-The filters are `action`, `actor`, `since`, `until`, `limit` and `cursor`; see [Read the Audit Record](../../../how-to/service/security/audit-record/).
+The filters are `action`, `actor`, `since`, `until`, `limit` and `cursor`. Refer to [Read the Audit Record](../../../how-to/service/security/audit-record/).
 
-**Handle errors by kind** — `ClientError` maps the canonical `{error, code}` envelope:
+**Handle errors by kind.** `ClientError` maps the HTTP status and the `{error, code}` envelope to a variant:
 
 ```rust
 use cloacina_client::ClientError;
@@ -95,10 +95,7 @@ match client.get_workflow("missing", None).await {
 }
 ```
 
-`ClientError::Auth` (401, 403) and `ClientError::InvalidRequest` (400, 422)
-hold an `ApiErrorDetail`: the server's `message` and its `code`.
-`ClientError::code()` gives the code of these and of `ClientError::Server`.
-Tell refusals apart by the code; the message text can change:
+`ClientError::Auth` (401, 403) and `ClientError::InvalidRequest` (400, 422) hold an `ApiErrorDetail`. It holds the `message` and the `code` of the server. `ClientError::code()` gives the code of these two variants and of `ClientError::Server`. Use the code to identify a refusal, because the message text can change:
 
 ```rust
 match client.upload_workflow_signed(package, &signature, None).await {
@@ -107,17 +104,17 @@ match client.upload_workflow_signed(package, &signature, None).await {
 }
 ```
 
-**Subscribe to raw delivery pushes** (any recipient, not just execution events):
+**Subscribe to raw delivery pushes.** This method accepts any recipient, not only execution events:
 
 ```rust
 use cloacina_client::SubscribeOptions;
 let stream = client.subscribe_delivery("exec_events:<id>", SubscribeOptions::default());
 ```
 
-Reconnection, dedup-on-row-id, and acks are handled inside the stream; a `4426` close (protocol version mismatch) surfaces as the terminal `ClientError::ProtocolVersion`.
+The stream reconnects, removes duplicates by row id, and sends the acks. If the server closes the connection with code `4426` (protocol version mismatch), the stream ends with `ClientError::ProtocolVersion`.
 
 ## Reference
 
-- API docs: `cargo doc -p cloacina-client` / [docs.rs](https://docs.rs/cloacina-client)
+- API docs: `cargo doc -p cloacina-client` or [docs.rs](https://docs.rs/cloacina-client)
 - Wire contract: [OpenAPI document](../../../openapi.json), [WebSocket protocol](../../websocket-protocol/)
-- Error/exit semantics shared with the CLI: [API error envelope](../../api-error-envelope/)
+- Error and exit rules that the CLI also uses: [API error envelope](../../api-error-envelope/)

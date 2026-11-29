@@ -5,84 +5,91 @@ sidebar:
   order: 55
 ---
 
-This guide covers starting the Cloacina API server, configuring authentication, and deploying to production. The API server provides a multi-tenant HTTP interface backed by PostgreSQL.
+This page tells you how to start the Cloacina API server, set up
+authentication and deploy the server to production. The server gives a
+multi-tenant HTTP interface and keeps its data in PostgreSQL.
 
 ## Prerequisites
 
-- `cloacinactl` binary installed
-- PostgreSQL 16+ running and accessible
-- A database created for Cloacina (migrations run automatically on startup)
+- The `cloacinactl` and `cloacina-server` binaries on your `PATH`.
+- A PostgreSQL server that you can reach.
+- A database for Cloacina. The server runs the migrations at start.
 
-## Starting the Server
+## Start the server
 
-### Step 1: Start PostgreSQL
+1. If you have no PostgreSQL server, start the one in the Docker Compose file
+   of the repository:
 
-If you do not have a PostgreSQL instance, use the project's Docker Compose file:
+   ```bash
+   docker compose -f .angreal/docker-compose.yaml up -d
+   ```
 
-```bash
-docker compose -f .angreal/docker-compose.yaml up -d
-```
+   This starts PostgreSQL 16 on **host port 15432**, with the user and
+   password `cloacina:cloacina` and the database `cloacina`. The port is not
+   5432, so it does not collide with another local PostgreSQL.
 
-This starts PostgreSQL 16 published on **host port 15432** (deliberately not 5432, to avoid colliding with other local Postgres instances) with credentials `cloacina:cloacina` and database `cloacina`.
+2. Start the server. `cloacinactl server start` runs the `cloacina-server`
+   binary from your `PATH`.
 
-### Step 2: Start the API Server
+   ```bash
+   cloacinactl server start --database-url postgresql://cloacina:cloacina@localhost:15432/cloacina
+   ```
 
-`cloacinactl server start` execs the `cloacina-server` binary from your `PATH` — both binaries must be installed.
+   The default bind address is `127.0.0.1:8080` (loopback only). To accept
+   connections from other hosts, set the bind address. Use `0.0.0.0:8080` for
+   all interfaces, for example in a container or behind a proxy:
 
-```bash
-cloacinactl server start --database-url postgresql://cloacina:cloacina@localhost:15432/cloacina
-```
+   ```bash
+   cloacinactl server start \
+     --database-url postgresql://cloacina:cloacina@localhost:15432/cloacina \
+     --bind 0.0.0.0:8080
+   ```
 
-The server binds to `127.0.0.1:8080` (loopback) by default. To accept remote connections — e.g. in a container or behind a proxy — set the bind address explicitly (`0.0.0.0:8080` for all interfaces):
+   At start the server connects to PostgreSQL, runs the pending migrations and
+   starts to serve. The operational endpoints `/health`, `/ready`, `/metrics`
+   and `/openapi.json` need no authentication and are at the root. All other
+   routes are under `/v1` (for example `POST /v1/auth/keys`).
 
-```bash
-cloacinactl server start \
-  --database-url postgresql://cloacina:cloacina@localhost:15432/cloacina \
-  --bind 0.0.0.0:8080
-```
+3. Read the bootstrap key. On the first start the server makes an admin API
+   key and writes it to `bootstrap-key` in its home folder
+   (`~/.cloacina/bootstrap-key` by default), with mode `0600`:
 
-On startup, the server connects to PostgreSQL, applies any pending migrations, and starts serving. The unauthenticated operational endpoints (`/health`, `/ready`, `/metrics`, `/openapi.json`) live at the root; everything else is under the `/v1` prefix (e.g. `POST /v1/auth/keys`).
+   ```bash
+   cat ~/.cloacina/bootstrap-key
+   ```
 
-### Step 3: Retrieve the Bootstrap Key
+   Keep this key in a safe place. Until you create more keys, it is the only
+   key that can authenticate.
 
-On first startup, the server auto-generates an admin API key and writes it to `~/.cloacina/bootstrap-key` with `0600` permissions. Read it once:
+## Bootstrap key options
 
-```bash
-cat ~/.cloacina/bootstrap-key
-```
+The server makes the bootstrap key only when the database has no API key. You
+can set the key in three ways:
 
-Store this key securely. It is the only way to authenticate until you create additional keys.
+- **Generated (the default).** The server makes a random key. You give no
+  flag.
+- **The flag.** Give the key on the first start:
 
-## Bootstrap Key Options
+  ```bash
+  cloacinactl server start \
+    --database-url postgresql://... \
+    --bootstrap-key "my-secret-admin-key-here"
+  ```
 
-The bootstrap key is created only when no API keys exist in the database. There are three ways to control it:
+- **The environment variable:**
 
-### Auto-Generated (Default)
+  ```bash
+  export CLOACINA_BOOTSTRAP_KEY="my-secret-admin-key-here"
+  cloacinactl server start --database-url postgresql://...
+  ```
 
-The server generates a random key and writes it to `~/.cloacina/bootstrap-key`. No flags needed.
+In each case the server writes the plaintext key to
+`~/.cloacina/bootstrap-key` (mode `0600`). At later starts the database has
+keys, so the server makes no bootstrap key.
 
-### Explicit Key via Flag
+## First setup: create an API key
 
-Provide a specific key on first startup:
-
-```bash
-cloacinactl server start \
-  --database-url postgresql://... \
-  --bootstrap-key "my-secret-admin-key-here"
-```
-
-### Explicit Key via Environment Variable
-
-```bash
-export CLOACINA_BOOTSTRAP_KEY="my-secret-admin-key-here"
-cloacinactl server start --database-url postgresql://...
-```
-
-In all cases, the plaintext key is written to `~/.cloacina/bootstrap-key` (mode `0600`). On subsequent startups, the bootstrap step is skipped because keys already exist.
-
-## First-Time Setup: Create an API Key
-
-Use the bootstrap key to create a named API key for regular use:
+Use the bootstrap key to create a named API key for daily use:
 
 ```bash
 curl -s -X POST http://localhost:8080/v1/auth/keys \
@@ -101,35 +108,52 @@ Response:
   "permissions": "write",
   "tenant_id": "public",
   "is_admin": false,
-  "created_at": "2026-04-02T12:00:00+00:00"
+  "created_at": "2026-04-02T12:00:00+00:00",
+  "expires_at": null,
+  "max_priority": null
 }
 ```
 
-The `key` field is returned exactly once. Store it in your secrets manager. All authenticated endpoints require an `Authorization: Bearer <key>` header.
+The server gives the `key` field one time only. Keep it in your secret
+manager. Each authenticated endpoint needs the header
+`Authorization: Bearer <key>`.
 
-Keys minted on this global endpoint are scoped to the built-in `public` tenant. To create keys for a named tenant, use `POST /v1/tenants/{tenant_id}/keys` — see [Manage API Keys](../manage-api-keys/).
+A key from this endpoint is a key of the built-in `public` tenant. To create a
+key of a named tenant, use `POST /v1/tenants/{tenant_id}/keys`. See
+[Manage API Keys](../manage-api-keys/).
 
-## Health Checks
+## Health checks
 
-The server exposes two unauthenticated health endpoints:
+The server has two health endpoints that need no authentication.
 
 ### Liveness: GET /health
 
-Returns 200 if the process is alive. Does not check database connectivity.
+`/health` returns 200 while the process runs. It does not check the database.
 
 ```bash
 curl -s http://localhost:8080/health | jq
 ```
 
 ```json
-{"status": "ok"}
+{"status": "ok", "version": "0.12.0"}
 ```
+
+`version` is the release of the server.
 
 ### Readiness: GET /ready
 
-Returns 200 if the server can acquire a database connection from the pool and the embedded Python runtime is usable. Returns 503 with a `reason` field otherwise: `database unreachable`, or `python runtime unavailable; restart required`. The reason is a fixed string; the package that wedged the Python runtime is named in the server log only.
+`/ready` returns 200 when the server can get a database connection from its
+pool and the embedded Python runtime is usable. If not, it returns 503 with a
+`reason` field: `database unreachable`, or `python runtime unavailable;
+restart required`. The reason is a fixed string. Only the server log names
+the package that stopped the Python runtime.
 
-Readiness is scoped to **platform health only**. Tenant workload health — for example a crashed computation graph from a bad package — deliberately does *not* fail `/ready`: with multiple replicas behind a load balancer, a single crashed graph would otherwise eject every replica from the pool simultaneously. Crashed graphs remain visible via `GET /v1/health/graphs` (and the `cloacina_component_health` metric).
+Readiness checks **only the health of the platform**. The health of tenant
+work does not change `/ready`. For example, a computation graph of a bad
+package that crashed does not fail `/ready`. With many replicas behind a load
+balancer, one crashed graph would otherwise remove all replicas from the
+pool. `GET /v1/health/graphs` and the metric `cloacina_component_health` show
+crashed graphs.
 
 ```bash
 curl -s http://localhost:8080/ready | jq
@@ -139,43 +163,51 @@ curl -s http://localhost:8080/ready | jq
 {"status": "ready"}
 ```
 
-Use `/health` for container liveness probes and `/ready` for load balancer readiness checks.
+Use `/health` for the liveness probe of a container. Use `/ready` for the
+readiness check of a load balancer.
 
 ### Metrics on a separate address
 
-`/metrics` has no authentication. By default it is on the same address as the API, so every client that can reach the API can read it. To serve it somewhere else:
+`/metrics` has no authentication. By default it is on the address of the API,
+so each client that can reach the API can read it. To serve it on a different
+address, give `--metrics-bind`:
 
 ```bash
 cloacina-server --bind 0.0.0.0:8080 --metrics-bind 127.0.0.1:9090
 ```
 
-`/metrics` is then served only on `127.0.0.1:9090`, and `0.0.0.0:8080/metrics` answers 404. The env var is `CLOACINA_METRICS_BIND`. `cloacinactl server start` takes the same flag and env var and passes them to the server. Without `--metrics-bind` nothing changes. The Helm chart sets the flag by default: see [Deploying to Kubernetes](../deploying-to-kubernetes/#metrics-and-prometheus).
+The server then serves `/metrics` only on `127.0.0.1:9090`, and
+`0.0.0.0:8080/metrics` answers 404. The environment variable is
+`CLOACINA_METRICS_BIND`. `cloacinactl server start` takes the same flag and
+variable and gives them to the server. The Helm chart sets the flag by
+default: see [Deploying to Kubernetes](../deploying-to-kubernetes/#metrics-and-prometheus).
 
-## Production Configuration
+## Production configuration
 
 ### Database URL
 
-The database URL can be provided through three sources (highest priority first):
+`cloacinactl server start` reads the database URL from three sources. The
+first source that has a value wins:
 
-1. `--database-url` CLI flag
-2. `DATABASE_URL` environment variable
-3. `database_url` in `~/.cloacina/config.toml`
+1. The `--database-url` flag.
+2. The `DATABASE_URL` environment variable.
+3. `database_url` in `~/.cloacina/config.toml`.
 
-Set it in the config file for convenience:
+To set it in the configuration file:
 
 ```bash
 cloacinactl config set database_url "postgresql://cloacina:secret@db.example.com:5432/cloacina"
 ```
 
-### Bind Address
+### Bind address
 
-For production, bind to all interfaces on a specific port:
+To accept connections on all interfaces, on one port:
 
 ```bash
 cloacinactl server start --bind 0.0.0.0:8080
 ```
 
-For local-only access (behind a reverse proxy on the same host):
+To accept local connections only (for a reverse proxy on the same host):
 
 ```bash
 cloacinactl server start --bind 127.0.0.1:8080
@@ -183,39 +215,64 @@ cloacinactl server start --bind 127.0.0.1:8080
 
 ### Logging
 
-The server writes logs to both stderr and `~/.cloacina/logs/cloacina-server.log` (daily rotation, JSON format). Control verbosity with `RUST_LOG`:
+The server writes its logs to stderr and to
+`~/.cloacina/logs/cloacina-server.<date>.log` (one file per day, JSON lines).
+`--log-format` sets the format of the stderr lines: `text` (the default) or
+`json`. `RUST_LOG` sets the level:
 
 ```bash
 RUST_LOG=info cloacinactl server start --database-url postgresql://...
 ```
 
-Use `--verbose` for debug-level output during troubleshooting.
+Use `--verbose` for debug lines when you look for the cause of a problem.
 
-What the log holds of a task's data, by level:
+What the log holds of task data, by level:
 
-- `info` and `debug`: the line for a result that an agent reports (`agent reported result`) names the agent, the task, the attempt, the duration, the kind of result and the size of its payload in bytes. It holds no value of the task's output context. For a failure it holds the error message in the field `error`, cut as described below. The line `Context saved` lists the names of the context keys, not their values.
-- `warn`: the line `Task failed` holds the error message of a failed task in the field `error`, cut as described below. Every runner writes this line, an embedded one too.
+- `info` and `debug`: the line for a result that an agent reports (`agent
+  reported result`) names the agent, the task, the attempt, the duration, the
+  kind of result and the size of its payload in bytes. It holds no value of
+  the output context of the task. For a failure it holds the error message in
+  the field `error`, cut as described below. The line `Context saved` lists
+  the names of the context keys, not their values.
+- `warn`: the line `Task failed` holds the error message of a failed task in
+  the field `error`, cut as described below. Each runner writes this line,
+  embedded runners too.
 - `trace`: task data, see below.
 
-The error message of a failed task is cut to 300 characters in these two lines. The length is fixed; it counts characters, not bytes. A message of 300 characters or fewer is printed whole. A longer one is printed as its first 300 characters followed by `... [cut: 300 of <n> characters]`, where `<n>` is the length of the whole message. The cut limits how much of an error message the log holds; the first 300 characters can still hold task data. The whole message is on the task (`last_error`, and `error_details` for a traceback, in `GET /v1/tenants/{tenant_id}/executions/{exec_id}/tasks`) and in the log at `trace`.
+In these two lines the server cuts the error message of a failed task to 300
+characters. The length is fixed, and it counts characters, not bytes. The
+server prints a message of 300 characters or fewer in full. For a longer
+message it prints the first 300 characters and `... [cut: 300 of <n>
+characters]`, where `<n>` is the length of the full message. The cut limits
+how much of an error message the log holds. The first 300 characters can
+still hold task data. The full message is on the task (`last_error`, and
+`error_details` for a traceback, in
+`GET /v1/tenants/{tenant_id}/executions/{exec_id}/tasks`) and in the log at
+`trace`.
 
-The `trace` level writes task data. `--verbose` does not turn it on. Two modules write it:
+The `trace` level writes task data. `--verbose` does not turn it on. Two
+modules write it:
 
-- `cloacina_server::routes::agent`: the full outcome of every result an agent reports: the whole output context of a success, and the whole message of a failure or a refusal, for every tenant.
-- `cloacina::dispatcher::default`: the whole error message of every failed task (`Task failed: the full error message`).
+- `cloacina_server::routes::agent`: the full result of each result that an
+  agent reports. This is the full output context of a success, and the full
+  message of a failure or a refusal, for all tenants.
+- `cloacina::dispatcher::default`: the full error message of each failed task
+  (`Task failed: the full error message`).
 
-Turn it on for one module and for a short time, and treat the log file as you treat the task data:
+Turn `trace` on for one module and for a short time. Protect the log file as
+you protect the task data:
 
 ```bash
 RUST_LOG=info,cloacina_server::routes::agent=trace cloacinactl server start --database-url postgresql://...
 RUST_LOG=info,cloacina::dispatcher::default=trace cloacinactl server start --database-url postgresql://...
 ```
 
-## TLS Termination
+## TLS termination
 
-The API server does not handle TLS directly. Place a reverse proxy in front of it for HTTPS.
+The API server does not do TLS (Transport Layer Security). Put a reverse
+proxy in front of it for HTTPS.
 
-### Caddy Example
+### Caddy example
 
 ```
 api.example.com {
@@ -223,9 +280,9 @@ api.example.com {
 }
 ```
 
-Caddy handles automatic certificate provisioning and renewal.
+Caddy gets and renews the certificate itself.
 
-### Nginx Example
+### Nginx example
 
 ```nginx
 server {
@@ -245,16 +302,15 @@ server {
 }
 ```
 
-## Docker Deployment
+## Docker deployment
 
 ### docker-compose.yaml
 
-The repository ships a canonical production-shape compose file at
-`deploy/docker-compose/cloacina.yml`: one Postgres, one
-`cloacina-server` (HTTP API + reconciler), and one `cloacina-compiler`
-(build worker — **required** for Rust package uploads to ever leave
-`pending`). The server and compiler coordinate only through the shared
-database.
+The repository has a compose file at `deploy/docker-compose/cloacina.yml`. It
+starts one PostgreSQL, one `cloacina-server` (the HTTP API and the
+reconciler) and one `cloacina-compiler` (the build service). A package
+upload stays `pending` until the compiler builds it. The server and the
+compiler work together only through the shared database.
 
 ```yaml
 services:
@@ -310,56 +366,62 @@ volumes:
   compiler-home:
 ```
 
-Pin the image tags to a concrete version in real deployments. Start with:
+In a real deployment, pin each image to a version tag. To start the stack:
 
 ```bash
 docker compose -f deploy/docker-compose/cloacina.yml up -d
 ```
 
-Retrieve the bootstrap key from the server container (the server's home
-directory defaults to `$HOME/.cloacina`, so as root in the container the
-key lands at `/root/.cloacina/bootstrap-key`; pass `--home` to relocate
-it onto the mounted volume if you want it to survive container
-recreation):
+The server image sets its home to `/home/cloacina/.cloacina`, so the
+bootstrap key is in that folder. The volume `server-home` at
+`/var/lib/cloacina` is not the home of the server. To read the key:
 
 ```bash
 docker compose -f deploy/docker-compose/cloacina.yml \
-  exec cloacina-server cat /root/.cloacina/bootstrap-key
+  exec cloacina-server cat /home/cloacina/.cloacina/bootstrap-key
 ```
+
+A new container does not have the file. To keep the same key, set it with
+`CLOACINA_BOOTSTRAP_KEY`.
 
 ### Agents on Docker are for one user
 
-This compose file starts no execution agents. To have the server start agent
-containers itself, set `CLOACINA_FLEET_ACTUATOR=docker` (see
-[Deploy an Execution Agent Fleet](../deploy-an-execution-agent-fleet/#docker-actuator-one-user)).
-The Docker actuator is for one user: a laptop, a single machine, development.
-It is not for several teams on one server. Every tenant's containers share one
+This compose file starts no agents. To make the server start agent containers
+itself, set `CLOACINA_FLEET_ACTUATOR=docker` (see
+[Deploy an agent fleet](../deploy-an-execution-agent-fleet/#docker-actuator-one-user)).
+The Docker actuator is for one user: a laptop, one machine, development.
+
+It is not for many teams on one server. The containers of all tenants share one
 Docker host and one network, with no namespaces, no network policies and no
 hardened pods. At start the server logs a warning when the actuator is
-`docker` and more than one tenant exists. For several teams, deploy on
+`docker` and more than one tenant exists. For many teams, deploy on
 Kubernetes with `fleet.actuator=kubernetes` (see
 [Deploying to Kubernetes](../deploying-to-kubernetes/)).
 
-## Graceful Shutdown
+## Graceful shutdown
 
-The server handles `SIGINT` (Ctrl+C) and `SIGTERM` for graceful shutdown, draining in-flight HTTP requests before exiting. Container orchestrators like Kubernetes send SIGTERM by default, which the server handles correctly.
+On `SIGINT` (Ctrl+C) or `SIGTERM`, the server lets the HTTP requests in
+progress finish, then stops. Kubernetes and other orchestrators send
+`SIGTERM` by default.
 
-## API Key Management
+## API key management
 
-### List Keys
+### List the keys
 
 ```bash
 curl -s http://localhost:8080/v1/auth/keys \
   -H "Authorization: Bearer $API_KEY" | jq
 ```
 
-### Revoke a Key
+### Revoke a key
 
 ```bash
 curl -s -X DELETE http://localhost:8080/v1/auth/keys/a1b2c3d4-e5f6-7890-abcd-ef1234567890 \
   -H "Authorization: Bearer $API_KEY" | jq
 ```
 
-Revoked keys are rejected immediately (the server clears its LRU auth cache on revocation).
+The server refuses a revoked key at once: when you revoke a key, each server
+clears its key cache.
 
-For the full list of API endpoints including tenant management, workflow upload, and execution, see the [HTTP API Reference](../../../reference/http-api/).
+For all API endpoints (tenants, package upload, executions), see the
+[HTTP API Reference](../../../reference/http-api/).

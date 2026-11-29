@@ -54,7 +54,9 @@ All five accumulator types have Python decorator parity.
 - **`process()` returns an `Option`** — `None` silently drops the event.
 - **Named source:** an accumulator emits under a `SourceName` that must match the
   reactor's `accumulators` list and the graph's entry-node source name.
-- **Choosing one:** see [Choosing Accumulator Types](../../../../how-to/computation-graphs/accumulator-types/).
+- **Choosing one:** see [Choosing Accumulator Types](../../../../how-to/computation-graphs/accumulator-types/);
+  for what each type saves and why there are five, see
+  [Accumulator design](../../../engine/accumulator-design/).
 
 ## See also
 

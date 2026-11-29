@@ -1,126 +1,112 @@
 ---
 title: "Build Workflows with WorkflowBuilder"
-description: "How to assemble, validate, and debug in-process workflows using the WorkflowBuilder pattern, including dynamic, conditional, and composite construction."
+description: "How to define, check and inspect in-process Python workflows with WorkflowBuilder, including dynamic and conditional task sets."
 sidebar:
   order: 10
 ---
 
-This guide shows how to assemble in-process workflows with `WorkflowBuilder`:
-configuring and adding tasks, building dynamic or conditional variants, validating
-and inspecting the resulting structure, and handling errors robustly.
+This guide shows how to make in-process Python workflows with
+`cloaca.WorkflowBuilder`. It shows how to define the tasks, how to make dynamic
+or conditional task sets, how to inspect the result and how to catch errors.
 
-For the full method-by-method API surface (signatures, parameters, return types,
-and raised errors), see the [WorkflowBuilder reference](../../../reference/python-api/workflow-builder/).
+For each method, its parameters and its errors, see the
+[WorkflowBuilder reference](../../../reference/python-api/workflow-builder/).
 
 ## Prerequisites
 
-- Tasks declared with `@cloaca.task` (see the [Task Decorator reference](../../../reference/python-api/task/))
-- A `DefaultRunner` to execute the built workflow (see the [DefaultRunner reference](../../../reference/python-api/runner/))
+- The `cloaca` Python package.
+- Tasks that you declare with `@cloaca.task` (see the
+  [Task Decorator reference](../../../reference/python-api/task/)).
+- A `DefaultRunner` to run the workflow (see the
+  [DefaultRunner reference](../../../reference/python-api/runner/)).
 
 :::note[Note]
-This guide covers **in-process** construction. For **packaged `.cloacina`** workflows,
-declare tasks with bare `@cloaca.task` decorators and do not construct a
-`WorkflowBuilder` — see [Packaging Python Workflows](../../embed/packaging-python-workflows/).
+This guide is about **in-process** workflows. For a packaged `.cloacina`
+workflow, declare the tasks with `@cloaca.task` at the top level of the module.
+Do not make a `WorkflowBuilder`: the loader gives the workflow context. See
+[Packaging Python Workflows](../../embed/packaging-python-workflows/).
 :::
+
+## How the builder works
+
+Use `WorkflowBuilder` as a context manager:
+
+1. Open a `with cloaca.WorkflowBuilder("<name>") as builder:` block.
+2. Declare each task with `@cloaca.task` in the block.
+3. Set the description, the tags or the priority on `builder`.
+
+When the block ends, the builder collects each task that you declared in the
+block. It checks the workflow and registers it under `<name>`. You do not need
+to call `add_task`, `build` or `register_workflow_constructor`.
+
+If you declare a `@cloaca.task` outside a `WorkflowBuilder` block, the
+decorator raises `ValueError`:
+
+```text
+No workflow context available. Tasks must be defined within a WorkflowBuilder context manager.
+```
+
+The builder puts each task in the namespace
+`<tenant>::<package>::<workflow>::<task_id>`. The defaults are `public` for the
+tenant, `embedded` for the package and the builder name for the workflow. To
+change them, use the keyword arguments `tenant=`, `package=` and `workflow=`.
 
 ## Build a complete workflow
 
-The most common case: define tasks, assemble them with a builder inside a factory
-function, register a constructor, and execute.
+Define the tasks in the block, then run the workflow by its name.
 
 ```python
 import cloaca
 from datetime import datetime
 
-# Define tasks
-@cloaca.task()
-def fetch_users(context):
-    """Fetch user data from API."""
-    # Simulate API call
-    users = [
-        {"id": 1, "name": "Alice", "email": "alice@example.com"},
-        {"id": 2, "name": "Bob", "email": "bob@example.com"}
-    ]
-    context.set("users", users)
-    context.set("fetch_time", datetime.now().isoformat())
-    return context
-
-@cloaca.task(dependencies=["fetch_users"])
-def validate_users(context):
-    """Validate user data."""
-    users = context.get("users", [])
-    valid_users = []
-
-    for user in users:
-        if user.get("email") and "@" in user["email"]:
-            valid_users.append(user)
-
-    context.set("valid_users", valid_users)
-    context.set("validation_count", len(valid_users))
-    return context
-
-@cloaca.task(dependencies=["validate_users"])
-def process_users(context):
-    """Process validated users."""
-    valid_users = context.get("valid_users", [])
-
-    processed_users = []
-    for user in valid_users:
-        processed_user = {
-            **user,
-            "processed_at": datetime.now().isoformat(),
-            "status": "active"
-        }
-        processed_users.append(processed_user)
-
-    context.set("processed_users", processed_users)
-    return context
-
-@cloaca.task(dependencies=["process_users"])
-def save_results(context):
-    """Save processed results."""
-    processed_users = context.get("processed_users", [])
-
-    # Simulate saving to database
-    context.set("saved_count", len(processed_users))
-    context.set("save_time", datetime.now().isoformat())
-    context.set("workflow_complete", True)
-    return context
-
-# Build workflow using builder pattern
-def create_user_processing_workflow():
-    """Create and return the user processing workflow."""
-    builder = cloaca.WorkflowBuilder("user_processing_workflow")
-
-    # Configure workflow
+with cloaca.WorkflowBuilder("user_processing_workflow") as builder:
     builder.description("Fetch, validate, process, and save user data")
     builder.tag("category", "data_processing")
     builder.tag("frequency", "hourly")
-    builder.tag("department", "engineering")
 
-    # Add tasks in any order (dependencies determine execution order)
-    builder.add_task("save_results")      # Can add in any order
-    builder.add_task("fetch_users")
-    builder.add_task("process_users")
-    builder.add_task("validate_users")
+    @cloaca.task()
+    def fetch_users(context):
+        """Fetch user data."""
+        users = [
+            {"id": 1, "name": "Robin", "email": "robin@example.com"},
+            {"id": 2, "name": "Sam", "email": "sam@example.com"},
+        ]
+        context.set("users", users)
+        context.set("fetch_time", datetime.now().isoformat())
+        return context
 
-    return builder.build()
+    @cloaca.task(dependencies=["fetch_users"])
+    def validate_users(context):
+        """Keep the users that have a valid email address."""
+        users = context.get("users", [])
+        valid_users = [u for u in users if u.get("email") and "@" in u["email"]]
+        context.set("valid_users", valid_users)
+        context.set("validation_count", len(valid_users))
+        return context
 
-# Register workflow
-cloaca.register_workflow_constructor(
-    "user_processing_workflow",
-    create_user_processing_workflow
-)
+    @cloaca.task(dependencies=["validate_users"])
+    def process_users(context):
+        """Mark each valid user as active."""
+        valid_users = context.get("valid_users", [])
+        processed_users = [
+            {**u, "processed_at": datetime.now().isoformat(), "status": "active"}
+            for u in valid_users
+        ]
+        context.set("processed_users", processed_users)
+        return context
 
-# Execute workflow
+    @cloaca.task(dependencies=["process_users"])
+    def save_results(context):
+        """Record the result."""
+        processed_users = context.get("processed_users", [])
+        context.set("saved_count", len(processed_users))
+        context.set("save_time", datetime.now().isoformat())
+        return context
+
 if __name__ == "__main__":
-    runner = cloaca.DefaultRunner("sqlite:///users.db")
+    runner = cloaca.DefaultRunner("sqlite://users.db")
 
-    context = cloaca.Context({
-        "batch_id": "batch_001",
-        "requested_by": "scheduler"
-    })
-
+    context = cloaca.Context({"batch_id": "batch_001", "requested_by": "scheduler"})
     result = runner.execute("user_processing_workflow", context)
 
     if result.status == "Completed":
@@ -131,335 +117,280 @@ if __name__ == "__main__":
     runner.shutdown()
 ```
 
+The dependencies set the order of the tasks. The order in which you declare
+them in the block has no effect.
+
+`sqlite://users.db` is a relative path. The runner reads `sqlite:///users.db`
+as the absolute path `/users.db`.
+
 ## Advanced patterns
 
 ### Add tasks dynamically
 
-Build a workflow whose task set is determined at construction time, then register
-each variant under its own name.
+To make a set of tasks at run time, declare the tasks in a loop. Give each task
+a unique `id`. Each workflow has its own namespace, so declare the tasks of each
+variant in its own block.
 
 ```python
-def create_dynamic_workflow(task_count):
-    """Create workflow with dynamic number of tasks."""
-    builder = cloaca.WorkflowBuilder(f"dynamic_workflow_{task_count}")
-    builder.description(f"Dynamic workflow with {task_count} parallel tasks")
+def define_dynamic_workflow(task_count):
+    """Define and register a workflow with task_count parallel tasks."""
+    with cloaca.WorkflowBuilder(f"dynamic_workflow_{task_count}") as builder:
+        builder.description(f"Dynamic workflow with {task_count} parallel tasks")
 
-    # Add initial task
-    builder.add_task("initialize")
+        @cloaca.task(id="initialize")
+        def initialize(context):
+            return context
 
-    # Add dynamic parallel tasks
-    for i in range(task_count):
-        builder.add_task(f"parallel_task_{i}")
+        parallel_ids = []
+        for i in range(task_count):
+            task_id = f"parallel_task_{i}"
 
-    # Add final aggregation task
-    builder.add_task("aggregate_results")
+            @cloaca.task(id=task_id, dependencies=["initialize"])
+            def parallel_task(context):
+                return context
 
-    return builder.build()
+            parallel_ids.append(task_id)
 
-# Register multiple variants
+        @cloaca.task(id="aggregate_results", dependencies=parallel_ids)
+        def aggregate_results(context):
+            return context
+
+# Register three variants.
 for count in [2, 4, 8]:
-    workflow_name = f"dynamic_workflow_{count}"
-    cloaca.register_workflow_constructor(
-        workflow_name,
-        lambda c=count: create_dynamic_workflow(c)
-    )
+    define_dynamic_workflow(count)
 ```
 
 ### Build conditionally
 
-Adapt the task set to a runtime parameter such as the target environment.
+To change the task set with a parameter, put the task declarations in an `if`
+statement in the block.
 
 ```python
-def create_environment_specific_workflow(environment):
-    """Create workflow adapted for specific environment."""
-    builder = cloaca.WorkflowBuilder(f"deploy_workflow_{environment}")
-    builder.tag("environment", environment)
+def define_deploy_workflow(environment):
+    """Define and register a deploy workflow for one environment."""
+    with cloaca.WorkflowBuilder(f"deploy_workflow_{environment}") as builder:
+        builder.tag("environment", environment)
 
-    # Common tasks
-    builder.add_task("prepare_deployment")
-    builder.add_task("run_tests")
+        @cloaca.task()
+        def prepare_deployment(context):
+            return context
 
-    # Environment-specific tasks
-    if environment == "production":
-        builder.add_task("backup_database")
-        builder.add_task("notify_stakeholders")
-        builder.add_task("create_rollback_point")
-    elif environment == "staging":
-        builder.add_task("load_test_data")
-        builder.add_task("run_integration_tests")
+        before_deploy = ["prepare_deployment"]
 
-    # Common final tasks
-    builder.add_task("deploy_application")
-    builder.add_task("verify_deployment")
+        if environment == "production":
+            @cloaca.task(dependencies=["prepare_deployment"])
+            def backup_database(context):
+                return context
 
-    return builder.build()
+            before_deploy.append("backup_database")
+
+        @cloaca.task(dependencies=before_deploy)
+        def deploy_application(context):
+            return context
+
+        @cloaca.task(dependencies=["deploy_application"])
+        def verify_deployment(context):
+            return context
+
+define_deploy_workflow("staging")
+define_deploy_workflow("production")
 ```
 
-### Compose multiple phases
+### Register a workflow under another name
 
-Group tasks into phases (ingestion, processing, analysis, reporting) within a single
-workflow, relying on declared dependencies to order them.
+`cloaca.register_workflow_constructor(name, constructor)` calls `constructor`
+one time, at once. The constructor must return a `Workflow`. The function
+registers that workflow under `name`.
 
 ```python
-def create_composite_workflow():
-    """Create workflow that combines multiple sub-workflows."""
-    builder = cloaca.WorkflowBuilder("composite_workflow")
-    builder.description("Composite workflow combining multiple processes")
+def create_manual_workflow():
+    with cloaca.WorkflowBuilder("manual_workflow") as builder:
+        @cloaca.task(id="manual_task")
+        def manual_task(context):
+            context.set("manual_executed", True)
+            return context
 
-    # Data ingestion phase
-    builder.add_task("ingest_customer_data")
-    builder.add_task("ingest_product_data")
-    builder.add_task("ingest_order_data")
+        builder.description("Manually registered workflow")
+        builder.add_task("manual_task")
+        return builder.build()
 
-    # Processing phase (depends on ingestion)
-    builder.add_task("process_customers")     # depends on ingest_customer_data
-    builder.add_task("process_products")      # depends on ingest_product_data
-    builder.add_task("process_orders")        # depends on ingest_order_data
-
-    # Analysis phase (depends on processing)
-    builder.add_task("analyze_sales_trends")  # depends on all processing tasks
-    builder.add_task("analyze_customer_behavior")
-
-    # Reporting phase (depends on analysis)
-    builder.add_task("generate_executive_report")
-    builder.add_task("generate_detailed_reports")
-
-    return builder.build()
+cloaca.register_workflow_constructor("manual_workflow_alias", create_manual_workflow)
 ```
 
-## Validate and debug a workflow
+The `with` block also registers the workflow under `manual_workflow` when it
+ends.
 
-### Validate before relying on a build
+## Check and inspect a workflow
 
-Wrap `build()` to surface structural problems and report the resulting topology.
+### Get a Workflow object
+
+`builder.build()` checks the tasks that you added with `builder.add_task` and
+returns a `Workflow` object. `add_task` takes a task ID or the decorated
+function. Call both in the block, after the task declarations.
 
 ```python
-def validate_workflow_structure(builder):
-    """Validate workflow before building."""
-    try:
-        workflow = builder.build()
-        print("✓ Workflow validation passed")
+with cloaca.WorkflowBuilder("inspect_workflow") as builder:
+    @cloaca.task()
+    def extract(context):
+        return context
 
-        # Check workflow properties
-        print(f"Workflow name: {workflow.name}")
-        print(f"Description: {workflow.description}")
+    @cloaca.task(dependencies=["extract"])
+    def transform(context):
+        return context
 
-        # Analyze structure
-        roots = workflow.get_roots()
-        leaves = workflow.get_leaves()
-        levels = workflow.get_execution_levels()
+    @cloaca.task(dependencies=["transform"])
+    def load(context):
+        return context
 
-        print(f"Root tasks: {roots}")
-        print(f"Leaf tasks: {leaves}")
-        print(f"Execution levels: {len(levels)}")
-
-        return workflow
-
-    except Exception as e:
-        print(f"✗ Workflow validation failed: {e}")
-        return None
-
-# Use validation
-builder = cloaca.WorkflowBuilder("test_workflow")
-builder.add_task("task_1")
-builder.add_task("task_2")
-
-workflow = validate_workflow_structure(builder)
+    builder.add_task("extract")
+    builder.add_task(transform)   # A function reference also works.
+    builder.add_task("load")
+    workflow = builder.build()
 ```
 
-### Inspect execution order and parallelism
+### Inspect the order and the parallel groups
 
-Use the built workflow's topology accessors to see execution order and which tasks
-run in parallel.
+A `Workflow` object has the properties `name`, `description` and `version`.
+It also has these methods:
+
+| Method | Returns |
+|---|---|
+| `topological_sort()` | The task namespaces in the order of execution. |
+| `get_execution_levels()` | A list of levels. Each level is a list of task namespaces with no dependency between them. |
+| `get_roots()` | The tasks with no dependencies. |
+| `get_leaves()` | The tasks that no other task depends on. |
+| `validate()` | `None`. Raises `ValueError` if the workflow is not valid. |
+
+Each task appears as its full namespace, for example
+`public::embedded::inspect_workflow::extract`.
 
 ```python
 def inspect_workflow(workflow):
-    """Inspect workflow structure and dependencies."""
+    """Print the structure of a workflow."""
     print(f"Workflow: {workflow.name}")
     print(f"Version: {workflow.version}")
     print(f"Description: {workflow.description}")
 
-    # Show topological order
-    topo_order = workflow.topological_sort()
-    print(f"Execution order: {' → '.join(topo_order)}")
+    print(f"Execution order: {' -> '.join(workflow.topological_sort())}")
+    print(f"Root tasks: {workflow.get_roots()}")
+    print(f"Leaf tasks: {workflow.get_leaves()}")
 
-    # Show execution levels (parallel groups)
-    levels = workflow.get_execution_levels()
-    print("\nExecution levels:")
-    for i, level in enumerate(levels):
+    # The tasks in one level have no dependency between them,
+    # so they can run in parallel.
+    for i, level in enumerate(workflow.get_execution_levels()):
         print(f"  Level {i}: {level}")
 
-    # Tasks within the same execution level have no dependency between them
-    # and therefore run in parallel.
-    print("\nParallelism analysis:")
-    for i, level in enumerate(levels):
-        if len(level) > 1:
-            print(f"  Level {i} runs in parallel: {level}")
+inspect_workflow(workflow)
 ```
 
 ## Handle errors
 
-### Recognize common build errors
+### Know the common build errors
 
-All builder failures surface as `ValueError`. The two most common are referencing a
-task that was never defined, and introducing a circular dependency.
+Each builder error is a `ValueError`:
+
+| Cause | When | Message starts with |
+|---|---|---|
+| `add_task` names a task that is not in the namespace of the builder | at `add_task` | `Task '<id>' not found in registry.` |
+| `add_task` gets an object that is not a string or a function | at `add_task` | `Task must be either a string task ID or a function object` |
+| `build` with no tasks | at `build` | `Failed to build workflow: Workflow cannot be empty` |
+| A dependency names a task that the workflow does not have | at `build`, or when the block ends | `Failed to build workflow: Missing dependency` or `Workflow validation failed: Missing dependency` |
+| A circular dependency | at `build`, or when the block ends | `Failed to build workflow: Circular dependency detected` or `Workflow validation failed: Circular dependency detected` |
 
 ```python
 import cloaca
 
-# Error: Missing task
+# A task that the builder cannot find.
+builder = cloaca.WorkflowBuilder("broken_workflow")
 try:
-    builder = cloaca.WorkflowBuilder("broken_workflow")
-    builder.add_task("nonexistent_task")  # Task not defined
-    workflow = builder.build()
+    builder.add_task("nonexistent_task")
 except ValueError as e:
     print(f"Missing task error: {e}")
 
-# Error: Circular dependency
-@cloaca.task(dependencies=["task_b"])
-def task_a(context):
-    return context
-
-@cloaca.task(dependencies=["task_a"])  # Circular!
-def task_b(context):
-    return context
-
+# A circular dependency. The error occurs when the block ends.
 try:
-    builder = cloaca.WorkflowBuilder("circular_workflow")
-    builder.add_task("task_a")
-    builder.add_task("task_b")
-    workflow = builder.build()
+    with cloaca.WorkflowBuilder("circular_workflow") as builder:
+        @cloaca.task(dependencies=["task_b"])
+        def task_a(context):
+            return context
+
+        @cloaca.task(dependencies=["task_a"])
+        def task_b(context):
+            return context
 except ValueError as e:
     print(f"Circular dependency error: {e}")
 ```
 
 ### Build defensively
 
-Wrap construction so a single bad task or build failure degrades gracefully instead
-of raising.
+To keep one bad workflow from stopping the program, catch `ValueError` around
+the block.
 
 ```python
-def build_workflow_safely(name, task_list, description=None):
-    """Build workflow with comprehensive error handling."""
+def define_workflow_safely(name, define_tasks, description=None):
+    """Define a workflow. Return False if the definition fails."""
     try:
-        builder = cloaca.WorkflowBuilder(name)
+        with cloaca.WorkflowBuilder(name) as builder:
+            if description:
+                builder.description(description)
+            define_tasks()
+        print(f"Registered workflow: {name}")
+        return True
+    except ValueError as e:
+        print(f"Failed to define workflow {name}: {e}")
+        return False
 
-        if description:
-            builder.description(description)
+def etl_tasks():
+    @cloaca.task()
+    def extract(context):
+        return context
 
-        # Add tasks with validation
-        for task in task_list:
-            try:
-                builder.add_task(task)
-            except Exception as e:
-                print(f"Warning: Failed to add task {task}: {e}")
-                continue
+    @cloaca.task(dependencies=["extract"])
+    def load(context):
+        return context
 
-        # Build with validation
-        workflow = builder.build()
-        print(f"✓ Successfully built workflow: {name}")
-        return workflow
-
-    except Exception as e:
-        print(f"✗ Failed to build workflow {name}: {e}")
-        return None
-
-# Usage
-tasks = ["fetch_data", "process_data", "save_results"]
-workflow = build_workflow_safely(
-    "safe_workflow",
-    tasks,
-    "Safely built workflow"
-)
+define_workflow_safely("safe_workflow", etl_tasks, "Safely defined workflow")
 ```
+
+The decorators in `etl_tasks` run in the block, so they use the workflow
+context of the block.
 
 ## Best practices
 
 ### Name workflows clearly
 
-Use descriptive, consistently-cased names. Stick to a single separator convention
-(snake_case or kebab-case) across an application.
+Use descriptive names, and use one naming style in an application.
 
 ```python
-# Good: Descriptive, consistent naming
-builder = cloaca.WorkflowBuilder("user_registration_workflow")
-builder = cloaca.WorkflowBuilder("daily_sales_report")
-builder = cloaca.WorkflowBuilder("database_backup_process")
+# Good: descriptive and consistent.
+cloaca.WorkflowBuilder("user_registration_workflow")
+cloaca.WorkflowBuilder("daily_sales_report")
 
-# Avoid: Unclear or inconsistent names
-builder = cloaca.WorkflowBuilder("workflow1")        # Not descriptive
-builder = cloaca.WorkflowBuilder("UserWorkflow")     # Inconsistent case
-builder = cloaca.WorkflowBuilder("my-workflow")      # Mixed separators
+# Avoid: not descriptive, or a different style.
+cloaca.WorkflowBuilder("workflow1")
+cloaca.WorkflowBuilder("UserWorkflow")
 ```
 
-### Organize construction code
+### Put the definitions in functions
 
-Encapsulate construction in factory functions, static factory methods, or
-configuration-driven builders so workflows are easy to register and reuse.
-
-```python
-# Pattern 1: Factory functions
-def create_etl_workflow():
-    builder = cloaca.WorkflowBuilder("etl_workflow")
-    builder.description("Extract, transform, and load data")
-    builder.add_task("extract")
-    builder.add_task("transform")
-    builder.add_task("load")
-    return builder.build()
-
-# Pattern 2: Class-based builders
-class WorkflowFactory:
-    @staticmethod
-    def create_reporting_workflow():
-        builder = cloaca.WorkflowBuilder("reporting_workflow")
-        builder.description("Generate business reports")
-        builder.tag("category", "reporting")
-        builder.add_task("collect_data")
-        builder.add_task("generate_report")
-        return builder.build()
-
-# Pattern 3: Configuration-driven
-def create_workflow_from_config(config):
-    builder = cloaca.WorkflowBuilder(config["name"])
-    builder.description(config["description"])
-
-    for tag_key, tag_value in config.get("tags", {}).items():
-        builder.tag(tag_key, tag_value)
-
-    for task in config["tasks"]:
-        builder.add_task(task)
-
-    return builder.build()
-```
-
-### Register workflows centrally
-
-Register all workflow constructors from a single function called at startup, so the
-runtime knows every workflow name your application can execute.
+Put each `with` block in a function. Call each function one time at startup.
+Then the runner knows each workflow name before you run it.
 
 ```python
-# Centralized registration
-def register_all_workflows():
-    """Register all application workflows."""
-    workflows = {
-        "user_onboarding": create_user_onboarding_workflow,
-        "daily_reports": create_daily_reports_workflow,
-        "data_cleanup": create_data_cleanup_workflow,
-        "backup_process": create_backup_workflow
-    }
+def define_all_workflows():
+    """Define and register each workflow of the application."""
+    define_deploy_workflow("staging")
+    define_deploy_workflow("production")
+    for count in [2, 4, 8]:
+        define_dynamic_workflow(count)
 
-    for name, constructor in workflows.items():
-        cloaca.register_workflow_constructor(name, constructor)
-        print(f"Registered workflow: {name}")
-
-# Call during application startup
-register_all_workflows()
+define_all_workflows()
 ```
 
 ## Related reference
 
-- **[WorkflowBuilder](../../../reference/python-api/workflow-builder/)** — full builder API surface
-- **[Context](../../../reference/python-api/context/)** — data passed through workflows
-- **[DefaultRunner](../../../reference/python-api/runner/)** — executes built workflows
-- **[Task Decorator](../../../reference/python-api/task/)** — defines tasks added to workflows
-- **[Workflow](../../../reference/python-api/workflow/)** — built workflow objects
+- **[WorkflowBuilder](../../../reference/python-api/workflow-builder/)**: the full builder API.
+- **[Context](../../../reference/python-api/context/)**: the data that the tasks share.
+- **[DefaultRunner](../../../reference/python-api/runner/)**: runs the workflows.
+- **[Task Decorator](../../../reference/python-api/task/)**: declares the tasks.
+- **[Workflow](../../../reference/python-api/workflow/)**: the object that `build()` returns.

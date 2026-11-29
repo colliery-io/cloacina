@@ -1,14 +1,14 @@
 ---
 title: "Workflow How-to Guides"
-description: "Task-focused recipes for building and operating workflows: builder patterns, dynamic and conditional construction, validation, and error handling."
+description: "Task-focused recipes for workflows: define them with WorkflowBuilder, and read secrets in their tasks."
 sidebar:
   order: 60
   label: "How-to Guides"
 ---
 
-Goal-oriented recipes for assembling workflows — building with `WorkflowBuilder`,
-dynamic and conditional construction, composition, validation and debugging, and
-robust error handling.
+These guides show how to do one job with a workflow.
 
-- [Build Workflows with WorkflowBuilder](build-workflows-with-the-builder/)
-- [Use Secrets in a Workflow](use-secrets/)
+- [Build Workflows with WorkflowBuilder](build-workflows-with-the-builder/):
+  define, check and inspect in-process Python workflows.
+- [Use Secrets in a Workflow](use-secrets/): declare secrets, read them in a
+  task and bind them to an instance.

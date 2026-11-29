@@ -5,11 +5,11 @@ sidebar:
   order: 36
 ---
 
-A **Secret** is the encrypted sibling of a parameter: a named, tenant-scoped
-object of **named fields** — a `{field: value}` map such as
-`db_prod = { host, user, password }` or `stripe = { api_key }` — encrypted at
-rest. One primitive fits a database connection, an API token, or anything else
-that a workflow must not carry in the clear.
+A **secret** is the encrypted sibling of a parameter: a named object of
+named fields, in one tenant, such as `db_prod = { host, user, password }` or
+`stripe = { api_key }`, encrypted at rest. One shape fits a database
+connection, an API credential, or anything else a workflow must not carry in
+the clear.
 
 This page explains the model. To create and rotate secrets, see
 [Manage Secrets](../../../how-to/service/manage-secrets/); to declare and
@@ -24,11 +24,11 @@ A [workflow instance](../../primitives/scheduling/workflow-instances/) binds
 top-level keys, so they are visible in the fires log and execution history. That
 visibility is the point of a parameter.
 
-A secret is *shaped* like a parameter — a named object of named fields, declared
-alongside params — but *delivered differently*. Its plaintext must never appear
-in any durable record. Secrets exist precisely because "just store the param
-encrypted" is not enough: the value would still surface in the `Context` and the
-fires log at run time. The whole design is the separate resolution boundary.
+A secret is shaped like a parameter and declared next to the parameters, but
+it is delivered another way. Its plaintext must never be in a durable record.
+A parameter stored encrypted would not do: its value would still be in the
+`Context` and the fires log at run time. So a secret is resolved through a
+path of its own, apart from the context.
 
 ## Encrypted at rest: per-tenant data keys
 
@@ -50,17 +50,10 @@ Secrets are encrypted with **envelope encryption**:
   `<org_id>` is derived from the tenant name, so a tenant's secrets are bound
   to its name. `v1` marks the format.
 
-Secrets stored before the binding carry no associated data. The first server
-of the release that adds it rewrites them once at start, for `public` and each
-tenant schema: one transaction per schema, under the migration lock. After
-that no row is read in the old form. A schema whose data key does not unwrap
-under the server KEK is left as it is and logged at start.
-
-Per-tenant keys align with Cloacina's tenant-is-the-isolation-boundary posture:
-rotation and compromise blast-radius are scoped to a single tenant. If
-`CLOACINA_SECRET_KEK` is unset or malformed, the secrets subsystem is simply not
-configured — the CRUD routes return `503` and workflow resolution returns a
-clear "secrets backend not configured" error rather than failing open.
+A data key per tenant keeps a rotation or a leaked key to one tenant, the
+same boundary as the rest of the server. If `CLOACINA_SECRET_KEK` is unset or
+not valid, secrets are off: the secret routes answer `503`, and a task that
+reads a secret gets an error. Nothing falls back to plaintext.
 
 ## The no-leak guarantee
 
@@ -87,20 +80,21 @@ scope, at the moment it reads the accessor.
 
 ## Delivery to the fleet: per-execution envelope wrap
 
-On the embedded / in-process path, the server *is* the executor: it resolves a
-secret directly into the accessor, and no wire delivery is involved.
+When a task runs in the process that holds the KEK (embedded use, the daemon,
+a server with `--single-trust`), the secret is resolved straight into the
+accessor and nothing crosses a wire.
 
-On the [execution-agent fleet](../execution-agent-fleet/),
-the executing agent is a separate process, and the at-rest KEK must never leave
-the server. Delivery therefore uses a **per-execution envelope wrap**, built on
-HPKE (hybrid public-key encryption, RFC 9180):
+On the [agent fleet](../execution-agent-fleet/), the agent is a separate
+process, and the KEK must never leave the server. Delivery therefore wraps
+each secret for one execution, with HPKE (hybrid public-key encryption,
+RFC 9180):
 
-1. Each agent mints a **pool of one-time ephemeral keypairs** and advertises the
-   public halves — each with a key id — at registration. The server keeps the
-   public halves in one table (`cloacina_global.fleet_agent_keys`), so every
-   server replica uses the same pool. Each heartbeat answer says how many keys
-   the pool lacks of its target (32); the agent mints that many and posts them
-   to `POST /v1/agent/keys`.
+1. Each agent makes a pool of one-time key pairs and sends the public halves,
+   each with a key id, when it registers. The server keeps the public halves
+   in one table (`cloacina_global.fleet_agent_keys`), so each server replica
+   uses the same pool. Each heartbeat answer gives the number of keys that
+   the pool needs to reach its target (32). The agent makes that many and
+   sends them (`POST /v1/agent/keys`).
 2. For each secret-bearing dispatch, the server resolves the secret, **consumes
    exactly one** of that agent's one-time public keys, and HPKE-wraps the value
    to it. A key is taken with one delete of its row: of two replicas that pick
@@ -110,32 +104,29 @@ HPKE (hybrid public-key encryption, RFC 9180):
    discards the key, and serves the value to the task body through the same
    `context.secret(...)` accessor.
 
-The result is true per-execution forward secrecy with no dispatch latency: each
-execution gets a fresh single-use key, so a captured ciphertext cannot be
-replayed — it is bound to one agent, one execution, and one secret name by the
-AEAD associated data. The agent never holds the at-rest KEK and never persists
-the plaintext. A key is never reused.
+Each execution gets a fresh single-use key, so a captured ciphertext cannot
+be replayed: the associated data binds it to one agent, one execution and one
+secret name. The agent never holds the KEK and never stores the plaintext. A
+key is never used twice.
 
-When the chosen agent has no key left, the task **waits**: it stays `Ready`,
-keeps its attempt count, and is dispatched again after 2 s, with the wait
-reason `secret_keys`. The agent's next heartbeat refills the pool. The agent
-keeps at most 128 private keys and drops the oldest past that, so keys the
-server no longer holds (an agent row that was removed and registered again)
-do not pile up. The keys of an agent are deleted with its roster row.
+When the chosen agent has no key left, the task **waits**. It stays `Ready`,
+keeps its attempt count, and has the wait reason `secret_keys`. The server
+tries the dispatch again after 2 s. The next heartbeat of the agent fills the
+pool again. The agent keeps at most 128 private keys, and drops the oldest
+keys after that number. So keys that the server does not hold any more (for
+example, after the server removed an agent row and the agent registered
+again) do not collect. The server deletes the keys of an agent with its
+roster row.
 
 ## Authorization is tenant scope
 
-**Secrets are tenant-scoped, and that scope is the authorization boundary.** A
-workflow resolves secrets in its own tenant; cross-tenant resolution is
-impossible on every path — the store keys every lookup by the tenant's `org_id`,
-and the same secret name in two tenants is two independent, isolated secrets.
-
-This is the same boundary the rest of Cloacina uses: the tenant *is* the
-isolation unit — to isolate two workloads, give them separate tenants. Inside
-a tenant, a task reads only the secrets its package declares (below). Managing a
-tenant's secrets (create / rotate / list / delete) is tenant-**admin**
-self-service; even a secret's field *names* are treated as sensitive, so reads
-are admin-gated.
+A workflow reads secrets of its own tenant only. The store keys every lookup
+by the tenant's `org_id`, so the same secret name in two tenants is two
+separate secrets. To keep two workloads' secrets apart, give them separate
+tenants. Inside a tenant, a task reads only the secrets its package declares
+(below). Creating, rotating, listing and deleting a tenant's secrets needs
+the tenant's `admin` role (`secrets.manage`): even the field names count as
+sensitive.
 
 ## Inside a tenant: a task reads the secrets its package declares
 
@@ -171,20 +162,16 @@ constructor grant lists, denying an ungranted name before any decrypt.
 
 ## Reads are metadata-only
 
-No read surface ever returns a value. Listing or getting a secret returns its
-name, its field **names**, and timestamps — never a plaintext or ciphertext
-value. Rotation is in place: it replaces the whole field map, the next fire sees
-the new value, and there is no versioning (an in-flight execution keeps the copy
-it already resolved). Rotating a secret needs no code change and no instance
-re-registration, because workflows reference secrets by name.
+No route returns a value. Listing or getting a secret returns its name, its
+field names and timestamps, never a plaintext or a ciphertext. A rotation
+replaces the whole field map in place, with no versions: the next run sees
+the new value, and an execution in flight keeps the copy it resolved.
+Workflows name secrets, so a rotation needs no code change and no new
+instance.
 
 ## See also
 
-- [Manage Secrets](../../../how-to/service/manage-secrets/) — create,
-  rotate, list, and delete with `cloacinactl` or the web UI.
-- [Use Secrets in a Workflow](../../../how-to/workflows/use-secrets/)
-  — declare required secrets, read them from a task, bind them on an instance.
-- [Security Model](../security-model/) — the
-  wider trust model, deployment modes, and the limits of multi-tenant isolation.
-- [Capability Grants](../../primitives/constructors/grants/) — the grant
-  grammar the `secrets` allow-list rides on.
+- [Manage Secrets](../../../how-to/service/manage-secrets/): create, rotate, list and delete.
+- [Use Secrets in a Workflow](../../../how-to/workflows/use-secrets/): declare, read and bind secrets.
+- [Security Model](../security-model/#what-a-stored-secret-is-bound-to): the trust model and the binding of stored secrets.
+- [Capability Grants](../../primitives/constructors/grants/): the grant grammar of the `secrets` allow-list.

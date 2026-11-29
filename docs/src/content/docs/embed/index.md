@@ -5,21 +5,17 @@ sidebar:
   order: 10
 ---
 
-Run orchestration **inside your application**. You add a dependency — `cloacina`
-(Rust) or `cloaca` (Python) — and the engine runs in your process, backed by a
-database you already operate. No separate service to stand up.
+Run the orchestration **in your application**. Add a dependency: `cloacina` (Rust) or `cloaca` (Python). The engine then runs in your process, with a database that you already operate. You do not start a separate service.
 
-This is a first-class, production-legitimate way to run Cloacina. If instead you
-want to operate Cloacina as a shared, multi-tenant service, see
-**[Run the Service](../service/)**. For what the two share — the core
-objects you author against — see **[Engine & Primitives](../engine/)**.
+This is a permanent way to run Cloacina in production. If you want to operate Cloacina as a shared, multi-tenant service, see **[Run the Service](../service/)**. For the core objects that the two ways share, see **[Engine & Primitives](../engine/)**.
 
-**Who this is for:** application developers embedding the engine as a library
-inside their own Rust or Python code.
+**Who this is for:** application developers who embed the engine as a library in their Rust or Python code.
 
-**Prerequisites:** an existing Rust or Python project to add the dependency to,
-and a database you already operate (SQLite is fine to start). The Rust crates
-need Rust 1.99 or later.
+**Prerequisites:**
+
+- A Rust or Python project that gets the dependency.
+- A database that you operate. SQLite is sufficient to start.
+- For the Rust crates, Rust 1.99 or later.
 
 - [Quick Start](../tutorials/embed/quick-start/)
 - [Tutorials](../tutorials/embed/)
@@ -34,7 +30,7 @@ need Rust 1.99 or later.
   - [09 — Working with the Workflow Registry](../tutorials/embed/09-workflow-registry/)
   - [10 — Your First Computation Graph](../tutorials/embed/10-computation-graph/)
   - [11 — Accumulators](../tutorials/embed/11-accumulators/)
-  - [12 — Full Multi-Source Pipeline](../tutorials/embed/12-full-pipeline/)
+  - [12 — A Graph with Many Sources](../tutorials/embed/12-full-pipeline/)
   - [13 — Routing and Enum Dispatch](../tutorials/embed/13-routing/)
   - [14 — Packaged Triggers](../tutorials/embed/14-packaged-triggers/)
 - [How-to Guides](../how-to/embed/)

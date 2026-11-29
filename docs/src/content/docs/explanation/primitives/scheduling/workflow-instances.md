@@ -127,8 +127,8 @@ Instances are tenant-scoped: an instance created in one tenant is invisible to
 another, and a cross-tenant request simply 404s.
 
 Because an instance *is* a schedule row underneath, the existing schedule
-controls apply to it — `cloacinactl trigger pause <workflow>` will pause it.
-There is no separate instance pause verb today.
+controls apply to it — `cloacinactl trigger pause <workflow>` pauses it.
+There is no instance pause verb.
 
 ## How params reach the workflow
 

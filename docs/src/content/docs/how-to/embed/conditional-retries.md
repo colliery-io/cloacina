@@ -5,46 +5,53 @@ sidebar:
   order: 25
 ---
 
-By default, `#[task]` retries every failure up to `retry_attempts`.
-That's the right call for transient errors (network, lock contention)
-and the wrong call for permanent ones (validation, permissions). The
-`retry_condition` attribute on the task macro lets you decide which.
+By default, a task tries again after each failure, up to the limit that
+`retry_attempts` sets. This is correct for a transient error, for example a
+network error or lock contention. It is not correct for a permanent error,
+for example a validation error or a permission error. Use the
+`retry_condition` attribute to select the errors that cause a retry.
 
-The retry-condition machinery has shipped since the original retry-policy
-work; this guide pins the vocabulary, shows the supported patterns, and
-points at the matching examples.
+## Values
 
-## Vocabulary
-
-`retry_condition` accepts a string literal. Four forms:
+`retry_condition` accepts a string. The Rust `#[task]` macro accepts four
+forms:
 
 | value | meaning |
 |-------|---------|
-| `"all"` (or omitted) | Retry on every error. Default behavior. |
-| `"never"` | Never retry, regardless of `retry_attempts`. |
-| `"transient"` | Retry only on transient-flavored errors (timeout, "connection", "network", "temporary", "unavailable", "busy", "overloaded", "rate limit"). |
-| `"foo,bar"` (comma list) | Retry only when the error message contains any of the listed substrings (case-insensitive). |
+| `"all"` (or no value) | Retry after each error. This is the default. |
+| `"never"` | Do not retry. The value of `retry_attempts` has no effect. |
+| `"transient"` | Retry only after a transient error (see below). |
+| `"foo,bar"` (comma list) | Retry only when the error message contains one of the listed substrings. The match is not case-sensitive. |
 
-The transient matcher is intentionally string-based on the error's
-`Display` impl. That keeps the policy serializable for packaged
-workflows — no closure or trait-object plumbing.
+The runner treats these errors as transient:
 
-## Watch out: unknown strings fall back silently
+- a task timeout, a database error, or a connection pool error
+- a task error whose message contains `timeout`, `connection`, `network`,
+  `temporary` or `unavailable` (not case-sensitive)
 
-Neither retry attribute rejects an unrecognized string at compile time:
+The runner tests the error message only, not the details of the failure.
+For example, it does not test a Python traceback.
 
-- **`retry_condition`**: any value other than the keywords `"all"`,
-  `"never"`, or `"transient"` is parsed as a comma-separated substring
-  pattern list — that is how the pattern form works, but it also means a
-  **typo is not an error**. `retry_condition = "transiant"` becomes a
-  pattern that matches errors containing the literal text "transiant",
-  which in practice means the task never retries.
-- **`retry_backoff`**: only `"fixed"`, `"linear"`, and `"exponential"`
-  are recognized. Any other string (e.g. `"exponental"`) **silently
-  falls back to exponential** — no error, no warning.
+The Python `@cloaca.task` decorator accepts `"all"`, `"never"` and
+`"transient"` only. It has no substring form.
 
-If retries behave unexpectedly, re-check these two strings first. Both
-behaviors are implemented in
+## Warning: the Rust macro accepts an unknown string
+
+The Rust `#[task]` macro does not reject an unknown string at compile time:
+
+- **`retry_condition`**: If the value is not `"all"`, `"never"` or
+  `"transient"`, the macro reads it as a list of substrings. Thus a typo is
+  not an error. `retry_condition = "transiant"` matches only errors that
+  contain the text "transiant". In practice, the task never retries.
+- **`retry_backoff`**: The macro knows only `"fixed"`, `"linear"` and
+  `"exponential"`. It changes each other string (for example
+  `"exponental"`) to `"exponential"`, with no error and no warning.
+
+The Python decorator is different. If `retry_condition` or `retry_backoff`
+has an unknown value, `@cloaca.task` raises `ValueError`.
+
+If retries do not behave as you expect, examine these two strings first.
+The Rust behaviour is in
 [`generate_retry_policy_code`](https://github.com/colliery-io/cloacina/blob/main/crates/cloacina-macros/src/tasks.rs).
 
 ## Rust
@@ -56,8 +63,8 @@ behaviors are implemented in
     retry_condition = "transient",
 )]
 async fn flaky_api_call(context: &mut Context<Value>) -> Result<(), TaskError> {
-    // ... returning an error whose message contains "connection refused"
-    // will be retried; a "validation failed" error will not.
+    // The runner retries an error whose message contains
+    // "connection refused". It does not retry "validation failed".
 }
 
 #[task(
@@ -65,12 +72,12 @@ async fn flaky_api_call(context: &mut Context<Value>) -> Result<(), TaskError> {
     retry_condition = "never",
 )]
 async fn validation_check(context: &mut Context<Value>) -> Result<(), TaskError> {
-    // No matter what the error is, this task will fail after a single
-    // attempt. `retry_attempts = 3` is a no-op here.
+    // This task fails after one attempt, whatever the error.
+    // `retry_attempts = 3` has no effect here.
 }
 ```
 
-A runnable end-to-end example lives at
+For a full example that you can run, see
 [`examples/features/workflows/conditional-retries`](https://github.com/colliery-io/cloacina/tree/main/examples/features/workflows/conditional-retries).
 
 ## Python
@@ -78,7 +85,7 @@ A runnable end-to-end example lives at
 ```python
 import cloaca
 
-with cloaca.WorkflowBuilder("flaky_pipeline") as builder:
+with cloaca.WorkflowBuilder("flaky_workflow") as builder:
     @cloaca.task(
         retry_attempts=3,
         retry_delay_ms=100,
@@ -95,12 +102,13 @@ with cloaca.WorkflowBuilder("flaky_pipeline") as builder:
         raise RuntimeError("invalid input")  # not retried
 ```
 
-End-to-end coverage:
+For a full test, see
 [`tests/python/test_scenario_33_retry_condition.py`](https://github.com/colliery-io/cloacina/blob/main/tests/python/test_scenario_33_retry_condition.py).
 
 ## Custom substring patterns
 
-When the predefined sets don't fit, use a comma-separated pattern list:
+If the standard values are not sufficient, use a comma-separated list of
+substrings. This form is for the Rust macro only:
 
 ```rust
 #[task(
@@ -110,13 +118,14 @@ When the predefined sets don't fit, use a comma-separated pattern list:
 )]
 ```
 
-Each pattern is matched as a case-insensitive substring against the
-error's `Display` impl. If any pattern matches, the task retries.
+The runner compares each substring with the error message. The comparison
+is not case-sensitive. If one substring matches, the task retries.
 
-## How it interacts with retry_attempts
+## How retry_condition and retry_attempts work together
 
-`retry_attempts` is still the upper bound — `retry_condition` only
-decides whether to schedule the next attempt within that budget.
+`retry_attempts` is the maximum number of attempts, the first attempt
+included. The runner numbers attempts from 1. `retry_condition` decides only
+if the runner schedules the next attempt in that limit.
 
 ```text
 attempt failed
@@ -130,17 +139,18 @@ attempt failed
                 └── yes ──► schedule retry with backoff
 ```
 
-So `retry_attempts = 3, retry_condition = "never"` collapses to "fail
-on first error." `retry_attempts = 1, retry_condition = "all"` means
-"retry once on any error" — same as before.
+Thus `retry_attempts = 3, retry_condition = "never"` fails after the first
+error. `retry_attempts = 1` also fails after the first error, with each
+condition. `retry_attempts = 2, retry_condition = "all"` retries one time
+after each error.
 
 ## Read the attempt number in a task
 
 A task reads which attempt it is from its context: `1` for the first run, `2`
 for the first retry. The executor writes it under the key `task_attempt` for
-each attempt and removes it from the context the task returns, so it is not
-saved and a later task does not see it. A retry on another agent reads the
-next number.
+each attempt. It removes the key from the context that the task returns. So
+the executor does not save it, and a later task does not see it. A retry on
+another agent reads the next number.
 
 ```rust
 #[task(retry_attempts = 3)]
@@ -162,16 +172,16 @@ def load(context):
 
 ## Packaged workflows and the agent fleet
 
-The policy travels with the task. A packaged workflow carries each task's
-retry policy in its task metadata, so the server applies it as it does for an
+The policy goes with the task. A packaged workflow keeps the retry policy
+of each task in its task metadata. The server applies it as it does for an
 embedded task. On an
-[execution-agent fleet](../../../explanation/service/execution-agent-fleet/#time-limits-and-retries)
-the server also applies the task's own policy, and the condition tests the
-task's error text as the agent reported it. A package built before this
-metadata existed must be built again.
+[agent fleet](../../../explanation/service/execution-agent-fleet/#time-limits-and-retries),
+the server also applies the policy of the task. The condition tests the
+error text that the agent reports. If a package is older than this
+metadata, compile the package again.
 
 ## See also
 
-- [`retry_attempts`, `retry_delay_ms`, `retry_backoff` reference](../../../reference/macros/) — the rest of the retry-policy knobs
-- [`cloacina_workflow::RetryPolicy`](https://docs.rs/cloacina-workflow) — the underlying policy struct
+- [`retry_attempts`, `retry_delay_ms`, `retry_backoff` reference](../../../reference/macros/) — the other retry policy attributes
+- [`cloacina_workflow::RetryPolicy`](https://docs.rs/cloacina-workflow) — the policy struct
 - Source: [`crates/cloacina-workflow/src/retry.rs`](https://github.com/colliery-io/cloacina/blob/main/crates/cloacina-workflow/src/retry.rs)

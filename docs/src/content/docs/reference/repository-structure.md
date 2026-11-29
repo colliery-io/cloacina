@@ -5,177 +5,264 @@ sidebar:
   order: 10
 ---
 
-The Cloacina workspace ships fifteen Rust crates plus a Python wheel built on top of one of them. This page is a map of what lives where and which crate to look at for a given concern.
+The Cloacina repository has fifteen Rust crates. One of them builds the Python
+wheel. This page tells what is where, and which crate to read for a given
+subject.
 
 ## Directory layout
 
 ```
 cloacina/
   crates/                          # Rust workspace members (15)
-    cloacina/                      # Core engine: tasks, workflows, runner, DAL, executor, registry
-    cloacina-agent/                # DB-less fleet execution agent binary (cloacina-agent)
+    cloacina/                      # Engine: tasks, workflows, runner, DAL, executor, registry, computation graph runtime
+    cloacina-agent/                # Agent binary (cloacina-agent), with no database
     cloacina-api-types/            # Shared HTTP/WS wire types (list envelopes, health, delivery, reactor)
-    cloacina-build/                # build-script helper for binaries linking cloacina/PyO3 (rpath fixups)
+    cloacina-build/                # Build-script helper for binaries that link cloacina with PyO3 (rpath)
     cloacina-client/               # Published Rust client SDK (REST + WS follow)
-    cloacina-compiler/             # Standalone build worker (cargo build for .cloacina packages)
-    cloacina-computation-graph/    # Computation-graph runtime: reactors, accumulators, scheduler
-    cloacina-constructor-contract/ # Provider/constructor contract types (host + wasm32-wasip2)
-    cloacina-macros/               # Proc macros: #[task], #[workflow], #[trigger], #[reactor], #[computation_graph], accumulator + constructor macros
-    cloacina-python/               # PyO3 wheel runtime (the `cloaca` Python module)
-    cloacina-server/               # HTTP API binary (cloacina-server)
+    cloacina-compiler/             # Compiler binary (cloacina-compiler): cargo build of packages
+    cloacina-computation-graph/    # Computation graph types for packaged cdylibs (SourceName, InputCache, GraphResult)
+    cloacina-constructor-contract/ # Provider and constructor contract types (host + wasm32-wasip2)
+    cloacina-macros/               # Proc macros: #[task], #[workflow], #[trigger], #[reactor], #[computation_graph], accumulator and constructor macros
+    cloacina-python/               # PyO3 crate of the `cloaca` Python module
+    cloacina-server/               # Server binary (cloacina-server)
     cloacina-testing/              # Test utilities: TestRunner, BoundaryEmitter
-    cloacina-workflow/             # Slim workflow-author crate (Trigger trait, RetryPolicy, types)
-    cloacina-workflow-plugin/      # FFI vtable for .cloacina cdylib plugins (CloacinaPlugin trait + package!() shell)
+    cloacina-workflow/             # Small crate for workflow authors (Trigger trait, RetryPolicy, types)
+    cloacina-workflow-plugin/      # FFI vtable for package cdylibs (CloacinaPlugin trait + package!() shell)
     cloacinactl/                   # CLI binary (cloacinactl)
 
-  providers/                       # Constructor provider crates (own workspaces, excluded from the root workspace)
+  providers/                       # Constructor provider crates (own workspaces, not in the root workspace)
     cloacina-provider-fs/          # WASM task provider (read_file / write_file)
-    cloacina-provider-kafka/       # Native stream-accumulator provider (kafka_source)
-    COMPAT.toml                    # Generated provider↔core compatibility table
-    PROVIDERS.md                   # Provider conventions + roster
+    cloacina-provider-kafka/       # Native stream accumulator provider (kafka_source)
+    COMPAT.toml                    # Generated provider-to-core compatibility table
+    PROVIDERS.md                   # Provider conventions and list
 
   clients/                         # Generated SDKs
     python/                        # Python client SDK (cloacina-client)
     typescript/                    # TypeScript client SDK (@cloacina/client)
 
-  ui/                              # Leptos/WASM SPA (embedded in the server behind `embedded-ui`)
+  ui/                              # Leptos/WASM web UI (in the server image with the `embedded-ui` feature)
   charts/                          # Helm charts: cloacina-server (local Postgres subchart), cloacina-agent
-  deploy/                          # Deploy templates (docker-compose, k8s)
-  docker/                          # Dockerfiles + demo compose stack
+  deploy/                          # Deploy files (docker-compose, compiler Dockerfile)
+  docker/                          # Dockerfiles for the agent, compiler, demo and tests; demo compose stacks
   docs/                            # Starlight documentation site
-  examples/                        # Runnable examples (see below)
-  scripts/                         # Maintenance scripts (provider_wave.py, SDK checks, install.sh — served at get.cloacina.dev)
+  examples/                        # Examples that you can run (see below)
+  features/                        # Behaviour suite: Gherkin features, one folder per chapter
+  review/                          # System review documents
+  scripts/                         # Maintenance scripts (release gate, SDK checks, install.sh, served at get.cloacina.dev)
   tests/                           # Integration tests
     python/                        # Python pytest scenarios
 
   Cargo.toml                       # Workspace manifest
-  Dockerfile                       # cloacina production image
-  plissken.toml                    # api-reference generation config
+  CHANGELOG.md                     # Release notes
+  Dockerfile                       # cloacina-server production image
+  plissken.toml                    # API reference generation config
+  rust-toolchain.toml              # Rust toolchain pin
   .angreal/                        # Task automation (check, ci, demos, docs, helm, lint, performance, providers, release, services, test, ui)
   .github/                         # CI workflows
-  .metis/                          # Metis planning artifacts (vision, initiatives, ADRs, specs, tasks)
 ```
 
-(The Python wheel manifest lives at `crates/cloacina-python/pyproject.toml`, not the repo root.)
+The Python wheel manifest is `crates/cloacina-python/pyproject.toml`, not a
+file at the repository root.
 
 ## Crates
 
-### Core runtime
+### Engine
 
 #### `cloacina`
 
-The core workflow orchestration library. Provides:
+The workflow orchestration library. It has:
 
-- **Task system:** `Task` trait, retry policies, deferred-task primitives (`TaskHandle::defer_until`).
-- **Workflow engine:** DAG construction, validation, execution sequencing.
-- **Context management:** type-safe data passing between tasks with atomic finalize (post-CLOACI-I-0110 `complete_task_transaction`).
-- **Persistence:** PostgreSQL and SQLite backends via Diesel; runtime-detected (no compile-time backend switch).
-- **Runner:** `DefaultRunner` — high-level orchestration; `DefaultRunnerBuilder` for configured construction.
-- **Multi-tenancy:** schema-isolated execution with fail-closed `SET search_path` enforcement (I-0106).
-- **Cron scheduling:** at-least-once cron firings with recovery via the heartbeat sweeper (T-0502: `RecoveryManager` removed).
-- **Registry:** inventory-driven workflow registration (post-I-0096; replaces the pre-T-0509 `#[ctor]` path).
-- **Computation-graph integration:** re-exports from `cloacina-computation-graph` and `cloacina-workflow-plugin` so users have a single dependency.
+- **Tasks:** the `Task` trait, retry policies and task deferral
+  (`TaskHandle::defer_until`).
+- **Workflows:** DAG construction, validation and execution order.
+- **Context:** typed data that moves between tasks.
+- **Persistence:** PostgreSQL and SQLite backends through Diesel. The backend
+  comes from the database URL at runtime.
+- **Runner:** `DefaultRunner` for orchestration, and `DefaultRunnerBuilder`
+  to configure it.
+- **Multi-tenancy:** one PostgreSQL schema for each tenant, with
+  `SET search_path`.
+- **Cron scheduling:** cron schedules that fire at least one time, with
+  recovery of missed fires.
+- **Registry:** workflow registration from `inventory` entries, and the
+  reconciler that loads packages.
+- **Computation graph runtime:** reactors, accumulators and the computation
+  graph scheduler (`src/computation_graph/`). It also re-exports the types of
+  `cloacina-computation-graph` and `cloacina-workflow-plugin`, so a user
+  needs only one dependency.
 
 **Key modules:** `src/{task,workflow,context,dal,executor,runner,registry,computation_graph,cron_trigger_scheduler,database,trigger,security}/`
 
-**Cargo features:** `postgres` (default), `sqlite` (default), `macros` (default), `auth`, `constructor-packaging`, `constructors-wasm` (off by default — pulls wasmtime). There is no `kafka` feature (event sources ship as provider crates); the PyO3 `extension-module` switch lives on `cloacina-python`, not here.
+**Cargo features:** `postgres` (default), `sqlite` (default), `macros`
+(default), `auth`, `constructor-packaging`, `constructors-wasm`. The
+`constructors-wasm` feature is off by default, because it adds wasmtime.
+There is no `kafka` feature: event sources are provider crates. The PyO3
+`extension-module` feature is on `cloacina-python`, not on this crate.
 
 #### `cloacina-workflow`
 
-The thin author-facing surface — types and traits that workflow authors need without pulling the full runtime. Houses the `Trigger` trait, `TriggerResult`, `RetryPolicy`, error types, and a feature gate (`packaged`) for cdylib-mode plugin authoring.
+The small crate for workflow authors. It has the types and traits that an
+author needs, without the full engine: the `Trigger` trait, `TriggerResult`,
+`RetryPolicy` and the error types. Its `packaged` feature is for cdylib
+packages.
 
 #### `cloacina-computation-graph`
 
-Computation-graph runtime: `Reactor`, `Accumulator` (with `passthrough`, `stream`, `polling`, `batch`, `state` variants), `ComputationGraphScheduler`, `InputCache`, boundary types, channel-backed firing path.
+The types that a packaged computation graph cdylib needs at compile time:
+`SourceName`, `InputCache`, `GraphResult` and the related types. The
+`#[computation_graph]` macro expands into code that uses this crate. It is to
+computation graphs what `cloacina-workflow` is to workflows. The runtime
+(reactors, accumulators, scheduler) is in `cloacina`.
 
 #### `cloacina-macros`
 
-Procedural macros for declarative authoring:
+Procedural macros:
 
-- `#[task]` — declare a task function (supports `invokes = computation_graph("name")` for embedded CG-in-workflow per I-0101).
-- `#[workflow]` — declare a workflow module (supports `triggers = [...]`, `params(...)`, `secrets(...)`).
-- `#[trigger]` — declare a custom poll or cron trigger bound to a workflow via `on = "..."`.
-- `#[reactor]` — declare a reactor as a first-class primitive (I-0101 split from `#[computation_graph]`).
-- `#[computation_graph]` — declare a graph with `trigger = reactor("name")` (reactor-bound) or no trigger (trigger-less, invoked via `invokes = computation_graph(...)` from a task).
-- `#[passthrough_accumulator]`, `#[stream_accumulator]`, `#[polling_accumulator]`, `#[batch_accumulator]`, `#[state_accumulator]` — accumulator-kind macros.
-- `#[constructor]` / `constructor_provider!` / `constructor!` — provider-crate authoring and in-workflow constructor nodes.
+- `#[task]`: declare a task function. `invokes = computation_graph("name")`
+  calls a graph from the task.
+- `#[workflow]`: declare a workflow module, with `triggers = [...]`,
+  `params(...)` and `secrets(...)`.
+- `#[trigger]`: declare a custom poll trigger or a cron trigger for a
+  workflow, with `on = "..."`.
+- `#[reactor]`: declare a reactor.
+- `#[computation_graph]`: declare a graph. With `trigger = reactor("name")`,
+  a reactor fires the graph. With no trigger, a task calls it with
+  `invokes = computation_graph(...)`.
+- `#[passthrough_accumulator]`, `#[stream_accumulator]`,
+  `#[polling_accumulator]`, `#[batch_accumulator]`, `#[state_accumulator]`:
+  one macro for each accumulator kind.
+- `#[constructor]` and `constructor_provider!`: write a provider crate.
+  `constructor!` declares a constructor node in a workflow.
 
-### Packaging & distribution
+### Packages
 
 #### `cloacina-workflow-plugin`
 
-The FFI vtable trait crate. Compiled `.cloacina` packages are cdylibs that expose a fixed eleven-method vtable (indices 0–10, `CloacinaPlugin` interface version 8) dispatched at runtime by `fidius`. The `cloacina_workflow_plugin::package!()` shell macro emits the whole implementation; the host (`cloacina`) loads packages via this trait without symbol-name knowledge of the user's code. See the [FFI Vtable Reference](../ffi-vtable/).
+The FFI vtable crate. A compiled package is a cdylib with a fixed vtable of
+eleven methods (indices 0 to 10, `CloacinaPlugin` interface version 8).
+`fidius` calls these methods at runtime. The macro
+`cloacina_workflow_plugin::package!()` writes the full implementation. The
+host (`cloacina`) loads packages through this trait, and does not need the
+symbol names of the user code. See the [FFI Vtable Reference](../ffi-vtable/).
 
 #### `cloacina-build`
 
-A small build-script helper (`cloacina_build::configure()`) for **binaries that link cloacina with PyO3** — applies `pyo3_build_config` cfgs and the libpython rpath link-arg (with macOS `.framework` handling). It is *not* a packaging tool, and packaged workflows no longer carry a `build.rs` at all — the compiler injects the build wiring (T-0737).
+A small build-script helper (`cloacina_build::configure()`) for binaries that
+link cloacina with PyO3. It sets the `pyo3_build_config` cfgs and the
+libpython rpath link argument, with macOS `.framework` support. It is not a
+package tool. A package needs no `build.rs`. If the `Cargo.toml` of a package
+has no `[lib] crate-type` or no `packaged` feature, the compiler adds them.
 
 #### `cloacina-compiler`
 
-Standalone build worker. Polls the database for pending package builds (`workflow_packages.build_status = 'pending'`), runs `cargo build --frozen --offline` against a curated vendored registry (CLOACI-I-0104 hardening), and persists the resulting `compiled_data` bytes. Coordinated with the server via atomic claim queries (`FOR UPDATE SKIP LOCKED` on Postgres). Exposes its own `/health`, `/v1/status`, and `/metrics` endpoints (I-0109).
+The compiler binary. It polls the database for package builds with
+`build_status = 'pending'`. For each build, it runs `cargo fetch`, then
+`cargo build --release --lib --frozen --offline` against the vendored
+registry of the operator. It saves the result as `compiled_data`. Each
+compiler claims a build with an atomic query, so two compilers do not build
+one package (`FOR UPDATE SKIP LOCKED` on PostgreSQL). The compiler has its own `/health`,
+`/v1/status` and `/metrics` endpoints.
 
 #### `cloacina-constructor-contract`
 
-The provider/constructor contract crate — serde-only types (`ProviderManifest`, `ConstructorManifest`, `PrimitiveKind`, `ProviderRuntime`, the object-safe member traits and wire types) deliberately buildable for both the host and `wasm32-wasip2`. Provider crates and the loader both depend on it.
+The provider and constructor contract crate. It has serde-only types
+(`ProviderManifest`, `ConstructorManifest`, `PrimitiveKind`,
+`ProviderRuntime`, the object-safe member traits and the wire types). It
+builds for the host and for `wasm32-wasip2`. Provider crates and the loader
+use it.
 
-### Shared types & clients
+### Shared types and clients
 
 #### `cloacina-api-types`
 
-Shared HTTP/WS wire types used by the server, CLI, and SDKs: list envelopes (`ListResponse` / `TenantListResponse`), health types (`GraphStatus`, `ReactorStatus`, `AccumulatorStatus`), delivery-protocol frames, reactor command types, `InputSlot`, and the error body.
+The HTTP and WebSocket wire types of the server, the CLI and the SDKs. They
+include list envelopes (`ListResponse`, `TenantListResponse`), health types
+(`GraphStatus`, `ReactorStatus`, `AccumulatorStatus`), delivery protocol
+frames, reactor command types, `InputSlot` and the error body.
 
 #### `cloacina-client`
 
-The published Rust client SDK — REST client plus the WebSocket follow path used by `cloacinactl execution events --follow` (T-0646) and downstream consumers.
+The published Rust client SDK. It has a REST client and the WebSocket follow
+path of `cloacinactl execution events --follow`.
 
-### Service surface
+### Service
 
 #### `cloacina-server`
 
-The HTTP API binary. Backed by PostgreSQL. Multi-tenant by default with schema isolation. Exposes the REST API documented in [HTTP API Reference](../http-api/) under `/v1/*` plus public `/health`, `/ready`, `/metrics`, `/openapi.json`. The server image (`ghcr.io/colliery-io/cloacina-server`) ships per I-0111 / T-0610.
+The server binary. It uses PostgreSQL and is multi-tenant, with one schema
+for each tenant. It serves the REST API of the
+[HTTP API Reference](../http-api/) under `/v1/*`, and also `/health`,
+`/ready`, `/metrics` and `/openapi.json`. The server image is
+`ghcr.io/colliery-io/cloacina-server`.
 
 #### `cloacina-agent`
 
-The DB-less fleet execution agent binary (I-0114). Registers with a server over REST, opens the delivery WebSocket, fetches compiled cdylibs by digest, executes work in-process, and reports results — no database connection of its own.
+The agent binary. The agent has no database connection. It registers with a
+server over REST, opens the delivery WebSocket, gets compiled packages by
+digest and reports the results. It runs each task in a worker process. A
+work packet marked `inline` runs in the agent process.
 
 #### `cloacinactl`
 
-The CLI binary. Noun-verb command structure (per CLOACI-I-0098 / T-0538): `cloacinactl <noun> <verb>` with nouns `accumulator`, `compiler`, `constructor`, `daemon`, `execution`, `graph`, `key`, `package`, `reactor`, `secret`, `server`, `tenant`, `trigger`, `workflow`; singletons `status`, `config`, `admin`, `completions`. Profile model via `~/.cloacina/config.toml` (ADR-0003). See [CLI Reference](../cli/).
+The CLI binary. Its commands are `cloacinactl <noun> <verb>`. The nouns are
+`accumulator`, `audit`, `backfill`, `compiler`, `constructor`, `daemon`,
+`execution`, `graph`, `instance`, `key`, `package`, `reactor`, `secret`,
+`server`, `tenant`, `trigger`, `trusted-key` and `workflow`. The commands
+with no noun are `status`, `config`, `admin` and `completions`. Profiles are
+in `~/.cloacina/config.toml`. See [CLI Reference](../cli/).
 
 ### Python
 
 #### `cloacina-python`
 
-The PyO3 wheel runtime — isolated as its own crate per CLOACI-T-0529 / T-0532 so binaries that don't execute Python don't transitively link `pyo3`. The `cloaca` Python module is the user-facing surface; it wraps the `cloacina` core engine with Pythonic ergonomics:
+The PyO3 crate of the `cloaca` Python module. It is a separate crate, so
+binaries that do not run Python do not link `pyo3`. The `cloaca` module
+wraps the `cloacina` engine:
 
-- `@cloaca.task`, `@cloaca.trigger`, `@cloaca.reactor`, `@cloaca.node`, `@cloaca.passthrough_accumulator`, `@cloaca.stream_accumulator`, `@cloaca.polling_accumulator`, `@cloaca.batch_accumulator`, `@cloaca.state_accumulator`, `@cloaca.boundary_schema` decorators.
-- `cloaca.WorkflowBuilder`, `cloaca.ComputationGraphBuilder` context managers.
-- `cloaca.DefaultRunner`, `cloaca.DatabaseAdmin`.
-- `cloaca.var()` / `cloaca.var_or()` for the `CLOACINA_VAR_*` runtime-variable surface.
+- Decorators: `@cloaca.task`, `@cloaca.trigger`, `@cloaca.reactor`,
+  `@cloaca.node`, `@cloaca.passthrough_accumulator`,
+  `@cloaca.stream_accumulator`, `@cloaca.polling_accumulator`,
+  `@cloaca.batch_accumulator`, `@cloaca.state_accumulator`,
+  `@cloaca.boundary_schema`.
+- Context managers: `cloaca.WorkflowBuilder`, `cloaca.ComputationGraphBuilder`.
+- Classes: `cloaca.DefaultRunner`, `cloaca.DatabaseAdmin`.
+- `cloaca.var()` and `cloaca.var_or()` read the `CLOACINA_VAR_*`
+  environment variables.
 
-The wheel is built with `maturin develop --features "postgres,sqlite,macros,extension-module"` (development) or `maturin build --release ...` (publishing).
+To build the wheel for development, use
+`maturin develop --features "postgres,sqlite,macros,extension-module"`. To
+build it for a release, use `maturin build --release ...`.
 
 ### Test utilities
 
 #### `cloacina-testing`
 
-Test fixtures: `TestRunner` for no-DB workflow testing, `BoundaryEmitter` for computation-graph simulation. Used by integration tests in `cloacina/tests/`, `cloacina-computation-graph/tests/`, and downstream workflow projects via `[dev-dependencies]`.
+Test fixtures: `TestRunner` tests a workflow with no database.
+`BoundaryEmitter` sends test boundaries to a computation graph. Workflow
+projects use the crate in `[dev-dependencies]`.
 
 ## Examples
 
 ### `examples/tutorials/`
 
-Progressive learning path. Each track mirrors a documented tutorial under `docs/src/content/docs/tutorials/`.
+The tutorials. Each track has the code of a tutorial under
+`docs/src/content/docs/tutorials/`.
 
-- **`workflows/library/`** — Rust embedded-mode tutorials (numbered 01-06 against the canonical docs).
-- **`computation-graphs/library/`** — Rust CG tutorials (07-10).
-- **`python/{workflows,computation-graphs}/`** — Python tutorials (covers 01-08 for workflows and 09-11 for CG).
+- **`workflows/library/`**: Rust embedded tutorials 01 to 06.
+- **`computation-graphs/library/`**: Rust computation graph tutorials 07 to
+  10.
+- **`python/{workflows,computation-graphs}/`**: Python tutorials 01 to 08 for
+  workflows, and 09 to 11 for computation graphs.
 
-Run any tutorial via `angreal demos tutorials rust NN` or `angreal demos tutorials python NN` (angreal task nesting is space-separated).
+To run a tutorial, use `angreal demos tutorials rust NN` or
+`angreal demos tutorials python NN`.
 
 ### `examples/features/`
 
-Feature showcases — each demonstrates one capability end-to-end. Run via `angreal demos features <name>`. (New example directories auto-register into the harness and CI matrix; `package.toml` presence selects the packaged gold path over embedded `cargo run`.)
+Each example shows one feature from start to end. To run one, use
+`angreal demos features <name>`. The harness and the CI matrix find a new
+example directory without more configuration. If the directory has a
+`package.toml`, the harness runs it as a package, not with `cargo run`.
 
 **Workflow features (`examples/features/workflows/`):**
 
@@ -187,96 +274,109 @@ Feature showcases — each demonstrates one capability end-to-end. Run via `angr
 | `deferred-tasks/` | `TaskHandle::defer_until` patterns |
 | `event-triggers/` | Custom `Trigger` trait implementations |
 | `multi-tenant/` | Tenant isolation |
-| `packaged-triggers/` | Trigger declarations inside packaged workflows |
-| `packaged-workflows/` | Distributable `.cloacina` workflow packages |
+| `packaged-triggers/` | Trigger declarations in packaged workflows |
+| `packaged-workflows/` | `.cloacina` workflow packages |
 | `parameterized-workflow/` | Declared workflow params (`params(...)`) |
-| `per-tenant-credentials/` | Per-tenant DB credentials (defense in depth) |
-| `python-conditional/` | Packaged Python trigger_rules / gated Skips |
+| `per-tenant-credentials/` | Database credentials for each tenant |
+| `python-conditional/` | Packaged Python trigger rules and skipped tasks |
 | `python-cron/` | Packaged Python cron trigger |
-| `python-multi-tenant/` | Same Python workflow in two tenants |
+| `python-multi-tenant/` | One Python workflow in two tenants |
 | `python-packaged/` | Packaged Python workflow |
-| `python-parameterized/` | Parameterized Python workflow |
+| `python-parameterized/` | Python workflow with params |
 | `python-retries/` | Python retry policy |
 | `python-secrets/` | Python workflow secrets |
 | `python-triggers/` | Packaged Python poll trigger |
 | `python-workflow/` | Python wheel demo (venv + `run_pipeline.py`) |
-| `registry-execution/` | Registry-driven dynamic loading |
-| `simple-packaged/` | Minimal packaged workflow (smallest reproducer) |
-| `validation-failures/` | Macro-validation failure shapes (negative fixture; excluded from demos/CI) |
+| `registry-execution/` | Dynamic load from the registry |
+| `simple-packaged/` | Smallest packaged workflow |
+| `validation-failures/` | Macro validation failures (negative fixture; not in demos or CI) |
 | `workflow-secrets/` | Workflow secrets (Rust) |
 
-**Computation-graph features (`examples/features/computation-graphs/`):**
+**Computation graph features (`examples/features/computation-graphs/`):**
 
 | Directory | Feature |
 |---|---|
-| `cg-feature-tour/` | Computation-graph feature tour (incl. live Kafka stream surface) |
-| `filtered-reactor/` | CEL predicate filtering on reactor → workflow subscriptions (T-0602) |
-| `packaged-graph/` | Distributable `.cloacina` computation-graph package |
+| `cg-feature-tour/` | Tour of computation graph features, with a Kafka stream |
+| `filtered-reactor/` | CEL predicates on reactor-to-workflow subscriptions |
+| `packaged-graph/` | `.cloacina` computation graph package |
 | `python-batch-graph/` | Python batch accumulator |
-| `python-packaged-graph/` | Python-authored packaged computation graph |
+| `python-packaged-graph/` | Packaged computation graph in Python |
 | `python-polling-graph/` | Python polling accumulator |
-| `python-stateful-graph/` | Python state accumulator (bounded rolling window) |
+| `python-stateful-graph/` | Python state accumulator (rolling window) |
 
-The repo also carries `examples/constructor-contract/` (constructor/provider fixtures and seed providers), `examples/fixtures/` (test-harness package fixtures, including pre-built `.cloacina` archives under `dist/`), and `examples/wasm-operator-spike/`.
+The repository also has `examples/constructor-contract/` (constructor and
+provider fixtures, and seed providers), `examples/fixtures/` (package
+fixtures for the test harness and the behaviour suite) and
+`examples/wasm-operator-spike/`.
 
 ### `examples/performance/`
 
-Performance benchmarks. Run via `angreal performance <name>` (`simple`, `parallel`, `pipeline`, `computation-graph-bench`, `quick`, `all`).
+Performance benchmarks. To run one, use `angreal performance <name>`. The
+names are `simple`, `parallel`, `pipeline`, `computation-graph-bench`,
+`quick` and `all`.
 
 | Directory | Benchmark |
 |---|---|
-| `simple/` | Single task baseline |
-| `parallel/` | Parallel task execution |
-| `pipeline/` | Sequential pipeline |
-| `computation-graph/` | CG fire latency + throughput (Apple M3 reference machine) |
+| `simple/` | One task, as a baseline |
+| `parallel/` | Parallel tasks |
+| `pipeline/` | Sequential tasks |
+| `computation-graph/` | Computation graph fire latency and throughput |
 
 ## Tests
 
 ### `tests/python/`
 
-Integration scenarios in `pytest`. Each scenario number maps to a documented behavior (validated end-to-end against a real `cloaca` import). Cover basic API, workflow execution patterns, context propagation, error handling, multi-tenancy, computation-graph wiring, and packaging.
+Integration scenarios in `pytest`. Each scenario tests one documented
+behaviour against a real `cloaca` import. The scenarios cover the basic API,
+workflow execution, context, errors, multi-tenancy, computation graphs and
+packages.
 
-### Per-crate `tests/`
+### Tests of each crate
 
-Integration tests live alongside each crate (`crates/<name>/tests/`) — Diesel DAL tests, executor/scheduler/reconciler integration tests, end-to-end packaging tests.
+Each crate has its integration tests in `crates/<name>/tests/`: DAL tests,
+executor, scheduler and reconciler tests, and end-to-end package tests.
 
 ## Configuration files
 
 | File | Purpose |
 |------|---------|
-| `Cargo.toml` | Workspace manifest (lists all 15 crates; excludes `examples/*` and `providers/*`) |
+| `Cargo.toml` | Workspace manifest (lists the 15 crates; excludes `examples/*` and `providers/*`) |
+| `rust-toolchain.toml` | Rust toolchain pin |
 | `crates/cloacina-python/pyproject.toml` | Python wheel manifest; maturin reads `[tool.maturin]` |
-| `plissken.toml` | api-reference generation config |
-| `rustfmt.toml` | Rust formatting rules |
-| `.pre-commit-config.yaml` | Pre-commit hooks (trailing whitespace, end-of-file, codespell, clippy, fmt) |
+| `plissken.toml` | API reference generation config |
+| `ruff.toml` | Python lint rules |
+| `.pre-commit-config.yaml` | Pre-commit hooks |
 | `Dockerfile` | `cloacina-server` runtime image |
-| `scripts/install.sh` | One-liner install script, served at get.cloacina.dev (per I-0111) |
-| `charts/cloacina-server/Chart.yaml` | Helm chart manifest |
+| `scripts/install.sh` | Install script of `cloacinactl`, served at get.cloacina.dev |
+| `charts/cloacina-server/Chart.yaml` | Helm chart manifest of the server |
+| `charts/cloacina-agent/Chart.yaml` | Helm chart manifest of the agent |
 
 ## Development
 
-Use `angreal` for every build/test/demo workflow — the angreal tasks encode the correct flags, feature sets, and ordering. Common entry points:
+Use `angreal` for each build, test and demo. The angreal tasks have the
+correct flags, features and order. Common tasks:
 
 ```bash
-angreal tree                       # Discover every task
-angreal check crate <path>         # Targeted cargo check (all-crates exists but builds every example — disk-heavy)
+angreal tree                       # List each task
+angreal check crate <path>         # cargo check of one crate (all-crates builds each example and uses much disk)
 angreal test unit                  # Unit tests
 angreal test all                   # Unit + macros + integration
-angreal test coverage              # Merged llvm-cov across the workspace
-angreal lint all                   # fmt + clippy + credential-logging guard
-angreal services up                # Bring up local Postgres (host port 15432) + Kafka + dex (Docker)
+angreal test coverage              # Merged llvm-cov of the workspace
+angreal lint all                   # fmt + clippy + credential logging check
+angreal services up                # Start local Postgres (host port 15432), Kafka and dex (Docker)
 angreal docs build                 # Build the Starlight docs site
 angreal demos features <name>      # Run a feature example
 angreal demos tutorials rust NN    # Run Rust tutorial NN
 angreal demos tutorials python NN  # Run Python tutorial NN
-angreal helm test                  # End-to-end Helm install on kind + /health curl
+angreal helm test                  # Helm install on kind, then a /health check
 ```
 
-Manual cargo invocations work too but bypass the angreal task definitions; prefer the angreal route in CI scripts.
+You can also run cargo directly, but the angreal task definitions then do
+not apply. In CI scripts, use the angreal tasks.
 
 ## See also
 
-- [CLI Reference](../cli/) — `cloacinactl` command surface.
-- [HTTP API Reference](../http-api/) — `cloacina-server` REST endpoints.
-- [Compiler + Server Deployment Runbook](../../how-to/service/compiler-deployment-runbook/) — long-form runbook for the server + compiler pair.
-- [Packaged Workflow Architecture](../../explanation/engine/packaged-workflow-architecture/) — how the cdylib + FFI vtable pieces fit together.
+- [CLI Reference](../cli/): the `cloacinactl` commands.
+- [HTTP API Reference](../http-api/): the REST endpoints of `cloacina-server`.
+- [Compiler and Server Deployment Runbook](../../how-to/service/compiler-deployment-runbook/): run the server and the compiler.
+- [Packages and the FFI Boundary](../../explanation/engine/packaging/): how the cdylib and the FFI vtable work together.

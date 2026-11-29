@@ -8,11 +8,14 @@ sidebar:
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 A **`.cloacina` package** is the distributable unit: a `package.toml` manifest
-plus source. Once built, the **same package** runs under the embedded library, the
-daemon, or the server unchanged — it is the seam that lets you move a
-[Workflow](../../workflows/workflow/) or
+plus source. The **same package** loads in the embedded library (through the
+reconciler), the daemon, or the server unchanged — it is the seam that lets you
+move a [Workflow](../../workflows/workflow/) or
 [Computation Graph](../../computation-graphs/computation-graph/)
-between the two doors.
+between the two doors. (The daemon runs workflows and triggers; it does not run
+computation graphs.) For the archive and the FFI boundary, see
+[Package format](../../../engine/package-format/) and
+[Packages and the FFI boundary](../../../engine/packaging/).
 
 ## Mental model
 
@@ -32,33 +35,34 @@ A Python package is a module tree under `workflow/`, declaring tasks with **bare
 workflow context):
 
 ```
-my-pipeline/
+my-package/
 ├── package.toml
 └── workflow/
-    └── my_pipeline/
+    └── my_package/
         ├── __init__.py
         └── tasks.py        # bare @cloaca.task decorators
 ```
 </TabItem>
 <TabItem label="Rust">
-A Rust package ships source with a `Cargo.toml` + `src/lib.rs`; the server
-**compiles it on load**. Build/check locally with `cloacinactl package build`.
+A Rust package ships source with a `Cargo.toml` + `src/lib.rs`; the server's
+compiler **builds it after upload**. Build/check locally with `cloacinactl package build`.
 </TabItem>
 </Tabs>
 
 ```bash
-cloacinactl package new my-pipeline --lang python   # scaffold
-cloacinactl package validate my-pipeline            # check format
-cloacinactl package pack my-pipeline                # build the .cloacina archive
-cloacinactl --tenant acme package upload my-pipeline-0.1.0.cloacina
+cloacinactl package new my-package --lang python   # scaffold
+cloacinactl package validate my-package            # check format
+cloacinactl package pack my-package                # build the .cloacina archive
+cloacinactl --tenant acme package upload my-package-0.1.0.cloacina
 ```
 
 ## Key facts
 
-- **Portable:** one artifact runs embedded / daemon / server.
+- **Portable:** one archive loads embedded, in the daemon (no graphs) and on the
+  server.
 - **Python:** bare decorators only; a `WorkflowBuilder` inside a package fails to
   load.
-- **Rust:** compiled on the server at load time.
+- **Rust:** compiled on the server by the compiler after upload.
 - **Versions:** an upload of a new version does not retire the one in service.
   The swap happens when the new build succeeds; a failed build leaves the old
   version running. `cloacinactl package versions <name>` lists them and

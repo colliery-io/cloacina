@@ -5,70 +5,170 @@ sidebar:
   order: 80
 ---
 
-This recipe walks through removing a tenant from a running `cloacina-server` cleanly — closing the auth surface, draining in-flight work, evicting cached connections, removing the tenant's agents and rows, and dropping the schema. The server's `DELETE /v1/tenants/{name}` route performs all steps in order with bounded drain semantics per CLOACI-T-0581. A tenant made later with the same name starts with nothing of the removed one (CLOACINA-T-1095).
+This procedure removes a tenant from a running `cloacina-server`. The server
+closes the access of the tenant and lets the active work stop. It then
+removes the cached connections, the agents and the rows of the tenant, and
+drops the schema. The `DELETE /v1/tenants/{schema_name}` route of the server does all
+the steps in order. A tenant that you make later with the same name has
+nothing of the removed tenant.
 
-For the conceptual model (why the orchestration is structured this way), see [Multi-tenancy](../../../explanation/service/multi-tenancy/).
+For the model behind this order, see [Multi-tenancy](../../../explanation/service/multi-tenancy/).
 
 ## Prerequisites
 
-- An `is_admin` API key for the running `cloacina-server`.
-- The tenant name (= schema name) you want to remove.
-- A `cloacinactl` profile pointing at the target server with the admin key (see [Use CLI profiles](../use-cli-profiles/)).
-- Verified that you actually want to delete this tenant. **This is destructive — the schema and all its workflow rows, execution history, schedules, and credentials are dropped.** There is no undo.
+- An admin (`is_admin`) API key for the running `cloacina-server`.
+- The name of the tenant to remove. The tenant name is the schema name.
+- A `cloacinactl` profile for the server, with the admin key (see [Use CLI profiles](../use-cli-profiles/)).
+- A decision that you really want to delete this tenant.
+
+:::caution
+The delete is permanent. The server drops the schema with all its
+workflow rows, execution history, schedules and credentials. You cannot
+undo it.
+:::
 
 ## Background
 
-Server-side, the `DELETE /v1/tenants/{name}` route runs five steps in order, each emitting a structured audit event with duration:
+The `DELETE /v1/tenants/{schema_name}` route does five steps in order. Each
+step writes a structured audit event with its duration.
 
-1. **Revoke every still-active API key for the tenant** and delete its WebSocket tickets. Closes the auth surface so new requests against the tenant start failing immediately. The server clears its own key cache and sends a revocation notice (Postgres `NOTIFY cloacina_api_keys_revoked`); every other server clears its key cache when the notice arrives.
-2. **Evict the tenant's `DefaultRunner` from `TenantRunnerCache`**, awaiting a bounded graceful drain (`--tenant-deletion-drain-timeout-s` server flag, default 30s). The runner stops its scheduler loop and closes its per-tenant DB pool. Past the timeout, the runner is **hard-evicted** — any task that ignored cooperative cancellation will error on its next DB write once step 5 lands.
-3. **Evict the tenant's `Database` from `TenantDatabaseCache`.** Releases the per-tenant connection pool.
-4. **Remove the tenant's agents and their rows**, holding the fleet lock so that no fleet tick starts an agent meanwhile (the delete waits up to 30 s for the lock). The actuator removes the agents of every pool (below), then the tenant's limit, desired count, pools and agent rows are deleted.
-5. **Delete the tenant's rows in the admin schema and drop the schema + user via `DatabaseAdmin::remove_tenant`**, in one transaction: the rows listed below, one `tenant.removed` audit row, `DROP SCHEMA … CASCADE`, `DROP USER`, the tenant's build role (`DROP ROLE "<tenant>$build"`, CLOACINA-T-1063) and its server role (`DROP ROLE "<tenant>$server"`, CLOACINA-T-1080). A later tenant of the same name gets new roles. Each lock wait in this transaction is bounded to 5 s. A URL that the tenant's compiler held stops working here.
-Between steps 3 and 4, a server that runs a compiler per tenant (see [Run cloacina-compiler in Production](../running-the-compiler/#how-many-compilers-a-deployment-runs)) removes the tenant's compiler: it deletes the Deployment `cloacina-compiler` and its NetworkPolicy in the tenant's namespace and writes an empty value over the Secret `cloacina-compiler-db`. If that fails, the delete answers 500 and the schema is not dropped. Each call of the delete writes the empty value when the Secret exists, also a retry that finds the Deployment already gone; a tenant that never had a compiler gets no Secret.
+1. **Revoke the API keys.** The server revokes each active API key of the
+   tenant and deletes its WebSocket tickets. New requests for the tenant
+   then fail. The server clears its own key cache and sends a revocation
+   notice (PostgreSQL `NOTIFY cloacina_api_keys_revoked`). Each other server
+   clears its key cache when the notice arrives.
+2. **Stop the runner.** The server removes the `DefaultRunner` of the tenant
+   from `TenantRunnerCache`. It waits for the runner to stop, for a maximum
+   of `--tenant-deletion-drain-timeout-s` (default 30 seconds). The runner
+   stops its scheduler loop. After the timeout, the server removes the
+   runner and does not wait more. A task that ignores cancellation then
+   fails on its next database write, after step 5 drops the schema.
+3. **Remove the database pool.** The server removes the `Database` of the
+   tenant from `TenantDatabaseCache`. This releases the connection pool of
+   the tenant.
+4. **Remove the compiler and the agents.** The server holds the fleet lock,
+   so that no fleet tick starts an agent at the same time. It waits a
+   maximum of 30 seconds for the lock. In this order, it:
+   1. removes the compiler of the tenant, when the server runs one compiler
+      for each tenant (see [Run cloacina-compiler in Production](../running-the-compiler/#how-many-compilers-a-deployment-runs));
+   2. removes the agents of each pool;
+   3. deletes the limit, the desired count, the pools and the agent rows of
+      the tenant.
+5. **Delete the rows and drop the schema.** `DatabaseAdmin::remove_tenant`
+   does these in one transaction: it deletes the rows listed below, writes
+   one `tenant.removed` audit row, and runs `DROP SCHEMA … CASCADE` and
+   `DROP USER`. It also drops the build role (`"<tenant>$build"`) and the
+   server role (`"<tenant>$server"`). Each lock wait in this transaction has
+   a limit of 5 seconds. A URL that the compiler of the tenant used stops
+   working here.
 
-Each step is idempotent. If a step fails, earlier steps stay committed, and a retry resumes from the failure point.
+To remove the compiler in step 4, the server deletes the Deployment
+`cloacina-compiler` and its NetworkPolicy in the namespace of the tenant. It
+also writes an empty value over the Secret `cloacina-compiler-db`, when that
+Secret exists. If this fails, the delete returns 500, and the server does
+not drop the schema. A tenant that never had a compiler gets no Secret.
+
+You can do each step again with no harm. If a step fails, the earlier steps
+stay done. A second delete continues from the step that failed.
+
+A later tenant with the same name gets new roles.
 
 ### What the delete removes, and what stays
 
-In the admin schema, the rows of the tenant are deleted: its API keys and their login sessions, WebSocket tickets, local accounts, agent limit, desired count, pools and agent rows, delivery outbox rows, reactor rows, and, under the tenant's org, its trusted keys, signing keys, package signatures, trust grants and any secrets. A tenant made again with the same name has no account, key, trusted key, pool or agent of the old one, and a package signed with an old trusted key is refused.
+In the admin schema, the server deletes these rows of the tenant:
 
-The audit rows of the tenant stay: they are the record. Step 5 writes one row `tenant.removed` for the tenant. `GET /v1/tenants/{name}/audit` gives only rows after the newest `tenant.removed` of that name, so a new tenant of the name does not read the old rows as its own. `GET /v1/audit?tenant={name}` (platform admin) gives all of them. The `tenant.delete` row of the route is a platform row (no tenant). Login throttle counters stay; they expire and grant nothing.
+- its API keys and their login sessions, its WebSocket tickets and its
+  local accounts;
+- its agent limit, desired count, pools and agent rows;
+- its delivery outbox rows and reactor rows;
+- under the `tenant_org_id` of the tenant: its trusted keys, signing keys,
+  package signatures, trust grants and secrets.
 
-On Kubernetes, the tenant's namespace `cloacina-tenant-<name>` stays, emptied: the server has no `delete` on namespaces. The actuator deletes the Deployment and the NetworkPolicy of each pool, the tenant's NetworkPolicy `cloacina-agent-fleet`, and writes an empty value over the agent key in the Secret `cloacina-agent-key` with a patch, which makes no Secret when there is none. ServiceAccounts that pools named stay (the server has no `delete` on them). With the Docker actuator, every managed container of the tenant is stopped.
+A tenant that you make again with the same name has no account, key,
+trusted key, pool or agent of the old tenant. The server refuses a package
+that an old trusted key signed.
 
-### How long a key of the deleted tenant still passes
+The audit rows of the tenant stay: they are the record. Step 5 writes one
+`tenant.removed` row for the tenant. `GET /v1/tenants/{tenant_id}/audit`
+gives only the rows after the newest `tenant.removed` of that name. Thus a
+new tenant with that name does not see the old rows. `GET /v1/audit?tenant={name}`
+(platform admin) gives all of them. The `tenant.delete` row of the route is
+a platform row (it has no tenant).
 
-On the server that runs the delete: not after step 1. On another server: until the revocation notice arrives. A server whose notice listener is disconnected clears its cache when the listener connects again; in the worst case its key cache answers for at most 30 s (the cache TTL). Another server stops its runner for the tenant at its next runner pass (every 30 s), also when a tenant of the same name was made again before that pass; it then makes a new runner for the new tenant.
+The login throttle counters stay. They expire, and they give no access.
 
-### While a delete is part-done
+On Kubernetes, the namespace `cloacina-tenant-<name>` of the tenant stays,
+empty. The server has no `delete` permission on namespaces. The actuator
+deletes:
 
-- Keys of the tenant are refused (401).
-- `POST /v1/tenants` with the name answers 409 `tenant_exists` until step 5 has run.
-- A delete that stops in step 4 or 5 leaves no agents and, after step 4, no rows that start them. If step 5 fails (a lock held longer than 5 s, or the tenant's user owns objects outside its schema), the tenant's compiler can come back while its build queue has work, until the retry removes it again.
-- A second `DELETE` finishes the job; a delete of a tenant that is gone answers `"removed"`.
+- the Deployment and the NetworkPolicy of each pool;
+- the NetworkPolicy `cloacina-agent-fleet` of the tenant.
 
-### Tenants an earlier server answered "removed" for
+It also writes an empty value over the agent key in the Secret
+`cloacina-agent-key` with a patch. The patch makes no Secret when there is
+none. The ServiceAccounts that pools named stay, because the server has no
+`delete` permission on them. With the Docker actuator, the server stops
+each managed container of the tenant.
 
-A server before CLOACINA-T-1068 answered `"removed"` and left the schema, the user and the rows. Such a tenant is still listed: `cloacinactl tenant list`, or `SELECT nspname FROM pg_namespace` as the admin user. Delete each name again with this server; the delete removes the schema, the user and the rows.
+### How long an API key of the deleted tenant still works
+
+- On the server that runs the delete: it stops working at step 1.
+- On another server: it works until the revocation notice arrives.
+- On a server that lost the connection of its notice listener: that server clears
+  its cache when the listener connects again. In the worst case, its key
+  cache accepts the key for a maximum of 30 seconds (the cache TTL, time
+  to live).
+
+Another server stops its runner for the tenant at its next runner pass
+(every 30 seconds). It does this also when a user made a tenant with the
+same name before that pass. It then makes a new runner for the new tenant.
+
+### While a delete is not complete
+
+- The server refuses the API keys of the tenant (401).
+- `POST /v1/tenants` with the name returns 409 `tenant_exists` until step 5
+  ends.
+- A delete that stops in step 4 or 5 leaves no agents. After step 4, it
+  also leaves no rows that start agents.
+- Step 5 fails if a connection holds a lock for more than
+  5 seconds, or the user of the tenant owns objects outside its schema. Then the compiler of
+  the tenant can come back while its build queue has work. The next delete
+  removes it again.
+- A second `DELETE` completes the work. A delete of a tenant that does not
+  exist returns `"removed"`.
+
+### Tenants that an earlier server answered "removed" for
+
+A server before CLOACINA-T-1068 returned `"removed"`, but it did not remove
+the schema, the user or the rows. Such a tenant is still in the list. To
+find these tenants, use `cloacinactl tenant list`, or
+`SELECT nspname FROM pg_namespace` as the admin user. Delete each name
+again with the current server. The delete removes the schema, the user and
+the rows.
 
 ## Steps
 
-### 1. (Optional) Stop sending new work to the tenant
+### 1. (Optional) Stop new work for the tenant
 
-If you control the upstream callers, pause their cron schedules or trigger registrations against this tenant before starting the teardown. This is not strictly necessary — step 1 of the teardown revokes the auth surface — but it makes the audit log cleaner by avoiding a burst of 401s in the seconds before the revocation lands.
+If you control the callers of the tenant, pause their cron schedules and
+triggers before the teardown. This step is not necessary, because step 1 of
+the teardown revokes the API keys. But it keeps the audit log clean: it
+prevents many 401 responses in the seconds before the revocation.
 
-### 2. Verify the tenant exists
+### 2. Make sure that the tenant exists
 
 ```sh
 cloacinactl --profile prod --json tenant list | jq -r '.[] | .name' | grep -F tenant_acme
 ```
 
-If `grep` returns no output, the tenant is already gone (or never existed under that name); stop here.
+If `grep` shows no output, the tenant does not exist with that name. Stop
+here.
 
-### 3. Tune the drain timeout (optional)
+### 3. (Optional) Change the drain timeout
 
-The default 30-second drain is fine for typical tenants. If you know the tenant has long-running workflows you want to let finish, restart the server with a larger `--tenant-deletion-drain-timeout-s`:
+The default drain of 30 seconds is sufficient for most tenants. To let long
+workflows end, restart the server with a larger
+`--tenant-deletion-drain-timeout-s`:
 
 ```sh
 cloacinactl server stop
@@ -78,15 +178,17 @@ cloacinactl server start \
   --tenant-deletion-drain-timeout-s 300   # 5 minutes
 ```
 
-If you want fast teardown and are willing to have non-cancellation-aware tasks fail mid-flight, leave the default (or shorten it).
+For a fast teardown, keep the default or set a lower value. Tasks that
+ignore cancellation then fail during their execution.
 
-### 4. Issue the delete
+### 4. Send the delete
 
 ```sh
 cloacinactl --profile prod tenant delete tenant_acme
 ```
 
-The CLI prompts for interactive confirmation unless you pass `--force`. The server returns a JSON body summarizing the teardown:
+The CLI asks for confirmation. To skip the question, add `--force`. The
+server returns a JSON summary of the teardown:
 
 ```json
 {
@@ -98,31 +200,27 @@ The CLI prompts for interactive confirmation unless you pass `--force`. The serv
 }
 ```
 
-- `revoked_keys` — number of API keys revoked in step 1.
-- `runner_evicted` / `db_cache_evicted` — `true` if the cache had a live entry at teardown time, `false` if the cache was cold (still a successful teardown).
+- `revoked_keys`: the number of API keys that step 1 revoked.
+- `runner_evicted`, `db_cache_evicted`: `true` if the cache had an entry for
+  the tenant. `false` if the cache had no entry. Both values are a
+  successful teardown.
 
-### 5. Verify the teardown completed
+### 5. Make sure that the teardown is complete
 
-Three orthogonal checks:
-
-**Schema is gone.** The server should 404 every request against the deleted tenant:
-
-```sh
-cloacinactl --profile prod --tenant tenant_acme workflow list
-# expect: HTTP 403/404 from server (tenant access denied or not found),
-# NOT a stale-pool error (which would indicate step 3 failed silently)
-```
-
-**Audit events landed.** Tail the server logs for the structured teardown events:
+**Look for the audit events.** Search the server log for the structured
+teardown events:
 
 ```sh
 journalctl -u cloacina-server --since "5 minutes ago" \
   | grep -E "tenant\.teardown\.(keys_revoked|runner_evicted|db_cache_evicted|fleet_removed|schema_dropped|completed|failed)"
 ```
 
-You should see six events for a successful teardown (one per step plus the overall outcome).
+A successful teardown writes six events: one for each step, and
+`tenant.teardown.completed`. A failed teardown writes
+`tenant.teardown.failed`.
 
-**Postgres confirms the schema is dropped.** From a `psql` session as the admin user:
+**Make sure in PostgreSQL that the server dropped the schema.** In a `psql` session as
+the admin user:
 
 ```sql
 SELECT schema_name FROM information_schema.schemata
@@ -130,26 +228,45 @@ SELECT schema_name FROM information_schema.schemata
 -- expect: 0 rows
 ```
 
-## Recovery if teardown half-completes
+## Recovery if the teardown stops
 
-If the HTTP response is a 4xx/5xx error rather than a success body, one or more steps failed. Earlier steps are still committed (each step is idempotent), so:
+If the HTTP response is an error (4xx or 5xx), one or more steps failed. The
+earlier steps stay done. Do these steps:
 
-- **Re-run the delete.** `cloacinactl tenant delete <name> --force` is safe to retry. It will pick up from the failure point.
-- **Read the audit log** to see which step failed and why. Common failures: Postgres permission denied on `DROP SCHEMA` (admin user lost CREATEROLE); a connection that holds a lock in the tenant's schema for more than 5 s (another server's runner before its runner pass); the tenant's user owns objects outside its schema (remove them, then delete again); or runner drain hung past timeout and was hard-evicted (visible as `runner_evicted: true` with an elevated step duration — not a failure, but worth noting in change-log).
-- **Last resort**: drop the schema manually via `psql`. The server's caches will hold stale entries until the next restart in this case, so prefer the route-driven path whenever possible.
+1. **Send the delete again.** `cloacinactl tenant delete <name> --force` is
+   safe to do again. It continues from the step that failed.
+2. **Read the audit log** to find the step that failed and the cause.
+   These are common causes:
+   - PostgreSQL refuses `DROP SCHEMA` (the admin user lost `CREATEROLE`).
+   - A connection holds a lock in the schema of the tenant for more than
+     5 seconds. For example, the runner of another server before its next
+     runner pass.
+   - The user of the tenant owns objects outside its schema. Remove them,
+     then delete again.
+   - The runner did not stop before the timeout, and the server removed it.
+     The response then has `runner_evicted: true`, and the step has a long
+     duration. This is not a failure.
+3. **Last step**: drop the schema manually with `psql`. The caches of the
+   server then keep old entries until the next restart. Thus, use the route
+   when possible.
 
-## What this how-to does NOT cover
+## Not in this guide
 
-- **Backing up tenant data before deletion.** Use `pg_dump --schema=tenant_acme` before issuing the delete if you want a snapshot.
-- **Bulk tenant decommissioning.** The route is one-tenant-at-a-time. For batch cleanup, script `cloacinactl tenant list -o id` piped into `xargs -n1 cloacinactl tenant delete --force`. Allow time between deletions for the runner drain.
-- **Migrating workflows out of the tenant first.** If you want to preserve workflow definitions in another tenant, export package archives via `cloacinactl package list` + `package inspect` before the delete.
+- **A backup of the tenant data.** To keep a copy, run
+  `pg_dump --schema=tenant_acme` before the delete.
+- **Many deletes at the same time.** The route removes one tenant at a time.
+  To delete many tenants, get the names with `cloacinactl tenant list -o id`.
+  Keep only the names to delete, then give each name to
+  `cloacinactl tenant delete --force`. Wait between deletes for the runner
+  drain.
+- **Moving workflows to a different tenant.** Keep the `.cloacina` files that
+  you uploaded. `cloacinactl package list` and `package inspect` show the
+  packages and versions of the tenant. Upload the files to the other tenant
+  before the delete.
 
 ## See also
 
-- [Multi-tenancy](../../../explanation/service/multi-tenancy/) — conceptual model for why the orchestration is structured this way.
-- [HTTP API Reference](../../../reference/http-api/#delete-v1tenantsschema_name) — full route shape and response body fields.
-- [Configure multi-tenant deployment](../configure-multi-tenant-deployment/) — provisioning side (the inverse of this recipe).
-- [DatabaseAdmin API Reference](../../../reference/database-admin/) — what step 4 calls under the hood.
-- **CLOACI-I-0106** — multi-tenant abstraction initiative.
-- **CLOACI-T-0581** — teardown orchestration.
-- **CLOACINA-T-1095** — the tenant's rows, agents and key caches go with it.
+- [Multi-tenancy](../../../explanation/service/multi-tenancy/): the model behind this order.
+- [HTTP API Reference](../../../reference/http-api/#delete-v1tenantsschema_name): the full route and the response fields.
+- [Configure multi-tenant deployment](../configure-multi-tenant-deployment/): how to provision a tenant (the reverse of this procedure).
+- [DatabaseAdmin API Reference](../../../reference/database-admin/): what step 5 calls.

@@ -1,152 +1,231 @@
 ---
 title: "Computation Graph Architecture"
+description: "Why computation graphs are a separate execution model, how accumulators, the reactor and the graph scheduler work, and where a firing runs"
 sidebar:
   order: 10
 ---
 
-Cloacina's computation graph system is a graph scheduling engine built alongside — but architecturally independent from — the existing cron/trigger workflow scheduler. Where workflows are database-backed, horizontally scalable, and claim-based, computation graphs are event-driven, in-process, and compiled. This document explains the model, why it exists, and how the pieces fit together.
+A computation graph is the second execution model of Cloacina, next to the
+workflow. A workflow is database-backed: its tasks are claimed, retried and
+spread across runners. A graph is event-driven and in process: accumulators feed
+a cache, a reactor decides when to fire, and one compiled function runs the
+whole graph. This page explains why the two models are separate and how a graph
+runs.
 
-## Why a Separate System?
+## Why a separate model
 
-The unified scheduler (cron + triggers) is designed for workloads where tasks are discrete, retryable units that can be distributed across many worker processes. It uses database claims, heartbeats, and polling as its coordination primitives. These characteristics are exactly what make it unsuitable for event-driven workloads.
+The workflow model coordinates through the database: claims, heartbeats and
+polling. That is right for discrete work that can be retried and spread over
+many processes. It is wrong for a decision that must see the latest value of
+several live streams each time one of them changes:
 
-Consider a market-making system with three real-time data feeds: an order book, a pricing model, and a running exposure tracker. Each feed produces events continuously. A decision engine needs the latest value from all three every time any one changes. The decision does not fit the cron/trigger model:
+- The work starts from data, not from a schedule, so there is nothing to claim.
+- The reactor runs for as long as the process runs; it is not a run with an end.
+- A database polling interval is too slow a floor for the latency.
+- The inputs must be read together at the moment of the decision, not spread
+  over separate tasks.
 
-- There is no "claim" to make — the work is triggered by data, not a schedule
-- There is no discrete "job" — the reactor runs forever
-- Latency matters — a 10ms database polling floor is unacceptable
-- All state needs to be correlated at decision time — not spread across separate task executions
+A computation graph is built for this shape: several independent streams,
+joined into one snapshot, run as one compiled function.
 
-The computation graph system was designed specifically for this pattern: **multiple independent event streams, correlated into a single decision snapshot, executed as one compiled function**.
+| | Computation graph | Workflow |
+|---|---|---|
+| Unit of execution | One traversal of a compiled function | One task, walked by the scheduler |
+| Started by | A boundary arriving and the reaction criteria | A call, a cron schedule or a trigger |
+| State | Input cache and dirty flags, in memory, saved after each firing | Context rows in the database |
+| Routing | Rust enums compiled to match arms | Task dependencies resolved at run time |
+| Lifetime | Reactor and accumulators run until shutdown | One execution, start to end |
+| Recovery | Restore the cache and continue | Retry the failed task |
 
-## The Event-Driven Model
+A node is not a task, and a traversal is not an execution. The
+[reactor](../../primitives/computation-graphs/reactor/) is a kind of trigger:
+where a workflow trigger polls or follows a cron expression, a reactor reads
+accumulator boundaries and fires a graph when its criteria are met.
 
-The core model is: accumulators feed a cached input snapshot, reaction criteria decide when to fire, and a compiled graph function runs to completion.
+## The parts
 
-```
-external source
-      │
-      ▼
-  accumulator              accumulator              accumulator
-  (long-lived task)        (long-lived task)        (long-lived task)
-      │                         │                         │
-      └────────────[boundary channel]───────────────────┘
-                                │
-                                ▼
-                            reactor
-                         (long-lived task)
-                         ┌──────────────┐
-                         │ input cache  │
-                         │ dirty flags  │
-                         │ criteria     │
-                         └──────┬───────┘
-                                │ (criteria met)
-                                ▼
-                      graph_fn(cache snapshot)
-                      ─────────────────────────
-                      compiled async function
-                      runs to completion
-```
-
-Everything in this diagram except the graph function is a long-lived tokio task. Nothing polls a database. The only coordination state is the cache (last-seen value per source) and a dirty flag per source.
-
-## Process Model
-
-The graph scheduler manages three kinds of long-lived processes:
-
-**Accumulators** — one per data source. Each runs its own event loop, consuming from its backend (Kafka topic, socket, Postgres, push channel). When an event arrives, the accumulator's `process()` function is called. If it returns `Some(boundary)`, the boundary is serialized and sent to the reactor over a tokio mpsc channel. Accumulators are independent — they do not know about each other, and they do not know about the graph.
-
-**Reactors** — one per computation graph. The reactor owns the input cache and the dirty flags. It receives boundaries from all its accumulators, updates the cache, marks the corresponding source dirty, and checks whether reaction criteria are met. If they are, it calls the graph function with a snapshot of the current cache, then clears all dirty flags.
-
-**Compiled graph functions** — not processes. The `#[computation_graph]` macro resolves the node dependency graph at compile time and emits a single async function with nested match arms. The reactor calls it as a normal async function call. When it returns, the graph is done. There is no runtime graph walker.
-
-This separation is intentional. The reactor's job is trivial — maintain a cache, check flags, call a function. The complexity of routing lives in the macro-generated code, not in any runtime component.
-
-## Event Flow
-
-Following a single event through the full pipeline:
-
-1. An external source emits data (Kafka produces a message, a WebSocket push arrives, a timer fires)
-2. The accumulator's event loop receives it and calls `process()` — a user-defined function that transforms raw events into typed boundary values
-3. `process()` returns `Some(boundary)` if the event produces output (or `None` to suppress it)
-4. The accumulator serializes the boundary and sends it to the reactor over the boundary channel
-5. The reactor's receive loop takes the `(SourceName, Vec<u8>)` pair from the channel, updates the cache for that source, and marks the source dirty
-6. The reactor checks its reaction criteria (`when_any` = any dirty flag set, `when_all` = all dirty flags set)
-7. If criteria are met: the reactor snapshots the cache, clears all dirty flags, and calls the compiled graph function
-8. The graph function executes — potentially firing multiple nodes in sequence — and returns `GraphResult`
-9. The reactor persists the updated cache to the DAL and signals any batch accumulators to flush
-
-The boundary channel is the only inter-task communication. Accumulators push; the reactor receives. This is a one-directional message-passing architecture with no shared mutable state between producers and consumer.
-
-## The Reactor Loop
-
-The reactor runs a `tokio::select!` loop with three arms:
-
-```
-loop {
-    select! {
-        boundary = accumulator_channel.recv() => {
-            cache.update(source, boundary);
-            dirty.set(source, true);
-            if criteria.met(&dirty) && !paused {
-                let snapshot = cache.snapshot();
-                dirty.clear_all();
-                graph_fn(snapshot).await;
-                persist_cache();
-                flush_batch_accumulators();
-            }
-        }
-
-        command = manual_channel.recv() => {
-            // ForceFire: execute with current cache
-            // FireWith(injected): replace cache, execute
-        }
-
-        _ = shutdown.recv() => break,
-    }
-}
+```text
+ source        source        source
+   │             │             │
+   ▼             ▼             ▼
+accumulator   accumulator   accumulator      long-lived Tokio tasks
+   │             │             │
+   └─────────────┼─────────────┘  boundary channel
+                 ▼
+              reactor                         long-lived Tokio task
+        input cache, dirty flags,
+        reaction criteria
+                 │  criteria met
+                 ▼
+         graph function(snapshot)              runs to completion
 ```
 
-The reactor is single-threaded within its loop — it does not execute the graph concurrently with receiving boundaries. This is deliberate: the `latest` input strategy collapses concurrent updates into one slot per source, so intermediate values that arrive during graph execution are captured for the next fire. Boundaries are not lost; they update the cache. This is the correct behavior for event-driven workloads where stale intermediate states have no value.
+**Accumulators**, one per source. Each has its own event loop. It reads raw
+bytes from its socket (WebSocket or channel pushes) and, for stream and polling
+accumulators, from an event source. It calls `process()`, and sends each
+`Some(boundary)` to the reactor. An accumulator knows nothing of the other
+accumulators or of the graph. See [Accumulator design](../accumulator-design/).
 
-For workloads where every boundary must produce exactly one graph execution, the `sequential` input strategy preserves order.
+**The reactor**, one per reactor declaration. It owns the input cache (the last
+boundary per source) and one dirty flag per source. One Tokio task receives
+boundaries, updates the cache and sets the dirty flag. A second task checks the
+criteria and runs the firing:
 
-## How Graphs Differ from Workflows
+- `when_any` fires when any flag is set.
+- `when_all` fires when every flag is set. The flags are seeded with every
+  expected source, so the reactor does not fire before each source has sent a
+  boundary once.
 
-| Dimension | Computation Graph | Workflow |
-|-----------|------------------|----------|
-| Execution unit | Compiled async function | Runtime-walked DAG |
-| Trigger | Boundary arrival + reaction criteria | Cron schedule or trigger rules |
-| State | Cache + dirty flags (in-memory, persisted) | Context object (database-backed) |
-| Routing | Rust enums, compiled to match arms | Task dependencies, resolved at runtime |
-| Lifecycle | Long-lived reactor + accumulators | Per-execution job |
-| Scaling | Per-graph process, not distributed | Horizontally scalable via claim semantics |
-| Latency floor | Channel hops (~1-10ms) | Database polling (varies) |
-| Recovery unit | Cache snapshot (restore and continue) | Task retry (re-execute failed step) |
+On a firing the reactor takes a snapshot of the cache, clears the flags and
+calls the graph function. After a firing that completes, it saves the cache
+(when it has a DAL) and tells batch accumulators to flush.
 
-The ontology is deliberately distinct. A "node" in a computation graph is not a "task" in a workflow. A **reactor** is a *specialized* trigger — where an ordinary workflow trigger polls or follows a cron schedule, a reactor consumes accumulator boundary events and fires a computation graph when its reaction criteria are met. Same family, different firing model — and the naming reflects that.
+**The graph function.** The `#[computation_graph]` macro resolves the node
+topology at compile time and emits one async function. There is no graph walker
+at run time. The reactor stays simple (a cache, flags and a call); the routing
+lives in generated code.
 
-## Where the Graph Scheduler Lives
+Several graphs can subscribe to one reactor by name, from the same package or
+from other packages. On a firing the reactor runs every subscribed graph at the
+same time on the same snapshot. One graph that fails does not stop the others.
 
-The graph scheduler (`ComputationGraphScheduler`) runs **in-process, wherever the runner runs** — inside an embedded application, inside `cloacinactl daemon`, or inside the API server. Embedded graphs register through the macro inventory (or the `EmbeddedGraph` wrapper); packaged graphs are loaded by the reconciler when packages containing computation graphs are registered. In a server deployment the same process hosts:
+## Input strategy
 
-- The unified scheduler (cron + triggers, database-backed, horizontally scalable)
-- The graph scheduler (computation graphs, event-driven, per-graph processes)
-- The WebSocket layer (auth, accumulator and reactor endpoints)
-- The shared DAL
+Boundaries keep arriving while a firing runs. The input strategy says what
+happens to them:
 
-The two schedulers share the same tokio runtime and DAL but have no other coupling. A detector running on the unified scheduler can write to an accumulator via the API server WebSocket — the same path as any external producer, with the same auth — but the schedulers themselves are architecturally separate. Note that unlike the unified scheduler, graph state is per-process: each replica runs its own reactors and accumulators.
+| Strategy | Cache | Result |
+|---|---|---|
+| `latest` | One slot per source; a new boundary replaces the old one | The next firing sees the newest value; values between two firings are not seen |
+| `sequential` | A queue per source, in arrival order | One firing per boundary; none is skipped, and the queue grows when firings are slower than input |
+
+`latest` is right when an old intermediate value has no worth. With
+`latest`, when 10 boundaries arrive during one firing, the next firing sees the
+tenth. See [Using the sequential input strategy](../../../how-to/computation-graphs/sequential-strategy/).
+
+The latency floor of a firing is set by the channel hops (accumulator socket,
+merge channel, boundary channel, reactor) and the Tokio wakeups between them, not
+by the work in `process()` or in the nodes. More work per node changes the
+latency only when it is large next to the cost of those hops. A larger channel
+buffer does not raise throughput; it lets a slow reactor fall further behind
+before the producer sees back-pressure.
+
+## Where a firing runs
+
+The reactor does not fix where the graph runs. It hands the snapshot to a
+`GraphExecutor`, the same kind of seam as the task executor:
+
+- **In process** (embedded, and the default). The executor calls the compiled
+  function in this process. This has the lowest latency and no network hop.
+- **Fleet** (server). `cloacina-server` installs a fleet executor. It finds the
+  package that owns the graph and sends the snapshot and the artifact digest of
+  the package to a live agent, then waits for the result. The accumulators, the
+  dirty flags, the reactor and the cache stay on the server; only the compute
+  moves.
+
+The fleet executor never runs a firing in the server process. A firing it
+cannot send fails once with its reason: no owning package, no active artifact,
+no live agent with room in the tenant (the reason starts with "no agent"), a
+packet the agent refuses, or an enqueue error. A firing that was sent and then
+timed out or failed is not sent again, because the agent can have run it. In
+each case the reactor records a failed fire, with the reason, in its recent
+fires (`GET /v1/health/reactors/{name}/fires`, field `error`), and fires again on
+its next input. A server started with `--default-executor default` runs firings
+in process.
+
+By default an agent runs a firing in its own process, with the package loaded
+one time. With `--fleet-graph-firings worker` each firing runs in a worker
+process with a memory limit and a time limit, and a firing over its memory limit
+fails alone. The first firing of a graph version on an agent pays for the start
+of the worker and the load of the package; a
+[warm worker](../../service/execution-agent-fleet/#warm-workers) keeps the
+package loaded. The reactor waits for each firing before the next. See
+[Worker processes and limits](../../service/execution-agent-fleet/#worker-processes-and-limits).
+
+## The graph scheduler
+
+`ComputationGraphScheduler` loads reactors and graphs and runs them. Embedded
+graphs come from the macro inventory or the `EmbeddedGraph` wrapper; packaged
+graphs come from the reconciler (see [Reactor lifecycle](../reactor-lifecycle/)).
+
+To load a reactor, the scheduler creates the boundary and shutdown channels,
+spawns each accumulator from its factory, wires the health channels, creates the
+reactor, and registers the WebSocket endpoints of the accumulators and the
+reactor.
+
+The server and the daemon differ:
+
+- **The server** runs one graph scheduler, with a DAL, shared by every tenant
+  runner; reactors and accumulators are keyed by tenant and name. On
+  PostgreSQL each reactor is owned by one server replica: the replica takes a
+  Postgres advisory lock for the reactor before it spawns anything. Other
+  replicas do not run it; an event that reaches a replica that does not own the
+  reactor goes through the delivery outbox to the owner. When the owner dies,
+  its session ends, Postgres releases its locks, and another replica takes the
+  reactor. Each replica holds one database connection for its locks.
+- **The embedded wrapper** runs a graph scheduler with no DAL, so the cache and
+  the checkpoints are not saved.
+- **The daemon** has no graph scheduler.
+
+### Health
+
+The reactor gates its start on the health of its accumulators:
+
+| Reactor state | Meaning |
+|---|---|
+| `Starting` | Loading the cache, spawning accumulators |
+| `Warming` | Some accumulators are healthy; it receives but does not fire |
+| `Live` | All accumulators are healthy; it fires on its criteria |
+| `Degraded` | An accumulator disconnected after it was live; it fires on the last cached value of that source |
+
+`Warming` to `Live` needs every expected accumulator healthy, so a graph does
+not fire on incomplete input at start. Five saves of the cache that fail in a row
+also move the reactor to `Degraded`.
+
+### Supervision
+
+The server checks the graph scheduler every 5 seconds and restarts what has
+stopped:
+
+- An accumulator that panicked or exited is restarted in place. The reactor and
+  the other accumulators go on.
+- A reactor that panicked takes down its whole graph. The scheduler spawns it
+  again from its declaration, with new channels, and restores the cache from the
+  DAL.
+
+A restart waits with an exponential backoff from 1 second up to 60 seconds.
+After 5 failures in a row the component is marked failed and not restarted.
+Sixty seconds of healthy running resets the count. Restarts are written to the
+DAL. The embedded wrapper and the runner do not run this check.
+
+### Operator commands
+
+The reactor takes manual commands over its WebSocket endpoint
+(`/v1/ws/reactor/{name}`): `ForceFire` (fire now on the current cache),
+`FireWith` (replace the cache and fire), `GetState`, `Pause` (boundaries still
+reach the cache, the criteria are not checked) and `Resume`. Manual fire is also
+on REST. See [Manually driving graph surfaces](../../../how-to/computation-graphs/drive-graph-surfaces-manually/).
 
 ## Recovery
 
-On process crash, the reactor restores its cache from the DAL and is immediately operational with the last known state. Accumulators restart independently: each loads its checkpoint (last committed offset for Kafka-backed accumulators, persisted state for stateful ones) and progressively freshen the cache with new data. The reactor does not wait for accumulators to "catch up" before processing new boundaries — it uses the restored cache as the starting point and updates it as boundaries arrive.
+With a DAL, a restarted reactor restores its cache and works at once from the
+last saved state. Accumulators restart on their own: each loads its checkpoint
+and freshens the cache as boundaries arrive. The reactor does not wait for them
+to catch up.
 
-The graph execution is the unit of recovery, not individual nodes. If the process crashes during a graph execution, the reactor will re-execute from the cached state when it restarts. Nodes that write to external systems must be idempotent to handle this correctly.
+The firing is the unit of recovery, not the node. A crash during a firing means
+the restarted reactor fires again from the saved cache, so a node that writes to
+an outside system must be idempotent.
 
-For more details on the recovery sequence and what each accumulator type checkpoints, see the [Accumulator Design](../accumulator-design/) explanation.
+## See also
 
-## Further Reading
-
-- [Accumulator Design](../accumulator-design/) — how accumulators work, the five types, and state management
-- [Packaging & FFI](../packaging/) — how packaged computation graphs are compiled and loaded
-- [Performance Characteristics](../performance/) — throughput and latency baseline numbers
+- [Accumulator design](../accumulator-design/): the accumulator types and their
+  state.
+- [Reactor lifecycle](../reactor-lifecycle/): how reactors are loaded and
+  unloaded.
+- [Trigger-less graphs](../trigger-less-graphs/): graphs that a workflow task
+  calls.
+- [Subscription fan-out](../subscription-fan-out/): workflows that start from a
+  reactor firing.
+- [Packages and the FFI boundary](../packaging/): how packaged graphs are loaded.
+- [Computation graph reference](../../../reference/computation-graphs/).

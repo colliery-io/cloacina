@@ -6,8 +6,8 @@ sidebar:
   label: "How-to Guides"
 ---
 
-Goal-oriented recipes for the embedded library: backend selection, testing,
-retries, observing execution, and running embedded in production.
+Each guide gives the procedure for one goal with the embedded library. They cover
+the database backend, tests, retries, execution state and production use.
 
 - [Testing Workflows](testing-workflows/)
 - [Running embedded in production](running-embedded-in-production/)

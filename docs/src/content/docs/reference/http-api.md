@@ -5,25 +5,22 @@ sidebar:
   order: 6
 ---
 
-The Cloacina API server (`cloacinactl server start`) exposes a REST
-API backed by PostgreSQL or SQLite for managing API keys, tenants,
-workflows, executions, triggers, and computation-graph health.
+The server (`cloacina-server`, started with `cloacinactl server start`) has a
+REST API. Use it to manage API keys, tenants, workflows, executions and
+triggers, and to read the health of computation graphs.
 
-All authenticated routes are mounted under the `/v1/` prefix. The
-unauthenticated probes `/health`, `/ready`, and `/metrics` are at the
-root. The server subcommand was renamed from `cloacinactl serve` to
-`cloacinactl server start` in an earlier release; older docs may
-still mention the old name.
+Each route that needs a key is under the `/v1/` prefix. The probes `/health`,
+`/ready` and `/metrics`, and `/openapi.json`, are at the root and need no key.
+The old name of the server command is `cloacinactl serve`.
 
-## Universal response invariants
+## Rules for each response
 
-Every response from every route in this document carries these two
-invariants. They are not repeated per-endpoint below.
+These rules apply to each route on this page. The route sections do not
+repeat them.
 
 ### Error envelope (`ApiError`)
 
-Every non-2xx response — regardless of endpoint or status code — has
-this JSON body:
+An error response of a route handler has this JSON body:
 
 ```json
 {
@@ -32,11 +29,11 @@ this JSON body:
 }
 ```
 
-The error-body examples shown later in this document omit the `code`
-field for brevity. **In every case the real response body also
-includes a stable `code` field** clients can switch on. The full
-catalog of codes by route and status, plus client retry guidance,
-lives in [API Error Envelope](../api-error-envelope/).
+Some error examples on this page show only `error` or only `code`. **The real
+body always has the two fields.** [API Error Envelope](../api-error-envelope/)
+lists each code by route and status, and gives retry advice. Most routes that
+read a JSON body send the plain-text rejection of the web framework for a body
+that they cannot read; that page tells which routes do not.
 
 ### `500` responses
 
@@ -44,56 +41,62 @@ A `500` body never holds the text of a database error or of another internal
 error. It holds a fixed message, for example
 `internal error: failed to list tenants; the server log has the detail under this response's x-request-id`,
 and the code `internal_error`. The server logs the cause at error level with the
-`request_id` of the response's `x-request-id` header.
+`request_id` of the `x-request-id` header of the response.
 
 ### Request correlation: `x-request-id`
 
-Every response (successful and error alike) carries an
-`x-request-id` response header set by the outermost middleware. The
-same ID appears in the server's structured logs as the `request_id`
-span field. Capture this header on every non-2xx response — it's the
-only identifier that ties a client-observed failure to the server's
-logs. If the client supplies an inbound `x-request-id` header the
-middleware honours it (enables end-to-end trace propagation).
+The outermost middleware adds an `x-request-id` header to each response. The
+server log has the same ID in the `request_id` field. Keep this header of each
+non-2xx response. Only this ID connects a failure on the client to the server
+log. The server makes a new UUID for each request. It does not read an
+`x-request-id` header that the client sends.
 
 ### Server release: `x-cloacina-version`
 
-Every response carries the header `x-cloacina-version` with the server's
-release (`0.14.1`). `cloacinactl` reads it from its first answer and prints one
-warning on stderr when its own minor differs; the call goes on. The server
-refuses no client by version. The Rust client exposes the value as
-`Client::server_version()` and sends `user-agent: cloacina-client/<version>`
-(`cloacinactl/<version>` from `cloacinactl`).
+Each response has the header `x-cloacina-version` with the release of the
+server (for example `0.12.0`). `cloacinactl` reads it from its first answer.
+If its own minor version is different, it prints one warning on stderr, and
+the call continues. The server refuses no client because of its version. The
+Rust client gives the value as `Client::server_version()`. It sends
+`user-agent: cloacina-client/<version>` (`cloacinactl/<version>` from
+`cloacinactl`).
 
-### Live event streaming (WebSocket)
+### Live execution events (WebSocket)
 
-Live execution-event streaming is delivered over the WebSocket delivery
-substrate, not SSE. The CLI's `execution events --follow` mints a
-single-use WebSocket ticket (`POST /v1/auth/ws-ticket`), connects to the
-delivery endpoint addressed at `exec_events:<execution_id>`, and tails events
-live until interrupted. For a historical snapshot, poll
-`GET /v1/tenants/{tenant_id}/executions/{exec_id}/events?since=…`; `--since` and
-`--follow` cannot be combined yet (cursor support is future work). See the
-[WebSocket Protocol](../websocket-protocol/) for the
-envelope and ticket flow.
+The server streams live execution events through the WebSocket delivery
+endpoint, not through server-sent events. `cloacinactl execution events
+--follow` gets a single-use WebSocket ticket (`POST /v1/auth/ws-ticket`). It
+connects to the delivery endpoint for `exec_events:<execution_id>` and shows
+the events until you stop it. For the events up to now, read
+`GET /v1/tenants/{tenant_id}/executions/{exec_id}/events`. See
+[WebSocket Protocol](../websocket-protocol/) for the envelope and the ticket
+flow.
 
 ## Authentication
 
-All endpoints except health checks require a valid API key passed as a Bearer token:
+Each route except the public routes needs a valid API key as a Bearer token:
 
 ```
 Authorization: Bearer clk_a1b2c3d4e5f6...
 ```
 
-**Key format:** API keys use the `clk_` prefix followed by a cryptographically random string.
+**Key format:** An API key has the prefix `clk_` and then a cryptographically random string.
 
-**Validation flow:**
+**Validation steps:** The authorization middleware of the `/v1` routes does these steps:
 
-1. Extract the `Authorization: Bearer <key>` header
-2. Hash the key with SHA-256
-3. Check the LRU cache (256 entries, 30-second TTL)
-4. On cache miss, validate against the database
-5. On success, insert `AuthenticatedKey` into request extensions
+1. It reads the `Authorization: Bearer <key>` header.
+2. It hashes the key with SHA-256.
+3. It looks in the least-recently-used (LRU) key cache (256 entries, 30-second time to live).
+4. If the cache does not have the key, it looks in the database.
+5. It checks the permission of the route for the role of the key, and the tenant of the path.
+6. If the checks pass, it gives the key to the handler.
+
+The roles and the permission of each route are in
+[Authorization: permissions, roles and the route table](../../explanation/service/security-model/#authorization-permissions-roles-and-the-route-table).
+A key of a tenant gets `403 tenant_access_denied` on a route of another tenant.
+A key whose role does not hold the permission gets `403 insufficient_permissions`.
+A platform route gets `403 admin_required` for a key that is not a platform
+admin key (`is_admin = true`).
 
 **Error responses:**
 
@@ -106,24 +109,24 @@ Authorization: Bearer clk_a1b2c3d4e5f6...
 
 ## Public Endpoints
 
-These endpoints require no authentication.
+These routes need no key.
 
 ### GET /health
 
-Liveness check. Always returns 200. `version` is the server's release.
+The liveness check. It always returns `200`. `version` is the release of the server.
 
 **Response:** `200 OK`
 
 ```json
-{"status": "ok", "version": "0.14.1"}
+{"status": "ok", "version": "0.12.0"}
 ```
 
 ### GET /ready
 
-Readiness check, for platform health only. Verifies two things: the
-database connection pool is healthy, and the embedded Python runtime is
-usable. A crashed computation graph does not fail readiness; see
-`GET /v1/health/graphs`.
+The readiness check, for the health of the platform only. It checks two
+things: the database connection pool is healthy, and the embedded Python
+runtime is usable. A computation graph that crashed does not make the server
+not ready. See `GET /v1/health/graphs` for the graphs.
 
 **Response:** `200 OK`
 
@@ -143,76 +146,79 @@ usable. A crashed computation graph does not fail readiness; see
 {"status": "not ready", "reason": "python runtime unavailable; restart required"}
 ```
 
-The embedded Python interpreter is wedged by a package import that
-hung, and only a restart of this process fixes it. `/ready` has no
-authentication, so `reason` is one of these two fixed strings and never
-names a package. The package is named in the server log, in the
+The second reason means that a package import hung and blocked the embedded
+Python interpreter. Only a restart of this process makes it usable again.
+`/ready` needs no key, so `reason` is one of these two fixed strings and never
+names a package. The server log names the package, in the
 `PYTHON RUNTIME WEDGED` error line.
 
 ### GET /metrics
 
-Prometheus metrics endpoint. No authentication.
+The Prometheus metrics endpoint. It needs no key.
 
-By default it is on the main listener. When the server runs with
-`--metrics-bind <ADDR>` (env `CLOACINA_METRICS_BIND`), `/metrics` is
-served only on that address, and the main listener answers
-`404 Not Found` for it. The metrics listener serves no other route.
+By default it is on the main listener. If the server runs with
+`--metrics-bind <ADDR>` (environment variable `CLOACINA_METRICS_BIND`), only
+that address serves `/metrics`, and the main listener answers `404 Not Found`
+for it. The metrics listener serves no other route.
 
-**Response:** `200 OK` with `Content-Type: text/plain; version=0.0.4`
+**Response:** `200 OK` with `Content-Type: text/plain; version=0.0.4; charset=utf-8`
 
 ```
-# HELP cloacina_up Server is running
-# TYPE cloacina_up gauge
-cloacina_up 1
+# TYPE cloacina_api_requests_total counter
+cloacina_api_requests_total{method="GET",status="200"} 12
 ```
 
 ### GET /openapi.json
 
-Machine-readable OpenAPI contract for the server, generated from the
-handlers' utoipa annotations. This is the same document the
-`cloacina-server emit-openapi` subcommand (on the **server binary**,
-not cloacinactl; needs no database) prints to stdout; a committed copy
-lives at `docs/public/openapi.json` and `angreal docs spec-check` gates
-drift between them.
+The machine-readable OpenAPI document of the server. The server makes it from
+the `utoipa` annotations of the handlers. The `cloacina-server emit-openapi`
+subcommand prints the same document to stdout. This subcommand is on the
+server binary, not on `cloacinactl`, and it needs no database. The repository
+has a copy at `docs/public/openapi.json`. `angreal docs spec-check` fails when
+the copy and the server are different.
 
-**Response:** `200 OK` with `Content-Type: application/json` — the OpenAPI spec.
+**Response:** `200 OK` with `Content-Type: application/json`: the OpenAPI document.
 
-> **Coverage note:** the spec describes only utoipa-annotated routes.
-> Several route families documented on this page are mounted in code
-> but not yet annotated, so they are absent from `openapi.json`:
-> tenant fleet (`/v1/tenants/{id}/fleet*`), tenant limits
-> (`/v1/tenants/{id}/limits`), the agent protocol (`/v1/agent/*`),
-> the OIDC login pair (`/v1/auth/oidc/login`, `/v1/auth/callback`),
-> and all `/v1/ws/*` endpoints (the WebSocket flows are deliberately
-> out of the spec's scope). This page is the superset; the spec is the
-> machine-checked subset.
+:::note
+`openapi.json` does not have all routes of this page. These route families are
+not in it: `/metrics`, `/openapi.json`, the tenant fleet
+(`/v1/tenants/{tenant_id}/fleet*`), the tenant limits
+(`/v1/tenants/{tenant_id}/limits`), the agent protocol (`/v1/agent/*`), the
+OIDC login pair (`/v1/auth/oidc/login`, `/v1/auth/callback`), and the
+WebSocket routes (`/v1/ws/*`). This page has all routes. The OpenAPI document
+is the part that a machine checks.
+:::
 
 ## Login and Sessions
 
-These endpoints establish and manage an interactive login session. The
-**login** endpoints are **public** (the caller has no bearer key yet — they
-mint one), while the **session-lifecycle** endpoints act on the caller's own
-key and require authentication.
+These routes start and manage a login session. The **login** routes are
+**public**: the caller has no key yet, and the route makes one. The
+**session** routes act on the key of the caller and need that key.
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| `POST` | `/v1/auth/local/login` | Public | Exchange local-account credentials for API key(s). Returns the membership set (one scoped key per tenant the account belongs to). |
-| `GET`  | `/v1/auth/oidc/login` | Public | Begin the OIDC authorization-code flow — redirects the browser to the configured identity provider. Only mounted when OIDC is configured (`CLOACINA_OIDC_ISSUER` et al.). |
-| `GET`  | `/v1/auth/callback` | Public | OIDC redirect target. Validates the ID token, maps claims to principals via `CLOACINA_OIDC_MAP`, and mints one scoped key per matched tenant. On success it returns the membership set as JSON, or (when `CLOACINA_OIDC_SUCCESS_REDIRECT` is set) redirects to the SPA with the memberships in the URL fragment. |
-| `POST` | `/v1/auth/refresh` | Authenticated (any role) | Refresh the caller's own login session. |
-| `POST` | `/v1/auth/logout` | Authenticated (any role) | End the caller's own login session. |
-| `GET`  | `/v1/auth/whoami` | Authenticated (any role) | Return the caller's own tenant scope and role, so a UI can gate write/admin controls. |
+| `POST` | `/v1/auth/local/login` | Public | Exchange the credentials of a local account for API keys. Returns the memberships: one key for each tenant of the account. Too many failed attempts get `429 login_throttled` with a `Retry-After` header. |
+| `GET`  | `/v1/auth/oidc/login` | Public | Start the OpenID Connect (OIDC) authorization-code flow. Sends the browser to the identity provider. Without an OIDC configuration (`CLOACINA_OIDC_ISSUER`), it answers `501 oidc_disabled`. |
+| `GET`  | `/v1/auth/callback` | Public | The OIDC redirect target. Validates the ID token, maps the claims to tenants and roles through `CLOACINA_OIDC_MAP`, and makes one key for each matched tenant. Returns the memberships as JSON. If `CLOACINA_OIDC_SUCCESS_REDIRECT` is set, it sends the browser to the UI with the memberships in the URL fragment. |
+| `POST` | `/v1/auth/refresh` | Any key that holds `session.self` | Refresh the login session of the caller. A key that no login made gets `400 not_refreshable`. |
+| `POST` | `/v1/auth/logout` | Any key that holds `session.self` | End the login session of the caller. |
+| `GET`  | `/v1/auth/whoami` | Any key that holds `session.self` | Return the tenant and the role of the caller, so a UI can show or hide the write and admin controls. |
 
-See [Configure OIDC / SSO login](../../how-to/service/configure-oidc-sso/)
-for the identity-provider setup and claim-mapping policy.
+The `agent` role does not hold `session.self`. See
+[Configure OIDC / SSO login](../../how-to/service/configure-oidc-sso/)
+for the setup of the identity provider and the claim mapping.
 
 ## Key Management
 
 ### POST /v1/auth/keys
 
-Create a new API key. The plaintext key is returned exactly once and cannot be retrieved again. Requires a platform admin key.
+Create an API key. The response holds the plaintext key one time only. You cannot get it again. This route needs a platform admin key.
 
-Without `platform_admin`, the key belongs to the tenant `public`. With `"platform_admin": true`, the key has no tenant, role `admin` and `is_admin = true`, like the bootstrap key, and no expiry. Use it to rotate the bootstrap key: make a new platform admin key, store it, revoke the old one.
+Without `platform_admin`, the key belongs to the tenant `public`. With `"platform_admin": true`, the key has no tenant, the role `admin` and `is_admin = true`, like the bootstrap key. Use it to rotate the bootstrap key:
+
+1. Make a new platform admin key.
+2. Store it.
+3. Revoke the old key.
 
 **Request:**
 
@@ -231,11 +237,13 @@ Without `platform_admin`, the key belongs to the tenant `public`. With `"platfor
 | `platform_admin` | boolean | no | Default `false`. `true` makes a platform admin key; `role` must then be `"admin"`, else `400`. |
 | `expires_at` | string | no | When the key expires: an RFC 3339 time in the future. After it the key is answered `401` `key_expired`. Not set: the key does not expire. A past time or a value that is not RFC 3339 answers `400` `invalid_expires_at`. The response and the key lists carry `expires_at` (`null` for none). Also on `POST /v1/tenants/{tenant_id}/keys`. |
 
-> **Naming note:** the request field is `role`; the response field
-> is `permissions`. They carry the same value (e.g., `"admin"`).
-> The split is a historical artifact and intentional for backward
-> compatibility — clients should send `role` in requests and read
-> `permissions` from responses.
+| `max_priority` | integer or null | no | The highest [priority](../../explanation/priority/#a-limit-on-a-key) that the key may set, 0 (the highest) to 10. See `PATCH /v1/tenants/{tenant_id}/keys/{key_id}`. |
+
+:::note
+The request field is `role`. The response field is `permissions`. They hold
+the same value (for example `"admin"`). The two names stay for backward
+compatibility. Send `role` in a request, and read `permissions` in a response.
+:::
 
 **Response:** `201 Created`
 
@@ -248,11 +256,12 @@ Without `platform_admin`, the key belongs to the tenant `public`. With `"platfor
   "tenant_id": null,
   "is_admin": true,
   "created_at": "2026-04-02T14:30:00+00:00",
-  "expires_at": null
+  "expires_at": null,
+  "max_priority": null
 }
 ```
 
-The audit row of the call (`key.create`) names the caller and the new key's id; its detail carries `platform_admin`.
+The audit row of the call (`key.create`) names the caller and the ID of the new key. Its detail has `platform_admin`.
 
 **Errors:**
 
@@ -260,24 +269,22 @@ The audit row of the call (`key.create`) names the caller and the new key's id; 
 |---|---|---|
 | `400` | `{"error": "a key request needs a name and a role ...", "code": "invalid_request"}` | No `role`, an unknown role, or a body that is not a key request |
 | `400` | `{"code": "invalid_request"}` | `platform_admin` with a role other than `admin` |
-| `403` | `{"error": "insufficient permissions"}` | Caller is not a platform admin key |
+| `400` | `{"code": "invalid_expires_at"}` | `expires_at` is not an RFC 3339 time, or it is not in the future |
+| `403` | `{"error": "admin access required", "code": "admin_required"}` | The caller is not a platform admin key |
 | `500` | `{"error": "failed to create API key"}` | Database error |
 
 ### POST /v1/auth/ws-ticket
 
-Exchange a Bearer token for a single-use WebSocket ticket. The ticket can be passed as a query parameter on WebSocket upgrade requests, avoiding long-lived API keys in URLs.
+Exchange an API key for a single-use WebSocket ticket. Give the ticket as the `?token=` query parameter of a WebSocket upgrade request. Then the API key does not appear in a URL. Each key that holds `ws.ticket` can get a ticket (each role).
 
-**Capacity & lifecycle:** Tickets are stored in an in-memory store
-bounded to **1024 unconsumed tickets** with a **60-second TTL**.
-Tickets are single-use — the first WebSocket upgrade consuming the
-ticket invalidates it. If the store reaches capacity, the ticket
-nearest to expiry is evicted; rapid `/v1/auth/ws-ticket` calls
-without consumption can silently exhaust capacity. Plan ticket
-issuance to match your client connection rate; if you hold a
-ticket but disconnect without upgrading, the ticket is wasted and
-you must request a new one.
+**Storage and lifetime:** The server stores each ticket in its database, with
+a **60-second time to live**. Each server replica can consume a ticket that any
+replica issued. A ticket is single use: the first WebSocket upgrade that gives
+it consumes it. At each issue, the server deletes the expired tickets. If you
+get a ticket and do not use it, it expires. Get a new ticket for each
+connection.
 
-**Request:** Bearer token in `Authorization` header. No request body.
+**Request:** The API key in the `Authorization` header. No request body.
 
 **Response:** `200 OK`
 
@@ -288,27 +295,30 @@ you must request a new one.
 }
 ```
 
-The ticket is single-use and expires after 60 seconds. See the [WebSocket Protocol](../websocket-protocol/) reference for how tickets are used during connection upgrade.
+See [WebSocket Protocol](../websocket-protocol/) for the use of a ticket in the upgrade.
 
 ### GET /v1/auth/keys
 
-List all API keys. No hashes or plaintext values are returned. Requires admin role.
+List all API keys. The response has no hashes and no plaintext keys. This route needs a platform admin key.
 
-**Response:** `200 OK`
+**Response:** `200 OK`: the `{items, total}` envelope.
 
 ```json
 {
-  "keys": [
+  "items": [
     {
       "id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
       "name": "ci-deploy",
       "permissions": "admin",
-      "tenant_id": null,
+      "tenant_id": "public",
       "is_admin": false,
       "created_at": "2026-04-02T14:30:00+00:00",
-      "revoked": false
+      "revoked": false,
+      "expires_at": null,
+      "max_priority": null
     }
-  ]
+  ],
+  "total": 1
 }
 ```
 
@@ -316,12 +326,12 @@ List all API keys. No hashes or plaintext values are returned. Requires admin ro
 
 | Status | Body | Cause |
 |---|---|---|
-| `403` | `{"error": "insufficient permissions"}` | Caller does not have admin role |
+| `403` | `{"error": "admin access required", "code": "admin_required"}` | The caller is not a platform admin key |
 | `500` | `{"error": "failed to list API keys"}` | Database error |
 
 ### DELETE /v1/auth/keys/{key_id}
 
-Revoke an API key. The key is invalidated at once on every replica (each one clears its key cache on the revocation notice).
+Revoke an API key. This route needs a platform admin key. Each server replica clears its key cache when the revocation notice arrives, so the key stops at once on each replica.
 
 **Path parameters:**
 
@@ -346,7 +356,7 @@ Revoke an API key. The key is invalidated at once on every replica (each one cle
 
 ### POST /v1/tenants/{tenant_id}/keys
 
-Create an API key scoped to a specific tenant. Only `is_admin` (god-mode) keys can create tenant-scoped keys.
+Create an API key of a tenant. This route needs `keys.manage` in `{tenant_id}`: an `admin` key of the tenant, or a platform admin key.
 
 **Path parameters:**
 
@@ -366,8 +376,10 @@ Create an API key scoped to a specific tenant. Only `is_admin` (god-mode) keys c
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `name` | string | yes | Human-readable name for the key |
-| `role` | string | yes | Key role: `"admin"`, `"write"`, `"read"` or `"agent"`. A request with no `role`, or an unknown one, answers `400`. Give `"agent"` to the key of an execution agent. |
+| `role` | string | yes | Key role: `"admin"`, `"write"`, `"read"` or `"agent"`. A request with no `role`, or an unknown one, answers `400`. Give `"agent"` to the key of an agent. |
 | `platform_admin` | boolean | no | Must be absent or `false`: a tenant key is never a platform admin key. `true` answers `400`. |
+| `expires_at` | string | no | The same as on `POST /v1/auth/keys`. |
+| `max_priority` | integer or null | no | The same as on `POST /v1/auth/keys`. |
 
 **Response:** `201 Created`
 
@@ -379,7 +391,9 @@ Create an API key scoped to a specific tenant. Only `is_admin` (god-mode) keys c
   "permissions": "write",
   "tenant_id": "tenant_acme",
   "is_admin": false,
-  "created_at": "2026-04-02T15:00:00+00:00"
+  "created_at": "2026-04-02T15:00:00+00:00",
+  "expires_at": null,
+  "max_priority": null
 }
 ```
 
@@ -387,14 +401,16 @@ Create an API key scoped to a specific tenant. Only `is_admin` (god-mode) keys c
 
 | Status | Body | Cause |
 |---|---|---|
-| `403` | `{"error": "admin access required"}` | Caller is not an `is_admin` (god-mode) key |
+| `400` | `{"code": "invalid_request"}` | No `role`, an unknown role, or `platform_admin: true` |
+| `403` | `{"code": "tenant_access_denied"}` | The caller is a key of another tenant |
+| `403` | `{"code": "insufficient_permissions"}` | The role of the caller does not hold `keys.manage` |
 | `500` | `{"error": "failed to create API key"}` | Database error |
 
 ### GET /v1/tenants/{tenant_id}/keys
 
-List the API keys scoped to a tenant. **Tenant-admin** — a caller with the
-`admin` role within `{tenant_id}` may list its own tenant's keys; a god-mode
-(`is_admin`) key may list any tenant's. No hashes or plaintext are returned.
+List the API keys of a tenant. This route needs `keys.manage` in
+`{tenant_id}`: an `admin` key of the tenant, or a platform admin key. The
+response has no hashes and no plaintext keys.
 
 **Path parameters:**
 
@@ -402,20 +418,21 @@ List the API keys scoped to a tenant. **Tenant-admin** — a caller with the
 |---|---|---|
 | `tenant_id` | string | Tenant identifier (schema name) |
 
-**Response:** `200 OK` — same key-listing shape as `GET /v1/auth/keys`, filtered to the tenant.
+**Response:** `200 OK`: the shape of `GET /v1/auth/keys`, with only the keys of the tenant.
 
 **Errors:**
 
 | Status | Body | Cause |
 |---|---|---|
-| `403` | `{"error": "insufficient permissions"}` | Caller is not a tenant-admin for `{tenant_id}` (and not god-mode) |
+| `403` | `{"code": "tenant_access_denied"}` or `{"code": "insufficient_permissions"}` | The caller is not an `admin` key of `{tenant_id}` and not a platform admin key |
 | `500` | `{"error": "failed to list API keys"}` | Database error |
 
 ### PATCH /v1/tenants/{tenant_id}/keys/{key_id}
 
 Set or clear the highest [priority](../../explanation/priority/#a-limit-on-a-key)
-a key of the tenant may set (CLOACINA-T-1123). **Tenant-admin.** The key must
-belong to `{tenant_id}` and not be revoked.
+that a key of the tenant may set (CLOACINA-T-1123). This route needs
+`keys.manage` in `{tenant_id}`. The key must belong to `{tenant_id}` and must
+not be revoked.
 
 **Request body:**
 
@@ -423,10 +440,10 @@ belong to `{tenant_id}` and not be revoked.
 { "max_priority": 2 }
 ```
 
-`max_priority` is 0 (the highest) to 10, or `null` to clear it: the key then
-has the default of its role. The new limit applies to the key's next request
-on every server, and to the next run of each package and schedule the key set
-a priority for.
+`max_priority` is 0 (the highest) to 10, or `null`. With `null`, the key gets
+the default of its role. The new limit applies to the next request of the key
+on each server. It also applies to the next run of each package and schedule
+that the key set a priority for.
 
 **Response:** `200 OK` — the key, in the shape of one row of the key list,
 with its new `max_priority`.
@@ -445,9 +462,9 @@ with its new `max_priority`.
 
 ### DELETE /v1/tenants/{tenant_id}/keys/{key_id}
 
-Revoke a tenant-scoped API key. **Tenant-admin.** The handler additionally
-verifies the target key belongs to `{tenant_id}`, so a tenant-admin cannot
-revoke another tenant's keys.
+Revoke an API key of a tenant. This route needs `keys.manage` in
+`{tenant_id}`. The handler also checks that the key belongs to `{tenant_id}`.
+Thus a tenant admin cannot revoke a key of another tenant.
 
 **Path parameters:**
 
@@ -466,36 +483,42 @@ revoke another tenant's keys.
 
 | Status | Body | Cause |
 |---|---|---|
-| `403` | `{"error": "insufficient permissions"}` | Caller is not a tenant-admin for `{tenant_id}`, or the key belongs to a different tenant |
-| `404` | `{"error": "key not found or already revoked"}` | Key does not exist or was already revoked |
+| `400` | `{"code": "invalid_key_id"}` | `key_id` is not a UUID |
+| `403` | `{"code": "tenant_access_denied"}` or `{"code": "insufficient_permissions"}` | The caller is not an `admin` key of `{tenant_id}` and not a platform admin key |
+| `404` | `{"error": "key not found in this tenant"}` | The key belongs to another tenant |
+| `404` | `{"error": "key not found or already revoked"}` | The key does not exist, or it is revoked |
 
 ## Local Accounts
 
-Local accounts are username/password identities scoped to a tenant. They log in
-via `POST /v1/auth/local/login` (see [Login and Sessions](#login-and-sessions)) to
-mint API keys. All management endpoints are **tenant-admin** — a caller with the
-`admin` role within `{tenant_id}` manages that tenant's accounts; god-mode
-(`is_admin`) may manage any tenant's.
+A local account is a user name and a password in a tenant. The account logs in
+with `POST /v1/auth/local/login` (see [Login and Sessions](#login-and-sessions))
+and gets API keys. Each management route needs `accounts.manage` in
+`{tenant_id}`: an `admin` key of the tenant, or a platform admin key.
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| `POST` | `/v1/tenants/{tenant_id}/accounts` | Tenant-admin | Create a local account in the tenant. |
-| `GET`  | `/v1/tenants/{tenant_id}/accounts` | Tenant-admin | List the tenant's local accounts. |
-| `DELETE` | `/v1/tenants/{tenant_id}/accounts/{account_id}` | Tenant-admin | Disable a local account. |
-| `POST` | `/v1/tenants/{tenant_id}/accounts/{account_id}/password` | Tenant-admin | Reset an account's password. |
+| `POST` | `/v1/tenants/{tenant_id}/accounts` | `accounts.manage` | Create a local account in the tenant. |
+| `GET`  | `/v1/tenants/{tenant_id}/accounts` | `accounts.manage` | List the tenant's local accounts. |
+| `DELETE` | `/v1/tenants/{tenant_id}/accounts/{account_id}` | `accounts.manage` | Disable a local account. |
+| `POST` | `/v1/tenants/{tenant_id}/accounts/{account_id}/password` | `accounts.manage` | Reset an account's password. |
 
-**Errors** (all four): `403` `{"error": "insufficient permissions"}` when the
-caller is not a tenant-admin for `{tenant_id}` (and not god-mode).
+**Errors** (all four): `403 tenant_access_denied` or `403 insufficient_permissions`
+when the caller is not an `admin` key of `{tenant_id}` and not a platform admin
+key. `400 invalid_account_id` when `account_id` is not a UUID. `404
+account_not_found` when the tenant has no such account. `400 invalid_request`
+when the role of a new account is not `read`, `write` or `admin`.
 
 ## Tenant Management
 
-Tenants are isolated PostgreSQL schemas. Each tenant gets its own schema, database user, permissions, and migrations.
+Each tenant is a separate PostgreSQL schema. Each tenant has its own schema, database user, permissions and migrations.
 
-> **Note:** The `tenant_id` used in URL paths (e.g., `/v1/tenants/{tenant_id}/workflows`) corresponds to the `schema_name` value used when creating the tenant via `POST /v1/tenants`.
+:::note
+The `tenant_id` of a URL path (for example `/v1/tenants/{tenant_id}/workflows`) is the `name` that `POST /v1/tenants` created.
+:::
 
 ### POST /v1/tenants
 
-Create a new tenant. **Admin-only** (requires an `is_admin` key).
+Create a tenant. This route needs a platform admin key.
 
 **Request:**
 
@@ -509,15 +532,15 @@ Create a new tenant. **Admin-only** (requires an `is_admin` key).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `name` | string | yes | Tenant identifier — doubles as the Postgres schema name **and** the database username. Must be alphanumeric + underscore (validated server-side). |
-| `description` | string | no | Operator-facing metadata; surfaced in audit logs and listing responses. |
-| `password` | string | no | Optional password. Omit or set `null` to trigger auto-generation (32 chars, ~202 bits entropy). |
+| `name` | string | yes | The tenant identifier. It is also the PostgreSQL schema name **and** the database user name. Use letters, digits and underscores only. The server checks the name. |
+| `description` | string | no | A description for operators. The create response returns it. |
+| `password` | string | no | The database password. If you omit it or set `null`, the server makes a password of 32 characters. |
 
-> **Breaking change:** the previous body
-> shape `{schema_name, username, password}` is no longer accepted.
-> Direct API consumers must migrate to `{name, description?, password?}`.
-> The schema name and database username are both derived from `name`
-> to keep the public API ergonomic.
+:::caution
+The server does not accept the old body `{schema_name, username, password}`.
+Send `{name, description?, password?}`. The server makes the schema name and
+the database user name from `name`.
+:::
 
 **Response:** `201 Created`
 
@@ -529,30 +552,33 @@ Create a new tenant. **Admin-only** (requires an `is_admin` key).
 }
 ```
 
-> **Security:** The tenant password is **never returned** in the response, even when auto-generated. The password is set during provisioning and is not surfaced over the API. Operators who need the password must capture it at provisioning time via the database admin tooling, not via this endpoint.
+:::note
+The response **never** holds the tenant password, also when the server made it. The API does not give the password. If you need it, send your own `password` in the request, or get it with the database admin tools.
+:::
 
 **Errors** (envelope per [API Error Envelope](../api-error-envelope/)):
 
 | Status | `code` | Cause |
 |---|---|---|
 | `400` | `tenant_creation_failed` | The name is not a valid tenant name. The message says why. |
-| `403` | `admin_required` | Caller is not an `is_admin` key. |
+| `403` | `admin_required` | The caller is not a platform admin key. |
 | `409` | `tenant_exists` | A tenant of this name exists. The message is `tenant '<name>' already exists`. |
 | `409` | `tenant_namespace_taken` | A tenant of another name has this name's Kubernetes namespace (`cloacina-tenant-<t>`): the two names differ only in case, in `_` runs at the ends or inside, or after the 47th character. The message names the other tenant and the namespace. |
 | `500` | `internal_error` | The database refused or failed the create. The body holds a fixed text; the cause is in the server log under the response's `x-request-id`. |
 
 ### GET /v1/tenants
 
-List all tenant schemas.
+List all tenants. This route needs a platform admin key.
 
-**Response:** `200 OK`
+**Response:** `200 OK`: the `{items, total}` envelope.
 
 ```json
 {
-  "tenants": [
-    {"schema_name": "tenant_acme"},
-    {"schema_name": "tenant_globex"}
-  ]
+  "items": [
+    {"name": "tenant_acme"},
+    {"name": "tenant_globex"}
+  ],
+  "total": 2
 }
 ```
 
@@ -560,38 +586,37 @@ List all tenant schemas.
 
 | Status | Body |
 |---|---|
+| `403` | `{"code": "admin_required"}` |
 | `500` | `{"error": "internal error: <operation>; the server log has the detail under this response's x-request-id"}` |
 
 ### DELETE /v1/tenants/{schema_name}
 
-Remove a tenant via the **teardown orchestration**. **Admin-only** (requires an `is_admin` key).
+Remove a tenant with the **teardown steps**. This route needs a platform admin key.
 
-The steps are top-down and each emits a structured audit event with
-duration:
+The server does the steps in this order. Each step writes a structured audit
+event with its duration:
 
-1. **Revoke API keys** for the tenant and delete its WebSocket tickets
-   (closes the auth surface — new requests against the tenant start
-   failing immediately). Every server clears its key cache on the
-   revocation notice.
-2. **Evict the tenant's `DefaultRunner`** from `TenantRunnerCache`,
-   awaiting a bounded graceful drain (`--tenant-deletion-drain-timeout-s`
-   server flag, default 30s). Past the timeout the runner is
-   **hard-evicted** — any task that ignored cooperative cancellation
-   will error on its next DB write once step 5 drops the schema.
-3. **Evict the tenant's `Database`** from `TenantDatabaseCache`
-   (releases the per-tenant connection pool).
-4. **Remove the tenant's compiler and agents** and delete its limit,
-   desired count, pools and agent rows, holding the fleet lock (waits
-   up to 30 s for it).
-5. **Delete the tenant's admin-schema rows and drop the schema + user**
-   via `DatabaseAdmin::remove_tenant` (CASCADE), in one transaction;
-   each lock wait is bounded to 5 s. The audit rows stay. See
+1. **Revoke the API keys** of the tenant and delete its WebSocket tickets.
+   New requests to the tenant then fail. Each server clears its key cache
+   when the revocation notice arrives.
+2. **Evict the `DefaultRunner` of the tenant** from `TenantRunnerCache`. The
+   server waits for a graceful drain, at most `--tenant-deletion-drain-timeout-s`
+   (default 30 s). After that time, the server removes the runner from the
+   cache and continues. A task that ignored the cooperative cancellation then
+   fails at its next database write, after step 5 drops the schema.
+3. **Evict the `Database` of the tenant** from `TenantDatabaseCache`. This
+   releases the connection pool of the tenant.
+4. **Remove the compiler and the agents of the tenant.** The server deletes
+   its limit, desired count, pools and agent rows. It holds the fleet lock for
+   this step, and waits at most 30 s for the lock.
+5. **Delete the rows of the tenant in the admin schema, and drop the schema
+   and the user** with `DatabaseAdmin::remove_tenant` (CASCADE), in one
+   transaction. Each lock wait is at most 5 s. The audit rows stay. See
    [Decommission a tenant](../../how-to/service/decommission-a-tenant/#what-the-delete-removes-and-what-stays).
 
-Per-step failures bail out; earlier steps stay committed (each step
-is idempotent), so a retry resumes from the failure point. The
-caller sees a single `200` on overall success or a `400` /
-`500` with the failing step's error if any step fails.
+If a step fails, the server stops. The earlier steps stay done. Each step is
+idempotent, so a retry continues from the failed step. The caller gets one
+`200` when all steps succeed, or one error response.
 
 **Path parameters:**
 
@@ -611,27 +636,28 @@ caller sees a single `200` on overall success or a `400` /
 }
 ```
 
-The `revoked_keys` field counts API keys revoked in step 1.
-`runner_evicted` / `db_cache_evicted` are `true` if the cache had a
-live entry at teardown time (false if the cache was cold — still a
-successful teardown).
+`revoked_keys` is the number of API keys that step 1 revoked.
+`runner_evicted` and `db_cache_evicted` are `true` if the cache had an entry
+for the tenant. `false` means that the cache had no entry. The teardown is
+still successful.
 
-**Errors** (envelope per [API Error Envelope](../api-error-envelope/)):
+**Errors** (envelope as in [API Error Envelope](../api-error-envelope/)):
 
 | Status | `code` | Cause |
 |---|---|---|
-| `400` | `tenant_removal_failed` | The name is not a valid tenant name. Steps 1-3 may have committed. |
-| `500` | `internal_error` | Step 1 (key revocation) failed and steps 2-4 were not attempted, or step 4 (schema drop) failed after steps 1-3. Retry is idempotent. The cause is in the server log under the response's `x-request-id`. |
-| `403` | `admin_required` | Caller is not an `is_admin` key. |
+| `400` | `tenant_removal_failed` | The name is not a valid tenant name. The server did no step. |
+| `403` | `admin_required` | The caller is not a platform admin key. |
+| `500` | `internal_error` | A step failed. The earlier steps stay done. A retry is safe. The server log has the cause under the `x-request-id` of the response. |
 
 ## Tenant Secrets
 
-Tenant-scoped, encrypted [secrets](../../explanation/service/secrets/) —
-named bundles of named fields a workflow references by name. **All five routes
-require a tenant `admin` key** (the caller is confined to `{tenant_id}`), and all
-return `503 secrets_not_configured` when the server has no `CLOACINA_SECRET_KEK`
-configured. **Reads are metadata-only** — list and get return names, field
-names, and timestamps, never a plaintext or ciphertext value.
+The encrypted [secrets](../../explanation/service/secrets/) of a tenant. A
+secret is a named set of named fields. A workflow refers to a secret by its
+name. **Each of the five routes needs `secrets.manage` in `{tenant_id}`**: an
+`admin` key of the tenant, or a platform admin key. Each route returns
+`503 secrets_not_configured` when the server has no valid
+`CLOACINA_SECRET_KEK`. **The reads give metadata only**: names, field names and
+times, never a plaintext or encrypted value.
 
 | Method + path | Purpose |
 |---|---|
@@ -641,18 +667,19 @@ names, and timestamps, never a plaintext or ciphertext value.
 | `PUT /v1/tenants/{tenant_id}/secrets/{name}` | Rotate values in place from a `{ "fields": { ... } }` body. Returns metadata only; the next fire sees the new value. `404 secret_not_found` if absent. |
 | `DELETE /v1/tenants/{tenant_id}/secrets/{name}` | Delete a secret. `404 secret_not_found` if absent. |
 
-Metadata responses carry `id`, `name`, `field_names`, `created_at`, and
-`updated_at`. Managing secrets is documented in
-[Manage Secrets](../../how-to/service/manage-secrets/).
+A metadata response has `id`, `name`, `field_names`, `created_at` and
+`updated_at`. See [Manage Secrets](../../how-to/service/manage-secrets/).
 
 ## Trusted Keys
 
-The keys a tenant trusts for [package signing](../../how-to/service/security/package-signing/).
-A trusted key is an Ed25519 public key. With `--require-signatures`, an upload
-to the tenant passes when its signer is a live trusted key of the tenant, or of
-the server-wide org if one is set (see [Signature verification](#signature-verification)).
+The keys that a tenant trusts for [package signing](../../how-to/service/security/package-signing/).
+A trusted key is an Ed25519 public key. An upload with a signature passes when
+its signer is a live trusted key of the tenant. It also passes when the signer
+is a live trusted key of the server-wide verification org
+(`--verification-org-id`), if the server has one. See
+[Signature verification](#signature-verification).
 
-**All three routes need the permission `trusted_keys.manage` in `{tenant_id}`**:
+**Each of the three routes needs the permission `trusted_keys.manage` in `{tenant_id}`**:
 a tenant `admin` key for its own tenant, a platform admin key for any tenant.
 A key of another tenant gets `403 tenant_access_denied`; a `read`, `write` or
 `agent` key gets `403 insufficient_permissions`.
@@ -693,9 +720,9 @@ curl -X POST http://localhost:8080/v1/tenants/tenant_acme/trusted-keys \
 }
 ```
 
-`fingerprint` is the SHA-256 of the public key, as hexadecimal: a signature
-names its signer by this value. `id` is what a revoke takes. A row of the list
-has the same fields.
+`fingerprint` is the SHA-256 of the public key, as hexadecimal. A signature
+names its signer by this value. A revoke takes the `id`. A row of the list has
+the same fields.
 
 **Errors:**
 
@@ -707,8 +734,9 @@ has the same fields.
 
 ### DELETE /v1/tenants/{tenant_id}/trusted-keys/{key_id}
 
-Revokes the key: no upload passes with it after, unless the server-wide org
-also trusts the same key. The row stays, with `revoked: true`.
+Revokes the key. After the revoke, no upload with this signer passes, unless
+the verification org also trusts the same key. The row stays, with
+`revoked: true`.
 
 **Errors:**
 
@@ -722,15 +750,16 @@ An add and a revoke each write a row to the audit record
 
 ## Audit
 
-The audit record: who did what, when, in which tenant. One row per
-control-plane action, written after the action succeeds, and one row per
-authorization denial on those actions. The list of actions and the meaning of
-each field are in [Read the Audit Record](../../how-to/service/security/audit-record/).
+The audit record: who did what, when, and in which tenant. The server writes
+one row for each management action after it succeeds, and one row for each
+authorization refusal of such an action.
+[Read the Audit Record](../../how-to/service/security/audit-record/) lists the
+actions and the meaning of each field.
 
 | Method + path | Auth | Purpose |
 |---|---|---|
-| `GET /v1/tenants/{tenant_id}/audit` | Tenant-admin | The rows of one tenant, newest first. |
-| `GET /v1/audit` | Platform admin | Every row, newest first. `?tenant=` narrows to one tenant. |
+| `GET /v1/tenants/{tenant_id}/audit` | `audit.read` in the tenant (an `admin` key of the tenant) | The rows of one tenant, newest first. |
+| `GET /v1/audit` | Platform admin key | All rows, newest first. `?tenant=` gives only the rows of one tenant. |
 
 **Query fields** (all optional):
 
@@ -773,9 +802,9 @@ each field are in [Read the Audit Record](../../how-to/service/security/audit-re
 }
 ```
 
-`total` is the number of rows in the page. `next_cursor` is the `id` of the
-last row when the page is full, else `null`; pass it as `cursor` to read the
-next (older) page.
+`total` is the number of rows in the page. When the page is full,
+`next_cursor` is the `id` of the last row. Otherwise it is `null`. To read the
+next (older) page, give it as `cursor`.
 
 **Errors:**
 
@@ -787,11 +816,11 @@ next (older) page.
 
 ## Workflow Packages
 
-Workflow packages are `.cloacina` archives uploaded via multipart form data, scoped to a tenant.
+A workflow package is a `.cloacina` archive. A client uploads it to a tenant as multipart form data.
 
 ### POST /v1/tenants/{tenant_id}/workflows
 
-Upload a workflow package.
+Upload a workflow package. This route needs `packages.publish` in the tenant (role `write` or `admin`).
 
 **Content-Type:** `multipart/form-data`
 
@@ -802,8 +831,8 @@ Upload a workflow package.
 | `file` | binary | The `.cloacina` package archive |
 | `signature` | text, optional | The detached signature of the archive: the JSON text of the `.sig` file that `cloacinactl package pack --sign` writes. Needed when the server runs with `--require-signatures`; checked whenever it is sent |
 
-The fields are read by name, in either order. The `signature` field is at
-most 16 KiB. Its JSON:
+The server reads the fields by name, in either order. The `signature` field is
+at most 16 KiB. Its JSON:
 
 ```json
 {
@@ -816,8 +845,8 @@ most 16 KiB. Its JSON:
 }
 ```
 
-The signature is made over the 32 bytes of the SHA-256 of the archive.
-`signed_at` is not covered by it and the server does not keep it. See
+The signer signs the 32 bytes of the SHA-256 of the archive. The signature
+does not cover `signed_at`, and the server does not keep it. See
 [Signature verification](#signature-verification) for the check.
 
 **Example (curl):**
@@ -842,15 +871,24 @@ curl -X POST http://localhost:8080/v1/tenants/tenant_acme/workflows \
 ```json
 {
   "package_id": "d290f1ee-6c54-4b01-90e6-d701748f0851",
-  "tenant_id": "tenant_acme"
+  "tenant_id": "tenant_acme",
+  "priority_limit": 5
 }
 ```
 
-The new version is a **candidate**: it waits for its build. The version that
-is in service stays active and loaded until the build of the new one succeeds;
-then the two are swapped in one transaction. If the build fails, the old
-version stays in service. An upload of the same bytes returns the same
-`package_id`. A version number can be uploaded once per package. See
+`priority_limit` is the highest priority that the runs of the package can get:
+the limit of the publisher now (CLOACINA-T-1123). A workflow or a task that
+declares a higher priority runs at this one. `priority_notice` is present when
+the limit is below the highest priority. It is one sentence that gives the
+limit and the reason. `cloacinactl` prints it as a warning.
+
+The new version is a **candidate**: it waits for its build. The version in
+service stays active and loaded until the build of the new version succeeds.
+Then the server swaps the two in one transaction. If the build fails, the old
+version stays in service.
+
+An upload of the same bytes returns the same `package_id`. You can upload a
+version number one time for each package. See
 [Package versions](#package-versions).
 
 **Errors:**
@@ -865,6 +903,7 @@ version stays in service. An upload of the same bytes returns the same
 | `403` | `{"error": "…", "code": "untrusted_signer"}` | The signer's key is known neither to the tenant nor to the server-wide org |
 | `403` | `{"error": "…", "code": "signer_revoked"}` | The signer's key is revoked |
 | `403` | `{"error": "…", "code": "invalid_signature"}` | The signature does not verify with the trusted key |
+| `403` | `{"error": "…", "code": "signature_verification_error"}` | Another verification failure, for example a failed key lookup |
 | `400` | `{"error": "<detail>", "code": "upload_failed"}` | Package validation or registration failure. This includes a Python package that the server's Python cannot run: `requires_python` excludes it, or the dependencies are vendored for another Python `major.minor` |
 | `400` | `{"error": "package '<name>' declares dependencies in pyproject.toml (…) and has no requirements.lock and no vendor/ folder. Run 'cloacinactl package build' …", "code": "python_dependencies_not_locked"}` | A Python package with dependencies and no `vendor/` folder has no `requirements.lock`, or its lock file fails the compiler's checks (an option line, a URL or a path, a pin with no `--hash`, a dependency not pinned; the error names the line). The checks of `cloacinactl package validate` and the compiler. Nothing is stored and no build is queued |
 | `413` | `{"error": "package too large: the upload is <N> bytes (<M> MiB), and the limit of this server is <L> bytes (<K> MiB). …", "code": "package_too_large"}` | The upload is larger than `--max-package-bytes` (`CLOACINA_MAX_PACKAGE_BYTES`, default 100 MiB) |
@@ -872,10 +911,11 @@ version stays in service. An upload of the same bytes returns the same
 
 ### GET /v1/tenants/{tenant_id}/workflows
 
-List all registered workflows for a tenant.
+List all registered workflows of a tenant. The workflow read routes need
+`workflows.read` in the tenant (role `read`, `write` or `admin`).
 
-**Response:** `200 OK` — `{tenant_id, items, total}` envelope
-(`total` is the page size, not a table count).
+**Response:** `200 OK`: the `{tenant_id, items, total}` envelope. `total` is
+the number of items in the page, not the number of rows in the table.
 
 ```json
 {
@@ -884,10 +924,12 @@ List all registered workflows for a tenant.
     {
       "id": "d290f1ee-6c54-4b01-90e6-d701748f0851",
       "package_name": "etl_pipeline",
+      "workflow_name": "etl_pipeline",
       "version": "1.2.0",
       "description": "Extract, transform, and load data",
       "tasks": ["extract", "transform", "load"],
       "created_at": "2026-04-01T10:00:00+00:00",
+      "paused": false,
       "uploaded_by": "oidc:https://idp.example:sub-123"
     }
   ],
@@ -895,14 +937,14 @@ List all registered workflows for a tenant.
 }
 ```
 
-`uploaded_by` is who uploaded the package: the login identity, or the name of
-the API key. It is read from the [audit record](#audit) and is `null` for a
-package uploaded before the audit record existed. The workflow detail response
-carries the same field.
+`uploaded_by` is the person or the key that uploaded the package: the login
+identity, or the name of the API key. The server reads it from the
+[audit record](#audit). It is `null` for a package from before the audit
+record. The workflow detail response has the same field.
 
 ### GET /v1/tenants/{tenant_id}/workflows/{name}
 
-Get details for a specific workflow by package name.
+Get the details of one workflow, by package name.
 
 **Path parameters:**
 
@@ -949,6 +991,9 @@ Get details for a specific workflow by package name.
 | `task_graph` | array | Task dependency graph (nodes + upstream deps) for rendering the DAG. Empty for packages predating task-graph persistence. |
 | `plugin_interface_version` | integer | Present for a Rust package whose plugin interface is recorded: the version of the Cloacina plugin interface its build has. The list response carries the same field. |
 | `needs_new_build` | object | Present only when the package needs a new publish: it was built for another plugin interface than this release loads, and its one rebuild from kept source did not change that. `{reason, built_for, current}`: the reason with the step to take, the interface it was built for (absent when not known) and the one this release loads. `build_status` stays `success`. The list response carries the same field. |
+| `uploaded_by` | string \| null | The login identity or the key name that uploaded the package, from the audit record. |
+| `priority` | object | Absent for a package with no build. `{asked, given}`: the workflow priority that the code declares (5 when it declares none), and the priority that its runs get now, held to the limit of the publisher (CLOACINA-T-1123). |
+| `priority_notice` | string | Present when `given` is lower than `asked`. It says what is asked, what is given, and why. |
 
 **Errors:**
 
@@ -958,9 +1003,8 @@ Get details for a specific workflow by package name.
 
 ### GET /v1/packages/needs-new-build
 
-The packages of every tenant that need a new publish, for an upgrade across
-a plugin interface change. Platform admin key (`workflows.read` and the
-platform admin flag).
+The packages of all tenants that need a new publish, for an upgrade across a
+change of the plugin interface. This route needs a platform admin key.
 
 **Response:** `200 OK` — `{items, total}` envelope.
 
@@ -985,11 +1029,10 @@ See [After a release that changes the plugin interface](../../how-to/constructor
 
 ### GET /v1/tenants/{tenant_id}/workflows/{name}/source
 
-Return the original source files retained in the package's `.cloacina`
-archive, surfaced **read-only** for display. Source is
-independent of build state, so it's available even while a package is
-building or after a failed build. `name` may be a package name or a
-package UUID (matching `GET .../workflows/{name}`).
+Return the original source files that the `.cloacina` archive of the package
+keeps, **read-only**, for display. The source does not depend on the build
+state. Thus it is available during a build and after a failed build. `name` can
+be a package name or a package UUID, as on `GET .../workflows/{name}`.
 
 **Path parameters:**
 
@@ -1036,10 +1079,10 @@ package UUID (matching `GET .../workflows/{name}`).
 
 ### POST /v1/tenants/{tenant_id}/workflows/{name}/pause
 
-Pause a workflow. Blocks new executions of the workflow
-(manual **and** triggered) until resumed. In-flight executions are
-unaffected. `name` may be the workflow name or package name. Requires a
-`write`-or-better key.
+Pause a workflow. The server then refuses new executions of the workflow
+(manual **and** triggered) until a resume. Executions that run now continue.
+`name` can be the workflow name or the package name. This route needs
+`workflows.operate` (role `write` or `admin`).
 
 **Response:** `200 OK`
 
@@ -1053,9 +1096,9 @@ unaffected. `name` may be the workflow name or package name. Requires a
 }
 ```
 
-The `status` field is `"paused"` here and `"resumed"` on the resume
-route; `paused` reflects the resulting state. The same `paused` flag
-surfaces on `GET .../workflows/{name}`.
+`status` is `"paused"` here and `"resumed"` on the resume route. `paused` gives
+the state after the call. `GET .../workflows/{name}` has the same `paused`
+flag.
 
 **Errors:**
 
@@ -1065,14 +1108,16 @@ surfaces on `GET .../workflows/{name}`.
 
 ### POST /v1/tenants/{tenant_id}/workflows/{name}/resume
 
-Resume a paused workflow. New executions are accepted
-again. Same response shape as `/pause` with `status: "resumed"` and
-`paused: false`. Requires a `write`-or-better key.
+Resume a paused workflow. The server accepts new executions again. The
+response has the shape of `/pause`, with `status: "resumed"` and
+`paused: false`. This route needs `workflows.operate` (role `write` or
+`admin`).
 
 ### Package versions
 
-A package keeps every version that was uploaded. Each row has a build state
-(`pending`, `building`, `success`, `failed`, `skipped`) and a `superseded` flag:
+A package keeps each version that a client uploaded. Each row has a build
+state (`pending`, `building`, `success`, `failed`, `skipped`) and a
+`superseded` flag:
 
 | `superseded` | `build_status` | State | Meaning |
 |---|---|---|---|
@@ -1084,21 +1129,21 @@ A package keeps every version that was uploaded. Each row has a build state
 | `true` | other | abandoned | A candidate that a newer upload or an activation replaced, after its build failed. |
 
 `build_status` is a string, and a later release can add a value. A client
-shows a value it does not know as it is. Rows that a server before
-`skipped` left `pending` and superseded become `skipped` at the upgrade, with
-a reason that does not name the newer version.
+shows a value that it does not know as it is. An older server left some
+superseded rows `pending`. The upgrade changes these rows to `skipped`. Their
+reason does not name the newer version.
 
-An execution runs all its tasks on the version it started with: with the agent
-fleet, the first task that is dispatched pins the active version for the
-execution, and later tasks get the same artifact after a newer version becomes
-active. See [Execution Agent Fleet](../../explanation/service/execution-agent-fleet/)
+An execution runs all its tasks on the version that it started with. With the
+agent fleet, the dispatch of the first task pins the active version for the
+execution. The later tasks get the same artifact, also after a newer version
+becomes active. See [Execution Agent Fleet](../../explanation/service/execution-agent-fleet/)
 for the limits of this rule.
 
 #### GET /v1/tenants/{tenant_id}/workflows/{name}/versions
 
-List every stored version of the package `name`, newest upload first. Requires
-a `read`-or-better key. `404 workflow_not_found` when the package has no
-versions.
+List each stored version of the package `name`, newest upload first. This
+route needs `workflows.read` (role `read`, `write` or `admin`). If the package
+has no versions, the response is `404 workflow_not_found`.
 
 ```json
 {
@@ -1132,17 +1177,18 @@ versions.
 ```
 
 A version has `describe_error` (a string) when the compiler could not write
-its metadata document from its stored build. The field is absent otherwise.
+its metadata document from its stored build. Otherwise the field is absent.
 
 #### POST /v1/tenants/{tenant_id}/workflows/{name}/versions/{version}/activate
 
-Make an earlier built version the active one. There is no rebuild: the stored
-build is put back in service on the next reconcile pass. The version that was
-active becomes superseded, and a candidate that waits for a build ends
-`skipped`.
-The paused flag of the package is kept. Executions that already run stay on the
-version they started with. The call is idempotent for the active version.
-Requires a `write`-or-better key. No request body.
+Make an earlier built version the active version. There is no rebuild. The
+next reconcile pass puts the stored build back in service. The version that
+was active becomes superseded. A candidate that waits for a build becomes
+`skipped`. The package keeps its paused flag.
+
+Executions that run now stay on the version that they started with. The call
+is idempotent for the active version. This route needs `packages.publish`
+(role `write` or `admin`). It has no request body.
 
 ```json
 {
@@ -1162,8 +1208,9 @@ Requires a `write`-or-better key. No request body.
 ### DELETE /v1/tenants/{tenant_id}/workflows/{name}/{version}
 
 Remove a package version in any build state: its rows and their stored
-archives. Deleting the active version does not make an earlier version
-active: use the activation route for that.
+archives. This route needs `packages.publish` (role `write` or `admin`). A
+delete of the active version does not make an earlier version active. Use the
+activation route for that.
 
 | Build state of the version | Result |
 |---|---|
@@ -1171,17 +1218,22 @@ active: use the activation route for that.
 | `building` | Refused: `409 package_building`. Nothing is removed. Delete it when the build ends. |
 | no such name and version | `404 workflow_not_found`. |
 
-A refused or missing delete writes no audit row. A later upload of the same
-bytes makes a new package row.
+A refused delete and a delete of a missing version write no audit row. A later
+upload of the same bytes makes a new package row.
 
-A delete removes the version's row and what the compilers built for it: the
-library per target and the vendored Python set per platform
-(`package_artifacts`) and the bundled providers (`package_providers`), in one
-transaction. After it, an agent fetch by a digest of the version finds nothing.
-While an execution that has not finished (status other than `Completed`,
-`Failed` or `Cancelled`) is pinned to the version, the delete is refused with
-`409` and nothing is removed: its later tasks are dispatched from that version.
-Let the executions finish, or cancel them, then delete again.
+A delete removes, in one transaction, the row of the version and what the
+compilers built for it:
+
+- the library for each target and the vendored Python set for each platform (`package_artifacts`)
+- the bundled providers (`package_providers`)
+
+After the delete, an agent fetch by a digest of the version finds nothing.
+
+An execution that has not finished (a status other than `Completed`, `Failed`
+or `Cancelled`) can be pinned to the version. Then the server refuses the
+delete with `409` and removes nothing, because the dispatcher sends the later
+tasks of that execution from that version. Let the executions finish, or
+cancel them, then delete again.
 
 **Path parameters:**
 
@@ -1211,10 +1263,12 @@ Let the executions finish, or cancel them, then delete again.
 
 ### Named workflow instances
 
-Persistent, named parameter bindings for a workflow — optionally on their
-own cron schedule (CLOACI-T-0894). An instance is "this workflow, with
-these params, on this cadence"; the web UI lists them on the workflow
-detail page and `cloacinactl instance` drives the same endpoints.
+An instance is a stored, named set of params for a workflow, with an optional
+cron schedule of its own (CLOACI-T-0894). It means "this workflow, with these
+params, on this schedule". The web UI lists the instances on the workflow
+detail page. `cloacinactl instance` uses the same routes. Create and delete
+need `workflows.operate` (role `write` or `admin`). The reads need
+`workflows.read`.
 
 | Endpoint | Purpose |
 |---|---|
@@ -1223,15 +1277,26 @@ detail page and `cloacinactl instance` drives the same endpoints.
 | `GET /v1/tenants/{tenant_id}/workflows/{name}/instances/{instance}` | One instance's summary. |
 | `DELETE /v1/tenants/{tenant_id}/workflows/{name}/instances/{instance}` | Delete the instance (and its schedule). Returns `{"deleted": true, ...}`. |
 
-Instance summary shape: `id`, `workflow_name`, `instance_name`, `params`,
-`cron_expression`, `timezone`, `catchup_policy`, `max_active_runs` (when one
-is declared), `enabled`, `paused`, `next_run_at`, `last_run_at`, `created_at`.
+The create body also takes `priority`: the workflow priority of each fire, 0
+(the highest) to 10. The server holds each fire to the limit of the creator at
+the time of the fire. It does not refuse a priority above the limit. Without
+`priority`, each fire gets the priority that the workflow declares.
+
+The instance summary has `id`, `workflow_name`, `instance_name`, `params`,
+`cron_expression`, `timezone`, `catchup_policy`, `max_active_runs` (when the
+instance declares one), `enabled`, `paused`, `next_run_at`, `last_run_at`,
+`created_at`, `priority` and `priority_notice`.
+
+**Errors:** `400` `invalid_instance_name`, `instance_params_invalid`,
+`invalid_cron`, `invalid_schedule_options`, `invalid_priority`,
+`secret_not_declared`, `invalid_pagination`; `404 instance_not_found`;
+`409 instance_exists`.
 
 ### Backfills
 
-A backfill runs a workflow once for each fire time of a cron expression from
-`start` to `end`, oldest first, with its own limit on active runs
-(CLOACINA-T-1020). `cloacinactl backfill` drives the same endpoints. See
+A backfill runs a workflow one time for each fire time of a cron expression
+from `start` to `end`, oldest first (CLOACINA-T-1020). It has its own limit on
+active runs. `cloacinactl backfill` uses the same routes. See
 [Load History with a Backfill](../../how-to/service/load-history-with-a-backfill/).
 
 | Endpoint | Role | Purpose |
@@ -1263,6 +1328,7 @@ A backfill runs a workflow once for each fire time of a cron expression from
 | `timezone` | string | no | IANA timezone of `cron`. Default `UTC` when `cron` is given. |
 | `max_active_runs` | integer | no | The most runs of the backfill active at once, 1 or more. Default 1. |
 | `params` | object | no | Parameter values for each run, checked against the declared params of the workflow. |
+| `priority` | integer | no | The workflow priority of each run, 0 (the highest) to 10. A value outside the range gets `400 invalid_priority`. |
 
 **Retry request:** `{}` or `{"max_active_runs": 4}`. Without the field the
 new backfill takes the limit of backfill `{id}`.
@@ -1305,8 +1371,8 @@ new backfill takes the limit of backfill `{id}`.
 | `progress.next_interval_end` | The end of the next interval to get a run. Absent when none remains. |
 | `retry_of` | On a retry: the id of the backfill whose failed intervals it runs. |
 
-`completed` and `failed` are counted from the run history; runs deleted by the
-run history retention job are not counted.
+The server counts `completed` and `failed` from the run history. It does not
+count the runs that the run-history retention job deleted.
 
 **Inspect response:**
 
@@ -1326,9 +1392,10 @@ run history retention job are not counted.
 ```
 
 `backfill` is the full backfill object. `failed_intervals` is oldest first and
-holds at most 1000 entries; `failed_intervals_truncated` is `true` when the
-backfill has more. `status` is `Failed`, `Cancelled`, or `NotStarted` (no run
-could be started, and `execution_id` is absent).
+holds at most 1000 entries. `failed_intervals_truncated` is `true` when the
+backfill has more. `status` is `Failed`, `Cancelled` or `NotStarted`.
+`NotStarted` means that the server could not start a run, and `execution_id` is
+then absent.
 
 **Errors** (envelope per [API Error Envelope](../api-error-envelope/)):
 
@@ -1337,6 +1404,8 @@ could be started, and `execution_id` is absent).
 | `400` | `invalid_backfill` | `start` or `end` is not an RFC 3339 timestamp; `end` is before `start`; the range holds no interval or more than 100,000; `max_active_runs` is 0; `cron` is omitted and the workflow does not have exactly one cron schedule. |
 | `400` | `invalid_cron` | The cron expression or the timezone is not valid. |
 | `400` | `backfill_params_invalid` | `params` is not an object or does not match the declared params of the workflow. |
+| `400` | `invalid_priority` | `priority` is outside 0 to 10. |
+| `400` | `invalid_pagination` | `limit` is outside 1 to 1000, or `offset` is negative. |
 | `400` | `invalid_request` | `{id}` is not a UUID. |
 | `404` | `backfill_not_found` | No backfill `{id}` for this workflow in this tenant. |
 | `409` | `backfill_has_no_failed_interval` | Retry of a backfill with no failed interval. |
@@ -1345,7 +1414,8 @@ could be started, and `execution_id` is absent).
 
 ### POST /v1/tenants/{tenant_id}/workflows/{name}/execute
 
-Execute a workflow. Returns immediately with a scheduled execution ID.
+Execute a workflow. The server answers at once with the ID of the scheduled
+execution. This route needs `workflows.run` (role `write` or `admin`).
 
 **Request:**
 
@@ -1354,13 +1424,15 @@ Execute a workflow. Returns immediately with a scheduled execution ID.
   "context": {
     "source_url": "s3://bucket/data.csv",
     "batch_size": 1000
-  }
+  },
+  "priority": 2
 }
 ```
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `context` | object | no | JSON key-value pairs to inject into the workflow context |
+| `context` | object | no | JSON key-value pairs for the workflow context |
+| `priority` | integer | no | The workflow priority that the run asks for, 0 (the highest) to 10 (CLOACINA-T-1045). Without it, the run gets the priority that the workflow declares, or 5. The server does not refuse a priority above the limit of the caller. It gives the run the limit of the caller, and says so in `priority` and `priority_notice`. |
 
 **Response:** `202 Accepted`
 
@@ -1369,7 +1441,9 @@ Execute a workflow. Returns immediately with a scheduled execution ID.
   "execution_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
   "workflow_name": "etl_pipeline",
   "tenant_id": "tenant_acme",
-  "status": "scheduled"
+  "status": "scheduled",
+  "priority": {"asked": 2, "given": 2},
+  "priority_notice": null
 }
 ```
 
@@ -1380,14 +1454,16 @@ Execute a workflow. Returns immediately with a scheduled execution ID.
 | `400` | `workflow_input_invalid` | The submitted `context` failed validation against the workflow's `declared_params`. Undeclared workflows accept free-form context and never raise this. |
 | `400` | `invalid_interval` | The `context` sets `interval_start` or `interval_end` and they are not two RFC 3339 timestamps with `interval_end` after `interval_start`. A context with neither key is not checked. |
 | `400` | `secret_not_declared` | The `context` binds a secret (`{"$secret": "<stored>"}`) under a name the workflow's package does not declare, in the stored metadata document of its active version. A package with no stored document declares nothing. No run is made. |
-| `400` | (other) | Generic execution failure (`{"error": "<detail>"}`). |
-| `409` | `workflow_paused` | The workflow is paused; resume it before executing. |
+| `400` | `invalid_priority` | `priority` is outside 0 to 10. |
+| `400` | `execution_failed` | The tenant runner refused the execution. The message gives the cause. |
+| `404` | `workflow_not_found` | The registry of the tenant has no workflow with this name. The tenant `public` does not have this check. |
+| `409` | `workflow_paused` | The workflow is paused. Resume it before you execute it. |
 
 ### GET /v1/tenants/{tenant_id}/executions
 
-List workflow executions for a tenant. Supports filtering and
-pagination (previously these query params
-were silently discarded).
+List the workflow executions of a tenant, with filters and pages. The
+execution read routes need `executions.read` (role `read`, `write` or
+`admin`).
 
 **Query parameters:**
 
@@ -1412,15 +1488,21 @@ were silently discarded).
   "items": [
     {
       "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
-      "pipeline_name": "etl_pipeline",
+      "workflow_name": "etl_pipeline",
       "status": "running",
       "started_at": "2026-04-02T14:35:00+00:00",
-      "completed_at": null
+      "completed_at": null,
+      "trigger_origin": "manual",
+      "priority": {"asked": 5, "given": 5}
     }
   ],
   "total": 1
 }
 ```
+
+`trigger_origin` is `"manual"` for a run from the execute route, and `null`
+for a run from a cron schedule, a trigger or a reactor. `priority` is `null`
+for an execution from before priorities.
 
 ### GET /v1/tenants/{tenant_id}/executions/{exec_id}
 
@@ -1439,7 +1521,8 @@ Get execution status.
 {
   "tenant_id": "tenant_acme",
   "execution_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
-  "status": "Completed"
+  "status": "Completed",
+  "priority": {"asked": 5, "given": 5}
 }
 ```
 
@@ -1448,30 +1531,32 @@ Get execution status.
 | Status | Body | Cause |
 |---|---|---|
 | `400` | `{"error": "invalid execution ID"}` | `exec_id` is not a valid UUID |
-| `404` | `{"error": "<detail>"}` | Execution not found |
+| `404` | `{"error": "<detail>", "code": "execution_not_found"}` | Execution not found |
 
 ### POST /v1/tenants/{tenant_id}/executions/{exec_id}/cancel
 
-Cancel a run (CLOACINA-T-1166). Needs `workflows.run` (a `write` or `admin`
-key of the tenant). No request body.
+Cancel an execution (CLOACINA-T-1166). This route needs `workflows.run`
+(role `write` or `admin` in the tenant). It has no request body.
 
-In one transaction, a run that is `Pending`, `Running` or `Paused` goes
-`Cancelled`, and each of its tasks that has not ended (`NotStarted`, `Ready`,
-`Running`) goes `Cancelled`:
+In one transaction, the server changes an execution that is `Pending`,
+`Running` or `Paused` to `Cancelled`. It also changes each task of the
+execution that has not ended (`NotStarted`, `Ready`, `Running`) to
+`Cancelled`:
 
-- A waiting task never starts.
-- A task that runs on an agent: the server stops its wait for the result at
-  once and tells the agent to stop the task. What the agent reports after
+- A task that waits does not start.
+- For a task that runs on an agent, the server stops its wait for the
+  result at once. It tells the agent to stop the task. A later report of the agent
   changes nothing.
-- A task that runs in the server's own process (a server with no agent fleet)
-  runs to its end. Its result changes nothing: the task and the run stay
-  `Cancelled`.
+- A task that runs in the process of the server (a server with no agent
+  fleet) runs to its end. Its result changes nothing: the task and the
+  execution stay `Cancelled`.
 
-The run's event log gets `workflow_cancelled`. With run-finished notices on
-for cancelled runs, the alert webhook gets one.
+The event log of the execution gets `workflow_cancelled`. If run-finished
+notices are on for cancelled executions, the alert webhook gets one.
 
-A run that has ended (`Completed`, `Failed` or `Cancelled`) is left as it is:
-the answer is `200` with `cancelled: false` and the run's status.
+The server does not change an execution that has ended (`Completed`,
+`Failed` or `Cancelled`). The answer is `200`, with `cancelled: false` and the
+status of the execution.
 
 **Path parameters:**
 
@@ -1495,12 +1580,12 @@ the answer is `200` with `cancelled: false` and the run's status.
 
 | Field | Description |
 |---|---|
-| `status` | The run's status after the call |
-| `cancelled` | `true` when this call cancelled the run; `false` when it had ended |
-| `tasks_cancelled` | How many tasks this call moved to `Cancelled` |
-| `agents_told` | How many of them ran on an agent that was told to stop |
+| `status` | The status of the execution after the call |
+| `cancelled` | `true` when this call cancelled the execution; `false` when it had ended |
+| `tasks_cancelled` | How many tasks this call changed to `Cancelled` |
+| `agents_told` | How many of them ran on an agent that the server told to stop |
 
-The audit record gets `execution.cancel`, with the run id as target.
+The audit record gets `execution.cancel`, with the execution ID as target.
 
 **Errors:**
 
@@ -1513,7 +1598,9 @@ The audit record gets `execution.cancel`, with the run id as target.
 
 ### GET /v1/tenants/{tenant_id}/executions/{exec_id}/events
 
-Get the execution event log for a specific execution.
+Get the event log of one execution. `task_name` is the local name of the task
+of the event. It is `null` for an event of the workflow (for example
+`workflow_completed`), or when the server cannot find the task.
 
 **Response:** `200 OK`
 
@@ -1526,6 +1613,7 @@ Get the execution event log for a specific execution.
       "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
       "event_type": "task_started",
       "event_data": "{\"task_id\": \"extract\"}",
+      "task_name": "extract",
       "created_at": "2026-04-02T14:35:01+00:00",
       "sequence_num": 1
     },
@@ -1533,6 +1621,7 @@ Get the execution event log for a specific execution.
       "id": "b2c3d4e5-f6a7-8901-bcde-f12345678901",
       "event_type": "task_completed",
       "event_data": "{\"task_id\": \"extract\"}",
+      "task_name": "extract",
       "created_at": "2026-04-02T14:35:05+00:00",
       "sequence_num": 2
     }
@@ -1549,8 +1638,8 @@ Get the execution event log for a specific execution.
 
 ### GET /v1/tenants/{tenant_id}/executions/{exec_id}/tasks
 
-List the per-task status rows for a single execution — the task-level breakdown
-of an execution's progress. **Tenant-scoped read.**
+List the status row of each task of one execution: the progress of the
+execution, task by task. This route needs `executions.read` in the tenant.
 
 **Path parameters:**
 
@@ -1559,30 +1648,32 @@ of an execution's progress. **Tenant-scoped read.**
 | `tenant_id` | string | Tenant identifier |
 | `exec_id` | UUID | Execution identifier |
 
-**Response:** `200 OK` — the execution's tasks with their individual statuses.
+**Response:** `200 OK`: `{tenant_id, execution_id, tasks}`. Each item of
+`tasks` has `id`, `task_name`, `status`, `sub_status`, `started_at`,
+`completed_at`, `attempt`, `max_attempts`, `created_at`, `updated_at` and
+`context_size_bytes`, and the fields below.
 
 `status` is one of `NotStarted`, `Ready`, `Running`, `Completed`, `Failed`,
-`Skipped` and `Cancelled` (the run was cancelled before the task ended). The
-set is open: a client shows a status it does not know as it is.
+`Skipped` and `Cancelled`. `Cancelled` means that a client cancelled the
+execution before the task ended. The set can grow: a client shows a status
+that it does not know as it is.
 
-Each task has `last_error` (the message of the failure of its last attempt),
-`error_details` (the traceback of a failed Python task, or the reason of a
-skipped or abandoned task; `null` when there is none) and `log_url` (the URL
-of the attempt's logs in your log stack; `null` unless the server has
-`--task-log-url-template`). See
-[Find a Task's Logs](../../how-to/service/find-a-tasks-logs/).
+- `last_error`: the message of the failure of the last attempt.
+- `error_details`: the traceback of a failed Python task, or the reason of a skipped or abandoned task. It is `null` when there is none.
+- `log_url`: the URL of the logs of the attempt in your log stack. It is `null` unless the server has `--task-log-url-template`. See [Find a Task's Logs](../../how-to/service/find-a-tasks-logs/).
 
 `attempt_errors` lists the error of each failed attempt of the task, oldest
-first, also for a task that was retried and then succeeded. Each entry has
-`attempt` (from 1), `message`, `details` (the traceback, at most 16 KiB, or
-`null`) and `failed_at` (RFC 3339). It is empty when no attempt failed. For a
-failed task the last entry is the error in `last_error` and `error_details`.
+first. It also does this for a task that failed, then succeeded on a retry.
+Each entry has `attempt` (from 1), `message`, `details` (the traceback, at
+most 16 KiB, or `null`) and `failed_at` (RFC 3339). It is empty when no
+attempt failed. For a failed task, the last entry is the error in
+`last_error` and `error_details`.
 
-`wait_reason` says why a task waits while the agent fleet puts it off:
+`wait_reason` says why a task waits while the agent fleet holds it back:
 `{"code": "...", "message": "..."}`. It is `null` when the task does not
-wait, once it is placed on an agent or starts, and after it ends. The message
-names the tenant, the pool and the numbers. The codes are an open set; a
-client shows a code it does not know with its message.
+wait, when it is on an agent or runs, and after it ends. The message names
+the tenant, the pool and the numbers. The set of codes can grow. A client
+shows a code that it does not know with its message.
 
 | Code | The task waits because |
 |---|---|
@@ -1599,25 +1690,26 @@ client shows a code it does not know with its message.
 | `tenant_agent_limit` | its tenant is at its agent limit, and the autoscaler adds no agent to the pool `default`; the message names the limit |
 
 The autoscaler writes `pool_at_max` and `tenant_agent_limit` on the waiting
-tasks of the pool, on each tick where the max holds back a scale-up, and
-clears them on the tick where it no longer does. While a task has one, a
-put-off of the dispatcher for `no_capacity` or `no_agent` keeps it; a
-put-off for another code replaces it, and the autoscaler does not write over
-that code. Placement clears every code.
+tasks of the pool at each tick where the max stops a scale-up. It clears them
+at the first tick where the max does not stop it. While a task has one of these
+two codes, a hold of the dispatcher for `no_capacity` or `no_agent` keeps it.
+A hold for another code replaces it, and the autoscaler does not write over
+that code. Placement clears each code.
 
 **Errors:**
 
 | Status | Body |
 |---|---|
 | `400` | `{"error": "invalid execution ID"}` |
-| `404` | `{"error": "<detail>"}` |
+| `500` | `{"code": "internal_error"}` |
 
 ### GET /v1/tenants/{tenant_id}/executions/{exec_id}/tasks/{task_id}/output
 
-The end of what each attempt of a task wrote on stdout and stderr, as one
-stream (CLOACINA-T-1091). It is kept for tasks that ran in an agent's worker
-process, for attempts that succeeded and failed alike, and shows when the
-attempt has ended. **Tenant-scoped read:** the same role that reads the run.
+The end of the stdout and the stderr of each attempt of a task, as one stream
+(CLOACINA-T-1091). The server keeps it for the tasks that ran in a worker
+process of an agent, for attempts that succeeded and attempts that failed. It
+is available when the attempt has ended. This route needs `executions.read`
+in the tenant, as for the execution.
 
 **Path parameters:**
 
@@ -1652,15 +1744,17 @@ attempt has ended. **Tenant-scoped read:** the same role that reads the run.
 }
 ```
 
-`attempts` is in attempt order. `output` holds at most the server's
-`--task-output-max-bytes` (256 KiB by default); when `cut` is `true` its start
-was dropped, and `total_bytes` says how much the attempt wrote. The exact
-values of the attempt's own secrets are `***` when the agent masks them. The
-list is empty for a task whose output was not kept (an `inline` task, the
-in-process executor, a task of another execution). Stored output is deleted
-after `--task-output-retention-days` (30 by default), and with its run by
-run-history retention. See
-[The end of a task's output](../../how-to/service/find-a-tasks-logs/#the-end-of-a-tasks-output).
+`attempts` is in attempt order. `output` holds at most
+`--task-output-max-bytes` of the server (256 KiB by default). When `cut` is
+`true`, the server dropped the start, and `total_bytes` gives how much the
+attempt wrote. When the agent masks the secrets of the attempt, their exact
+values are `***`.
+
+The list is empty for a task whose output the server did not keep: an
+`inline` task, the in-process executor, or a task of another execution. The
+server deletes stored output after `--task-output-retention-days` (30 by
+default). Run-history retention also deletes it with its run. See
+[The end of a task's output](../../how-to/service/find-a-tasks-logs/#the-end-of-the-output-of-a-task).
 
 **Errors:**
 
@@ -1670,12 +1764,13 @@ run-history retention. See
 
 ## Triggers
 
-Read-only listing of cron and trigger schedules.
+The cron and trigger schedules of a tenant. The read routes need
+`triggers.read` (role `read`, `write` or `admin`). Pause, resume and fire need
+`triggers.operate` (role `write` or `admin`).
 
 ### GET /v1/tenants/{tenant_id}/triggers
 
-List all schedules (cron and trigger) for a tenant. Supports
-pagination.
+List all schedules (cron and trigger) of a tenant, in pages.
 
 **Query parameters:**
 
@@ -1728,25 +1823,26 @@ pagination.
       "last_poll_at": "2026-04-02T14:30:57+00:00",
       "last_poll_error": null
     }
-  ]
+  ],
+  "total": 2
 }
 ```
 
-`last_poll_at` is the scheduler's most recent evaluation of a
-`trigger`-type schedule (`null` for cron schedules or never-polled
-triggers); the next poll is due `poll_interval_ms` after it. The web UI
-derives the live poll cadence on the Triggers page from this field.
+`last_poll_at` is the time of the last evaluation of a `trigger` schedule by
+the scheduler. It is `null` for a cron schedule and for a trigger with no poll
+yet. The next poll is due `poll_interval_ms` after it. The Triggers page of
+the web UI shows the poll rate from this field.
 
-`last_poll_error` says why the last poll of a trigger gave no answer: no
-agent of the tenant could take it, no answer came in time, the agent refused
-it, or the trigger returned an error (CLOACINA-T-1077). Nothing fired for that
-poll. It is `null` after a poll that answered fire or skip, and on cron rows.
-The trigger detail (`GET /v1/tenants/{tenant_id}/triggers/{name}`) has it in
-`schedule`.
+`last_poll_error` says why the last poll of a trigger gave no answer
+(CLOACINA-T-1077). The causes are: no agent of the tenant could take it, no
+answer came in time, the agent refused it, or the trigger returned an error.
+Nothing fired for that poll. It is `null` after a poll that answered fire or
+skip, and on cron rows. The trigger detail
+(`GET /v1/tenants/{tenant_id}/triggers/{name}`) has it in `schedule`.
 
 ### GET /v1/tenants/{tenant_id}/triggers/{name}
 
-Get trigger details and recent executions. Matches by trigger name or workflow name.
+Get the details of a trigger and its recent executions. `name` can be the trigger name or the workflow name.
 
 **Path parameters:**
 
@@ -1790,14 +1886,16 @@ Get trigger details and recent executions. Matches by trigger name or workflow n
 
 ### POST /v1/tenants/{tenant_id}/triggers/{name}/fire
 
-Manually fire a trigger, **fanning out to every workflow it drives**:
-the workflow its `on = ..` schedule names, plus every workflow that
-subscribes to it with `#[workflow(triggers = [..])]`, each started once.
-One operator action instead of running each workflow by hand. An optional `event` is merged into each fired workflow's context
-(alongside the trigger metadata) and validated against the trigger's
-declared pass-through schema (see `/interface` below). The started
-executions are marked `manual`. `name` resolves by
-trigger name or workflow name.
+Fire a trigger by hand. The fire **starts each workflow that the trigger
+drives, one time each**: the workflow that its `on = ..` schedule names, and
+each workflow that subscribes to it with `#[workflow(triggers = [..])]`. Thus
+one operator action replaces a manual run of each workflow.
+
+The server checks the optional `event` against the declared pass-through
+schema of the trigger (see `/interface` below). Then it merges `event` into the
+context of each workflow that it starts, next to the trigger metadata. The
+server marks the started executions `manual`. `name` can be the trigger name
+or the workflow name.
 
 **Request:**
 
@@ -1828,24 +1926,23 @@ trigger name or workflow name.
 }
 ```
 
-`fired` is the fan-out count (how many workflows were started: the
-`on = ..` workflow and the subscribers); `executions` lists each
+`fired` is the number of workflows that the fire started: the `on = ..`
+workflow and the subscribers. `executions` lists each
 `(workflow_name, execution_id)`.
 
 **Errors:**
 
 | Status | Body | Cause |
 |---|---|---|
-| `400` | `{"error": "<detail>"}` | `event` does not match the trigger's declared pass-through schema. |
-| `404` | `{"error": "<detail>"}` | The trigger drives no workflow: it has no `on = ..` schedule and no `#[workflow(triggers = [..])]` subscriber. |
+| `400` | `{"code": "trigger_event_invalid"}` | `event` does not match the declared pass-through schema of the trigger. |
+| `404` | `{"code": "trigger_not_found"}` | The trigger drives no workflow: it has no `on = ..` schedule and no `#[workflow(triggers = [..])]` subscriber. |
 
 ### GET /v1/tenants/{tenant_id}/triggers/{name}/interface
 
-The trigger's declared pass-through schema: the union of
-the declared params of every workflow subscribed to this trigger. Empty
-`slots` means an untyped trigger (free-form event). Read-only discovery
-— the same slots back the validation in `/fire`, and the web UI builds a
-typed fire form from them.
+The declared pass-through schema of the trigger: the union of the declared
+params of each workflow that subscribes to this trigger. Empty `slots` means
+a trigger with no types (a free-form event). `/fire` checks an event against
+the same slots. The web UI makes a typed fire form from them.
 
 **Response:** `200 OK`
 
@@ -1863,17 +1960,19 @@ typed fire form from them.
 }
 ```
 
-The `slots` shape matches the [declared input interface](#get-v1healthreactorsaccumulatorsnameinterface)
-used by the computation-graph surfaces (`name` / `schema` / `required`,
-with an optional `default`).
+The `slots` have the shape of the [declared input interface](#get-v1healthreactorsaccumulatorsnameinterface)
+of the computation-graph routes (`name`, `schema`, `required`, and an
+optional `default`).
 
 ### POST /v1/tenants/{tenant_id}/triggers/{name}/pause
 
-Pause a schedule. Resolves the schedule by trigger name
-or workflow name (same as `GET .../triggers/{name}`) and sets it paused
-so the scheduler stops firing it. Works for **both** `trigger` and
-`cron` schedules. In-flight executions are unaffected; this only gates
-new ones. Requires a `write`-or-better key.
+Pause a schedule. The server finds the schedule by trigger name or workflow
+name, as `GET .../triggers/{name}` does. It sets the schedule paused, so the
+scheduler does not fire it. This works for `trigger` **and** `cron`
+schedules.
+
+Executions that run now continue. Only new executions stop. This route needs
+`triggers.operate` (role `write` or `admin`).
 
 **Response:** `200 OK`
 
@@ -1887,8 +1986,8 @@ new ones. Requires a `write`-or-better key.
 }
 ```
 
-`id` is the schedule UUID; `name` echoes the name the schedule was
-addressed by; `paused` reflects the resulting state.
+`id` is the UUID of the schedule. `name` is the name in the request path.
+`paused` gives the state after the call.
 
 **Errors:**
 
@@ -1898,19 +1997,22 @@ addressed by; `paused` reflects the resulting state.
 
 ### POST /v1/tenants/{tenant_id}/triggers/{name}/resume
 
-Resume a paused schedule. Re-arms it on the normal
-schedule; missed fires are **not** caught up (skip policy). Same
-response shape as `/pause` with `status: "resumed"` and `paused: false`.
-Requires a `write`-or-better key.
+Resume a paused schedule. The schedule fires again at its normal times. The
+scheduler does **not** run the fires that it missed (skip policy). The
+response has the shape of `/pause`, with `status: "resumed"` and
+`paused: false`. This route needs `triggers.operate` (role `write` or
+`admin`).
 
 ## Computation Graph Health
 
-Health endpoints for the computation graph system. These endpoints require authentication.
+The health routes of the computation graphs. Each route needs a key. The
+handler takes the tenant from the key. The read routes need `graphs.read`
+(role `read`, `write` or `admin`).
 
 ### GET /v1/health/accumulators
 
-List accumulators visible to the caller, with health **and freshness**
-. Results are filtered by each accumulator's authorization policy.
+List the accumulators that the caller can see, with their health **and
+freshness**. The authorization policy of each accumulator filters the list.
 
 **Response:** `200 OK` — unified `{items, total}` envelope.
 
@@ -1939,14 +2041,19 @@ List accumulators visible to the caller, with health **and freshness**
 | `events_total` | integer \| null | Monotonic count of boundaries emitted since load. The UI derives an events/min rate from the delta across polls. |
 | `error` | string \| null | Degradation detail when the source is unhealthy. |
 | `reactor` / `tenant_id` | string \| null | The reactor this accumulator feeds and its owning tenant (self-registered at load). |
-| `status` | object/string | Free-form health value, retained for back-compat; `state` is the typed form. |
+| `status` | object/string | Free-form health value, kept for backward compatibility. `state` is the typed form. |
+| `buffer_depth` / `buffer_capacity` | integer \| null | The number of buffered entries, and the declared capacity of a bounded kind. `null` for a kind that does not buffer, or for no bound. |
+| `operator_injects` | integer | The number of operator injects (REST or WebSocket) since load. |
+| `last_operator_inject_at` | string \| null | RFC 3339 time of the last operator inject. |
 
-> Staleness is derived client-side from `last_event_at` age (the web UI flags a
-> source as degraded when it hasn't emitted within its freshness window).
+:::note
+The client calculates staleness from the age of `last_event_at`. The web UI
+marks a source as degraded when it has not emitted in its freshness window.
+:::
 
 ### GET /v1/health/graphs
 
-List loaded computation graphs with their health status. `paused` reports the pause state of the graph's reactor.
+List the loaded computation graphs with their health. `paused` gives the pause state of the reactor of the graph.
 
 **Response:** `200 OK` — unified `{items, total}` envelope (CLOACI-T-0594 / API-03).
 
@@ -1971,12 +2078,12 @@ List loaded computation graphs with their health status. `paused` reports the pa
 }
 ```
 
-`source_package` is populated only on the single-graph detail endpoint;
-the list leaves it `null`.
+Only the detail route of one graph sets `source_package`. The list has
+`null`.
 
 ### GET /v1/health/graphs/{name}
 
-Get health details for a specific computation graph.
+Get the health of one computation graph, in the shape of a list item.
 
 **Path parameters:**
 
@@ -2003,11 +2110,10 @@ Get health details for a specific computation graph.
 
 ### GET /v1/health/reactors
 
-List loaded reactors visible to the caller.
-**Reactor-first:** reactors are standalone (a graph binds to a reactor,
-not vice versa), so a reactor with no graph bound appears here even
-though `GET /v1/health/graphs` omits it. Visibility reuses the same
-tenant gate as graphs.
+List the loaded reactors that the caller can see. A reactor stands alone: a
+graph binds to a reactor, not the other way. Thus a reactor with no bound
+graph is in this list, but not in `GET /v1/health/graphs`. The tenant check is
+the same as for graphs.
 
 **Response:** `200 OK` — unified `{items, total}` envelope.
 
@@ -2042,29 +2148,34 @@ tenant gate as graphs.
 
 ### GET /v1/health/reactors/{name}/fires
 
-Recent fires for a reactor, newest first. Makes the reactive
-layer observable: what fired, whether it completed, how long it took, and why it
-failed.
+The recent fires of a reactor, newest first. Each fire shows what fired,
+whether it completed, its duration, and why it failed.
 
-**Query parameters:** `limit` (optional, default `50`, max `200`).
+**Query parameters:** `limit` (optional, default `50`). A value above `200` gives `200`.
 
 **Response:** `200 OK`
 
 ```json
 {
   "items": [
-    { "fired_at": "2026-06-21T20:21:51.300+00:00", "ok": true,  "error": null, "duration_ms": 1 },
-    { "fired_at": "2026-06-21T20:21:49.297+00:00", "ok": false, "error": "node 'evaluate' failed: …", "duration_ms": 4 }
+    { "fired_at": "2026-06-21T20:21:51.300+00:00", "ok": true,  "error": null, "duration_ms": 1, "inputs": {}, "outputs": [], "manual": false },
+    { "fired_at": "2026-06-21T20:21:49.297+00:00", "ok": false, "error": "node 'evaluate' failed: …", "duration_ms": 4, "inputs": {}, "outputs": [], "manual": true }
   ],
   "total": 2
 }
 ```
 
+`inputs` maps each source name to the boundary value that caused the fire.
+`outputs` holds the terminal outputs of the graph as JSON. It is empty for a
+failed fire, and when the executor cannot serialize them (for example a
+Python reactor). `manual` is `true` for a `force_fire` or `fire_with` of an
+operator.
+
 ### GET /v1/health/reactors/{name}/fires/timeseries
 
-Fire counts per minute for the last 60 minutes, oldest → newest,
-gaps filled with `0`; the last entry is the current minute. Backs the
-fire-activity heatmap in the web UI.
+The number of fires in each minute of the last 60 minutes, oldest first. A
+minute with no fire has `0`. The last entry is the current minute. The fire
+heatmap of the web UI uses this route.
 
 **Response:** `200 OK`
 
@@ -2072,13 +2183,13 @@ fire-activity heatmap in the web UI.
 { "buckets": [0, 0, 0, 2870, 6906, 26] }
 ```
 
-> Both fires endpoints are tenant-gated by the same visibility check as
-> `GET /v1/health/graphs`.
+The two fires routes use the same tenant check as `GET /v1/health/graphs`.
 
 ### POST /v1/health/reactors/{name}/fire
 
-Manually fire a reactor. `force_fire` fires with the reactor's
-current cache; `fire_with` injects typed per-source `inputs` first, then fires.
+Fire a reactor by hand. `force_fire` fires with the current cache of the
+reactor. `fire_with` first injects the typed `inputs` of each source, then
+fires. This route needs `reactors.operate` (role `write` or `admin`).
 
 **Request body:**
 
@@ -2086,10 +2197,13 @@ current cache; `fire_with` injects typed per-source `inputs` first, then fires.
 { "mode": "fire_with", "inputs": { "orderbook": { "best_bid": 100.1, "best_ask": 100.4 } } }
 ```
 
-`mode` defaults to `force_fire` (where `inputs` is ignored). Each value in
-`inputs` is validated against that source's declared slot schema (see
-`/interface` below) and serialized to the boundary wire encoding server-side.
-A `mode` the server does not know is refused.
+The default `mode` is `force_fire`, which ignores `inputs`. The server checks
+each value in `inputs` against the declared slot schema of its source (see
+`/interface` below). Then it encodes the value to the wire format of the
+boundary. The server refuses a `mode` that it does not know.
+
+**Errors:** `400` `reactor_input_invalid`, `empty_inputs` (`fire_with` with no
+`inputs`), `invalid_input`; `403 reactor_op_denied`; `404 reactor_not_found`.
 
 **Response:** `200 OK`
 
@@ -2098,22 +2212,27 @@ A `mode` the server does not know is refused.
 ```
 
 `mode` in the answer is a string: `force_fire` or `fire_with` in this
-release. A client reads a value it does not know without failing; the Rust
-type `FireModeInfo` reads it as `Unknown`.
+release. A client reads a value that it does not know with no failure. The
+Rust type `FireModeInfo` reads it as `Unknown`.
 
 ### POST /v1/health/accumulators/{name}/inject
 
-Push a single typed event into a running accumulator — the REST
-analogue of the accumulator WebSocket push.
+Push one typed event into a running accumulator. This is the REST form of the
+accumulator WebSocket push. This route needs `accumulators.inject` (role
+`write` or `admin`).
 
 **Request body:** `{ "event": { "best_bid": 100.1, "best_ask": 100.4 } }`
 
+**Errors:** `400` `accumulator_input_invalid`, `invalid_input`;
+`403 accumulator_access_denied`; `404 accumulator_not_found`.
+
 ### GET /v1/health/{reactors|accumulators}/{name}/interface
 
-The declared input interface: the typed slots an
-operator supplies to `fire_with` / `inject`. Slot schemas are derived from the
-boundary type **when it derives `schemars::JsonSchema`** — otherwise `schema` is
-an empty/permissive `{}`. The web UI renders these as typed forms.
+The declared input interface: the typed slots that an operator gives to
+`fire_with` or `inject`. The slot schema comes from the boundary type **when
+the type derives `schemars::JsonSchema`**. Otherwise `schema` is the empty
+schema `{}`, which accepts any value. The web UI shows the slots as typed
+forms.
 
 **Response:** `200 OK`
 
@@ -2129,25 +2248,25 @@ an empty/permissive `{}`. The web UI renders these as typed forms.
 
 ## Tenant agent fleet
 
-These endpoints manage a tenant's **agent-capacity limit** and **self-service
-fleet scaling** — the per-tenant control plane. They
-set a `desired_count` (the operational target the
+These routes manage the **agent limit** of a tenant and the **scale of its
+fleet**. They set a `desired_count`: the target that the
 [fleet actuator](../../explanation/service/execution-agent-fleet/#pluggable-actuators--substrate-guard)
-and autoscaler reconcile toward); they do **not** themselves start containers.
+and the autoscaler reconcile to. They do **not** start containers.
 
-Authorization is enforced server-side by the route authz table:
+The authorization table of the server controls each route:
 
-- **Reading** a tenant's limit or fleet view is **tenant-scoped read** — a caller
-  may read only its own tenant. Cross-tenant access is denied (`403`,
-  `tenant_access_denied`); a god-mode (`is_admin`) key may read any tenant.
-- **Provisioning / deprovisioning** is **tenant-admin** — a tenant self-services
-  its OWN fleet (god-mode bypasses; cross-tenant is denied).
-- **Setting / clearing** a tenant's limit is **platform-admin only** (`is_admin`
-  god-mode); a tenant cannot raise its own ceiling (NFR-004).
+- To **read** the limit or the fleet view of a tenant, a key needs
+  `limits.read` or `fleet.read` in the tenant (role `read`, `write` or
+  `admin`). A key of another tenant gets `403 tenant_access_denied`. A
+  platform admin key can read each tenant.
+- To **provision or deprovision**, a key needs `fleet.scale` in the tenant
+  (role `admin`). A platform admin key can do this for each tenant.
+- To **set or clear** the limit of a tenant, a key must be a platform admin
+  key. A tenant cannot increase its own limit (NFR-004).
 
 ### GET /v1/tenants/{tenant_id}/limits
 
-The tenant's effective agent-capacity limit. Tenant-scoped read.
+The effective agent limit of the tenant. This route needs `limits.read` in the tenant.
 
 **Path parameters:**
 
@@ -2177,12 +2296,12 @@ The tenant's effective agent-capacity limit. Tenant-scoped read.
 | Status | `code` | Cause |
 |---|---|---|
 | `401` | (auth) | Missing or invalid API key. |
-| `403` | `tenant_access_denied` | Caller's key is not scoped to `tenant_id` (and is not god-mode). |
+| `403` | `tenant_access_denied` | The key is not a key of `tenant_id`, and it is not a platform admin key. |
 | `500` | `internal_error` | Failed to read the limit. |
 
 ### POST /v1/tenants/{tenant_id}/limits
 
-Set (or replace) a tenant's agent-capacity exception. **Platform-admin only.**
+Set or replace the agent limit exception of a tenant. This route needs a platform admin key.
 
 **Request:**
 
@@ -2201,13 +2320,13 @@ Set (or replace) a tenant's agent-capacity exception. **Platform-admin only.**
 | Status | `code` | Cause |
 |---|---|---|
 | `401` | (auth) | Missing or invalid API key. |
-| `403` | `admin_required` | Caller is not an `is_admin` (god-mode) key. |
+| `403` | `admin_required` | The caller is not a platform admin key. |
 | `500` | `internal_error` | Failed to set the limit. |
 
 ### DELETE /v1/tenants/{tenant_id}/limits
 
-Remove a tenant's exception (revert to the platform default).
-**Platform-admin only.**
+Remove the exception of a tenant. The tenant then has the platform default.
+This route needs a platform admin key.
 
 **Response:** `200 OK` — the resulting `TenantAgentLimitInfo`, now with
 `tenant_override: null` and `effective_limit` equal to `default_max_agents`.
@@ -2216,19 +2335,21 @@ Remove a tenant's exception (revert to the platform default).
 
 ### Agent pools
 
-A tenant's managed agents are grouped in pools; see
+The managed agents of a tenant are in pools. See
 [Agent pools](../../explanation/service/execution-agent-fleet/#agent-pools).
-Every tenant has the pool `default`. The limits and fleet routes of this
-section are for `default`. A task that names a pool runs only on that pool's
-agents, and a task with no pool runs on `default`
+Each tenant has the pool `default`. The limits and fleet routes of this
+section are for `default`. A task that names a pool runs only on the agents of
+that pool. A task with no pool runs on `default`
 ([How a task is placed](../../explanation/service/execution-agent-fleet/#how-a-task-is-placed)).
-A pool's `cpu_limit` and `memory_limit` (its requests when it sets no limit)
-are the size of one of its agents: the total the agent reports, and the most a
-task of the pool can request.
+
+The `cpu_limit` and `memory_limit` of a pool give the size of one of its
+agents. If the pool sets no limit, its requests give the size. This size is
+the total that the agent reports, and the most that a task of the pool can
+request.
 
 #### GET /v1/tenants/{tenant_id}/pools
 
-The tenant's pools, `default` first. Tenant-scoped read.
+The pools of the tenant, `default` first. This route needs `pools.read` in the tenant.
 
 **Response:** `200 OK`
 
@@ -2265,14 +2386,15 @@ The tenant's pools, `default` first. Tenant-scoped read.
 
 #### GET /v1/tenants/{tenant_id}/pools/{pool}
 
-One pool, in the shape of a list item. Tenant-scoped read.
+One pool, in the shape of a list item. This route needs `pools.read` in the tenant.
 
 **Errors:** `401`; `403 tenant_access_denied`; `404 pool_not_found`; `500`.
 
 #### PUT /v1/tenants/{tenant_id}/pools/{pool}
 
-Create a pool, or replace its settings as a whole. **Platform-admin only.**
-The pool name is lowercase letters, digits and `-`, 40 characters at most.
+Create a pool, or replace all its settings. This route needs a platform admin
+key. The pool name has lowercase letters, digits and `-`, 40 characters at
+most.
 
 **Request:** every field is optional.
 
@@ -2309,8 +2431,9 @@ The pool name is lowercase letters, digits and `-`, 40 characters at most.
 | `max_agents` | integer | For a pool other than `default`: the most agents the pool runs (needed; 0 to 1000). Refused for `default`, whose max is the tenant's agent limit. |
 | `min_agents` | integer | For a pool other than `default`: the fewest agents, at most `max_agents`. The pool scales between the two on its waiting work and goes back to this count when idle; `0` lets it scale to zero. Absent: the pool keeps `max_agents` agents. Refused for `default`. |
 
-**Response:** `200 OK` — the pool, in the shape of a list item. The actuator
-applies the settings on its next tick; a changed setting rolls the pool's agents.
+**Response:** `200 OK`: the pool, in the shape of a list item. The actuator
+applies the settings at its next tick. A changed setting replaces the agents
+of the pool one by one.
 
 **Errors:**
 
@@ -2318,20 +2441,20 @@ applies the settings on its next tick; a changed setting rolls the pool's agents
 |---|---|---|
 | `400` | `invalid_pool_settings` | The body is not the JSON object above (for example an unknown field, at any level), or a value is not valid: a malformed quantity, a request above its limit, a bad pool or ServiceAccount name, a bad label or annotation key, a label key the actuator sets itself, a bad CIDR block, port or protocol, an agent count that is missing or not allowed, a `min_agents` above `max_agents`. The message names the field. |
 | `401` | (auth) | Missing or invalid API key. |
-| `403` | `admin_required` | Caller is not an `is_admin` (god-mode) key. |
+| `403` | `admin_required` | The caller is not a platform admin key. |
 | `500` | `internal_error` | Failed to store the pool. |
 
-The request refuses an unknown field; the answers of the pool routes do not.
-A client reads an answer with a field it does not know, from a newer server,
-and ignores that field.
+The request refuses an unknown field. The answers of the pool routes do not.
+A client reads an answer from a newer server with a field that it does not
+know, and ignores that field.
 
 #### DELETE /v1/tenants/{tenant_id}/pools/{pool}
 
-Remove a pool. **Platform-admin only.** The server refuses while the pool has
-agents: its `max_agents` must be 0 and no agent of it may be alive. It then
-deletes the pool's Deployment and NetworkPolicy and removes the pool. The
-pool's ServiceAccount stays. For `default` the call clears the pool's settings
-and the pool stays.
+Remove a pool. This route needs a platform admin key. The server refuses while
+the pool has agents: its `max_agents` must be 0, and no agent of the pool may
+be alive. Then the server deletes the Deployment and the NetworkPolicy of the
+pool, and removes the pool. The ServiceAccount of the pool stays. For
+`default`, the call clears the settings of the pool, and the pool stays.
 
 **Response:** `204 No Content`
 
@@ -2340,7 +2463,7 @@ and the pool stays.
 
 ### GET /v1/tenants/{tenant_id}/fleet
 
-The tenant's fleet-scaling view. Tenant-scoped read.
+The fleet view of the tenant. This route needs `fleet.read` in the tenant.
 
 **Response:** `200 OK`
 
@@ -2356,53 +2479,56 @@ The tenant's fleet-scaling view. Tenant-scoped read.
 
 | Field | Type | Description |
 |---|---|---|
-| `desired_count` | integer | The tenant's requested agent count (the target the actuator/autoscaler drive toward). |
-| `actual_count` | integer | Agents currently registered for the tenant **in this server replica's** roster (a per-replica local view — the in-memory registry is not shared across replicas). |
-| `effective_limit` | integer | The hard ceiling provisioning clamps to (override if set, else default). |
+| `desired_count` | integer | The agent count that the tenant asks for: the target of the actuator and the autoscaler. |
+| `actual_count` | integer | The live agents of the tenant (a heartbeat in the recent past), from the roster in the database. This is the count of the whole fleet, on all server replicas. |
+| `effective_limit` | integer | The hard limit of provisioning: the exception if it is set, else the default. |
 | `default_max_agents` | integer | Platform-wide default. |
 
 **Errors:** same shape as `GET .../limits` (`401` / `403 tenant_access_denied` / `500`).
 
 ### POST /v1/tenants/{tenant_id}/fleet/provision
 
-Request one more agent. Tenant-admin. Increments `desired_count` by 1 while it is
-under the effective limit.
+Ask for one more agent. This route needs `fleet.scale` in the tenant (role
+`admin`). It adds 1 to `desired_count` while the count is below the effective
+limit.
 
-**Response:** `200 OK` — the updated `FleetScaleInfo`.
+**Response:** `200 OK`: the updated `FleetScaleInfo`.
 
 **Errors:**
 
 | Status | `code` | Cause |
 |---|---|---|
 | `401` | (auth) | Missing or invalid API key. |
-| `403` | `tenant_access_denied` / `insufficient_permissions` | Caller's key isn't scoped to `tenant_id` (cross-tenant), or is scoped to it but lacks the `admin` role. God-mode bypasses both. |
-| `409` | `at_capacity` | `desired_count` is already at the effective limit. Raise the limit (admin) or deprovision first. |
-| `500` | `internal_error` | Failed to persist the new desired count. |
+| `403` | `tenant_access_denied` / `insufficient_permissions` | The key is not a key of `tenant_id`, or it is a key of the tenant without the `admin` role. A platform admin key passes the two checks. |
+| `409` | `at_capacity` | `desired_count` is at the effective limit. Ask a platform admin to increase the limit, or deprovision first. |
+| `500` | `internal_error` | Failed to store the new desired count. |
 
 ### POST /v1/tenants/{tenant_id}/fleet/deprovision
 
-Release one agent. Tenant-admin. Decrements `desired_count` by 1 with a floor of
-0 (deprovisioning at 0 is a no-op, not an error).
+Release one agent. This route needs `fleet.scale` in the tenant (role
+`admin`). It subtracts 1 from `desired_count`, to a minimum of 0. A
+deprovision at 0 changes nothing and is not an error.
 
-**Response:** `200 OK` — the updated `FleetScaleInfo`.
+**Response:** `200 OK`: the updated `FleetScaleInfo`.
 
-**Errors:** `401` / `403` (`tenant_access_denied` cross-tenant, or
-`insufficient_permissions` for an in-tenant non-admin key) / `500` (same as
-`provision`, without the `409`).
+**Errors:** `401`; `403` (`tenant_access_denied` for a key of another tenant,
+or `insufficient_permissions` for a key of the tenant that is not `admin`);
+`500`. There is no `409`.
 
-> **Auto-provision on tenant create.** `POST /v1/tenants` seeds the new tenant's
-> `desired_count` to `min(CLOACINA_INITIAL_AGENTS, CLOACINA_DEFAULT_MAX_AGENTS)`
-> (default `min(1, 4) = 1`; `0` disables). It is best-effort — a failure logs a
-> warning but the tenant is still created — so a freshly created tenant's first
-> `GET .../fleet` typically already shows `desired_count: 1`.
+:::note
+`POST /v1/tenants` sets the `desired_count` of the new tenant to
+`min(CLOACINA_INITIAL_AGENTS, CLOACINA_DEFAULT_MAX_AGENTS)`. The defaults give
+`min(1, 4) = 1`. `0` turns this off. If this step fails, the server logs a
+warning and still creates the tenant. Thus the first `GET .../fleet` of a new
+tenant usually shows `desired_count: 1`.
+:::
 
 ## Execution-Agent Fleet
 
-When the server runs an execution-agent fleet, agents call a dedicated set of
-endpoints to register, heartbeat, and return results. These are consumed by the
-agents themselves, not by typical API clients. (For the tenant-facing
-limit/provision surface that decides how many agents a tenant runs, see
-[Tenant agent fleet](#tenant-agent-fleet) above.)
+When the server runs an agent fleet, the agents call these routes to register,
+send heartbeats and return results. Agents use them, not usual API clients.
+For the limit and provision routes that set how many agents a tenant runs, see
+[Tenant agent fleet](#tenant-agent-fleet).
 
 | Method | Path | Purpose |
 |--------|------|---------|
@@ -2412,235 +2538,215 @@ limit/provision surface that decides how many agents a tenant runs, see
 | `POST` | `/v1/agent/result` | An agent returns the outcome of a dispatched unit of work. |
 | `POST` | `/v1/agent/undecodable` | An agent says that it cannot decode a pushed work packet, by the packet's delivery row id. The dispatch of that packet fails at once. |
 | `GET`  | `/v1/agent/artifact/{digest}` | An agent fetches a content-addressed package artifact by digest. |
-| `GET`  | `/v1/agent/source/{digest}` | An agent fetches a content-addressed **source** bundle by digest (for build-on-agent flows). |
-| `GET`  | `/v1/agent/providers/{digest}` | An agent fetches a content-addressed **provider** bundle by digest. |
+| `GET`  | `/v1/agent/source/{digest}` | An agent fetches a content-addressed **source** archive by digest (for build-on-agent flows). |
+| `GET`  | `/v1/agent/providers/{digest}` | An agent fetches a content-addressed **provider** archive by digest. |
 | `GET`  | `/v1/agent/python-vendor/{digest}?platform=<arch>-<os>` | An agent fetches the dependencies the compiler vendored for a Python package and the agent's platform. `200` with the archive, `204` when the package has no set for the platform, `400` without `platform`, `404` for an unknown digest. |
 
-All of these require an authenticated key (any role); the roster/liveness
-handlers scope work to the caller's tenant.
+Each of these routes needs `agent.act`. Only a key of role `agent` holds it.
+The platform admin flag does not give it, so a platform admin key cannot act
+as an agent. The handlers limit the work to the tenant of the caller. Each
+`POST` route checks the `protocol_version` of the agent, and answers
+`400 protocol_version_mismatch` for a version that the server does not
+support.
 
-An agent belongs to the key that registered it. `POST /v1/agent/register`
-with an `agent_id` that another tenant or another key holds answers
-`409 agent_id_taken`; with no `agent_id` the server assigns a new one.
-A key with no tenant registers no agent: `403 agent_no_tenant`. `heartbeat`, `keys` and `result` answer `404 agent_not_registered` for an
-agent id that is not registered and `403 agent_access_denied` for an agent
-that another key holds. A result changes task state only when it comes from
-the agent the work packet is addressed to and carries the packet's
-`dispatch_id`; see
+An agent belongs to the key that registered it. A `POST /v1/agent/register`
+with an `agent_id` that another tenant or another key holds gets
+`409 agent_id_taken`. With no `agent_id`, the server gives a new one. A key
+with no tenant cannot register an agent: `403 agent_no_tenant`.
+
+`heartbeat`, `keys` and `result` answer `404 agent_not_registered` for an agent
+ID that is not registered. They answer `403 agent_access_denied` for an agent
+that another key holds. A result changes the task state only when it comes
+from the agent of the work packet, with the `dispatch_id` of the packet. See
 [who may act as an agent](../../explanation/service/execution-agent-fleet/#who-may-act-as-an-agent).
 
 `POST /v1/agent/undecodable` takes `agent_id`, `push_id` (the `id` of the
 push frame), `error` and an optional `agent_version`. The agent check is the
-one of `result`. The row must be addressed to that agent in its tenant: a row
-of another recipient or tenant and an unknown `push_id` both answer
-`404 delivery_row_not_found`, and a row that holds no work packet answers
-`400 not_a_work_packet`; none of them changes state. See
+same as for `result`. The row must be for that agent in its tenant:
+
+- A row of another recipient or tenant gets `404 delivery_row_not_found`.
+- An unknown `push_id` gets `404 delivery_row_not_found`.
+- A row that holds no work packet gets `400 not_a_work_packet`.
+
+None of these answers changes state. See
 [a packet the agent cannot decode](../../explanation/service/execution-agent-fleet/#a-packet-the-agent-cannot-decode).
 
 See [Execution-Agent Fleet](../../explanation/service/execution-agent-fleet/)
-for how the fleet coordinates, and [Deploy an Execution-Agent Fleet](../../how-to/service/deploy-an-execution-agent-fleet/) to run one.
+for how the fleet works, and [Deploy an Execution-Agent Fleet](../../how-to/service/deploy-an-execution-agent-fleet/) to run one.
 
 ## Admin & Operations
 
-Operator-facing read endpoints for observing the fleet and build pipeline.
-These are distinct from the agent-consumed `/v1/agent/*` endpoints above.
+Read routes for operators, to watch the fleet and the builds. They are
+different from the `/v1/agent/*` routes above, which agents use.
 
 ### GET /v1/agents
 
-The execution-agent roster: the agents currently registered with this server
-replica, with their advertised capacity and liveness. **Tenant-admin** — the
-handler filters the roster to the caller's own tenant; a god-mode (`is_admin`)
-key sees every tenant's agents.
+The agent roster: the live agents of the fleet, with the capacity that each
+one reports and its liveness. This route needs `agents.read`: the role
+`admin`, or a platform admin key. The handler gives an `admin` key of a
+tenant only the agents of its own tenant. A platform admin key gets the agents
+of all tenants.
 
-**Response:** `200 OK` — the list of registered agents.
+**Response:** `200 OK`: the `{items, total}` envelope of agents.
 
 **Errors:**
 
 | Status | `code` | Cause |
 |---|---|---|
-| `403` | `insufficient_permissions` | Caller lacks the `admin` role. |
+| `403` | `insufficient_permissions` | The role of the caller is not `admin`. |
 
 ### GET /v1/compiler/status
 
-Build-pipeline status from the compiler service (queue depth, recent build
-outcomes). **Platform-admin only** (god-mode `is_admin` key).
+The build status from the compiler (queue depth, recent build results). This
+route needs a platform admin key.
 
-**Response:** `200 OK` — the compiler / build-pipeline status.
+**Response:** `200 OK`: the build status of the compiler.
 
 **Errors:**
 
 | Status | `code` | Cause |
 |---|---|---|
-| `403` | `admin_required` | Caller is not an `is_admin` (god-mode) key. |
+| `403` | `admin_required` | The caller is not a platform admin key. |
 
 ## WebSocket Endpoints
 
-The API server also exposes WebSocket endpoints for real-time interaction with computation graphs and event delivery:
+The server also has WebSocket endpoints for computation graphs and event delivery:
 
-- **`/v1/ws/accumulator/{name}`** -- push events into a graph accumulator
-- **`/v1/ws/reactor/{name}`** -- send commands (force-fire, pause, resume) and query reactor state
-- **`/v1/ws/delivery/{recipient}`** -- subscribe to at-least-once outbox deliveries (how execution events reach `cloacinactl execution events --follow` and SDK subscribers)
+- **`/v1/ws/accumulator/{name}`**: push events into an accumulator. Needs `accumulators.inject`.
+- **`/v1/ws/reactor/{name}`**: send commands (fire, pause, resume) to a reactor and read its state. Needs `graphs.read` to connect.
+- **`/v1/ws/delivery/{recipient}`**: subscribe to the outbox deliveries, at least once. `cloacinactl execution events --follow` and the SDK subscribers get execution events through it.
 
-WebSocket connections authenticate via a single-use ticket obtained from `POST /v1/auth/ws-ticket`. See the [WebSocket Protocol](../websocket-protocol/) reference for connection details and message formats.
+A WebSocket connection authenticates with a Bearer API key, or with a
+single-use ticket from `POST /v1/auth/ws-ticket` in `?token=`. See
+[WebSocket Protocol](../websocket-protocol/) for the connection and the
+message formats.
 
-## Common Error Format
+## Unmatched routes
 
-All error responses use a consistent JSON format:
+A path that matches no route gets a JSON `404`:
 
 ```json
-{"error": "<human-readable message>"}
+{"error": "no route matches this request", "code": "not_found"}
 ```
 
-Unmatched routes return:
-
-```
-404 Not Found
-{"error": "not found"}
-```
+When the server includes the embedded web UI, a path outside the API prefixes
+gets the UI instead.
 
 ## Operational Caveats
 
-These are non-obvious failure modes and invariants surfaced from the
-implementation. Operators deploying cloacina-server should be aware of
-them.
+These are failure modes and rules of the server that are not easy to see.
+Know them before you deploy `cloacina-server`.
 
 ### Authentication cache
 
-- The auth cache is an LRU with **256 entries and a 30-second TTL**.
-  Key updates (rare) are not visible until the TTL expires.
-- A key revoke (`DELETE /v1/auth/keys/{id}`,
-  `DELETE /v1/tenants/{tenant_id}/keys/{key_id}`), a logout, a refresh and
-  a tenant delete send a revocation notice; every replica clears its
-  **entire** cache when it arrives, not just the revoked key. This makes
-  revocation take effect on each replica at once but causes a brief spike
-  in database validation queries as subsequent requests rewarm the cache.
-  A replica whose listener is down refuses the key within the 30-second
-  TTL.
+- The key cache is an LRU cache with **256 entries and a 30-second time to
+  live**. A change to a key (rare) shows only after the time to live.
+- These operations send a revocation notice: a key revoke
+  (`DELETE /v1/auth/keys/{id}`, `DELETE /v1/tenants/{tenant_id}/keys/{key_id}`),
+  a logout, a refresh and a tenant delete. When the notice arrives, each
+  replica clears its **full** cache, not only the revoked key.
+- Thus a revocation applies on each replica at once. The next requests fill
+  the cache again, so the database gets more key queries for a short time.
+- A replica whose notice listener is down refuses the key within the
+  30-second time to live.
 
 ### WebSocket tickets
 
-- Tickets issued by `POST /v1/auth/ws-ticket` are **single-use** with
-  a 60-second TTL. A client that holds a ticket but disconnects
-  without upgrading wastes the ticket; retries require a fresh ticket.
-- The `WsTicketStore` is bounded to **1024 unconsumed tickets**. If
-  capacity is reached, the ticket nearest to expiry is evicted.
-  Rapid `/v1/auth/ws-ticket` calls without consumption can exhaust
-  capacity; there is no backpressure signal, just silent eviction.
+- A ticket from `POST /v1/auth/ws-ticket` is **single use**, with a 60-second
+  time to live. If a client gets a ticket and does not upgrade, the ticket
+  expires. A retry needs a new ticket.
+- The server stores tickets in its database, so a ticket works on each server
+  replica. At each issue, the server deletes the expired tickets.
 
 ### Tenant database isolation
 
-The following caveats were **closed by the multi-tenant
-abstraction** (T-0579, T-0580, T-0581) — they are described here in
-their current resolved state. The earlier "isolation gap" framing has
-been removed.
-
-- **Per-tenant runner instances.** Each tenant has its own
-  `DefaultRunner` (with its own scheduler loop, executor pool, and
-  per-tenant DB pool), held in `TenantRunnerCache` from server start
-  until the tenant is deleted.
-  Workflow execution lands in the tenant's schema, not in `public`.
-- **Per-tenant trigger filtering.** `GET /v1/tenants/{id}/triggers`
-  routes through the tenant-scoped `Database` from
-  `TenantDatabaseCache`, so the underlying SQL hits
-  the tenant's `schedules` table, not a shared global table.
-- **Cache eviction on tenant delete**. The
-  `DELETE /v1/tenants/{name}` route runs the 4-step teardown
-  orchestration (revoke keys → evict runner cache → evict DB cache →
-  drop schema); both `TenantRunnerCache` and `TenantDatabaseCache`
-  are evicted as part of the teardown. **The "restart the server" workaround
-  is no longer required** — subsequent requests to a deleted tenant
-  return `404`, not stale-pool errors.
-- **Fail-closed `SET search_path`.** Per-tenant connection
-  acquisition sets `search_path` strictly to the
-  tenant's schema; a failed `SET search_path` is a hard, fail-closed
-  error rather than a silent fall-through to `public`. This closes
-  the cross-tenant data-leak risk that existed pre-I-0106.
+- **A runner for each tenant.** Each tenant has its own `DefaultRunner`, with
+  its own scheduler loop, executor pool and database pool. `TenantRunnerCache`
+  holds it from the server start until the tenant delete. A workflow
+  execution writes to the schema of the tenant, not to `public`.
+- **Triggers for each tenant.** `GET /v1/tenants/{tenant_id}/triggers` uses
+  the `Database` of the tenant from `TenantDatabaseCache`. Thus its SQL reads
+  the `schedules` table of the tenant, not a shared table.
+- **Cache eviction at a tenant delete.** `DELETE /v1/tenants/{schema_name}`
+  evicts the tenant from `TenantRunnerCache` and `TenantDatabaseCache` as
+  steps of its teardown. You do not need to restart the server.
+- **`SET search_path` fails closed.** A connection of a tenant sets
+  `search_path` to the schema of the tenant only. If `SET search_path` fails,
+  the connection fails. It does not fall back to `public`.
 
 ### Request handling
 
 - All routes share one body limit: the package upload limit
-  (`--max-package-bytes` / `CLOACINA_MAX_PACKAGE_BYTES`, 100 MiB by
-  default) plus 64 KiB for the multipart framing. Package uploads consume
-  this; there's no per-route override.
-- **No request timeout** is enforced by the server itself; rely on
-  OS / reverse-proxy timeouts. Long-running executions block the
-  handler thread; `/ready` may stall if computation graphs are
-  wedged.
-- **Database admin operations are synchronous.** Creating or deleting
-  tenants blocks the request handler. Large schemas or slow databases
-  can cause client timeouts; there is no async background-task path
-  for provisioning.
+  (`--max-package-bytes` or `CLOACINA_MAX_PACKAGE_BYTES`, 100 MiB by default)
+  plus 64 KiB for the multipart framing. No route has its own limit.
+- The server sets **no request timeout**. Use the timeouts of the operating
+  system or of a reverse proxy.
+- **Database admin operations are synchronous.** A tenant create or delete
+  blocks the request handler until it ends. Large schemas or a slow database
+  can cause client timeouts. Provisioning has no background path.
 
 ### Bootstrap key
 
-- At a start with no live platform admin key (unrevoked, unexpired,
-  `is_admin = true`) in the database, the server makes a platform
-  admin key (or uses `--bootstrap-key` / `CLOACINA_BOOTSTRAP_KEY` if
-  supplied) and writes the plaintext to `~/.cloacina/bootstrap-key`
-  with mode `0600`, over an older file. **The plaintext is never
-  logged.** Capture it from the file; there is no way to retrieve it
-  later.
-- While a live platform admin key exists, the bootstrap path is
-  skipped. Tenant keys do not count.
-- Rotate the bootstrap key with `POST /v1/auth/keys` and
-  `"platform_admin": true`, then revoke it. The server refuses to
-  revoke the last live platform admin key (`409`).
+- At a start with no live platform admin key in the database (not revoked,
+  not expired, `is_admin = true`), the server makes a platform admin key. If
+  you give `--bootstrap-key` or `CLOACINA_BOOTSTRAP_KEY`, it uses that value.
+- The server writes the plaintext to `~/.cloacina/bootstrap-key` with mode
+  `0600`, over an older file. **The server never logs the plaintext.** Read it
+  from the file. You cannot get it in another way later.
+- While a live platform admin key exists, the server does not make a bootstrap
+  key. Tenant keys do not count.
+- To rotate the bootstrap key, make a new key with `POST /v1/auth/keys` and
+  `"platform_admin": true`, then revoke the old key. The server does not
+  revoke the last live platform admin key (`409 last_platform_admin_key`).
 
 ### Signature verification
 
-- The signature of a package comes with the upload, as the `signature`
-  field of `POST /v1/tenants/{tenant_id}/workflows`. The server does
-  **not** sign packages, only verifies: the publisher signs with its
-  own private key (`cloacinactl package pack --sign`, `package publish
-  --sign`), and the private key is never sent.
-- When `--require-signatures` (or `CLOACINA_REQUIRE_SIGNATURES=true`)
-  is set, an upload with no `signature` field is refused with `403
-  signature_required`. Without it, an upload with no signature passes.
-  A signature that is sent is checked in both cases.
-- The signature is checked against the bytes of the same request. The
-  signer is looked up in the [trusted keys](#trusted-keys) of the
-  tenant in the path first, then in the trusted keys of the server-wide
-  org if `--verification-org-id` is set. The first list that holds the
-  key, live, decides. With no `--verification-org-id`, each tenant
-  trusts only its own keys.
-- A signer in neither list → `403 untrusted_signer`. A signer that a
-  list holds revoked and none holds live → `403 signer_revoked`. A
-  signature for other bytes → `403 package_tampered`. A signature that
-  does not verify → `403 invalid_signature`. A field that is no
-  detached signature → `400 malformed_signature`.
-- The signature of an accepted upload is stored in the tenant's schema
-  with the org whose key list held the signer. With
-  `--require-signatures`, each package is verified again when the
-  server loads it; a revoke of a key does not unload a loaded package.
-  See [Require signed packages](../../how-to/service/require-signed-packages/#how-a-package-is-checked-at-load).
+- The signature of a package comes with the upload, as the `signature` field
+  of `POST /v1/tenants/{tenant_id}/workflows`. The server does **not** sign
+  packages. It only verifies them. The publisher signs with its own private
+  key (`cloacinactl package pack --sign`, `package publish --sign`). The
+  private key never leaves the publisher.
+- If `--require-signatures` (or `CLOACINA_REQUIRE_SIGNATURES=true`) is set, the
+  server refuses an upload with no `signature` field with
+  `403 signature_required`. Without it, an upload with no signature passes.
+  In the two cases, the server checks a signature that the upload sends.
+- The server checks the signature against the bytes of the same request. It
+  looks for the signer in the [trusted keys](#trusted-keys) of the tenant in
+  the path first. Then, if `--verification-org-id` is set, it looks in the
+  trusted keys of that verification org. The first list that holds the key as
+  a live key decides. With no `--verification-org-id`, each tenant trusts
+  only its own keys.
+- The answers are:
+  - A signer in neither list: `403 untrusted_signer`.
+  - A signer that a list holds as revoked, and no list holds as live: `403 signer_revoked`.
+  - A signature for other bytes: `403 package_tampered`.
+  - A signature that does not verify: `403 invalid_signature`.
+  - A field that is not a detached signature: `400 malformed_signature`.
+- The server stores the signature of an accepted upload in the schema of the
+  tenant, with the org whose key list held the signer. With
+  `--require-signatures`, the server verifies each package again when it
+  loads the package. A revoke of a key does not unload a loaded package. See
+  [Require signed packages](../../how-to/service/require-signed-packages/#how-the-server-checks-a-package-at-load).
 
 ### Metrics endpoint
 
-- `/metrics` is **public** — no authentication is enforced. By default
-  it is on the API port, so every client that can reach the API can
-  read it. Operators who need to restrict access should set
-  `--metrics-bind` to move it to a separate address and limit who can
-  reach that address (a NetworkPolicy, a firewall rule, or a loopback
-  bind with a local scraper).
+- `/metrics` is **public**: it needs no key. By default it is on the API port,
+  so each client that can reach the API can read it.
+- To limit access, set `--metrics-bind` to move it to a separate address.
+  Then limit who can reach that address, for example with a NetworkPolicy, a
+  firewall rule, or a loopback address with a local scraper.
 
 ### Graph supervision
 
-- The graph scheduler restarts crashed accumulator/reactor tasks on
-  a **5-second supervision cadence**. If an accumulator crashes
-  outside the window, it stays dead until the next check. There is
-  no active health check or alerting; the only signal is the
-  `paused: true` field returned by `GET /v1/health/graphs/{name}`.
-
-### Unmatched routes
-
-- The fallback handler returns `{"error": "not found"}` as JSON, not
-  HTML. Clients that expect HTML error pages need to handle the JSON
-  shape.
+- Every 5 seconds, the graph scheduler restarts the accumulator and reactor
+  tasks that crashed. A task that crashes stays down until the next check.
+  See the `health` field of `GET /v1/health/graphs/{name}` for the state of a
+  graph.
 
 ## See Also
 
-- [CLI Reference](../cli/) — `cloacinactl server start` flags and bootstrap-key behavior.
-- [DatabaseAdmin API](../database-admin/) — tenant provisioning internals.
-- [Multi-Tenancy Architecture](../../explanation/service/multi-tenancy/) — schema isolation design.
-- [WebSocket Protocol](../websocket-protocol/) — real-time WebSocket endpoints and message formats.
-- [Reconciler Pipeline](../../explanation/service/reconciler-pipeline/) — how the server loads and unloads packaged workflows.
+- [CLI Reference](../cli/): the flags of `cloacinactl server start`, and the bootstrap key.
+- [DatabaseAdmin API](../database-admin/): how the server provisions a tenant.
+- [Multi-Tenancy Architecture](../../explanation/service/multi-tenancy/): the design of the schema isolation.
+- [WebSocket Protocol](../websocket-protocol/): the WebSocket endpoints and message formats.
+- [Reconciler Pipeline](../../explanation/service/reconciler-pipeline/): how the server loads and unloads packaged workflows.

@@ -7,39 +7,49 @@ sidebar:
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-In this tutorial you'll build a market maker that routes each market event to one of two outcomes: execute a trade or log a no-action audit record. A decision node examines market data and the runtime dispatches each case to its dedicated handler. Only one branch runs per graph invocation.
+In this tutorial, you build a market maker. It sends each market event to one of two results: it executes a trade, or it writes an audit record.
+A decision node examines the market data. Then the runtime dispatches each case to its handler.
+In each traversal of the graph, only one branch runs.
 
-Cloacina has full Rust/Python parity here. The difference is how the decision is expressed: Rust uses a routing **enum** (`DecisionOutcome::Trade(...)`) matched against the `=>` topology syntax, while Python uses a **tuple** (`("Trade", data)`) matched against the `"routes"` topology key. Both select exactly one downstream handler.
+Rust and Python both have this feature. They express the decision in different ways:
 
-## What you'll learn
+- Rust uses a routing **enum** (`DecisionOutcome::Trade(...)`) and the `=>` topology syntax.
+- Python uses a **tuple** (`("Trade", data)`) and the `"routes"` topology key.
 
-- The routing syntax in the topology declaration (`=>` in Rust, `"routes"` in Python)
-- Defining the dispatch type whose variants carry data for downstream nodes
-- Multiple terminal nodes — one per branch
-- How the runtime matches each variant and routes data accordingly
-- How input conditions determine which path executes
+In the two languages, the decision selects exactly one downstream handler.
+
+## What you learn
+
+- The routing syntax in the topology (`=>` in Rust, `"routes"` in Python)
+- How to define the dispatch type. Its variants hold data for the downstream nodes.
+- Many terminal nodes: one for each branch
+- How the runtime matches each variant and sends its data to the correct node
+- How the inputs select the path that runs
 
 ## Prerequisites
 
-- Completion of [Tutorial 12 — Full Multi-Source Pipeline](../12-full-pipeline/)
+- You completed [Tutorial 12 — A Graph with Many Sources](../12-full-pipeline/).
 
 ## The complete example
 
-The full source lives at [`examples/tutorials/computation-graphs/library/10-routing`](https://github.com/colliery-io/cloacina/tree/main/examples/tutorials/computation-graphs/library/10-routing).
+The full source is in [`examples/tutorials/computation-graphs/library/10-routing`](https://github.com/colliery-io/cloacina/tree/main/examples/tutorials/computation-graphs/library/10-routing).
+The Python source is `examples/tutorials/python/computation-graphs/11_routing.py`.
 
-To run it:
+To run the examples, use these commands from the root of the repository:
 
 ```bash
 angreal demos tutorials rust 10
+angreal demos tutorials python 11
 ```
 
-> The on-disk example keeps its original number (`10`); these tutorials were renumbered, so the command number won't match the tutorial number — that's expected.
+The example directories keep their old numbers. Thus the command numbers are not the same as the tutorial number.
 
 ---
 
 ## Step 1: Define boundary types
 
-You need a type for each branch of the routing decision. In Rust these are explicit structs; in Python the equivalent values are plain dicts, so there are no type declarations — the dict shapes are introduced inline with the nodes that produce and consume them.
+You need a type for each branch of the routing decision. In Rust, these are structs.
+In Python, the values are plain dicts, so you do not declare types. The nodes that make and use the dicts show their shapes.
 
 ```rust
 /// Input types from the two data sources
@@ -82,13 +92,15 @@ pub struct AuditRecord {
 }
 ```
 
-In Rust, each variant of the routing enum carries a different payload type. That payload is what the downstream branch node receives.
+In Rust, each variant of the routing enum holds a different payload type. The downstream node of the branch receives that payload.
 
 ---
 
 ## Step 2: Declare the routing graph
 
-A routing node declares its branches instead of a single linear successor. In Rust the `=>` syntax replaces the `->` arrow and maps each enum variant name to its downstream handler. In Python the node uses a `"routes"` dict instead of `"next"`, mapping variant names to handler nodes.
+A routing node declares its branches, not one next node.
+In Rust, the `=>` syntax replaces the `->` arrow. It maps the name of each enum variant to its downstream handler.
+In Python, the node has a `"routes"` dict, not `"next"`. The dict maps variant names to handler nodes.
 
 <Tabs>
 <TabItem label="Rust">
@@ -181,9 +193,7 @@ pub mod market_maker {
 import cloaca
 
 
-# Declare the reactor that fires the graph (CLOACI-I-0101 split — the
-# bundled `react={...}` kwarg was removed in favour of first-class
-# `@cloaca.reactor` classes).
+# Declare the reactor that fires the graph.
 @cloaca.reactor(
     name="market_maker_reactor",
     accumulators=["orderbook", "pricing"],
@@ -214,15 +224,21 @@ with cloaca.ComputationGraphBuilder(
 
 **How routing works:**
 
-When the decision returns the `Trade` case, the runtime extracts its payload (a `TradeSignal` struct in Rust, the payload dict in Python) and passes it to `signal_handler`. When it returns the `NoAction` case, the payload goes to `audit_logger`. The variant name must exactly match a route key. Only one branch executes per graph invocation.
+If the decision returns the `Trade` case, the runtime takes its payload and gives it to `signal_handler`.
+The payload is a `TradeSignal` struct in Rust, and a dict in Python.
+If the decision returns the `NoAction` case, the payload goes to `audit_logger`.
+The variant name must be the same as a route key. In each traversal, only one branch runs.
 
-In Rust the routing enum lives inside the module and does **not** need `Serialize/Deserialize` — it is created, matched, and discarded within the graph execution without ever being stored in the cache.
+In Rust, the routing enum is in the module. It does **not** need `Serialize/Deserialize`.
+The graph makes, matches and drops the value in one traversal, and the cache never keeps it.
 
 ---
 
 ## Step 3: The decision node returns a routed value
 
-The decision node selects a branch by returning a tagged value: in Rust a `DecisionOutcome` enum variant carrying a struct payload, in Python a two-element tuple of the variant name (a string) and a payload dict.
+The decision node selects a branch when it returns a tagged value.
+In Rust, the value is a `DecisionOutcome` enum variant with a struct payload.
+In Python, the value is a tuple of two items: the variant name (a string) and a payload dict.
 
 <Tabs>
 <TabItem label="Rust">
@@ -297,13 +313,16 @@ The decision node selects a branch by returning a tagged value: in Rust a `Decis
 </TabItem>
 </Tabs>
 
-The `Trade` case tells the runtime to send its payload to `signal_handler`; the `NoAction` case sends its payload to `audit_logger`. The variant name must exactly match a key in the routing declaration.
+The runtime sends the payload of the `Trade` case to `signal_handler`, and the payload of the `NoAction` case to `audit_logger`.
+The variant name must be the same as a key in the routing declaration.
 
 ---
 
 ## Step 4: The branch handler nodes
 
-Each handler receives the payload from the decision node as its sole argument — a borrowed struct in Rust (`&T`), the payload dict directly in Python. Only one handler runs per graph invocation.
+Each handler receives the payload of the decision node as its only argument.
+In Rust, the argument is a borrowed struct (`&T`). In Python, it is the payload dict.
+In each traversal, only one handler runs.
 
 <Tabs>
 <TabItem label="Rust">
@@ -350,15 +369,17 @@ Each handler receives the payload from the decision node as its sole argument �
 </TabItem>
 </Tabs>
 
-`signal_handler` receives the trade payload (`direction`, `price`, `confidence`) from the `Trade` branch. `audit_logger` receives the `reason` payload from the `NoAction` branch.
+`signal_handler` receives the trade payload (`direction`, `price`, `confidence`) from the `Trade` branch.
+`audit_logger` receives the `reason` payload from the `NoAction` branch.
 
 ---
 
-## Step 5: Inspect the branch output
+## Step 5: Read the branch output
 
-Because only one branch runs per execution, the result will contain either a trade confirmation or an audit record — never both.
+Only one branch runs in each traversal. Thus the result has a trade confirmation or an audit record, never both.
 
-In Rust, `GraphResult::Completed { outputs, .. }` carries type-erased outputs, so you `downcast_ref` for each possible terminal type and handle whichever is present:
+In Rust, the outputs in `GraphResult::Completed { outputs, .. }` have no static type.
+Use `downcast_ref` for each possible terminal type, and handle the type that is there:
 
 ```rust
 let graph_fn: CompiledGraphFn = Arc::new(move |cache: InputCache| {
@@ -381,13 +402,14 @@ let graph_fn: CompiledGraphFn = Arc::new(move |cache: InputCache| {
 });
 ```
 
-In Python the terminal handler's return dict is the result of `builder.execute()` directly — you simply read the dict, as shown in the scenarios below.
+In Python, the dict that the terminal handler returns is the result of `builder.execute()`. Read the dict, as the scenarios below show.
 
 ---
 
-## Step 6: The accumulator and reactor wiring (Rust)
+## Step 6: Connect the accumulators and the reactor (Rust)
 
-The wiring follows the same pattern as Tutorial 12 — two accumulators, one shared boundary channel. In Python this plumbing is handled by the reactor declaration and `builder.execute()`, so there is no separate wiring step.
+The connections are the same as in tutorial 12: two accumulators and one shared boundary channel.
+The Python tutorial calls `builder.execute()` directly, so it has no step 6.
 
 ```rust
 let (boundary_tx, boundary_rx) = tokio::sync::mpsc::channel(32);
@@ -428,33 +450,41 @@ let _pr = tokio::spawn(accumulator_runtime(
 
 ## Step 7: Five scenarios, two branches
 
-The same five scenarios exercise both branches. In Rust each event is pushed onto an accumulator channel and the graph fires as the event arrives; in Python each call to `builder.execute()` supplies the inputs directly and returns the chosen handler's dict.
+The same five scenarios use the two branches.
+In Rust, each event goes to an accumulator channel, and the graph fires when the event arrives.
+The reactor keeps the last value of each source in its cache, so a fire uses the cached value of the other source.
+In Python, each call to `builder.execute()` gives all the inputs and returns the dict of the selected handler.
 
 <Tabs>
 <TabItem label="Rust">
+The example waits 150 ms after each scenario, and 50 ms between the two events of scenarios 4 and 5.
+
 ```rust
 // 1. Pricing only — no order book → NoAction
 pr_tx.send(serialize(&PricingData { mid_price: 100.05 }).unwrap()).await.unwrap();
 // → [NO ACTION] no order book data
 
-// 2. Tight spread (0.10) + pricing confirms → Trade
+// 2. Tight spread (0.10), cached pricing 100.05 → Trade
 ob_tx.send(serialize(&OrderBookData { best_bid: 100.00, best_ask: 100.10 }).unwrap()).await.unwrap();
-// → [TRADE] BUY @ 100.05 (confidence: 0.9995)
+// → [TRADE] SELL @ 100.05 (confidence: 1.0000)
 
 // 3. Wide spread (1.00) → NoAction
 ob_tx.send(serialize(&OrderBookData { best_bid: 99.50, best_ask: 100.50 }).unwrap()).await.unwrap();
 // → [NO ACTION] spread too wide: 1.00
 
-// 4. Tight spread + divergent pricing → NoAction
+// 4. Tight spread (fires with cached pricing 100.05 → Trade),
+//    then divergent pricing → NoAction
 ob_tx.send(serialize(&OrderBookData { best_bid: 100.00, best_ask: 100.10 }).unwrap()).await.unwrap();
-// brief pause so it fires before pricing update...
 pr_tx.send(serialize(&PricingData { mid_price: 105.00 }).unwrap()).await.unwrap();
+// → [TRADE] SELL @ 100.05 (confidence: 1.0000)
 // → [NO ACTION] price divergence too high: 4.95
 
-// 5. Everything aligned → Trade
+// 5. New order book (fires with cached pricing 105.00 → NoAction),
+//    then aligned pricing → Trade
 ob_tx.send(serialize(&OrderBookData { best_bid: 102.00, best_ask: 102.08 }).unwrap()).await.unwrap();
 pr_tx.send(serialize(&PricingData { mid_price: 102.05 }).unwrap()).await.unwrap();
-// → [TRADE] BUY @ 102.04 (confidence: 0.9995)
+// → [NO ACTION] price divergence too high: 2.96
+// → [TRADE] BUY @ 102.04 (confidence: 0.9999)
 ```
 </TabItem>
 <TabItem label="Python">
@@ -468,7 +498,7 @@ result = builder.execute({
     "orderbook": {"best_bid": 100.00, "best_ask": 100.10},
     "pricing": {"mid_price": 100.05},
 })
-# → {"executed": True, "message": "BUY @ 100.05 (confidence: 0.9995)"}
+# → {"executed": True, "message": "SELL @ 100.05 (confidence: 1.0000)"}
 
 # 3. Wide spread (1.00) → NoAction
 result = builder.execute({
@@ -489,10 +519,13 @@ result = builder.execute({
     "orderbook": {"best_bid": 102.00, "best_ask": 102.08},
     "pricing": {"mid_price": 102.05},
 })
-# → {"executed": True, "message": "BUY @ 102.04 (confidence: 0.9995)"}
+# → {"executed": True, "message": "BUY @ 102.04 (confidence: 0.9999)"}
 ```
 </TabItem>
 </Tabs>
+
+In scenario 2, the mid price and the pricing are the same, so the confidence is 1.0000.
+The code selects `BUY` only if the pricing is more than the mid price. Thus the direction is `SELL`.
 
 ---
 
@@ -501,28 +534,35 @@ result = builder.execute({
 <Tabs>
 <TabItem label="Rust">
 ```
+=== Tutorial 10: Routing and Enum Dispatch ===
+
 Market maker running: decision engine with Trade/NoAction routing
 
 1. Push pricing only (no order book yet):
     [NO ACTION] no order book data
 
 2. Push tight order book (spread=0.10) + pricing confirms:
-    [TRADE] BUY @ 100.05 (confidence: 0.9995)
+    [TRADE] SELL @ 100.05 (confidence: 1.0000)
 
 3. Push wide order book (spread=1.00):
     [NO ACTION] spread too wide: 1.00
 
 4. Push tight order book but divergent pricing:
+    [TRADE] SELL @ 100.05 (confidence: 1.0000)
     [NO ACTION] price divergence too high: 4.95
 
 5. Push aligned data (tight spread + confirmed):
-    [TRADE] BUY @ 102.04 (confidence: 0.9995)
+    [NO ACTION] price divergence too high: 2.96
+    [TRADE] BUY @ 102.04 (confidence: 0.9999)
 
 Shutting down...
-Total fires: 6
+Total fires: 7
+
+=== Tutorial 10 Complete ===
 ```
 
-(Six fires because scenarios 4 and 5 each push two events — the graph fires after each one.)
+The graph fires seven times: one time for each of the seven events.
+Scenarios 4 and 5 each send two events, so each of them shows two results.
 </TabItem>
 <TabItem label="Python">
 ```
@@ -532,7 +572,7 @@ Total fires: 6
    Result: {'logged': True, 'reason': 'no order book data'}
 
 2. Tight spread (0.10) + confirmed pricing:
-   Result: {'executed': True, 'message': 'BUY @ 100.05 (confidence: 0.9995)'}
+   Result: {'executed': True, 'message': 'SELL @ 100.05 (confidence: 1.0000)'}
 
 3. Wide spread (1.00):
    Result: {'logged': True, 'reason': 'spread too wide: 1.00'}
@@ -541,7 +581,7 @@ Total fires: 6
    Result: {'logged': True, 'reason': 'price divergence: 4.95'}
 
 5. Aligned data (tight spread + confirmed):
-   Result: {'executed': True, 'message': 'BUY @ 102.04 (confidence: 0.9995)'}
+   Result: {'executed': True, 'message': 'BUY @ 102.04 (confidence: 0.9999)'}
 
 === Tutorial 11 Complete ===
 ```
@@ -564,15 +604,16 @@ Total fires: 6
 
 ## Summary
 
-You've implemented a routed computation graph:
+You implemented a computation graph with routing:
 
-- The routing syntax (`=>` in Rust, `"routes"` in Python) declares conditional dispatch
-- The dispatch value's variant names must match the route keys
-- Each variant carries the payload that its downstream node receives
-- Only one branch executes per graph invocation
-- In Rust you `downcast_ref` for each possible terminal type; in Python the terminal handler's return dict is the result of `execute()`
+- The routing syntax (`=>` in Rust, `"routes"` in Python) declares the branches.
+- The variant names of the dispatch value must be the same as the route keys.
+- Each variant holds the payload that its downstream node receives.
+- In each traversal, only one branch runs.
+- In Rust, use `downcast_ref` for each possible terminal type. In Python, the dict that the terminal handler returns is the result of `execute()`.
 
-This completes the computation graph tutorial track. You've gone from a single-path graph all the way to a fully event-driven, multi-source, routed pipeline in both languages.
+This is the last computation graph tutorial. You started with a graph that has one path.
+You finished with a graph that events fire, with many sources and with routing, in the two languages.
 
 ## Next
 

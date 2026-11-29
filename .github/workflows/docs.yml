@@ -43,6 +43,11 @@ jobs:
         working-directory: docs
     steps:
       - uses: actions/checkout@v7
+      # The Simplified Technical English check (CLOACINA-D-0020): no page
+      # gets more findings than docs/ste-baseline.json.
+      - name: STE check
+        working-directory: .
+        run: python3 .angreal/ste_check.py
       - name: Install plissken
         working-directory: .
         run: |

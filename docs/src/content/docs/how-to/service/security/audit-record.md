@@ -6,15 +6,11 @@ sidebar:
   label: "Audit Record"
 ---
 
-The server keeps a durable record of control-plane actions: who did what, when,
-in which tenant. Each action writes one row to the `audit_events` table after
-it succeeds. The structured `tracing` audit events (package signing, tenant
-teardown steps) are still emitted; the table is next to them, not in place of
-them.
+The server keeps a durable record of the actions on the server: who did what, when, and in which tenant. Each action writes one row to the `audit_events` table after it succeeds. The server also continues to send the structured `tracing` audit events (package signing, tenant removal steps). The table does not replace them.
 
 ## Read it
 
-With `cloacinactl` (the profile's key must be a tenant admin):
+With `cloacinactl`, the key of the profile must be a tenant admin key:
 
 ```bash
 # The tenant of the profile, newest first
@@ -22,12 +18,22 @@ cloacinactl audit list
 
 # Filters
 cloacinactl audit list --action package.upload
-cloacinactl audit list --actor robin-laptop --since 2026-11-01T00:00:00Z
+cloacinactl audit list --actor robin-laptop --since 2026-11-01T00:00:00Z --until 2026-11-08T00:00:00Z
 cloacinactl audit list --limit 100 --cursor 4211
 
-# Every tenant and platform actions (platform admin key)
+# Each tenant and the platform actions (platform admin key)
 cloacinactl audit list --all-tenants
 ```
+
+| Flag | Meaning |
+|---|---|
+| `--all-tenants` | Read each tenant and the platform actions. Needs a platform admin key. |
+| `--action ACTION` | Only the rows with this action, for example `package.upload`. |
+| `--actor ACTOR` | Only the rows whose key ID, key name or identity is equal to this value. |
+| `--since TIME` | Only the rows at or after this RFC 3339 time. |
+| `--until TIME` | Only the rows before this RFC 3339 time. |
+| `--limit N` | The maximum number of rows. Default 50. The server gives a maximum of 200. |
+| `--cursor ID` | Read the rows that are older than this row ID (the cursor of the page before). |
 
 Over HTTP:
 
@@ -36,13 +42,12 @@ curl -H "Authorization: Bearer $KEY" \
   "https://cloacina.example/v1/tenants/acme/audit?action=workflow.run&limit=20"
 ```
 
-See [Audit](../../../../reference/http-api/#audit) in the HTTP API reference for
-the query fields and the response.
+For the query fields and the response, see [Audit](../../../../reference/http-api/#audit) in the HTTP API reference.
 
 | Who | Route | Sees |
 |---|---|---|
-| Tenant admin | `GET /v1/tenants/{tenant_id}/audit` | The rows of its own tenant |
-| Platform admin | `GET /v1/audit` | Every row; `?tenant=` narrows to one tenant |
+| Tenant admin | `GET /v1/tenants/{tenant_id}/audit` | The rows of its tenant |
+| Platform admin | `GET /v1/audit` | Each row. `?tenant=` shows the rows of one tenant. |
 
 A `read` or `write` key cannot read the audit record.
 
@@ -50,20 +55,19 @@ A `read` or `write` key cannot read the audit record.
 
 | Field | Meaning |
 |---|---|
-| `id` | Row id. Larger is newer. Also the paging cursor. |
-| `created_at` | When the row was written (RFC 3339, UTC). |
-| `tenant_id` | The tenant the action applied to. `null` for a platform action with no tenant (a global key revoke, a denied platform route). |
-| `actor_key_id` | UUID of the API key that made the request; `server` on a row the server writes itself (a refused secret). |
-| `actor_key_name` | Name of that key; `server` on a row the server writes itself. |
-| `actor_identity` | Who the key was minted for at login: `oidc:<issuer>:<sub>` or `local:<account_id>`. `null` for a manually created key. |
+| `id` | Row ID. A larger ID is newer. It is also the cursor for pages. |
+| `created_at` | The time that the server wrote the row (RFC 3339, UTC). |
+| `tenant_id` | The tenant of the action. `null` for a platform action with no tenant (a global key revoke, a denied platform route). |
+| `actor_key_id` | The UUID of the API key that made the request. `server` on a row that the server writes itself (a refused secret). |
+| `actor_key_name` | The name of that key. `server` on a row that the server writes itself. |
+| `actor_identity` | The person that the server made the key for at login: `oidc:<issuer>:<sub>` or `local:<account_id>`. `null` for a key that a person made by hand. |
 | `action` | One of the fixed strings below. |
-| `target_kind` | What the action applied to: `package`, `workflow`, `trigger`, `instance`, `key`, `tenant`, `secret`, `trusted_key`, `fleet`, `limit`, `pool`, `account`. |
-| `target` | Name or id of the target. `null` on a `denied` row. |
-| `outcome` | `ok`, or `denied` when authorization refused the request. |
+| `target_kind` | The kind of object of the action: `package`, `workflow`, `trigger`, `instance`, `backfill`, `key`, `tenant`, `secret`, `trusted_key`, `fleet`, `limit`, `pool`, `account`, `reactor`, `accumulator`, `agent`, `session`. |
+| `target` | The name or ID of the target. `null` on a `denied` row. |
+| `outcome` | `ok`, or `denied` when the authorization refused the request. |
 | `detail` | A small JSON object with facts of the action. |
 
-The record never holds a secret value, an API key, a password, a request body
-or an execution context. A secret action records the secret's name only.
+The record never holds a secret value, an API key, a password, a request body or an execution context. A secret action records only the name of the secret.
 
 ## Actions
 
@@ -104,32 +108,33 @@ or an execution context. A secret action records the secret's name only.
 | `account.create` | `POST /v1/tenants/{t}/accounts` | account id | `username`, `role` |
 | `account.disable` | `DELETE /v1/tenants/{t}/accounts/{id}` | account id | — |
 | `account.password_reset` | `POST /v1/tenants/{t}/accounts/{id}/password` | account id | — |
+| `reactor.fire` | `POST /v1/health/reactors/{name}/fire`, and a fire command on `/v1/ws/reactor/{name}` | reactor name | |
+| `reactor.pause` | a pause command on `/v1/ws/reactor/{name}` | reactor name | |
+| `reactor.resume` | a resume command on `/v1/ws/reactor/{name}` | reactor name | |
+| `accumulator.inject` | `POST /v1/health/accumulators/{name}/inject` | accumulator name | |
+| `accumulator.connect` | `GET /v1/ws/accumulator/{name}` (the WebSocket connect) | accumulator name | |
+| `agent.register` | `POST /v1/agent/register` | | |
+| `agent.keys` | `POST /v1/agent/keys` | | |
+| `auth.login` | `POST /v1/auth/local/login`, `GET /v1/auth/callback` | the username, or the OIDC subject | `via` (`local` or `oidc`), `role` |
+| `auth.logout` | `POST /v1/auth/logout` | | |
 
-A `trigger.fire` row is written when at least one workflow started. A
-`package.delete` row is written for each delete that returns `200`, and that
-route returns `200` also when no such package existed. An upload of content
-that is already registered returns the existing package id and writes a new
-`package.upload` row.
+The server writes an `auth.login` row with the key that the login made as the actor.
+
+The server writes a `trigger.fire` row when at least one workflow started. It writes a `package.delete` row for each delete that returns `200`. That route also returns `200` when no such package existed. An upload of content that is already registered returns the ID of the package that exists, and writes a new `package.upload` row.
 
 ### Refused secrets
 
-A task reads only the secrets its package declares. When the server refuses a
-secret to a task, it writes a row with no route behind it:
+A task reads only the secrets that its package declares. When the server refuses a secret to a task, it writes a row with no route:
 
 | Action | `actor_key_id`, `actor_key_name` | `target_kind`, `target` | `outcome` | `detail` |
 |---|---|---|---|---|
 | `secret.refused` | `server` | `secret`, the secret name | `denied` | `package`, `version`, `task`, `workflow_execution_id`, `task_execution_id`, `path` (`fleet`: not sent to an agent; `in_process`: refused in the server process), `reason` |
 
-The row names the secret, never its value. A name a task asks for on an agent,
-and that the work packet does not carry, is refused by the agent; that refusal
-is in the task's error and the agent's log, not in the audit record.
+The row names the secret, never its value. A task on an agent can ask for a name that the work packet does not have. The agent refuses that name. The refusal is in the error of the task and in the log of the agent, not in the audit record.
 
 ### Packages refused after a revoke
 
-With `--require-signatures`, a package whose only valid signature was by a
-trusted key that is then revoked is unloaded on every replica, and that version
-is refused (see [Package signing](../package-signing/#manage-a-tenants-trusted-keys-on-a-server)).
-One row records it, written by the replica that refused the version:
+With `--require-signatures`, a tenant can revoke a trusted key. If that key made the only valid signature of a package, each replica unloads the package, and the server refuses that version (see [Package signing](../package-signing/#manage-a-tenants-trusted-keys-on-a-server)). The replica that refused the version writes one row:
 
 | Action | `actor_key_id`, `actor_key_name` | `target_kind`, `target` | `outcome` | `detail` |
 |---|---|---|---|---|
@@ -137,10 +142,7 @@ One row records it, written by the replica that refused the version:
 
 ### Held priorities
 
-A run of a package or a schedule whose given priority changed since its last
-run writes a row with no route behind it (CLOACINA-T-1123). It is written
-once for each change, by the run start that changed the stored value, on any
-server:
+The given priority of a package or a schedule can change after its last execution. Then the next execution writes a row with no route. The server writes it one time for each change, at the execution start that changed the stored value, on any server:
 
 | Action | `actor_key_id`, `actor_key_name` | `actor_identity` | `target_kind`, `target` | `outcome` | `detail` |
 |---|---|---|---|---|---|
@@ -148,56 +150,37 @@ server:
 
 ### Denied requests
 
-When authorization refuses a request on one of the routes above (wrong tenant,
-role too low, platform admin required), the server writes a row with the same
-`action`, `outcome` `denied`, no `target`, and a `detail` with the `reason`
-(`tenant_access_denied`, `insufficient_role`, `platform_admin_required`) and
-the URL `path`. `tenant_id` is the tenant named in the path, so a tenant admin
-sees attempts on its tenant.
+The authorization can refuse a request on one of the routes above: a wrong tenant, a role that is too low, or a route for platform admins only. Then the server writes a row with these values:
 
-Not recorded: a denied read, a request with no valid key (`401`), and a request
-that passed authorization and then failed (`404`, `409`, `500`).
+- the same `action`,
+- `outcome` `denied`,
+- no `target`,
+- a `detail` with the `reason` (`tenant_access_denied`, `insufficient_role`, `platform_admin_required`) and the URL `path`.
+
+`tenant_id` is the tenant in the path. So a tenant admin sees the attempts on its tenant.
+
+The server does not record these requests: a denied read, a request with no valid key (`401`), and a request that passed the authorization and then failed (`404`, `409`, `500`).
 
 ## Who uploaded a package
 
-`GET /v1/tenants/{t}/workflows` and `GET /v1/tenants/{t}/workflows/{name}`
-return `uploaded_by`: the `actor_identity` of the first `package.upload` row of
-that package, or the key name when the key has no identity. It is read from the
-audit record, not stored on the package. It is `null` for a package uploaded
-before the audit record existed.
+`GET /v1/tenants/{t}/workflows` and `GET /v1/tenants/{t}/workflows/{name}` return `uploaded_by`. Its value is the `actor_identity` of the first `package.upload` row of that package. If the key has no identity, the value is the key name. The server reads it from the audit record, and does not keep it on the package. It is `null` for a package that a client uploaded before the audit record existed.
 
-## Where the rows live
+## Where the rows are
 
-`audit_events` is in the admin schema (`public`) and has a tenant column, like
-`api_keys`. It is not in each tenant's schema, for three reasons:
+`audit_events` is in the admin schema (`public`), and has a tenant column, like `api_keys`. It is not in the schema of each tenant, for three reasons:
 
-- Deleting a tenant drops its schema. The tenant's audit rows, and the row of
-  the delete itself, must outlive it.
+- A tenant delete drops the schema of the tenant. The audit rows of the tenant, and the row of the delete, must stay after the delete.
 - Platform actions (a tenant create, a global key) have no tenant schema.
-- The platform admin reads one table, not one per tenant.
+- The platform admin reads one table, not one table for each tenant.
 
-So the rows of a deleted tenant stay readable by the platform admin with
-`GET /v1/audit?tenant=<name>`.
+So the platform admin can read the rows of a deleted tenant with `GET /v1/audit?tenant=<name>`.
 
-A tenant is its name, so a tenant made again with a removed name would find
-the old rows under its name. The delete writes one row `tenant.removed`
-(`tenant_id` the name, actor `tenant-removal`) in the transaction that drops the
-schema, and `GET /v1/tenants/{t}/audit` and `uploaded_by` read only the rows
-after the newest `tenant.removed` of the tenant. The `tenant.delete` row of the
-route has no tenant (a platform row), so it is in `GET /v1/audit` only.
-(CLOACINA-T-1095)
+The name of a tenant identifies it. So a new tenant with the name of a removed tenant can find the old rows. To prevent this, the delete writes one `tenant.removed` row in the transaction that drops the schema. The `tenant_id` of the row is the name, and the actor is `tenant-removal`. `GET /v1/tenants/{t}/audit` and `uploaded_by` read only the rows after the newest `tenant.removed` row of the tenant. The `tenant.delete` row of the route has no tenant (it is a platform row), so only `GET /v1/audit` shows it.
 
 ## Failed writes
 
-An audit row is written after the action. If the write fails, the request still
-succeeds: the server logs a warning and counts it in
-`cloacina_audit_write_errors_total`. Alert on any increase of that counter:
-each one is an action with no audit row.
+The server writes an audit row after the action. If the write fails, the request continues to succeed. The server logs a warning, and counts the failure in `cloacina_audit_write_errors_total`. Set an alert on each increase of that counter: each increase is an action with no audit row.
 
 ## Retention
 
-Audit rows are not deleted. The
-[run history retention job](../../production-deployment/#run-history-retention)
-does not know about `audit_events` yet: `--run-history-retention-days` has no
-effect on it, and rows are kept until that job learns about them. Plan disk for
-it: one row per action above, a few hundred bytes each.
+The server does not delete audit rows. The [run history retention job](../../production-deployment/#run-history-retention) does not read `audit_events`, and `--run-history-retention-days` has no effect on it. The server keeps the rows permanently. Plan the disk space: one row for each action above, each of a few hundred bytes.

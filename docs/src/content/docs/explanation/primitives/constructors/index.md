@@ -34,14 +34,20 @@ to operate:
    member with `constructor!(from = "...", constructor = "...")` /
    `cloaca.constructor(...)`.
 3. **Build**: the compiler discovers the reference, resolves the provider from
-   the dependency graph, builds it to a `wasm32-wasip2` component, and **bundles
+   the dependency graph, builds it to a `wasm32-wasip2` component, and **packs
    it into the workflow package** — the deployed artifact is hermetic.
-4. **Run**: the server (or an execution agent — fleet dispatch is transparent)
-   unpacks the bundled provider at load, resolves the member, binds the
+4. **Run**: the server (or an agent — fleet dispatch is transparent)
+   unpacks the packed provider at load, resolves the member, binds the
    consumer's config, and executes it inside a WASI sandbox scoped exactly to
    the consumer's grants.
+
+Two providers are published to crates.io from `providers/`:
+`cloacina-provider-fs` (a WASM task suite, `read_file` and `write_file`) and
+`cloacina-provider-kafka` (a native stream-accumulator suite). Reference
+providers for the other kinds (a trigger, `cloacina-provider-sensor`; an
+accumulator, `cloacina-provider-extract`; a reactor, `cloacina-provider-quorum`)
+are in `examples/constructor-contract/`.
 
 - [Author a Constructor Provider](../../../how-to/constructors/author-a-provider/)
 - [Consume a Constructor Provider](../../../how-to/constructors/consume-a-provider/)
 - [Capability Grants](grants/)
-- [Seed Providers](seed-providers/)

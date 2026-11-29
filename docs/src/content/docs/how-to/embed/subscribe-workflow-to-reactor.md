@@ -1,162 +1,184 @@
 ---
 title: "Subscribe a workflow to a reactor"
-description: "Wire a workflow trigger to a reactor's firings via the DB-backed subscription fan-out (CLOACI-I-0100). Durable, at-least-once, optionally filtered with CEL."
+description: "Start a workflow on each firing of a reactor through a subscription in the database. Durable, at-least-once, with an optional CEL filter."
 sidebar:
   order: 18
 ---
 
-This recipe wires a **workflow** to fire whenever a named **reactor** (a computation-graph reactor) fires. The wire is the DB-backed subscription fan-out shipped in CLOACI-I-0100 — durable across restarts, at-least-once delivery, optionally filtered by a CEL predicate (CLOACI-T-0602).
+This recipe starts a **workflow** each time a named **reactor** fires. The connection is a subscription that the runner keeps in the database. The subscription stays after a restart. The runner delivers each firing at least once. A CEL (Common Expression Language) predicate can filter the firings.
 
-Use this when the workflow needs to run as a reaction to upstream event-driven activity that's already being correlated by a reactor, and where durability matters (the subscription survives server restart and any subscriber-side outage).
+Use a subscription when a reactor already correlates the upstream events, and the workflow must run when the reactor fires. Use it also when durability is important.
 
 ## Background
 
-Per CLOACI-S-0011 (post-2026-04-24 topology amendment), a **reactor** is a standalone publisher of firing events. Multiple subscribers can attach to one reactor: any number of computation graphs (in-process fast path) and any number of workflow triggers (this recipe — durable path) can declare the reactor as their upstream.
-
-The two paths coexist:
+A **reactor** publishes firings. It does not know its subscribers. Each subscriber names the reactor that it uses. More than one subscriber can use one reactor:
 
 | Path | Mechanism | Use when |
 |---|---|---|
-| **In-process fast path** | `#[computation_graph(trigger = reactor("name"))]` | The downstream is a CG and you want minimum-latency firing. |
-| **DB-backed subscription** (this recipe) | `#[trigger(upstream = reactor("name"))]` on a workflow | The downstream is a workflow and you want durability. |
+| **In-process path** | `#[computation_graph(trigger = reactor("name"))]` | The subscriber is a computation graph, and you want the lowest latency. |
+| **Subscription in the database** (this recipe) | `runner.subscribe_workflow_to_reactor(...)` | The subscriber is a workflow, and you want durability. |
 
-Both paths are dispatched off the same reactor firing — the in-process fast path fires synchronously inside the reactor's loop; the DB path writes a row into `reactor_firings` and a separate poll loop dispatches the workflow subscribers. The reactor itself doesn't know who its subscribers are; subscribers declare the reactor as their upstream by name. This is the **upstream-declaration pattern**.
+The in-process path runs the graph inside the loop of the reactor. For the database path, the reactor writes one row to `reactor_firings` for each firing. A poll loop of the runner reads these rows and starts the subscribed workflows.
 
-For the conceptual rationale — why DB-backed, what at-least-once means, how it composes with the in-process path — see [Subscription fan-out](../../../explanation/engine/subscription-fan-out/).
+A reactor writes rows to `reactor_firings` only if it has a database and a tenant. A reactor that `cloacina-server` hosts has both. A graph that you start with `EmbeddedGraph::spawn` has no database, and its reactor writes no rows.
+
+[Subscription fan-out](../../../explanation/engine/subscription-fan-out/) gives the design: why the database, what at-least-once means, and how the two paths work together.
 
 ## Prerequisites
 
-- A reactor exists somewhere in your deployment (declared in a packaged or embedded `#[reactor(...)]`). You'll reference it by string name.
-- A workflow you want to fire on the reactor's firings.
-- The reactor must be loaded by the time the workflow trigger registers — the subscription registers eagerly and will error if the reactor name doesn't resolve at startup. (For cross-package deployments, package load order matters; see [reactor-lifecycle](../../../explanation/engine/reactor-lifecycle/).)
+- The name of a reactor, from a `#[reactor(...)]` declaration.
+- A workflow to start on the firings of the reactor.
+- A `DefaultRunner` on the database that receives the firings of the reactor.
+
+`subscribe_workflow_to_reactor` does not check that the reactor or the workflow exists. If the name is wrong, the subscription never fires.
 
 ## Steps
 
-### 1. Declare the trigger with `upstream = reactor("name")`
+### 1. Declare the workflow
 
 ```rust
-use cloacina::{trigger, workflow, task, Context, TaskError};
-use serde_json::Value;
+use cloacina::{task, workflow, Context, TaskError};
 
-#[trigger(
-    name = "price_signal_workflow_trigger",
-    upstream = reactor("pricing_pipeline_reactor"),
-)]
-pub struct PriceSignalTrigger;
-
-#[task]
-pub async fn process_signal(ctx: &mut Context<Value>) -> Result<(), TaskError> {
-    // The reactor's firing payload is injected into the task context
-    // as the `reactor_payload` key. Extract whatever you need:
-    let payload = ctx.get("reactor_payload").cloned();
-    // ... do work ...
-    Ok(())
-}
-
-#[workflow(
-    name = "price_signal_processing",
-    triggers = [PriceSignalTrigger],
-)]
+#[workflow(name = "price_signal_processing")]
 pub mod price_signal_processing {
-    pub use super::process_signal;
+    use super::*;
+
+    #[task]
+    pub async fn process_signal(ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
+        // Each source of the firing is a top-level context key.
+        let quote = ctx.get("quote").cloned();
+        let reactor = ctx.get("reactor_name").cloned();
+        // ... do work ...
+        Ok(())
+    }
 }
 ```
 
-The `upstream = reactor("pricing_pipeline_reactor")` clause registers the workflow's trigger as a DB-backed subscriber of the named reactor. The reactor itself needs no modification — it just fires; the subscription writes a row per firing.
+The runner gives the workflow a context with these keys:
 
-### 2. (Optional) Add a CEL predicate filter (T-0602)
+| Key | Value |
+|---|---|
+| one key for each source | The boundary of that source in the firing. If the bytes are JSON, the value is the JSON value. If not, the value is a hex string. |
+| `reactor_name` | The name of the reactor. |
+| `reactor_firing_id` | The ID of the firing. |
+| `reactor_fired_at` | The time of the firing, in RFC 3339 format. |
 
-To fire the workflow only on a subset of reactor firings, register the subscription with a CEL predicate:
+### 2. Subscribe the workflow
+
+Call `subscribe_workflow_to_reactor` on the runner:
 
 ```rust
-// Programmatic registration (alternative to the macro-only form above)
-// when you need a filter predicate.
 runner.subscribe_workflow_to_reactor(
-    "pricing_pipeline_reactor",        // reactor name
-    "price_signal_processing",         // workflow name
-    None,                              // tenant (None = "public")
-    Some("payload.value > 100"),       // CEL predicate (None = fire every time)
+    "pricing_reactor",           // reactor name
+    "price_signal_processing",   // workflow name
+    None,                        // tenant (None = "public")
+    None,                        // CEL predicate (None = fire every time)
 ).await?;
 ```
 
-The call is idempotent: subscribing twice with the same `(reactor, workflow, tenant)` upserts, and the later call's predicate replaces the earlier one's.
+In Python, use the same method. The predicate is the keyword argument `when`:
 
-CEL variables available to the predicate:
-
-- `payload` — the reactor firing's payload (a JSON object).
-- `reactor` — metadata about the firing reactor (name, etc.).
-- `tenant` — the tenant the firing is scoped to.
-
-CEL predicates are **validated at subscribe time** — a malformed predicate, or one that references a variable outside the three above (a typo'd `tennant`, say), errors at registration rather than silently never matching on every firing.
-
-Evaluation is **fail-closed**: a predicate that errors at firing time never dispatches the workflow. It does not, however, discard the firing (CLOACI-T-0922):
-
-- The predicate returns `false` → the firing is skipped and the watermark advances. It was seen and consciously filtered out.
-- The predicate **errors** → the watermark is **held** and the firing is retried on the next poll tick. Each failure increments `cloacina_reactor_predicate_errors_total{reactor}` and logs at `warn` with the subscription id, firing id, and the expression.
-- After 5 consecutive failures on the same firing, that firing is **dead-lettered**: the subscription is marked degraded (`predicate_degraded`, with `last_predicate_error`, `last_predicate_error_at`, and `predicate_error_firing_id` recording what was dropped), `cloacina_reactor_predicate_dead_letters_total{reactor}` increments, and the watermark advances so one poison firing cannot wedge the subscription. The degraded marker clears on the next successful evaluation; the `last_predicate_error*` fields persist as history.
-
-Those fields are on the `reactor_trigger_subscriptions` row and are returned by `list_reactor_subscriptions`. See `examples/features/computation-graphs/filtered-reactor` for a runnable worked example.
-
-### 3. Verify the subscription is registered
-
-```sh
-cloacinactl --profile prod trigger list --tenant my-tenant | grep price_signal
+```python
+runner.subscribe_workflow_to_reactor("pricing_reactor", "price_signal_processing")
 ```
 
-The trigger should appear with `upstream = reactor("pricing_pipeline_reactor")` in its metadata.
+The call is idempotent. A second call with the same reactor, workflow and tenant updates the subscription. The predicate of the later call replaces the earlier predicate.
 
-### 4. Verify the firing path end-to-end
+To remove a subscription, call `unsubscribe_workflow_from_reactor(reactor, workflow, tenant)`. It returns `true` if it deleted a subscription.
 
-Cause a reactor firing (push a boundary event, or use the WebSocket force-fire path per `/v1/ws/reactor/{name}` with `{"type":"ForceFire"}`), then check the workflow execution log:
+### 3. (Optional) Add a CEL predicate
 
-```sh
-cloacinactl --profile prod execution list --tenant my-tenant --workflow price_signal_processing
+To start the workflow only for some firings, give a CEL predicate:
+
+```rust
+runner.subscribe_workflow_to_reactor(
+    "pricing_reactor",
+    "price_signal_processing",
+    None,
+    Some("payload.quote.price > 100"),
+).await?;
 ```
 
-You should see one workflow execution per reactor firing (or per firing that passed the CEL filter, if you set one).
+```python
+runner.subscribe_workflow_to_reactor(
+    "pricing_reactor", "price_signal_processing",
+    when="payload.quote.price > 100",
+)
+```
 
-## Configuration knobs
+The predicate can use these variables:
 
-Per-runner knobs that govern subscription dispatch:
+- `payload`: a map with one key for each source of the firing.
+- `reactor`: the name of the reactor, as a string.
+- `tenant`: the tenant of the subscription, as a string.
 
-| Knob | Default | Notes |
+The runner **validates the predicate when you subscribe**. If the CEL is not valid, or it uses a different variable (for example `tennant`), the call returns an error. The runner writes nothing to the database.
+
+The runner does not start the workflow if the predicate fails. This is fail-closed. But the runner does not discard the firing:
+
+- If the predicate returns `false`, the runner skips the firing and moves the watermark forward.
+- If the predicate **fails**, the runner **holds** the watermark and tries the firing again at the next poll. Each failure increments `cloacina_reactor_predicate_errors_total{reactor}`. The runner logs a warning with the subscription ID, the firing ID and the expression.
+- After 5 failures in sequence on the same firing, the runner **dead-letters** the firing. It marks the subscription as degraded and increments `cloacina_reactor_predicate_dead_letters_total{reactor}`. Then it moves the watermark forward, so one bad firing cannot stop the subscription.
+
+A degraded subscription has `predicate_degraded` set. `last_predicate_error`, `last_predicate_error_at` and `predicate_error_firing_id` record the dropped firing. The next successful evaluation clears the degraded marker. The `last_predicate_error*` fields stay as history.
+
+These fields are on the `reactor_trigger_subscriptions` row. `list_reactor_subscriptions` returns them. The example `examples/features/computation-graphs/filtered-reactor` shows a complete filtered subscription.
+
+### 4. Make sure that the subscription exists
+
+```rust
+let subs = runner.list_reactor_subscriptions(None).await?;
+```
+
+The list has one entry for each subscription of the tenant. `last_seen_fired_at` is the watermark. It moves forward when the runner processes a firing.
+
+### 5. Test the path from end to end
+
+Make the reactor fire. Send a boundary event to its accumulator. Or, on `cloacina-server`, fire the reactor by hand:
+
+- `POST /v1/health/reactors/{name}/fire`
+- Or send `{"command":"force_fire"}` on the WebSocket `/v1/ws/reactor/{name}`
+
+Then look at the executions of the workflow. Each firing starts one execution. With a CEL predicate, only the firings that pass the predicate start an execution.
+
+## Fixed values
+
+The runner uses these values for the subscription poll loop:
+
+| Value | Setting | Notes |
 |---|---|---|
-| `reactor_poll_interval` | `1s` | How often the subscription poll loop runs. Lower = lower fire-to-dispatch latency, more DB load. |
-| `reactor_poll_batch_limit` | `100` | Max firings dispatched per poll tick. Bound on burst dispatch. |
-| `reactor_firings_prune_interval` | `1h` | How often the durable event log is pruned. |
-| `reactor_firings_retention` | `7days` | Retention window for `reactor_firings` rows. Past this, dispatched firings are GC'd. Increase for longer audit windows. |
+| Poll interval | `trigger_base_poll_interval` of `DefaultRunnerConfig`, default 1 s | A shorter interval gives a lower latency and more load on the database. |
+| Batch limit | 100 | The maximum number of firings for each subscription in one poll. You cannot change it on `DefaultRunnerConfig`. |
+| Prune interval | 1 hour | The interval at which the runner deletes old `reactor_firings` rows. You cannot change it on `DefaultRunnerConfig`. |
+| Retention | 7 days | The runner deletes `reactor_firings` rows that are older than this. You cannot change it on `DefaultRunnerConfig`. |
 
-These are set on the per-tenant `DefaultRunner` config. See [Configuration Reference](../../../reference/configuration/) for the full knob set.
+The [Configuration Reference](../../../reference/configuration/) gives all the settings of the runner.
 
 ## Metrics
 
-Two counters track subscription throughput (full catalog in [Metrics Catalog](../../../reference/metrics-catalog/)):
+Two counters show the subscription throughput. The [Metrics Catalog](../../../reference/metrics-catalog/) gives all the metrics.
 
-- `cloacina_reactor_firings_total{graph, reactor}` — per-reactor firings recorded in the durable log.
-- `cloacina_reactor_firings_pruned_total` — firings GC'd by the prune loop.
+- `cloacina_reactor_firings_total{graph, reactor}`: the firings that a reactor writes to the database.
+- `cloacina_reactor_firings_pruned_total`: the firings that the prune loop deletes.
 
-For the workflow execution side, the existing `cloacina_workflows_total{status, reason}` counter is incremented per workflow execution as normal.
+Each execution of the workflow also increments `cloacina_workflows_total{status, reason, workflow, tenant}`.
 
-## When to use this vs the in-process Trigger trait
+## When to use this or the Trigger trait
 
-| You want | Reach for |
+| You want | Use |
 |---|---|
-| A workflow that fires on a reactor firing, durable across restart | This recipe (`upstream = reactor("name")` on `#[trigger]`) |
-| A computation graph that fires on a reactor firing, in-process minimum-latency | `#[computation_graph(trigger = reactor("name"))]` (see [Tutorial 10](../../../tutorials/embed/10-computation-graph/)) |
-| A workflow that fires on a custom poll / event / file watch | Implement the [Trigger trait](../../../tutorials/embed/07-event-triggers/) — no reactor involved |
+| A workflow that starts on a reactor firing, durable after a restart | This recipe (`subscribe_workflow_to_reactor`) |
+| A computation graph that starts on a reactor firing, in the process, with the lowest latency | `#[computation_graph(trigger = reactor("name"))]` (see [Tutorial 10](../../../tutorials/embed/10-computation-graph/)) |
+| A workflow that starts on a custom poll, event or file watch | Implement the [Trigger trait](../../../tutorials/embed/07-event-triggers/). This uses no reactor. |
 
-## What this how-to does NOT cover
+## What this how-to does not cover
 
-- **Reactor authoring.** This recipe assumes the reactor exists. See [Tutorial 10 — Your First Computation Graph](../../../tutorials/embed/10-computation-graph/) for the reactor side.
-- **Tearing down a subscription.** Removing the `#[trigger]` from the workflow and re-deploying the package unregisters the subscription. There is no separate CLI for it today.
-- **Replaying past firings.** The `reactor_firings` log is forward-looking; replay would require a separate mechanism (not currently shipped).
+- **How to write a reactor.** This recipe uses a reactor that exists. [Tutorial 10 — Your First Computation Graph](../../../tutorials/embed/10-computation-graph/) shows the reactor side.
+- **Replay of old firings.** The runner reads only the firings after the watermark. Cloacina has no replay function.
 
 ## See also
 
-- [Subscription fan-out](../../../explanation/engine/subscription-fan-out/) — conceptual model.
-- [Filter reactor firings with CEL](../../computation-graphs/filter-reactor-firings-with-cel/) — focused recipe for the predicate side.
-- [Reactor-triggered workflows](../../computation-graphs/reactor-triggered-workflows/) — the existing CG-side how-to with the dual-path topology overview.
-- [Tutorial 07 — Event Triggers](../../../tutorials/embed/07-event-triggers/) — the in-process `Trigger` trait alternative.
-- **CLOACI-I-0100** — DB-backed reactor → workflow subscription fan-out.
-- **CLOACI-T-0602** — CEL predicate filtering on subscriptions.
-- **CLOACI-S-0011** — primitive nomenclature spec (post-2026-04-24 topology amendment).
+- [Subscription fan-out](../../../explanation/engine/subscription-fan-out/): the design.
+- [Filter reactor firings with CEL](../../computation-graphs/filter-reactor-firings-with-cel/): a recipe for the predicate.
+- [Reactor-triggered workflows](../../computation-graphs/reactor-triggered-workflows/): the how-to from the graph side, with the two paths.
+- [Tutorial 07 — Event Triggers](../../../tutorials/embed/07-event-triggers/): the in-process `Trigger` alternative.

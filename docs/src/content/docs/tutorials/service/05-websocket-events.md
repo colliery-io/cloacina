@@ -5,22 +5,24 @@ sidebar:
   order: 15
 ---
 
-In this tutorial you'll push events into the `orderbook` accumulator of the `price_signal` graph deployed in [Tutorial 04](../04-packaging/). Events travel over a WebSocket connection to the accumulator endpoint at `/v1/ws/accumulator/{name}`. When enough events arrive to satisfy the reactor's firing condition, the computation graph executes automatically.
+In this tutorial, you send events to the `orderbook` accumulator of the `price_signal` graph from [Tutorial 04](../04-packaging/).
+The events go through a WebSocket connection to the accumulator endpoint `/v1/ws/accumulator/{name}`.
+When the events satisfy the firing criteria of the reactor, the computation graph fires.
 
-## What you'll learn
+## What you learn
 
-- The accumulator WebSocket endpoint URL and its two auth paths (Bearer header, single-use ticket)
-- The wire format: text or binary frames containing JSON events
-- How to open a connection, send events, and close cleanly using Python's standard library
-- How to verify the graph fired by polling `/v1/health/graphs`
-- The reactor WebSocket endpoint for manual commands (`force_fire`, `get_state`, `pause`, `resume`)
+- The URL of the accumulator WebSocket endpoint, and its two ways to authenticate: a Bearer header or a single-use ticket
+- The wire format: text or binary frames that contain JSON events
+- How to open a connection, send events and close the connection with the Python standard library
+- How to make sure that the graph fired, with `/v1/health/graphs`
+- The reactor WebSocket endpoint for manual commands (`force_fire`, `fire_with`, `get_state`, `pause`, `resume`)
 
 ## Prerequisites
 
-- Tutorial 04 complete — the `price_signal` graph must be loaded and accumulators healthy
-- Your API key exported as `TOKEN`
-- Python 3.9+ available (no third-party packages needed)
-- `curl` available for quick health checks
+- You completed tutorial 04. The `price_signal` graph is loaded and its accumulator is healthy.
+- Your API key is in the environment variable `API_KEY`.
+- Python 3.9 or later. You do not need other packages.
+- `curl`, for health checks.
 
 ## Time estimate
 
@@ -36,18 +38,22 @@ Each accumulator registered with the `ComputationGraphScheduler` is reachable at
 GET /v1/ws/accumulator/{name}
 ```
 
-The server upgrades the connection to WebSocket after validating the auth token. Once upgraded, the server forwards every incoming frame to all accumulators registered under that name (there is one per graph that declared an accumulator with that name).
+The server upgrades the connection to WebSocket after it validates the credential.
+Then the server sends each incoming frame to all accumulators with that name. Each graph that declares an accumulator with that name has one.
 
-**Authentication** is checked on the HTTP upgrade request — before the WebSocket handshake completes. There are two paths:
+The server checks **authentication** on the HTTP upgrade request, before the WebSocket handshake completes. There are two ways:
 
 | Method | Example | Notes |
 |---|---|---|
-| Authorization header | `Authorization: Bearer clk_...` | Your regular API key. Preferred for server-side clients. |
-| Query parameter | `?token=<ticket>` | A **single-use ticket** (60-second TTL) minted via `POST /v1/auth/ws-ticket` — **not** a raw API key. Raw API keys in the query string are rejected. |
+| Authorization header | `Authorization: Bearer clk_...` | Your usual API key. Use this for clients that are not browsers. |
+| Query parameter | `?token=<ticket>` | A **single-use ticket** from `POST /v1/auth/ws-ticket`. It expires after 60 seconds. It is **not** an API key. The server rejects an API key in the query string. |
 
-Browsers must use the ticket path because they cannot set custom headers on WebSocket upgrade requests: call `POST /v1/auth/ws-ticket` with your API key, then open the WebSocket with `?token=<ticket>`. The scripts in this tutorial run server-side and use the header.
+Browsers cannot set headers on a WebSocket upgrade request. Thus a browser must use a ticket.
+Call `POST /v1/auth/ws-ticket` with your API key. Then open the WebSocket with `?token=<ticket>`.
+The scripts in this tutorial are not browser clients, so they use the header.
 
-**Frame format**: the server accepts both binary (`0x82`) and text (`0x81`) frames. The payload is a JSON event — the accumulator deserializes it into the graph's declared boundary type.
+**Frame format**: the server accepts binary (`0x82`) and text (`0x81`) frames.
+The payload is a JSON event. It must have the shape of the boundary type that the graph declares.
 
 ---
 
@@ -55,20 +61,20 @@ Browsers must use the ticket path because they cannot set custom headers on WebS
 
 ```bash
 BASE_URL="http://localhost:8080"
-TOKEN="clk_your_token_here"
+API_KEY="clk_your_api_key_here"
 
 curl -s "${BASE_URL}/v1/health/accumulators" \
-  -H "Authorization: Bearer ${TOKEN}" | python3 -m json.tool
+  -H "Authorization: Bearer ${API_KEY}" | python3 -m json.tool
 ```
 
-You should see (abridged):
+The output is similar to this (shortened):
 
 ```json
 {
   "items": [
     {
       "name": "orderbook",
-      "state": "live",
+      "state": "socket_only",
       "reactor": "price_signal_rx"
     }
   ],
@@ -76,13 +82,14 @@ You should see (abridged):
 }
 ```
 
-If the accumulator is not listed or shows a degraded `state`, revisit Tutorial 04 before continuing.
+If the accumulator is not in the list, or its `state` is not `socket_only` or `live`, go back to tutorial 04.
 
 ---
 
 ## Step 2: Understand the frame layout
 
-`curl` does not support WebSocket upgrades in versions before 7.86. A reliable, dependency-free approach is a small Python script. We'll build up to a full client; start by understanding the wire protocol.
+`curl` before version 7.86 cannot do WebSocket upgrades. A small Python script with no dependencies can do it.
+Before you write the client, learn the wire protocol.
 
 A WebSocket client frame for a JSON payload looks like this:
 
@@ -93,13 +100,14 @@ Bytes 2-5: 4-byte masking key (random)
 Bytes 6+:   payload XOR'd with the masking key
 ```
 
-Client frames **must** be masked (RFC 6455 §5.3). Server frames sent back to the client are never masked.
+A client **must** mask its frames (RFC 6455 §5.3). The server never masks the frames that it sends to the client.
 
 ---
 
 ## Step 3: Python one-shot event sender
 
-Save this as `send_event.py`. It implements a minimal WebSocket client using only the Python standard library — no `websockets`, `aiohttp`, or other dependencies.
+Save this script as `send_event.py`. It is a small WebSocket client that uses only the Python standard library.
+It does not need `websockets`, `aiohttp` or other packages.
 
 ```python
 #!/usr/bin/env python3
@@ -187,10 +195,10 @@ def send_accumulator_event(host, port, accumulator_name, token, event):
 if __name__ == "__main__":
     host = sys.argv[1] if len(sys.argv) > 1 else "localhost"
     port = int(sys.argv[2]) if len(sys.argv) > 2 else 8080
-    token = sys.argv[3] if len(sys.argv) > 3 else os.environ.get("TOKEN", "")
+    token = sys.argv[3] if len(sys.argv) > 3 else os.environ.get("API_KEY", "")
 
     if not token:
-        print("Usage: python3 send_event.py <host> <port> <token>", file=sys.stderr)
+        print("Usage: python3 send_event.py <host> <port> <api-key>", file=sys.stderr)
         sys.exit(1)
 
     event = {
@@ -205,7 +213,7 @@ if __name__ == "__main__":
 Run it:
 
 ```bash
-python3 send_event.py localhost 8080 "${TOKEN}"
+python3 send_event.py localhost 8080 "${API_KEY}"
 ```
 
 Expected output:
@@ -221,14 +229,15 @@ Sending event to orderbook accumulator on localhost:8080...
 
 ## Step 4: Verify the graph fired
 
-After the event is delivered, the `price_signal` reactor evaluates its `when_any` firing condition. Because `orderbook` is the only declared source and it just received a value, the reactor fires immediately.
+When the event arrives, the `price_signal_rx` reactor evaluates its `when_any` criteria.
+`orderbook` is the only declared source, and it has a new value. Thus the reactor fires immediately.
 
 ```bash
 curl -s "${BASE_URL}/v1/health/graphs/price_signal" \
-  -H "Authorization: Bearer ${TOKEN}" | python3 -m json.tool
+  -H "Authorization: Bearer ${API_KEY}" | python3 -m json.tool
 ```
 
-The response includes the graph's live state and fire counters (abridged):
+The response has the live state of the graph and its fire counter (shortened):
 
 ```json
 {
@@ -243,24 +252,28 @@ The response includes the graph's live state and fire counters (abridged):
 }
 ```
 
-The `fires` counter increments on every graph fire — if it stays at zero after your event, the event did not reach the reactor; check the server logs for deserialization errors. For a per-fire record (inputs, outputs, duration, outcome), list recent fires:
+The `fires` counter increases on each fire of the graph. If it stays at zero after your event, the graph did not fire.
+Then look for deserialization errors in the server log.
+To see a record of each fire (inputs, outputs, duration, outcome), list the recent fires:
 
 ```bash
 curl -s "${BASE_URL}/v1/health/reactors/price_signal_rx/fires" \
-  -H "Authorization: Bearer ${TOKEN}" | python3 -m json.tool
+  -H "Authorization: Bearer ${API_KEY}" | python3 -m json.tool
 ```
 
-See [Metrics Catalog](../../../reference/metrics-catalog/) for the Prometheus-side reactor metric set.
+For the Prometheus metrics of reactors, see the [Metrics Catalog](../../../reference/metrics-catalog/).
 
 :::caution[Type mismatch errors]
-The accumulator deserializes the payload into the boundary type declared in your graph (`OrderBook` in Tutorial 04). If the JSON keys don't match the struct fields exactly, deserialization fails silently and the reactor does not fire. Double-check field names: `best_bid` and `best_ask`.
+The payload must deserialize into the boundary type of your graph (`OrderBook` in tutorial 04).
+If the JSON keys are not the same as the struct fields, deserialization fails and the graph does not fire.
+Examine the field names: `best_bid` and `best_ask`.
 :::
 
 ---
 
-## Step 5: High-throughput persistent connection
+## Step 5: Keep one connection open
 
-Opening a new TCP connection per event is expensive. For continuous event feeds, keep the WebSocket open and send multiple frames on the same connection.
+A new TCP connection for each event costs much time. For a continuous feed of events, keep the WebSocket open and send many frames on the same connection.
 
 ```python
 #!/usr/bin/env python3
@@ -349,7 +362,7 @@ class AccumulatorClient:
 if __name__ == "__main__":
     import sys
 
-    token = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("TOKEN", "")
+    token = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("API_KEY", "")
     events_per_second = 10
     duration_seconds = 30
 
@@ -379,38 +392,42 @@ if __name__ == "__main__":
     print(f"Done. Sent {sent} events.")
 ```
 
-Run it with your token:
+Save the script as `persistent_producer.py`, and run it with your API key:
 
 ```bash
-python3 persistent_producer.py "${TOKEN}"
+python3 persistent_producer.py "${API_KEY}"
 ```
 
 ---
 
 ## Step 6: The reactor WebSocket endpoint
 
-Operators can also send commands directly to a reactor via the reactor WebSocket:
+Operators can also send commands directly to a reactor through the reactor WebSocket:
 
 ```
 GET /v1/ws/reactor/{name}
 ```
 
-Unlike the accumulator endpoint (which accepts arbitrary JSON events), the reactor endpoint expects JSON `ReactorCommand` messages (tagged with a `command` field, snake_case) and responds with `ReactorResponse` JSON (tagged with a `type` field). Commands are text frames.
+The accumulator endpoint accepts any JSON event. The reactor endpoint accepts only JSON `ReactorCommand` messages, in text frames.
+A `command` field in snake_case identifies each command.
+The reactor answers with `ReactorResponse` JSON. A `type` field identifies each response: `fired`, `state`, `paused`, `resumed` or `error`.
 
 Supported commands:
 
 | Command | Effect |
 |---|---|
-| `{"command":"force_fire"}` | Execute the graph immediately with the current cache, ignoring the firing condition |
-| `{"command":"fire_with","cache":{...}}` | Execute with a specific input-cache snapshot (full replace) |
+| `{"command":"force_fire"}` | Fire the graph immediately with the current cache, and ignore the firing criteria |
+| `{"command":"fire_with","cache":{...}}` | Fire with the input cache that you give. It replaces the full cache |
 | `{"command":"get_state"}` | Return the current input-cache state |
 | `{"command":"pause"}` | Stop the reactor from firing |
 | `{"command":"resume"}` | Resume a paused reactor |
 
-Example — force a manual fire from Python:
+This example forces a fire from Python:
 
 ```python
 import socket, base64, os, json
+
+token = os.environ["API_KEY"]
 
 def reactor_command(host, port, reactor_name, token, command):
     path = f"/v1/ws/reactor/{reactor_name}"
@@ -460,22 +477,27 @@ Expected response:
 {"type": "fired"}
 ```
 
-(A CLI shortcut exists for this: `cloacinactl reactor force-fire price_signal_rx`.)
+The CLI command `cloacinactl reactor force-fire price_signal_rx` does the same.
 
 ---
 
 ## Troubleshooting
 
-**HTTP 401 on upgrade**: The credential is missing or invalid. Server-side clients send the API key as `Authorization: Bearer ...`. Browser clients cannot set headers on WebSocket upgrades — mint a single-use ticket via `POST /v1/auth/ws-ticket` and pass it as `?token=<ticket>` (raw API keys in the query string are rejected; tickets expire after 60 seconds and are consumed on first use).
+**HTTP 401 on upgrade**: The credential is missing or not valid. A client that is not a browser sends the API key as `Authorization: Bearer ...`.
+A browser client cannot set headers on a WebSocket upgrade. It gets a single-use ticket from `POST /v1/auth/ws-ticket` and sends it as `?token=<ticket>`.
+The server rejects an API key in the query string. A ticket expires after 60 seconds, and the server uses it up on the first use.
 
-**HTTP 403 on upgrade**: The key is valid but not authorized for this accumulator. Admin keys have access to all accumulators. Tenant-scoped keys can only push to accumulators registered under their tenant.
+**HTTP 403 on upgrade**: The key is valid, but it has no permission for this accumulator. A platform admin key has access to all accumulators.
+A tenant API key can send only to the accumulators of its tenant.
 
-**Close frame `4404` after connecting**: The accumulator name in the URL does not match any registered accumulator. Check the exact name (case-sensitive) against `/v1/health/accumulators`.
+**Close frame `4404` after the connection**: No registered accumulator has the name in the URL.
+Compare the exact name (case-sensitive) with `/v1/health/accumulators`.
 
-**`fires` stays at 0 after sending events**: The payload deserialization is failing. The accumulator forwards the event to the reactor, which attempts to deserialize it as the boundary type. Make sure the JSON keys exactly match the Rust struct field names as seen by `serde` (by default, the snake_case field names). The accumulator's `events_total` in `/v1/health/accumulators` will still increment for arrival — the failure is downstream of arrival.
+**`fires` stays at 0 after you send events**: The payload does not deserialize.
+Make sure that the JSON keys are the same as the Rust struct field names that `serde` uses (by default, the snake_case field names).
 
 ---
 
 ## Next steps
 
-- [**Tutorial 06: Kafka-Sourced Computation Graphs**](../06-kafka-stream/) — declare a `stream` accumulator in `package.toml` so the server reads events from a Kafka topic automatically, without an external producer
+- [**Tutorial 06: Kafka-Sourced Computation Graphs**](../06-kafka-stream/): declare a `stream` accumulator, so that the graph reads events from a Kafka topic without an external producer

@@ -5,32 +5,26 @@ sidebar:
   order: 30
 ---
 
-The concepts here are the heart of Cloacina, independent of how you run it. They
-apply whether you **[embed the library](../embed/)** or
-**[run the service](../service/)** — each object is described once,
-with both its Rust and Python interfaces.
+The concepts on this page are the core of Cloacina. They apply when you **[embed the library](../embed/)** and when you **[run the service](../service/)**. Each page describes one object one time, with its Rust and Python interfaces.
 
-**Who this is for:** anyone learning the engine primitives — workflows,
-computation graphs, scheduling, and packaging — regardless of language. This
-material is language-agnostic.
+**Who this is for:** each person who learns the engine primitives: workflows, computation graphs, schedules and packages. The pages apply to the two languages.
 
-**Prerequisites:** basic familiarity with the concepts from
-**[Start Here](../start/)**.
+**Prerequisites:** the concepts of **[Start Here](../start/)**.
 
 The core primitives:
 
-- **Workflow** — a durable, database-backed DAG; the task is the unit of scheduling.
-- **Task** — a unit of work in a workflow.
-- **Context** — typed data passed between tasks, persisted and recovered.
-- **Computation Graph** — an in-process, event-driven dataflow; the whole traversal is the unit.
-- **Node** — a vertex in a computation graph.
-- **Reactor** — binds accumulators to a graph and fires it when criteria are met.
-- **Accumulator** — turns a source or stream into boundary events (passthrough, stream, polling, batch, state).
-- **Boundary event** — the typed event an accumulator emits and a reactor reacts to.
-- **Trigger** — fires a workflow (poll or cron).
-- **Cron schedule** — time-based workflow scheduling.
-- **Package (`.cloacina`)** — the distributable unit.
-- **Runner** — the host that executes workflows against a database.
+- **Workflow**: a durable directed acyclic graph (DAG) of tasks that a database keeps. The scheduler schedules each task.
+- **Task**: one unit of work in a workflow.
+- **Context**: typed data that tasks share. The database keeps it, and recovery gets it back.
+- **Computation graph**: a graph that runs in your process, from events. The unit is the full traversal.
+- **Node**: one step of a computation graph.
+- **Reactor**: connects accumulators to a graph, and fires the graph when its criteria are true.
+- **Accumulator**: changes a source or a stream into boundary events. The kinds are passthrough, stream, polling, batch and state.
+- **Boundary event**: the typed event that an accumulator sends and a reactor receives.
+- **Trigger**: fires one or more workflows from a poll function or a cron expression.
+- **Cron schedule**: fires a workflow at set times.
+- **Package (`.cloacina`)**: the unit that you distribute.
+- **Runner**: `DefaultRunner`, the host that runs workflows against a database.
 
 - [Workflows](../explanation/primitives/workflows/)
   - [Workflow](../explanation/primitives/workflows/workflow/)
@@ -67,28 +61,19 @@ The core primitives:
   - [Author a Constructor Provider](../how-to/constructors/author-a-provider/)
   - [Consume a Constructor Provider](../how-to/constructors/consume-a-provider/)
   - [Capability Grants](../explanation/primitives/constructors/grants/)
-  - [Seed Providers](../explanation/primitives/constructors/seed-providers/)
 - [Explanation](../explanation/engine/)
   - [Architecture Overview](../explanation/engine/architecture-overview/)
-  - [Workflow Versioning](../explanation/engine/workflow-versioning/)
-  - [Context System](../explanation/engine/context-management/)
+  - [Task Execution](../explanation/engine/dispatcher-architecture/)
+  - [Context](../explanation/engine/context-management/)
   - [Trigger Rules](../explanation/engine/trigger-rules/)
-  - [Macro System](../explanation/engine/macro-system/)
+  - [Task Deferral](../explanation/engine/task-deferral/)
+  - [Workflow Versioning](../explanation/engine/workflow-versioning/)
+  - [Cron Scheduling](../explanation/engine/cron-scheduling/)
   - [Computation Graph Architecture](../explanation/engine/architecture/)
-  - [Python CG Decorator Surface](../explanation/engine/python-cg-decorator-surface/)
   - [Accumulator Design](../explanation/engine/accumulator-design/)
-  - [Inventory and Runtime Seeding](../explanation/engine/inventory-and-runtime-seeding/)
-  - [Package Format](../explanation/engine/package-format/)
-  - [FFI System](../explanation/engine/ffi-system/)
-  - [Packaged Workflow Architecture](../explanation/engine/packaged-workflow-architecture/)
-  - [Guaranteed Cron Scheduling](../explanation/engine/guaranteed-execution-architecture/)
   - [Reactor Lifecycle](../explanation/engine/reactor-lifecycle/)
   - [Trigger-less Computation Graphs](../explanation/engine/trigger-less-graphs/)
-  - [Packaging & FFI](../explanation/engine/packaging/)
-  - [Task Execution](../explanation/engine/task-execution-sequence/)
-  - [Task Deferral](../explanation/engine/task-deferral/)
-  - [Dispatcher Architecture](../explanation/engine/dispatcher-architecture/)
-  - [Graph Scheduling](../explanation/engine/computation-graph-scheduling/)
-  - [Performance Characteristics](../explanation/engine/performance/)
   - [Subscription fan-out](../explanation/engine/subscription-fan-out/)
-  - [Cron Scheduling Architecture](../explanation/engine/cron-scheduling/)
+  - [Macros and Runtime Seeding](../explanation/engine/inventory-and-runtime-seeding/)
+  - [Packages and the FFI Boundary](../explanation/engine/packaging/)
+  - [Package Format](../explanation/engine/package-format/)

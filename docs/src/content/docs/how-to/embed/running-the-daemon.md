@@ -5,68 +5,92 @@ sidebar:
   order: 50
 ---
 
-This guide walks you through starting and configuring the Cloacina daemon, a lightweight local scheduler that watches directories for `.cloacina` packages and runs their cron schedules and triggers using a SQLite backend.
+This guide shows how to start and configure the Cloacina daemon. The daemon is a small local scheduler with a SQLite database. It watches directories for `.cloacina` packages, and it runs the cron schedules and the triggers of those packages.
 
 ## Prerequisites
 
-- `cloacinactl` binary installed and on your PATH
-- One or more `.cloacina` workflow packages built (see [Tutorial 03 - Packaged Workflows](../../../tutorials/service/03-packaged-workflows/) for building packages)
+- The `cloacinactl` binary, on your `PATH`
+- One or more `.cloacina` workflow packages. [Tutorial 03 - Packaged Workflows](../../../tutorials/service/03-packaged-workflows/) shows how to build a package.
 
-## Starting the Daemon
+## Start the Daemon
 
-### Step 1: Start with Default Settings
+### Step 1: Start with the Default Settings
 
-The simplest way to start the daemon is with no arguments:
+Start the daemon in the foreground with no arguments:
 
 ```bash
-cloacinactl daemon
+cloacinactl daemon start
 ```
 
-This creates the `~/.cloacina/` home directory (if it does not exist), opens a SQLite database at `~/.cloacina/cloacina.db`, and watches `~/.cloacina/packages/` for `.cloacina` files.
+The daemon uses the home directory `~/.cloacina/`. To use a different directory, set `--home` or the `CLOACINA_HOME` environment variable. At startup, the daemon does these steps:
 
-### Step 2: Watch Additional Directories
+1. It makes the home directory, if the directory does not exist.
+2. It opens the SQLite database `~/.cloacina/cloacina.db`.
+3. It watches `~/.cloacina/packages/` for `.cloacina` files.
 
-To watch directories beyond the default `~/.cloacina/packages/`, use the `--watch-dir` flag (repeatable):
+The daemon writes its process ID (PID) to `~/.cloacina/daemon.pid`.
+
+### Step 2: Watch More Directories
+
+To watch more directories, use the `--watch-dir` flag. You can give the flag more than one time:
 
 ```bash
-cloacinactl daemon \
+cloacinactl daemon start \
   --watch-dir /opt/cloacina/workflows \
   --watch-dir ~/my-project/packages
 ```
 
-The default packages directory is always watched regardless of what you pass.
+The daemon always watches the default packages directory.
 
 ### Step 3: Deploy Packages
 
-Copy `.cloacina` package files into any watched directory:
+Copy the `.cloacina` package files into a watched directory:
 
 ```bash
 cp my-workflow.cloacina ~/.cloacina/packages/
 ```
 
-The daemon detects the new file via filesystem events, loads the package through the registry reconciler, and registers any cron or trigger schedules the package declares **in code** — `#[trigger(cron = "...", on = "...")]` / `#[trigger(poll_interval = "...", on = "...")]` in Rust, `@cloaca.trigger(...)` in Python. (Schedules do *not* live in `package.toml`: the manifest is a closed schema, and a `[[triggers]]` section is rejected at load — trigger declarations were moved to code in CLOACI-I-0102.) You will see log output confirming the load:
+The daemon sees the new file through a filesystem event. The registry reconciler loads the package. Then the reconciler registers each cron schedule and trigger that the package declares **in code**:
+
+- In Rust: `#[trigger(cron = "...", on = "...")]` or `#[trigger(poll_interval = "...", on = "...")]`
+- In Python: `@cloaca.trigger(...)`
+
+Schedules are not in `package.toml`. The manifest has a closed schema, and the loader rejects a `[[triggers]]` section. The log shows the load:
 
 ```
 Reconciliation: 1 loaded, 0 unloaded
-Package my-workflow v1.0.0: registered cron schedule for workflow 'cleanup' (trigger 'nightly_cleanup', cron='0 0 * * *', id=...)
+Package my-workflow v1.0.0: registered cron schedule for workflow 'cleanup' (trigger 'nightly_cleanup', cron='0 0 * * *', timezone='UTC', id=...)
 ```
 
-To remove a workflow, delete its `.cloacina` file from the watched directory. The daemon will unload it on the next reconciliation cycle.
+To remove a workflow, delete its `.cloacina` file from the watched directory. The daemon unloads it at the next reconciliation.
 
-## Configuring via config.toml
+## Daemon Commands
 
-The daemon reads `~/.cloacina/config.toml` on startup. You can edit it directly or use the `config` subcommand.
+| Command | Behavior |
+|---------|----------|
+| `cloacinactl daemon start` | Runs the daemon in the foreground. |
+| `cloacinactl daemon stop` | Reads the PID file and sends SIGTERM. With `--force`, it sends SIGKILL. |
+| `cloacinactl daemon status` | Shows the status from the Unix socket of the daemon. |
+| `cloacinactl daemon health` | Exits with 0 if the daemon is up, and with 2 if it is not. |
+
+`cloacinactl daemon start` has these flags:
+
+| Flag | Default | Behavior |
+|------|---------|----------|
+| `--watch-dir <DIR>` | none | A directory to watch, in addition to the default packages directory. You can give it more than one time. |
+| `--poll-interval <MS>` | `500` | The interval of the periodic reconciliation, in milliseconds. The daemon also uses it as the cron poll interval of the runner. |
+| `--log-retention-days <N>` | `14` | The number of daily log files to keep. `0` keeps all log files. |
+| `--verbose`, `-v` | off | Sets the log level to `debug`. |
+| `--home <DIR>` | `~/.cloacina` | The home directory. The environment variable is `CLOACINA_HOME`. |
+
+## Configure with config.toml
+
+At startup, the daemon reads `config.toml` in its home directory. You can edit the file, or use the `config` subcommand.
 
 ### Daemon Settings
 
 ```toml
 [daemon]
-# Reconciler poll interval in milliseconds (fallback if filesystem events are missed)
-poll_interval_ms = 500
-
-# Log level: trace, debug, info, warn, error
-log_level = "info"
-
 # Graceful shutdown timeout in seconds
 shutdown_timeout_s = 30
 
@@ -82,10 +106,9 @@ trigger_poll_interval_ms = 1000
 
 # Cron recovery check interval in seconds
 cron_recovery_interval_s = 300
-
-# Cron lost task threshold in minutes
-cron_lost_threshold_min = 10
 ```
+
+The `[daemon]` table also accepts `poll_interval_ms`, `log_level` and `cron_lost_threshold_min`. The daemon does not use these three values. To set the reconciliation interval, use `--poll-interval`. To set the log level, use `RUST_LOG` or `--verbose`.
 
 ### Watch Directories in Config
 
@@ -97,56 +120,43 @@ directories = [
 ]
 ```
 
-Paths starting with `~/` are expanded to the user's home directory. These directories are merged with any `--watch-dir` flags passed on the command line.
+The daemon replaces a `~/` at the start of a path with the home directory of the user. The daemon watches these directories and the `--watch-dir` directories.
 
-### Using the Config CLI
+### Use the Config CLI
 
 ```bash
 # View a single value
-cloacinactl config get daemon.poll_interval_ms
+cloacinactl config get daemon.shutdown_timeout_s
 
 # Change a value
-cloacinactl config set daemon.poll_interval_ms 1000
+cloacinactl config set daemon.shutdown_timeout_s 60
 
 # List all values
 cloacinactl config list
 ```
 
-### Overriding Poll Interval from the Command Line
+## Examine the Logs
 
-The `--poll-interval` flag overrides the config file value for the cron reconciler:
+The daemon writes logs to two destinations at the same time:
 
-```bash
-cloacinactl daemon --poll-interval 2000
-```
+- **stderr**: a human-readable format, for interactive use
+- **File**: JSON logs in `~/.cloacina/logs/`. The daemon starts a new file each day, with the name `cloacina.YYYY-MM-DD.log`.
 
-## Inspecting Logs
+### Control the Log Level
 
-The daemon writes logs to two destinations simultaneously:
-
-- **stderr**: human-readable format for interactive use
-- **File**: JSON-structured logs in `~/.cloacina/logs/` (daily rotation; files are named `cloacina.YYYY-MM-DD.log`)
-
-### Controlling Log Verbosity
-
-Use the `RUST_LOG` environment variable for fine-grained control:
+Use the `RUST_LOG` environment variable to set the log level for each module:
 
 ```bash
 # Debug logging for Cloacina, info for everything else
-RUST_LOG=cloacina=debug,info cloacinactl daemon
+RUST_LOG=cloacina=debug,info cloacinactl daemon start
 
 # Or use the --verbose flag for global debug output
-cloacinactl daemon --verbose
+cloacinactl daemon start --verbose
 ```
 
-You can also set the default level in `config.toml`:
+If `RUST_LOG` is not set, the log level is `info`. `--verbose` sets the level to `debug` and ignores `RUST_LOG`.
 
-```toml
-[daemon]
-log_level = "debug"
-```
-
-### Reading the Log File
+### Read the Log File
 
 ```bash
 # Tail today's log file
@@ -158,26 +168,26 @@ tail -f ~/.cloacina/logs/cloacina.$(date +%F).log | jq '.fields.message'
 
 ## Signal Handling
 
-The daemon responds to the following Unix signals:
+The daemon responds to these Unix signals:
 
 | Signal | Behavior |
 |--------|----------|
-| **SIGINT** (Ctrl+C) | Initiates graceful shutdown. In-flight pipelines are drained with a configurable timeout (default 30s). A second SIGINT forces immediate exit. |
-| **SIGTERM** | Same as SIGINT -- graceful shutdown with drain. |
-| **SIGHUP** | Reloads `~/.cloacina/config.toml` without restarting. New watch directories are added, removed directories are unwatched, and a reconciliation runs to pick up any packages in newly watched paths. |
+| **SIGINT** (Ctrl+C) | Starts a graceful shutdown. The runner completes the executions in progress, within `shutdown_timeout_s` (default 30 s). A second SIGINT stops the daemon immediately. |
+| **SIGTERM** | Starts the same graceful shutdown as SIGINT. |
+| **SIGHUP** | Reads `config.toml` again, without a restart. The daemon watches new directories and stops the watch of removed directories. Then it runs a reconciliation to load packages from the new directories. Other settings change only at the next start. |
 
-### Example: Reloading Configuration
+### Example: Reload the Configuration
 
-After editing `config.toml` to add a new watch directory:
+Add a watch directory to `config.toml`. Then send SIGHUP:
 
 ```bash
-kill -HUP $(pgrep -f 'cloacinactl daemon')
+kill -HUP $(cat ~/.cloacina/daemon.pid)
 ```
 
-The daemon logs will confirm the reload:
+The daemon log shows the reload:
 
 ```
-Received SIGHUP -- reloading configuration...
+Received SIGHUP — reloading configuration...
 Added watch directory: /opt/cloacina/new-workflows
 Triggering reconciliation after config reload...
 Configuration reload complete.
@@ -185,31 +195,31 @@ Configuration reload complete.
 
 ## Troubleshooting
 
-### Package Not Loading
+### Package Does Not Load
 
-1. Verify the file has a `.cloacina` extension and is in a watched directory.
-2. Check the daemon logs for reconciliation errors:
+1. Make sure that the file has the `.cloacina` extension and is in a watched directory.
+2. Look for reconciliation errors in the daemon log:
    ```bash
    grep -i "failed" ~/.cloacina/logs/cloacina.$(date +%F).log | tail -20
    ```
-3. If the package was built against a different platform or has a corrupted archive, the reconciler will report a failure with the package ID and error message.
-4. Ensure the daemon has read permissions on the package file and the watched directory.
+3. If the package is for a different platform, or the archive is corrupt, the log shows `Package <id> failed: <error>`.
+4. Make sure that the daemon can read the package file and the watched directory.
 
-### Cron Schedule Not Firing
+### Cron Schedule Does Not Fire
 
-1. Confirm the schedule was registered by looking for `registered cron schedule` in the logs. Cron schedules come from `#[trigger(cron = "...")]` / `@cloaca.trigger(cron=..., on=...)` declarations compiled into the package — if the package has no cron trigger in code, nothing is registered. (`cloacinactl package new --kind cron` scaffolds this shape for both languages — see the `python-cron` example for a worked Python package.)
-2. Check that `cron_max_catchup` is not set too low if the daemon was down for a period. When omitted, the runner default of 100 catchup executions applies.
-3. Verify the cron expression is valid: 5-field format (minute, hour, day-of-month, month, day-of-week), with an optional leading seconds field for 6-field expressions.
-4. If the daemon was recently restarted, recovery runs after `cron_recovery_interval_s` seconds (default 300).
+1. Look for `registered cron schedule` in the log. The cron schedules come from `#[trigger(cron = "...")]` or `@cloaca.trigger(cron=..., on=...)` in the package code. If the package code has no cron trigger, the reconciler registers no schedule. `cloacinactl package new --kind cron` makes a package with a cron trigger, in Rust or Python. The `python-cron` example is a complete Python package.
+2. If the daemon was stopped for some time, make sure that `cron_max_catchup` is not too low. If it is not set, the runner default of 100 catch-up executions applies.
+3. Make sure that the cron expression is correct. It has 5 fields (minute, hour, day of month, month, day of week). A 6-field expression has a seconds field first.
+4. After a restart, the cron recovery runs after `cron_recovery_interval_s` seconds (default 300).
 
-### Trigger Not Polling
+### Trigger Does Not Poll
 
-1. Poll triggers are declared in package code with `#[trigger(poll_interval = "...", on = "...")]` (or `@cloaca.trigger(poll_interval=..., on=...)`). Confirm the load logged `registered poll-trigger schedule for workflow '...'` — a trigger with a `cron` attribute is registered as a cron schedule instead, not polled.
-2. Check the logs for reconciler warnings mentioning the trigger name — a failed schedule registration is logged as a warning with the package name and error.
-3. Adjust `trigger_poll_interval_ms` if the default 1000ms polling is too frequent or too slow.
+1. You declare a poll trigger in the package code with `#[trigger(poll_interval = "...", on = "...")]` or `@cloaca.trigger(poll_interval=..., on=...)`. Look for `registered poll-trigger schedule for workflow '...'` in the log. A trigger with a `cron` attribute becomes a cron schedule. It does not poll.
+2. Look for warnings with the trigger name in the log. If a schedule registration fails, the reconciler logs a warning with the package name and the error.
+3. Change `trigger_poll_interval_ms` if the default of 1000 ms is too fast or too slow.
 
 ### High CPU or Disk I/O
 
-- Increase `watcher_debounce_ms` to reduce filesystem event processing (default 500ms).
-- Increase `poll_interval_ms` to reduce periodic reconciliation frequency.
-- If you have many packages, the periodic reconciliation can be costly. The filesystem watcher handles immediate detection; the periodic tick is a fallback.
+- Increase `watcher_debounce_ms` (default 500 ms). Then the daemon processes fewer filesystem events.
+- Increase `--poll-interval`. Then the periodic reconciliation runs less frequently.
+- The periodic reconciliation can be expensive with many packages. The filesystem watcher finds changes immediately. The periodic reconciliation is only a fallback.

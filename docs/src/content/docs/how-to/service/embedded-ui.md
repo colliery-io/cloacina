@@ -1,57 +1,60 @@
 ---
 title: "Embedded Web UI"
-description: "Serve the web control plane from the cloacina-server binary — one origin, no extra container."
+description: "Serve the web UI from the cloacina-server binary: one origin, no extra container."
 sidebar:
   order: 45
 ---
 
-`cloacina-server` can serve the web control plane (the `cloacina-ui` Leptos app) itself, so one
-binary is the engine, the REST API, **and** the web UI — same origin, no
-Nginx container, no CORS configuration for the bundled UI.
+`cloacina-server` can serve the web UI (the `cloacina-ui` Leptos app). One
+binary then gives the engine, the REST API and the web UI from one origin.
+You do not need an Nginx container. The bundled UI does not need
+Cross-Origin Resource Sharing (CORS) settings.
 
-## Enabling
+## Turn on the UI
 
-The feature is on in **released binaries and images**. Building from source:
+The released `cloacina-server` container image has the `embedded-ui` feature.
+To build from source, turn on the feature:
 
 ```bash
 cargo build -p cloacina-server --features embedded-ui
 ```
 
-Feature-on builds require the wasm toolchain: `build.rs` runs
-`trunk build --release` in `ui/` (the web UI is a Rust/Leptos app,
-CLOACI-I-0141) and embeds `ui/dist` into the binary. Install
-[trunk](https://trunkrs.dev) plus the `wasm32-unknown-unknown` target:
+A build with the feature needs the WebAssembly toolchain. The `build.rs`
+script runs `trunk build --release` in `ui/` and embeds `ui/dist` in the
+binary. Install [trunk](https://trunkrs.dev) and the `wasm32-unknown-unknown`
+target:
 
 ```bash
 rustup target add wasm32-unknown-unknown
 cargo install --locked trunk
 ```
 
-A stale bundle is impossible by construction. The default `cargo build`
-stays trunk-free and serves no UI. No Node toolchain is involved anywhere
-in the server build.
+Each build with the feature builds the UI again when the UI sources change.
+Thus the binary cannot contain an old UI. The default `cargo build` does not
+run trunk and serves no UI. The server build does not use Node.
 
-Container builds that pre-build the UI in a separate trunk stage can set
-`CLOACINA_EMBEDDED_UI_SKIP_NPM=1` (name kept from the npm era) to make
-`build.rs` use the existing `ui/dist` instead of invoking trunk.
+A container build can build `ui/dist` in a separate trunk stage. In this case,
+set `CLOACINA_EMBEDDED_UI_SKIP_NPM=1`. Then `build.rs` uses the existing
+`ui/dist` and does not run trunk. The variable name comes from an earlier npm
+build.
 
 ## Behavior
 
-- `GET /` and any client-routed path (e.g. `/executions/abc`) serve the SPA
-  `index.html` (`Cache-Control: no-store`).
-- Hashed assets under `/assets/…` are served immutable
-  (`max-age=31536000, immutable`).
-- API surfaces win: `/v1/*`, `/health`, `/ready`, `/metrics`,
-  `/openapi.json`, and WebSocket routes are untouched — an unknown `/v1/…`
-  path still returns the JSON 404, never the SPA.
-- The UI defaults its server URL to the serving origin (relative API
-  calls). The connect gate still collects the API key + tenant, and the
-  server URL stays editable for pointing the bundled UI at a *different*
-  server (configure CORS on that server as usual).
+- A path that matches a file in `ui/dist` (for example, the hashed files
+  under `/assets/`) gets the file with
+  `Cache-Control: public, max-age=31536000, immutable`.
+- `GET /` and all other client-routed paths (for example `/executions/abc`)
+  get the single-page application (SPA) file `index.html` with `Cache-Control: no-store`.
+- The API paths have priority. The UI fallback does not change paths that
+  start with `/v1`, `/health`, `/ready`, `/metrics` or `/openapi.json`. An
+  unknown `/v1/…` path gets the JSON 404 response, not the SPA.
+- The UI uses the serving origin as its default server URL. The connect
+  screen asks for a sign-in (a username and password, an API key, or single sign-on (SSO)) and
+  a tenant. You can edit the server URL on the connect screen.
 
 ## Remote servers
 
-The embedded UI can still target a *different* cloacina-server: edit the
-server URL on the connect gate and set `CLOACINA_CORS_ALLOWED_ORIGINS` on
-that server. (The separate Nginx UI container was retired in CLOACI-I-0130 —
-the embedded UI is the deployment path.)
+The embedded UI can operate a different `cloacina-server`:
+
+1. On that server, set `CLOACINA_CORS_ALLOWED_ORIGINS` to the origin of the UI.
+2. On the connect screen, change the server URL to the address of that server.

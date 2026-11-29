@@ -5,17 +5,18 @@ sidebar:
   order: 20
 ---
 
-Cloaca selects its backend at runtime from the connection URL you pass to
-`DefaultRunner`. This guide gives the concrete URL forms and tuning parameters.
+Cloaca selects its database backend from the connection URL that you give to
+`DefaultRunner`. This guide gives the URL forms and the connection parameters.
 
-> **Choosing a backend?** For the SQLite-vs-PostgreSQL comparison, isolation
-> guarantees, and when each backend is appropriate, see
+> **Which backend?** For a comparison of SQLite and PostgreSQL, their
+> isolation guarantees, and when to use each one, see
 > [Database Backends](../../../explanation/service/database-backends/).
 
 ## Configure a SQLite URL
 
-Everything after the `sqlite://` prefix is used as the database file path (a
-bare path with no prefix also works). The file is created if it does not exist.
+Cloaca uses the text after the `sqlite://` prefix as the database file path.
+A bare path with no prefix also works. If the file does not exist, SQLite
+makes it.
 
 ```python
 import cloaca
@@ -30,15 +31,16 @@ runner = cloaca.DefaultRunner("sqlite://./data/workflows.db")
 runner = cloaca.DefaultRunner("sqlite://:memory:")
 ```
 
-`:memory:` is materialized as a per-runner temporary file so all pooled
-connections share one database; it is deleted when the runner is dropped.
+For `:memory:`, Cloaca makes a temporary file for each runner. Thus all the
+connections in the pool share one database. Cloaca deletes the file when it
+drops the runner.
 
 ### WAL mode and busy timeout are automatic
 
-Cloaca configures SQLite for concurrency itself — it sets
-`PRAGMA journal_mode=WAL` and `PRAGMA busy_timeout=30000` on every pooled
-connection. You do not need to (and cannot) tune these through URL query
-parameters: Cloaca does not parse query parameters on SQLite URLs.
+Cloaca sets `PRAGMA journal_mode=WAL` and `PRAGMA busy_timeout=30000` on each
+connection in the pool. You cannot change these values with URL query
+parameters. If a `sqlite://` URL has query parameters, Cloaca ignores them and
+logs a warning.
 
 ## Configure a PostgreSQL URL
 
@@ -57,8 +59,10 @@ runner = cloaca.DefaultRunner.with_schema(
 
 ### SSL and timeouts
 
-PostgreSQL URL query parameters are passed through to the PostgreSQL client
-library (libpq), so its standard connection parameters work:
+Cloaca gives the query parameters of a PostgreSQL URL to the PostgreSQL client
+library (libpq). Thus the standard libpq connection parameters work. If the
+URL has no `gssencmode` parameter, Cloaca adds `gssencmode=disable`. To use
+GSSAPI encryption, set `gssencmode` in the URL.
 
 ```python
 # Require SSL
@@ -72,15 +76,15 @@ runner = cloaca.DefaultRunner(
 )
 ```
 
-Connection-pool size is **not** a URL parameter — it is the `db_pool_size`
-field on `DefaultRunnerConfig` (default 10), passed via
-`DefaultRunner.with_config`. See
+The size of the connection pool is **not** a URL parameter. It is the
+`db_pool_size` field of `DefaultRunnerConfig` (default 10). Give the
+configuration to `DefaultRunner.with_config`. See
 [Performance Optimization](../performance-optimization/).
 
 ## Select the URL from the environment
 
-A common pattern is to drive the URL from an environment variable so the same
-code runs against SQLite locally and PostgreSQL in deployed environments:
+You can read the URL from an environment variable. Then the same code uses
+SQLite on your computer and PostgreSQL in a deployment:
 
 ```python
 import os

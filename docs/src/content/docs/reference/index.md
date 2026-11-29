@@ -5,20 +5,20 @@ sidebar:
   order: 40
 ---
 
-Austere, lookup-oriented reference for every surface — independent of which path
-you run. APIs for Rust and Python, the `cloacinactl` CLI, the HTTP and WebSocket
-protocols, configuration and environment variables, the metrics catalog, client
-SDKs, the glossary, and troubleshooting.
+Reference pages for each part of Cloacina, for embedded use and for the
+service. They cover the Rust and Python APIs, the `cloacinactl` CLI, the HTTP
+and WebSocket protocols, and the configuration and environment variables. They
+also cover the metrics, the client SDKs, the glossary and troubleshooting.
 
-**Who this is for:** readers looking up a specific API, flag, endpoint, or config
-value — not learning a concept for the first time.
+**Who this is for:** a reader who needs one API, flag, endpoint or
+configuration value. To learn a concept, read the explanation pages.
 
-**Prerequisites:** none. This is lookup material; start from
-**[Start Here](../start/)** or **[Engine & Primitives](../engine/)**
-if you need the concepts behind a symbol.
+**Prerequisites:** none. For the concepts behind a symbol, start from
+**[Start Here](../start/)** or **[Engine & Primitives](../engine/)**.
 
 - [CLI Reference](cli/)
 - [HTTP API Reference](http-api/)
+- [Server Flags](server-flags/)
 - [Configuration Reference](configuration/)
 - [Macro Reference](macros/)
 - [Error Reference](errors/)
@@ -58,7 +58,9 @@ if you need the concepts behind a symbol.
 
 ## Generated API reference
 
-Auto-generated from source by [plissken](https://github.com/colliery-io/plissken) (`plissken.toml` at the repo root) — the authoritative symbol-level API:
+[plissken](https://github.com/colliery-io/plissken) generates these pages
+from the source, with `plissken.toml` at the repository root. They are the
+reference for each symbol:
 
-- [Rust API](api/) — `cloacina`, `cloacina-macros`, and the computation-graph crates.
-- [Python API (`cloaca`)](api/cloaca/) — the PyO3 bindings.
+- [Rust API](api/): `cloacina`, `cloacina-workflow` and `cloacina-computation-graph`.
+- [Python API (`cloaca`)](api/cloaca/): the PyO3 bindings.
