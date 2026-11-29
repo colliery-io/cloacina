@@ -6,17 +6,11 @@ sidebar:
   label: "package! Macro Reference"
 ---
 
-`cloacina_workflow_plugin::package!()` is the single-line macro that
-turns a Rust crate into a fully-formed Cloacina plugin (`.cloacina`
-package). It replaces the per-macro `_ffi` emission path used by older
-packages — authors no longer hand-stitch the FFI vtable, the
-`inventory` walk-and-project step, or the trait-impl boilerplate. The
-macro is `#[macro_export]`ed from `cloacina-workflow-plugin`, so invoke
-it by that path — `cloacina::package!()` does not resolve.
+`cloacina_workflow_plugin::package!()` is a one-line macro. It makes a Rust crate into a full Cloacina plugin (a `.cloacina` package). It replaces the old `_ffi` code that each macro made. You do not write the foreign function interface (FFI) vtable, the `inventory` walk, or the trait implementation. The crate `cloacina-workflow-plugin` exports the macro with `#[macro_export]`. Thus you must call it by that path: `cloacina::package!()` does not resolve.
 
 ## Where to put it
 
-At the **crate root**, un-gated:
+Put the macro at the **crate root**, with no `cfg` gate:
 
 ```rust
 // src/lib.rs
@@ -28,84 +22,70 @@ mod graphs;
 cloacina_workflow_plugin::package!();
 ```
 
-You do **not** add any Cargo wiring for it: there is no
-`[lib] crate-type`, no `packaged` Cargo feature to declare, no
-`cloacina-macros` direct dependency, and no `build.rs`. The compiler
-injects the `cdylib` crate-type and the `packaged` feature (which the
-macro's expansion is gated under) when it builds the package, and the
-shell routes its runtime companions (async-trait, chrono,
-computation-graph) so you hand-add none of them.
+You do **not** add Cargo settings for it. You need no `[lib] crate-type`, no `packaged` Cargo feature, no direct `cloacina-macros` dependency, and no `build.rs`. When the compiler builds the package, it adds the `cdylib` and `rlib` crate types and the `packaged` feature. The compiler does not change a value that you set. The macro puts its expansion behind the `packaged` feature. The shell also gives the runtime dependencies that it needs (`async-trait`, `chrono`, computation-graph types), so you do not add them.
 
-See the [migration guide](../../how-to/service/migrating-to-service-mode/) for the minimal package shell in context.
+Refer to the [migration guide](../../how-to/service/migrating-to-service-mode/) for the minimal package shell in context.
 
 ## What it emits
 
-The macro emits, gated on `#[cfg(feature = "packaged")]`:
+The macro emits these items in a `pub mod _ffi`, gated on `#[cfg(feature = "packaged")]`:
 
 - A `CloacinaPackagePlugin` struct.
 - An `impl cloacina_workflow_plugin::CloacinaPlugin for
-  CloacinaPackagePlugin` block — all eleven FFI vtable methods (indices
-  0–10). Each method walks the cdylib's local
-  `inventory::iter::<TaskEntry>` /
-  `<TriggerEntry>` / `<ReactorEntry>` /
-  `<ComputationGraphEntry>` / `<TriggerlessGraphEntry>` /
-  `<WorkflowDescriptorEntry>` / `<ConstructorEntry>` section and
-  projects matching entries into the corresponding wire types.
-- A `fidius_plugin_registry!` registration so fidius-host can discover
+  CloacinaPackagePlugin` block with all eleven FFI vtable methods (indices
+  0 to 10). Each method reads the local inventory of the cdylib:
+  `inventory::iter::<TaskEntry>`, `<WorkflowDescriptorEntry>`,
+  `<ComputationGraphEntry>`, `<AccumulatorEntry>`, `<ReactorEntry>`,
+  `<TriggerEntry>`, `<TriggerlessGraphEntry>` or `<ConstructorEntry>`.
+  It converts the matching entries into the wire types.
+- A `fidius_plugin_registry!` registration, so that the host can find
   the plugin at load time.
 
-The host (`cloacina::registry::reconciler`) calls each method by
-**positional index** (see the [FFI Vtable Reference](../ffi-vtable/)). The
-macro never inserts new abstraction layers between the host and the
-inventory entries — it is pure projection across the FFI boundary.
+The host calls each method by its **positional index** (refer to the [FFI Vtable Reference](../ffi-vtable/)). The macro adds no layer between the host and the inventory entries. It only converts the entries across the FFI boundary.
 
 ## Duplicate-invocation guard
 
-Calling `cloacina_workflow_plugin::package!()` twice in the same crate is a compile
-error. The macro emits a sentinel that collides on a duplicate call,
-preventing two `CloacinaPackagePlugin` impls from coexisting.
+If you call `cloacina_workflow_plugin::package!()` two times in one crate, the crate does not compile. The macro emits a marker module, `__cloacina_package_marker`. A second call defines that module again, and the compiler stops with an error. Thus a crate cannot have two `CloacinaPackagePlugin` implementations.
 
 ## Why a single shell macro
 
-The unified shell collapses every per-symbol FFI emission into one
-expansion site that always matches the canonical `CloacinaPlugin`
-trait declaration. For the design rationale, the predecessor model
-this replaced, and the trade-offs, see [Inventory and Runtime
-Seeding](../../explanation/engine/inventory-and-runtime-seeding/).
+The shell puts all FFI code in one expansion site. That site always matches the `CloacinaPlugin` trait declaration. For the design reasons, the model that this replaced, and the trade-offs, refer to [Inventory and Runtime Seeding](../../explanation/engine/inventory-and-runtime-seeding/).
 
 ## Inventory boundary
 
-The shell macro walks the cdylib's own inventory section, not the
-host's. The FFI vtable bridges across the shared-library boundary.
-See [Inventory and Runtime Seeding](../../explanation/engine/inventory-and-runtime-seeding/)
-for the full mechanism.
+The shell macro reads the inventory section of the cdylib, not the inventory of the host. The FFI vtable connects the two sides of the shared-library boundary. Refer to [Inventory and Runtime Seeding](../../explanation/engine/inventory-and-runtime-seeding/) for the full mechanism.
 
 ## Versioning
 
-The `CloacinaPlugin` trait is versioned — the current interface
-version is **5** (`#[fidius::plugin_interface(version = 5)]`).
-Methods 4–8 are marked `#[optional(since = 2)]`, method 9
-(`get_input_interface`) is `#[optional(since = 3)]`, and method 10
-(`get_constructor_metadata`) is `#[optional(since = 4)]`, so plugins
-built against an older version of `cloacina-workflow-plugin` load
-against newer hosts for those additive bumps; the unsupported methods
-return `CallError::NotImplemented`, which the reconciler treats as
-"package declares no reactors / triggers / trigger-less graphs /
-declared interfaces / constructor nodes."
+The `CloacinaPlugin` trait has a version. The current interface version is **8** (`#[fidius::plugin_interface(version = 8, buffer = PluginAllocated)]`).
 
-The **4 → 5** bump is different: `TaskExecutionRequest` gained the
-`resolved_secrets` field (CLOACI-T-0895) — a bincode wire-layout
-change, so pre-v5 artifacts fail the version gate at load rather than
-mis-decode.
+Before the first method call, the workflow loaders of Cloacina compare the interface version of the library with the version of the host build. If the two numbers are different, the loader refuses the library. The error starts with `plugin interface mismatch` and names the two versions. Thus a package that you built against an older `cloacina-workflow-plugin` does not load on a newer host. Build the package again against the crates of the release.
 
-The trait's `INTERFACE_HASH` is checked at load time. If it doesn't
-match, fidius-host refuses to load the plugin — preventing the
-positional-dispatch ABI from drifting silently between host and plugin
-builds.
+The bincode wire layout is positional. Thus each version change since version 4 adds fields to a wire type:
+
+| Change | Reason |
+|---|---|
+| 4 to 5 | `TaskExecutionRequest` gets `resolved_secrets`. |
+| 5 to 6 | `TaskExecutionRequest` gets `task_execution_id`, so a packaged task can name itself when it calls the host to defer. |
+| 6 to 7 | `TaskMetadataEntry` gets `requires_handle`. |
+| 7 to 8 | `TriggerPackageMetadata` gets `timezone`. |
+
+The trait marks methods 4 to 8 `#[optional(since = 2)]`, method 9 (`get_input_interface`) `#[optional(since = 3)]`, and method 10 (`get_constructor_metadata`) `#[optional(since = 4)]`. If a method returns `CallError::NotImplemented`, the host reads this as "the package declares none of these items".
+
+The compiler records the interface version on each Rust package that it builds. An agent reports its version when it registers. The server sends a package only to an agent with the same version.
+
+## Host interfaces
+
+The plugin can also call the host. Two host interfaces have their own versions. fidius binds each one by name at load time:
+
+- `CloacinaHost` (version 1): `release_slot`, `reclaim_slot` and `set_sub_status`, for `handle.defer_until(..)` in a packaged task.
+- `CloacinaLog` (in `host_log`, version 1): the host writes the log lines of the package with its own subscriber.
+
+A plugin that does not use a host interface does not import it.
 
 ## Related
 
-- [FFI Vtable Reference](../ffi-vtable/) — full method-by-method spec.
-- [Inventory and Runtime Seeding](../../explanation/engine/inventory-and-runtime-seeding/) — why the cdylib boundary matters.
-- [Reconciler Pipeline](../../explanation/service/reconciler-pipeline/) — how the host consumes what `package!()` emits.
-- [Migrating to Service Mode](../../how-to/service/migrating-to-service-mode/) — the minimal package shell in context.
+- [FFI Vtable Reference](../ffi-vtable/): the full specification of each method.
+- [Inventory and Runtime Seeding](../../explanation/engine/inventory-and-runtime-seeding/): why the cdylib boundary is important.
+- [Reconciler Pipeline](../../explanation/service/reconciler-pipeline/): how the host uses what `package!()` emits.
+- [Migrating to Service Mode](../../how-to/service/migrating-to-service-mode/): the minimal package shell in context.

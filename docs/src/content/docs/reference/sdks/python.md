@@ -6,14 +6,11 @@ sidebar:
   label: "Python SDK"
 ---
 
-> This is the **service client** (`pip install cloacina-client`, `import cloacina_client`). The embedded workflow runtime is the separate [`cloaca`](https://pypi.org/project/cloaca/) package.
+> This page is about the **service client** (`pip install cloacina-client`, `import cloacina_client`). The embedded workflow runtime is the separate [`cloaca`](https://pypi.org/project/cloaca/) package.
 
-Generated from the server's OpenAPI contract by a pinned `openapi-python-client`, wrapped in a hand-written shim.
+A pinned `openapi-python-client` generates the client from the OpenAPI contract of the server. A hand-written shim wraps the generated code.
 
-**Python version:** `cloacina-client` requires **Python >= 3.10**
-(`clients/python/pyproject.toml`). Note the asymmetry with the embedded
-runtime: the `cloaca` wheel is abi3 and supports **Python >= 3.9** — a 3.9
-interpreter can author and run workflows but cannot use this service SDK.
+**Python version:** `cloacina-client` needs **Python 3.10 or later** (`clients/python/pyproject.toml`). The embedded runtime has a lower limit: the `cloaca` wheel is abi3 and supports **Python 3.9 or later**. Thus a Python 3.9 interpreter can write and run workflows, but it cannot use this service SDK.
 
 ## Tutorial: execute a workflow and follow its events
 
@@ -41,14 +38,14 @@ asyncio.run(follow())
 
 ## How-to
 
-**Paginate executions** (sync generator; `AsyncClient.iterate_executions` is the async twin):
+**Read all pages of executions.** `iterate_executions` is a sync generator. `AsyncClient.iterate_executions` is the async version.
 
 ```python
 for execution in client.iterate_executions(status="Failed", page_size=100):
     print(execution.id, execution.workflow_name)
 ```
 
-**Read the audit record** (`list_tenant_audit` for one tenant with a tenant admin key; `list_audit` for every tenant with a platform admin key; both are on `AsyncClient` too):
+**Read the audit record.** Use `list_tenant_audit` with a tenant admin key to read one tenant. Use `list_audit` with a platform admin key to read all tenants. `AsyncClient` has both methods too.
 
 ```python
 page = client.list_tenant_audit(action="package.upload", limit=50)
@@ -57,9 +54,9 @@ while page.next_cursor is not None:
 every_tenant = client.list_audit(tenant="acme", since="2026-11-01T00:00:00Z")
 ```
 
-The filters are `action`, `actor`, `since`, `until`, `limit` and `cursor`; see [Read the Audit Record](../../../how-to/service/security/audit-record/).
+The filters are `action`, `actor`, `since`, `until`, `limit` and `cursor`. Refer to [Read the Audit Record](../../../how-to/service/security/audit-record/).
 
-**Handle errors** — `CloacinaApiError` carries the canonical envelope:
+**Handle errors.** `CloacinaApiError` holds the HTTP status and the error envelope:
 
 ```python
 from cloacina_client import CloacinaApiError
@@ -70,24 +67,21 @@ except CloacinaApiError as e:
     print(e.status, e.code, e.message)  # 404 workflow_not_found ...
 ```
 
-**Subscribe to raw delivery pushes:**
+**Subscribe to raw delivery pushes.** Only `AsyncClient` has the WebSocket methods.
 
 ```python
 async for push in aclient.subscribe_delivery("exec_events:<id>"):
     print(push.kind, push.payload_json())
 ```
 
-Reconnection, dedup-on-row-id, and acks are handled inside the iterator; a `4426` close raises `ProtocolVersionError` (upgrade the SDK).
+The iterator reconnects, removes duplicates by row id, and sends the acks. If the server closes the connection with code `4426`, the iterator raises `ProtocolVersionError`. Upgrade the SDK to fix this.
 
-The Python WS surface is `subscribe_delivery` and `follow_execution_events`
-only — the ops-metrics stream helper (`followOpsMetrics`) exists in the
-TypeScript SDK only; from Python, subscribe to the `ops_metrics:global`
-recipient via `subscribe_delivery` with an admin-scoped key.
+The Python WebSocket methods are `subscribe_delivery` and `follow_execution_events` only. Only the TypeScript SDK has a helper for the operational metrics stream (`followOpsMetrics`). In Python, call `subscribe_delivery` with the recipient `ops_metrics:global`. The key must have the `ops.read` permission. A tenant key gets the metrics of its tenant. A platform admin key gets the metrics of all tenants.
 
-**Reach past the shim** — the generated `openapi-python-client` is exposed as `client.generated` for anything the helpers don't cover.
+**Use the generated client.** If the shim has no helper for an endpoint, use `client.generated`. It is the generated `openapi-python-client` client.
 
 ## Reference
 
 - Wire contract: [OpenAPI document](../../../openapi.json), [WebSocket protocol](../../websocket-protocol/)
-- Generated models live under `cloacina_client.models`
-- Regeneration (pinned): see `clients/python/README.md` in the repository
+- Generated models: `cloacina_client.models`
+- Regeneration with the pinned generator: refer to `clients/python/README.md` in the repository

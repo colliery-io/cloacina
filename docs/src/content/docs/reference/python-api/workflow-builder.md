@@ -7,37 +7,41 @@ reviewer: "automation"
 review_date: "2025-01-07"
 ---
 
-The `WorkflowBuilder` class provides a builder pattern for constructing workflows. It allows you to add tasks, set descriptions, configure dependencies, and build executable workflow objects.
+The `WorkflowBuilder` class makes workflows. With it, you add tasks, set a
+description, a priority and tags, and build a workflow object.
 
 :::note[Note]
-**Which pattern, and when**
+**Which pattern to use**
 
-Cloaca has three ways to define a workflow. They are not interchangeable — pick by how the workflow is deployed:
+Cloaca has three ways to define a workflow. You cannot use one in place of
+another. Select the pattern for the deployment of the workflow:
 
-1. **Context manager — `with cloaca.WorkflowBuilder(...) as builder:`** — for **in-process** workflows you run yourself with `DefaultRunner`. Exiting the `with` block builds the workflow and registers it into the runtime your `DefaultRunner` reads from. This is the common case and what the tutorials use.
-2. **Manual builder + `register_workflow_constructor`** — the same in-process scenario, for **dynamic or programmatic** construction (e.g. a factory that builds workflow variants from config). You call `build()` yourself and register a constructor function — see [Build Workflows with WorkflowBuilder](../../../how-to/workflows/build-workflows-with-the-builder/).
-3. **Bare `@cloaca.task` decorators (no builder at all)** — for **packaged `.cloacina` workflows** loaded by a server or daemon. The package loader supplies the workflow context, so a packaged module declares tasks with `@cloaca.task` and does **not** construct a `WorkflowBuilder`.
+1. **Context manager, `with cloaca.WorkflowBuilder(...) as builder:`**: for **in-process** workflows that you run yourself with `DefaultRunner`. The `@cloaca.task` functions in the block register in the namespace of the `WorkflowBuilder`. At the end of the block, the `WorkflowBuilder` builds the workflow from these tasks. It registers the workflow in the runtime that your `DefaultRunner` reads. This is the usual case, and the tutorials use it.
+2. **`build()` and `register_workflow_constructor`**: also in process, for workflows that your code makes (for example, a factory that makes workflow variants from a configuration). You call `build()` yourself and register a constructor function. See [Build Workflows with WorkflowBuilder](../../../how-to/workflows/build-workflows-with-the-builder/).
+3. **`@cloaca.task` decorators with no builder**: for **packaged `.cloacina` workflows** that a server or a daemon loads. The package loader gives the workflow context. Thus a packaged module declares tasks with `@cloaca.task` and does **not** make a `WorkflowBuilder`.
 
-**Pitfall:** a `WorkflowBuilder` inside a packaged workflow module fails to load (the loader has already supplied the workflow context). Packaged modules use bare decorators only — see [Packaging Python Workflows](../../../how-to/embed/packaging-python-workflows/).
+**Pitfall:** a packaged workflow module with a `WorkflowBuilder` does not load, because the loader already gives the workflow context. A packaged module uses only the decorators. See [Packaging Python Workflows](../../../how-to/embed/packaging-python-workflows/).
 :::
 
-This page documents patterns 1 and 2 (in-process). For pattern 3, see the packaging guides.
+This page tells about patterns 1 and 2 (in process). For pattern 3, see the
+packaging guides.
 
 ## Constructor
 
 ### `WorkflowBuilder(name, *, tenant=None, package=None, workflow=None)`
 
-Create a new workflow builder.
+Make a `WorkflowBuilder`.
 
 **Parameters:**
-- `name` (str): Unique workflow name
-- `tenant` (str, optional, keyword-only): Tenant id for the task namespace. Defaults to `"public"`.
-- `package` (str, optional, keyword-only): Package name for the task namespace. Defaults to `"embedded"`.
-- `workflow` (str, optional, keyword-only): Workflow id for the task namespace. Defaults to `name`.
+- `name` (str): The workflow name
+- `tenant` (str, optional, keyword-only): The tenant ID of the task namespace. The default is `"public"`.
+- `package` (str, optional, keyword-only): The package name of the task namespace. The default is `"embedded"`.
+- `workflow` (str, optional, keyword-only): The workflow ID of the task namespace. The default is `name`.
 
-The keyword arguments set the namespace context in which `@cloaca.task`
-functions register while the builder is active; the defaults are right for
-in-process use.
+The keyword arguments set the namespace in which the `@cloaca.task` functions
+of the `with` block register. At the end of the block, the `WorkflowBuilder` registers
+the workflow under the `workflow` ID. For in-process use, the defaults are
+correct.
 
 **Example:**
 ```python
@@ -46,36 +50,37 @@ import cloaca
 builder = cloaca.WorkflowBuilder("data_processing_workflow")
 ```
 
-**Naming Rules:**
-- Must be unique within your application
-- Recommended: Use snake_case or kebab-case
-- Avoid spaces and special characters
-- Should be descriptive of the workflow's purpose
+**Naming rules:**
+- Use a name that is unique in your application.
+- Use snake_case or kebab-case.
+- Do not use spaces or special characters.
+- Use a name that tells the purpose of the workflow.
 
 ## Configuration Methods
 
 ### `description(description)`
 
-Set the workflow description.
+Set the description of the workflow.
 
 **Parameters:**
-- `description` (str): Human-readable description of the workflow
+- `description` (str): A description of the workflow for persons
 
 **Example:**
 ```python
-builder = cloaca.WorkflowBuilder("etl_pipeline")
+builder = cloaca.WorkflowBuilder("etl_workflow")
 builder.description("Extract data from API, transform format, and load to database")
 ```
 
 ### `priority(priority)`
 
-Set the workflow's [priority](../../../explanation/priority/). Waiting tasks
-of a workflow with a better priority are dispatched first. Every task of an
-execution takes it, unless the task sets its own with `@task(priority=...)`.
+Set the [priority](../../../explanation/priority/) of the workflow. The
+dispatcher sends the waiting tasks of a workflow with a higher priority
+first. Each task of an execution gets this priority, if the task does not set
+its own with `@task(priority=...)`.
 
 **Parameters:**
 - `priority` (int): 0 (the highest) to 10 (the lowest). A workflow that sets
-  none has priority 5. A value outside 0 to 10 raises `ValueError`.
+  no priority has priority 5. A value outside 0 to 10 raises `ValueError`.
 
 **Example:**
 ```python
@@ -83,16 +88,16 @@ builder = cloaca.WorkflowBuilder("nightly_history_load")
 builder.priority(8)
 ```
 
-The `priority` tag in the tag examples below is a label. It does not order
-work.
+The `priority` tag in the tag examples below is only a label. It does not
+change the order of the work.
 
 ### `tag(key, value)`
 
-Add a tag to the workflow for metadata and organization.
+Add a tag to the workflow, for metadata and grouping.
 
 **Parameters:**
-- `key` (str): Tag key
-- `value` (str): Tag value
+- `key` (str): The tag key
+- `value` (str): The tag value
 
 **Example:**
 ```python
@@ -103,111 +108,130 @@ builder.tag("frequency", "daily")
 builder.tag("priority", "high")
 ```
 
-**Common Tag Patterns:**
-- `department`: Team or department responsible
+**Common tags:**
+- `department`: the team or the department that owns the workflow
 - `environment`: dev, staging, production
 - `priority`: low, medium, high, critical
 - `schedule`: daily, weekly, monthly, on-demand
-- `category`: etl, reporting, monitoring, cleanup
+- `category`: for example `etl`, `reporting`, `monitoring` or `cleanup`
 
 ## Task Management
 
 ### `add_task(task)`
 
-Add a task to the workflow.
+Add a task to the workflow for `build()`.
 
 **Parameters:**
-- `task` (str or callable): Task ID string or task function reference
+- `task` (str or callable): A task ID string, or a task function
+
+**Raises:** `ValueError` if the namespace of the `WorkflowBuilder` has no task with that ID
 
 **Example:**
 ```python
-# Method 1: Add by task ID (string)
-@cloaca.task()
-def extract_data(context):
-    return context
+with cloaca.WorkflowBuilder("etl_workflow") as builder:
+    @cloaca.task()
+    def extract_data(context):
+        return context
 
-@cloaca.task(dependencies=["extract_data"])
-def transform_data(context):
-    return context
+    @cloaca.task(dependencies=["extract_data"])
+    def transform_data(context):
+        return context
 
-builder = cloaca.WorkflowBuilder("etl_workflow")
-builder.add_task("extract_data")
-builder.add_task("transform_data")
+    # Method 1: add by task ID (a string)
+    builder.add_task("extract_data")
 
-# Method 2: Add by function reference
-builder = cloaca.WorkflowBuilder("etl_workflow")
-builder.add_task(extract_data)
-builder.add_task(transform_data)
+    # Method 2: add by function
+    builder.add_task(transform_data)
+
+    workflow = builder.build()
 ```
 
-**Task Resolution:**
-- **String**: Must match the `id` parameter of a `@cloaca.task` decorated function
-- **Function**: Must be a `@cloaca.task` decorated function
+**Task resolution:**
+- **String**: the `id` of a `@cloaca.task` function in the namespace of the `WorkflowBuilder`.
+- **Function**: a `@cloaca.task` function. The `WorkflowBuilder` uses the name of the function as the task ID.
+
+At the end of a `with` block, the `WorkflowBuilder` adds all tasks of its namespace.
+Thus you need `add_task` only for `build()`.
 
 ## Building Workflows
 
 ### `build()`
 
-Build the workflow and validate its structure.
+Check the structure of the workflow and build it.
 
-**Returns:** Workflow object ready for execution
+**Returns:** a `Workflow` object
 
 **Raises:**
-- `ValueError`: if the workflow has structural problems or references a task that doesn't exist (all builder failures surface as `ValueError`)
+- `ValueError`: if the structure of the workflow has a problem. All `WorkflowBuilder` failures raise `ValueError`.
 
 **Example:**
 ```python
-builder = cloaca.WorkflowBuilder("my_workflow")
-builder.description("Sample workflow")
-builder.add_task("task_1")
-builder.add_task("task_2")
+with cloaca.WorkflowBuilder("my_workflow") as builder:
+    @cloaca.task(id="task_1")
+    def task_1(context):
+        return context
 
-# Build and validate
-workflow = builder.build()
+    @cloaca.task(id="task_2", dependencies=["task_1"])
+    def task_2(context):
+        return context
+
+    builder.description("Sample workflow")
+    builder.add_task("task_1")
+    builder.add_task("task_2")
+
+    workflow = builder.build()
 ```
 
-**Validation Checks:**
-- All referenced tasks exist
-- No circular dependencies
-- All dependencies are resolvable
-- Workflow has at least one task
+**Checks:**
+- The workflow has one task or more.
+- No two tasks have the same ID.
+- The workflow has no circular dependencies.
+- Each dependency is a task of the workflow.
 
 ## Context Manager Support
 
-WorkflowBuilder supports context manager protocol for automatic registration.
+`WorkflowBuilder` supports the context manager protocol. At the end of the
+`with` block, the `WorkflowBuilder` registers the workflow.
 
 ### `with WorkflowBuilder(...) as builder:`
+
+At the end of the block, the `WorkflowBuilder` does these steps:
+
+1. It adds all tasks of its namespace to the workflow.
+2. It keeps the description, the tags and the priority that you set in the block.
+3. It checks the workflow. If the check fails, it raises `ValueError`.
+4. It registers the workflow under its workflow ID.
+
+The `WorkflowBuilder` does these steps also if the block raises an exception.
 
 **Example:**
 ```python
 import cloaca
 
-@cloaca.task()
-def hello_task(context):
-    context.set("message", "Hello, World!")
-    return context
-
-# Automatic registration
 with cloaca.WorkflowBuilder("hello_workflow") as builder:
     builder.description("Simple hello world workflow")
-    builder.add_task("hello_task")
-    # Workflow automatically registered when exiting context
 
-# Can execute immediately
-runner = cloaca.DefaultRunner("sqlite:///app.db")
+    @cloaca.task()
+    def hello_task(context):
+        context.set("message", "Hello, World!")
+        return context
+# The `WorkflowBuilder` registers the workflow here.
+
+# You can run the workflow now
+runner = cloaca.DefaultRunner("sqlite://app.db")
 context = cloaca.Context()
 result = runner.execute("hello_workflow", context)
 ```
 
 ## Task-Oriented Guidance
 
-For worked examples, dynamic and conditional construction, validation and
-debugging, error-handling patterns, and best practices, see
+For examples, workflows that your code makes, conditional construction and
+validation, and for help with errors and best practices, see
 [Build Workflows with WorkflowBuilder](../../../how-to/workflows/build-workflows-with-the-builder/).
 
 ## Related Classes
 
-- **[Context](../context/)** - Data passed through workflows
-- **[DefaultRunner](../runner/)** - Executes built workflows
-- **[Task Decorator](../task/)** - Defines tasks added to workflows
-- **[Workflow](../workflow/)** - Built workflow objects
+- **[Context](../context/)**: the data of a workflow
+- **[DefaultRunner](../runner/)**: runs the built workflows
+- **[Task Decorator](../task/)**: defines the tasks of a workflow
+- **[Workflow](../workflow/)**: the built workflow object

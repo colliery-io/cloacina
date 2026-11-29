@@ -9,16 +9,18 @@ review_date: "2025-01-07"
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-The `Context` class is the primary data container that flows through your workflow, allowing tasks to share information. It provides a dictionary-like interface with additional features for workflow data management.
+The `Context` class holds the data that moves through a workflow.
+Tasks use the context to share data.
+The class has an interface like a dictionary, with some more methods.
 
 ## Constructor
 
 ### `Context(data=None)`
 
-Create a new Context instance.
+This constructor makes a new context.
 
 **Parameters:**
-- `data` (dict, optional): Initial data dictionary. Defaults to empty dict.
+- `data` (dict, optional): The initial data. The default is an empty context.
 
 **Example:**
 ```python
@@ -38,13 +40,16 @@ context = cloaca.Context({
 
 ### `get(key, default=None)`
 
-Get a value by key with optional default.
+This method returns the value of a key.
 
 **Parameters:**
-- `key` (str): The key to look up
-- `default` (Any, optional): Value to return if key doesn't exist
+- `key` (str): The key to find
+- `default` (Any, optional): The value to return if the key does not exist
 
-**Returns:** The value associated with the key, or default if not found
+**Returns:** The value of the key. If the key does not exist, the method returns `default`.
+The method returns a copy of the value.
+If you change the returned object, the context does not change.
+To store the change, call `set`.
 
 **Example:**
 ```python
@@ -57,11 +62,11 @@ missing = context.get("missing")     # None
 
 ### `set(key, value)`
 
-Set a value (insert new or update existing).
+This method sets a value. It adds a new key or updates a key that exists.
 
 **Parameters:**
 - `key` (str): The key to set
-- `value` (Any): The value to store (must be JSON-serializable)
+- `value` (Any): The value to store. The value must be JSON-serializable
 
 **Example:**
 ```python
@@ -74,13 +79,13 @@ context.set("processed_at", "2025-01-07T10:00:00Z")
 
 ### `insert(key, value)`
 
-Insert a new key-value pair. Raises `ValueError` if key already exists.
+This method adds a new key and its value.
 
 **Parameters:**
-- `key` (str): The key to insert
+- `key` (str): The key to add
 - `value` (Any): The value to store
 
-**Raises:** `ValueError` if key already exists
+**Raises:** `ValueError` if the key exists
 
 **Example:**
 ```python
@@ -92,13 +97,13 @@ context.insert("user_id", 123)        # OK
 
 ### `update(key, value)`
 
-Update an existing key. Raises `KeyError` if key doesn't exist.
+This method changes the value of a key that exists.
 
 **Parameters:**
 - `key` (str): The key to update
 - `value` (Any): The new value
 
-**Raises:** `KeyError` if key doesn't exist
+**Raises:** `KeyError` if the key does not exist
 
 **Example:**
 ```python
@@ -110,12 +115,12 @@ context.update("count", 1)            # OK
 
 ### `remove(key)`
 
-Remove a key and return its value.
+This method removes a key and returns its value.
 
 **Parameters:**
 - `key` (str): The key to remove
 
-**Returns:** The value that was removed, or `None` if key didn't exist
+**Returns:** The value of the removed key. If the key does not exist, the method returns `None`.
 
 **Example:**
 ```python
@@ -125,13 +130,17 @@ removed = context.remove("temp")      # Returns "data"
 missing = context.remove("missing")   # Returns None
 ```
 
-## Dictionary-Style Operations
+## Dictionary Operations
 
-Context supports Python dictionary-style operations:
+`Context` supports these dictionary operations.
 
 ### `context[key]`
 
-Get a value by key. Raises `KeyError` if key doesn't exist.
+This operation returns the value of a key.
+
+**Raises:** `KeyError` if the key does not exist.
+It also raises `KeyError` if the value of the key is `None` (JSON `null`).
+To read a key that can hold `None`, use `get`.
 
 **Example:**
 ```python
@@ -143,7 +152,7 @@ name = context["name"]        # "Alice"
 
 ### `context[key] = value`
 
-Set a value by key.
+This operation sets the value of a key, as `set` does.
 
 **Example:**
 ```python
@@ -155,7 +164,9 @@ context["data"] = {"key": "value"}
 
 ### `del context[key]`
 
-Delete a key. Raises `KeyError` if key doesn't exist.
+This operation removes a key.
+
+**Raises:** `KeyError` if the key does not exist.
 
 **Example:**
 ```python
@@ -167,7 +178,7 @@ del context["temp"]           # OK
 
 ### `key in context`
 
-Check if a key exists.
+This operation tells if a key exists.
 
 **Example:**
 ```python
@@ -179,7 +190,7 @@ has_age = "age" in context        # False
 
 ### `len(context)`
 
-Get the number of key-value pairs.
+This operation returns the number of keys.
 
 **Example:**
 ```python
@@ -192,9 +203,9 @@ count = len(context)              # 2
 
 ### `to_dict()`
 
-Convert the context to a Python dictionary.
+This method returns the context as a Python dictionary.
 
-**Returns:** dict containing all key-value pairs
+**Returns:** A dict with all the keys and values
 
 **Example:**
 ```python
@@ -206,10 +217,11 @@ data = context.to_dict()
 
 ### `update_from_dict(data)`
 
-Update the context from a dictionary.
+This method sets each key of a dictionary in the context.
+It adds new keys and updates the keys that exist.
 
 **Parameters:**
-- `data` (dict): Dictionary of key-value pairs to add/update
+- `data` (dict): The keys and values to set
 
 **Example:**
 ```python
@@ -223,9 +235,11 @@ context.update_from_dict({
 
 ### `to_json()`
 
-Serialize the context to a JSON string.
+This method serializes the context to a JSON string.
 
-**Returns:** JSON string representation
+**Returns:** A JSON string
+
+**Raises:** `ValueError` if the serialization fails
 
 **Example:**
 ```python
@@ -237,12 +251,14 @@ json_str = context.to_json()
 
 ### `Context.from_json(json_str)`
 
-Create a Context from a JSON string.
+This static method makes a context from a JSON string.
 
 **Parameters:**
-- `json_str` (str): Valid JSON string
+- `json_str` (str): A valid JSON string
 
-**Returns:** New Context instance
+**Returns:** A new `Context`
+
+**Raises:** `ValueError` if the string is not valid
 
 **Example:**
 ```python
@@ -254,34 +270,34 @@ name = context.get("name")  # "Alice"
 
 ## Secret Access
 
-Inside a workflow whose package declares secrets
-(`@cloaca.workflow_secrets(...)`), tasks read them through the context. The
-resolved value is returned to the caller only — it is never written into the
-context's serialized data, so it cannot leak into schedules, fire logs, or
-execution history.
+A package can declare secrets with `@cloaca.workflow_secrets(...)`.
+The tasks of its workflows read these secrets through the context.
+The method returns the secret value to the caller only.
+The method does not write the value into the serialized data of the context.
+Thus the value does not go into schedules, fire logs or execution history.
 
 ### `secret(name)`
 
-Read all fields of a named secret.
+This method reads all the fields of a named secret.
 
 **Parameters:**
-- `name` (str): The declared local binding name or the concrete secret name (alias-aware)
+- `name` (str): The local binding name that the workflow declares, or the name of the secret
 
-**Returns:** dict mapping field names to values
+**Returns:** A dict of field names and values
 
-**Raises:** `RuntimeError` if no secret resolver is configured
-(`CLOACINA_SECRET_KEK` unset) or the backend fails; `KeyError` if the secret
-does not exist; `PermissionError` if the secret is not granted to this
-workflow.
+**Raises:**
+- `RuntimeError` if the execution has no secret resolver (for example, `CLOACINA_SECRET_KEK` has no value), or if the secrets backend fails
+- `KeyError` if the secret does not exist
+- `PermissionError` if the workflow has no grant for the secret
 
 ### `secret_field(name, field)`
 
-Read a single field of a named secret.
+This method reads one field of a named secret.
 
 **Returns:** str
 
-**Raises:** As `secret()`, plus `KeyError` when the secret exists but has no
-field of that name.
+**Raises:** The same exceptions as `secret()`.
+It also raises `KeyError` if the secret exists but has no field with that name.
 
 ```python
 @cloaca.task()
@@ -293,7 +309,7 @@ def use_db(context):
 
 ## Data Types
 
-Context can store any JSON-serializable Python data:
+A context can store all JSON-serializable Python data:
 
 <Tabs>
 <TabItem label="Basic Types">
@@ -334,6 +350,9 @@ context.set("user_profile", {
 
 <TabItem label="Common Patterns">
 ```python
+import uuid
+from datetime import datetime
+
 # Timestamps (store as ISO strings)
 context.set("created_at", "2025-01-07T10:00:00Z")
 context.set("processed_at", datetime.now().isoformat())
@@ -343,7 +362,7 @@ context.set("user_id", 123)
 context.set("session_id", "sess_abc123")
 context.set("request_id", str(uuid.uuid4()))
 
-# Status tracking
+# Status
 context.set("status", "processing")
 context.set("progress", 0.75)
 context.set("errors", [])
@@ -358,30 +377,32 @@ context.set("error_count", 2)
 
 ## Usage Patterns
 
-### Safe Access Pattern
+### Read with defaults
 
 ```python
 @cloaca.task()
 def safe_task(context):
-    # Safe access with defaults
+    # Read with defaults
     user_id = context.get("user_id", 0)
     preferences = context.get("preferences", {})
 
-    # Validate required data
+    # Check the required data
     if not user_id:
         raise ValueError("user_id is required")
 
-    # Process data
+    # Process the data
     context.set("processed", True)
     return context
 ```
 
-### Data Transformation Pattern
+### Transform data
 
 ```python
+from datetime import datetime
+
 @cloaca.task()
 def transform_data(context):
-    # Get input data
+    # Get the input data
     raw_data = context.get("raw_data", [])
 
     # Transform
@@ -394,26 +415,26 @@ def transform_data(context):
         }
         processed_data.append(processed_item)
 
-    # Store results
+    # Store the results
     context.set("processed_data", processed_data)
     context.set("transformation_complete", True)
 
     return context
 ```
 
-### Accumulator Pattern
+### Collect results
 
 ```python
 @cloaca.task()
 def accumulate_results(context):
-    # Get existing results
+    # Get the results that exist (a copy)
     all_results = context.get("all_results", [])
 
-    # Add new results
+    # Add the new results
     new_results = context.get("batch_results", [])
     all_results.extend(new_results)
 
-    # Update context
+    # Store the changed list again
     context.set("all_results", all_results)
     context.set("total_count", len(all_results))
 
@@ -422,10 +443,8 @@ def accumulate_results(context):
 
 ## Thread Safety
 
-Access to a `Context` is serialized by the Python interpreter, but the class
-provides no atomicity across compound operations (read-modify-write). If you
-share one `Context` object across threads outside the engine, guard mutation
-with your own lock:
+The class does not make a sequence of operations atomic, for example a read followed by a write.
+If many threads outside the runner share one `Context` object, use your own lock for each change:
 
 ```python
 import threading
@@ -438,36 +457,36 @@ def safe_update(key, value):
         context.set(key, value)
 ```
 
-Within a workflow, tasks receive the context as an argument and return it —
-the engine manages that flow, so task bodies do not need locking.
+In a workflow, each task gets the context as an argument and returns it.
+The runner controls this flow, so a task body does not need a lock.
 
-## Performance Considerations
+## Performance
 
-- **Serialization**: Context data is serialized for database persistence
-- **Memory usage**: Large objects should be avoided; consider external storage
-- **JSON compatibility**: All data must be JSON-serializable
-- **Deep copying**: Context operations may create deep copies for safety
+- **Serialization**: The runner serializes the context to store it in the database.
+- **Memory**: Do not store large objects in the context. Keep them in an external store.
+- **JSON**: All data must be JSON-serializable.
+- **Copies**: `get`, `context[key]` and `to_dict` convert the stored JSON data into new Python objects.
 
 ## Best Practices
 
 <Tabs>
 <TabItem label="Naming">
 ```python
-# Good: descriptive, consistent naming
+# Good: clear names in the same style
 context.set("user_profile", user_data)
 context.set("processing_start_time", start_time)
 context.set("validation_errors", errors)
 
-# Avoid: unclear or inconsistent names
-context.set("data", user_data)        # Too generic
-context.set("start", start_time)      # Unclear
+# Avoid: names that are not clear or not in the same style
+context.set("data", user_data)        # Too general
+context.set("start", start_time)      # Not clear
 context.set("errs", errors)           # Abbreviated
 ```
 </TabItem>
 
 <TabItem label="Structure">
 ```python
-# Good: organized structure
+# Good: grouped structure
 context.set("user", {
     "id": 123,
     "name": "Alice",
@@ -479,7 +498,7 @@ context.set("processing", {
     "started_at": start_time
 })
 
-# Avoid: flat structure with prefixes
+# Avoid: flat keys with prefixes
 context.set("user_id", 123)
 context.set("user_name", "Alice")
 context.set("user_email", "alice@example.com")
@@ -492,23 +511,23 @@ context.set("processing_status", "active")
 @cloaca.task()
 def robust_task(context):
     try:
-        # Validate required data
+        # Check the required data
         required_fields = ["user_id", "operation_type"]
         for field in required_fields:
             if field not in context:
                 raise ValueError(f"Missing required field: {field}")
 
-        # Process data
+        # Process the data
         result = process_operation(context)
         context.set("result", result)
         context.set("success", True)
 
     except Exception as e:
-        # Store error information
+        # Store the error data
         context.set("success", False)
         context.set("error_message", str(e))
         context.set("error_type", type(e).__name__)
-        raise  # Re-raise to mark task as failed
+        raise  # Raise again so that the task fails
 
     return context
 ```
@@ -517,6 +536,6 @@ def robust_task(context):
 
 ## Related Classes
 
-- **[DefaultRunner](../runner/)** - Executes workflows with Context
-- **[WorkflowBuilder](../workflow-builder/)** - Builds workflows that use Context
-- **[Task Decorator](../task/)** - Defines tasks that receive Context
+- **[DefaultRunner](../runner/)**: runs workflows with a context
+- **[WorkflowBuilder](../workflow-builder/)**: builds workflows that use a context
+- **[Task Decorator](../task/)**: defines tasks that receive a context

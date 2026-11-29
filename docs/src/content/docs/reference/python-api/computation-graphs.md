@@ -5,41 +5,51 @@ sidebar:
   order: 55
 ---
 
-Computation graphs are directed acyclic graphs (DAGs) of processing nodes. Unlike workflows (which are task-based pipelines driven by a runner), computation graphs execute when data arrives at accumulators and their reactor's firing criterion is met, propagating results through a fixed topology of nodes.
+A computation graph is a directed acyclic graph (DAG) of nodes.
+A workflow is a set of tasks that a runner executes.
+A graph is different: its reactor fires it when accumulators deliver data and the firing criterion is met.
+Each traversal sends the results through a fixed topology of nodes.
 
-The Python API mirrors the Rust computation graph system, using decorators and a context-manager builder instead of macros and modules.
+The Python API has the same model as the Rust computation graph system.
+Python uses decorators and a context manager class in place of macros and modules.
 
 ## ComputationGraphBuilder
 
-`ComputationGraphBuilder` is a context manager that declares a computation graph's name, the reactor that fires it, and the topology. Inside the `with` block you define node functions with the `@cloaca.node` decorator. When the block exits, the builder validates that every node in the topology has a matching decorated function and vice versa, then registers the graph for execution.
+`ComputationGraphBuilder` is a context manager.
+It declares the name of the graph, the reactor that fires it, and the topology.
+In the `with` block, you define the node functions with the `@cloaca.node` decorator.
+When the block ends, `ComputationGraphBuilder` makes sure that each node in the topology has a function, and that each function is in the topology.
+Then `ComputationGraphBuilder` registers the graph.
 
-As of CLOACI-I-0101 the firing criterion is its own first-class primitive: a class decorated with `@cloaca.reactor`. The bundled `react={...}` kwarg has been removed; pass the reactor class via `reactor=`.
+The firing criterion is its own primitive: a class with the `@cloaca.reactor` decorator.
+Give the reactor class to `ComputationGraphBuilder` with `reactor=`.
 
 ### Constructor
 
 ```python
-cloaca.ComputationGraphBuilder(name, *, reactor, graph)
+cloaca.ComputationGraphBuilder(name, *, graph, reactor=None)
 ```
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `name` | `str` | Yes | Unique name for the computation graph. Used to identify the graph at execution time. |
-| `reactor` | class decorated with `@cloaca.reactor` | Yes (for reactor-triggered graphs) | The reactor that fires this graph. Its `accumulators` and `mode` determine when the graph runs. Omit for a **trigger-less** graph, invoked via `@cloaca.task(invokes=...)` or `builder.execute()`. |
-| `graph` | `dict` | Yes | Topology dict mapping node names to their configuration. See [Topology Dict](#topology-dict). |
+| `name` | `str` | Yes | The unique name of the graph. The runtime uses it to find the graph. |
+| `graph` | `dict` | Yes | The topology dict. It maps the node names to their configuration. See [Topology Dict](#topology-dict). |
+| `reactor` | class with `@cloaca.reactor` | No | The reactor that fires this graph. Its `accumulators` and `mode` control when the graph fires. If you omit it, the graph has **no trigger**. A task with `@cloaca.task(invokes=...)` or a call to `builder.execute()` runs it. |
 
-The old bundled `react={...}` kwarg is still *accepted* by the signature but
-raises `ValueError` unconditionally, pointing at the split `reactor=` form
-(CLOACI-I-0101).
+If `reactor` is not a class with the `@cloaca.reactor` decorator, the constructor raises `TypeError`.
 
-**Trigger-less graphs:** when `reactor` is omitted, no node may declare
-`inputs=[...]` — those cache inputs only exist when a reactor feeds the graph.
-A trigger-less graph receives its data through the invoking task's `Context`
-(or the `execute()` argument); declaring `inputs` raises `ValueError` at the
-end of the `with` block.
+The signature also accepts the old `react={...}` argument.
+If you give it, the constructor always raises `ValueError`.
+The error message tells you to use `reactor=`.
 
-**Returns:** `ComputationGraphBuilder` instance (used as a context manager)
+**Graphs with no trigger:** if you omit `reactor`, no node can declare `inputs=[...]`.
+Cache inputs exist only when a reactor feeds the graph.
+A graph with no trigger gets its data from the `Context` of the task that invokes it, or from the `execute()` argument.
+If a node declares `inputs`, `ComputationGraphBuilder` raises `ValueError` at the end of the `with` block.
+
+**Returns:** A `ComputationGraphBuilder` object, for use as a context manager
 
 **Example:**
 ```python
@@ -62,27 +72,31 @@ with cloaca.ComputationGraphBuilder(
         "format_output": {},
     },
 ) as builder:
-    # Define @cloaca.node functions here ...
+    # Define the @cloaca.node functions here ...
     pass
 ```
 
 ### Reaction Criteria
 
-The reactor's `mode` and `accumulators` control when the graph fires.
+The `mode` and the `accumulators` of the reactor control when the graph fires.
 
 | Key | Type | Required | Description |
 |-----|------|----------|-------------|
-| `mode` | `str` | Yes | `"when_any"` -- fire when any named accumulator delivers new data. `"when_all"` -- fire only when every named accumulator has delivered at least one value. |
-| `accumulators` | `list[str]` | Yes | List of accumulator names that feed this reactor. Each name must match a registered accumulator function. |
+| `name` | `str` | Yes | The name of the reactor. It must not be empty. |
+| `accumulators` | `list[str]` | Yes | The names of the accumulators that feed this reactor. The list must not be empty and must not contain a name two times. Each name identifies an accumulator function. |
+| `mode` | `str` | No | `"when_any"` (the default): fire when one of the accumulators delivers new data. `"when_all"`: fire only when each accumulator has delivered at least one value. |
+
+If a value is not valid, the decorator raises `ValueError`.
+The decorator sets the class attributes `NAME`, `ACCUMULATORS` and `REACTION_MODE`.
 
 **Example:**
 ```python
-# Fire whenever either source delivers data
+# Fire when one of the two sources delivers data
 @cloaca.reactor(name="market_reactor", accumulators=["orderbook", "pricing"], mode="when_any")
 class MarketReactor:
     pass
 
-# Fire only after both sources have delivered at least once
+# Fire only after each source has delivered at least one time
 @cloaca.reactor(name="market_reactor_strict", accumulators=["orderbook", "pricing"], mode="when_all")
 class MarketReactorStrict:
     pass
@@ -90,15 +104,21 @@ class MarketReactorStrict:
 
 ### Topology Dict
 
-The `graph` parameter is a dict mapping node names (strings) to node configuration dicts. Each key becomes a node in the DAG; the value dict controls how data flows to and from that node.
+The `graph` parameter is a dict.
+Each key is the name of a node.
+Each value is a dict that controls how data goes into and out of that node.
 
 | Key | Type | Required | Description |
 |-----|------|----------|-------------|
-| `inputs` | `list[str]` | No | List of accumulator/source names this node reads from the input cache. Only used on entry nodes. |
-| `next` | `str` | No | Name of the downstream node for linear (unconditional) edges. Mutually exclusive with `routes`. |
-| `routes` | `dict[str, str]` | No | Maps variant name strings to downstream node names for conditional routing. Mutually exclusive with `next`. |
+| `inputs` | `list[str]` | No | The accumulator names that this node reads from the input cache. Use it only on entry nodes. |
+| `next` | `str` | No | The name of the downstream node for a linear edge (an edge with no condition). |
+| `routes` | `dict[str, str]` | No | The map from variant names to downstream node names, for conditional routing. |
 
-A node with neither `next` nor `routes` is a **terminal node** -- its return value becomes the graph's output.
+Use `next` or `routes`, not both.
+If a node has both, `ComputationGraphBuilder` uses `routes` and ignores `next`.
+A node with no `next` and no `routes` is a **terminal node**.
+Its return value is the output of the graph.
+If a value has the wrong type, `ComputationGraphBuilder` raises `TypeError`.
 
 **Linear topology example:**
 ```python
@@ -119,24 +139,35 @@ graph={
             "NoAction": "audit_logger",
         },
     },
-    "signal_handler": {},  # terminal on Trade branch
-    "audit_logger":   {},  # terminal on NoAction branch
+    "signal_handler": {},  # terminal on the Trade branch
+    "audit_logger":   {},  # terminal on the NoAction branch
 }
 ```
+
+### Properties
+
+#### `NAME`
+
+The name of the graph (str).
+Use the `ComputationGraphBuilder` object as the handle in `@cloaca.task(invokes=...)`.
 
 ### Methods
 
 #### `__enter__()` / `__exit__()`
 
-Context manager protocol. `__enter__` establishes the active graph context so `@cloaca.node` decorators can register functions. `__exit__` validates the topology against registered nodes and builds the internal executor.
+These methods are the context manager protocol.
+`__enter__` starts the graph context, so that `@cloaca.node` can register functions.
+`__exit__` checks the topology against the registered nodes and builds the internal executor.
 
 **Raises:**
-- `AttributeError` -- if a node name in the topology has no matching `@cloaca.node` function
-- `ValueError` -- if a `@cloaca.node` function does not appear in the topology, if a trigger-less graph declares `inputs`, or if a node references a cache input that is not among the reactor's `accumulators`
+- `AttributeError`: a node name in the topology has no `@cloaca.node` function.
+- `ValueError`: a `@cloaca.node` function is not in the topology.
+- `ValueError`: a graph with no trigger declares `inputs`.
+- `ValueError`: a node names a cache input that is not in the `accumulators` of the reactor.
 
 #### `execute(inputs)`
 
-Execute the computation graph synchronously with the given input data.
+This method runs the graph one time, synchronously, with the given input data.
 
 ```python
 builder.execute(inputs)
@@ -146,27 +177,28 @@ builder.execute(inputs)
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `inputs` | `dict[str, dict]` | Yes | Maps source/accumulator names to their data dicts. Each key must match a name from the reactor's `accumulators` list. |
+| `inputs` | `dict[str, dict]` | Yes | The map from accumulator names to their data. Use the names in the `accumulators` list of the reactor. An entry node gets `None` for each input that is not in this dict. |
 
-**Returns:** `dict` -- the terminal node's return value
+**Returns:** The return value of the last terminal node that ran, or `None` if no terminal node ran
 
 **Raises:**
-- `ValueError` -- if the graph has not been built yet (called before the `with` block exits) or if execution fails
+- `ValueError`: you call `execute()` before the `with` block ends.
+- `ValueError`: the traversal fails, for example when a node raises an exception.
 
 **Example:**
 ```python
 with cloaca.ComputationGraphBuilder("pricing_pipeline", ...) as builder:
-    # ... define nodes ...
+    # ... define the nodes ...
     pass
 
-# Execute after the with block
+# Run the graph after the with block
 result = builder.execute({"orderbook": {"best_bid": 100.50, "best_ask": 100.55}})
-print(result)  # {"message": "Mid: 100.52, Spread: 4.9 bps", ...}
+print(result)  # {"message": "Mid: 100.52, Spread: 5.0 bps", ...}
 ```
 
 #### `__repr__()`
 
-Returns a string representation of the builder.
+This method returns a text form of the object.
 
 ```python
 repr(builder)
@@ -177,7 +209,8 @@ repr(builder)
 
 ## @cloaca.node
 
-The `@cloaca.node` decorator registers a function as a node in the active `ComputationGraphBuilder` context. It must be used inside a `with ComputationGraphBuilder(...) as builder:` block.
+The `@cloaca.node` decorator registers a function as a node of the active `ComputationGraphBuilder`.
+Use it only inside a `with ComputationGraphBuilder(...) as builder:` block.
 
 ### Signature
 
@@ -191,42 +224,50 @@ def node_name(arg1, arg2, ...):
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `func` | `callable` | The function to register. The function name must exactly match a key in the `graph` topology dict. |
+| `func` | `callable` | The function to register. The function name must be the same as a key in the `graph` topology dict. |
 
-**Returns:** The original function, unchanged (transparent decorator)
+**Returns:** The function, with no change
 
 **Raises:**
-- `ValueError` -- if used outside a `ComputationGraphBuilder` context manager
+- `ValueError`: the decorator is outside a `ComputationGraphBuilder` context manager.
 
 ### Node Types
 
-The role of a node is determined by its position in the topology, not by the decorator itself. There are three types:
+The position of a node in the topology sets its role.
+The decorator does not set the role.
+There are three types of node.
 
 #### Entry Nodes
 
-Entry nodes have `"inputs"` in their topology config. They receive one positional argument per source listed in `"inputs"`, drawn from the input cache. Arguments are `None` if the corresponding source has no data yet.
+An entry node has `"inputs"` in its topology configuration.
+It gets one positional argument for each source in `"inputs"`, from the input cache.
+If a source has no data yet, the argument is `None`.
 
 ```python
 # Topology: "ingest": {"inputs": ["orderbook", "pricing"], "next": "analyze"}
 @cloaca.node
 def ingest(orderbook, pricing):
-    """Each parameter matches a source name from 'inputs'."""
+    """Each parameter is a source name from 'inputs'."""
     if orderbook is None:
         return {"spread": 0.0}
     spread = orderbook["best_ask"] - orderbook["best_bid"]
     return {"spread": spread}
 ```
 
+In a graph with no trigger, a node with no upstream node and no `inputs` is a root node.
+A root node gets the `Context` of the task as its only argument.
+
 #### Interior Nodes
 
-Interior nodes have a `"next"` or `"routes"` key and no `"inputs"`. They receive a single positional argument: the dict returned by their upstream node.
+An interior node has a `"next"` or a `"routes"` key and no `"inputs"`.
+It gets the return value of its upstream node as a positional argument.
 
 **Linear interior node:**
 ```python
 # Topology: "compute_spread": {"next": "format_output"}
 @cloaca.node
 def compute_spread(input_data):
-    """Receives the dict returned by the upstream node."""
+    """Gets the dict that the upstream node returns."""
     spread_bps = (input_data["spread"] / input_data["mid_price"]) * 10_000
     return {"spread_bps": spread_bps, "mid_price": input_data["mid_price"]}
 ```
@@ -236,7 +277,7 @@ def compute_spread(input_data):
 # Topology: "decision": {"inputs": [...], "routes": {"Trade": ..., "NoAction": ...}}
 @cloaca.node
 def decision(orderbook, pricing):
-    """Routing nodes must return a (variant_name, payload_dict) tuple."""
+    """A routing node must return a (variant_name, payload_dict) tuple."""
     if orderbook is None:
         return ("NoAction", {"reason": "no data"})
     return ("Trade", {"direction": "BUY", "price": 100.0})
@@ -244,46 +285,55 @@ def decision(orderbook, pricing):
 
 #### Terminal Nodes
 
-Terminal nodes have neither `"next"` nor `"routes"` in their topology config. They receive the upstream node's output and return a dict that becomes the graph's final result.
+A terminal node has no `"next"` and no `"routes"` in its topology configuration.
+It gets the output of the upstream node.
+Its return value is the result of the graph.
 
 ```python
 # Topology: "format_output": {}
 @cloaca.node
 def format_output(input_data):
-    """Return value becomes the result of builder.execute()."""
+    """The return value is the result of builder.execute()."""
     return {"message": f"Spread: {input_data['spread_bps']:.1f} bps"}
 ```
 
 ### Return Value Requirements
 
-| Node Type | Required Return Type | Description |
-|-----------|---------------------|-------------|
-| Entry node | `dict` | Passed to the downstream node as its argument |
-| Linear interior node | `dict` | Passed to the downstream node as its argument |
-| Routing node | `tuple[str, dict]` | First element is the variant name (must match a key in `"routes"`), second element is the payload dict sent to the selected branch |
-| Terminal node | `dict` | Becomes the return value of `builder.execute()` |
+| Node Type | Return Type | Description |
+|-----------|-------------|-------------|
+| Entry node | `dict` | The downstream node gets it as its argument |
+| Linear interior node | `dict` | The downstream node gets it as its argument |
+| Routing node | `tuple[str, dict]` | The first item is the variant name. It must be a key in `"routes"`. The second item is the payload that goes to the selected branch |
+| Terminal node | `dict` | The return value of `builder.execute()` |
+
+If a routing node does not return a tuple of two items, the traversal fails.
 
 ### Validation
 
-When the `with` block exits, the builder performs two-way validation:
+When the `with` block ends, `ComputationGraphBuilder` does two checks:
 
-1. Every node name in the `graph` topology must have a corresponding `@cloaca.node`-decorated function with the same name.
-2. Every `@cloaca.node`-decorated function must appear as a key in the `graph` topology.
+1. Each node name in the `graph` topology must have a `@cloaca.node` function with the same name.
+2. Each `@cloaca.node` function must be a key in the `graph` topology.
 
-Mismatches raise `AttributeError` or `ValueError`.
+If check 1 fails, `ComputationGraphBuilder` raises `AttributeError`.
+If check 2 fails, `ComputationGraphBuilder` raises `ValueError`.
 
 ---
 
 ## Accumulator Decorators
 
-Accumulators sit between raw data sources and the computation graph. They receive events, optionally transform or buffer them, and emit the processed values that entry nodes consume. In a packaged deployment the runtime manages accumulators automatically; in tutorials and tests you can call the decorated function directly.
+An accumulator is between a data source and the computation graph.
+It receives events, and can transform them or keep them in a buffer.
+It then emits the values that the entry nodes use.
+In a packaged deployment, the runtime manages the accumulators.
+In tutorials and tests, you can call the decorated function directly.
 
-The function name of each accumulator becomes its **source name**, which must match entries in the reactor's `accumulators` list and the `inputs` lists in the topology.
+The function name of each accumulator is its **source name**.
+The source name must be in the `accumulators` list of the reactor and in the `inputs` lists of the topology.
 
-To declare the typed shape of an accumulator's boundary (so the web UI and
-inject/fire APIs render typed forms), stack the Python-only
-`@cloaca.boundary_schema(field=type, ...)` decorator above the accumulator
-decorator:
+You can declare the typed shape of the boundary of an accumulator.
+The web UI and the inject and fire APIs then show typed forms.
+To do this, put the Python-only `@cloaca.boundary_schema(field=type, ...)` decorator above the accumulator decorator:
 
 ```python
 @cloaca.boundary_schema(bid=float, ask=float)
@@ -291,12 +341,14 @@ decorator:
 def orderbook(event): ...
 ```
 
-At runtime `boundary_schema` is a no-op pass-through; the compiler parses it
-from source at build time (CLOACI-T-0770).
+At runtime, `boundary_schema` does nothing and returns the function.
+The compiler reads it from the source when it builds the package.
+The supported types are `str`, `int`, `float`, `bool`, `list` and `dict`.
 
 ### @cloaca.passthrough_accumulator
 
-Registers a function as a passthrough accumulator. Each event is transformed one-to-one with no buffering.
+This decorator registers a function as a passthrough accumulator.
+It transforms each event into one value and keeps no buffer.
 
 ```python
 @cloaca.passthrough_accumulator
@@ -310,25 +362,26 @@ def source_name(event):
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `event` | `dict` | The raw incoming event |
+| `event` | `dict` | The incoming event |
 
-**Returns:** `dict` to pass to the graph, or `None` to suppress the event
+**Returns:** A `dict` for the graph, or `None` to drop the event
 
 **Example:**
 ```python
 @cloaca.passthrough_accumulator
 def pricing(event):
-    """Transform raw pricing event into graph-ready format."""
+    """Transform a pricing event into the format of the graph."""
     return {"price": event["mid_price"], "change_pct": 0.0}
 
-# Manual invocation (tutorials/testing)
+# Call it directly (tutorials and tests)
 processed = pricing({"mid_price": 101.25})
 result = builder.execute({"pricing": processed})
 ```
 
 ### @cloaca.stream_accumulator
 
-Registers a function as a stream-backed accumulator. In a packaged deployment, this accumulator subscribes to a streaming backend (e.g., Kafka, Redpanda) and delivers messages to the graph.
+This decorator registers a function as a stream accumulator.
+In a packaged deployment, a stream accumulator gets its messages from a streaming backend, for example Kafka.
 
 ```python
 @cloaca.stream_accumulator(type=..., topic=..., group=...)
@@ -340,9 +393,15 @@ def source_name(event):
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `type` | `str` | Yes | Stream backend type (e.g., `"kafka"`, `"redpanda"`) |
-| `topic` | `str` | Yes | Topic name to subscribe to |
-| `group` | `str` | No | Consumer group name. Defaults to the graph name if omitted. |
+| `type` | `str` | Yes | The type of the stream backend, for example `"kafka"` |
+| `topic` | `str` | Yes | The topic to subscribe to |
+| `group` | `str` | No | The consumer group name |
+
+The decorator puts these values in the configuration of the accumulator.
+In a packaged deployment, a stream source always comes from a constructor provider that the package includes.
+The configuration of the accumulator must then have a `provider` key.
+The decorator has no `provider` argument.
+Without a `provider` key, the stream accumulator fails when the runtime starts it.
 
 **Function Signature:**
 
@@ -350,7 +409,7 @@ def source_name(event):
 |-----------|------|-------------|
 | `event` | `dict` | A deserialized message from the stream |
 
-**Returns:** `dict` to pass to the graph, or `None` to suppress the message
+**Returns:** A `dict` for the graph, or `None` to drop the message
 
 **Example:**
 ```python
@@ -366,7 +425,8 @@ def orderbook(event):
 
 ### @cloaca.polling_accumulator
 
-Registers a function as a polling accumulator. The runtime calls the function at a fixed interval to produce data for the graph.
+This decorator registers a function as a polling accumulator.
+The runtime calls the function at a fixed interval to get data for the graph.
 
 ```python
 @cloaca.polling_accumulator(interval=...)
@@ -378,19 +438,23 @@ def source_name():
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `interval` | `str` | Yes | Polling interval as a duration string (e.g., `"5s"`, `"100ms"`, `"1m"`) |
+| `interval` | `str` | Yes | The poll interval as a duration string, for example `"5s"`, `"100ms"` or `"1m"` |
 
-**Function Signature:** The decorated function takes no arguments and returns a dict.
+**Function Signature:** The function takes no arguments.
 
-**Returns:** `dict` to deliver to the graph, or `None` for no change this interval.
+**Returns:** A `dict` for the graph, or `None` for no change in this interval.
 
-**On a server:** without single trust the function runs on an agent of the tenant, one poll per interval, and its value must be JSON. Module globals last only as long as the agent's worker that runs the polls. See [polling accumulators on agents](../../../explanation/service/execution-agent-fleet/#polling-accumulators-on-agents).
+**On a server:** if the server runs without `--single-trust`, the poll function runs on an agent of the tenant.
+The agent does one poll for each interval.
+The return value must be JSON.
+Module globals stay only while the worker process of the agent that runs the polls stays.
+See [polling accumulators on agents](../../../explanation/service/execution-agent-fleet/#polling-accumulators-on-agents).
 
 **Example:**
 ```python
 @cloaca.polling_accumulator(interval="5s")
 def system_metrics():
-    """Poll system metrics every 5 seconds."""
+    """Poll the system metrics every 5 seconds."""
     return {
         "cpu_usage": get_cpu_percent(),
         "memory_mb": get_memory_usage(),
@@ -399,7 +463,10 @@ def system_metrics():
 
 ### @cloaca.batch_accumulator
 
-Registers a function as a batch accumulator. Events are buffered and flushed to the graph either when the buffer reaches `max_buffer_size` or after `flush_interval` elapses, whichever comes first.
+This decorator registers a function as a batch accumulator.
+The accumulator keeps events in a buffer.
+It flushes the buffer to the graph when the buffer gets to `max_buffer_size`, or when `flush_interval` ends.
+The first of these two conditions causes the flush.
 
 ```python
 @cloaca.batch_accumulator(flush_interval=..., max_buffer_size=...)
@@ -411,22 +478,22 @@ def source_name(events):
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `flush_interval` | `str` | Yes | Maximum time to buffer before flushing (e.g., `"10s"`, `"500ms"`) |
-| `max_buffer_size` | `int` | No | Maximum number of events to buffer before flushing. If omitted, flushing is driven solely by the interval. |
+| `flush_interval` | `str` | Yes | The maximum time to keep events before a flush, for example `"10s"` or `"500ms"` |
+| `max_buffer_size` | `int` | No | The maximum number of events in the buffer before a flush. If you omit it, only the interval causes a flush. |
 
 **Function Signature:**
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `events` | `list[dict]` | The batch of buffered events |
+| `events` | `list[dict]` | The events in the buffer |
 
-**Returns:** `dict` to deliver to the graph (typically an aggregation of the batch)
+**Returns:** A `dict` for the graph, usually an aggregate of the batch
 
 **Example:**
 ```python
 @cloaca.batch_accumulator(flush_interval="10s", max_buffer_size=100)
 def trade_events(events):
-    """Aggregate trade events into a summary every 10s or 100 events."""
+    """Aggregate trade events every 10 seconds or every 100 events."""
     total_volume = sum(e["volume"] for e in events)
     avg_price = sum(e["price"] for e in events) / len(events)
     return {
@@ -438,10 +505,11 @@ def trade_events(events):
 
 ### @cloaca.state_accumulator
 
-Registers a function as a **state** accumulator: a bounded queue that receives
-values, persists them on every write, and emits the full retained list back as
-the boundary — enabling cyclic feedback patterns. Mirrors Rust's
-`#[state_accumulator(capacity = …)]`.
+This decorator registers a function as a **state** accumulator.
+A state accumulator is a queue with a limit.
+It receives values and stores them in the database at each write.
+It emits the full list of kept values as the boundary, so a graph can use its own past output.
+It is the same as the Rust `#[state_accumulator(capacity = …)]`.
 
 ```python
 @cloaca.state_accumulator(capacity=...)
@@ -453,68 +521,72 @@ def source_name(values):
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `capacity` | `int` | Yes | `> 0`: bounded — evicts the oldest entry when at capacity. `< 0`: unbounded — grows without limit. `0`: write-only sink — no history emitted back. |
+| `capacity` | `int` | Yes | `> 0`: a limit. When the queue is full, the accumulator removes the oldest entry. `< 0`: no limit. `0`: write only. The accumulator emits no history. |
 
 **Example:**
 ```python
 @cloaca.state_accumulator(capacity=100)
 def signal_history(values):
-    """Receives the retained history of signals."""
+    """Gets the kept history of signals."""
     return {"history": values}
 ```
 
 ### Accumulator Comparison
 
-| Decorator | Buffering | Trigger | Use Case |
-|-----------|-----------|---------|----------|
-| `@passthrough_accumulator` | None | Each event | Low-latency, one-to-one transforms |
-| `@stream_accumulator` | None | Each message from stream backend | Kafka/Redpanda subscriptions |
-| `@polling_accumulator` | None | Fixed interval | Periodic data fetch (APIs, sensors) |
-| `@batch_accumulator` | Yes | Interval or buffer size | Aggregation, high-throughput reduction |
-| `@state_accumulator` | Persistent, capacity-bounded | Each write; emits full retained history | Feedback loops, rolling windows |
+| Decorator | Buffer | Emits on | Use |
+|-----------|--------|----------|-----|
+| `@passthrough_accumulator` | None | Each event | One-to-one transforms with low latency |
+| `@stream_accumulator` | None | Each message from the stream backend | Subscriptions to Kafka and similar backends |
+| `@polling_accumulator` | None | Each interval | Data that you fetch at intervals (APIs, sensors) |
+| `@batch_accumulator` | Yes | Interval or buffer size | Aggregates, reduction of high event rates |
+| `@state_accumulator` | Stored, with a capacity limit | Each write. It emits all kept history | Feedback loops, rolling windows |
 
 ---
 
 ## Graph Execution
 
-### Synchronous Execution (Tutorials and Testing)
+### Synchronous execution (tutorials and tests)
 
-After the `with` block exits, call `builder.execute()` to run the graph synchronously. This is the primary API for tutorials and testing.
+After the `with` block ends, call `builder.execute()` to run the graph synchronously.
+Tutorials and tests use this method.
 
 ```python
 with cloaca.ComputationGraphBuilder("my_graph", ...) as builder:
-    # ... define nodes ...
+    # ... define the nodes ...
     pass
 
 result = builder.execute({"source_name": {"key": "value"}})
 ```
 
-The `inputs` dict maps source names to data dicts. Each key should match an accumulator name from the reactor's `accumulators` list. The return value is the terminal node's output dict.
+The `inputs` dict maps source names to data.
+Use the accumulator names from the `accumulators` list of the reactor as keys.
+The return value is the output of the terminal node.
 
-### Runtime-Driven Execution (Packaged Deployment)
+### Execution by the runtime (packaged deployment)
 
-In a packaged deployment, computation graphs run inside the graph scheduler. The runtime:
+In a packaged deployment, the runtime runs the graph:
 
-1. Starts each registered accumulator (subscribing to streams, setting up polling timers, etc.)
-2. Feeds accumulator output into the input cache
-3. Evaluates the reaction criteria (`when_any` or `when_all`) on each cache update
-4. Executes the graph when criteria are met
-5. Delivers terminal node output to downstream consumers
+1. It starts each accumulator of the reactor.
+2. It puts the accumulator output into the input cache.
+3. The reactor checks its mode (`when_any` or `when_all`) at each cache update.
+4. When the criterion is met, the reactor fires the graph.
 
-No manual `execute()` call is needed -- the runtime drives the graph automatically. See the [Packaging guide](../../../tutorials/service/04-packaging/) for details on deploying computation graphs.
+You do not call `execute()`.
+See the [Packaging tutorial](../../../tutorials/service/04-packaging/) to deploy computation graphs.
 
 ---
 
 ## Complete Examples
 
-### Linear Pipeline
+### Linear graph
 
-A three-node pipeline that ingests order book data, computes spread in basis points, and formats the output.
+This graph has three nodes.
+It reads order book data, calculates the spread in basis points and formats the output.
 
 ```python
 import cloaca
 
-# 1. Define accumulator
+# 1. Define the accumulator
 @cloaca.passthrough_accumulator
 def orderbook(event):
     return {"best_bid": event["bid"], "best_ask": event["ask"]}
@@ -528,7 +600,7 @@ def orderbook(event):
 class PricingPipelineReactor:
     pass
 
-# 3. Declare graph topology and define nodes
+# 3. Declare the topology and define the nodes
 with cloaca.ComputationGraphBuilder(
     "pricing_pipeline",
     reactor=PricingPipelineReactor,
@@ -562,7 +634,7 @@ with cloaca.ComputationGraphBuilder(
                        f"Spread: {input_data['spread_bps']:.1f} bps",
         }
 
-# 4. Execute
+# 4. Run the graph
 raw_event = {"bid": 100.50, "ask": 100.55}
 processed = orderbook(raw_event)
 result = builder.execute({"orderbook": processed})
@@ -570,9 +642,10 @@ print(result["message"])
 # Mid: 100.52, Spread: 5.0 bps
 ```
 
-### Routing Graph with Multiple Sources
+### Routing graph with two sources
 
-A market-making graph that takes two inputs, makes a trade/no-trade decision, and routes to different handlers.
+This graph has two inputs.
+It decides to trade or not, and sends the result to one of two handlers.
 
 ```python
 import cloaca
@@ -626,7 +699,7 @@ with cloaca.ComputationGraphBuilder(
     def audit_logger(reason):
         return {"logged": True, "reason": reason["reason"]}
 
-# Tight spread -> Trade
+# Narrow spread -> Trade
 result = builder.execute({
     "orderbook": {"best_bid": 100.00, "best_ask": 100.10},
     "pricing": {"mid_price": 100.05},
@@ -661,7 +734,7 @@ except ValueError as e:
     print(f"Context error: {e}")
     # "@cloaca.node must be used inside a ComputationGraphBuilder context manager"
 
-# Error: topology references a node with no matching function
+# Error: the topology names a node that has no function
 try:
     with cloaca.ComputationGraphBuilder(
         "broken_graph",
@@ -673,7 +746,7 @@ except AttributeError as e:
     print(f"Missing node: {e}")
     # "topology references node 'missing_node' but no @cloaca.node function ..."
 
-# Error: decorated function not in topology
+# Error: a decorated function is not in the topology
 try:
     with cloaca.ComputationGraphBuilder(
         "extra_graph",
@@ -691,22 +764,22 @@ except ValueError as e:
     print(f"Extra node: {e}")
     # "function 'extra_function' was decorated with @cloaca.node but does not appear ..."
 
-# Error: executing before the with block exits
+# Error: execute before the with block ends
 try:
     result = builder.execute({"src": {"key": "value"}})
 except ValueError as e:
     print(f"Not built: {e}")
     # "graph '...' not built yet — call execute after the 'with' block exits"
 
-# Error: routing node returns wrong type
-# Routing nodes must return a (str, dict) tuple.
-# Returning a plain dict raises an error at execution time.
+# Error: a routing node returns the wrong type.
+# A routing node must return a (str, dict) tuple.
+# If it returns a plain dict, execute() raises ValueError.
 ```
 
 ---
 
 ## Related
 
-- **[Computation Graph Tutorials](../../../tutorials/embed/10-computation-graph/)** -- step-by-step tutorials covering linear graphs, accumulators, and routing
-- **[WorkflowBuilder](../workflow-builder/)** -- the task-based workflow builder (different execution model)
-- **[DefaultRunner](../runner/)** -- runs task-based workflows (not computation graphs)
+- **[Computation Graph Tutorials](../../../tutorials/embed/10-computation-graph/)**: tutorials for linear graphs, accumulators and routing
+- **[WorkflowBuilder](../workflow-builder/)**: the class that builds workflows of tasks (a different execution model)
+- **[DefaultRunner](../runner/)**: runs workflows of tasks, not computation graphs

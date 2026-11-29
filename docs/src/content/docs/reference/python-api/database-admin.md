@@ -8,19 +8,18 @@ reviewer: "automation"
 review_date: "2025-06-08"
 ---
 
-The Database Admin API provides Python bindings for multi-tenant database administration in PostgreSQL deployments.
+The Database Admin API gives Python bindings to provision and remove tenants in a PostgreSQL database.
 
-These classes (`DatabaseAdmin`, `TenantConfig`, `TenantCredentials`) are
-**wheel-only** and gated behind the wheel's `postgres` Cargo feature
-(`crates/cloacina-python/src/lib.rs`). The published PyPI wheel enables both
-backends, so `pip install cloaca` includes them; they are absent from a
-SQLite-only custom build and from the authoring surface inside packaged
-workflows. At runtime the constructor additionally rejects non-PostgreSQL
-URLs.
+The classes `DatabaseAdmin`, `TenantConfig` and `TenantCredentials` are in the pip wheel only.
+The wheel has them only when its `postgres` Cargo feature is on (`crates/cloacina-python/src/lib.rs`).
+The published PyPI wheel turns on both database backends, so `pip install cloaca` includes them.
+A custom build for SQLite only does not have them.
+The author surface inside a packaged workflow does not have them.
+The constructor also refuses a URL that is not PostgreSQL.
 
 ## DatabaseAdmin
 
-The main class for administrative operations on multi-tenant PostgreSQL databases.
+This class does the administration operations on a PostgreSQL database with many tenants.
 
 ### Constructor
 
@@ -29,7 +28,7 @@ DatabaseAdmin(database_url: str)
 ```
 
 **Parameters:**
-- `database_url` (str): PostgreSQL connection string with administrative privileges. The URL must start with `postgres://` or `postgresql://` and include a database name in the path; anything else raises `RuntimeError`.
+- `database_url` (str): A PostgreSQL connection string for a user with administration privileges. The URL must start with `postgres://` or `postgresql://` and must have a database name in the path. If not, the constructor raises `RuntimeError`.
 
 **Example:**
 ```python
@@ -46,23 +45,23 @@ admin = cloaca.DatabaseAdmin("postgresql://admin:password@localhost:5432/mydb")
 create_tenant(config: TenantConfig) -> TenantCredentials
 ```
 
-Creates a new tenant with dedicated schema and database user.
+This method makes a tenant with its own schema and its own database user.
 
 **Parameters:**
-- `config` (TenantConfig): Configuration for the new tenant
+- `config` (TenantConfig): The configuration of the new tenant
 
 **Returns:**
-- `TenantCredentials`: Credentials and connection information for the new tenant
+- `TenantCredentials`: The credentials and the connection string of the new tenant
 
-**Raises:** `RuntimeError` on failure (insufficient privileges, schema or
-username already exists, connection issues, invalid schema/username).
+**Raises:** `RuntimeError` with the text `Failed to create tenant: <reason>`.
+Causes include missing privileges, a schema or user name that exists, a connection failure, or an incorrect schema name or user name.
 
 **Example:**
 ```python
 config = cloaca.TenantConfig(
     schema_name="tenant_acme",
     username="acme_user",
-    # password omitted — auto-generate a secure password
+    password=None,  # generate a password
 )
 
 credentials = admin.create_tenant(config)
@@ -76,20 +75,21 @@ print(f"Connection string: {credentials.connection_string}")
 remove_tenant(schema_name: str, username: str) -> None
 ```
 
-Deletes the tenant's rows in the admin schema, then drops the tenant's schema
-and database user, in one transaction. See the Rust
-[DatabaseAdmin reference](../../database-admin/#what-remove_tenant-does) for
-the rows. A tenant that is gone is not an error; a second call after a failure
-finishes the removal.
+This method deletes the rows of the tenant in the admin schema.
+Then it drops the schema and the database user of the tenant.
+All of this occurs in one transaction.
+The Rust [DatabaseAdmin reference](../../database-admin/#what-remove_tenant-does) lists the rows.
+If the tenant does not exist, the method returns with no error.
+If a call fails, a second call completes the removal.
 
 **Parameters:**
-- `schema_name` (str): Schema of the tenant to remove
-- `username` (str): The tenant's database username
+- `schema_name` (str): The schema of the tenant to remove
+- `username` (str): The database user name of the tenant
 
-**Raises:** `RuntimeError` on failure, with the text
-`Failed to remove tenant: <reason>`. A refused drop (the user owns objects
-outside the schema, or a lock in the schema held longer than 5 s) raises; the
-tenant is then as it was.
+**Raises:** `RuntimeError` with the text `Failed to remove tenant: <reason>`.
+PostgreSQL can refuse the drop, for example when the user owns objects outside the schema.
+The drop also fails when a lock in the schema stays for more than 5 seconds.
+In both cases, the tenant stays as it was.
 
 **Example:**
 ```python
@@ -98,89 +98,89 @@ admin.remove_tenant("tenant_acme", "acme_user")
 
 ## TenantConfig
 
-Configuration object for creating new tenants.
+This object holds the configuration of a new tenant.
 
 ### Constructor
 
 ```python
-TenantConfig(schema_name: str, username: str, password: str | None = None)
+TenantConfig(schema_name: str, username: str, password: str | None)
 ```
 
 **Parameters:**
-- `schema_name` (str): Name of the PostgreSQL schema for this tenant
-- `username` (str): Database username for this tenant
-- `password` (str, optional): Password for the user. Omitted, `None`, or empty string means auto-generate a secure 32-character password at `create_tenant` time
+- `schema_name` (str): The name of the PostgreSQL schema of the tenant
+- `username` (str): The database user name of the tenant
+- `password` (str or None): The password of the user. This argument has no default value, so you must give it. If the value is `None` or an empty string, `create_tenant` generates a password of 32 characters
 
 **Example:**
 ```python
-# With admin-provided password
+# The administrator supplies the password
 config = cloaca.TenantConfig(
     schema_name="tenant_acme",
     username="acme_user",
     password="secure_password123"
 )
 
-# With auto-generated password
+# create_tenant generates the password
 config = cloaca.TenantConfig(
     schema_name="tenant_acme",
     username="acme_user",
+    password=None,
 )
 ```
 
 ### Attributes (read-only)
 
-- `schema_name` (str): The schema name for the tenant
-- `username` (str): The database username for the tenant
-- `password` (str): The password as configured (empty string when auto-generation was requested; the generated password is returned on `TenantCredentials`)
+- `schema_name` (str): The schema name of the tenant
+- `username` (str): The database user name of the tenant
+- `password` (str): The configured password. If you asked for a generated password, the value is an empty string. `TenantCredentials` gives the generated password
 
 ## TenantCredentials
 
-Returned credentials and connection information for a newly created tenant.
+`create_tenant` returns this object. It holds the credentials and the connection string of the new tenant.
 
 ### Attributes
 
-- `username` (str): Database username for the tenant
-- `password` (str): Database password for the tenant
-- `schema_name` (str): PostgreSQL schema name for the tenant
-- `connection_string` (str): Complete PostgreSQL connection string for the tenant
+- `username` (str): The database user name of the tenant
+- `password` (str): The database password of the tenant
+- `schema_name` (str): The PostgreSQL schema name of the tenant
+- `connection_string` (str): A full PostgreSQL connection string for the tenant
 
 **Example:**
 ```python
 credentials = admin.create_tenant(config)
 
-# Access individual components
+# Read each value
 print(f"Username: {credentials.username}")
 print(f"Password: {credentials.password}")
 print(f"Schema: {credentials.schema_name}")
 
-# Use connection string directly
+# Use the connection string
 runner = cloaca.DefaultRunner(credentials.connection_string)
 ```
 
 ## Usage Patterns
 
-### Basic Tenant Provisioning
+### Provision a tenant
 
 ```python
 import cloaca
 
-# Set up admin connection
+# Connect as the administrator
 admin = cloaca.DatabaseAdmin("postgresql://admin:admin@localhost:5432/myapp")
 
-# Create tenant with auto-generated password
+# Make a tenant with a generated password
 config = cloaca.TenantConfig(
     schema_name="tenant_customer123",
     username="customer123_user",
-    password=""  # Auto-generate
+    password=""  # generate a password
 )
 
 credentials = admin.create_tenant(config)
 
-# Store credentials securely for the customer
-# In production, you would save these to your user management system
+# Keep the credentials in a safe store
 ```
 
-### SaaS Application Integration
+### One runner for each tenant
 
 ```python
 class TenantManager:
@@ -189,16 +189,16 @@ class TenantManager:
         self.tenant_runners = {}
 
     def onboard_customer(self, customer_id: str) -> dict:
-        """Provision new customer tenant"""
+        """Provision a tenant for a customer"""
         config = cloaca.TenantConfig(
             schema_name=f"tenant_{customer_id}",
             username=f"{customer_id}_user",
-            password=""  # Auto-generate secure password
+            password=""  # generate a password
         )
 
         credentials = self.admin.create_tenant(config)
 
-        # Create dedicated runner for this tenant
+        # Make a runner for this tenant
         runner = cloaca.DefaultRunner(credentials.connection_string)
         self.tenant_runners[customer_id] = runner
 
@@ -210,36 +210,40 @@ class TenantManager:
         }
 
     def get_tenant_runner(self, customer_id: str):
-        """Get workflow runner for specific tenant"""
+        """Get the runner of a tenant"""
         return self.tenant_runners.get(customer_id)
 ```
 
-## Security Considerations
+## Security
 
-### Password Generation
+### Generated passwords
 
-When `password` is empty or not provided, the system generates a secure 32-character password using:
+If the password is `None` or empty, `create_tenant` generates a password of 32 characters.
+The password uses only these characters:
 - Uppercase letters (A-Z)
 - Lowercase letters (a-z)
-- Numbers (0-9)
+- Digits (0-9)
 
-Special characters are excluded to avoid URL encoding issues in connection strings.
+The password has no special characters, so it needs no encoding in a connection string.
 
-### Permissions
+### Privileges
 
-Created tenant users have:
-- Full access to their dedicated schema
-- No access to other tenants' schemas
-- No access to administrative functions
-- No access to the public schema (by design)
+`create_tenant` gives the tenant user these privileges on the schema of the tenant:
+- `USAGE` and `CREATE` on the schema
+- All privileges on the tables and sequences in the schema
+- Default privileges on the tables and sequences that the admin user makes later in the schema
 
-### Connection Strings
+`create_tenant` gives the tenant user no privileges on the schemas of other tenants.
 
-Generated connection strings use unencoded passwords. The underlying database driver handles any necessary encoding automatically.
+### Connection strings
+
+The connection string uses the host, the port and the database of the admin connection.
+`create_tenant` puts the user name and the password of the tenant into it.
+The URL library percent-encodes these two values.
 
 ## Error Handling
 
-All admin failures surface as `RuntimeError`
+Each admin failure raises `RuntimeError`
 (see [Exceptions](../exceptions/)):
 
 ```python
@@ -247,10 +251,10 @@ try:
     credentials = admin.create_tenant(config)
 except RuntimeError as e:
     print(f"Failed to create tenant: {e}")
-    # Common causes:
-    # - Admin user lacks necessary privileges
-    # - Schema or username already exists
-    # - Database connection issues
+    # Usual causes:
+    # - The admin user does not have the necessary privileges
+    # - The schema or the user name exists
+    # - The connection to the database failed
 ```
 
 ## See Also
