@@ -389,6 +389,24 @@ re-targeted row changes nothing. If no live agent is
 available, the rows stay put and the executor's own result-wait timeout drives a
 retry (degraded, not lost).
 
+### An evicted agent whose socket is still open
+
+An agent can be evicted while it is alive. While the database is away no
+heartbeat is written, so when the database comes back the first sweep evicts
+each agent that has not sent a heartbeat since. The server places work only
+on agents in the roster, so an evicted agent gets no work, even with its
+delivery socket open.
+
+On each sweeper tick, each replica therefore compares the agent sockets it
+holds with the roster. It closes the socket of each agent that has no roster
+row, and writes one warn log line per socket with the agent id. The agent's
+session ends with its socket; the agent registers again under the same id,
+connects again and gets work. The gauge
+`cloacina_fleet_agent_sockets_unregistered` counts the sockets the last tick
+of a replica closed. A tick that cannot read the roster closes nothing.
+`/ready` does not count these agents: a server replica stays ready while an
+agent is out of the roster.
+
 ## Time limits and retries
 
 A fleet task runs under a time limit, and the task's own retry policy decides
@@ -1296,6 +1314,8 @@ The fleet surfaces itself through the server's `/metrics`:
   Sustained non-zero means agents are crashing or losing connectivity.
 - `cloacina_fleet_work_reassigned_total` — in-flight rows reclaimed from dead
   agents onto survivors.
+- `cloacina_fleet_agent_sockets_unregistered` — per replica, the agent sockets
+  the last sweeper tick closed because their agent had no roster row.
 - `cloacina_delivery_outbox_open` — depth of the push queue. Sustained growth
   means delivery is wedged (e.g. no live agent for a recipient).
 
