@@ -4735,6 +4735,125 @@ mod tests {
         scheduler.shutdown_all().await;
     }
 
+    /// CLOACINA-T-1195: the reactor and accumulator interface routes check
+    /// the tenant of the caller, as the fires routes do. A key of another
+    /// tenant gets 404 for each; the owner tenant's key and the platform
+    /// admin get 200.
+    #[tokio::test]
+    #[serial]
+    async fn t1195_interface_routes_refuse_another_tenant() {
+        use cloacina::computation_graph::reactor::{
+            CompiledGraphFn, InputStrategy, ReactionCriteria,
+        };
+        use cloacina::computation_graph::scheduler::{
+            AccumulatorDeclaration, AccumulatorFactory, AccumulatorSpawnConfig,
+            ComputationGraphDeclaration, ReactorDeclaration,
+        };
+        use cloacina::computation_graph::types::GraphResult;
+        use cloacina::computation_graph::{InputCache, SourceName};
+        use tokio::sync::{mpsc, watch};
+
+        /// An accumulator that reads its socket and emits nothing.
+        struct DrainFactory;
+        impl AccumulatorFactory for DrainFactory {
+            fn spawn(
+                &self,
+                _name: String,
+                _boundary_tx: mpsc::Sender<(SourceName, Vec<u8>)>,
+                mut shutdown_rx: watch::Receiver<bool>,
+                _config: AccumulatorSpawnConfig,
+            ) -> (mpsc::Sender<Vec<u8>>, tokio::task::JoinHandle<()>) {
+                let (socket_tx, mut socket_rx) = mpsc::channel::<Vec<u8>>(64);
+                let handle = tokio::spawn(async move {
+                    loop {
+                        tokio::select! {
+                            changed = shutdown_rx.changed() => {
+                                if changed.is_err() || *shutdown_rx.borrow() {
+                                    break;
+                                }
+                            }
+                            event = socket_rx.recv() => {
+                                if event.is_none() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                });
+                (socket_tx, handle)
+            }
+        }
+
+        let graph_fn: CompiledGraphFn =
+            Arc::new(|_cache: InputCache| Box::pin(async { GraphResult::completed(vec![]) }));
+        let decl = ComputationGraphDeclaration {
+            name: "t1195_graph".to_string(),
+            accumulators: vec![AccumulatorDeclaration {
+                name: "t1195_acc".to_string(),
+                factory: Arc::new(DrainFactory),
+            }],
+            reactor: ReactorDeclaration {
+                criteria: ReactionCriteria::WhenAny,
+                strategy: InputStrategy::Latest,
+                graph_fn,
+                constructor: None,
+            },
+            tenant_id: Some("public".to_string()),
+            reactor_name: Some("t1195_rx".to_string()),
+            topology: None,
+        };
+
+        let mut state = test_state().await;
+        let registry = EndpointRegistry::requiring_tenants();
+        state.endpoint_registry = registry.clone();
+        state.graph_scheduler = Arc::new(ComputationGraphScheduler::new(registry.clone()));
+        state
+            .graph_scheduler
+            .load_graph(decl)
+            .await
+            .expect("the public graph loads");
+
+        let admin_key = create_test_api_key(&state).await;
+        let public_key = create_tenant_api_key(&state, "public", "read").await;
+        let other_key = create_tenant_api_key(&state, "t1195_other", "admin").await;
+        let scheduler = state.graph_scheduler.clone();
+        let app = build_router(state);
+
+        let get = |uri: &str, key: &str| {
+            axum::http::Request::builder()
+                .uri(uri)
+                .header("Authorization", format!("Bearer {key}"))
+                .body(Body::empty())
+                .unwrap()
+        };
+        let routes = [
+            (
+                "/v1/health/reactors/t1195_rx/interface",
+                "reactor_not_found",
+            ),
+            (
+                "/v1/health/accumulators/t1195_acc/interface",
+                "accumulator_not_found",
+            ),
+        ];
+
+        for (uri, code) in routes {
+            let (status, body) = send_request(app.clone(), get(uri, &other_key)).await;
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "another tenant: {uri}: {body}"
+            );
+            assert_eq!(body["code"], code, "another tenant: {uri}: {body}");
+            for (who, key) in [("public", &public_key), ("admin", &admin_key)] {
+                let (status, body) = send_request(app.clone(), get(uri, key)).await;
+                assert_eq!(status, StatusCode::OK, "{who}: {uri}: {body}");
+            }
+        }
+
+        scheduler.shutdown_all().await;
+    }
+
     #[tokio::test]
     #[serial]
     async fn test_metrics_returns_prometheus_format() {

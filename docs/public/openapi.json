@@ -887,6 +887,16 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "Accumulator not found / not visible",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1238,6 +1248,16 @@
           },
           "401": {
             "description": "Missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Reactor not found / not visible",
             "content": {
               "application/json": {
                 "schema": {
