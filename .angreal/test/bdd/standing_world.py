@@ -120,7 +120,7 @@ class StandingWorld(PublishWorld):
         rows = {}
         for package in workload.PACKAGES:
             rows[package.name] = self.ensure_version(
-                tenant, package.name, package.fixture, "0.1.0", key=self.keys[tenant])
+                tenant, package.name, package.fixture, package.version, key=self.keys[tenant])
         return rows
 
     def ensure_driver_secret(self, tenant):
