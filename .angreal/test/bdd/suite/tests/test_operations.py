@@ -177,6 +177,42 @@ class EnsureVersionTest(unittest.TestCase):
         self.assertEqual(self.ensure(world)["build_status"], "success")
 
 
+class _AuditPages:
+    """The audit route: `total` rows, newest first, at most 200 a page."""
+
+    def __init__(self, total):
+        self.rows = [{"id": number} for number in range(total, 0, -1)]
+        self.paths = []
+
+    def api(self, method, path, *, key, body=None, expect=None):
+        self.paths.append(path)
+        query = dict(part.split("=", 1) for part in path.split("?", 1)[1].split("&"))
+        limit = int(query["limit"])
+        if not 1 <= limit <= 200:
+            return 400, {"error": "limit must be 1..=200", "code": "invalid_pagination"}
+        before = int(query.get("cursor", 10 ** 9))
+        page = [row for row in self.rows if row["id"] < before][:limit]
+        return 200, {"items": page, "next_cursor": page[-1]["id"] if len(page) == limit else None}
+
+
+class AuditReadTest(unittest.TestCase):
+    def test_the_record_is_read_in_pages_the_route_allows(self):
+        world = _AuditPages(450)
+        code, body = chapter._audit(world, "key")
+        self.assertEqual(code, 200)
+        self.assertEqual(len(body["items"]), 450)
+        self.assertEqual(len({row["id"] for row in body["items"]}), 450)
+        self.assertEqual(len(world.paths), 3)
+        self.assertNotIn("cursor=", world.paths[0])
+
+    def test_an_answer_that_is_not_200_is_given_back(self):
+        class Refused:
+            def api(self, method, path, *, key, body=None, expect=None):
+                return 403, {"error": "denied"}
+
+        self.assertEqual(chapter._audit(Refused(), "key"), (403, {"error": "denied"}))
+
+
 class ReceiverTest(unittest.TestCase):
     def test_it_keeps_each_alert_and_serves_them_back(self):
         with tempfile.TemporaryDirectory() as folder:

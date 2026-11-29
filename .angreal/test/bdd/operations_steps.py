@@ -55,6 +55,10 @@ WORKLOAD_OUTPUT_PREFIX = "STANDING_MARK"
 LAG_INSTANCE = "operations_lag"
 METRICS_PORT = 9090
 ALERT_WAIT_SECONDS = 120
+# The most rows the audit route gives in one page (`limit` 1..=200), and the
+# most pages a read takes.
+AUDIT_PAGE = 200
+AUDIT_PAGES = 50
 
 
 # --- helpers ------------------------------------------------------------------
@@ -162,10 +166,26 @@ def _start_fail_run(world, mode):
 
 
 def _audit(world, key):
+    """Team A's audit record of the last three hours, page by page: the route
+    gives at most `AUDIT_PAGE` rows at a time, and `next_cursor` while older
+    rows are left. Returns (status, {"items": rows}), or the first answer
+    that is not 200."""
     since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3 * 3600))
-    code, body = world.api("GET", f"/v1/tenants/{TEAM}/audit?since={since}&limit=500", key=key,
-                           expect=None)
-    return code, body
+    rows = []
+    cursor = None
+    for _ in range(AUDIT_PAGES):
+        path = f"/v1/tenants/{TEAM}/audit?since={since}&limit={AUDIT_PAGE}"
+        if cursor is not None:
+            path += f"&cursor={cursor}"
+        code, body = world.api("GET", path, key=key, expect=None)
+        if code != 200:
+            return code, body
+        rows.extend((body or {}).get("items") or [])
+        cursor = (body or {}).get("next_cursor")
+        if cursor is None:
+            return 200, {"items": rows}
+    raise AssertionError(f"team A's audit record has more than {AUDIT_PAGES * AUDIT_PAGE} rows "
+                         "in three hours")
 
 
 def _server_log(world, since):
