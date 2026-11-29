@@ -1522,6 +1522,15 @@ client shows a code it does not know with its message.
 | `agent_refused` | the agent it was sent to refused it: full or shutting down |
 | `artifact_fetch` | the agent could not fetch the package artifact |
 | `dispatch_retry` | the server could not read the tasks in flight or write the placement |
+| `pool_at_max` | its pool is at its `max_agents`, and the autoscaler adds no agent for the work that waits; the message names the pool and the max |
+| `tenant_agent_limit` | its tenant is at its agent limit, and the autoscaler adds no agent to the pool `default`; the message names the limit |
+
+The autoscaler writes `pool_at_max` and `tenant_agent_limit` on the waiting
+tasks of the pool, on each tick where the max holds back a scale-up, and
+clears them on the tick where it no longer does. While a task has one, a
+put-off of the dispatcher for `no_capacity` or `no_agent` keeps it; a
+put-off for another code replaces it, and the autoscaler does not write over
+that code. Placement clears every code.
 
 **Errors:**
 

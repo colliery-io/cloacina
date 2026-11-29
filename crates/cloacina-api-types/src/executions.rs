@@ -181,7 +181,7 @@ pub struct TaskExecutionDetail {
 /// The codes are an open set: a client shows an unknown code with its
 /// message. The codes of this release: `plugin_interface`, `no_agent`,
 /// `platform`, `too_large`, `no_capacity`, `agent_refused`,
-/// `artifact_fetch`, `dispatch_retry`.
+/// `artifact_fetch`, `dispatch_retry`, `pool_at_max`, `tenant_agent_limit`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TaskWaitReason {
@@ -211,6 +211,12 @@ impl TaskWaitReason {
     /// The server could not read the tasks in flight or write the placement;
     /// it tries again.
     pub const DISPATCH_RETRY: &'static str = "dispatch_retry";
+    /// The task's pool is at its `max_agents`, and the autoscaler holds back
+    /// the agents its waiting work needs (CLOACINA-T-1167).
+    pub const POOL_AT_MAX: &'static str = "pool_at_max";
+    /// The task's tenant is at its agent limit, and the autoscaler holds back
+    /// the agents its pool `default` needs (CLOACINA-T-1167).
+    pub const TENANT_AGENT_LIMIT: &'static str = "tenant_agent_limit";
 
     /// Every code of this release.
     pub const CODES: &'static [&'static str] = &[
@@ -222,7 +228,17 @@ impl TaskWaitReason {
         Self::AGENT_REFUSED,
         Self::ARTIFACT_FETCH,
         Self::DISPATCH_RETRY,
+        Self::POOL_AT_MAX,
+        Self::TENANT_AGENT_LIMIT,
     ];
+
+    /// The codes the autoscaler writes: a scale-up held back by a max.
+    pub const HELD_BACK: &'static [&'static str] = &[Self::POOL_AT_MAX, Self::TENANT_AGENT_LIMIT];
+
+    /// The dispatcher's codes that a held-back code explains: a put-off with
+    /// one of them keeps a held-back code, and the autoscaler writes over
+    /// them.
+    pub const EXPLAINED_BY_A_MAX: &'static [&'static str] = &[Self::NO_CAPACITY, Self::NO_AGENT];
 
     /// A reason with this code and message.
     pub fn new(code: &str, message: impl Into<String>) -> Self {
