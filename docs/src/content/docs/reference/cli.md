@@ -692,8 +692,11 @@ respecting `--output`.
 `GET /v1/tenants/<tenant>/workflows/<name>/versions`. Lists every stored
 version of a package, newest upload first, with a `STATE` column:
 `active`, `pending`, `building`, `failed`, `superseded` (was active
-earlier) or `abandoned` (replaced before it was built). `--output json`
-prints the raw rows.
+earlier), `skipped` (replaced before it was built, or while it was
+building; never built) or `abandoned` (replaced after its build failed).
+The `BUILD` column shows the build status as the server gives it.
+`--output json` prints the raw rows, with the reason of a `skipped` row in
+`build_error`.
 
 ### `package activate <NAME> <VERSION>`
 

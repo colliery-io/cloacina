@@ -292,7 +292,11 @@ pub struct WorkflowVersionSummary {
     /// `true` once another version replaced this one, or a newer upload
     /// replaced it before it was built.
     pub superseded: bool,
-    /// `pending`, `building`, `success` or `failed`.
+    /// `pending`, `building`, `success`, `failed` or `skipped`. `skipped`
+    /// (CLOACINA-T-1173): a newer version superseded this one before it was
+    /// built, or while it was building; it is final, the version is never
+    /// made active, and `build_error` says why. A later release can add a
+    /// value: a client shows a value it does not know as it is.
     pub build_status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_error: Option<String>,

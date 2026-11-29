@@ -19,7 +19,11 @@ class TenantListResponseWorkflowVersionSummaryItemsItem:
         Attributes:
             active (bool): `true` for the version in service: built and not superseded. At most
                 one version of a package is active.
-            build_status (str): `pending`, `building`, `success` or `failed`.
+            build_status (str): `pending`, `building`, `success`, `failed` or `skipped`. `skipped`
+                (CLOACINA-T-1173): a newer version superseded this one before it was
+                built, or while it was building; it is final, the version is never
+                made active, and `build_error` says why. A later release can add a
+                value: a client shows a value it does not know as it is.
             content_hash (str): SHA-256 of the uploaded archive.
             created_at (str): Upload time (RFC 3339).
             id (str): Package UUID of this version.

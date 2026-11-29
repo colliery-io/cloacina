@@ -1072,7 +1072,7 @@ again. Same response shape as `/pause` with `status: "resumed"` and
 ### Package versions
 
 A package keeps every version that was uploaded. Each row has a build state
-(`pending`, `building`, `success`, `failed`) and a `superseded` flag:
+(`pending`, `building`, `success`, `failed`, `skipped`) and a `superseded` flag:
 
 | `superseded` | `build_status` | State | Meaning |
 |---|---|---|---|
@@ -1080,7 +1080,13 @@ A package keeps every version that was uploaded. Each row has a build state
 | `false` | `pending`, `building` | candidate | Waits for its build. The active version is not touched. |
 | `false` | `failed` | failed | The build failed. The active version is not touched. |
 | `true` | `success` | superseded | Was active. Can be made active again. |
-| `true` | other | abandoned | A candidate that a newer upload or an activation replaced. |
+| `true` | `skipped` | skipped | A newer upload or an activation replaced it before it was built, or while it was building. It is never built or made active again. `build_error` names the version that replaced it. |
+| `true` | other | abandoned | A candidate that a newer upload or an activation replaced, after its build failed. |
+
+`build_status` is a string, and a later release can add a value. A client
+shows a value it does not know as it is. Rows that a server before
+`skipped` left `pending` and superseded become `skipped` at the upgrade, with
+a reason that does not name the newer version.
 
 An execution runs all its tasks on the version it started with: with the agent
 fleet, the first task that is dispatched pins the active version for the
@@ -1132,7 +1138,8 @@ its metadata document from its stored build. The field is absent otherwise.
 
 Make an earlier built version the active one. There is no rebuild: the stored
 build is put back in service on the next reconcile pass. The version that was
-active becomes superseded, and a candidate that waits for a build is abandoned.
+active becomes superseded, and a candidate that waits for a build ends
+`skipped`.
 The paused flag of the package is kept. Executions that already run stay on the
 version they started with. The call is idempotent for the active version.
 Requires a `write`-or-better key. No request body.

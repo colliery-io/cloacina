@@ -106,6 +106,8 @@ fn state_of(item: &Value) -> &'static str {
     } else if flag("superseded") {
         match status {
             "success" => "superseded",
+            // CLOACINA-T-1173: never built, the reason is in `build_error`.
+            "skipped" => "skipped",
             _ => "abandoned",
         }
     } else {
@@ -165,6 +167,9 @@ mod tests {
         assert_eq!(state_of(&row(false, true, "success")), "superseded");
         assert_eq!(state_of(&row(false, true, "failed")), "abandoned");
         assert_eq!(state_of(&row(false, true, "pending")), "abandoned");
+        assert_eq!(state_of(&row(false, true, "skipped")), "skipped");
+        // A status of a later release: the row is still named.
+        assert_eq!(state_of(&row(false, true, "later-value")), "abandoned");
         assert_eq!(state_of(&row(false, false, "pending")), "pending");
         assert_eq!(state_of(&row(false, false, "building")), "building");
         assert_eq!(state_of(&row(false, false, "failed")), "failed");
