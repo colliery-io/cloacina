@@ -702,7 +702,7 @@ is slow.
 
 ## Related resources
 
-- [Explanation: Performance Characteristics](../../../explanation/service/performance-characteristics/)
+- [Explanation: Workflow Performance and Design Trade-offs](../../../explanation/embed/performance/)
 - [Explanation: Database Backends](../../../explanation/service/database-backends/)
 - [How-to: Production Deployment](../production-deployment/)
 - [How-to: Multi-Tenant Setup](../multi-tenant-setup/)

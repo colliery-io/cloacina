@@ -146,7 +146,7 @@ volumes:
 Before you go to production, make sure that you deploy the correct shape:
 an embedded library, a local daemon, one server, or a server with a compiler
 and an agent fleet. The decision table in
-[When to Use Cloacina](../../../explanation/is-cloacina-for-you/#choosing-a-door)
+[When to Use Cloacina](../../../explanation/what-is-cloacina/#which-way-to-start)
 gives the mode for each goal. This page is for the **server** shape. For a
 fleet that scales out, see
 [Deploy an agent fleet](../deploy-an-execution-agent-fleet/).
@@ -258,7 +258,7 @@ What to know:
   1,000 attempts a day store at most 250 MiB a day. To keep the output, set
   `--task-output-retention-days 0`. To keep no output, set
   `--task-output-max-bytes 0`. See
-  [The end of a task's output](../find-a-tasks-logs/#the-end-of-a-tasks-output).
+  [The end of a task's output](../find-a-tasks-logs/#the-end-of-the-output-of-a-task).
 - **Limited work.** For each schema, a pass deletes at most 5,000 executions,
   100,000 acked outbox rows and 10,000 task output rows. The next passes
   delete the rest. PostgreSQL uses the free space again after autovacuum. The

@@ -379,4 +379,4 @@ not apply. In CI scripts, use the angreal tasks.
 - [CLI Reference](../cli/): the `cloacinactl` commands.
 - [HTTP API Reference](../http-api/): the REST endpoints of `cloacina-server`.
 - [Compiler and Server Deployment Runbook](../../how-to/service/compiler-deployment-runbook/): run the server and the compiler.
-- [Packaged Workflow Architecture](../../explanation/engine/packaged-workflow-architecture/): how the cdylib and the FFI vtable work together.
+- [Packages and the FFI Boundary](../../explanation/engine/packaging/): how the cdylib and the FFI vtable work together.

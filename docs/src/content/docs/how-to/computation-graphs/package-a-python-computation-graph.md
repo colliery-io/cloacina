@@ -13,7 +13,7 @@ it through the same path as a Rust computation graph. This guide packages the
 
 ## Prerequisites
 
-- A Python computation graph (see [Python CG Decorator Surface](../../../explanation/engine/python-cg-decorator-surface/)).
+- A Python computation graph (see [Python API: Computation Graphs](../../../reference/python-api/computation-graphs/)).
 - `cloacinactl`, and a server that runs, to upload to.
 
 To make the files of a new graph package, you can use `cloacinactl package new <name> --lang python --kind graph`.

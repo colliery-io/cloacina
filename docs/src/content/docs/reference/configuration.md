@@ -59,7 +59,7 @@ default of the code.
 | `--run-history-retention-days` | `CLOACINA_RUN_HISTORY_RETENTION_DAYS` | `0` (off) | Days to keep a finished execution and its rows before the retention task deletes them (`0` = keep for ever). See [Run history retention](../../how-to/service/production-deployment/#run-history-retention). |
 | `--outbox-acked-retention-s` | `CLOACINA_OUTBOX_ACKED_RETENTION_S` | `0` (off) | Seconds to keep a `delivery_outbox` row after its ack. `0` = keep for ever: `delivery_outbox` grows until a period is set. |
 | `--retention-interval-s` | `CLOACINA_RETENTION_INTERVAL_S` | `300` | Seconds between passes of the retention task. |
-| `--task-output-max-bytes` | `CLOACINA_TASK_OUTPUT_MAX_BYTES` | `262144` (256 KiB) | Bytes of the end of each fleet task attempt's output (stdout and stderr) that are kept with the result. `0` = none. See [The end of a task's output](../../how-to/service/find-a-tasks-logs/#the-end-of-a-tasks-output). |
+| `--task-output-max-bytes` | `CLOACINA_TASK_OUTPUT_MAX_BYTES` | `262144` (256 KiB) | Bytes of the end of each fleet task attempt's output (stdout and stderr) that are kept with the result. `0` = none. See [The end of a task's output](../../how-to/service/find-a-tasks-logs/#the-end-of-the-output-of-a-task). |
 | `--task-output-retention-days` | `CLOACINA_TASK_OUTPUT_RETENTION_DAYS` | `30` | Days to keep the stored output of a task attempt, whether run-history retention is on or not (`0` = keep for ever). |
 | `--reconcile-interval-s` | — | the default of the runner | Seconds between reconciler passes. |
 | `--log-retention-days` | — | `14` | Daily-rotated log files to keep (`0` = unbounded). |

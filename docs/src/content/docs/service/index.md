@@ -76,4 +76,4 @@ If you want to run the engine in your application, see **[Embed the Library](../
   - [Observability](../explanation/service/observability/)
   - [Execution-Agent Fleet](../explanation/service/execution-agent-fleet/)
   - [Multi-Tenancy Architecture](../explanation/service/multi-tenancy/)
-  - [Performance Characteristics](../explanation/service/performance-characteristics/)
+  - [Workflow Performance and Design Trade-offs](../explanation/embed/performance/)

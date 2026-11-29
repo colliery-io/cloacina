@@ -632,5 +632,5 @@ a roll lets the running tasks finish. See
 
 - [Execution-Agent Fleet](../../../explanation/service/execution-agent-fleet/): how the fleet works.
 - [CLI Reference](../../../reference/cli/#agent): `cloacina-agent` and the fleet flags of the server.
-- [Environment Variables](../../../reference/environment-variables/#execution-agent): the variables of the agent and the fleet.
+- [Environment Variables](../../../reference/environment-variables/#agent): the variables of the agent and the fleet.
 - [Metrics Catalog](../../../reference/metrics-catalog/): the `cloacina_fleet_*` series.

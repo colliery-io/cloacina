@@ -268,5 +268,4 @@ mod tests {
 
 - [Packaged Workflows Tutorial](../../../tutorials/service/03-packaged-workflows/): a step-by-step packaging guide
 - [Workflow Registry Tutorial](../../../tutorials/embed/09-workflow-registry/): how to manage packages in the registry
-- [FFI System](../../../explanation/engine/ffi-system/): how the dynamic loader works
-- [Packaged Workflow Architecture](../../../explanation/engine/packaged-workflow-architecture/): the reasons for the design
+- [Packages and the FFI Boundary](../../../explanation/engine/packaging/): how the dynamic loader works, and why

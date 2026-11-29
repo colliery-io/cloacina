@@ -64,5 +64,5 @@ is a gap to close, not a design choice.
 ## See also
 
 - [Architecture Overview](../../engine/architecture-overview/)
-- [Macro System](../../engine/macro-system/)
+- [Macros and Runtime Seeding](../../engine/inventory-and-runtime-seeding/)
 - [Python API Reference](../../../reference/python-api/)

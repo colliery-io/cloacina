@@ -267,7 +267,7 @@ The stored output of task attempts has two settings:
 
 The retention task deletes stored output by its own period, also when the
 retention of execution history is off. See
-[The end of a task's output](../../how-to/service/find-a-tasks-logs/#the-end-of-a-tasks-output).
+[The end of a task's output](../../how-to/service/find-a-tasks-logs/#the-end-of-the-output-of-a-task).
 
 `server start` has every flag of `cloacina-server`. A test of `cloacinactl`
 compares the two flag lists. Each setting in the tables of this section,
@@ -700,7 +700,7 @@ the check fails: `untrusted_signer`, `signer_revoked`, `invalid_signature`,
 `package_tampered`, `malformed_signature`. A server started with
 `--require-signatures` also refuses an upload with no signature
 (`signature_required`). See
-[Require signed packages](../../how-to/service/require-signed-packages/#how-an-upload-is-checked).
+[Require signed packages](../../how-to/service/require-signed-packages/#how-the-server-checks-an-upload).
 
 The active version stays active until the build of the new one succeeds. A
 failed build leaves the old version active; see `package versions`.
@@ -805,7 +805,7 @@ cloacinactl constructor package <CRATE-DIR> [--out <PATH>]
 | `execution list [--workflow <F>] [--status <S>] [--limit <N>] [--offset <N>]` | `GET /v1/tenants/<tenant>/executions?status=…&workflow=…&limit=…&offset=…` | Default limit: 50, server maximum 1000. Default offset: 0. `--status` and `--workflow` become the server query parameters of the same names. |
 | `execution status <ID>` | `GET /v1/tenants/<tenant>/executions/<id>` | The current state of one execution. |
 | `execution events <ID> [--since <DURATION>] [--follow]` | `GET /v1/tenants/<tenant>/executions/<id>/events?since=<dur>` | `--follow` shows live events over the WebSocket delivery of the server, until you stop it. You cannot use `--since` with `--follow`. For the history, use `--since` with no `--follow`. |
-| `execution output <ID> <TASK_ID> [--attempt <N>]` | `GET /v1/tenants/<tenant>/executions/<id>/tasks/<task_id>/output?attempt=<n>` | The end of what each attempt of the task wrote on stdout and stderr. The server keeps it for tasks that ran in the worker process of an agent. `TASK_ID` is the `id` of the task in the task list of the execution. The table format prints a header line for each attempt, and the text as it is. `-o json` gives the answer of the route. See [The end of a task's output](../../how-to/service/find-a-tasks-logs/#the-end-of-a-tasks-output). |
+| `execution output <ID> <TASK_ID> [--attempt <N>]` | `GET /v1/tenants/<tenant>/executions/<id>/tasks/<task_id>/output?attempt=<n>` | The end of what each attempt of the task wrote on stdout and stderr. The server keeps it for tasks that ran in the worker process of an agent. `TASK_ID` is the `id` of the task in the task list of the execution. The table format prints a header line for each attempt, and the text as it is. `-o json` gives the answer of the route. See [The end of a task's output](../../how-to/service/find-a-tasks-logs/#the-end-of-the-output-of-a-task). |
 
 ## `instance`
 

@@ -673,7 +673,7 @@ Deployments where this is unacceptable should start the server with `--metrics-b
 - [Multi-Tenancy](../multi-tenancy/) — how a tenant is made and removed.
 - [Secrets](../secrets/) — how secrets are stored and delivered.
 - [Package Format](../../engine/package-format/) — how `.cloacina` archives are structured.
-- [Packaged Workflow Architecture](../../engine/packaged-workflow-architecture/) — the FFI / cdylib trust boundary.
+- [Packages and the FFI Boundary](../../engine/packaging/) — the FFI / cdylib trust boundary.
 - [Require Signed Packages](../../../how-to/service/require-signed-packages/) — turn on signature checks: `--require-signatures`, trusted keys, `--verification-org-id`, and recovery.
 - [Package Signing](../../../how-to/service/security/package-signing/) — set up signing.
 - [Running the Compiler](../../../how-to/service/running-the-compiler/) — the compiler's limit flags and database role.

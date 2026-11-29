@@ -89,5 +89,5 @@ tasks between a setup and a merge). Each takes `--iterations` and
 ## See also
 
 - [Performance Optimization](../../../how-to/embed/performance-optimization/): pool sizes and `DefaultRunnerConfig`.
-- [Computation Graph Performance](../../engine/performance/): measured latency and throughput of graphs.
+- [Computation Graph Performance](../../engine/architecture/): measured latency and throughput of graphs.
 - [Configuration Reference](../../../reference/python-api/configuration/): every configuration field.

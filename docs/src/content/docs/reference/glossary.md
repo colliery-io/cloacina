@@ -65,7 +65,7 @@ A database row lock that stops two runners from running one task at the same
 time. A runner writes its ID and a heartbeat time on the task row when it
 claims the task. If the heartbeat of a claim gets too old, the stale claim
 sweeper releases the claim. See
-[Guaranteed Cron Scheduling](../../explanation/engine/guaranteed-execution-architecture/).
+[Guaranteed Cron Scheduling](../../explanation/engine/cron-scheduling/).
 
 ### Cloaca
 
@@ -189,13 +189,13 @@ server sends them to agents.
 Foreign Function Interface. The runner loads a compiled package as a dynamic
 library through a C ABI (Application Binary Interface) boundary, with
 fidius. The host and the package do not need the same Rust compiler version.
-See [FFI System](../../explanation/engine/ffi-system/).
+See [Packages and the FFI Boundary](../../explanation/engine/packaging/).
 
 ### fidius
 
 The library that changes Rust traits into stable C ABI plugins. It
 serializes the data across the FFI boundary with bincode, in debug and in
-release builds. See [FFI System](../../explanation/engine/ffi-system/).
+release builds. See [Packages and the FFI Boundary](../../explanation/engine/packaging/).
 
 ### Filtered subscription
 

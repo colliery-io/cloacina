@@ -99,6 +99,6 @@ with cloaca.ComputationGraphBuilder(
 
 ## See also
 
-- [Python CG Decorator Surface](../../explanation/engine/python-cg-decorator-surface/): the decorators that these nodes use.
+- [Python API: Computation Graphs](../../reference/python-api/computation-graphs/): the decorators that these nodes use.
 - [Computation Graph (Rust reference)](../computation-graphs/): the `graph = { ... }` macro that this dictionary mirrors.
 - [Tutorial 10: Your First Computation Graph](../../tutorials/embed/10-computation-graph/): a first example.

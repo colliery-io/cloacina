@@ -154,7 +154,7 @@ liveness check of the process.
 
 ## See also
 
-- [Guaranteed Execution Architecture](../../engine/guaranteed-execution-architecture/)
-- [Task Execution Sequence](../../engine/task-execution-sequence/)
+- [Cron Scheduling](../../engine/cron-scheduling/)
+- [Task Execution](../../engine/dispatcher-architecture/)
 - [Dispatcher Architecture](../../engine/dispatcher-architecture/)
 - [The agent fleet](../execution-agent-fleet/)

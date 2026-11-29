@@ -618,4 +618,4 @@ endpoint: watch their logs and the server's metrics. See the
 - [Deploy an agent fleet](../../../how-to/service/deploy-an-execution-agent-fleet/)
 - [CLI Reference](../../../reference/cli/#agent): the agent's flags and the server's fleet flags.
 - [Horizontal Scaling](../horizontal-scaling/)
-- [FFI System](../../engine/ffi-system/)
+- [Packages and the FFI Boundary](../../engine/packaging/)

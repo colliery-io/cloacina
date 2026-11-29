@@ -307,7 +307,7 @@ implementation, see `providers/cloacina-provider-kafka`.
   `examples/features/computation-graphs/cg-feature-tour` example uses it. Run
   that example with `angreal demos features cg-feature-tour`.
 
-The [Seed Providers](../../../explanation/primitives/constructors/seed-providers/)
+The [Constructors & Providers](../../../explanation/primitives/constructors/)
 give one provider for each primitive kind. They are the reference
 implementations for each kind: `cloacina-provider-sensor` for a trigger,
 `cloacina-provider-extract` for an accumulator and `cloacina-provider-quorum`

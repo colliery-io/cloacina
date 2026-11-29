@@ -13,7 +13,4 @@ Cloacina is one workflow orchestration engine that you can run in **two ways**. 
 Read these pages first:
 
 - [What is Cloacina?](../explanation/what-is-cloacina/)
-- [Is Cloacina for you?](../explanation/is-cloacina-for-you/)
-- [Concepts](../explanation/concepts/)
-- [Features Overview](../explanation/features/)
 - [Installing cloacinactl](../how-to/install/)
