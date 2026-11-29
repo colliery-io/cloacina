@@ -156,6 +156,10 @@ the task can read it by its declared binding name:
 let creds = context.secret("dst_credentials").await?;
 ```
 
+Every task of the run gets the bindings of the run's first context. A task's
+output does not change them, and a task that runs after a failed one, or after
+one that returned a new context, still has them.
+
 A `$secret` value must be exactly `{"$secret": "<name>"}` (a single key mapping
 to a non-empty string); anything else is rejected as malformed.
 
