@@ -478,6 +478,16 @@ const BACKOFF_MAX_SECS: u64 = 60;
 /// Duration of successful operation before failure counter resets.
 const SUCCESS_RESET_SECS: u64 = 60;
 
+/// How often the supervision loop checks for crashed reactors and
+/// accumulators (CLOACINA-T-1227). The server and `DefaultRunner` both use it.
+pub const SUPERVISION_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The running supervision loop of a scheduler (CLOACINA-T-1227).
+struct SupervisionLoop {
+    stop: watch::Sender<bool>,
+    handle: JoinHandle<()>,
+}
+
 /// A restart decided in phase 1 of
 /// [`ComputationGraphScheduler::check_and_restart_failed`] (under the
 /// reactors write lock) and executed afterwards with the lock released
@@ -579,6 +589,10 @@ pub struct ComputationGraphScheduler {
     /// recovery events in that tenant's schema; `dal` is then used for a
     /// graph with no tenant only.
     tenant_dals: Option<Arc<dyn TenantDals>>,
+    /// The supervision loop, once [`Self::ensure_supervision`] started it
+    /// (CLOACINA-T-1227). The scheduler owns it, not a runner: one scheduler
+    /// can serve many runners, and a runner can stop before the scheduler.
+    supervision: std::sync::Mutex<Option<SupervisionLoop>>,
 }
 
 /// Gives the DAL of a tenant's own schema (CLOACINA-T-1080). A server sets
@@ -606,6 +620,7 @@ impl ComputationGraphScheduler {
             foreign_reactors: Arc::new(RwLock::new(std::collections::HashSet::new())),
             foreign_accumulators: Arc::new(RwLock::new(HashMap::new())),
             foreign_pending: Arc::new(RwLock::new(HashMap::new())),
+            supervision: std::sync::Mutex::new(None),
         }
     }
 
@@ -625,6 +640,7 @@ impl ComputationGraphScheduler {
             foreign_reactors: Arc::new(RwLock::new(std::collections::HashSet::new())),
             foreign_accumulators: Arc::new(RwLock::new(HashMap::new())),
             foreign_pending: Arc::new(RwLock::new(HashMap::new())),
+            supervision: std::sync::Mutex::new(None),
         }
     }
 
@@ -2521,6 +2537,33 @@ impl ComputationGraphScheduler {
         })
     }
 
+    /// Start this scheduler's supervision loop, once (CLOACINA-T-1227): the
+    /// loop of [`Self::start_supervision`], with its backoff. While a loop
+    /// runs, a second call does nothing and gives `false`. The loop stops
+    /// when [`Self::shutdown_all`] runs; a call after that starts a new one.
+    pub fn ensure_supervision(self: &Arc<Self>, check_interval: std::time::Duration) -> bool {
+        let mut slot = self.supervision.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_some_and(|l| !l.handle.is_finished()) {
+            return false;
+        }
+        let (stop, stop_rx) = watch::channel(false);
+        let handle = self.start_supervision(stop_rx, check_interval);
+        *slot = Some(SupervisionLoop { stop, handle });
+        true
+    }
+
+    /// Stop the loop that [`Self::ensure_supervision`] started, if one runs.
+    fn stop_supervision(&self) {
+        let running = self
+            .supervision
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(running) = running {
+            let _ = running.stop.send(true);
+        }
+    }
+
     /// Walk every loaded graph and emit the current
     /// `cloacina_component_health` gauge for its reactor and accumulators.
     ///
@@ -2602,8 +2645,10 @@ impl ComputationGraphScheduler {
         }
     }
 
-    /// Graceful shutdown of all graphs.
+    /// Graceful shutdown of all graphs. The supervision loop stops first, so
+    /// it does not restart a graph that is being unloaded.
     pub async fn shutdown_all(&self) {
+        self.stop_supervision();
         let graph_keys: Vec<TenantKey> = {
             let g2r = self.graph_to_reactor.read().await;
             g2r.keys().cloned().collect()
@@ -2687,6 +2732,20 @@ mod tests {
 
             (socket_tx, handle)
         }
+    }
+
+    /// CLOACINA-T-1227: one scheduler runs one supervision loop, however
+    /// many runners start it; `shutdown_all` stops it.
+    #[tokio::test]
+    async fn ensure_supervision_starts_one_loop() {
+        let scheduler = Arc::new(ComputationGraphScheduler::new(EndpointRegistry::new()));
+        let interval = std::time::Duration::from_secs(60);
+        assert!(scheduler.ensure_supervision(interval));
+        assert!(!scheduler.ensure_supervision(interval));
+        scheduler.shutdown_all().await;
+        assert!(scheduler.supervision.lock().unwrap().is_none());
+        assert!(scheduler.ensure_supervision(interval));
+        scheduler.shutdown_all().await;
     }
 
     #[tokio::test]

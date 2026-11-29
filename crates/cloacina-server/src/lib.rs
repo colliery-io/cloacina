@@ -2169,9 +2169,11 @@ pub async fn run(
     // Shared shutdown signal — used by supervision loop and graceful shutdown.
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
 
-    // Start supervision loop — auto-restart crashed accumulator/reactor tasks
-    let _supervision_handle = scheduler_for_shutdown
-        .start_supervision(shutdown_rx.clone(), std::time::Duration::from_secs(5));
+    // Supervision loop — auto-restart crashed accumulator/reactor tasks. The
+    // runner started it in `set_graph_scheduler` (CLOACINA-T-1227); this call
+    // does nothing while it runs. `shutdown_all` stops it.
+    scheduler_for_shutdown
+        .ensure_supervision(cloacina::computation_graph::scheduler::SUPERVISION_INTERVAL);
 
     if let Some(listener) = metrics_listener {
         let mut rx = shutdown_rx.clone();

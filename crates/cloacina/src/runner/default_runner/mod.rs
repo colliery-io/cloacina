@@ -300,10 +300,15 @@ impl DefaultRunner {
 
     /// Set the graph scheduler for computation graph package routing.
     /// Must be called before `start_services()` so the reconciler can route CG packages.
+    ///
+    /// This also starts the scheduler's supervision loop (CLOACINA-T-1227): a
+    /// crashed reactor or accumulator restarts with backoff. The scheduler
+    /// owns the loop; `shutdown_all` on the scheduler stops it.
     pub async fn set_graph_scheduler(
         &self,
         scheduler: Arc<crate::computation_graph::scheduler::ComputationGraphScheduler>,
     ) {
+        scheduler.ensure_supervision(crate::computation_graph::scheduler::SUPERVISION_INTERVAL);
         let slot = self.service_manager.read().await.graph_scheduler.clone();
         *slot.write().await = Some(scheduler);
     }
