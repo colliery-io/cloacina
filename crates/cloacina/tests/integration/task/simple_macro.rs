@@ -48,6 +48,17 @@ fn test_task_time_limit_and_retry_attempts_from_the_macro() {
     assert_eq!(test_task_task().timeout(), None);
 }
 
+// CLOACINA-T-1234: a task that sets no retry attribute gets
+// `RetryPolicy::default()`, the maximum delay included.
+#[test]
+fn test_task_with_no_retry_attributes_gets_the_default_policy() {
+    use cloacina::Task;
+    assert_eq!(
+        test_task_task().retry_policy(),
+        cloacina::RetryPolicy::default()
+    );
+}
+
 // CLOACINA-T-1027: `pool`, `cpu`, `memory` and `inline` reach
 // `Task::placement()`; a task that declares none gets the default.
 #[task(
