@@ -543,8 +543,9 @@ pub async fn run(
     // the server does not start. Checked before any heavy start-up work.
     check_route_coverage(&crate::routes::authz::build_authz_table())
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    // A rule of the OIDC map with a role that is not `read`, `write` or
-    // `admin` stops the start: to skip it would change which rule wins.
+    // A rule of the OIDC map that does not parse (CLOACINA-T-1231), or with a
+    // role that is not `read`, `write` or `admin`, stops the start: to skip
+    // it would change which rule wins.
     crate::oidc::MappingPolicy::check(&std::env::var("CLOACINA_OIDC_MAP").unwrap_or_default())
         .map_err(|e| anyhow::anyhow!("CLOACINA_OIDC_MAP: {e}"))?;
 
