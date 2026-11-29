@@ -219,19 +219,33 @@ impl RetryPolicy {
             return false;
         }
 
-        // Check retry conditions
+        self.conditions_allow(self.is_transient_error(error), &error.to_string())
+    }
+
+    /// The one rule of the retry conditions (CLOACINA-T-1220): a retry is
+    /// allowed when any condition allows it. The runner and
+    /// [`Self::should_retry`] both use it.
+    ///
+    /// - `AllErrors` allows each error; `Never` allows none.
+    /// - `TransientOnly` allows the error when `is_transient` is true.
+    /// - `ErrorPattern` allows the error when `message` contains one of its
+    ///   patterns, not case-sensitive.
+    ///
+    /// The caller classifies the error and gives its message, because the
+    /// error type differs: [`TaskError`] here, the executor's error in the
+    /// runner. A message is tested for transient words with
+    /// [`message_is_transient`].
+    pub fn conditions_allow(&self, is_transient: bool, message: &str) -> bool {
+        let message = message.to_lowercase();
         self.retry_conditions
             .iter()
             .any(|condition| match condition {
                 RetryCondition::AllErrors => true,
                 RetryCondition::Never => false,
-                RetryCondition::TransientOnly => self.is_transient_error(error),
-                RetryCondition::ErrorPattern { patterns } => {
-                    let error_msg = error.to_string().to_lowercase();
-                    patterns
-                        .iter()
-                        .any(|pattern| error_msg.contains(&pattern.to_lowercase()))
-                }
+                RetryCondition::TransientOnly => is_transient,
+                RetryCondition::ErrorPattern { patterns } => patterns
+                    .iter()
+                    .any(|pattern| message.contains(&pattern.to_lowercase())),
             })
     }
 
@@ -264,29 +278,41 @@ impl RetryPolicy {
         match error {
             TaskError::Timeout { .. } => true,
             TaskError::ExecutionFailed { message, .. } | TaskError::Unknown { message, .. } => {
-                Self::message_matches_transient_patterns(message)
+                message_is_transient(message)
             }
             _ => false,
         }
     }
 
-    /// Checks whether an error message contains any known transient error patterns.
+    /// [`message_is_transient`], kept for the tests of this module.
+    #[cfg(test)]
     fn message_matches_transient_patterns(message: &str) -> bool {
-        const TRANSIENT_PATTERNS: &[&str] = &[
-            "connection",
-            "network",
-            "timeout",
-            "temporary",
-            "unavailable",
-            "busy",
-            "overloaded",
-            "rate limit",
-        ];
-        let error_msg = message.to_lowercase();
-        TRANSIENT_PATTERNS
-            .iter()
-            .any(|pattern| error_msg.contains(pattern))
+        message_is_transient(message)
     }
+}
+
+/// The words that mark an error message as transient under
+/// [`RetryCondition::TransientOnly`] (CLOACINA-T-1220). The one list: the
+/// runner and [`RetryPolicy`] both read it. A message matches when it
+/// contains one of them, not case-sensitive.
+pub const TRANSIENT_ERROR_PATTERNS: &[&str] = &[
+    "connection",
+    "network",
+    "timeout",
+    "temporary",
+    "unavailable",
+    "busy",
+    "overloaded",
+    "rate limit",
+];
+
+/// True when `message` contains one of [`TRANSIENT_ERROR_PATTERNS`], not
+/// case-sensitive.
+pub fn message_is_transient(message: &str) -> bool {
+    let message = message.to_lowercase();
+    TRANSIENT_ERROR_PATTERNS
+        .iter()
+        .any(|pattern| message.contains(pattern))
 }
 
 /// Builder for creating RetryPolicy instances with a fluent API.

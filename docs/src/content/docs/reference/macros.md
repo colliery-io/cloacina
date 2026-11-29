@@ -30,7 +30,7 @@ Put `#[task]` on a function to declare a task. The attributes set the retry poli
     retry_attempts = 3,
     retry_backoff = "exponential",
     retry_delay_ms = 1000,
-    retry_max_delay_ms = 30000,
+    retry_max_delay_ms = 60000,
     retry_condition = "all",
     retry_jitter = true,
     timeout_seconds = 600,
@@ -58,7 +58,7 @@ An attribute that is not in this table is a compile error.
 | `retry_attempts` | integer | no | `3` | The maximum number of attempts. |
 | `retry_backoff` | string literal | no | `"exponential"` | The backoff strategy between retries. See [Backoff Strategies](#backoff-strategies). |
 | `retry_delay_ms` | integer | no | `1000` | The initial delay between retries, in milliseconds. |
-| `retry_max_delay_ms` | integer | no | `30000` | The maximum delay between retries, in milliseconds. |
+| `retry_max_delay_ms` | integer | no | `60000` | The maximum delay between retries, in milliseconds. The retry defaults are those of `RetryPolicy::default()`. |
 | `retry_condition` | string literal | no | `"all"` | The errors that cause a retry. See [Retry Conditions](#retry-conditions). |
 | `retry_jitter` | boolean | no | `true` | If `true`, each retry delay changes by a random factor from 0.75 to 1.25. |
 | `timeout_seconds` | integer (> 0) | no | -- | The time limit of the task, in seconds. It replaces the limit of the executor for this task. In process, that is `task_timeout`. On a [fleet of agents](../../explanation/service/execution-agent-fleet/#time-limits-and-retries), that is the server default (`--fleet-task-timeout-s`), and the server maximum caps the value. An attempt that runs past the limit fails as a timeout. `0` is a compile error. |

@@ -90,7 +90,9 @@ use crate::dispatcher::{ExecutionResult, TaskReadyEvent};
 use crate::error::ExecutorError;
 use crate::executor::context_size::{ContextKind, ContextSizeLimits, check_context_size};
 use crate::executor::types::ClaimedTask;
-use crate::retry::{RetryCondition, RetryPolicy};
+#[cfg(all(test, feature = "sqlite"))]
+use crate::retry::RetryCondition;
+use crate::retry::RetryPolicy;
 use cloacina_workflow::TASK_ATTEMPT_KEY;
 
 /// Bounded `reason` value of `cloacina_tasks_total` for a failed or retried
@@ -572,23 +574,13 @@ impl TaskResultHandler {
         if attempt >= retry_policy.max_attempts {
             return false;
         }
-        retry_policy
-            .retry_conditions
-            .iter()
-            .all(|condition| match condition {
-                RetryCondition::Never => false,
-                RetryCondition::AllErrors => true,
-                RetryCondition::TransientOnly => Self::error_is_transient(error),
-                RetryCondition::ErrorPattern { patterns } => {
-                    // The message only: the details of a failure (a Python
-                    // traceback) are not part of the contract (CLOACINA-T-1024).
-                    let error_text = error.to_string();
-                    let error_msg = crate::task_logs::error_message(&error_text).to_lowercase();
-                    patterns
-                        .iter()
-                        .any(|pattern| error_msg.contains(&pattern.to_lowercase()))
-                }
-            })
+        // CLOACINA-T-1220: the rule of the policy, `RetryPolicy::conditions_allow`
+        // (a retry when any condition allows it). The message only: the
+        // details of a failure (a Python traceback) are not part of the
+        // contract (CLOACINA-T-1024).
+        let error_text = error.to_string();
+        let error_msg = crate::task_logs::error_message(&error_text);
+        retry_policy.conditions_allow(Self::error_is_transient(error), error_msg)
     }
 
     /// Classifies whether an error looks transient enough to retry under
@@ -611,13 +603,11 @@ impl TaskResultHandler {
                 // The message only, not the details of the failure
                 // (CLOACINA-T-1024): a traceback names files and modules,
                 // and "connection" in a path is not a transient error.
+                // The word list of the policy (CLOACINA-T-1220).
                 let error_text = task_error.to_string();
-                let error_msg = crate::task_logs::error_message(&error_text).to_lowercase();
-                error_msg.contains("timeout")
-                    || error_msg.contains("connection")
-                    || error_msg.contains("network")
-                    || error_msg.contains("temporary")
-                    || error_msg.contains("unavailable")
+                cloacina_workflow::retry::message_is_transient(crate::task_logs::error_message(
+                    &error_text,
+                ))
             }
             _ => false,
         }
@@ -765,6 +755,71 @@ mod is_transient_tests {
             &in_details_only
         ));
         assert!(TaskResultHandler::retry_allowed(&policy, 1, &in_message));
+    }
+
+    /// CLOACINA-T-1220: the runner and `RetryPolicy::should_retry` give the
+    /// same answer: one list of transient words, and a retry when any
+    /// condition allows it.
+    #[test]
+    fn the_runner_and_the_policy_agree_on_a_retry() {
+        let task_error = |message: &str| crate::error::TaskError::ExecutionFailed {
+            message: message.to_string(),
+            task_id: "test".to_string(),
+            timestamp: chrono::Utc::now(),
+        };
+        let policy = |conditions: Vec<RetryCondition>| {
+            RetryPolicy::builder()
+                .max_attempts(3)
+                .retry_conditions(conditions)
+                .build()
+        };
+        let cases = [
+            (
+                policy(vec![
+                    RetryCondition::TransientOnly,
+                    RetryCondition::ErrorPattern {
+                        patterns: vec!["quota".to_string()],
+                    },
+                ]),
+                "rate limit exceeded",
+                true,
+            ),
+            (
+                policy(vec![RetryCondition::TransientOnly]),
+                "server busy",
+                true,
+            ),
+            (
+                policy(vec![
+                    RetryCondition::ErrorPattern {
+                        patterns: vec!["deadlock".to_string()],
+                    },
+                    RetryCondition::ErrorPattern {
+                        patterns: vec!["lock timeout".to_string()],
+                    },
+                ]),
+                "lock timeout on table",
+                true,
+            ),
+            (
+                policy(vec![RetryCondition::TransientOnly]),
+                "invalid input",
+                false,
+            ),
+        ];
+        for (policy, message, expected) in cases {
+            let error = task_error(message);
+            assert_eq!(
+                policy.should_retry(&error, 1),
+                expected,
+                "policy, {message:?}"
+            );
+            assert_eq!(
+                TaskResultHandler::retry_allowed(&policy, 1, &ExecutorError::TaskExecution(error)),
+                expected,
+                "runner, {message:?}"
+            );
+        }
     }
 }
 

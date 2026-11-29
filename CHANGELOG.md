@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **The runner and `RetryPolicy` have one rule for retry conditions and one
+  list of transient words** (CLOACINA-T-1220).
+  - Under `retry_condition = "transient"`, the runner now also retries a
+    task error whose message contains `busy`, `overloaded` or `rate limit`.
+    Before, only `RetryPolicy::should_retry` did. The list is
+    `cloacina_workflow::retry::TRANSIENT_ERROR_PATTERNS`.
+  - A `RetryPolicy` with more than one condition now retries when any
+    condition allows it, in the runner too (`RetryPolicy::conditions_allow`).
+    Before, the runner retried only when all of them did. The `#[task]`
+    macro and `@cloaca.task` make one condition, so only a policy built in
+    Rust with two or more conditions changes.
+- **The `#[task]` macro's default maximum retry delay is 60 s, not 30 s**
+  (CLOACINA-T-1234). A task with no `retry_max_delay_ms` now waits at most
+  60 s between attempts, the value of `RetryPolicy::default()` and of
+  `@cloaca.task`. The macro now starts from `RetryPolicy::default()` for each
+  retry attribute a task does not set. Set `retry_max_delay_ms = 30000` to
+  keep the old cap.
 - **`TaskState` has a new variant `Cancelled`** (CLOACINA-T-1166).
   `TaskState::Cancelled { cancel_time }` is a terminal state, like `Completed`
   and `Failed`, with `is_cancelled()`. The embedded `WorkflowExecutionResult`
