@@ -507,6 +507,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An execution is pinned to its package version when it starts**
+  (CLOACINA-T-1192). Before, the pin was written at the first dispatch, so a
+  version uploaded between the start and the first dispatch ran the task rows
+  of the old version. Now the pin is written with the task rows, from the
+  loaded version whose workflow made them. Executions with no pin (started
+  before the upgrade) are still pinned at their first dispatch.
 - **A package version superseded before it was built ends `skipped`**
   (CLOACINA-T-1173). Before, it stayed `pending` for ever: the compiler does
   not build a superseded row. Now a newer publish or an activation sets a

@@ -67,8 +67,10 @@ cloacinactl --tenant acme package upload my-package-0.1.0.cloacina
   The swap happens when the new build succeeds; a failed build leaves the old
   version running. `cloacinactl package versions <name>` lists them and
   `cloacinactl package activate <name> <version>` goes back to an earlier one.
-- **A running execution and an upload:** an execution runs all its tasks on
-  the version its first task ran on. The scheduler decides when each later
+- **A running execution and an upload:** an execution is pinned when it
+  starts, to the loaded version whose workflow made its task rows, and runs
+  all its tasks on that version. An upload between the start and the first
+  dispatch does not move it. The scheduler decides when each later
   task is ready from the edges of that version: a new version that adds or
   removes an edge does not change a running execution. On the agent fleet,
   each later task is dispatched on that version, with that version's retry
