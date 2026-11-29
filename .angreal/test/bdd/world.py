@@ -510,21 +510,6 @@ class PublishWorld:
             return []
         return [t for t in body.get("items", []) if t.get("workflow_name") == workflow]
 
-    def wake_tenant(self, tenant, workflow, *, key, timeout_s=60):
-        """Make the server start the tenant's runner, with one execute call.
-
-        The server makes a tenant's runner on the first execute, trigger fire
-        or instance call for that tenant, not when a package is published.
-        Until then no schedule of the tenant exists. The first call may answer
-        "workflow not found": the runner it just made has not loaded yet.
-        Returns the HTTP status of that first call."""
-        code, _ = self.api("POST", f"/v1/tenants/{tenant}/workflows/{workflow}/execute",
-                           key=key, body={"context": {}}, expect=None)
-        deadline = time.time() + timeout_s
-        while time.time() < deadline and not self.schedules(tenant, workflow, key=key):
-            time.sleep(2)
-        return code
-
     def wait_build_status(self, tenant, name, expected, *, key, version=None, timeout_s=900):
         """Poll the versions list until `version` of package `name` (or, with
         no version, the newest upload) reaches one of `expected` build states.

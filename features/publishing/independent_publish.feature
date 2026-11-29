@@ -21,10 +21,7 @@ Feature: A team publishes its own jobs to a shared orchestrator
     When team A builds, validates and packs both jobs with no server to talk to
     Then each job becomes one package file that is ready to publish
 
-  # Observed on k3s, 2026-11-26: the package compiles and loads, but its
-  # schedule does not start. The server makes a tenant's runner on the first
-  # execute, trigger fire or instance call for that tenant, not on a publish.
-  @gap @unfiled
+  # Every tenant has a live runner from server start, so a schedule starts on publish (CLOACINA-T-1031).
   Scenario: A team publishes with its own key and the schedule starts with no restart
     Given team A has packed version 0.1.0 of its report job
     When team A publishes the report job with its own key

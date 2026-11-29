@@ -81,9 +81,11 @@ State after the first run on k3s (2026-11-26):
   graph: it shows that the running execution's second task ran the code of
   the version it started with. It does not try a version that changes the
   graph.
-- scenario 2 (`@unfiled`): the package compiles and loads with no restart, but
-  its schedule does not start until some other call makes the server start the
-  tenant's runner.
+- scenario 2 was a gap: the schedule did not start until some other call made
+  the server start the tenant's runner. Since CLOACINA-T-1031 every tenant has
+  a runner from server start. On the standing deployment (2026-11-29) the
+  schedule fired within 90 s of the publish with no other call, and the tags
+  are removed.
 - scenario 7 (`@CLOACINA-T-1025`): signing. No route stores a signature or a
   per-team trusted key today, and `package pack --sign` fails hard, so the
   scenario's own `Given` reports the gap.
