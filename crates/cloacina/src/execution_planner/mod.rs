@@ -478,6 +478,14 @@ impl TaskScheduler {
             None => return Err(ValidationError::WorkflowNotFound(workflow_name.to_string())),
         };
 
+        // CLOACINA-T-1192: the task rows are made from this workflow. The
+        // version pin of each package its tasks were loaded from is read
+        // now, next to the workflow, and written with the rows.
+        let task_ids = workflow.topological_sort()?;
+        let workflow_execution_id = UniversalUuid::new_v4();
+        let now = UniversalTimestamp::now();
+        let pins = start_pins(&self.runtime, &task_ids, workflow_execution_id, now);
+
         let current_version = workflow.metadata().version.clone();
         let last_version = self
             .dal
@@ -510,7 +518,6 @@ impl TaskScheduler {
         let workflow_priority = resolved.grant;
 
         // Build all task data BEFORE the transaction
-        let task_ids = workflow.topological_sort()?;
         let mut task_data: Vec<PlannedTaskRow> = Vec::with_capacity(task_ids.len());
 
         for task_id in &task_ids {
@@ -547,14 +554,8 @@ impl TaskScheduler {
         }
 
         // Prepare workflow execution data
-        let workflow_execution_id = UniversalUuid::new_v4();
-        let now = UniversalTimestamp::now();
         let wf_name = workflow_name.to_string();
         let wf_version = current_version.clone();
-
-        // CLOACINA-T-1192: the version pin of each package whose tasks the
-        // rows were made from, written with the rows.
-        let pins = start_pins(&self.runtime, &task_ids, workflow_execution_id, now);
 
         // Create workflow execution AND tasks in a single atomic transaction
         // This prevents the race condition where the scheduler sees a workflow execution before tasks exist
