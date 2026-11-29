@@ -1,24 +1,27 @@
 ---
 title: "02 — Passing data with Context"
-description: "Move data between dependent tasks through the Context."
+description: "Move data between dependent tasks through the context."
 sidebar:
   order: 12
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-A [Context](../../../explanation/primitives/workflows/context/) is the typed, persisted
-container that flows through a workflow. One task writes; a downstream task reads.
+The [context](../../../explanation/primitives/workflows/context/) holds the data of an
+execution. Cloacina keeps the context in the database. One task writes a value, and a
+downstream task reads it.
 
-## Two dependent tasks
+## Step 1 — Write two dependent tasks
 
-`produce` writes a value; `consume` depends on it and reads it.
+The task `produce` writes a value. The task `consume` depends on `produce` and reads the value.
 
 <Tabs>
 <TabItem label="Rust">
 ```rust
-#[workflow(name = "pipeline", description = "Pass data downstream")]
-pub mod pipeline {
+use cloacina::{task, workflow, Context, TaskError};
+
+#[workflow(name = "pass_data", description = "Pass data downstream")]
+pub mod pass_data {
     use super::*;
 
     #[task]
@@ -29,16 +32,20 @@ pub mod pipeline {
 
     #[task(dependencies = ["produce"])]
     pub async fn consume(ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
-        let nums = ctx.get("numbers").cloned().unwrap_or_default();
-        ctx.insert("sum", serde_json::json!(/* sum of nums */ 6))?;
+        let nums: Vec<i64> = ctx.get_required("numbers")?;
+        let sum: i64 = nums.iter().sum();
+        ctx.insert("sum", serde_json::json!(sum))?;
         Ok(())
     }
 }
 ```
+`insert` returns an error if the key exists. Use `update` to change the value of a key that exists.
 </TabItem>
 <TabItem label="Python">
 ```python
-with cloaca.WorkflowBuilder("pipeline") as builder:
+import cloaca
+
+with cloaca.WorkflowBuilder("pass_data") as builder:
     builder.description("Pass data downstream")
 
     @cloaca.task()
@@ -55,9 +62,11 @@ with cloaca.WorkflowBuilder("pipeline") as builder:
 </TabItem>
 </Tabs>
 
-The `dependencies` list makes `consume` run after `produce`, so the value is
-present when it reads. The context is persisted, so it survives a restart and is
-returned as `result.final_context`.
+## Step 2 — Run the workflow and read the result
+
+Run the workflow with a runner, as in [tutorial 01](../01-first-workflow/).
+The `dependencies` list makes `consume` run after `produce`. Thus the value is in the
+context when `consume` reads it. The runner gives the last context in `result.final_context`.
 
 ## Next
 

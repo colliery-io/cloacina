@@ -1,40 +1,36 @@
 ---
 title: "03 — Packaged Workflows"
-description: "Create distributable workflow packages with the packaged workflow system"
+description: "Make workflow packages that you can distribute, with the packaged workflow system"
 sidebar:
   order: 13
 ---
 
-Welcome to the workflow packages tutorial! In this guide, you'll author a
-Rust workflow package from the canonical scaffold, understand the
-compiler-injected shell model, and take the package all the way through
-pack → upload → server-side compile → execution.
+In this tutorial, you write a Rust workflow package from the standard scaffold.
+You learn how the compiler adds the build settings to the package.
+Then you pack the package, upload it, let the server compile it and execute it.
 
 ## Prerequisites
 
-- Completion of [01 — Deploy a Server](../01-deploy-a-server/)
-  — you'll need the running server, the `acme` tenant, and the profile
-  from that tutorial.
-- Basic understanding of Rust and Cargo projects.
-- `cloacinactl`, `cloacina-server`, and `cloacina-compiler` binaries on
-  your `PATH`.
-- A code editor of your choice.
+- You completed [01 — Deploy a Server](../01-deploy-a-server/).
+  You need the server, the compiler, the `acme` tenant and the profile from that tutorial.
+- You know Rust and Cargo projects.
+- The `cloacinactl`, `cloacina-server` and `cloacina-compiler` binaries on your `PATH`.
+- A code editor.
 
 ## Time Estimate
 15-20 minutes
 
 ## What Are Workflow Packages?
 
-A `.cloacina` package is a **source archive** (tar + bzip2). For Rust
-packages, the shared library is compiled **server-side** by the
-`cloacina-compiler` service after upload — you never build or ship a
-cdylib yourself. See
+A `.cloacina` package is a **source archive** (tar + bzip2).
+After the upload, the `cloacina-compiler` service compiles the shared library of a Rust package.
+You do not build or send a cdylib yourself. See
 [Packaged Workflow Architecture](../../../explanation/engine/packaged-workflow-architecture/)
-for the full rationale and trade-offs.
+for the full reasons and trade-offs.
 
-## Scaffold the Package
+## Step 1: Make the package from the scaffold
 
-`cloacinactl package new` emits the canonical source tree:
+`cloacinactl package new` writes the standard source tree:
 
 ```bash
 cloacinactl package new data-pipeline --lang rust
@@ -42,7 +38,7 @@ cloacinactl package new data-pipeline --lang rust
 # next: cloacinactl package validate data-pipeline
 ```
 
-Your directory structure looks like this:
+The directory structure is:
 
 ```
 data-pipeline/
@@ -52,8 +48,7 @@ data-pipeline/
     └── lib.rs           # Note: lib.rs, not main.rs!
 ```
 
-Look at the generated `Cargo.toml` — this is the **whole** build
-configuration:
+Look at the generated `Cargo.toml`. It is the **full** build configuration:
 
 ```toml
 [package]
@@ -68,17 +63,14 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 ```
 
-:::caution[The compiler injects the shell]
-Notice what is **not** here: no `[lib] crate-type`, no `[features]`
-section, no `build.rs`, no build-dependencies. The `cloacina-compiler`
-service injects `crate-type = ["cdylib", "rlib"]` and the `packaged`
-feature at build time. Older documentation showed packages declaring
-these by hand — that model is retired. A package is just the two
-dependencies above plus your workflow source.
+:::caution[The compiler adds the build settings]
+The file has **no** `[lib] crate-type`, no `[features]` section, no `build.rs` and no build-dependencies.
+At build time, the `cloacina-compiler` service adds `crate-type = ["cdylib", "rlib"]` and the `packaged` feature.
+Older documents showed packages that declared these settings. Packages do not use that model now.
+A package has only the dependencies above and your workflow source.
 :::
 
-Alongside `Cargo.toml` sits `package.toml`, the package manifest the
-server reads at upload:
+Next to `Cargo.toml` is `package.toml`, the package manifest. The server reads it at upload:
 
 ```toml
 [package]
@@ -90,9 +82,9 @@ workflow_name = "data_pipeline"
 description = "data-pipeline workflow"
 ```
 
-## Understanding the Packaged Workflow
+## Step 2: Read the packaged workflow
 
-Open `src/lib.rs`. The scaffold generates a two-task workflow:
+Open `src/lib.rs`. The scaffold makes a workflow with two tasks:
 
 ```rust
 use cloacina_workflow::{task, workflow};
@@ -118,20 +110,18 @@ pub mod data_pipeline_wf {
 }
 ```
 
-Two things distinguish this from an embedded workflow:
+Two things make this different from an embedded workflow:
 
-1. **`cloacina_workflow_plugin::package!();`** at the crate root — this
-   macro emits the FFI vtable a server uses to load the compiled
-   library at runtime. Every Rust package has exactly this one line.
-2. The workflow and task definitions themselves are **identical** to
-   the embedded form — same `#[workflow]` module, same `#[task]`
-   attributes, same `Context` API.
+1. **`cloacina_workflow_plugin::package!();`** is at the crate root. This macro makes the FFI
+   (foreign function interface) vtable that a server uses to load the compiled library at runtime.
+   Each Rust package has exactly this one line.
+2. The workflow and task definitions are the **same** as in the embedded form.
+   They use the same `#[workflow]` module, `#[task]` attributes and `Context` API.
 
-## Extend the Workflow
+## Step 3: Extend the workflow
 
-Add a third task so the package does something visible. Replace the
-`goodbye` task's dependency chain with a small pipeline — edit
-`src/lib.rs` so the module body reads:
+Replace the two tasks with three tasks, so that the package does more work.
+Edit `src/lib.rs`, and make the body of the module this:
 
 ```rust
     #[task(id = "collect_data", dependencies = [], retry_attempts = 2)]
@@ -154,56 +144,53 @@ Add a third task so the package does something visible. Replace the
     }
 ```
 
-Check it compiles locally (optional — the server compiles it anyway,
-but a local build catches errors before upload):
+Optionally, build the package locally to find errors before the upload. The compiler builds it again after the upload.
 
 ```bash
 cloacinactl package build data-pipeline
 ```
 
-## Validate and Pack
+## Step 4: Validate and pack
 
 ```bash
 cloacinactl package validate data-pipeline
 cloacinactl package pack data-pipeline
-# data-pipeline/data-pipeline.cloacina
+# data-pipeline-0.1.0.cloacina
 ```
 
-`validate` checks the source tree against the canonical format without
-uploading; `pack` produces the `.cloacina` source archive.
+`validate` examines the source tree against the standard format. It does not upload.
+`pack` makes the `.cloacina` source archive in the current directory, and prints its path.
 
-## Start a Compiler and Upload
+## Step 5: Upload and let the compiler build
 
-Rust packages need a running `cloacina-compiler` service — without one,
-an uploaded package sits at `build_status = pending` forever. Start one
-against the same database as your server:
+Each package needs a running `cloacina-compiler` service. If no compiler runs, an uploaded package stays at
+`build_status = pending`. If the compiler from tutorial 01 does not run, start it on the same database as your server:
 
 ```bash
 cloacinactl compiler start --database-url "$DATABASE_URL"
 ```
 
-Upload the package (uses the profile from tutorial 01):
+Upload the package. The command uses the profile from tutorial 01:
 
 ```bash
-cloacinactl package upload data-pipeline/data-pipeline.cloacina --tenant acme
+cloacinactl package upload data-pipeline-0.1.0.cloacina --tenant acme
 ```
 
-The compiler claims the pending row, runs the cargo build with the
-injected shell, and writes the result back. Watch it:
+The compiler claims the pending row, runs the cargo build with the added settings, and writes the result back.
+To watch it, run this command:
 
 ```bash
 cloacinactl compiler status
 ```
 
-Once the build succeeds and the server's reconciler runs (a few
-seconds), the workflow appears:
+When the build is successful, the reconciler of the server loads the package after some seconds.
+Then the workflow is in the list:
 
 ```bash
 cloacinactl workflow list --tenant acme
-# data_pipeline  v0.1.0 ...
 ```
 
-## Run It
+## Step 6: Run the workflow
 
 ```bash
 echo '{}' > /tmp/ctx.json
@@ -211,30 +198,29 @@ cloacinactl workflow run data_pipeline --tenant acme --context /tmp/ctx.json
 # <execution-id>
 
 cloacinactl execution status <execution-id> --tenant acme
-# Status: Completed
 ```
+
+When the three tasks complete, the `status` field is `Completed`.
 
 ## Variations
 
-- **`package publish`** collapses build + pack + upload into one
-  command: `cloacinactl package publish data-pipeline`.
-- **Validate an archive** (not just a source dir):
-  `cloacinactl package validate data-pipeline/data-pipeline.cloacina`.
-- **Python packages** skip the compiler entirely — the server loads
-  them directly. Scaffold one with `cloacinactl package new <name>`
-  (Python is the default `--lang`).
+- **`package publish`** does build, pack and upload in one command: `cloacinactl package publish data-pipeline`.
+- **Validate an archive**, not only a source directory:
+  `cloacinactl package validate data-pipeline-0.1.0.cloacina`.
+- **Python packages** also go through the compiler. The compiler makes their metadata document,
+  and installs their locked dependencies when the package has a `requirements.lock`.
+  Make one with `cloacinactl package new <name>`. Python is the default `--lang`.
 
 ## Next Steps
 
-You've authored a Rust workflow package from the canonical scaffold and
-run it through the full upload → compile → reconcile → execute
-pipeline.
+You wrote a Rust workflow package from the standard scaffold.
+You sent it through upload, compile, reconcile and execution.
 
 Next: [04 — Packaging a Computation Graph](../04-packaging/)
 
 ## Related Resources
 
-- [Creating Your First Package](../../../how-to/service/creating-your-first-package/) — the task-focused how-to version of this flow
+- [Creating Your First Package](../../../how-to/service/creating-your-first-package/): the how-to version of these steps
 - [Use cloacina-compiler Locally](../../../how-to/service/use-cloacina-compiler-locally/)
 - [Explanation: Packaged Workflow Architecture](../../../explanation/engine/packaged-workflow-architecture/)
 - [CLI Reference](../../../reference/cli/)

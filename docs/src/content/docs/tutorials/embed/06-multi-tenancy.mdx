@@ -7,23 +7,23 @@ sidebar:
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-On PostgreSQL, Cloacina isolates tenants by **schema**: each tenant gets its own
-schema, so there is no cross-tenant access and no tenant filtering in your code.
-You opt in with a single runner constructor — the workflow code is unchanged.
+On PostgreSQL, Cloacina isolates tenants by **schema**. Each tenant has its own schema.
+Thus one tenant cannot read the data of another tenant, and your code does not filter by tenant.
+To use tenants, you change only the runner constructor. The workflow code stays the same.
 
 :::note[Prerequisite: a running PostgreSQL]
-Schema-based multi-tenancy is PostgreSQL-only — the earlier tutorials' SQLite
-backend has no schemas. This tutorial assumes a reachable Postgres instance and uses
-`postgresql://cloacina:cloacina@localhost:5432/cloacina`; adjust the URL to yours.
-The Admin-API section additionally needs a role that can `CREATE SCHEMA`/`CREATE ROLE`.
+Multi-tenancy with schemas works only on PostgreSQL. SQLite, which the earlier tutorials use, has no schemas.
+This tutorial uses the URL `postgresql://cloacina:cloacina@localhost:5432/cloacina`. Change the URL to your database.
+For the Database Admin API section, you also need a role that can `CREATE SCHEMA` and `CREATE ROLE`.
 See [Database Backends](../../../explanation/service/database-backends/).
 :::
 
-## A runner per tenant
+## Step 1 — Make a runner for each tenant
 
-`with_schema` creates (or reuses) a tenant's schema, runs migrations inside it,
-and scopes every read and write to that schema. The same workflow runs against
-each tenant in complete isolation.
+`with_schema` creates the schema of the tenant, or uses the schema if it exists.
+It runs the migrations in the schema. All reads and writes of the runner then go to that schema.
+You execute the same workflow for each tenant, and the data of each tenant stays apart.
+A schema name starts with a letter or `_`, and contains only letters, digits and `_`.
 
 <Tabs>
 <TabItem label="Rust">
@@ -45,7 +45,7 @@ pub mod customer_processing {
     pub async fn process_customer_data(
         context: &mut Context<serde_json::Value>,
     ) -> Result<(), TaskError> {
-        let tenant_id = context
+        let _tenant_id = context
             .get("tenant_id")
             .and_then(|v| v.as_str())
             .unwrap_or("default")
@@ -101,7 +101,6 @@ with cloaca.WorkflowBuilder("customer_processing") as builder:
 
     @cloaca.task()
     def process_customer_data(context):
-        tenant_id = context.get("tenant_id")
         context.set("processed_records", 1250)
         context.set("processing_completed", True)
         return context
@@ -125,15 +124,15 @@ for runner in tenant_runners.values():
 </TabItem>
 </Tabs>
 
-Each tenant's tables live under its own schema (`acme_corp.task_executions`,
-`globex_inc.task_executions`, …), so no query can cross tenants. This needs
-PostgreSQL — see [Database backends](../../../explanation/service/database-backends/).
+The tables of each tenant are in the schema of the tenant (`acme_corp.task_executions`,
+`globex_inc.task_executions`, …). Thus a query of one runner cannot read the tables of a different tenant.
 
-## Provisioning a tenant with dedicated credentials
+## Step 2 — Provision a tenant with its own database user
 
-For stronger isolation, the **Database Admin API** provisions a tenant with its
-own PostgreSQL user (auto-generated password) that can only see its own schema.
-Connect a normal runner with the returned connection string.
+For stronger isolation, use the **Database Admin API**. It provisions a tenant with its
+own PostgreSQL user, and that user can see only its own schema.
+If you give an empty password, the API makes a random password.
+Connect a runner with the connection string that the API returns.
 
 <Tabs>
 <TabItem label="Rust">
@@ -176,14 +175,14 @@ tenant_runner = cloaca.DefaultRunner(credentials.connection_string)
 </TabItem>
 </Tabs>
 
-The dedicated user gives database-level access control and a per-tenant audit
-trail. For the full design rationale, see
-[Multi-tenancy](../../../explanation/service/multi-tenancy/).
+With a database user for each tenant, PostgreSQL itself controls the access of each tenant.
+For the full design, see [Multi-tenancy](../../../explanation/service/multi-tenancy/).
 
 ## What you learned
 
-A single `with_schema` call gives each tenant an isolated PostgreSQL schema, and
-the Admin API adds dedicated credentials on top. Next, react to external events.
+One `with_schema` call gives each tenant its own PostgreSQL schema.
+The Database Admin API also gives each tenant its own database user.
+The next tutorial starts workflows from external events.
 
 - Previous: [05 — Cron scheduling](../05-cron-scheduling/)
 - Next: [07 — Event triggers](../07-event-triggers/)

@@ -5,61 +5,52 @@ sidebar:
   order: 19
 ---
 
-This is an **optional advanced side-track**, not a required step in the main
-01–13 path. Everything before it runs workflows compiled into your own binary;
-here you register a *packaged* workflow into Cloacina's **workflow registry** and
-execute it once from a runner that loads the package at runtime — no recompilation
-of your application required. The registry stores `.cloacina` packages and lets a
-`DefaultRunner` reconcile and run them dynamically. If runtime-loaded packages
-aren't something you need yet, skip ahead to
-[10 — Your First Computation Graph](../10-computation-graph/)
-and come back later. For the bigger picture of how versions are tracked, see
+This tutorial is **optional**. You do not need it for tutorials 10–13.
+The earlier tutorials run workflows that you compile into your own binary.
+In this tutorial, you register a *packaged* workflow in the **workflow registry** of Cloacina.
+Then a runner loads the package at runtime and executes the workflow one time.
+You do not compile your application again.
+
+The registry stores `.cloacina` packages. A `DefaultRunner` reconciles the registry and runs the workflows in it.
+If you do not need packages that load at runtime, go to
+[10 — Your First Computation Graph](../10-computation-graph/).
+For how the registry keeps versions, see
 [Workflow Versioning](../../../explanation/engine/workflow-versioning/).
 
-:::caution[Prerequisite: build a package first]
-This side-track assumes you can already produce a `.cloacina` package. Work through
-[Packaging Python Workflows](../../../how-to/embed/packaging-python-workflows/)
-first — it covers the `package.toml` format and the build/pack steps end to end.
-This tutorial then picks up from a package you can build.
-:::
+This tutorial uses the Rust API only.
 
-:::note[Shown in Rust]
-This tutorial is shown in Rust only. Registry registration and reconciliation are
-core engine features exercised here through the Rust API.
-:::
-
-## What you'll learn
+## What you learn
 
 - How to build a `.cloacina` package from a workflow project in code
-- How to register a package through the DAL (`workflow_registry().register_workflow_package`)
-- How to configure a `DefaultRunner` with the registry reconciler enabled
-- How to execute a registry-loaded workflow once and inspect the result
+- How to register a package through the DAL (data access layer), with `workflow_registry().register_workflow_package`
+- How to set up a `DefaultRunner` with the registry reconciler on
+- How to execute a workflow from the registry one time and read the result
 
 ## Prerequisites
 
-- The Cloacina repository checked out, with a Rust toolchain installed
-- The ability to build a `.cloacina` package — see
-  [Packaging Python Workflows](../../../how-to/embed/packaging-python-workflows/)
+- A checkout of the Cloacina repository, and a Rust toolchain
+- For background on packages: [Packaging Python Workflows](../../../how-to/embed/packaging-python-workflows/).
+  It tells about the `package.toml` format and the steps to build a package.
 
 ## The complete example
 
-The full source lives at [`examples/features/workflows/registry-execution`](https://github.com/colliery-io/cloacina/tree/main/examples/features/workflows/registry-execution).
-
-To run it from the repository root:
+The full source is in [`examples/features/workflows/registry-execution`](https://github.com/colliery-io/cloacina/tree/main/examples/features/workflows/registry-execution).
+The example is its own Cargo workspace. To run it from the root of the repository, use this command:
 
 ```bash
-cargo run --features sqlite -p registry-execution-demo
+cargo run --manifest-path examples/features/workflows/registry-execution/Cargo.toml
 ```
 
-The rest of this tutorial walks through the path step by step.
+The steps below show each part of the example.
 
 ---
 
 ## Step 1: Build the `.cloacina` package
 
-The registry stores packaged workflows, so the first step is to produce one. Here we
-package the `simple-packaged` example project directly in code with
-`cloacina::packaging::package_workflow`, returning the package bytes:
+The registry stores packaged workflows, so first make a package.
+This code packages the `simple-packaged` example project with
+`cloacina::packaging::package_workflow`, and returns the bytes of the package.
+`find_workspace_root` is a helper function in the example.
 
 ```rust
 async fn build_package() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
@@ -83,13 +74,12 @@ let package_data = build_package().await?;
 println!("✅ Package built: {} bytes", package_data.len());
 ```
 
-**Result:** the package bytes are in memory, ready to register. You'll see the size printed, e.g. `✅ Package built: 1065567 bytes`.
+**Result:** the package bytes are in memory. The program prints the size, for example `✅ Package built: 1065567 bytes`.
 
 ## Step 2: Set up a database
 
-The registry stores package metadata (and, with database storage, the binary too) in a
-Cloacina database. Use a fresh SQLite file so a stale run can't dispatch an outdated
-package before the reconciler finishes loading:
+The registry keeps the package metadata in a Cloacina database. With database storage, it also keeps the package file there.
+Use a new SQLite file. Then an old execution cannot dispatch an old package before the reconciler loads the new one:
 
 ```rust
 let db_path = "/tmp/cloacina_demo.db";
@@ -103,12 +93,12 @@ database
     .map_err(|e| format!("Migration error: {}", e))?;
 ```
 
-**Result:** a migrated SQLite database at `/tmp/cloacina_demo.db` that both the registry and the runner will share.
+**Result:** a SQLite database at `/tmp/cloacina_demo.db` with all migrations. The registry and the runner use this database.
 
 ## Step 3: Register the package through the DAL
 
-Registration goes through the DAL. You create a `DAL`, choose a storage backend, obtain
-a registry DAL, and call `register_workflow_package` with the package bytes:
+Create a `DAL` and select a storage backend. Then get a registry DAL, and call
+`register_workflow_package` with the package bytes:
 
 ```rust
 // Create the DAL and choose a storage backend.
@@ -136,9 +126,10 @@ match registry_dal.register_workflow_package(package_data).await {
 };
 ```
 
-**Result:** the package is stored in the registry. On the first run you'll see `✅ Package registered with DAL ID: ...`; on later runs the `PackageExists` arm reports that it already exists and continues.
+**Result:** the registry has the package. The program prints `✅ Package registered with DAL ID: ...`.
+If the package is already in the registry, the `PackageExists` arm prints a message and the program continues.
 
-You can confirm it landed by listing packages:
+To make sure that the registry has the package, list the packages:
 
 ```rust
 let packages = registry_dal.list_packages().await?;
@@ -150,13 +141,21 @@ for package_info in &packages {
 }
 ```
 
-**Result:** at least one package, e.g. `- Package simple_demo (v1.0.0) - ID: ...`.
+**Result:** one or more packages, for example `- Package simple-packaged-demo (v0.1.0) - ID: ...`.
 
-## Step 4: Build a runner with the registry reconciler
+:::caution[A package needs a build before it loads]
+The registry writes a new package with the build status `pending`.
+The reconciler loads only packages with the build status `success`.
+A `cloacina-compiler` on the same database builds pending packages and sets the status.
+The `cloacina-compiler` binary of a release supports only PostgreSQL.
+See [Use cloacina-compiler Locally](../../../how-to/service/use-cloacina-compiler-locally/).
+:::
 
-`DefaultRunnerConfig` is built through its builder — its fields are private. Enable the
-registry reconciler and point it at the same storage backend you registered with
-(`sqlite` here, matching the database storage from Step 3):
+## Step 4: Make a runner with the registry reconciler
+
+The fields of `DefaultRunnerConfig` are private, so use its builder. Turn on the
+registry reconciler. Set the same storage backend that you used in Step 3.
+For database storage on SQLite, the value is `sqlite`. The default is `filesystem`.
 
 ```rust
 let config = DefaultRunnerConfig::builder()
@@ -168,9 +167,8 @@ let config = DefaultRunnerConfig::builder()
 let runner = DefaultRunner::with_config(&db_url, config).await?;
 ```
 
-The reconciler runs in the background, scans the registry, loads workflow metadata, and
-registers the workflow's tasks in the runtime. Give it a moment to finish startup
-reconciliation before executing:
+The reconciler runs in the background. It reads the registry, loads the workflow metadata, and
+registers the tasks of the workflow in the runtime. Wait for the first reconciliation to finish before you execute the workflow:
 
 ```rust
 let workflow_name = "data_processing"; // the workflow exported by simple-packaged
@@ -181,8 +179,7 @@ tokio::time::sleep(tokio::time::Duration::from_secs(30)).await;
 
 ## Step 5: Execute the workflow once
 
-Build a context and execute the workflow by name. The runner resolves it from the
-registry-loaded tasks:
+Make a context and execute the workflow by its name. The runner finds the workflow in the tasks that it loaded from the registry:
 
 ```rust
 let mut context = Context::new();
@@ -195,7 +192,7 @@ println!("   Execution ID: {}", result.execution_id);
 println!("   Status: {:?}", result.status);
 ```
 
-**Result:** the workflow runs end to end from the registry:
+**Result:** the runner executes the workflow from the registry. The output is similar to this:
 
 ```
 🚀 Executing workflow from registry...
@@ -213,24 +210,24 @@ println!("   Status: {:?}", result.status);
 
 ## Step 6: Shut down
 
-Always shut the runner down cleanly so background tasks stop:
+Always shut down the runner, so that its background processes stop:
 
 ```rust
 runner.shutdown().await?;
 ```
 
-**Result:** the runner stops, and the database at `/tmp/cloacina_demo.db` remains with the registered package for next time.
+**Result:** the runner stops. The database at `/tmp/cloacina_demo.db` keeps the registered package.
 
 ---
 
 ## Where to go next
 
-You've registered a package and executed it once from the registry. The example source
-also demonstrates **cron scheduling** of a registered workflow (via
-`runner.register_cron_workflow(...)`) and gathering execution statistics — see the
+You registered a package and executed its workflow one time from the registry.
+The example source also puts the registered workflow on a cron schedule with
+`runner.register_cron_workflow(...)`, and prints execution statistics. See the
 [full example](https://github.com/colliery-io/cloacina/tree/main/examples/features/workflows/registry-execution)
 and [Cron Scheduling](../05-cron-scheduling/). For how the
-registry tracks workflow versions, see
+registry keeps workflow versions, see
 [Workflow Versioning](../../../explanation/engine/workflow-versioning/).
 
 ---
