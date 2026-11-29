@@ -5,18 +5,20 @@ sidebar:
   order: 10
 ---
 
-A Python-authored computation graph packages and deploys exactly like a Python
-workflow: a `package.toml` plus a module tree under `workflow/`. The server loads
-it through the same path as a Rust-authored graph. This how-to packages the
-`market_maker` graph end to end. (For the workflow analog, see
-[Packaging Python Workflows](../../embed/packaging-python-workflows/).)
+You package and deploy a Python computation graph in the same way as a Python
+workflow: a `package.toml` and a module tree under `workflow/`. The server loads
+it through the same path as a Rust computation graph. This guide packages the
+`market_maker` graph from start to end. For the workflow form, see
+[Packaging Python Workflows](../../embed/packaging-python-workflows/).
 
 ## Prerequisites
 
 - A Python computation graph (see [Python CG Decorator Surface](../../../explanation/engine/python-cg-decorator-surface/)).
-- `cloacinactl` installed, and a running server to upload to.
+- `cloacinactl`, and a server that runs, to upload to.
 
-## Step 1: Lay out the package
+To make the files of a new graph package, you can use `cloacinactl package new <name> --lang python --kind graph`.
+
+## Step 1: Make the package layout
 
 ```
 market-maker/
@@ -27,15 +29,15 @@ market-maker/
         └── graph.py        # @cloaca.reactor + ComputationGraphBuilder + @cloaca.node
 ```
 
-The module tree **must** live under `workflow/`. `graph.py` holds the reactor,
-the accumulators, the `ComputationGraphBuilder`, and the `@cloaca.node` functions
+The module tree **must** be under `workflow/`. `graph.py` holds the reactor,
+the accumulators, the `ComputationGraphBuilder` and the `@cloaca.node` functions
 (see the [Topology Dict Schema](../../../reference/topology-dict-schema/)).
 
 ## Step 2: Write `package.toml`
 
-A computation-graph package sets `graph_name` (this is what marks it a CG rather
-than a workflow) and `entry_module` (the dotted path, relative to `workflow/`,
-the loader imports):
+A computation graph package sets `graph_name`. This key tells the loader that the
+package is a computation graph and not a workflow. It also sets `entry_module`:
+the dotted path, relative to `workflow/`, that the loader imports.
 
 ```toml
 [package]
@@ -54,16 +56,16 @@ input_strategy = "latest"      # or "sequential"
 requires_python = ">=3.10"
 ```
 
-Both are optional (defaults: `reaction_mode = "when_any"`, `input_strategy =
-"latest"`):
+`reaction_mode` and `input_strategy` are optional. Their defaults are `when_any` and `latest`.
 
-- `reaction_mode` should match the `mode=` on your `@cloaca.reactor`
-  (`when_any` = fire when any accumulator has new data; `when_all` = wait for all).
-- `input_strategy` controls how queued boundaries are consumed: `latest`
-  collapses to the newest boundary (one execution on the most recent data);
-  `sequential` runs the graph once per boundary in order.
+- Set `reaction_mode` to the `mode=` of your `@cloaca.reactor`. With `when_any`,
+  the reactor fires when any accumulator has new data. With `when_all`, it waits
+  for all accumulators.
+- `input_strategy` sets how the reactor uses the boundaries in its queue. With
+  `latest`, it keeps only the newest boundary and runs one traversal on the most
+  recent data. With `sequential`, it runs one traversal for each boundary, in order.
 
-Importing `entry_module` runs your decorators, which register the graph.
+When the loader imports `entry_module`, your decorators run and register the graph.
 
 ## Step 3: Validate and pack
 
@@ -72,9 +74,9 @@ cloacinactl package validate market-maker
 cloacinactl package pack market-maker --out market-maker-0.1.0.cloacina
 ```
 
-`validate` checks the layout and the closed `[metadata]` schema; `pack` writes
-the `.cloacina` archive. (No `maturin`/compile step — a Python package ships
-source.)
+`validate` checks the layout and the closed `[metadata]` schema. `pack` writes
+the `.cloacina` archive. A Python package ships its source, so there is no
+compile step.
 
 ## Step 4: Upload and verify
 
@@ -83,11 +85,11 @@ cloacinactl --tenant my_tenant package upload market-maker-0.1.0.cloacina
 cloacinactl --tenant my_tenant graph list
 ```
 
-Once the server loads it, the graph appears in `graph list` and its health is
-queryable via `cloacinactl graph status market_maker`.
+When the server loads the package, the graph shows in `graph list`. To see its health,
+use `cloacinactl --tenant my_tenant graph status market_maker`.
 
 ## See also
 
 - [Topology Dict Schema](../../../reference/topology-dict-schema/)
-- [Packaging Python Workflows](../../embed/packaging-python-workflows/) — the same packaging model for workflows.
-- [Package Format](../../../explanation/engine/package-format/) — the `.cloacina` archive structure.
+- [Packaging Python Workflows](../../embed/packaging-python-workflows/): the same packaging model for workflows.
+- [Package Format](../../../explanation/engine/package-format/): the structure of the `.cloacina` archive.

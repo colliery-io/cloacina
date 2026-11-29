@@ -5,29 +5,29 @@ sidebar:
   order: 30
 ---
 
-This guide explains how to use `when_all` reaction criteria to hold a computation graph until every input source has emitted at least once.
+This guide shows how to use the `when_all` reaction criteria. With `when_all`, a computation graph waits until each input source has emitted at least once.
 
 ## Prerequisites
 
-- Familiarity with the reactor model (see [tutorial 12 — full multi-source pipeline](../../../tutorials/embed/12-full-pipeline/))
-- A computation graph with multiple named inputs
+- You know the reactor model (see [tutorial 12: a full multi-source graph](../../../tutorials/embed/12-full-pipeline/)).
+- You have a computation graph with more than one named input.
 
-## when_any vs when_all
+## when_any and when_all
 
-The reactor evaluates dirty flags every time a boundary arrives. The two criteria differ in what they require before firing:
+The reactor evaluates its dirty flags each time a boundary arrives. The two criteria need different conditions before the reactor fires:
 
 | Criteria | Fires when |
 |----------|-----------|
-| `when_any` | At least one source has new data since the last execution |
-| `when_all` | Every declared source has emitted at least once since the last execution |
+| `when_any` | At least one source has new data since the last traversal |
+| `when_all` | Each declared source has emitted at least once since the last traversal |
 
-Use `when_any` when each source is self-sufficient — the graph can compute a meaningful result from a single input. This is the default in most streaming pipelines where you want low latency.
+Use `when_any` when each source is sufficient alone, so that the graph can make a useful result from one input. Most streaming graphs that need low latency use `when_any`.
 
-Use `when_all` when your graph function requires data from every source to produce a valid result. A common example is a graph that joins two independent feeds: executing before both have arrived would produce a meaningless result with all `None` inputs.
+Use `when_all` when your graph function needs data from each source to make a valid result. For example, a graph joins two independent feeds. If it runs before both feeds arrive, the result has no meaning, because some inputs are `None`.
 
-## Declaring when_all on the reactor
+## Declare when_all on the reactor
 
-The firing criterion lives on the `#[reactor]` declaration, not the graph. To switch from `when_any` to `when_all`, change the `criteria = ...` clause on the reactor; the `#[computation_graph]` macro just references the reactor by name and is unchanged:
+The firing criteria are part of the `#[reactor]` declaration, not of the graph. To change from `when_any` to `when_all`, change the `criteria = ...` clause of the reactor. The `#[computation_graph]` macro refers to the reactor by name, so it does not change:
 
 ```rust
 #[cloacina_macros::reactor(
@@ -49,23 +49,26 @@ pub mod market_pipeline {
 }
 ```
 
-The source names inside `criteria = when_all(...)` must match both the reactor's `accumulators` list and the parameter names of your entry node function.
+The source names in `criteria = when_all(...)` must agree with the `accumulators` list of the reactor and with the parameter names of your entry node function.
 
 ## How dirty flags work with when_all
 
-The reactor maintains one dirty flag per source. On each boundary arrival the corresponding flag is set. The executor checks:
+The reactor keeps one dirty flag for each source. When a boundary arrives, the reactor sets the flag of its source. The executor checks the flags:
 
-- `when_any`: fires if any flag is set
-- `when_all`: fires only when every flag is set
+- `when_any`: the reactor fires if one or more flags are `true`.
+- `when_all`: the reactor fires only when all flags are `true`.
 
-After each execution all flags are cleared, so the next execution again requires all sources to emit.
+After each traversal, the reactor clears all flags. Thus the next traversal again needs all sources to emit.
 
-**Critical**: For `when_all` to work correctly, the reactor must be told the full set of expected source names at startup. This seeds the dirty flags to `false` for all sources. Without this seeding, `all_set()` would incorrectly return `true` the first time any single source emits (because it would only see the one flag that exists, which is set).
+:::caution
+For `when_all`, the reactor must know the full set of expected source names at startup. Then it starts the dirty flags of all sources at `false`. If the reactor does not know the sources, it has only the flags of the sources that it saw. Then `all_set()` returns `true` when the first source emits.
+:::
 
-Provide the expected sources when building the reactor:
+When the scheduler loads a graph, it gives the expected sources to the reactor. If you make the reactor yourself with `Reactor::new`, give the expected sources:
 
 ```rust
 use cloacina::computation_graph::reactor::{Reactor, ReactionCriteria, InputStrategy};
+use cloacina::computation_graph::types::SourceName;
 
 let reactor = Reactor::new(
     graph_fn,
@@ -83,7 +86,7 @@ let reactor = Reactor::new(
 
 ## Complete example
 
-The following example converts tutorial 12's `when_any` pipeline to `when_all`. The graph does not fire on the first order book push; it waits until the pricing source has also emitted.
+This example changes the `when_any` graph of tutorial 12 to `when_all`. The graph does not fire on the first order book push. It waits until the pricing source also emits.
 
 ```rust
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -263,13 +266,15 @@ async fn main() {
 
 ## Behaviour summary
 
-1. On startup, dirty flags are seeded to `false` for each expected source.
-2. Each boundary received from a source sets that source's flag to `true`.
-3. The executor fires only when every flag is `true`.
-4. After firing, all flags are reset to `false`.
-5. The next execution requires all sources to emit again.
+1. At startup, the reactor sets the dirty flag of each expected source to `false`.
+2. Each boundary from a source sets the flag of that source to `true`.
+3. The executor fires only when all flags are `true`.
+4. After the firing, the reactor sets all flags to `false` again.
+5. The next traversal needs all sources to emit again.
 
-This means `when_all` is strictly "at least one new boundary from each source per cycle", not "simultaneous". If source A emits 10 times before source B emits once, the reactor fires once (using the latest boundary from A).
+Thus `when_all` means "at least one new boundary from each source in each cycle", not "at the same time". If source A emits 10 times before source B emits once, the reactor fires once, with the latest boundary from A.
+
+`when_all` applies only with `InputStrategy::Latest`. With `InputStrategy::Sequential`, the reactor runs one traversal for each boundary and does not check the dirty flags (see [How to use sequential input strategy](../sequential-strategy/)).
 
 ## Related
 

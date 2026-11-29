@@ -5,43 +5,30 @@ sidebar:
   order: 25
 ---
 
-This guide shows how an operator drives a running computation graph by hand:
-**firing a reactor** out-of-band and **injecting an accumulator event**, both
-through the HTTP API and the `cloacinactl` shortcuts. It also covers
-**discovering the typed input slots** of a surface so you know what JSON to send.
+This guide shows how an operator controls a computation graph by hand. You can fire a reactor and inject an event into an accumulator. You use the HTTP API of the server or the `cloacinactl` commands. The guide also shows how to find the typed input slots of a surface, so that you know which JSON to send.
 
-These are operational levers — for testing a graph end-to-end, replaying a known
-input during an incident, or kicking a reactor whose normal source has stalled.
-They are not part of the normal data path; every manual fire or inject is
-**audit-logged as operator-injected** (see [Auditing](#auditing) below).
+Use these controls for operations, not for the normal data path. For example, test a graph from end to end, replay a known input during an incident, or fire a reactor whose source has stopped. The server writes an audit event for each manual fire and each inject (see [Auditing](#auditing)).
 
 ## Prerequisites
 
-- API server running (see [Deploying the API Server](../../service/deploying-the-api-server/))
-- A valid API key in `API_KEY` (or a configured `cloacinactl` profile — see [Use CLI profiles](../../service/use-cli-profiles/))
-- The name of the reactor or accumulator you want to drive (list them with the
-  health endpoints in [Monitoring Computation Graph Health](../computation-graph-health/))
+- A server that runs (see [Deploying the API Server](../../service/deploying-the-api-server/)).
+- A valid API key in `API_KEY`, or a `cloacinactl` profile (see [Use CLI profiles](../../service/use-cli-profiles/)).
+- The name of the reactor or the accumulator. To list them, use the health endpoints in [Monitoring Computation Graph Health](../computation-graph-health/).
 
-## You send typed JSON, never raw bytes
+## Send typed JSON, not raw bytes
 
-Every endpoint here takes **typed JSON**. The server encodes that JSON to the
-boundary wire format internally — operators never construct or handle the raw
-`Vec<u8>` boundary frames the engine uses on its hot path. Send the value as it
-appears in your domain (an object, a number, a string); the server takes care of
-the encoding and validates it against the surface's declared interface first.
+Each endpoint on this page takes typed JSON. The server encodes the JSON into the boundary wire format. You never make the raw `Vec<u8>` boundary frames yourself. Send the value as your domain has it: an object, a number or a string. If the surface declares an interface, the server first validates the value against it.
 
-## Discover the typed slots first
+## Find the typed slots first
 
-Before firing or injecting, ask the surface what inputs it declares. Both
-endpoints return a `DeclaredSurface` — its `slots` describe the typed inputs the
-server will accept and validate against.
+Before you fire or inject, ask the surface which inputs it declares. Both endpoints return a `DeclaredSurface`. Its `slots` give the typed inputs that the server accepts and validates.
 
 ```bash
-# Reactor: the per-source input slots used by a fire_with
+# Reactor: the input slot of each source, for a fire_with
 curl -s http://localhost:8080/v1/health/reactors/market_pipeline_reactor/interface \
   -H "Authorization: Bearer $API_KEY" | jq
 
-# Accumulator: the single event slot used by an inject
+# Accumulator: the one event slot, for an inject
 curl -s http://localhost:8080/v1/health/accumulators/orderbook/interface \
   -H "Authorization: Bearer $API_KEY" | jq
 ```
@@ -56,21 +43,14 @@ curl -s http://localhost:8080/v1/health/accumulators/orderbook/interface \
 }
 ```
 
-An **empty `slots`** array means the surface is undeclared/untyped — the server
-cannot validate inputs against a schema, so it accepts what you send as-is. A
-populated `slots` array is what backs the typed forms in the web UI and the
-server-side validation described below.
+An empty `slots` array means that the surface has no declared types. The server then has no schema, so it accepts the input as you send it. A `slots` array with entries gives the typed forms of the web UI and the validation on the server.
 
 ## Fire a reactor
 
-A manual reactor fire is **full-replace only** — there is no partial/merge mode
-in v1. There are two modes:
+A manual fire replaces the full cache. It has no partial or merge mode. There are two modes:
 
-- **`force_fire`** — fire the graph with the reactor's **current cache**,
-  untouched. Send no inputs.
-- **`fire_with`** — **replace the entire input cache** with the inputs you
-  provide, then fire. Any source not present in your inputs is gone from the
-  cache for this fire; it is not merged with what was there.
+- **`force_fire`**: fire the graph with the current cache of the reactor, with no change. Send no inputs.
+- **`fire_with`**: replace the full input cache with the inputs that you give, then fire. A source that is not in your inputs is not in the cache for this fire. The server does not merge your inputs with the old cache.
 
 ### `force_fire` (use the current cache)
 
@@ -87,8 +67,7 @@ cloacinactl --profile prod reactor force-fire market_pipeline_reactor
 
 ### `fire_with` (replace the cache, then fire)
 
-The `inputs` object maps **source name → typed JSON value**. Each value is
-validated against that source's slot from the interface.
+The `inputs` object maps each source name to a typed JSON value. The server validates each value against the slot of its source.
 
 ```bash
 curl -s -X POST http://localhost:8080/v1/health/reactors/market_pipeline_reactor/fire \
@@ -102,14 +81,14 @@ curl -s -X POST http://localhost:8080/v1/health/reactors/market_pipeline_reactor
       }' | jq
 ```
 
-With `cloacinactl`, repeat `--input SOURCE=JSON` once per source:
+With `cloacinactl`, give `--input SOURCE=JSON` one time for each source. The flag is required:
 
 ```sh
 cloacinactl --profile prod reactor fire market_pipeline_reactor \
   --input 'orderbook={"bid":100.5,"ask":100.7}'
 ```
 
-The response reports which sources were injected:
+The response lists the sources that the server put in the cache:
 
 ```json
 {
@@ -119,14 +98,18 @@ The response reports which sources were injected:
 }
 ```
 
-If an input fails validation against the reactor's interface, the call returns
-`400 Bad Request` with code `reactor_input_invalid`.
+The endpoint returns these errors:
+
+| Status | Code | Cause |
+|---|---|---|
+| `400 Bad Request` | `reactor_input_invalid` | An input does not agree with the interface of the reactor |
+| `400 Bad Request` | `empty_inputs` | The mode is `fire_with` and `inputs` is empty |
+| `403 Forbidden` | `reactor_op_denied` | The API key cannot do this operation on the reactor |
+| `404 Not Found` | `reactor_not_found` | The reactor is not registered, or its command channel is closed |
 
 ## Inject an accumulator event
 
-Injecting feeds a single event into an accumulator exactly as if it had arrived
-from the accumulator's real source — the accumulator's `process()` runs, and any
-boundary it emits flows to the reactor downstream.
+An inject sends one event into an accumulator, as if the event came from the real source. The accumulator processes the event, and each boundary that it emits goes to its reactor.
 
 ```bash
 curl -s -X POST http://localhost:8080/v1/health/accumulators/orderbook/inject \
@@ -140,8 +123,9 @@ cloacinactl --profile prod accumulator inject orderbook \
   --event '{"symbol":"ABC","price":42.0}'
 ```
 
-The response reports how many downstream consumers received the resulting
-boundary:
+If the value of `--event` is not valid JSON, `cloacinactl` sends it as a JSON string.
+
+The response gives the number of receivers that got the event:
 
 ```json
 {
@@ -150,30 +134,24 @@ boundary:
 }
 ```
 
-If the event fails validation against the accumulator's interface, the call
-returns `400 Bad Request` with code `accumulator_input_invalid`.
+If the event does not agree with the interface of the accumulator, the call returns `400 Bad Request` with the code `accumulator_input_invalid`. If the API key has no access to the accumulator, the call returns `403 Forbidden` with the code `accumulator_access_denied`. If the reactor of the accumulator runs on a different server replica, the server returns `307 Temporary Redirect` to the inject endpoint of that replica.
 
 ## Auditing
 
-Every manual fire and inject is recorded in the audit log flagged as
-**operator-injected**, distinct from the engine's own firings. A reactor fire
-emits a `reactor_manual_fire` audit event; an accumulator inject emits
-`accumulator_manual_inject`. Both carry `operator_injected: true`, so you can
-separate operator activity from organic source-driven activity when reviewing
-what a graph did and why.
+The server writes an audit log event for each manual fire and each inject. A reactor fire writes the event type `reactor.manual_fire`, with the mode and the sources. An accumulator inject writes `accumulator.manual_inject`, with the `delivered` count. Both events have `operator_injected = true`. Use this field to separate operator actions from the firings that real sources cause.
 
 ## Quick reference
 
 | Action | HTTP | `cloacinactl` |
 |---|---|---|
-| Discover reactor slots | `GET /v1/health/reactors/{name}/interface` | — |
-| Discover accumulator slots | `GET /v1/health/accumulators/{name}/interface` | — |
-| Fire with current cache | `POST /v1/health/reactors/{name}/fire` `{"mode":"force_fire"}` | `reactor force-fire <name>` |
-| Fire with replacement cache | `POST /v1/health/reactors/{name}/fire` `{"mode":"fire_with","inputs":{…}}` | `reactor fire <name> --input SOURCE=JSON` |
+| Find the reactor slots | `GET /v1/health/reactors/{name}/interface` | — |
+| Find the accumulator slot | `GET /v1/health/accumulators/{name}/interface` | — |
+| Fire with the current cache | `POST /v1/health/reactors/{name}/fire` `{"mode":"force_fire"}` | `reactor force-fire <name>` |
+| Fire with a new cache | `POST /v1/health/reactors/{name}/fire` `{"mode":"fire_with","inputs":{…}}` | `reactor fire <name> --input SOURCE=JSON` |
 | Inject an accumulator event | `POST /v1/health/accumulators/{name}/inject` `{"event":{…}}` | `accumulator inject <name> --event JSON` |
 
 ## Related
 
-- [Monitoring Computation Graph Health](../computation-graph-health/) — list and inspect the surfaces you can drive
+- [Monitoring Computation Graph Health](../computation-graph-health/): list and inspect the surfaces that you can control
 - [Reactor](../../../explanation/primitives/computation-graphs/reactor/) · [Accumulator](../../../explanation/primitives/computation-graphs/accumulator/) · [Boundary event](../../../explanation/primitives/computation-graphs/boundary/)
 - [Triggering Workflows from Reactor Firings](../reactor-triggered-workflows/)

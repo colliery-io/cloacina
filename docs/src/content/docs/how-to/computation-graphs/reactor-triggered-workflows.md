@@ -5,28 +5,27 @@ sidebar:
   order: 30
 ---
 
-A computation graph (CG) reactor fires whenever its boundary criteria are met.
-Out of the box, that fire dispatches the in-process graph function. With
-*reactor subscriptions* (CLOACI-I-0100), the same fire can also dispatch one
-or more workflows asynchronously, fanning the event out across tenants.
+The reactor of a computation graph fires when its boundary criteria are true.
+By default, a firing calls the graph function in the same process. With
+reactor subscriptions, the same firing can also dispatch one or more workflows
+asynchronously, and fan the event out across tenants.
 
-This guide covers the registration API, delivery semantics, the TTL gotcha,
-and the metrics you should watch.
+This guide describes the registration API, the delivery rules, the retention
+limit and the metrics to watch.
 
 ## When to use this
 
-Reach for reactor subscriptions when:
+Use reactor subscriptions when:
 
-- The reactor's traversal is one piece of a larger pipeline and you want
-  downstream **workflows** (with retries, audit, recovery) to act on each fire.
-- You need **fan-out** — multiple workflows reacting to the same firing under
+- The traversal of the reactor is one part of a larger workflow, and you want
+  downstream **workflows** (with retries, audit and recovery) to act on each firing.
+- You need **fan-out**: more than one workflow acts on the same firing, in
   different tenants.
-- You need durability — events must outlive an in-flight crash and be
-  re-dispatched on restart.
+- You need durability: an event must stay after a crash and the runner must
+  dispatch it again after a restart.
 
-For pure cron schedules, keep using `register_cron_workflow`. For
-single-process glue with no durability requirement, the CG dispatcher already
-runs your graph function inline.
+For a cron schedule only, use `register_cron_workflow`. For glue in one process
+with no need for durability, the reactor already runs your graph function in line.
 
 ## How it works
 
@@ -40,12 +39,12 @@ unified scheduler ──► poll subscriptions ──► dispatch workflow
                                         advance watermark
 ```
 
-- Every fire writes one `reactor_firings` row containing the boundary cache
-  the in-process CG consumed (bincode-encoded).
-- The unified scheduler ticks once per second by default, polls subscriptions,
-  dispatches one workflow per unconsumed firing, and advances each
-  subscription's `last_seen_fired_at`.
-- A background TTL prune deletes firings older than the retention window
+- Each firing writes one `reactor_firings` row. The row holds the boundary cache
+  that the graph used, encoded with bincode.
+- By default, the unified scheduler polls the subscriptions once a second. It
+  dispatches one workflow for each firing that the subscription has not consumed.
+  Then it advances the `last_seen_fired_at` of each subscription.
+- A background prune deletes firings that are older than the retention window
   (7 days by default).
 
 ## Registration
@@ -57,19 +56,19 @@ import cloaca
 
 runner = cloaca.DefaultRunner(database_url)
 
-# Subscribe — fires `incident_response` every time `pricing_reactor` fires
+# Subscribe: run `incident_response` each time `pricing_reactor` fires
 # in the `acme` tenant.
 sub_id = runner.subscribe_workflow_to_reactor(
     reactor="pricing_reactor",
     workflow="incident_response",
-    tenant="acme",  # optional; defaults to "public"
+    tenant="acme",  # optional; the default is "public"
 )
 
-# Inspect what's wired up.
+# Show the subscriptions.
 for sub in runner.list_reactor_subscriptions(tenant="acme"):
     print(sub["reactor_name"], "→", sub["workflow_name"])
 
-# Tear down.
+# Remove the subscription.
 runner.unsubscribe_workflow_from_reactor(
     reactor="pricing_reactor",
     workflow="incident_response",
@@ -89,7 +88,7 @@ let sub_id = runner
         "pricing_reactor",
         "incident_response",
         Some("acme"),
-        None,            // no predicate → fire on every firing
+        None,            // no predicate: dispatch on each firing
     )
     .await?;
 
@@ -98,29 +97,30 @@ let subs = runner
     .await?;
 ```
 
-`subscribe_workflow_to_reactor` is **idempotent** on the
-`(reactor, workflow, tenant)` triple — calling it twice upserts; the
-later call's predicate (if any) replaces the earlier one's.
+`subscribe_workflow_to_reactor` is **idempotent** on
+`(reactor, workflow, tenant)`. A second call updates the row: the predicate of
+the later call replaces the earlier one. The watermark does not change.
 
-## Filtering firings with CEL (T-0602)
+## Filter firings with CEL
 
-Reactors typically fire much more often than you want to dispatch a
-workflow. Pass a [CEL](https://github.com/google/cel-spec) expression as
-the optional `when` / fourth argument; the scheduler evaluates it against
-the firing payload and only dispatches when it returns `true`. The
-watermark advances whether or not the firing dispatches, so a "rejected"
-firing won't be re-evaluated.
+A reactor usually fires much more often than you want to dispatch a workflow.
+Give an expression in the Common Expression Language
+([CEL](https://github.com/google/cel-spec)) as `when` (Python) or as the fourth
+argument (Rust). The scheduler evaluates the expression against the firing
+payload and dispatches only when the result is `true`. When the result is
+`false`, the watermark still advances, so the scheduler does not evaluate that
+firing again.
 
-Variables available in the expression:
+The expression can use these variables:
 
 | Variable   | Meaning                                                      |
 |------------|--------------------------------------------------------------|
-| `payload`  | Map keyed by boundary source name; values are JSON-decoded   |
+| `payload`  | A map keyed by boundary source name. The values are decoded from JSON |
 | `reactor`  | The reactor name (string)                                    |
-| `tenant`   | The tenant id (string)                                       |
+| `tenant`   | The tenant ID (string)                                       |
 
 ```python
-# Fire only when the latest quote's price > 100 in us-east.
+# Dispatch only when the latest quote has a price above 100 in us-east.
 runner.subscribe_workflow_to_reactor(
     "pricing_reactor",
     "incident_response",
@@ -140,83 +140,86 @@ runner
     .await?;
 ```
 
-The expression is compiled at subscribe time; malformed CEL is rejected
-immediately with `InvalidPredicate` / `ValueError` — no row is written.
-At dispatch time the scheduler caches the compiled program per
-subscription, so the only per-firing cost is evaluation (microseconds).
+The runner compiles the expression at subscribe time. If the CEL is not valid,
+or it uses a variable other than these three, the call fails at once and writes
+no row. Rust returns an `InvalidPredicate` error and Python raises a `ValueError`.
 
-**Filter exception semantics.** If the predicate evaluates to something
-other than `bool` or the runtime hits an error, the scheduler treats it
-as `false`: the firing is **not** dispatched and the watermark advances.
-Fail-closed by design — a broken filter doesn't fire workflows
-indefinitely.
+**Errors at evaluation time.** The predicate can give a value that is not a
+`bool`, or the evaluation can fail. Then the scheduler does not dispatch the
+workflow (fail-closed). It also does not advance the watermark: it tries the
+firing again on the next tick. After 5 errors in sequence on the same firing,
+the scheduler moves the firing to the dead letters and advances the watermark.
+See [Filter reactor firings with CEL](../filter-reactor-firings-with-cel/#fail-closed-evaluation-with-no-silent-data-loss)
+for the details and the metrics.
 
-## Input context for the dispatched workflow
+## Input context of the dispatched workflow
 
-The workflow receives a context populated from the firing's payload:
+The scheduler fills the context of the workflow from the firing payload:
 
 | Key                  | Source                                    |
 |----------------------|-------------------------------------------|
-| `<source-name>`      | One per accumulator source; JSON-decoded if possible, otherwise hex-encoded raw bytes |
+| `<source-name>`      | One key for each accumulator source. The value is decoded from JSON if possible; if not, it is the raw bytes, hex-encoded |
 | `reactor_name`       | The reactor that fired                    |
-| `reactor_firing_id`  | UUID of the firing row                    |
-| `reactor_fired_at`   | Firing timestamp, RFC 3339                |
+| `reactor_firing_id`  | The UUID of the firing row                |
+| `reactor_fired_at`   | The time of the firing, RFC 3339          |
 
-Use `reactor_firing_id` for idempotency keys when your workflow has external
-side effects.
+If your workflow has external side effects, use `reactor_firing_id` as an
+idempotency key.
 
-## Delivery semantics: at-least-once
+## Delivery rules: at least once
 
-The poller advances the subscription watermark *after* a successful dispatch.
-If the runner crashes between dispatch and watermark advance, the next poll
-re-delivers the same firing. **Workflows must be idempotent** — same
-constraint as cron-triggered workflows.
+The scheduler advances the watermark of the subscription *after* a successful
+dispatch. If the runner crashes between the dispatch and the watermark advance,
+the next poll delivers the same firing again. **Workflows must be idempotent**,
+as for cron-triggered workflows.
 
-The poller does not retry within a single tick: a dispatch error stops the
-drain for *that* subscription only and the watermark stays put, so the
-firing is retried on the next tick.
+The scheduler does not try again in the same tick. A dispatch error stops the
+drain for *that* subscription only. The watermark does not move, so the scheduler
+tries the firing again on the next tick.
 
-## TTL prune gotcha
+:::caution
+The retention window (7 days by default) is the limit of the at-least-once
+delivery. A subscription can stop or fall behind for longer than the retention
+window. Then the prune deletes the firings that are older than the cutoff, and
+the subscription never receives them. The design accepts this: unbounded growth
+of the firings table is worse than missed events for a stopped subscriber.
+:::
 
-The retention window (default 7 days) bounds at-least-once delivery. If a
-subscription is paused, throttled, or wedged for longer than the retention
-window, firings older than the cutoff will be **silently dropped** when the
-TTL prune sweeps. This is by design — unbounded growth of the firings table
-is worse than missed events for paused subscribers.
+To reduce the risk:
 
-Mitigations:
-
-- Watch `cloacina_reactor_firings_pruned_total` for unexpected jumps.
-- Bump the retention window if you have subscribers that legitimately pause
-  for long periods (e.g., maintenance windows).
-- Disable a subscription rather than letting its watermark go stale —
-  re-subscribe to start fresh.
+- Watch `cloacina_reactor_firings_pruned_total` for sudden increases.
+- If a subscriber must stop for long periods (for example, maintenance
+  windows), make the retention window longer. You set it on `SchedulerConfig`.
+- Do not let the watermark of a subscription become stale. To start again,
+  unsubscribe and then subscribe again. A second subscribe call alone keeps the
+  watermark.
 
 ## Configuration
 
 | Setting | Default | Notes |
 |---------|---------|-------|
-| `reactor_poll_interval` | `1s` | Per-tick scan of all subscriptions |
-| `reactor_poll_batch_limit` | `100` | Max firings drained per subscription per tick |
-| `reactor_firings_prune_interval` | `1h` | TTL sweep cadence |
-| `reactor_firings_retention` | `7 days` | Anything older is pruned |
+| `reactor_poll_interval` | `1s` | The interval of the scan of all subscriptions |
+| `reactor_poll_batch_limit` | `100` | The maximum number of firings that the scheduler drains for each subscription in one tick |
+| `reactor_firings_prune_interval` | `1h` | The interval of the prune |
+| `reactor_firings_retention` | `7 days` | The prune deletes firings that are older |
 
-All four live on `SchedulerConfig`. The runner picks defaults from
-`DefaultRunnerConfig` and forwards them at scheduler construction time.
+All four settings are fields of `SchedulerConfig`. `DefaultRunner` sets
+`reactor_poll_interval` from `trigger_base_poll_interval` of `DefaultRunnerConfig`
+(default 1 second). It uses the fixed defaults above for the other three settings.
 
 ## Metrics
 
 | Metric | Type | Labels | Notes |
 |--------|------|--------|-------|
-| `cloacina_reactor_firings_total` | counter | `graph`, `reactor` | One per fire that successfully wrote a row |
-| `cloacina_reactor_firings_pruned_total` | counter | — | Sum of rows deleted by TTL prune |
+| `cloacina_reactor_firings_total` | counter | `graph`, `reactor` | One increment for each firing that wrote a row |
+| `cloacina_reactor_firings_pruned_total` | counter | — | The sum of the rows that the prune deleted |
 
-These are bounded by the reactor set, not by request data, so they sit
-comfortably under the I-0099 cardinality guard.
+The set of reactors bounds the labels, not the request data. Thus the
+cardinality of these metrics stays low.
 
 ## See also
 
-- [Computation Graph Health](../computation-graph-health/) —
-  watching reactor liveness
-- [Cleaning Up Events](../../embed/cleaning-up-events/) —
-  the equivalent retention story for the workflow execution side
+- [Computation Graph Health](../computation-graph-health/):
+  how to watch the health of a reactor
+- [Cleaning Up Events](../../embed/cleaning-up-events/):
+  the retention rules for the execution side

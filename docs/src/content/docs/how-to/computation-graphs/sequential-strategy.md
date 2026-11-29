@@ -5,44 +5,46 @@ sidebar:
   order: 70
 ---
 
-This guide explains when to use `InputStrategy::Sequential` instead of the default `InputStrategy::Latest`, and how to configure it.
+This guide tells you when to use `InputStrategy::Sequential` in place of the default `InputStrategy::Latest`, and how to set it.
 
 ## Prerequisites
 
-- Familiarity with the reactor model (see [tutorial 12 — full multi-source pipeline](../../../tutorials/embed/12-full-pipeline/))
-- A working accumulator-reactor pipeline
+- You know the reactor model (see [tutorial 12: a full multi-source graph](../../../tutorials/embed/12-full-pipeline/)).
+- You have accumulators and a reactor that work.
 
-## Latest vs Sequential
+## Latest and Sequential
 
-The reactor stores incoming boundaries in a cache keyed by source name. How it handles new boundaries before the graph has fired depends on the input strategy:
+The reactor keeps the boundaries that it receives in a cache, keyed by source name. The input strategy sets what the reactor does with new boundaries before the graph fires:
 
 | Strategy | Cache behaviour | Guarantee |
 |----------|----------------|-----------|
-| `Latest` | Overwrites the previous boundary for that source | Graph always sees the freshest data; intermediate values may be skipped |
-| `Sequential` | Queues every boundary in arrival order | Graph executes once per boundary; no event is ever skipped |
+| `Latest` | Writes over the previous boundary of that source | The graph always sees the newest data. It can skip values between two traversals |
+| `Sequential` | Puts each boundary in a queue, in the order of arrival | The graph runs one traversal for each boundary. It skips no event |
 
 ### When to use Latest (the default)
 
-Latest is the correct choice for most event-driven pipelines:
+Latest is the correct choice for most event-driven graphs:
 
-- Price feeds, sensor readings, configuration — you want the most current value
-- High-throughput sources where intermediate values have no meaning on their own
-- When the graph is idempotent over the same data and skipping stale values is fine
+- Price feeds, sensor readings and configuration, where you want the most recent value.
+- High-volume sources where a value between two traversals has no meaning alone.
+- A graph that gives the same result for the same data, where it is safe to skip old values.
 
 ### When to use Sequential
 
-Use Sequential when every individual boundary must be processed:
+Use Sequential when the graph must process each boundary:
 
-- **Audit trails**: each event has independent business meaning and must appear in results
-- **Financial ledgers**: every transaction must be accounted for, not collapsed
-- **Event sourcing**: you are replaying history and every step matters
-- **Workflow triggers**: each boundary triggers a distinct side effect
+- **Audit trails**: each event has its own business meaning and must show in the results.
+- **Financial ledgers**: the graph must count each transaction separately.
+- **Event sourcing**: you replay history and each step is important.
+- **Workflow triggers**: each boundary causes a different side effect.
 
-If a source emits 10 boundaries before the graph has a chance to run, Latest processes them as one execution with the 10th value. Sequential processes all 10 as 10 separate executions in arrival order.
+If a source emits 10 boundaries before the graph can run, Latest runs one traversal with the 10th value. Sequential runs 10 traversals, in the order of arrival.
 
-## Configuring Sequential
+## Set Sequential
 
-The macro-level `#[reactor(...)]` form currently accepts `name`, `accumulators`, and `criteria` — there is no `input_strategy = sequential` clause. The strategy is set on the runtime `Reactor::new(...)` builder:
+In a package, set `input_strategy = "sequential"` in the `[metadata]` of `package.toml` (see [Input strategy](../accumulator-types/#input-strategy)).
+
+The `#[reactor(...)]` macro has no `input_strategy` argument. In embedded use, set the strategy on the runtime constructor `Reactor::new(...)`:
 
 ```rust
 use cloacina::computation_graph::reactor::{Reactor, ReactionCriteria, InputStrategy};
@@ -57,27 +59,30 @@ let reactor = Reactor::new(
 );
 ```
 
-Sequential works with both `WhenAny` and `WhenAll` reaction criteria.
+With `Sequential`, the reactor does not evaluate its reaction criteria. Each queued boundary causes one traversal, with `WhenAny` and with `WhenAll`.
 
 ## How the queue works
 
-With `InputStrategy::Sequential` the receiver task does not update the shared cache immediately. Instead it pushes each `(source, bytes)` pair onto an in-order queue.
+With `InputStrategy::Sequential`, the receiver task does not change the shared cache at once. It adds each `(source, bytes)` pair to the end of a queue.
 
-When the executor wakes up, it drains the queue one item at a time:
+When the executor starts, it drains the queue one item at a time:
 
-1. Pop the front item from the queue.
-2. Update the cache with that boundary.
-3. Execute the graph with the current cache snapshot.
-4. Persist the queue state to the DAL for crash resilience.
-5. Repeat until the queue is empty.
+1. Save the queue state to the DAL.
+2. Remove the first item from the queue.
+3. Update the cache with that boundary.
+4. Run the graph with a snapshot of the current cache.
+5. If the traversal completes, save the reactor state to the DAL again.
+6. Do steps 2 to 5 again until the queue is empty.
 
-This means that if five boundaries arrive before the executor runs, the graph fires five times sequentially, each time with the cache reflecting exactly one additional boundary.
+Thus, if five boundaries arrive before the executor runs, the graph fires five times in sequence. Each time, the cache has exactly one more boundary.
 
-## Crash resilience
+If the reactor is paused, the executor does not drain the queue. The boundaries stay in the queue.
 
-The queue is persisted to the DAL before each drain cycle. If the process crashes mid-drain, the remaining unprocessed items survive and replay on restart. This gives Sequential strategy at-least-once delivery semantics.
+## Crash recovery
 
-## Example — audit trail pipeline
+The reactor saves the queue to the DAL before each drain. If the process crashes during a drain, the items that stay in the queue are not lost. The reactor loads them again at restart and runs them. Thus the Sequential strategy delivers each boundary at least once.
+
+## Example: an audit trail graph
 
 ```rust
 use std::sync::Arc;
@@ -224,7 +229,9 @@ async fn main() {
 
 ## Performance considerations
 
-Sequential has higher per-event overhead than Latest: each boundary causes one full graph execution and one DAL persistence cycle. For high-throughput sources this can become a bottleneck. If you need guaranteed delivery at high volume, consider pairing Sequential with a [batch accumulator](../accumulator-types/#batch) to amortise cost: buffer many events into one boundary, then let Sequential ensure every batch is processed in order.
+Sequential costs more for each event than Latest. Each boundary causes one full traversal and one save to the DAL. For a high-volume source, this cost can limit the throughput.
+
+If you need guaranteed delivery at high volume, use Sequential with a [batch accumulator](../accumulator-types/#batch). The batch accumulator puts many events into one boundary. Then Sequential runs one traversal for each batch, in order.
 
 ## Related
 

@@ -5,31 +5,32 @@ sidebar:
   order: 19
 ---
 
-By default a workflow accepts a free-form execution context — any JSON object.
-That's flexible, but it leaves callers (and the UI) guessing about *what* a
-workflow expects. With **declared params** (CLOACI-I-0128) you state the inputs a
-workflow accepts, their types, and their defaults right in the workflow
-attribute. The declaration is:
+By default, a workflow accepts a free-form execution context: any JSON object.
+Then a caller (or the UI) cannot know which inputs the workflow expects. With
+**declared params** (CLOACI-I-0128), you write the inputs of the workflow,
+their types and their defaults in the workflow attribute. The declaration
+gives two results:
 
-- **Self-documenting** — the params surface on the workflow API as
-  JSON-Schema-typed slots, so a UI can render a typed execute form.
-- **Enforced** — the server validates the provided context against the
-  declaration at execute time and rejects mismatches before the run starts.
+- **Documentation**: The workflow API shows each param as a slot with a JSON
+  Schema type. A UI can use the slots to show a typed execute form.
+- **Validation**: When you start an execution, the server validates the
+  context against the declaration. If the context does not agree, the server
+  rejects the request before the execution starts.
 
-Undeclared workflows are unchanged: with no `params(...)`, the context stays
-free-form and nothing is validated.
+A workflow with no `params(...)` does not change. Its context stays
+free-form, and the server does not validate it.
 
 ## Declare params
 
 Add a `params( … )` clause to the `#[workflow]` attribute. Each entry is
-`name: Type`, optionally `= default`:
+`name: Type`, with an optional `= default`:
 
 ```rust
 use cloacina::{task, workflow, Context, TaskError};
 
 #[workflow(
     name = "analytics_workflow",
-    description = "Analytics and data processing pipeline",
+    description = "Analytics and data processing workflow",
     params(
         source_id: String,        // required (no default)
         batch_size: u32 = 500,    // optional, defaults to 500
@@ -40,24 +41,25 @@ pub mod analytics_workflow {
 
     #[task]
     pub async fn extract_data(context: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
-        // `source_id` and `batch_size` are available in the context.
+        // `source_id` and `batch_size` are in the context.
         Ok(())
     }
 }
 ```
 
 - A param **without** a default is **required**.
-- A param **with** a default is **optional** — omitting it at execute time is
-  allowed.
-- The type can be any `T: serde::Serialize + schemars::JsonSchema` (scalars,
-  and structs/enums that derive `JsonSchema`). The JSON Schema is derived
-  automatically via `schemars`.
+- A param **with** a default is **optional**. You can omit it when you start
+  an execution.
+- The type can be each `T: serde::Serialize + schemars::JsonSchema`: a scalar,
+  or a struct or enum that derives `JsonSchema`. The `schemars` crate makes
+  the JSON Schema.
 
 ### Python
 
-Packaged Python workflows declare params with the `@cloaca.workflow_params(...)`
-decorator on any task in the workflow module. The compiler parses it from source
-at build time — at runtime the decorator is a no-op:
+A packaged Python workflow declares params with the
+`@cloaca.workflow_params(...)` decorator. Put the decorator on one task in
+the workflow module. The compiler reads the decorator from the source when it
+compiles the package. At runtime, the decorator does nothing:
 
 ```python
 import cloaca
@@ -71,65 +73,75 @@ def prepare(context):
     return context
 ```
 
-Supported scalar types map to JSON Schema: `str`→string, `int`→integer,
-`float`→number, `bool`→boolean, `list`→array, `dict`→object. Use `(type, default)`
-for an optional param. The declared params surface and validate identically to
-the Rust path.
+The compiler changes the Python types to JSON Schema types: `str`→string,
+`int`→integer, `float`→number, `bool`→boolean, `list`→array,
+`dict`→object. The compiler ignores a param of a different type. Use
+`(type, default)` for an optional param. The server shows and validates
+Python params in the same way as Rust params.
 
-## How params surface
+## Where the params show
 
-Once the package is built and registered, each param is exposed as an
-`InputSlot` on the workflow detail API
-(`GET /v1/tenants/{tenant}/workflows/{name}`), under `declared_params`:
+After the server loads the package, it shows each param as an `InputSlot` in
+the workflow detail API (`GET /v1/tenants/{tenant}/workflows/{name}`). The
+slots are in the `declared_params` field:
 
 ```json
 {
   "workflow_name": "analytics_workflow",
   "declared_params": [
-    { "name": "source_id", "schema": { "type": "string" }, "required": true },
-    { "name": "batch_size", "schema": { "type": "integer", "format": "uint32" },
-      "required": false, "default": 500 }
+    { "name": "source_id",
+      "schema": { "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "String", "type": "string" },
+      "required": true, "encrypted": false },
+    { "name": "batch_size",
+      "schema": { "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "uint32", "type": "integer", "format": "uint32", "minimum": 0 },
+      "required": false, "default": 500, "encrypted": false }
   ]
 }
 ```
 
-A UI reads `declared_params` to render a typed execute form instead of a raw
-JSON textarea.
+A UI reads `declared_params` to show a typed execute form, not a raw JSON
+text field. The `encrypted` field is `true` for a secret slot. For secrets,
+see [Use secrets](../../workflows/use-secrets/).
 
-## Validation at execute time
+## Validation when an execution starts
 
-When you execute a workflow that declares params
-(`POST /v1/tenants/{tenant}/workflows/{name}/execute`), the server validates the
-provided context against the declaration:
+When you start an execution of a workflow with declared params
+(`POST /v1/tenants/{tenant}/workflows/{name}/execute`), the server validates
+the context against the declaration. The server rejects the request in these
+conditions:
 
-- A **missing required** param (with no default) is rejected.
-- A **type mismatch** against the param's top-level JSON-Schema `type` is
-  rejected.
+- A **required** param (with no default) is **missing**.
+- The value of a param does not agree with the top-level JSON Schema `type`
+  of the param.
 
-On failure the server returns **`400`** with code `workflow_input_invalid` and a
-per-field message, e.g.:
+If the validation fails, the server returns **`400`** with the code
+`workflow_input_invalid`. The `error` field gives a message for each bad
+field, separated by `; `. For example:
 
 ```json
-{ "error": "workflow_input_invalid",
-  "message": "invalid execution context: missing required param 'source_id'" }
+{ "error": "invalid execution context: missing required param 'source_id'",
+  "code": "workflow_input_invalid" }
 ```
 
-Workflows that declare no params skip validation entirely (free-form context).
+The server does not validate the context of a workflow with no declared
+params.
 
-> **v1 scope.** Validation currently checks required-presence and the top-level
-> scalar `type`. Full nested JSON-Schema validation (deeply-typed structs,
-> enums, constraints) is a planned follow-up; compound schemas are accepted
-> rather than rejected today.
+> **Scope.** The validation checks that each required param is present and
+> that its top-level `type` is correct. It does not validate nested schemas
+> (nested struct fields, enums, constraints). If a schema has no top-level
+> `type`, the server accepts each value for it.
 
-## Related: operator injection for graph surfaces
+## Related: inject input into a graph
 
-The same "typed JSON in, encoded server-side" ergonomic is available for
-operators driving running computation-graph surfaces for a manual check:
+An operator can also give typed JSON to a running computation graph for a
+manual check. The server encodes the JSON:
 
-- **Reactor fire** — `POST /v1/health/reactors/{name}/fire`
+- **Reactor fire**: `POST /v1/health/reactors/{name}/fire`
   (`cloacinactl reactor fire <name> --input source=<json>`).
-- **Accumulator inject** — `POST /v1/health/accumulators/{name}/inject`
+- **Accumulator inject**: `POST /v1/health/accumulators/{name}/inject`
   (`cloacinactl accumulator inject <name> --event <json>`).
 
-Both serialize the supplied JSON to the boundary wire encoding for you and
-audit-log the injection as operator-driven.
+The server changes the JSON to the wire encoding of the boundary. It writes
+an audit record for each injection and marks it as an operator injection.

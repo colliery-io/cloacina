@@ -6,9 +6,9 @@ sidebar:
   label: "How-to Guides"
 ---
 
-Goal-oriented recipes for the computation-graph primitives — choosing accumulator
-types, `when_all` criteria, sequential strategy, CEL firing filters, health, and
-bridging to and from workflows.
+These guides show how to do one job with a computation graph. They cover
+accumulator types, `when_all` criteria, the sequential strategy, CEL filters on
+firings, health, and the links between graphs and workflows.
 
 - [Package a Python Computation Graph](package-a-python-computation-graph/)
 - [Choosing and Using Accumulator Types](accumulator-types/)

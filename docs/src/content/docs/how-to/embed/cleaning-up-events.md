@@ -5,32 +5,39 @@ sidebar:
   order: 65
 ---
 
-This guide covers using the `cloacinactl admin cleanup-events` command to manage the execution event table, which grows with every task execution and can impact query performance over time.
+This guide shows how to use the `cloacinactl admin cleanup-events` command.
+The command deletes old rows from the `execution_events` table. Each task
+execution adds rows to this table, and a large table makes queries slow.
 
 :::note
-A `cloacina-server` deployment removes old run history by itself: finished
-runs and all their rows, events included, after
-`--run-history-retention-days` (off by default: set a number of days to turn it on). See
+A `cloacina-server` deployment can delete old execution history itself. Set
+`--run-history-retention-days` to a number of days to turn this on (the
+default `0` keeps all history). The server then deletes each finished
+execution and all its rows, events included. See
 [Run history retention](../../service/production-deployment/#run-history-retention).
-This command is for the daemon and for embedded applications, which have no
-such job, and it removes event rows only.
+The daemon and embedded applications have no retention job, so they use
+this command. It deletes event rows only.
 :::
 
 ## Prerequisites
 
-- `cloacinactl` binary installed
-- Access to the Cloacina database (PostgreSQL or SQLite)
-- Database URL available via `--database-url`, `DATABASE_URL` env var, or `~/.cloacina/config.toml`
+- The `cloacinactl` binary.
+- Access to the Cloacina database (PostgreSQL or SQLite).
+- The database URL in `--database-url`, in the `DATABASE_URL` environment
+  variable, or in `~/.cloacina/config.toml`.
 
-## Why Cleanup Matters
+## Why to clean up events
 
-The execution events table grows with every task execution and can reach millions of rows in busy systems. Regular cleanup keeps the database responsive without losing data about recent executions.
+Each task execution adds rows to the execution events table. In a busy
+system, the table can have millions of rows. Regular cleanup keeps the
+database fast, and you keep the data of recent executions.
 
-## Running Cleanup
+## Run the cleanup
 
-### Step 1: Preview with Dry Run
+### Step 1: Preview with a dry run
 
-Always start with `--dry-run` to see how many events would be deleted:
+Always start with `--dry-run`. The command then counts the events that it
+deletes, but it does not delete them:
 
 ```bash
 cloacinactl admin cleanup-events \
@@ -39,15 +46,15 @@ cloacinactl admin cleanup-events \
   --dry-run
 ```
 
-Output:
+The command writes the result as an `INFO` log line. The message is:
 
 ```
-[DRY RUN] Would delete 284,391 execution event(s) older than 2026-01-02T14:30:00Z
+[DRY RUN] Would delete 284391 execution event(s) older than 2026-01-02 14:30:00.123456 UTC
 ```
 
-### Step 2: Execute the Cleanup
+### Step 2: Delete the events
 
-Once satisfied with the preview, remove the `--dry-run` flag:
+If the preview is correct, run the command again without `--dry-run`:
 
 ```bash
 cloacinactl admin cleanup-events \
@@ -55,21 +62,21 @@ cloacinactl admin cleanup-events \
   --older-than 90d
 ```
 
-Output:
+The log message is:
 
 ```
-Deleted 284,391 execution event(s) older than 2026-01-02T14:30:00Z
+Deleted 284391 execution event(s) older than 2026-01-02 14:30:00.123456 UTC
 ```
 
-If no events match the threshold:
+If no events are older than the cutoff, the message is:
 
 ```
-No execution events found older than 2026-01-02T14:30:00Z
+No execution events found older than 2026-01-02 14:30:00.123456 UTC
 ```
 
-## Duration Format
+## Duration format
 
-The `--older-than` flag accepts a human-readable duration string with the following units:
+The `--older-than` flag accepts a duration with these units:
 
 | Unit | Meaning | Example |
 |------|---------|---------|
@@ -78,7 +85,7 @@ The `--older-than` flag accepts a human-readable duration string with the follow
 | `m` | Minutes | `30m` = 30 minutes |
 | `s` | Seconds | `60s` = 60 seconds |
 
-Units can be combined:
+You can combine units:
 
 ```bash
 # 7 days and 12 hours
@@ -88,29 +95,38 @@ cloacinactl admin cleanup-events --older-than 7d12h --dry-run
 cloacinactl admin cleanup-events --older-than 1d2h30m --dry-run
 ```
 
-The duration is case-insensitive (`90D` works the same as `90d`). The default is `90d` if `--older-than` is not specified.
+The units are not case-sensitive: `90D` is the same as `90d`. Each number
+must have a unit, and the total must be more than zero. If you do not set
+`--older-than`, the command uses `90d`.
 
-## Using the Config File for Database URL
+## Put the database URL in the config file
 
-To avoid passing `--database-url` every time, set it in the config file:
+To use the same URL each time, set it in the config file:
 
 ```bash
 cloacinactl config set database_url "postgresql://cloacina:cloacina@localhost:5432/cloacina"
 ```
 
-Then run cleanup without the flag:
+Then run the cleanup without the flag:
 
 ```bash
 cloacinactl admin cleanup-events --older-than 30d --dry-run
 ```
 
-The command resolves the database URL from (in order): `--database-url` flag, `DATABASE_URL` environment variable, `~/.cloacina/config.toml`.
+The command reads the database URL from the first of these that has a value:
 
-## Automating Cleanup
+1. The `--database-url` flag.
+2. The `DATABASE_URL` environment variable.
+3. The `database_url` key in `~/.cloacina/config.toml`.
 
-### System Cron (Weekly)
+The command has no schema option. On PostgreSQL, it cleans the tables of the
+default schema.
 
-Add a cron entry to run cleanup every Sunday at 3:00 AM:
+## Run the cleanup on a schedule
+
+### System cron (weekly)
+
+To run the cleanup each Sunday at 03:00, add a cron entry:
 
 ```bash
 crontab -e
@@ -120,23 +136,23 @@ crontab -e
 0 3 * * 0 /usr/local/bin/cloacinactl admin cleanup-events --older-than 90d >> /var/log/cloacina-cleanup.log 2>&1
 ```
 
-### System Cron (Daily, Shorter Retention)
+### System cron (daily, shorter retention)
 
-For high-volume systems where events are only needed for a week:
+If a high-volume system needs events for one week only, use this entry:
 
 ```cron
 0 2 * * * /usr/local/bin/cloacinactl admin cleanup-events --older-than 7d >> /var/log/cloacina-cleanup.log 2>&1
 ```
 
-### Using Environment Variables
+### Environment variables
 
-If the database URL is stored in an environment file:
+If an environment file holds the database URL, load it in the cron entry:
 
 ```cron
 0 3 * * 0 . /etc/cloacina/env && /usr/local/bin/cloacinactl admin cleanup-events --older-than 90d >> /var/log/cloacina-cleanup.log 2>&1
 ```
 
-Where `/etc/cloacina/env` contains:
+The file `/etc/cloacina/env` contains:
 
 ```bash
 export DATABASE_URL="postgresql://cloacina:secret@db.example.com:5432/cloacina"
@@ -144,30 +160,36 @@ export DATABASE_URL="postgresql://cloacina:secret@db.example.com:5432/cloacina"
 
 ## Considerations
 
-### Retention Policies
+### Retention periods
 
-Choose a retention period that balances operational needs with storage costs:
+Select a retention period that agrees with your operational needs and your
+storage costs:
 
-| Use Case | Suggested Retention | Rationale |
+| Use Case | Suggested Retention | Reason |
 |----------|-------------------|-----------|
-| Development | `7d` | Only recent runs matter for debugging |
-| Staging | `30d` | Keep enough history for release validation |
-| Production | `90d` | Quarterly retention for incident investigation |
-| Compliance-heavy | `365d` or longer | Regulatory requirements may mandate longer retention |
+| Development | `7d` | Only recent executions are important for debug work |
+| Staging | `30d` | Enough history to validate a release |
+| Production | `90d` | Three months of history for incident investigation |
+| Strict compliance | `365d` or longer | Regulations can require longer retention |
 
-### Before Cleanup
+### Before the cleanup
 
-- **Back up first**: If you might need historical events for compliance or auditing, back up the database before running cleanup.
-- **Off-peak hours**: Schedule cleanup during low-traffic periods to minimize lock contention on the events table.
-- **Dry run in production**: Always use `--dry-run` first in production to verify the scope of deletion.
+- **Back up first**: If you possibly need old events for compliance or an
+  audit, back up the database before you run the cleanup.
+- **Low-traffic hours**: Run the cleanup when traffic is low. This decreases
+  lock contention on the events table.
+- **Dry run in production**: In production, always run with `--dry-run`
+  first. Make sure that the count is correct.
 
-### What Gets Deleted
+### What the command deletes
 
-The cleanup command deletes rows from the execution events table where `created_at` is older than the specified threshold. It does not delete:
+The command deletes the rows of the `execution_events` table that have a
+`created_at` value older than the cutoff. It does not delete:
 
-- Pipeline execution records (the parent execution metadata)
+- Workflow execution records (the parent execution data)
 - Task execution records
 - Workflow packages or schedules
 - API keys or tenant data
 
-Execution records remain intact so you can still see that a pipeline ran, but the detailed per-task event log for old executions will be gone.
+The execution records stay. Thus you can still see that an execution ran.
+But the detailed event log of each task of an old execution goes away.

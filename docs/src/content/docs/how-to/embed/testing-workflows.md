@@ -5,12 +5,12 @@ sidebar:
   order: 10
 ---
 
-This guide shows how to use `cloacina-testing` to unit test your workflow task logic without a database, scheduler, or background threads.
+This guide shows how to use `cloacina-testing` to unit test the logic of your tasks. The tests need no database, no scheduler and no background threads.
 
 ## Prerequisites
 
 - Cloacina added to your project
-- Basic understanding of the `Task` trait and `Context`
+- Knowledge of the `Task` trait and `Context`
 
 ## Setup
 
@@ -22,9 +22,9 @@ cloacina-testing = "0.12"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 
-## Testing a Simple Pipeline
+## Test a Simple Workflow
 
-Register your tasks with `TestRunner` and call `run()`. Tasks execute in dependency order with context flowing through.
+Register your tasks with `TestRunner` and call `run()`. The runner runs the tasks one at a time, in dependency order. Each task gets the context that the task before it returned.
 
 ```rust
 use cloacina_testing::TestRunner;
@@ -32,7 +32,7 @@ use cloacina::Context;
 use std::sync::Arc;
 
 #[tokio::test]
-async fn test_my_pipeline() {
+async fn test_my_workflow() {
     let result = TestRunner::new()
         .register(Arc::new(FetchDataTask))
         .register(Arc::new(TransformTask))
@@ -45,9 +45,9 @@ async fn test_my_pipeline() {
 }
 ```
 
-## Verifying Context Output
+## Verify the Context Output
 
-The `TestResult` contains the final context after all tasks have run. Use it to verify your tasks produced the expected data.
+The `TestResult` contains the final context after all tasks have run. Use it to make sure that your tasks wrote the expected data.
 
 ```rust
 use serde_json::json;
@@ -65,14 +65,14 @@ async fn test_task_produces_expected_output() {
 }
 ```
 
-## Testing Failure Cascading
+## Test a Failure and Its Dependents
 
-When a task fails, all of its transitive dependents are automatically skipped. Independent branches continue to execute.
+When a task fails, the runner skips all the tasks that depend on it, directly or through other tasks. Tasks on independent branches continue to run.
 
 ```rust
 #[tokio::test]
 async fn test_failure_skips_dependents_but_not_siblings() {
-    // Pipeline:  fetch (fails) -> transform (skipped)
+    // Workflow:  fetch (fails) -> transform (skipped)
     //            validate (independent, succeeds)
     let result = TestRunner::new()
         .register(Arc::new(FailingFetchTask))
@@ -88,9 +88,9 @@ async fn test_failure_skips_dependents_but_not_siblings() {
 }
 ```
 
-## Testing Dependency Ordering
+## Test the Dependency Order
 
-The runner resolves dependencies via topological sort. You can test diamond-shaped and complex dependency graphs.
+The runner sorts the tasks by their dependencies (a topological sort). You can test diamond-shaped and other complex dependency graphs.
 
 ```rust
 #[tokio::test]
@@ -111,7 +111,7 @@ async fn test_diamond_dependency() {
 
 ## Cycle Detection
 
-If your dependency graph has a cycle, `run()` returns an error instead of deadlocking.
+If your dependency graph has a cycle, `run()` returns `TestRunnerError::CyclicDependency`. The error gives the task IDs of the cycle.
 
 ```rust
 #[tokio::test]
@@ -126,9 +126,9 @@ async fn test_cycle_is_rejected() {
 }
 ```
 
-## Testing Subsets of a Workflow
+## Test Part of a Workflow
 
-You don't have to register every task in a workflow. Unregistered dependencies are silently ignored, so you can test individual tasks or subgraphs in isolation.
+You do not have to register each task of a workflow. The runner ignores a dependency on a task that you did not register. Thus you can test one task or a part of the graph alone.
 
 ```rust
 #[tokio::test]
@@ -149,9 +149,9 @@ async fn test_single_task_in_isolation() {
 }
 ```
 
-## Inspecting Individual Task Outcomes
+## Examine the Outcome of One Task
 
-Use index access or the `task_outcomes` map to inspect specific tasks.
+Use index access or the `task_outcomes` map to examine a task. `task_outcomes` keeps the order in which the tasks ran. Index access with an unknown task ID panics.
 
 ```rust
 #[tokio::test]
@@ -172,9 +172,9 @@ async fn test_inspect_outcomes() {
 }
 ```
 
-## Testing with BoundaryEmitter
+## Test with BoundaryEmitter
 
-If you're testing continuous/event-driven tasks, use `BoundaryEmitter` to simulate detector output. It ships in the crate by default — no extra feature flag.
+`BoundaryEmitter` makes a context with boundaries, for tasks that process slices of data. It writes the boundaries as a list under the context key `__boundaries`. Use `emit_time_range` for a time range and `emit_offset_range` for an offset range. `BoundaryEmitter` needs no feature flag.
 
 ```rust
 use cloacina_testing::BoundaryEmitter;
@@ -207,6 +207,6 @@ async fn test_continuous_task_with_boundaries() {
 | Assert all tasks passed | `result.assert_all_completed()` |
 | Check a specific task | `result.assert_task_completed("id")` / `result["id"].is_completed()` |
 | Verify output data | `result.context.get("key")` |
-| Test failure cascading | `assert_task_failed` + `assert_task_skipped` |
+| Test a failure and its dependents | `assert_task_failed` + `assert_task_skipped` |
 | Test in isolation | Provide pre-built context, register only the task under test |
 | Simulate continuous boundaries | `BoundaryEmitter::new().emit_time_range(...).into_context()` |
