@@ -691,6 +691,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/tenants/{tenant_id}/executions/{exec_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /tenants/:tenant_id/executions/:id/cancel — cancel a run
+         *     (CLOACINA-T-1166).
+         * @description The run goes `Cancelled`, and each of its tasks that has not ended goes
+         *     `Cancelled`: a waiting task never starts. A task that runs on an agent:
+         *     the server stops its wait at once and tells the agent to stop the task;
+         *     what the agent reports after changes nothing. A task that runs in the
+         *     server's process runs to its end; its result changes nothing. A run that
+         *     has ended is left as it is: the answer has `cancelled: false`.
+         */
+        post: operations["cancel_execution"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tenants/{tenant_id}/executions/{exec_id}/events": {
         parameters: {
             query?: never;
@@ -1878,6 +1904,35 @@ export interface components {
             status: string;
             timezone: string;
             workflow_name: string;
+        };
+        /**
+         * @description `POST /tenants/{tenant_id}/executions/{exec_id}/cancel` response
+         *     (CLOACINA-T-1166).
+         */
+        CancelExecutionResponse: {
+            /**
+             * Format: int64
+             * @description How many of those tasks ran on an agent that was told to stop them.
+             */
+            agents_told: number;
+            /**
+             * @description `true` when this call cancelled the run; `false` when the run had
+             *     ended (`Completed`, `Failed` or `Cancelled`) and nothing changed.
+             */
+            cancelled: boolean;
+            execution_id: string;
+            /**
+             * @description The run's status after the call: `Cancelled`, or the status of a run
+             *     that had ended before it.
+             */
+            status: string;
+            /**
+             * Format: int64
+             * @description How many tasks of the run this call moved to `Cancelled`: the ones
+             *     that waited and the ones that ran.
+             */
+            tasks_cancelled: number;
+            tenant_id: string;
         };
         /**
          * @description Build-pipeline state, derived from the build queue in the database — the
@@ -3132,6 +3187,13 @@ export interface components {
             max_attempts: number;
             /** @description RFC 3339 timestamp; `null` until the task starts. */
             started_at?: string | null;
+            /**
+             * @description The task's status: `NotStarted`, `Ready`, `Running`, `Completed`,
+             *     `Failed`, `Skipped` or `Cancelled` in this release (`Cancelled`: the
+             *     run was cancelled before the task ended, CLOACINA-T-1166). The set is
+             *     open: a newer server may send another value, and a client shows it as
+             *     it is.
+             */
             status: string;
             /** @description `sub_status` qualifier (e.g. deferral), when present. */
             sub_status?: string | null;
@@ -5499,6 +5561,76 @@ export interface operations {
             };
             /** @description Execution not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    cancel_execution: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant identifier */
+                tenant_id: string;
+                /** @description Execution UUID */
+                exec_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The run after the cancel */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CancelExecutionResponse"];
+                };
+            };
+            /** @description Invalid execution ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Missing or invalid API key */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Tenant access or role denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Execution not found in this tenant */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

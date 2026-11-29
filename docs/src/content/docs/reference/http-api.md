@@ -1450,6 +1450,67 @@ Get execution status.
 | `400` | `{"error": "invalid execution ID"}` | `exec_id` is not a valid UUID |
 | `404` | `{"error": "<detail>"}` | Execution not found |
 
+### POST /v1/tenants/{tenant_id}/executions/{exec_id}/cancel
+
+Cancel a run (CLOACINA-T-1166). Needs `workflows.run` (a `write` or `admin`
+key of the tenant). No request body.
+
+In one transaction, a run that is `Pending`, `Running` or `Paused` goes
+`Cancelled`, and each of its tasks that has not ended (`NotStarted`, `Ready`,
+`Running`) goes `Cancelled`:
+
+- A waiting task never starts.
+- A task that runs on an agent: the server stops its wait for the result at
+  once and tells the agent to stop the task. What the agent reports after
+  changes nothing.
+- A task that runs in the server's own process (a server with no agent fleet)
+  runs to its end. Its result changes nothing: the task and the run stay
+  `Cancelled`.
+
+The run's event log gets `workflow_cancelled`. With run-finished notices on
+for cancelled runs, the alert webhook gets one.
+
+A run that has ended (`Completed`, `Failed` or `Cancelled`) is left as it is:
+the answer is `200` with `cancelled: false` and the run's status.
+
+**Path parameters:**
+
+| Parameter | Type | Description |
+|---|---|---|
+| `tenant_id` | string | Tenant identifier |
+| `exec_id` | UUID | Execution identifier |
+
+**Response:** `200 OK`
+
+```json
+{
+  "tenant_id": "tenant_acme",
+  "execution_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+  "status": "Cancelled",
+  "cancelled": true,
+  "tasks_cancelled": 3,
+  "agents_told": 1
+}
+```
+
+| Field | Description |
+|---|---|
+| `status` | The run's status after the call |
+| `cancelled` | `true` when this call cancelled the run; `false` when it had ended |
+| `tasks_cancelled` | How many tasks this call moved to `Cancelled` |
+| `agents_told` | How many of them ran on an agent that was told to stop |
+
+The audit record gets `execution.cancel`, with the run id as target.
+
+**Errors:**
+
+| Status | Body | Cause |
+|---|---|---|
+| `400` | `{"error": "invalid execution ID"}` | `exec_id` is not a valid UUID |
+| `403` | `{"code": "insufficient_role", ...}` | The key cannot run workflows (`read`) |
+| `403` | `{"code": "tenant_access_denied", ...}` | The key is of another tenant |
+| `404` | `{"code": "execution_not_found", ...}` | No run of this tenant has the id |
+
 ### GET /v1/tenants/{tenant_id}/executions/{exec_id}/events
 
 Get the execution event log for a specific execution.
@@ -1499,6 +1560,10 @@ of an execution's progress. **Tenant-scoped read.**
 | `exec_id` | UUID | Execution identifier |
 
 **Response:** `200 OK` — the execution's tasks with their individual statuses.
+
+`status` is one of `NotStarted`, `Ready`, `Running`, `Completed`, `Failed`,
+`Skipped` and `Cancelled` (the run was cancelled before the task ended). The
+set is open: a client shows a status it does not know as it is.
 
 Each task has `last_error` (the message of the failure of its last attempt),
 `error_details` (the traceback of a failed Python task, or the reason of a

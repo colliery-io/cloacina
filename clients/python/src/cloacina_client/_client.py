@@ -41,6 +41,7 @@ from ._generated.api.backfills import (
 )
 from ._generated.api.compiler import compiler_status
 from ._generated.api.executions import (
+    cancel_execution,
     execute_workflow,
     get_execution,
     get_execution_events,
@@ -833,6 +834,16 @@ class Client(_Base):
             )
         )
 
+    def cancel_execution(self, exec_id: str, tenant: str | None = None):
+        """Cancel a run: its waiting tasks never start and its running tasks
+        are told to stop. A run that has ended is left as it is
+        (``cancelled`` is ``False``)."""
+        return _unwrap(
+            cancel_execution.sync_detailed(
+                self.tenant_segment(tenant), exec_id, client=self._gen
+            )
+        )
+
     def get_execution_events(self, exec_id: str, tenant: str | None = None):
         return _unwrap(
             get_execution_events.sync_detailed(
@@ -1144,6 +1155,14 @@ class AsyncClient(_Base):
     async def get_execution(self, exec_id: str, tenant: str | None = None):
         return _unwrap(
             await get_execution.asyncio_detailed(
+                self.tenant_segment(tenant), exec_id, client=self._gen
+            )
+        )
+
+    async def cancel_execution(self, exec_id: str, tenant: str | None = None):
+        """Cancel a run; see the sync client's ``cancel_execution``."""
+        return _unwrap(
+            await cancel_execution.asyncio_detailed(
                 self.tenant_segment(tenant), exec_id, client=self._gen
             )
         )

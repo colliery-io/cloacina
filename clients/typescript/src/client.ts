@@ -886,6 +886,26 @@ export class CloacinaClient {
     );
   }
 
+  /**
+   * Cancel a run: its waiting tasks never start and its running tasks are
+   * told to stop. A run that has ended is left as it is (`cancelled: false`).
+   */
+  async cancelExecution(
+    execId: string,
+    tenant?: string,
+  ): Promise<schemas["CancelExecutionResponse"]> {
+    return unwrap(
+      await this.api.POST(
+        "/v1/tenants/{tenant_id}/executions/{exec_id}/cancel",
+        {
+          params: {
+            path: { tenant_id: this.#tenant(tenant), exec_id: execId },
+          },
+        },
+      ),
+    );
+  }
+
   async getExecutionEvents(
     execId: string,
     tenant?: string,

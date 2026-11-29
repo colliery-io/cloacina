@@ -140,7 +140,12 @@ impl<'a> TaskExecutionDAL<'a> {
         let incomplete_count: i64 = crate::interact_on_backend!(self.dal, |conn| {
             task_executions::table
                 .filter(task_executions::workflow_execution_id.eq(workflow_execution_id))
-                .filter(task_executions::status.ne_all(vec!["Completed", "Failed", "Skipped"]))
+                .filter(task_executions::status.ne_all(vec![
+                    "Completed",
+                    "Failed",
+                    "Skipped",
+                    "Cancelled",
+                ]))
                 .count()
                 .get_result(conn)
         })?;

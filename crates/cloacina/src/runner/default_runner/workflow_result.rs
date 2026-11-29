@@ -52,126 +52,206 @@ impl DefaultRunner {
         execution_id: Uuid,
     ) -> Result<WorkflowExecutionResult, WorkflowExecutionError> {
         let dal = DAL::new(self.database.clone());
+        workflow_result_from_dal(&dal, execution_id).await
+    }
+}
 
-        let workflow_execution = dal
-            .workflow_execution()
-            .get_by_id(UniversalUuid(execution_id))
-            .await
-            .map_err(|e| WorkflowExecutionError::ExecutionFailed {
-                message: format!("Failed to get workflow execution: {}", e),
-            })?;
+/// Builds the result of a run from its rows: the body of
+/// [`DefaultRunner::build_workflow_result`].
+async fn workflow_result_from_dal(
+    dal: &DAL,
+    execution_id: Uuid,
+) -> Result<WorkflowExecutionResult, WorkflowExecutionError> {
+    let workflow_execution = dal
+        .workflow_execution()
+        .get_by_id(UniversalUuid(execution_id))
+        .await
+        .map_err(|e| WorkflowExecutionError::ExecutionFailed {
+            message: format!("Failed to get workflow execution: {}", e),
+        })?;
 
-        let task_executions = dal
-            .task_execution()
-            .get_all_tasks_for_workflow(UniversalUuid(execution_id))
-            .await
-            .map_err(|e| WorkflowExecutionError::ExecutionFailed {
-                message: format!("Failed to get task executions: {}", e),
-            })?;
+    let task_executions = dal
+        .task_execution()
+        .get_all_tasks_for_workflow(UniversalUuid(execution_id))
+        .await
+        .map_err(|e| WorkflowExecutionError::ExecutionFailed {
+            message: format!("Failed to get task executions: {}", e),
+        })?;
 
-        // Get final context using DAL
-        let final_context = if let Some(context_id) = workflow_execution.context_id {
-            dal.context().read(context_id).await.map_err(|e| {
-                WorkflowExecutionError::ExecutionFailed {
-                    message: format!("Failed to get context: {}", e),
-                }
-            })?
-        } else {
-            Context::new()
-        };
+    // Get final context using DAL
+    let final_context = if let Some(context_id) = workflow_execution.context_id {
+        dal.context().read(context_id).await.map_err(|e| {
+            WorkflowExecutionError::ExecutionFailed {
+                message: format!("Failed to get context: {}", e),
+            }
+        })?
+    } else {
+        Context::new()
+    };
 
-        // Build task results
-        let task_results: Vec<TaskResult> = task_executions
-            .into_iter()
-            .map(|task_exec| {
-                let status = match task_exec.status.as_str() {
-                    "Pending" => TaskState::Pending,
-                    "Running" => TaskState::Running {
-                        start_time: task_exec
-                            .started_at
-                            .map(|ts| ts.0)
-                            .unwrap_or_else(chrono::Utc::now),
-                    },
-                    "Completed" => TaskState::Completed {
-                        completion_time: task_exec
-                            .completed_at
-                            .map(|ts| ts.0)
-                            .unwrap_or_else(chrono::Utc::now),
-                    },
-                    "Failed" => TaskState::Failed {
-                        error: task_exec
-                            .error_details
-                            .clone()
-                            .unwrap_or_else(|| "Unknown error".to_string()),
-                        failure_time: task_exec
-                            .completed_at
-                            .map(|ts| ts.0)
-                            .unwrap_or_else(chrono::Utc::now),
-                    },
-                    "Skipped" => TaskState::Skipped {
-                        reason: task_exec
-                            .error_details
-                            .clone()
-                            .unwrap_or_else(|| "Trigger rules not satisfied".to_string()),
-                        skip_time: task_exec
-                            .completed_at
-                            .map(|ts| ts.0)
-                            .unwrap_or_else(chrono::Utc::now),
-                    },
-                    _ => TaskState::Failed {
-                        error: format!("Unknown status: {}", task_exec.status),
-                        failure_time: chrono::Utc::now(),
-                    },
-                };
-
-                let duration =
-                    task_exec
+    // Build task results
+    let task_results: Vec<TaskResult> = task_executions
+        .into_iter()
+        .map(|task_exec| {
+            let status = match task_exec.status.as_str() {
+                "Pending" => TaskState::Pending,
+                "Running" => TaskState::Running {
+                    start_time: task_exec
+                        .started_at
+                        .map(|ts| ts.0)
+                        .unwrap_or_else(chrono::Utc::now),
+                },
+                "Completed" => TaskState::Completed {
+                    completion_time: task_exec
                         .completed_at
-                        .zip(task_exec.started_at)
-                        .map(|(end, start)| {
-                            let end_utc = end.0;
-                            let start_utc = start.0;
-                            (end_utc - start_utc).to_std().unwrap_or(Duration::ZERO)
-                        });
+                        .map(|ts| ts.0)
+                        .unwrap_or_else(chrono::Utc::now),
+                },
+                "Failed" => TaskState::Failed {
+                    error: task_exec
+                        .error_details
+                        .clone()
+                        .unwrap_or_else(|| "Unknown error".to_string()),
+                    failure_time: task_exec
+                        .completed_at
+                        .map(|ts| ts.0)
+                        .unwrap_or_else(chrono::Utc::now),
+                },
+                "Skipped" => TaskState::Skipped {
+                    reason: task_exec
+                        .error_details
+                        .clone()
+                        .unwrap_or_else(|| "Trigger rules not satisfied".to_string()),
+                    skip_time: task_exec
+                        .completed_at
+                        .map(|ts| ts.0)
+                        .unwrap_or_else(chrono::Utc::now),
+                },
+                // CLOACINA-T-1166: a task of a cancelled run.
+                "Cancelled" => TaskState::Cancelled {
+                    cancel_time: task_exec
+                        .completed_at
+                        .map(|ts| ts.0)
+                        .unwrap_or_else(chrono::Utc::now),
+                },
+                _ => TaskState::Failed {
+                    error: format!("Unknown status: {}", task_exec.status),
+                    failure_time: chrono::Utc::now(),
+                },
+            };
 
-                TaskResult {
-                    task_name: task_exec.task_name,
-                    status,
-                    start_time: task_exec.started_at.map(|ts| ts.0),
-                    end_time: task_exec.completed_at.map(|ts| ts.0),
-                    duration,
-                    attempt_count: task_exec.attempt,
-                    error_message: task_exec.error_details,
-                }
-            })
-            .collect();
+            let duration = task_exec
+                .completed_at
+                .zip(task_exec.started_at)
+                .map(|(end, start)| {
+                    let end_utc = end.0;
+                    let start_utc = start.0;
+                    (end_utc - start_utc).to_std().unwrap_or(Duration::ZERO)
+                });
 
-        // Convert status — fallible parse (COR-18). Unknown strings surface
-        // as a typed error rather than silently coercing to Failed, which
-        // used to mask DB schema drift.
-        let status =
-            WorkflowStatus::parse_status(workflow_execution.status.as_str()).map_err(|s| {
-                WorkflowExecutionError::ExecutionFailed {
-                    message: format!("unknown workflow status in DB: {:?}", s),
-                }
-            })?;
-
-        let duration = workflow_execution.completed_at.map(|end| {
-            let end_utc = end.0;
-            let start_utc = workflow_execution.started_at.0;
-            (end_utc - start_utc).to_std().unwrap_or(Duration::ZERO)
-        });
-
-        Ok(WorkflowExecutionResult {
-            execution_id,
-            workflow_name: workflow_execution.workflow_name,
-            status,
-            start_time: workflow_execution.started_at.0,
-            end_time: workflow_execution.completed_at.map(|ts| ts.0),
-            duration,
-            final_context,
-            task_results,
-            error_message: workflow_execution.error_details,
+            TaskResult {
+                task_name: task_exec.task_name,
+                status,
+                start_time: task_exec.started_at.map(|ts| ts.0),
+                end_time: task_exec.completed_at.map(|ts| ts.0),
+                duration,
+                attempt_count: task_exec.attempt,
+                error_message: task_exec.error_details,
+            }
         })
+        .collect();
+
+    // Convert status — fallible parse (COR-18). Unknown strings surface
+    // as a typed error rather than silently coercing to Failed, which
+    // used to mask DB schema drift.
+    let status = WorkflowStatus::parse_status(workflow_execution.status.as_str()).map_err(|s| {
+        WorkflowExecutionError::ExecutionFailed {
+            message: format!("unknown workflow status in DB: {:?}", s),
+        }
+    })?;
+
+    let duration = workflow_execution.completed_at.map(|end| {
+        let end_utc = end.0;
+        let start_utc = workflow_execution.started_at.0;
+        (end_utc - start_utc).to_std().unwrap_or(Duration::ZERO)
+    });
+
+    Ok(WorkflowExecutionResult {
+        execution_id,
+        workflow_name: workflow_execution.workflow_name,
+        status,
+        start_time: workflow_execution.started_at.0,
+        end_time: workflow_execution.completed_at.map(|ts| ts.0),
+        duration,
+        final_context,
+        task_results,
+        error_message: workflow_execution.error_details,
+    })
+}
+
+/// The embedded result of a cancelled run (CLOACINA-T-1166).
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use super::*;
+    use crate::database::Database;
+    use crate::models::task_execution::NewTaskExecution;
+    use crate::models::workflow_execution::NewWorkflowExecution;
+
+    #[tokio::test]
+    async fn a_cancelled_run_reports_its_open_tasks_as_cancelled() {
+        let url = format!(
+            "file:workflow_result_test_{}?mode=memory&cache=shared",
+            Uuid::new_v4()
+        );
+        let db = Database::new(&url, "", 5);
+        db.run_migrations()
+            .await
+            .expect("migrations should succeed");
+        let dal = DAL::new(db);
+        let run = dal
+            .workflow_execution()
+            .create(NewWorkflowExecution {
+                workflow_name: "workflow-result-test".into(),
+                workflow_version: "1.0".into(),
+                status: "Running".into(),
+                context_id: None,
+            })
+            .await
+            .unwrap()
+            .id;
+        for (name, status) in [("done", "Completed"), ("waiting", "Ready")] {
+            dal.task_execution()
+                .create(NewTaskExecution {
+                    workflow_execution_id: run,
+                    task_name: format!("t::p::w::{name}"),
+                    status: status.into(),
+                    attempt: 1,
+                    max_attempts: 3,
+                    trigger_rules: r#"{"type":"Always"}"#.into(),
+                    task_configuration: "{}".into(),
+                })
+                .await
+                .unwrap();
+        }
+
+        dal.workflow_execution().cancel(run).await.unwrap();
+        let result = workflow_result_from_dal(&dal, run.0).await.unwrap();
+
+        assert_eq!(result.status, WorkflowStatus::Cancelled);
+        let state_of = |name: &str| {
+            result
+                .task_results
+                .iter()
+                .find(|t| t.task_name == format!("t::p::w::{name}"))
+                .unwrap()
+                .status
+                .clone()
+        };
+        assert!(state_of("done").is_completed());
+        assert!(
+            matches!(state_of("waiting"), TaskState::Cancelled { .. }),
+            "a cancelled task reads as {:?}",
+            state_of("waiting")
+        );
     }
 }

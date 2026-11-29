@@ -24,7 +24,33 @@ stateDiagram-v2
     Failed --> Ready: Retry Policy Allows
     Completed --> [*]
     Failed --> [*]: Max Retries Exceeded
+    NotStarted --> Cancelled: Run Cancelled
+    Ready --> Cancelled: Run Cancelled
+    Running --> Cancelled: Run Cancelled
+    Cancelled --> [*]
 ```
+
+### Cancelled
+
+A task is `Cancelled` when its run is cancelled before the task ended
+(`POST /v1/tenants/{tenant_id}/executions/{exec_id}/cancel`, `cloacinactl
+execution cancel`). The run and each of its tasks in `NotStarted`, `Ready` or
+`Running` go `Cancelled` in one transaction, and no write after moves a task
+out of it:
+
+- the dispatcher starts no task of a cancelled run, and a claim of one fails;
+- a result, a failure or a retry of the task changes nothing;
+- the completion of the run does not move a cancelled run to `Completed` or
+  `Failed`.
+
+A task that runs on an agent: the server ends its wait for the result at once
+and tells the agent to stop the task. A task that runs in the server's own
+process runs to its end, and its result changes nothing. A task that depends
+on a cancelled task never becomes ready: its run has ended.
+
+In the Rust result of an embedded run (`WorkflowExecutionResult`), a
+cancelled task reads as `TaskState::Cancelled { cancel_time }`. Like
+`Completed` and `Failed`, it is a terminal state: nothing moves it.
 
 ## Task Initialization
 

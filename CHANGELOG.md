@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **`TaskState` has a new variant `Cancelled`** (CLOACINA-T-1166).
+  `TaskState::Cancelled { cancel_time }` is a terminal state, like `Completed`
+  and `Failed`, with `is_cancelled()`. The embedded `WorkflowExecutionResult`
+  reports a task of a cancelled run with it. Code that matches on
+  `TaskState` exhaustively needs an arm for it.
 - **Server: the global tables move to the schema `cloacina_global`, and each
   tenant's pool takes the tenant's server role** (CLOACINA-T-1080).
   - A connection of a tenant's pool, `public`'s included, is still the admin
@@ -426,6 +431,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   check outside the server sees which role each connection uses. A checkout
   that fails to take its role leaves `failed:<tenant>$server`. The server sets
   the name; it is not proof of the role.
+- **A route cancels a run** (CLOACINA-T-1166).
+  `POST /v1/tenants/{tenant_id}/executions/{exec_id}/cancel` (`workflows.run`:
+  a `write` or `admin` key) moves the run and each of its tasks that has not
+  ended to `Cancelled`, in one transaction. A waiting task never starts. For
+  a task on an agent the server ends its wait at once and tells the agent to
+  stop it; a later report changes nothing. A task that runs in the server's
+  own process runs to its end, and its result changes nothing. A run that has
+  ended is left as it is: `200` with `cancelled: false`. The audit record gets
+  `execution.cancel`, and the run's event log `workflow_cancelled`.
+  `cloacinactl execution cancel <ID>`, `Client::cancel_execution` (Rust),
+  `cancelExecution` (TypeScript) and `cancel_execution` (Python) call it.
+  `DefaultRunner::cancel_execution` of an embedded run ends the tasks the same
+  way.
+- **A task status `Cancelled`** (CLOACINA-T-1166). The task rows of
+  `GET .../executions/{id}/tasks` show it for the tasks of a cancelled run.
+  `status` stays a string in the spec and the clients: a client of an older
+  release reads it as it is.
 - **A waiting task says why** (CLOACINA-T-1148). While the agent fleet puts
   a task off, its row in `GET .../executions/{id}/tasks` has `wait_reason`,
   a code and a message (for example `no_capacity`, `no_agent`,
@@ -522,6 +544,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   task the execution has no row for. Fleet dispatch reads the task's retry
   policy, time limit and placement from the pinned version's metadata
   document. Before, all four came from the active version.
+- **A cancelled run stays cancelled** (CLOACINA-T-1166). Before, the
+  dispatcher still started a `Ready` task of a cancelled run, and the end of
+  the run's last task moved the run from `Cancelled` to `Completed` or
+  `Failed`.
 - **A stored pool row with a field the server does not know loads**
   (CLOACINA-T-1162). A server rolled back one minor reads the pool settings
   that a newer server stored, and drops the fields it does not know. Before,
@@ -586,6 +612,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `071`, `072` (Postgres only). Back up the database before the upgrade; there
   is no downgrade,
   restore the backup to go back.
+- **Database migration `089`** (CLOACINA-T-1166, Postgres and SQLite): the
+  check of `task_executions.status` takes `Cancelled`. On Postgres it is
+  replaced in place. On SQLite the table is built again with its rows, and the
+  rows that point to it stay; the time it takes grows with the number of task
+  rows. The down migration makes each `Cancelled` task `Skipped`.
 - **Database migration `077`** (CLOACINA-T-1085, Postgres and SQLite): two
   nullable columns on `workflow_packages`, `interface_checked_for` and
   `needs_new_build`.

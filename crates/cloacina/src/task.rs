@@ -707,6 +707,14 @@ mod tests {
         };
         assert!(failed.is_failed());
         assert!(!failed.is_completed());
+
+        let cancelled = TaskState::Cancelled {
+            cancel_time: Utc::now(),
+        };
+        assert!(cancelled.is_cancelled());
+        assert!(!cancelled.is_skipped());
+        assert!(!cancelled.is_failed());
+        assert!(!failed.is_cancelled());
     }
 
     #[test]
