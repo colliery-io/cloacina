@@ -1,0 +1,307 @@
+/*
+ *  Copyright 2025-2026 Colliery Software
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+//! One tick of the fleet heartbeat sweeper (CLOACI-T-0634, CLOACINA-T-1190).
+//!
+//! Each replica runs a tick once per heartbeat interval:
+//!
+//! 1. It evicts the agents whose heartbeat is older than the liveness window
+//!    and moves their open work packets to a live agent of the same tenant.
+//! 2. It closes the delivery socket of each agent connected to this replica
+//!    that has no roster row (CLOACINA-T-1190). An agent's session lives as
+//!    long as its socket, so an agent that was evicted while its socket
+//!    stayed open (after a Postgres outage, no heartbeat could be written)
+//!    gets no work and does not know it. With its socket closed, it opens a
+//!    new session and registers again.
+
+use tracing::{info, warn};
+
+use crate::agent_registry::AgentRegistry;
+use crate::delivery_sink::WsDeliverySink;
+
+/// The gauge of the agent sockets one tick found with no roster row, and
+/// closed (CLOACINA-T-1190). Per replica.
+pub const UNREGISTERED_SOCKETS_GAUGE: &str = "cloacina_fleet_agent_sockets_unregistered";
+
+/// One tick of the fleet heartbeat sweeper. Errors are logged; the next tick
+/// tries again.
+pub async fn sweep_tick(
+    registry: &AgentRegistry,
+    outbox: &cloacina::dal::DAL,
+    wake: &cloacina::delivery::WakeHandle,
+    sink: &WsDeliverySink,
+) {
+    match registry.sweep_dead().await {
+        Ok(dead) => reclaim(registry, outbox, wake, &dead).await,
+        Err(e) => warn!(error = %e, "fleet: heartbeat sweep failed"),
+    }
+    match close_unregistered_sockets(registry, sink).await {
+        Ok(closed) => metrics::gauge!(UNREGISTERED_SOCKETS_GAUGE).set(closed as f64),
+        // The roster cannot be read (the database is away): no socket is
+        // closed, and the gauge keeps its value.
+        Err(e) => warn!(
+            error = %e,
+            "fleet: the roster could not be read; no agent socket is closed this tick"
+        ),
+    }
+}
+
+/// Close the delivery socket of each agent connected to this replica that
+/// has no roster row (CLOACINA-T-1190). Returns the sockets closed. A
+/// roster read that fails stops the pass: nothing is closed on an error.
+async fn close_unregistered_sockets(
+    registry: &AgentRegistry,
+    sink: &WsDeliverySink,
+) -> Result<usize, cloacina::error::ValidationError> {
+    let mut closed = 0;
+    for (agent_id, tenant) in sink.connected_agents() {
+        if registry.agent_owner(&agent_id).await?.is_some() {
+            continue;
+        }
+        let recipient = format!("{}{}", cloacina::fleet::AGENT_RECIPIENT_PREFIX, agent_id);
+        let n = sink.close(&recipient, tenant.as_deref());
+        if n > 0 {
+            closed += n;
+            warn!(
+                agent_id = %agent_id,
+                tenant = ?tenant,
+                "fleet: the agent has no roster row (evicted or removed) but its delivery \
+                 socket is open on this replica; the socket is closed so the agent registers again"
+            );
+        }
+    }
+    Ok(closed)
+}
+
+/// Move the open work of the agents just evicted to a live agent of the same
+/// tenant (CLOACI-T-0634).
+async fn reclaim(
+    registry: &AgentRegistry,
+    outbox: &cloacina::dal::DAL,
+    wake: &cloacina::delivery::WakeHandle,
+    dead: &[cloacina::dal::unified::FleetAgent],
+) {
+    if dead.is_empty() {
+        return;
+    }
+    info!(
+        evicted = ?dead,
+        "fleet: heartbeat sweeper evicted stale agent(s)"
+    );
+    metrics::counter!("cloacina_fleet_agents_evicted_total").increment(dead.len() as u64);
+
+    // Re-target each dead agent's in-flight work to a live agent so it is
+    // not pinned to a recipient whose connection is gone (which would spin
+    // on NoRoute). The work keeps its task_execution_id, so the
+    // FleetExecutor's awaiting rendezvous receives the new agent's result
+    // unchanged. If no live agent exists, the rows stay put and the
+    // FleetExecutor's timeout → retry path still recovers the task.
+    for dead_rec in dead {
+        let dead_id = &dead_rec.agent_id;
+        // CLOACI-T-0916: the target comes from the DB-read live roster: an
+        // agent connected to ANY replica is eligible (the reassigned outbox
+        // rows are delivered by whichever replica holds its socket).
+        let snap = match registry.live_agents().await {
+            Ok(snap) => snap,
+            Err(e) => {
+                warn!(
+                    dead_agent = %dead_id,
+                    error = %e,
+                    "fleet: reclaim roster read failed"
+                );
+                continue;
+            }
+        };
+        // Only to a live agent in the SAME tenant as the dead one (REQ-008
+        // tenant isolation), greedy on most free capacity.
+        let target = snap
+            .iter()
+            .filter(|a| a.available_capacity > 0 && a.tenant_id == dead_rec.tenant_id)
+            .max_by_key(|a| a.available_capacity);
+        match target {
+            Some(t) => match outbox
+                .delivery_outbox()
+                .reassign_open_rows(
+                    &format!("agent:{dead_id}"),
+                    &format!("agent:{}", t.agent_id),
+                )
+                .await
+            {
+                Ok(n) if n > 0 => {
+                    info!(
+                        dead_agent = %dead_id,
+                        target_agent = %t.agent_id,
+                        reassigned = n,
+                        "fleet: reclaimed dead agent's in-flight work"
+                    );
+                    metrics::counter!("cloacina_fleet_work_reassigned_total").increment(n as u64);
+                    wake.wake();
+                }
+                Ok(_) => {}
+                Err(e) => warn!(
+                    dead_agent = %dead_id,
+                    error = %e,
+                    "fleet: reclaim reassign failed"
+                ),
+            },
+            None => warn!(
+                dead_agent = %dead_id,
+                "fleet: no live agent to reclaim work; FleetExecutor timeout will retry"
+            ),
+        }
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use super::*;
+    use cloacina::dal::unified::FleetAgentRegistration;
+    use cloacina::database::Database;
+    use cloacina::delivery::{DeliveryOutcome, DeliverySink};
+    use cloacina::models::delivery_outbox::DeliveryOutbox;
+    use std::time::Duration;
+
+    const AGENT: &str = "agent-1";
+    const TENANT: &str = "public";
+
+    async fn database() -> Database {
+        let url = format!(
+            "file:fleet_sweep_test_{}?mode=memory&cache=shared",
+            uuid::Uuid::new_v4()
+        );
+        let db = Database::new(&url, "", 5);
+        db.run_migrations()
+            .await
+            .expect("migrations should succeed");
+        db
+    }
+
+    async fn register(registry: &AgentRegistry) {
+        registry
+            .register(
+                FleetAgentRegistration {
+                    agent_id: AGENT.to_string(),
+                    target_triple: "x86_64-unknown-linux-gnu".to_string(),
+                    capabilities: vec![],
+                    max_concurrency: 2,
+                    cpu_millis: None,
+                    memory_bytes: None,
+                    agent_version: None,
+                    protocol_version: None,
+                    plugin_interface_version: None,
+                },
+                cloacina::security::ServerKeyPool::new(),
+                &cloacina::security::ownership::Principal {
+                    key_id: uuid::Uuid::nil(),
+                    tenant_id: Some(TENANT.to_string()),
+                    is_admin: false,
+                },
+            )
+            .await
+            .expect("register")
+            .expect("the agent id is free");
+    }
+
+    fn packet() -> DeliveryOutbox {
+        DeliveryOutbox {
+            id: 1,
+            recipient: format!("agent:{AGENT}"),
+            kind: "work".to_string(),
+            tenant_id: Some(TENANT.to_string()),
+            payload: b"x".to_vec(),
+            delivery_state: "pending".to_string(),
+            delivery_attempts: 0,
+            created_at: cloacina::database::universal_types::UniversalTimestamp::now(),
+            delivered_at: None,
+            acked_at: None,
+        }
+    }
+
+    /// CLOACINA-T-1190: after a Postgres outage the sweep evicts an agent
+    /// whose socket is open on this replica. The tick closes that socket;
+    /// the agent registers again, connects again and gets its work.
+    #[tokio::test]
+    async fn an_evicted_agent_loses_its_socket_and_gets_work_once_it_registers_again() {
+        let db = database().await;
+        let outbox = cloacina::dal::DAL::new(db.clone());
+        // A liveness window of one second: the outage is longer.
+        let registry = AgentRegistry::new(db, Duration::from_secs(1));
+        let sink = WsDeliverySink::new();
+        let wake = cloacina::delivery::WakeHandle::new();
+        let recipient = format!("agent:{AGENT}");
+
+        register(&registry).await;
+        let (_, mut socket) = sink.register(&recipient, Some(TENANT));
+
+        // No heartbeat for longer than the window, as while Postgres is
+        // away; the next tick evicts the agent.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        sweep_tick(&registry, &outbox, &wake, &sink).await;
+        assert!(
+            registry.agent_owner(AGENT).await.unwrap().is_none(),
+            "the sweep evicted the agent"
+        );
+        let closed = tokio::time::timeout(Duration::from_secs(2), socket.recv()).await;
+        assert!(
+            matches!(closed, Ok(None)),
+            "the socket of an agent with no roster row is closed, got {closed:?}"
+        );
+        assert!(!sink.has_recipient(&recipient, Some(TENANT)));
+
+        // The agent's new session: it registers again, then connects.
+        register(&registry).await;
+        let (_, mut socket) = sink.register(&recipient, Some(TENANT));
+        sweep_tick(&registry, &outbox, &wake, &sink).await;
+        assert!(
+            sink.has_recipient(&recipient, Some(TENANT)),
+            "a registered agent keeps its socket"
+        );
+        let live = registry.live_agents().await.unwrap();
+        let tenant = Some(TENANT.to_string());
+        let picked = crate::agent_registry::select_fleet_agent(
+            &live,
+            &tenant,
+            &None,
+            &crate::agent_registry::TaskDemand::pool("default"),
+            &crate::agent_registry::FleetLoad::new(),
+        )
+        .map(|a| a.agent_id.clone());
+        assert_eq!(picked.as_deref(), Some(AGENT), "the agent is placed again");
+        assert_eq!(
+            sink.deliver(&packet()).await.unwrap(),
+            DeliveryOutcome::Delivered
+        );
+        assert!(socket.recv().await.is_some(), "the work packet arrives");
+    }
+
+    /// The tick closes only agent sockets with no roster row: a registered
+    /// agent and the sockets of other recipients stay.
+    #[tokio::test]
+    async fn a_registered_agent_and_other_recipients_keep_their_sockets() {
+        let db = database().await;
+        let outbox = cloacina::dal::DAL::new(db.clone());
+        let registry = AgentRegistry::new(db, Duration::from_secs(60));
+        let sink = WsDeliverySink::new();
+        let wake = cloacina::delivery::WakeHandle::new();
+
+        register(&registry).await;
+        let (_, _agent) = sink.register(&format!("agent:{AGENT}"), Some(TENANT));
+        let (_, _events) = sink.register("exec_events:e1", Some(TENANT));
+        sweep_tick(&registry, &outbox, &wake, &sink).await;
+        assert!(sink.has_recipient(&format!("agent:{AGENT}"), Some(TENANT)));
+        assert!(sink.has_recipient("exec_events:e1", Some(TENANT)));
+    }
+}

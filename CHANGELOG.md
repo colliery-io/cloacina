@@ -461,6 +461,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Server: an agent evicted while its delivery socket is open registers
+  again** (CLOACINA-T-1190). After a Postgres outage the heartbeat sweep
+  evicted live agents; an agent whose socket stayed open got no work for
+  hours, until the replica that held its socket restarted. Each replica's
+  sweeper tick now closes the socket of an agent that has no roster row, so
+  the agent registers again. New gauge
+  `cloacina_fleet_agent_sockets_unregistered`, and one warn log per socket
+  closed.
 - **A stored pool row with a field the server does not know loads**
   (CLOACINA-T-1162). A server rolled back one minor reads the pool settings
   that a newer server stored, and drops the fields it does not know. Before,

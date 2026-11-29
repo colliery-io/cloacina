@@ -191,6 +191,35 @@ impl WsDeliverySink {
         any
     }
 
+    /// The agents connected on this replica (CLOACINA-T-1190): the agent id
+    /// of each `agent:<id>` recipient with a connection, and the tenant it
+    /// is registered under.
+    pub fn connected_agents(&self) -> Vec<(String, Option<String>)> {
+        self.by_key
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, conns)| !conns.is_empty())
+            .filter_map(|((recipient, tenant), _)| {
+                recipient
+                    .strip_prefix(cloacina::fleet::AGENT_RECIPIENT_PREFIX)
+                    .map(|id| (id.to_string(), tenant.clone()))
+            })
+            .collect()
+    }
+
+    /// Close every connection of a recipient (CLOACINA-T-1190). The send
+    /// halves drop, so each handler's `rx.recv()` returns `None` and the
+    /// handler ends and closes its socket. Returns the connections closed.
+    pub fn close(&self, recipient: &str, tenant_id: Option<&str>) -> usize {
+        self.by_key
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key(recipient, tenant_id))
+            .map(|conns| conns.len())
+            .unwrap_or(0)
+    }
+
     /// Current number of registered connections — useful for metrics (T-0628).
     pub fn len(&self) -> usize {
         self.by_key
