@@ -1678,7 +1678,7 @@ The list is empty for a task whose output the server did not keep: an
 `inline` task, the in-process executor, or a task of another execution. The
 server deletes stored output after `--task-output-retention-days` (30 by
 default). Run-history retention also deletes it with its run. See
-[The end of a task's output](../../how-to/service/find-a-tasks-logs/#the-end-of-a-tasks-output).
+[The end of a task's output](../../how-to/service/find-a-tasks-logs/#the-end-of-the-output-of-a-task).
 
 **Errors:**
 
@@ -2650,7 +2650,7 @@ Know them before you deploy `cloacina-server`.
   tenant, with the org whose key list held the signer. With
   `--require-signatures`, the server verifies each package again when it
   loads the package. A revoke of a key does not unload a loaded package. See
-  [Require signed packages](../../how-to/service/require-signed-packages/#how-a-package-is-checked-at-load).
+  [Require signed packages](../../how-to/service/require-signed-packages/#how-the-server-checks-a-package-at-load).
 
 ### Metrics endpoint
 
