@@ -318,7 +318,8 @@ async fn the_cancel_of_an_ended_unknown_or_foreign_run_changes_nothing() {
     // A key of another tenant: refused on this tenant's path, and on its own
     // tenant's path the run is not there.
     let platform = create_test_api_key(&state).await;
-    let tenant = format!("t1166_{}", uuid::Uuid::new_v4().simple());
+    let cleanup = Cleanup::new();
+    let tenant = cleanup.tenant(&format!("t1166_{}", uuid::Uuid::new_v4().simple()));
     let (status, body) = send_request(
         build_router(state.clone()),
         axum::http::Request::builder()

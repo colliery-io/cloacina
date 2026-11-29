@@ -67,9 +67,14 @@ fn all_migrations() -> Vec<Box<dyn Migration<Pg>>> {
 
 /// Makes a tenant schema as an older server version made it: the migrations
 /// before [`FIRST_NEW_MIGRATION`] and no other. Returns its name and how many
-/// migrations it has.
-fn make_old_tenant(label: &str) -> (String, i64) {
-    let tenant = format!("t1056_{}_{}", label, uuid::Uuid::new_v4().simple());
+/// migrations it has. `cleanup` drops the schema and the roles a start made
+/// for it at the end of the test (CLOACINA-T-1193).
+fn make_old_tenant(cleanup: &Cleanup, label: &str) -> (String, i64) {
+    let tenant = cleanup.tenant(&format!(
+        "t1056_{}_{}",
+        label,
+        uuid::Uuid::new_v4().simple()
+    ));
     let mut conn = connect();
     conn.batch_execute(&format!(
         "CREATE SCHEMA {tenant}; SET search_path TO {tenant}, public;"
@@ -178,7 +183,8 @@ async fn server_start_migrates_a_tenant_schema_made_at_an_older_level() {
     // `public` is at this version, as after any start.
     database.run_migrations().await.expect("public migrations");
 
-    let (tenant, old_level) = make_old_tenant("old");
+    let cleanup = Cleanup::new();
+    let (tenant, old_level) = make_old_tenant(&cleanup, "old");
     let total = all_migrations().len() as i64;
     let lands_before = schema_a_tenant_query_lands_in(&tenant, NEW_TABLE).await;
 
@@ -221,8 +227,9 @@ async fn a_tenant_that_fails_is_named_and_the_other_tenant_is_migrated() {
     let database = admin_database();
     database.run_migrations().await.expect("public migrations");
 
-    let (broken, old_level) = make_old_tenant("broken");
-    let (sound, _) = make_old_tenant("sound");
+    let cleanup = Cleanup::new();
+    let (broken, old_level) = make_old_tenant(&cleanup, "broken");
+    let (sound, _) = make_old_tenant(&cleanup, "sound");
     let total = all_migrations().len() as i64;
     // Migration 060 makes an index with this name: it now fails in `broken`,
     // after 056 and 057 ran.
@@ -278,7 +285,8 @@ async fn two_starts_together_migrate_a_tenant_once() {
     let second = admin_database();
     first.run_migrations().await.expect("public migrations");
 
-    let (tenant, _) = make_old_tenant("pair");
+    let cleanup = Cleanup::new();
+    let (tenant, _) = make_old_tenant(&cleanup, "pair");
     let total = all_migrations().len() as i64;
     let names = vec![tenant.clone()];
 
@@ -319,7 +327,8 @@ async fn t1093_a_replica_migrates_a_tenant_schema_when_it_first_makes_its_runner
         .await
         .expect("start migrations");
 
-    let (tenant, old_level) = make_old_tenant("roll");
+    let cleanup = Cleanup::new();
+    let (tenant, old_level) = make_old_tenant(&cleanup, "roll");
     let total = all_migrations().len() as i64;
 
     let made = crate::tenant_runner_cache::ensure_runner(&state, &tenant).await;
@@ -343,7 +352,8 @@ async fn t1093_a_replica_migrates_a_tenant_schema_when_it_first_makes_its_runner
 #[serial]
 async fn t1093_a_tenant_with_nothing_pending_gets_its_runner_as_before() {
     let state = test_state().await;
-    let (tenant, _) = make_old_tenant("current");
+    let cleanup = Cleanup::new();
+    let (tenant, _) = make_old_tenant(&cleanup, "current");
     DatabaseAdmin::new(state.database.clone())
         .migrate_tenant_schema(&tenant)
         .await
@@ -372,7 +382,8 @@ async fn t1093_a_tenant_with_nothing_pending_gets_its_runner_as_before() {
 async fn t1093_a_tenant_that_fails_to_migrate_gets_no_runner_and_its_routes_answer_500() {
     let state = test_state().await;
     let token = create_test_api_key(&state).await;
-    let (tenant, old_level) = make_old_tenant("fails");
+    let cleanup = Cleanup::new();
+    let (tenant, old_level) = make_old_tenant(&cleanup, "fails");
     let total = all_migrations().len() as i64;
     // Migration 060 makes an index with this name: it fails in this tenant.
     connect()
@@ -428,7 +439,8 @@ async fn t1093_a_tenant_that_fails_to_migrate_gets_no_runner_and_its_routes_answ
 async fn t1093_two_replicas_that_open_a_tenant_together_migrate_it_once() {
     let first = admin_database();
     let second = admin_database();
-    let (tenant, _) = make_old_tenant("both");
+    let cleanup = Cleanup::new();
+    let (tenant, _) = make_old_tenant(&cleanup, "both");
     let total = all_migrations().len() as i64;
 
     let (a, b) = tokio::join!(
@@ -454,13 +466,14 @@ async fn t1093_two_replicas_that_open_a_tenant_together_migrate_it_once() {
 #[serial]
 async fn t1093_other_schemas_and_newer_tenants_are_not_changed() {
     let database = admin_database();
-    let other = format!("t1093_other_{}", uuid::Uuid::new_v4().simple());
+    let cleanup = Cleanup::new();
+    let other = cleanup.tenant(&format!("t1093_other_{}", uuid::Uuid::new_v4().simple()));
     connect()
         .batch_execute(&format!(
             "CREATE SCHEMA {other}; CREATE TABLE {other}.notes (x INT);"
         ))
         .expect("other schema");
-    let (newer, _) = make_old_tenant("newer");
+    let (newer, _) = make_old_tenant(&cleanup, "newer");
     DatabaseAdmin::new(database.clone())
         .migrate_tenant_schema(&newer)
         .await
@@ -529,7 +542,8 @@ fn written_by(schema: &str) -> Option<String> {
 #[serial]
 async fn t1087_the_start_records_its_release_in_each_schema_it_migrates() {
     let database = admin_database();
-    let (tenant, _) = make_old_tenant("norow");
+    let cleanup = Cleanup::new();
+    let (tenant, _) = make_old_tenant(&cleanup, "norow");
     let result = migrate_at_start(
         &database,
         TenantSchemas::Named(std::slice::from_ref(&tenant)),
@@ -554,7 +568,8 @@ async fn t1087_the_start_records_its_release_in_each_schema_it_migrates() {
 async fn t1087_a_schema_two_minors_ahead_stops_the_start() {
     let database = admin_database();
     database.run_migrations().await.expect("public migrations");
-    let (tenant, old_level) = make_old_tenant("ahead2");
+    let cleanup = Cleanup::new();
+    let (tenant, old_level) = make_old_tenant(&cleanup, "ahead2");
     let ahead = release_ahead(2);
     mark_written_by(&tenant, &ahead);
 
@@ -587,7 +602,8 @@ async fn t1087_a_schema_two_minors_ahead_stops_the_start() {
 async fn t1087_a_schema_one_minor_ahead_starts_without_migrating() {
     let database = admin_database();
     database.run_migrations().await.expect("public migrations");
-    let (tenant, old_level) = make_old_tenant("ahead1");
+    let cleanup = Cleanup::new();
+    let (tenant, old_level) = make_old_tenant(&cleanup, "ahead1");
     let ahead = release_ahead(1);
     mark_written_by(&tenant, &ahead);
 
@@ -617,7 +633,8 @@ async fn t1087_a_schema_one_minor_ahead_starts_without_migrating() {
 async fn t1087_the_compiler_status_of_a_tenant_schema() {
     use cloacina::database::schema_release::{RELEASE, schema_status};
     let admin = admin_database();
-    let (tenant, _) = make_old_tenant("status");
+    let cleanup = Cleanup::new();
+    let (tenant, _) = make_old_tenant(&cleanup, "status");
     let tenant_db =
         cloacina::Database::try_new_with_schema(TEST_DB_URL, "cloacina", 1, Some(&tenant))
             .expect("tenant database");
@@ -651,8 +668,9 @@ async fn t1087_the_compiler_status_of_a_tenant_schema() {
 #[serial]
 async fn the_start_list_has_the_schemas_that_hold_migrations() {
     let database = admin_database();
-    let (tenant, _) = make_old_tenant("listed");
-    let other = format!("t1056_other_{}", uuid::Uuid::new_v4().simple());
+    let cleanup = Cleanup::new();
+    let (tenant, _) = make_old_tenant(&cleanup, "listed");
+    let other = cleanup.tenant(&format!("t1056_other_{}", uuid::Uuid::new_v4().simple()));
     connect()
         .batch_execute(&format!(
             "CREATE SCHEMA {other}; CREATE TABLE {other}.notes (x INT);"

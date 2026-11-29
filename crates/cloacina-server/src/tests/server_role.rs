@@ -44,8 +44,10 @@ fn unique(label: &str) -> String {
     )
 }
 
-async fn make_tenant(admin: &DatabaseAdmin, label: &str) -> String {
-    let name = unique(label);
+/// Makes a tenant; `cleanup` drops it at the end of the test
+/// (CLOACINA-T-1193).
+async fn make_tenant(cleanup: &Cleanup, admin: &DatabaseAdmin, label: &str) -> String {
+    let name = cleanup.tenant(&unique(label));
     admin
         .create_tenant(TenantConfig {
             schema_name: name.clone(),
@@ -95,10 +97,11 @@ async fn remove_tenants(admin: &DatabaseAdmin, tenants: &[&str]) {
 #[tokio::test]
 #[serial]
 async fn a_tenants_server_connection_cannot_read_another_tenants_table() {
+    let cleanup = Cleanup::new();
     let admin_db = admin_database();
     let admin = DatabaseAdmin::new(admin_db.clone());
-    let tenant = make_tenant(&admin, "mine").await;
-    let other = make_tenant(&admin, "other").await;
+    let tenant = make_tenant(&cleanup, &admin, "mine").await;
+    let other = make_tenant(&cleanup, &admin, "other").await;
 
     let cache = TenantDatabaseCache::new(TEST_DB_URL.to_string());
     let outcome = async {
@@ -151,10 +154,11 @@ fn application_names(name: &str) -> Vec<String> {
 #[tokio::test]
 #[serial]
 async fn pg_stat_activity_shows_the_role_of_each_tenant_connection() {
+    let cleanup = Cleanup::new();
     let admin_db = admin_database();
     let admin = DatabaseAdmin::new(admin_db.clone());
-    let tenant = make_tenant(&admin, "seen").await;
-    let broken = make_tenant(&admin, "broken").await;
+    let tenant = make_tenant(&cleanup, &admin, "seen").await;
+    let broken = make_tenant(&cleanup, &admin, "broken").await;
     let role = cloacina::database::server_role_name(&tenant);
     let broken_role = cloacina::database::server_role_name(&broken);
 
@@ -221,10 +225,11 @@ fn refused(result: Result<(), String>, what: &str) {
 #[tokio::test]
 #[serial]
 async fn the_tenant_pool_reaches_only_the_tenant_tables_of_its_schema() {
+    let cleanup = Cleanup::new();
     let admin_db = admin_database();
     admin_db.run_migrations().await.expect("public migrations");
     let admin = DatabaseAdmin::new(admin_db.clone());
-    let tenant = make_tenant(&admin, "reach").await;
+    let tenant = make_tenant(&cleanup, &admin, "reach").await;
     let cache = TenantDatabaseCache::new(TEST_DB_URL.to_string());
 
     let db = cache.resolve(&tenant, &admin_db).await.expect("resolve");
@@ -293,9 +298,10 @@ fn role_count(role: &str) -> i64 {
 #[tokio::test]
 #[serial]
 async fn each_table_of_a_tenant_schema_is_in_one_list() {
+    let cleanup = Cleanup::new();
     let admin_db = admin_database();
     let admin = DatabaseAdmin::new(admin_db.clone());
-    let tenant = make_tenant(&admin, "tables").await;
+    let tenant = make_tenant(&cleanup, &admin, "tables").await;
     let mut conn = PgConnection::establish(TEST_DB_URL).expect("connect");
     let tables: Vec<String> = diesel::sql_query(
         "SELECT tablename::text AS name FROM pg_tables WHERE schemaname = $1 ORDER BY 1",
@@ -342,9 +348,10 @@ async fn each_table_of_a_tenant_schema_is_in_one_list() {
 #[tokio::test]
 #[serial]
 async fn an_older_tenant_gets_its_server_role_at_start_and_delete_drops_it() {
+    let cleanup = Cleanup::new();
     let admin_db = admin_database();
     let admin = DatabaseAdmin::new(admin_db.clone());
-    let tenant = make_tenant(&admin, "older").await;
+    let tenant = make_tenant(&cleanup, &admin, "older").await;
     let role = cloacina::database::server_role_name(&tenant);
     // As an older server left it: no server role.
     PgConnection::establish(TEST_DB_URL)
@@ -393,9 +400,24 @@ async fn an_older_tenant_gets_its_server_role_at_start_and_delete_drops_it() {
 #[tokio::test]
 #[serial]
 async fn a_server_user_with_createrole_only_takes_the_server_role() {
+    // Its tenants are in a database of their own, which is dropped before
+    // the clean-up runs.
+    let cleanup = Cleanup::new();
     let suffix = &uuid::Uuid::new_v4().simple().to_string()[..12];
     let user = format!("t1080_user_{suffix}");
     let database = format!("t1080_db_{suffix}");
+    let tenant = unique("managed");
+    let other = unique("managed_other");
+    for name in [&tenant, &other] {
+        for role in [
+            name.clone(),
+            cloacina::database::build_role_name(name),
+            cloacina::database::server_role_name(name),
+        ] {
+            cleanup.role(&role);
+        }
+    }
+    cleanup.role(&user);
     let mut root = PgConnection::establish(TEST_DB_URL).expect("connect");
     root.batch_execute(&format!(
         "CREATE ROLE {user} LOGIN CREATEROLE NOSUPERUSER PASSWORD 'scratch-t1080'"
@@ -414,8 +436,7 @@ async fn a_server_user_with_createrole_only_takes_the_server_role() {
     let outcome = async {
         let admin_db = cloacina::Database::new(&url, &database, 2);
         let admin = DatabaseAdmin::new(admin_db.clone());
-        let tenant = unique("managed");
-        let other = unique("managed_other");
+        let tenant = tenant.clone();
         for name in [&tenant, &other] {
             admin
                 .create_tenant(TenantConfig {
