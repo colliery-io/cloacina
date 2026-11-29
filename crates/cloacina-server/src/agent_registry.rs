@@ -37,7 +37,7 @@
 
 use std::collections::HashMap;
 use std::sync::RwLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cloacina::dal::unified::{FleetAgent, FleetAgentRegistration};
 use cloacina::error::ValidationError;
@@ -56,6 +56,20 @@ pub struct AgentRegistry {
     /// CLOACINA-T-1027: one placement at a time in this process. See
     /// [`AgentRegistry::placement_guard`].
     placement_lock: tokio::sync::Mutex<()>,
+    /// CLOACINA-T-1191: whether the sweep holds its evictions after a
+    /// database outage. See [`AgentRegistry::sweep_dead`].
+    sweep_hold: std::sync::Mutex<SweepHold>,
+}
+
+/// The sweep's view of the database (CLOACINA-T-1191).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SweepHold {
+    /// The last sweep read the database: agents are evicted as usual.
+    Off,
+    /// A sweep failed: the database is away. Nothing is evicted.
+    Outage,
+    /// The database came back: nothing is evicted before this instant.
+    Until(Instant),
 }
 
 impl AgentRegistry {
@@ -65,7 +79,12 @@ impl AgentRegistry {
             liveness_timeout: liveness_timeout.max(Duration::from_secs(1)),
             cache: RwLock::new(Vec::new()),
             placement_lock: tokio::sync::Mutex::new(()),
+            sweep_hold: std::sync::Mutex::new(SweepHold::Off),
         }
+    }
+
+    fn set_sweep_hold(&self, hold: SweepHold) {
+        *self.sweep_hold.lock().unwrap_or_else(|e| e.into_inner()) = hold;
     }
 
     /// Hold this while a task is placed on an agent: from the read of the
@@ -183,12 +202,61 @@ impl AgentRegistry {
     /// delete in the DAL, so concurrent sweepers on other replicas never
     /// double-own a reclaim). The DAL deletes the evicted agents' one-time
     /// keys with their rows. Refreshes the cache.
+    ///
+    /// After a database outage (CLOACINA-T-1191): while the database is
+    /// away no heartbeat is written, so every agent's heartbeat is old when
+    /// it comes back. A failed sweep starts an outage. The first sweep that
+    /// reads the database again starts a hold of one liveness window, and
+    /// no agent is evicted until the hold ends, so each live agent has a
+    /// full window to send a heartbeat. A read error during the hold starts
+    /// the outage again. An agent that died during the outage stays in the
+    /// roster one window longer.
     pub async fn sweep_dead(&self) -> Result<Vec<FleetAgent>, ValidationError> {
-        let dead = self
+        let hold = *self.sweep_hold.lock().unwrap_or_else(|e| e.into_inner());
+        if hold != SweepHold::Off {
+            let live = match self
+                .dal
+                .fleet_agents()
+                .list_live(self.liveness_timeout)
+                .await
+            {
+                Ok(live) => live,
+                Err(e) => {
+                    self.set_sweep_hold(SweepHold::Outage);
+                    return Err(e);
+                }
+            };
+            if let Ok(mut c) = self.cache.write() {
+                *c = live;
+            }
+            let until = match hold {
+                SweepHold::Until(until) => until,
+                _ => {
+                    tracing::info!(
+                        hold_s = self.liveness_timeout.as_secs(),
+                        "fleet: the database is back; no agent is evicted for one liveness window"
+                    );
+                    Instant::now() + self.liveness_timeout
+                }
+            };
+            if Instant::now() < until {
+                self.set_sweep_hold(SweepHold::Until(until));
+                return Ok(Vec::new());
+            }
+            self.set_sweep_hold(SweepHold::Off);
+        }
+        let dead = match self
             .dal
             .fleet_agents()
             .sweep_dead(self.liveness_timeout)
-            .await?;
+            .await
+        {
+            Ok(dead) => dead,
+            Err(e) => {
+                self.set_sweep_hold(SweepHold::Outage);
+                return Err(e);
+            }
+        };
         self.refresh_cache().await;
         Ok(dead)
     }
