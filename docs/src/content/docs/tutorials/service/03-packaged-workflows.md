@@ -25,7 +25,7 @@ Then you pack the package, upload it, let the server compile it and execute it.
 A `.cloacina` package is a **source archive** (tar + bzip2).
 After the upload, the `cloacina-compiler` service compiles the shared library of a Rust package.
 You do not build or send a cdylib yourself. See
-[Packaged Workflow Architecture](../../../explanation/engine/packaged-workflow-architecture/)
+[Packages and the FFI Boundary](../../../explanation/engine/packaging/)
 for the full reasons and trade-offs.
 
 ## Step 1: Make the package from the scaffold
@@ -222,5 +222,5 @@ Next: [04 — Packaging a Computation Graph](../04-packaging/)
 
 - [Creating Your First Package](../../../how-to/service/creating-your-first-package/): the how-to version of these steps
 - [Use cloacina-compiler Locally](../../../how-to/service/use-cloacina-compiler-locally/)
-- [Explanation: Packaged Workflow Architecture](../../../explanation/engine/packaged-workflow-architecture/)
+- [Explanation: Packages and the FFI Boundary](../../../explanation/engine/packaging/)
 - [CLI Reference](../../../reference/cli/)

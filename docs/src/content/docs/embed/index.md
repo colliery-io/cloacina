@@ -30,7 +30,7 @@ This is a permanent way to run Cloacina in production. If you want to operate Cl
   - [09 — Working with the Workflow Registry](../tutorials/embed/09-workflow-registry/)
   - [10 — Your First Computation Graph](../tutorials/embed/10-computation-graph/)
   - [11 — Accumulators](../tutorials/embed/11-accumulators/)
-  - [12 — Full Multi-Source Pipeline](../tutorials/embed/12-full-pipeline/)
+  - [12 — A Graph with Many Sources](../tutorials/embed/12-full-pipeline/)
   - [13 — Routing and Enum Dispatch](../tutorials/embed/13-routing/)
   - [14 — Packaged Triggers](../tutorials/embed/14-packaged-triggers/)
 - [How-to Guides](../how-to/embed/)
