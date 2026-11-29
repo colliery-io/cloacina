@@ -5,8 +5,8 @@ sidebar:
   order: 10
 ---
 
-The durable-DAG cluster — the primitives for reliable, database-backed task
-pipelines. A **Workflow** is a DAG of **Tasks**; a **Context** carries typed data
+The durable-DAG cluster — the primitives for reliable, database-backed
+workflows. A **Workflow** is a DAG of **Tasks**; a **Context** carries typed data
 between them; a **Runner** executes the workflow against a database with retries
 and recovery.
 

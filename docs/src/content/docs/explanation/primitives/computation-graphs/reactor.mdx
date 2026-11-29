@@ -58,9 +58,11 @@ class PricingReactor:
 
 ## Key facts
 
-- **A reactor is a specialized trigger** (CLOACI-S-0011): where a workflow
-  trigger polls or follows a cron schedule, a reactor consumes accumulator
-  boundary events and fires a computation graph.
+- **A reactor is a kind of trigger**: where a workflow trigger polls or follows
+  a cron schedule, a reactor reads accumulator boundaries and fires the graphs
+  bound to it. Several graphs, in this package or others, can bind to one
+  reactor; workflows can follow it too, through a
+  [subscription](../../../engine/subscription-fan-out/).
 - **Criteria:** `when_any` / `when_all` over the named accumulator sources.
 - **Input strategy:** `latest` or `sequential` (Rust `InputStrategy`). There is
   **no `input_strategy` clause on the `#[reactor]` macro** — set it
@@ -77,4 +79,5 @@ class PricingReactor:
 ## See also
 
 - [Computation Graph](../computation-graph/) · [Accumulator](../accumulator/) · [Boundary event](../boundary/)
+- [Reactor lifecycle](../../../engine/reactor-lifecycle/): load, unload, and the bound-subscriber guard
 - [Reactor-triggered workflows](../../../../how-to/computation-graphs/reactor-triggered-workflows/)

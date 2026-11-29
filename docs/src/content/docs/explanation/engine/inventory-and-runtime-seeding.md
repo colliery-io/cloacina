@@ -1,31 +1,49 @@
 ---
-title: "Inventory and Runtime Seeding"
-description: "Why Cloacina uses the inventory crate to seed its Runtime registries, and why inventory does not cross shared-library boundaries."
+title: "Macros and Runtime Seeding"
+description: "What the macros check at compile time, how their output reaches the Runtime registries through inventory, and why inventory stops at a shared-library boundary"
 sidebar:
   order: 20
 ---
 
-Cloacina maintains five registries on every host process:
+The macros (`#[task]`, `#[workflow]`, `#[trigger]`, `#[reactor]`,
+`#[computation_graph]` and the accumulator macros) do two things. They check the
+declarations at compile time, and they register each declaration so the runtime
+can find it with no call from you. This page explains both, and why registration
+works differently for a package.
 
-- Tasks, indexed by `TaskNamespace`
-- Workflows, indexed by name
-- Triggers, indexed by name
-- Computation graphs (bundled-form + trigger-less), indexed by name
-- Reactors, indexed by name
+## What the macros check at compile time
 
-Each registry holds **constructors**, not instances — closures that
-the runtime calls to mint a fresh value when work needs to run. This
-document explains how those constructors get into the registries.
+`#[workflow]` goes on a `pub mod` that holds `#[task]` functions. (There is no
+function-like `workflow!` macro.) When the crate compiles:
 
-## The mechanism: `inventory::submit!`
+- `#[task]` records the task id (the function name when no `id` is given), its
+  dependencies and its source file in a registry inside the macro crate. A second
+  task with the same id in the same crate is a compile error that names both
+  files.
+- `#[workflow]` checks that each dependency names a task, and suggests close
+  names for a typo ("Did you mean: ...?"). It runs a depth-first search for
+  cycles and reports the cycle path.
+- `#[task]` hashes the function signature and body into a code fingerprint,
+  used for the [workflow version](../workflow-versioning/).
 
-When you write `#[task(...)]`, `#[workflow(...)]`, `#[trigger(...)]`,
-`#[reactor(...)]`, or `#[computation_graph(...)]` in embedded mode, the
-macro expands to two pieces: (1) the user-facing task/workflow/etc.
-implementation, and (2) an `inventory::submit!` block that registers a
-**constructor entry** into a per-binary linker section.
+These checks are best effort. The macro registry lives in the compiler process
+and is behind a lock; when the lock is busy (macros run in parallel), the check
+is skipped and the build goes on. The dependency and cycle checks are also
+skipped in a crate whose name contains `test` or is `cloacina`, where tasks can
+be spread across modules. The workflow is validated again when its constructor
+runs: missing tasks and cycles fail there (the generated constructor panics with
+`Workflow validation failed`), so a check that the macro skipped is still made
+before a run.
 
-For example, `#[task]` expands roughly to:
+A procedural macro emits paths that are resolved in your crate, not in the macro
+crate. The generated code reaches `async-trait` and `chrono` through
+`cloacina_workflow::__private`, so you do not add them. It names `serde_json`
+directly, so `serde_json` must be a dependency of your crate.
+
+## How registration works: `inventory`
+
+Each macro emits, next to the generated type, an `inventory::submit!` block with
+a **constructor entry**:
 
 ```rust
 cloacina_workflow_plugin::inventory::submit! {
@@ -38,116 +56,73 @@ cloacina_workflow_plugin::inventory::submit! {
 }
 ```
 
-The [`inventory`](https://docs.rs/inventory) crate uses linker-section
-collection: every `submit!` call adds a node to a linked list rooted in
-a known section. At runtime, `inventory::iter::<TaskEntry>()` walks the
-list and yields every registered entry.
+The [`inventory`](https://docs.rs/inventory) crate collects these entries in a
+linker section of the binary. `inventory::iter::<TaskEntry>()` walks them.
 
-When `cloacina::Runtime::seed_from_inventory()` is called at startup,
-it walks the inventory iterators for all five entry types and registers
-constructors in the corresponding registries. After seeding, the
-runtime knows about every embedded task/workflow/etc. without any
-explicit per-symbol registration call.
+A `Runtime` holds registries of constructors (closures that make a fresh value
+when work runs), not instances. `Runtime::new()` calls `seed_from_inventory()`,
+which walks seven entry types and registers each one: tasks (by
+`TaskNamespace`), workflows, triggers, computation graphs, trigger-less graphs,
+reactors (by name) and stream backends (by type name). After that the runtime
+knows every embedded declaration of the binary.
 
-## Why this replaced `#[ctor]`
+## Why registries live on a `Runtime`
 
-In an earlier model, Cloacina used the `ctor` crate to register
-symbols. Each macro emitted a `#[ctor::ctor]` function that ran
-before `main()` and mutated process-global registries. This worked
-but had three sharp problems:
+The registries belong to a `Runtime` value, not to the process:
 
-1. **Pre-`main` execution forbids many things.** `#[ctor]` runs
-   before tokio is initialized, before logging, before allocator setup.
-   Any registration code that needed those subsystems crashed silently
-   or deadlocked. One incident in particular — a `#[ctor]` constructor
-   blocking on a database init that depended on tokio, which wasn't
-   running yet — motivated the eventual flip.
+- **Nothing runs before `main`.** Registration is a list in a linker section,
+  read after start, so it can use Tokio, logging and the allocator like any other
+  code.
+- **Two packages cannot overwrite each other.** Each `Runtime` has its own
+  registries, scoped by tenant. A name that one package holds is refused to
+  another package, not silently replaced.
+- **Tests can start empty.** `Runtime::empty()` makes a runtime with no entries;
+  a test registers exactly what it needs.
 
-2. **Process-global registries collide across cdylibs.** When two
-   independently-built cdylibs both register tasks under the same name
-   into a process-global registry, the loser silently overwrites the
-   winner. Debugging this requires staring at link order. The
-   redesign moved registries onto `Runtime` instances, so each
-   `Runtime::new()` produces an isolated set of registries seeded fresh
-   from inventory.
+## The shared-library boundary
 
-3. **Test isolation was impossible.** Tests couldn't run with a
-   blank-slate registry; whatever pre-`main` registration ran during
-   the test binary's startup leaked into every test. Today,
-   `Runtime::empty()` mints a registry with no constructors, and
-   `seed_from_inventory()` is opt-in — tests register exactly what
-   they need.
+`inventory` writes to a linker section, and **each shared library has its own
+section**. `inventory::iter` walks only the section of the binary that calls it.
 
-The flip kept the macro surface identical from a user's perspective
-(the macros still emit registration; users still do nothing manual),
-but the mechanism underneath is now `inventory` + per-`Runtime`
-seeding instead of `ctor` + process-global static state.
+For embedded code that is the whole program: the macros and the iterator are in
+one binary.
 
-## The cdylib boundary
+For a package (a `.cloacina` cdylib) it is a hard wall. The package's `submit!`
+blocks fill the package's section. The host's `seed_from_inventory()` walks the
+host's section and finds none of them. This is how the C linker works, not a
+fault in `inventory`.
 
-`inventory` works by writing entries to a known linker section. The
-critical property: **each shared library has its own linker section,
-and `inventory::iter::<T>()` only walks the section of the binary
-that's iterating.**
+The FFI interface crosses the wall. The [`package!()`](../../../reference/package-shell-macro/)
+shell implements `CloacinaPlugin` inside the cdylib, where the package's own
+inventory is visible; each metadata method walks it and returns wire types. The
+host calls those methods at load:
 
-For embedded code, this is fine: every macro and every iterator are
-in the same binary. The binary's inventory section is the universe.
+- Method 0 (`get_task_metadata`): the host registers one `DynamicLibraryTask`
+  constructor per task.
+- Method 4 (`get_reactor_metadata`): the host registers one reactor constructor
+  per reactor.
+- The other metadata methods do the same for triggers, graphs and trigger-less
+  graphs.
 
-For packaged plugins (`.cloacina` cdylibs), this is a hard boundary.
-The plugin's `inventory::submit!` calls populate the **plugin's**
-inventory section. The host's `Runtime::seed_from_inventory()` walks
-the **host's** inventory section. These are two distinct sections.
-A naïve attempt to load a plugin and walk its inventory from the host
-finds *nothing*, because the host iterator never sees the plugin's
-section.
+The `Runtime` ends up with the same kind of constructors either way: embedded
+ones from the host's inventory, packaged ones from the FFI methods. Lookups do
+not care which.
 
-This is not a bug — it's the C linker model. The Rust `inventory`
-crate is faithful to it.
+## When this matters
 
-## How packaged plugins work
+- **Writing a package.** `cloacina::package!()` must be at the crate root and
+  the `packaged` feature must be on; without them the cdylib has no FFI
+  interface and the host cannot find your tasks.
+- **A task is missing.** In embedded code, check that the runtime was seeded
+  (`Runtime::new()` seeds; `Runtime::empty()` does not). In a package, check what
+  `get_task_metadata()` returns.
+- **Tests of registration.** Use `Runtime::empty()` and `register_*` calls for
+  isolation, or `Runtime::new()` to start from the inventory.
 
-The FFI vtable is the bridge across the boundary. Each plugin
-implements `CloacinaPlugin` (the [`cloacina::package!()`](../../../reference/package-shell-macro/)
-macro emits this) and exposes eleven methods (interface v5). The plugin's
-implementation **does** see its own inventory section — it walks
-`inventory::iter::<TaskEntry>` etc. inside the cdylib and projects
-each entry into a wire-format type that fidius-host can serialize.
+## See also
 
-The host calls those methods at load time:
-
-- Method 0 (`get_task_metadata`) → host registers `DynamicLibraryTask`
-  constructors per task.
-- Method 4 (`get_reactor_metadata`) → host registers reactor
-  constructors that, when called, mint a `ReactorRegistration`.
-- ...and so on for triggers, CGs, and trigger-less CGs.
-
-The host's `Runtime` ends up with the same shape of constructors
-either way — embedded constructors come from the host's own inventory,
-plugin constructors come from the FFI projection. Lookup paths are
-unified.
-
-## When this matters in user code
-
-In day-to-day workflow authoring, it doesn't. The macros hide the
-mechanism. You should care about it only when:
-
-- **Writing a packaged plugin.** Make sure
-  [`cloacina::package!()`](../../../reference/package-shell-macro/)
-  is at the crate root and `feature = "packaged"` is set; otherwise
-  the cdylib has no FFI vtable and the host has no way to discover
-  your tasks.
-- **Debugging "where did my task go?".** If embedded-mode registration
-  is failing, check that `seed_from_inventory()` runs (it's automatic
-  in `Runtime::new()`, but `Runtime::empty()` skips it). If
-  packaged-mode registration is failing, check that the plugin's
-  `get_task_metadata()` returns the expected entries — that's the FFI
-  bridge equivalent.
-- **Writing tests that exercise registration.** Use
-  `Runtime::empty()` + explicit `register_*` calls for full isolation;
-  use `Runtime::new()` if you want the inventory baseline.
-
-## Related
-
-- [`package!()` Macro Reference](../../../reference/package-shell-macro/)
-- [FFI Vtable Reference](../../../reference/ffi-vtable/)
-- [Reconciler Pipeline](../../service/reconciler-pipeline/) — what the host does after receiving FFI metadata.
+- [`package!()` reference](../../../reference/package-shell-macro/)
+- [Macro reference](../../../reference/macros/)
+- [FFI vtable reference](../../../reference/ffi-vtable/)
+- [Reconciler pipeline](../../service/reconciler-pipeline/): what the host does
+  with the FFI metadata.

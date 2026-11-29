@@ -30,15 +30,15 @@ subscribe to its name. Two kinds of firing rule:
 - Each poll runs off the scheduler loop. A trigger whose last poll still runs
   at its next interval is not polled again; that interval is skipped. Of
   several schedulers on one database, one takes each poll.
-- **On a server** (CLOACINA-T-1077) a poll trigger's code runs on an agent of
-  the tenant, not in the server: the server sends each poll to an agent, which
-  calls the trigger in a worker process, with a memory limit and a kill at the
-  poll time limit (CLOACINA-T-1143), and answers fire or skip. A poll trigger needs a running
+- **On a server** a poll trigger's code runs on an agent of the tenant, not in
+  the server: the server sends each poll to an agent, which calls the trigger in
+  a worker process, with a memory limit and a kill at the poll time limit, and
+  answers fire or skip. A poll trigger needs a running
   agent and costs one dispatch per poll; a tenant with a poll trigger keeps one
   agent. A poll that gets no answer fires nothing and its reason is in
   `last_poll_error` of the trigger. See
   [Poll triggers on agents](../../../service/execution-agent-fleet/#poll-triggers-on-agents).
-- **Fan-out** (CLOACI-T-0777 / T-0778). When a trigger fires, *every* workflow
+- **Fan-out.** When a trigger fires, *every* workflow
   subscribed to it runs, not just the primary `on` workflow. A workflow
   subscribes by naming the trigger in `#[workflow(triggers = ["my_trigger"])]`,
   and subscribers may live in other packages; they're resolved from registry
@@ -87,12 +87,10 @@ def daily():
     pass
 ```
 
-Cron support on `@cloaca.trigger` was added in CLOACI-T-0688 — the reconciler
-routes cron-bearing triggers to the cron scheduler. Python also has the full
-runtime cron API (`register_cron_workflow`, …); see
-[Cron schedule](../cron-schedule/). Note
-`cloacinactl package new` only scaffolds cron packages for Rust — hand-author
-the decorator in Python.
+The reconciler routes a trigger with `cron` to the cron scheduler. Python also
+has the runtime cron API (`register_cron_workflow`, …); see
+[Cron schedule](../cron-schedule/). `cloacinactl package new` scaffolds cron
+packages for Rust only; write the decorator by hand in Python.
 </TabItem>
 </Tabs>
 
