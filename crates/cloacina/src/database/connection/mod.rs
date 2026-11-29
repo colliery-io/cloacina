@@ -150,6 +150,45 @@ pub fn validate_role_name(role: &str) -> Result<&str, DatabaseError> {
     }
 }
 
+/// The `application_name` of a connection that took `role` with `SET ROLE`
+/// (CLOACINA-T-1170): the role name, so a check outside the server sees in
+/// `pg_stat_activity` which role each connection of a tenant pool uses. Set
+/// in the same batch as `SET ROLE`, so it is never left when that fails. The
+/// client sets it: it is not proof of the role.
+pub fn session_role_application_name(role: &str) -> String {
+    role.to_string()
+}
+
+/// The `application_name` of a connection that failed to take `role`
+/// (CLOACINA-T-1170): `failed:<role>`, cut to the 63 bytes Postgres keeps.
+pub fn failed_role_application_name(role: &str) -> String {
+    let mut name = format!("failed:{role}");
+    // Role names are ASCII (`validate_role_name`): any byte is a boundary.
+    name.truncate(63);
+    name
+}
+
+/// Give a connection that failed to take `role` the `application_name`
+/// [`failed_role_application_name`], so the failure shows in
+/// `pg_stat_activity` (CLOACINA-T-1170). Best effort: an error is logged.
+#[cfg(feature = "postgres")]
+async fn mark_role_failed(conn: &deadpool::managed::Object<PgManager>, role: &str) {
+    use diesel::connection::SimpleConnection;
+    let sql = format!(
+        "SET application_name TO '{}'",
+        failed_role_application_name(role)
+    );
+    let outcome = conn.interact(move |conn| conn.batch_execute(&sql)).await;
+    let failed = match outcome {
+        Ok(Ok(())) => None,
+        Ok(Err(e)) => Some(e.to_string()),
+        Err(e) => Some(e.to_string()),
+    };
+    if let Some(error) = failed {
+        tracing::warn!(%role, %error, "could not mark the connection's failed session role (CLOACINA-T-1170)");
+    }
+}
+
 /// Process-wide strict-search-path flag. CLOACI-T-0582.
 ///
 /// When `true`, `Database::get_connection_with_schema` runs a
@@ -928,8 +967,12 @@ impl Database {
                         use diesel::connection::SimpleConnection;
                         match role {
                             None => conn.batch_execute(&format!("SET search_path TO {path}")),
+                            // CLOACINA-T-1170: `application_name` names the
+                            // role, in the same batch as `SET ROLE`.
                             Some(role) => conn.batch_execute(&format!(
-                                "SET search_path TO {path}; SET ROLE \"{role}\""
+                                "SET search_path TO {path}; SET ROLE \"{role}\"; \
+                                 SET application_name TO '{}'",
+                                session_role_application_name(&role)
                             )),
                         }
                     })
@@ -945,6 +988,9 @@ impl Database {
                         error = %cause,
                         "SET search_path failed; rejecting connection (CLOACINA-T-1080)"
                     );
+                    if let Some(ref role) = self.role {
+                        mark_role_failed(&conn, role).await;
+                    }
                     drop(conn);
                     return Err(search_path_pool_error(head, &cause));
                 }
@@ -963,6 +1009,7 @@ impl Database {
                         Err(e) => format!("<probe failed: {e}>"),
                     };
                     if actual != expected {
+                        mark_role_failed(&conn, &expected).await;
                         drop(conn);
                         return Err(search_path_pool_error(
                             head,
@@ -1008,8 +1055,13 @@ impl Database {
                         None => diesel::sql_query(&set_search_path_sql)
                             .execute(conn)
                             .map(|_| ()),
-                        Some(role) => conn
-                            .batch_execute(&format!("{set_search_path_sql}; SET ROLE \"{role}\"")),
+                        // CLOACINA-T-1170: `application_name` names the
+                        // role, in the same batch as `SET ROLE`.
+                        Some(role) => conn.batch_execute(&format!(
+                            "{set_search_path_sql}; SET ROLE \"{role}\"; \
+                             SET application_name TO '{}'",
+                            session_role_application_name(&role)
+                        )),
                     }
                 })
                 .await;
@@ -1021,6 +1073,9 @@ impl Database {
                         error = %diesel_err,
                         "SET search_path failed; rejecting tenant-scoped connection (CLOACI-T-0582)"
                     );
+                    if let Some(ref role) = self.role {
+                        mark_role_failed(&conn, role).await;
+                    }
                     drop(conn);
                     return Err(search_path_pool_error(
                         &validated_schema,
@@ -1069,6 +1124,9 @@ impl Database {
                             actual = %row.u,
                             "current_user mismatch — connection is not the tenant's session role (CLOACINA-T-1080)"
                         );
+                        if let Some(ref role) = expected_role {
+                            mark_role_failed(&conn, role).await;
+                        }
                         drop(conn);
                         return Err(search_path_pool_error(
                             &expected_schema,
@@ -1175,6 +1233,22 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CLOACINA-T-1170: the `application_name` of a connection names its
+    /// session role, and a failed one is marked, within 63 bytes.
+    #[test]
+    fn the_application_name_names_the_session_role() {
+        assert_eq!(session_role_application_name("acme$server"), "acme$server");
+        assert_eq!(
+            failed_role_application_name("acme$server"),
+            "failed:acme$server"
+        );
+        let long = format!("{}$server$0123456789ab", "a".repeat(43));
+        assert_eq!(long.len(), 63);
+        let failed = failed_role_application_name(&long);
+        assert_eq!(failed.len(), 63);
+        assert!(failed.starts_with("failed:aaaa"), "{failed}");
+    }
 
     // CLOACI-T-0888: the endpoint carried on `Database` must reduce a resolved
     // admin URL to its non-secret coordinates, and a tenant credential built
