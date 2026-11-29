@@ -179,6 +179,74 @@ class Logs:
         return {"rows": fresh, "pods": pods}
 
 
+FORWARDING = re.compile(r"Forwarding from 127\.0\.0\.1:(\d+)")
+
+
+class ReplicaMetrics:
+    """The metrics page of each ready server replica (CLOACINA-T-1165).
+
+    A forward of the metrics Service reaches one replica only, and a counter
+    of one replica is short. This reader opens a `kubectl port-forward` to
+    each ready server pod in turn, on a free local port, reads `/metrics`,
+    and closes the forward."""
+
+    def __init__(self, kubeconfig, namespace, port=9090, kubectl="kubectl", timeout_s=20):
+        self.env = dict(os.environ)
+        if kubeconfig:
+            self.env["KUBECONFIG"] = str(kubeconfig)
+        self.namespace = namespace
+        self.port = port
+        self.kubectl = kubectl
+        self.timeout_s = timeout_s
+
+    def pods(self):
+        proc = subprocess.run(
+            [self.kubectl, "get", "pods", "-n", self.namespace, "-l", workload.SERVER_SELECTOR, "-o",
+             "jsonpath={range .items[*]}{.metadata.name} {.status.containerStatuses[0].ready}{\"\\n\"}{end}"],
+            env=self.env, capture_output=True, text=True, timeout=self.timeout_s, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or proc.stdout).strip()[:300] or "kubectl get pods failed")
+        return sorted(line.split()[0] for line in proc.stdout.splitlines()
+                      if len(line.split()) == 2 and line.split()[1] == "true")
+
+    def read_pod(self, pod):
+        """The metrics text of one pod."""
+        forward = subprocess.Popen(
+            [self.kubectl, "port-forward", "-n", self.namespace, f"pod/{pod}", f":{self.port}"],
+            env=self.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        try:
+            line = forward.stdout.readline()
+            match = FORWARDING.search(line or "")
+            if not match:
+                raise RuntimeError(f"no forward to {pod}: {line.strip()[:200]}")
+            entry = fetch(f"http://127.0.0.1:{match.group(1)}/metrics", timeout_s=self.timeout_s,
+                          as_json=False)
+            if entry.get("error"):
+                raise RuntimeError(entry["error"])
+            return entry["text"]
+        finally:
+            forward.terminate()
+            try:
+                forward.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                forward.kill()
+
+    def read(self):
+        """A snapshot entry: `{"pods": {pod: text}}`, or `{"error": ...}`.
+        A pod that cannot be read is in `errors`."""
+        try:
+            pods = self.pods()
+        except Exception as exc:  # noqa: BLE001
+            return {"error": f"{exc.__class__.__name__}: {exc}"}
+        texts, errors = {}, {}
+        for pod in pods:
+            try:
+                texts[pod] = self.read_pod(pod)
+            except Exception as exc:  # noqa: BLE001
+                errors[pod] = f"{exc.__class__.__name__}: {exc}"
+        return {"pods": texts, "errors": errors}
+
+
 LOG_PREFIX = re.compile(r"^\[pod/([^/\]]+)/[^\]]*\]\s+")
 
 
@@ -257,12 +325,14 @@ def fetch(url, timeout_s=15, as_json=True):
 
 
 def collect(registry, api, database, keys, disturbances_path=None, now=None, logs=None,
-            alerts_url=None, metrics_url=None, wall=None):
+            alerts_url=None, metrics_url=None, wall=None, replica_metrics=None):
     """Take one snapshot: every source the registered rules need, for each
     tenant that has a key. `logs` is a `Logs` reader, or None. With
     `alerts_url` and `metrics_url`, also the alerts of the last three hours
     and the server's metrics. With `wall` (a `tenant_wall.Wall`), also the
-    checker's own calls across tenants (CLOACINA-T-1113)."""
+    checker's own calls across tenants (CLOACINA-T-1113). With
+    `replica_metrics` (a `ReplicaMetrics`), also the metrics of each server
+    replica (CLOACINA-T-1165)."""
     snapshot = {
         "taken_at": time.time() if now is None else now,
         "tenants": {},
@@ -277,6 +347,8 @@ def collect(registry, api, database, keys, disturbances_path=None, now=None, log
         snapshot["alerts"] = fetch(f"{alerts_url}?since={since}")
     if metrics_url:
         snapshot["metrics"] = fetch(metrics_url, as_json=False)
+    if replica_metrics is not None:
+        snapshot["replica_metrics"] = replica_metrics.read()
     for tenant in sorted(keys):
         entry = {"api": {}, "db": {}, "logs": {}}
         for name, (place, marker) in sorted(registry.log_needs.items()):

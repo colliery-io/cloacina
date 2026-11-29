@@ -112,13 +112,13 @@
          "text": "WARN cloacina_server::routes::delivery_ws: delivery WS: ack refused: the row is not addressed to this connection; nothing changed id=88120 recipient=exec_events:bdd-tenant-wall tenant=Some(\"team_a\")"},
         {"pod": "bdd-standing-cloacina-server-5f7c9-b", "at": "2026-11-27T12:15:01.310Z",
          "text": "\u001b[33m WARN\u001b[0m \u001b[2mcloacina_server::routes::delivery_ws\u001b[0m\u001b[2m:\u001b[0m delivery WS: ack refused: the row is not addressed to this connection; nothing changed \u001b[3mid\u001b[0m\u001b[2m=\u001b[0m88201 \u001b[3mrecipient\u001b[0m\u001b[2m=\u001b[0mexec_events:bdd-tenant-wall"}
-      ]},
-      "results_elsewhere": {"pods": ["bdd-standing-cloacina-server-5f7c9-a", "bdd-standing-cloacina-server-5f7c9-b"], "rows": [
-        {"pod": "bdd-standing-cloacina-server-5f7c9-b", "at": "2026-11-27T11:24:11.301Z",
-         "text": "INFO cloacina_server::routes::agent: agent result is for no dispatch this replica waits for: stored for the replica that does task_id=7a500000-0000-4000-8000-00000000a002 agent_id=team_a-agent-1 attempt=1 dispatch_id=Some(\"d-a002\") duration_ms=120004"}
       ]}
     }
   },
+  "replica_metrics": {"errors": {}, "pods": {
+    "bdd-standing-cloacina-server-5f7c9-a": "# TYPE cloacina_fleet_results_stored_for_replica_total counter\ncloacina_fleet_results_stored_for_replica_total{tenant=\"team_a\"} 2\ncloacina_fleet_results_stored_for_replica_total{tenant=\"team_b\"} 1\n",
+    "bdd-standing-cloacina-server-5f7c9-b": "# TYPE cloacina_fleet_results_stored_for_replica_total counter\ncloacina_fleet_results_stored_for_replica_total{tenant=\"team_a\"} 1\n"
+  }},
   "tenants": {
     "team_a": {
       "api": {

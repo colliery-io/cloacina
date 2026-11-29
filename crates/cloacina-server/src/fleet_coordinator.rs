@@ -344,6 +344,7 @@ impl FleetCoordinator {
             .store(id, report.report.dispatch_id.clone(), payload)
             .await
             .map_err(|e| format!("store agent report: {e}"))?;
+        count_stored_for_replica(report.agent_tenant.as_deref());
         Ok(Accepted::Stored)
     }
 
@@ -436,6 +437,18 @@ impl FleetCoordinator {
     pub fn pending_count(&self) -> usize {
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
+}
+
+/// Count a report that this replica stored for the replica that dispatched
+/// its task (CLOACINA-T-1165): the behaviour suite reads it to see that a
+/// result reached a replica that did not dispatch the task. The label is the
+/// tenant of the agent that sent it, `none` for an agent row with no tenant.
+fn count_stored_for_replica(tenant: Option<&str>) {
+    metrics::counter!(
+        "cloacina_fleet_results_stored_for_replica_total",
+        "tenant" => tenant.unwrap_or("none").to_string()
+    )
+    .increment(1);
 }
 
 /// Log and count a report that a wait for its own dispatch refused
@@ -1179,6 +1192,68 @@ mod tests {
             "a taken report leaves no row"
         );
         assert_eq!(dispatching.collect_stored(&inbox).await.unwrap(), 0);
+    }
+
+    /// The value of one series in a Prometheus text page; 0 when it is not there.
+    #[cfg(feature = "sqlite")]
+    fn series_value(page: &str, series: &str) -> f64 {
+        page.lines()
+            .find_map(|line| line.strip_prefix(series))
+            .and_then(|rest| rest.trim().parse().ok())
+            .unwrap_or(0.0)
+    }
+
+    /// CLOACINA-T-1165: a replica that stores a report for the replica that
+    /// dispatched the task counts it, labelled with the agent's tenant. A
+    /// report that reaches the replica that waits is not stored and not
+    /// counted. Two replicas are two coordinators over one database; the
+    /// recorder is local to the test's thread.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_report_stored_for_the_dispatching_replica_is_counted() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let series =
+            format!("cloacina_fleet_results_stored_for_replica_total{{tenant=\"{TENANT}\"}}");
+        let count = || series_value(&handle.render(), &series);
+
+        let inbox = shared_db().await;
+        let dispatching = FleetCoordinator::new();
+        let other = FleetCoordinator::new();
+        assert_eq!(count(), 0.0);
+
+        // The agent's POST lands on the replica that did not dispatch.
+        let task_id = UniversalUuid::new_v4();
+        let rx = dispatching.register_dispatch(task_id, task_target("d1"));
+        let accepted = other
+            .accept(&inbox, task_id, report_of(task_id, "d1"))
+            .await
+            .unwrap();
+        assert_eq!(accepted, Accepted::Stored);
+        assert_eq!(count(), 1.0, "the replica that stored it counts it");
+        assert_eq!(dispatching.collect_stored(&inbox).await.unwrap(), 1);
+        assert!(rx.await.is_ok());
+        assert_eq!(count(), 1.0, "taking the report counts nothing more");
+
+        // The agent's POST lands on the replica that waits.
+        let local_id = UniversalUuid::new_v4();
+        let rx = dispatching.register_dispatch(local_id, task_target("d1"));
+        let accepted = dispatching
+            .accept(&inbox, local_id, report_of(local_id, "d1"))
+            .await
+            .unwrap();
+        assert_eq!(accepted, Accepted::Local);
+        assert!(rx.await.is_ok());
+        assert_eq!(
+            count(),
+            1.0,
+            "a report taken where it landed is not counted"
+        );
+        assert!(
+            !handle.render().contains("task_id"),
+            "the counter has no task label"
+        );
     }
 
     /// CLOACINA-T-1050: a stored report carries the tenant and the agent of

@@ -76,7 +76,12 @@ reads these lines from the agent pods' output and compares them with the
 attempts the server recorded (the chapter `run_once`).
 
 The server runs two replicas, so a task's result can reach a replica that
-did not dispatch the task.
+did not dispatch the task. The server counts each such result in
+`cloacina_fleet_results_stored_for_replica_total`, by tenant. With a
+kubeconfig the checker reads the metrics of each ready server replica
+through a `kubectl port-forward` of its own to that pod, and sums them: the
+metrics forward of `--check` reaches one replica only (the chapter
+`run_once`).
 
 The checker computes each schedule's fire times from its cron expression in
 the workload description (`.angreal/test/bdd/suite/cron.py`), not from the
