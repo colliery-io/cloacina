@@ -203,7 +203,7 @@ mod tests {
                     protocol_version: None,
                     plugin_interface_version: None,
                 },
-                cloacina::security::ServerKeyPool::new(),
+                Vec::new(),
                 &cloacina::security::ownership::Principal {
                     key_id: uuid::Uuid::nil(),
                     tenant_id: Some(TENANT.to_string()),
