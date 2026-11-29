@@ -155,10 +155,34 @@ class RuleTest(unittest.TestCase):
 
     def test_one_replica_cannot_judge_the_other_replica(self):
         data = healthy()
-        data["admin"]["logs"]["results_elsewhere"]["pods"] = ["bdd-standing-cloacina-server-5f7c9-a"]
+        del data["replica_metrics"]["pods"]["bdd-standing-cloacina-server-5f7c9-b"]
         verdict = judge(data)[OTHER]
         self.assertEqual(verdict.state, engine.UNKNOWN)
-        self.assertIn("1 ready replica(s)", verdict.evidence)
+        self.assertIn("the metrics of 1 server replica(s)", verdict.evidence)
+
+    def test_the_count_is_summed_over_the_replicas(self):
+        verdict = judge(healthy())[OTHER]
+        self.assertEqual(verdict.state, engine.HOLDS, verdict.evidence)
+        self.assertIn("results stored for the dispatching replica: team_a 3, team_b 1, team_c 0",
+                      verdict.evidence)
+
+    def test_no_stored_result_on_any_replica_cannot_be_judged(self):
+        data = healthy()
+        for pod in data["replica_metrics"]["pods"]:
+            data["replica_metrics"]["pods"][pod] = "# TYPE cloacina_fleet_results_stored_for_replica_total counter\n"
+        verdict = judge(data)[OTHER]
+        self.assertEqual(verdict.state, engine.UNKNOWN)
+        self.assertIn("the case did not happen", verdict.evidence)
+
+    def test_a_replica_whose_metrics_were_not_read_cannot_be_judged(self):
+        data = healthy()
+        data["replica_metrics"]["errors"] = {"bdd-standing-cloacina-server-5f7c9-b": "RuntimeError: no forward"}
+        verdict = judge(data)[OTHER]
+        self.assertEqual(verdict.state, engine.UNKNOWN)
+        self.assertIn("5f7c9-b could not be read", verdict.evidence)
+        data = healthy()
+        del data["replica_metrics"]
+        self.assertEqual(judge(data)[OTHER].state, engine.UNKNOWN)
 
     def test_a_result_on_the_other_replica_that_ran_twice(self):
         data = healthy()
@@ -185,14 +209,43 @@ class RuleTest(unittest.TestCase):
              "created_at": "2026-11-27T12:05:01"})
         self.assertEqual(judge(data)[OTHER].state, engine.HOLDS)
 
-    def test_the_task_id_of_a_json_log_line(self):
-        from suite.rules import run_once
+    def test_the_rule_reads_the_counter_and_no_log_line(self):
+        registry = rules.load()
+        self.assertEqual([name for name, (place, _m) in registry.log_needs.items()
+                          if place == "server"], [])
 
-        text = ('{"level":"INFO","fields":{"task_id":"7A500000-0000-4000-8000-00000000A002",'
-                '"message":"agent result is for no dispatch this replica waits for: stored for '
-                'the replica that does"}}')
-        self.assertEqual(run_once.TASK_ID.search(text).group(1).lower(),
-                         "7a500000-0000-4000-8000-00000000a002")
+
+class ReplicaMetricsTest(unittest.TestCase):
+    def test_each_ready_replica_is_read_through_its_own_forward(self):
+        listed = mock.Mock(returncode=0, stderr="",
+                           stdout="server-a true\nserver-b true\nserver-c false\n")
+        forwards = []
+
+        def popen(args, **_kwargs):
+            forwards.append(args)
+            proc = mock.Mock()
+            proc.stdout.readline.return_value = "Forwarding from 127.0.0.1:41000 -> 9090\n"
+            return proc
+
+        with mock.patch.object(sources.subprocess, "run", return_value=listed), \
+                mock.patch.object(sources.subprocess, "Popen", side_effect=popen), \
+                mock.patch.object(sources, "fetch", return_value={"text": "m 1\n"}) as fetched:
+            entry = sources.ReplicaMetrics("/nowhere/kubeconfig", "ns").read()
+        self.assertEqual(entry, {"pods": {"server-a": "m 1\n", "server-b": "m 1\n"}, "errors": {}})
+        self.assertEqual([a[4] for a in forwards], ["pod/server-a", "pod/server-b"])
+        self.assertEqual(forwards[0][5], ":9090")
+        self.assertEqual(fetched.call_args[0][0], "http://127.0.0.1:41000/metrics")
+
+    def test_a_replica_with_no_forward_is_an_error_of_that_pod(self):
+        listed = mock.Mock(returncode=0, stderr="", stdout="server-a true\n")
+        proc = mock.Mock()
+        proc.stdout.readline.return_value = "error: unable to forward\n"
+        with mock.patch.object(sources.subprocess, "run", return_value=listed), \
+                mock.patch.object(sources.subprocess, "Popen", return_value=proc):
+            entry = sources.ReplicaMetrics(None, "ns").read()
+        self.assertEqual(entry["pods"], {})
+        self.assertIn("no forward to server-a", entry["errors"]["server-a"])
+        self.assertTrue(proc.terminate.called)
 
 
 class LogSourceTest(unittest.TestCase):
@@ -252,6 +305,7 @@ class LogSourceTest(unittest.TestCase):
 
     def test_the_snapshot_holds_a_log_source_of_each_place(self):
         registry = rules.load()
+        registry.need_logs("results_elsewhere", "server", "stored")
 
         class Reader:
             def read(self, place, tenant, name, marker):

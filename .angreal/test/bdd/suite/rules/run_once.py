@@ -18,7 +18,6 @@ These rules judge them on every pass, for every tenant.
 from __future__ import annotations
 
 import json
-import re
 
 from .. import workload
 from ..engine import BROKEN, broken, holds, parse_time, unknown
@@ -50,8 +49,22 @@ SETTLE_SECONDS = 150
 INBOX_STALE_SECONDS = 600
 TERMINAL = ("Completed", "Failed")
 
-RESULT_STORED = "stored for the replica that does"
-TASK_ID = re.compile(r"task_id[\"']?\s*[=:]\s*[\"']?([0-9a-fA-F-]{36})")
+# The server's count of the results a replica stored for the replica that
+# dispatched their task, by tenant (CLOACINA-T-1165). One count for each
+# replica: the rule sums them.
+STORED_FOR_REPLICA = "cloacina_fleet_results_stored_for_replica_total"
+
+
+def stored_for_replica(snapshot):
+    """(the number of replicas read, tenant -> the sum of the counter over
+    the replicas)."""
+    by_pod = snapshot.replica_metrics(STORED_FOR_REPLICA)
+    sums = {}
+    for series in by_pod.values():
+        for labels, value in series:
+            tenant = labels.get("tenant", "")
+            sums[tenant] = sums.get(tenant, 0.0) + value
+    return len(by_pod), sums
 
 _IN = ", ".join(f"'{name}'" for name in WORKFLOWS)
 # The tasks of the row's workflows of the last 170 minutes (the marks are kept
@@ -219,7 +232,6 @@ def register(registry):
     registry.need_db("run_once_tasks", TASKS_SQL)
     registry.need_admin_db("run_once_global_inbox", GLOBAL_INBOX_SQL)
     registry.need_logs("marks", "agents", workload.MARK.strip())
-    registry.need_logs("results_elsewhere", "server", RESULT_STORED)
 
     @registry.rule("run_once.long_task", "run_once.long_task", CHAPTER,
                    tolerates=("postgres_away",),
@@ -263,26 +275,28 @@ def register(registry):
 
     @registry.rule("run_once.other_replica", "run_once.other_replica", CHAPTER,
                    tolerates=("postgres_away",),
-                   about="with two server replicas, each task whose result reached the replica "
-                         "that did not dispatch it completed, its body started once for each "
-                         "attempt, and no stored result was left untaken")
+                   about="with two server replicas, once the server's count of results stored "
+                         "for the dispatching replica is above zero: each ended task of the row's "
+                         "workflows ran once for each attempt, and no stored result was left "
+                         "untaken")
     def other_replica(snapshot):
-        replicas = snapshot.log_pods(None, "results_elsewhere")
-        if len(replicas) < workload.SERVER_REPLICAS:
-            return unknown(f"the server has {len(replicas)} ready replica(s); the promise needs "
-                           f"{workload.SERVER_REPLICAS}")
-        stored = {}
-        for row in snapshot.logs(None, "results_elsewhere"):
-            match = TASK_ID.search(row.get("text") or "")
-            if match:
-                stored.setdefault(match.group(1).lower(), row.get("pod"))
+        replicas, sums = stored_for_replica(snapshot)
+        if replicas < workload.SERVER_REPLICAS:
+            return unknown(f"the metrics of {replicas} server replica(s) were read; the promise "
+                           f"needs {workload.SERVER_REPLICAS}")
+        tenants = _shared.workload_tenants(snapshot)
+        stored = {tenant: int(sums.get(tenant, 0)) for tenant in tenants}
+        if not any(stored.values()):
+            return unknown("no result reached a replica that did not dispatch its task since "
+                           "the replicas started (the server's count is 0): the case did not "
+                           "happen")
         counts = []
         rows = {}
-        for tenant in _shared.workload_tenants(snapshot):
+        for tenant in tenants:
             for row in snapshot.db(tenant, "run_once_tasks"):
                 rows[str(row.get("task_id")).lower()] = (tenant, row)
-            counts.extend(count for count in ended_tasks(snapshot, tenant)
-                          if str(count.row.get("task_id")).lower() in stored)
+            if stored[tenant]:
+                counts.extend(ended_tasks(snapshot, tenant))
         left = []
         for item in snapshot.db(None, "run_once_global_inbox"):
             task_id = str(item.get("task_execution_id")).lower()
@@ -291,11 +305,10 @@ def register(registry):
                 left.append(f"{tenant}/{row.get('workflow_name')} task {row.get('task_name')} "
                             f"({task_id}): a result stored at {item.get('created_at')} was not "
                             f"taken, the task is {row.get('status')}")
-        verdict = judge_counts(snapshot, counts, "task whose result reached the other replica")
+        verdict = judge_counts(snapshot, counts, "task")
+        verdict.evidence = ("results stored for the dispatching replica: "
+                            + ", ".join(f"{t} {n}" for t, n in stored.items()) + "; "
+                            + verdict.evidence)
         if left:
             return broken(f"{len(left)} stored results were not taken", left + verdict.details)
-        for count in counts:
-            if count.row.get("status") != "Completed" and count.once:
-                return broken(f"{count.name()}: its result reached the other replica and the "
-                              f"task is {count.row.get('status')}", [count.name()])
         return verdict

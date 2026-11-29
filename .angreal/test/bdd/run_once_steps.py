@@ -3,9 +3,10 @@
 Each scenario starts its own runs by hand on team A, with a tag in the
 context (`run_once_tag`), so the marks the task bodies print name the run.
 The marks are read from the agent pods' output with `kubectl logs`; the
-attempts and the status come from the API. The line of a server replica that
-stored a result for the replica that dispatched the task is read from the
-server pods' output: the API has no field for it.
+attempts and the status come from the API. That a result reached a replica
+that did not dispatch its task is read from the server's count
+`cloacina_fleet_results_stored_for_replica_total`, on each replica's metrics
+(CLOACINA-T-1165): the API has no field for it.
 
 The world is the standing workload's (`standing_world.StandingWorld`).
 """
@@ -18,8 +19,9 @@ import uuid
 from .gherkin import StepRegistry
 from .standing_world import TERMINAL
 from .suite import workload
-from .suite.rules.run_once import RESULT_STORED, TASK_ID, parse_mark
-from .suite.sources import parse_log_lines
+from .suite.engine import parse_metrics
+from .suite.rules.run_once import STORED_FOR_REPLICA, parse_mark
+from .suite.sources import ReplicaMetrics, parse_log_lines
 
 steps = StepRegistry()
 
@@ -114,17 +116,18 @@ def _ready_server_pods(world):
     return ready
 
 
-def _stored_elsewhere(world):
-    """task id -> the server pod that stored its result for another replica."""
-    proc = world.kubectl("logs", "-n", world.ns, "-l", workload.SERVER_SELECTOR,
-                         "--all-containers=true", "--prefix", "--timestamps", "--tail=-1",
-                         "--since=1h", check=False)
-    found = {}
-    for row in parse_log_lines(proc.stdout or "", RESULT_STORED):
-        match = TASK_ID.search(row["text"])
-        if match:
-            found.setdefault(match.group(1).lower(), row["pod"])
-    return found
+def _stored_for_replica(world):
+    """pod -> team A's count of results that the server replica stored for
+    the replica that dispatched their task (CLOACINA-T-1165), read from each
+    ready replica's metrics."""
+    entry = ReplicaMetrics(world.kubeconfig, world.ns).read()
+    assert not entry.get("error"), f"the server replicas' metrics: {entry.get('error')}"
+    assert not entry.get("errors"), f"the metrics of a replica: {entry.get('errors')}"
+    counts = {}
+    for pod, text in entry["pods"].items():
+        counts[pod] = sum(value for name, labels, value in parse_metrics(text)
+                          if name == STORED_FOR_REPLICA and labels.get("tenant") == TENANT)
+    return counts
 
 
 def _one_start_each(world, tags):
@@ -252,51 +255,62 @@ def s2_attempts(world):
 
 # --- Scenario 3: the other replica --------------------------------------------
 
+def _increase(before, after):
+    """How much the counts went up, over the replicas. A replica that
+    restarted starts again from 0."""
+    total = 0.0
+    for pod, count in after.items():
+        base = before.get(pod, 0.0)
+        total += count - (base if count >= base else 0.0)
+    return total
+
+
 @steps.when("team A runs short held tasks until a result reaches the replica that did not "
             "dispatch its task")
 def s3_until(world):
     for round_ in range(1, SHORT_ROUNDS + 1):
+        before = _stored_for_replica(world)
         runs = [_start(world, workload.HOLD_WORKFLOW, hold_seconds=SHORT_HOLD_SECONDS)
                 for _ in range(SHORT_BATCH)]
         _wait_ended(world, [execution for execution, _tag in runs], 600)
-        stored = _stored_elsewhere(world)
-        for execution, tag in runs:
-            for task in _tasks(world, execution):
-                pod = stored.get(str(task.get("id")).lower())
-                if pod:
-                    world.scratch["elsewhere"] = (execution, tag, task, pod)
-                    world.note(f"round {round_}: the result of task {task.get('id')} was stored "
-                               f"by {pod} for the replica that dispatched it")
-                    return
-    raise AssertionError(f"in {SHORT_ROUNDS} rounds of {SHORT_BATCH} runs, no result reached "
-                         "a replica that did not dispatch its task")
+        after = _stored_for_replica(world)
+        world.note(f"round {round_}: results stored for the dispatching replica, team A, by "
+                   f"replica: before {before}, after {after}")
+        if _increase(before, after) > 0:
+            world.scratch["elsewhere"] = runs
+            return
+    raise AssertionError(f"in {SHORT_ROUNDS} rounds of {SHORT_BATCH} runs, the server's count of "
+                         "results stored for the dispatching replica did not move: no result "
+                         "reached a replica that did not dispatch its task")
 
 
-@steps.then("a server replica stored that task's result for the replica that dispatched it")
+@steps.then("a server replica counted a result of that round stored for the replica that "
+            "dispatched its task")
 def s3_stored(world):
     assert world.scratch.get("elsewhere"), "no result reached the other replica"
 
 
-@steps.then("that task completed")
+@steps.then("each run of that round completed")
 def s3_completed(world):
-    execution, _tag, task, _pod = world.scratch["elsewhere"]
-    now = {t.get("id"): t for t in _tasks(world, execution)}.get(task.get("id")) or task
-    assert now.get("status") == "Completed", f"the task is {now.get('status')}"
-    assert _status(world, execution) == "Completed", f"the run is {_status(world, execution)}"
+    statuses = {execution: _status(world, execution) for execution, _tag in world.scratch["elsewhere"]}
+    wrong = {e: s for e, s in statuses.items() if s != "Completed"}
+    assert not wrong, f"runs of the round that did not complete: {wrong}"
 
 
-@steps.then("the body of that task started one time")
+@steps.then("the body of each task of that round started one time")
 def s3_one_start(world):
-    _one_start_each(world, [world.scratch["elsewhere"][1]])
+    _one_start_each(world, [tag for _execution, tag in world.scratch["elsewhere"]])
 
 
-@steps.then("no stored result of that task is left untaken")
+@steps.then("no stored result of that round is left untaken")
 def s3_inbox(world):
-    _execution, _tag, task, _pod = world.scratch["elsewhere"]
-    task_id = str(task.get("id"))
+    ids = [str(task.get("id")) for execution, _tag in world.scratch["elsewhere"]
+           for task in _tasks(world, execution)]
+    assert ids, "the runs of the round have no task rows"
+    listed = ", ".join(f"'{task_id}'" for task_id in ids)
     # Read from postgres: the API has no view of the inbox. It is a global
     # table, in the schema `cloacina_global` (CLOACINA-T-1080).
     raw = world.psql("SELECT count(*) FROM cloacina_global.fleet_result_inbox "
-                     f"WHERE task_execution_id = '{task_id}';")
-    world.note(f"inbox rows of the task: {raw}")
-    assert raw in ("0", ""), f"stored results of the task are left: {raw}"
+                     f"WHERE task_execution_id IN ({listed});")
+    world.note(f"inbox rows of the round's tasks: {raw}")
+    assert raw in ("0", ""), f"stored results of the round are left: {raw}"

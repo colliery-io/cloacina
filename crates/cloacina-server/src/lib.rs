@@ -912,6 +912,16 @@ pub async fn run(
          while they still run."
     );
     metrics::describe_counter!(
+        "cloacina_fleet_results_stored_for_replica_total",
+        "Agent reports that reached a replica with no wait for them, and that \
+         this replica stored in the result inbox for the replica that \
+         dispatched the task (CLOACINA-T-1015, CLOACINA-T-1165). `tenant` is \
+         the tenant of the agent that sent the report. A report that no \
+         replica takes is also counted here, and later in \
+         `cloacina_fleet_orphan_results_total`. Non-zero only with more than \
+         one server replica."
+    );
+    metrics::describe_counter!(
         "cloacina_fleet_cancels_sent_total",
         "Cancel messages the server sent to an agent for a dispatch whose \
          result wait ended with no report (CLOACINA-T-1028). The agent kills \

@@ -154,7 +154,11 @@ The insert sends a Postgres `NOTIFY`; the replica that waits takes the row
 (a delete, so one replica gets it) and resolves its wait. Each replica also
 reads the inbox for its own waits every 5 s, which covers a missed
 notification. If the report can be neither forwarded nor stored (the database
-is down), the server answers with a 5xx and the agent sends it again.
+is down), the server answers with a 5xx and the agent sends it again. The
+replica that stores a report counts it in
+`cloacina_fleet_results_stored_for_replica_total`, by the agent's tenant; the
+sum over the replicas says how often a report reaches a replica that did not
+dispatch its task.
 
 The rules below do not change: a stored report resolves only its own dispatch,
 the terminal write is still made by the executor that holds the claim, and a

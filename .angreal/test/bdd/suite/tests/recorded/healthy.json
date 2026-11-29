@@ -69,13 +69,12 @@
       ]},
       "run_once_global_inbox": {"rows": []}
     },
-    "logs": {
-      "results_elsewhere": {"pods": ["bdd-standing-cloacina-server-5f7c9-a", "bdd-standing-cloacina-server-5f7c9-b"], "rows": [
-        {"pod": "bdd-standing-cloacina-server-5f7c9-b", "at": "2026-11-27T11:24:11.301Z",
-         "text": "INFO cloacina_server::routes::agent: agent result is for no dispatch this replica waits for: stored for the replica that does task_id=7a500000-0000-4000-8000-00000000a002 agent_id=team_a-agent-1 attempt=1 dispatch_id=Some(\"d-a002\") duration_ms=120004"}
-      ]}
-    }
+    "logs": {}
   },
+  "replica_metrics": {"errors": {}, "pods": {
+    "bdd-standing-cloacina-server-5f7c9-a": "# TYPE cloacina_fleet_results_stored_for_replica_total counter\ncloacina_fleet_results_stored_for_replica_total{tenant=\"team_a\"} 2\ncloacina_fleet_results_stored_for_replica_total{tenant=\"team_b\"} 1\n",
+    "bdd-standing-cloacina-server-5f7c9-b": "# TYPE cloacina_fleet_results_stored_for_replica_total counter\ncloacina_fleet_results_stored_for_replica_total{tenant=\"team_a\"} 1\n"
+  }},
   "tenants": {
     "team_a": {
       "api": {

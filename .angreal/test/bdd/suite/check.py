@@ -209,9 +209,13 @@ def main(argv=None):
     logs = None
     config = _read_json(args.config, "the config file") if args.config else {}
     kubeconfig = args.kubeconfig or config.get("kubeconfig")
+    replica_metrics = None
     if kubeconfig:
         logs = sources.Logs(kubeconfig, args.namespace or config.get("namespace") or "default",
                             os.path.join(out, "logs"))
+        # CLOACINA-T-1165: each server replica's counters, not one replica's.
+        replica_metrics = sources.ReplicaMetrics(
+            kubeconfig, args.namespace or config.get("namespace") or "default")
     elif registry.log_needs:
         print("warning: no kubeconfig; the rules that read the pods' output cannot judge",
               file=sys.stderr)
@@ -227,7 +231,8 @@ def main(argv=None):
         while True:
             started = time.time()
             data = sources.collect(registry, api, database, keys, disturbances_path=disturbances,
-                                   logs=logs, alerts_url=alerts_url, metrics_url=metrics_url)
+                                   logs=logs, alerts_url=alerts_url, metrics_url=metrics_url,
+                                   replica_metrics=replica_metrics)
             if args.record:
                 sources.write_snapshot(os.path.join(out, "snapshots"), data)
             made = one_pass(registry, ledger, data, out, args.interval)

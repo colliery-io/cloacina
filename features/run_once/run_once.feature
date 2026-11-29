@@ -10,6 +10,11 @@
 # server recorded. A count from the server's own rows cannot show a start the
 # server did not record.
 #
+# "A result reached the other replica" is the server's own count,
+# `cloacina_fleet_results_stored_for_replica_total`, read on each server
+# replica and summed (CLOACINA-T-1165). It has no task id: scenario 3 judges
+# every task of the round in which the count went up.
+#
 # A scenario tagged @gap does not hold today. It still runs. The second tag
 # names the Kairos task that owns the gap. When such a scenario passes, the
 # run says so loudly: remove the tags then. A scenario that fails on a run
@@ -44,7 +49,7 @@ Feature: A task runs one time
 
   Scenario: A task whose result reaches the other server replica runs one time
     When team A runs short held tasks until a result reaches the replica that did not dispatch its task
-    Then a server replica stored that task's result for the replica that dispatched it
-    And that task completed
-    And the body of that task started one time
-    And no stored result of that task is left untaken
+    Then a server replica counted a result of that round stored for the replica that dispatched its task
+    And each run of that round completed
+    And the body of each task of that round started one time
+    And no stored result of that round is left untaken
