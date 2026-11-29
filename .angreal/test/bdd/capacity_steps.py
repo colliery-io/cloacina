@@ -14,7 +14,9 @@ Channels that are not the public API, and are the harness's own:
   applied with `kubectl`, with the pool and the totals set by the agent's
   own environment (`CLOACINA_AGENT_POOL`, `CLOACINA_AGENT_CPU`,
   `CLOACINA_AGENT_MEMORY`);
-- the metrics listener is read through `kubectl port-forward`.
+- the metrics listener is read through `kubectl port-forward`;
+- the pool `sized` is given a max of one agent through the pool API with
+  the bootstrap key, and put back after (CLOACINA-T-1169).
 
 A chapter's steps file names its chapter and its feature files; see
 `chapters.py`.
@@ -62,6 +64,16 @@ SIZED_AGENT_MEMORY = 1024 * MIB
 SIZED_TASK_MEMORY = 400 * MIB
 ROOMY_AGENT_MEMORY = 4096 * MIB
 SIZED_RUNS = 4
+
+# The pool at its max (CLOACINA-T-1169): one agent of one slot, and two sized
+# runs that each hold it this long.
+CAPPED_MAX_AGENTS = 1
+CAPPED_SLOTS = 1
+CAPPED_RUNS = 2
+CAPPED_HOLD_SECONDS = 180
+# The autoscaler writes the code on its tick (`CLOACINA_AUTOSCALE_INTERVAL_S`,
+# 30 s by default); a read waits up to five ticks.
+HELD_BACK_WAIT_SECONDS = 150
 
 PRIORITY_INSTANCE = "capacity_priority"
 UUID = re.compile(r"^[0-9a-fA-F-]{36}$")
@@ -546,6 +558,130 @@ def t_oversized_runs(world):
 @steps.then('team A\'s agent of the pool "sized" is removed')
 def t_remove_sized(world):
     _remove_agent(world, SIZED_AGENT)
+
+
+# --- A pool at its max (CLOACINA-T-1169) ----------------------------------------
+
+def _task_view(world, execution):
+    """The first task of a run of team A, as the task API shows it."""
+    _, body = world.api("GET", f"/v1/tenants/{TEAM}/executions/{execution}/tasks",
+                        key=world.keys[TEAM], expect=(200,))
+    tasks = (body or {}).get("tasks") or []
+    assert tasks, f"the task view of {execution} lists no task"
+    return tasks[0]
+
+
+def pool_settings_to_restore(answer):
+    """The body that puts a pool back as it was: its stored settings, or
+    `max_agents` 0 when there was no pool (tasks that name it stay valid, and
+    the server starts no agent for it). `answer` is (status, body) of a GET of
+    the pool."""
+    status, body = answer
+    settings = (body or {}).get("settings") if status == 200 and isinstance(body, dict) else None
+    if not isinstance(settings, dict):
+        return {"max_agents": 0}
+    kept = {key: value for key, value in settings.items() if value is not None}
+    return kept if "max_agents" in kept else dict(kept, max_agents=0)
+
+
+@steps.given("the server's actuator makes team A's agents")
+def g_actuator(world):
+    # The autoscaler writes `pool_at_max`, and it runs only with an actuator.
+    assert world.chart_compilers, (
+        "this scenario needs the server's actuator: run the chapter with --chart-actuator")
+
+
+@steps.given('team A has the pool "sized" with a max of one agent of one slot')
+def g_capped_pool(world):
+    for name in (SIZED_AGENT, ROOMY_AGENT):
+        _remove_agent(world, name)
+    path = f"/v1/tenants/{TEAM}/pools/{POOL}"
+    world.scratch["pool_before"] = pool_settings_to_restore(
+        world.api("GET", path, key=world.bootstrap_key, expect=(200, 404)))
+    world.api("PUT", path, key=world.bootstrap_key, expect=(200,),
+              body={"max_agents": CAPPED_MAX_AGENTS, "max_concurrency": CAPPED_SLOTS})
+
+    def one_agent():
+        agents = [row for row in _live_agents(world)
+                  if rules.pool_of_agent(row.get("capabilities")) == POOL]
+        if len(agents) == CAPPED_MAX_AGENTS and all(
+                int(row.get("max_concurrency") or 0) == CAPPED_SLOTS for row in agents):
+            return agents
+        return None
+
+    agents = _wait(300, one_agent, every=5)
+    assert agents, (f"the pool {POOL} of {TEAM} did not come to {CAPPED_MAX_AGENTS} live agent "
+                    f"of {CAPPED_SLOTS} slot within 300 s")
+    world.note(f"the pool {POOL}: agent {agents[0].get('agent_id')}, "
+               f"{agents[0].get('max_concurrency')} slot")
+
+
+@steps.when("team A starts two runs of the sized task at once")
+def w_capped_runs(world):
+    answers = [_execute(world, SIZED_WORKFLOW, {"hold_seconds": CAPPED_HOLD_SECONDS})
+               for _ in range(CAPPED_RUNS)]
+    world.scratch["capped"] = [answer["execution_id"] for answer in answers]
+
+
+@steps.then("one sized task runs and the other waits")
+def t_capped_one_waits(world):
+    ids = world.scratch["capped"]
+
+    def split():
+        rows = _run_rows(world, ids)
+        started = [row for row in rows if row.get("started_at")]
+        return (started, rows) if started else None
+
+    found = _wait(120, split, every=5)
+    assert found, f"no sized run of {TEAM} started within 120 s"
+    started, rows = found
+    waiting = [row for row in rows if not row.get("started_at")]
+    world.note(f"{len(started)} sized task runs, {len(waiting)} waits")
+    assert len(started) == 1 and len(waiting) == 1, (
+        f"{len(started)} sized tasks started on a pool of one slot")
+    world.scratch["capped_waiting"] = waiting[0]["run"]
+
+
+@steps.then("the waiting task's own view says its pool is at its max, naming the pool and the max")
+def t_capped_reason(world):
+    execution = world.scratch["capped_waiting"]
+
+    def held_back():
+        why = _task_view(world, execution).get("wait_reason") or {}
+        return why if why.get("code") == "pool_at_max" else None
+
+    why = _wait(HELD_BACK_WAIT_SECONDS, held_back, every=10) or (
+        _task_view(world, execution).get("wait_reason") or {})
+    said = str(why.get("message") or "")
+    world.note(f"the task view says: {why.get('code') or 'no code'}: {said or 'nothing'}")
+    assert why.get("code") == "pool_at_max", (
+        f"after {HELD_BACK_WAIT_SECONDS} s the wait reason is {why or 'not set'}")
+    assert f"pool {POOL} " in said and f"max of {CAPPED_MAX_AGENTS} " in said, (
+        "the wait reason does not name the pool and its max")
+
+
+@steps.then("the code clears once the waiting task is placed")
+def t_capped_cleared(world):
+    execution = world.scratch["capped_waiting"]
+
+    def placed():
+        rows = _run_rows(world, [execution])
+        return rows if rows and rows[0].get("started_at") else None
+
+    timeout = CAPPED_HOLD_SECONDS + 180
+    assert _wait(timeout, placed, every=10), f"the waiting task did not start within {timeout} s"
+    why = _task_view(world, execution).get("wait_reason")
+    world.note(f"once placed, the task view says: {why or 'no wait reason'}")
+    assert not why, f"the placed task still has the wait reason {why}"
+    world.scratch["sized_rows"] = _wait_ended(world, world.scratch["capped"], timeout)
+
+
+@steps.then('team A\'s pool "sized" goes back to its own settings')
+def t_capped_restore(world):
+    body = world.scratch.get("pool_before") or {"max_agents": 0}
+    world.api("PUT", f"/v1/tenants/{TEAM}/pools/{POOL}", key=world.bootstrap_key,
+              expect=(200,), body=body)
+    world.note(f"the pool {POOL} is back to {body}")
 
 
 # --- Priority -------------------------------------------------------------------

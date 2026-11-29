@@ -52,7 +52,8 @@ class RegistryTest(unittest.TestCase):
                          ["capacity", "failure", "operations", "publishing", "run_once", "schedules",
                           "standing", "tenant_code"])
         ids = sorted(rule.id for rule in registry.rules)
-        self.assertEqual(ids, ["capacity.fits_in_flight", "capacity.held_work_runs",
+        self.assertEqual(ids, ["capacity.fits_in_flight", "capacity.held_back_reasons",
+                               "capacity.held_work_runs",
                                "capacity.no_failure_while_full", "capacity.others_on_time",
                                "capacity.priority_order",
                                "failure.agent_death", "failure.postgres_fire_times",
