@@ -1,134 +1,115 @@
 ---
 title: "Observability"
-description: "Why the cloacina_* metric namespace looks the way it does — bounded labels, SQL-derived gauges, Degraded health states, and how metrics, logs, and traces compose."
+description: "Why the cloacina_* metrics look the way they do: bounded labels, gauges read from the database, the degraded state, and how metrics, logs and traces work together."
 sidebar:
   order: 40
 ---
 
-Cloacina exposes three observability surfaces — Prometheus metrics, structured logs, and OpenTelemetry traces — built on a few non-obvious design choices that this page explains. The *what* lives in [Metrics Catalog](../../../reference/metrics-catalog/); this page is the *why*.
+Cloacina has three observability surfaces: Prometheus metrics, structured
+logs and OpenTelemetry traces. This page explains the choices behind them.
+Each metric is in the [Metrics Catalog](../../../reference/metrics-catalog/).
 
-## The `cloacina_*` namespace
+## The `cloacina_` prefix
 
-Every metric Cloacina emits is prefixed `cloacina_` (or `cloacina_compiler_` for the compiler binary). Two reasons:
+Every metric starts with `cloacina_` (`cloacina_compiler_` for the
+compiler). One selector, `{__name__=~"cloacina_.*"}`, finds all of them, and
+they do not collide with other services' metrics in a shared Prometheus.
+The names and the label keys are part of the contract: a new metric is not a
+breaking change, a renamed one is.
 
-- **Operator dashboards aggregate cleanly.** A single `{__name__=~"cloacina_.*"}` selector picks up the entire footprint. Mixed-namespace setups (one team's Prometheus instance scraping Cloacina alongside another service's metrics) get clean separation without per-metric allowlists.
-- **Future-proofs the API surface.** The namespace is part of the contract — adding a new metric inside it is non-breaking; renaming a metric out of it is breaking. The same invariant holds for label keys (see below).
+## Bounded labels
 
-The namespace was retroactively normalized as part of CLOACI-I-0088; the post-rename emissions match what's documented in the catalog. Historical references to `cloacina_pipelines_*` (the pre-rename names) are gone — emissions are `cloacina_workflows_*` to match the user-facing primitive.
+Every label value comes from a set the code bounds, not from free input:
 
-## Bounded label cardinality
+- **No task ids, execution ids or other free strings.** Each would add a
+  series per value, and the series count in Prometheus would grow without
+  end.
+- **Labels are enums** (`status`, `kind`, `outcome`, `reason`) or names an
+  operator controls the number of (`graph`, `pool`).
+- **Two names that tenants choose are allowed, with a cap.** `tenant` (one
+  value per tenant an admin made) and `workflow` (the workflow name) are on
+  the run and task counters, because an alert on a failed run must name
+  both. `workflow` is capped at 100 names per tenant in each server process;
+  later names count under `other`.
+- **HTTP labels are `method` and the numeric `status`**, not the path.
 
-Every label on every `cloacina_*` metric is bounded by code, not by user input. The discipline:
+One unbounded label can turn a counter of ten series into one of millions,
+and the only fix is a rename. New metrics follow the checklist in the
+catalog; code review enforces it.
 
-- **No task IDs, package names, or arbitrary user strings as label values.** Each of those has unbounded cardinality and would explode the per-series count in Prometheus over time.
-- **Two exceptions, both limited** (CLOACINA-T-1024): `tenant` (the tenant schema, one value per tenant an admin created) on the run and task counters and on the backlog and schedule-lag gauges, and `workflow` (the workflow name, which a tenant chooses) on the run and task counters. An alert on a failed run has to name the workflow and the tenant. `workflow` is capped at 100 names per tenant per server process; later names are counted under `other`.
-- **Labels are enums** (`status` ∈ `completed | failed`; `kind` ∈ `passthrough | stream | polling | batch`; `outcome` ∈ `claimed | contended | empty`) or **derived from package/tenant metadata at a bounded position** (`graph` is the deployed graph name, where the count of distinct graphs is operator-controlled and bounded by deployment shape).
-- **Per-route HTTP labels use `method` + numeric `status`** rather than the full path — labels stay finite even as the route surface grows.
+## Gauges read from the database
 
-Why this matters: a single misplaced unbounded label (say, putting `tenant_id` on every task counter) silently turns a 10-series counter into a 10 × N-series time-series-DB nightmare. Prometheus scrape times balloon, dashboards time out, and the only fix is a metric rename. The bounded-label invariant is enforced by code review, not by tooling — adding a new metric requires explicitly justifying every label.
+A gauge kept with an `inc` and a `dec` around each piece of work drifts on
+every path that skips the `dec`: a panic, a crash, a lost claim, an error in
+cleanup. The drift is silent, and a restart hides it.
 
-The "Adding a metric" checklist in the catalog formalizes this.
+So `cloacina_active_workflows` and `cloacina_active_tasks` (label `tenant`)
+are set on each scheduler pass from a count in the database
+(`crates/cloacina/src/execution_planner/scheduler_loop.rs`). The value is
+the database state, at most one pass old (100 ms by default). A crash or a
+lost claim cannot make it drift: the next pass sets it right. The cost is
+one count query per pass, on tables the scheduler reads anyway. The
+compiler's `cloacina_compiler_queue_depth{state}` is set the same way.
 
-## SQL-derived vs delta-counted gauges
+A gauge of something that exists only in memory is counted with `inc` and
+`dec`: `cloacina_ws_connections_active` counts open WebSocket connections,
+with a guard that decrements on drop, so a panic in the handler still
+decrements it.
 
-Gauges in Cloacina come in two flavors. The choice between them is deliberate and is the most non-obvious correctness decision in the metric surface.
+## The `degraded` state of a reactor
 
-### Delta-counted gauges (problem)
-
-The conventional approach: an `inc`/`dec` pair brackets every state transition.
-
-```rust
-ACTIVE_TASKS.inc();
-run_task().await;
-ACTIVE_TASKS.dec();
-```
-
-This works for steady-state but leaks on every failure path. Panics between `inc` and `dec`. Process crashes. Claim loss that bypasses the cleanup branch. Errors in the cleanup branch itself. Each leak is invisible — the gauge silently drifts upward forever, and a restart "fixes" it without anyone noticing it was wrong.
-
-### SQL-derived gauges (Cloacina's choice)
-
-`cloacina_active_tasks` (and its sibling `cloacina_active_workflows`) are **re-seeded every scheduler tick from a `SELECT count(*)` against the DAL**, one series per tenant (label `tenant`):
-
-```rust
-let active = dal.task_executions().count_where(status = 'Running').await?;
-ACTIVE_TASKS.set(active);
-```
-
-The gauge value is correct by construction — it equals the real DB state, modulo the `poll_interval` lag. Crashes, claim loss, panics between `inc` and `dec`, errors in finalize paths: none of them drift the gauge. The next scheduler tick repairs it.
-
-This is the CLOACI-I-0108 pattern. It's not the dominant Prometheus convention because most services don't have a system-of-record they can query cheaply for "true" gauge state. Cloacina does: the DAL row is the truth, and the scheduler is already polling it. The marginal cost of the gauge `SELECT` is one query per tick (~100ms intervals); the benefit is gauges that survive crashes.
-
-Same pattern in the compiler: `cloacina_compiler_queue_depth{state}` re-seeds from `compiled_data` row counts per sweep tick.
-
-When to use which:
-
-- **Use SQL-derived gauges** when there is a single, cheaply-queryable system of record (Cloacina's `*_executions` and `compiled_data` tables fit).
-- **Use delta-counted gauges** when the gauged quantity is purely in-process and has no persistent record (`cloacina_ws_connections_active` is delta-counted because connections are in-memory; it's RAII-guarded so panics in the handler still decrement on `Drop`).
-
-The catalog flags which is which on each gauge row.
-
-## Component health: the `Degraded` state and persist-failure threshold
-
-Computation graphs publish a one-of indicator gauge — `cloacina_component_health{graph, component, state}` — set to `1` on the current health state and `0` on every other state, re-emitted every supervisor tick.
-
-The interesting state is **`degraded`**. The reactor downgrades to `Degraded` after **5 consecutive `persist_reactor_state` failures** (CLOACI-I-0108 / T-0590) and recovers to `healthy` on the next successful persist. The threshold is deliberate:
-
-- **`1` would flap** on every transient DB hiccup (a single failed write should not page on-call).
-- **`100` would mask a real outage** (by the time the threshold tripped, the reactor would have been silently dropping state for tens of seconds).
-- **`5`** matches the `MAX_RECOVERY_ATTEMPTS` constant used elsewhere for supervisor restart limits, so operators don't have to remember two different thresholds.
-
-The query operators wire into alerts is:
+`cloacina_component_health{graph, component, state}` is `1` on a
+component's current state and `0` on the others. A reactor goes to
+`degraded` after 5 failed writes of its state in a row
+(`PERSIST_FAILURE_DEGRADE_THRESHOLD` in
+`crates/cloacina/src/computation_graph/reactor.rs`) and back to `healthy`
+on the next write that succeeds. One failure is a passing database blip and
+should not page anyone; five in a row is a real fault.
 
 ```promql
 cloacina_component_health{component="reactor",state="degraded"} == 1
 ```
 
-This fires on the *gauge value*, not on a derivative, so it works the moment the supervisor re-emits — no rate-window dependency.
+The alert fires on the gauge's value, so it needs no rate window.
+`cloacina_reactor_persist_failures_total{graph, reactor, kind}` shows which
+write fails.
 
-The matching counter is `cloacina_reactor_persist_failures_total{graph, reactor, kind}`. Operators triaging a `Degraded` alert look at the counter to see *which* persist kind (cache, dirty-flag, sequence number, save) is failing — typically all four if the DAL is unreachable; only `save` if there's a write-contention issue.
+## Durations are summaries
 
-## Histogram bucket choices
+The server and the compiler install the Prometheus recorder with no bucket
+settings, so each duration metric is exported as a summary (quantiles over
+the recent window), not as a histogram with buckets. A summary cannot be
+added up across replicas: read its quantiles per replica.
 
-Cloacina histograms use Prometheus's default buckets (`0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10` seconds) on duration metrics. The choice was deliberate:
+## Metrics, logs and traces
 
-- **Sub-second tail matters** for graph-fire latency (10ms bucket below the typical 5-15ms fire duration); the default coverage gives operators useful p50/p95/p99 detail without per-metric tuning.
-- **Coarse buckets above 1s** are fine because Cloacina workloads that take >1s per task are typically blocked on I/O (DB queries, network) and the p99 vs p95 distinction at minute-scale isn't actionable — alert on the median instead.
+- **Metrics** answer how many, how fast, and whether it is healthy, over
+  long windows and at low cost. `/metrics` is always on. Who can read it is
+  in the [Security Model](../security-model/#metrics-and-health-posture).
+- **Logs** answer what happened to one request, task or firing. Each line
+  carries the request id, and a line written while a task runs carries the
+  tenant, workflow, execution, task and attempt. Logs are JSON when asked
+  for, rotated daily, and kept for `--log-retention-days` (default 14).
+  Task output is not stored: a task's prints go to the log of the process
+  that ran it. See [Find a Task's Logs](../../../how-to/service/find-a-tasks-logs/).
+- **Traces** answer where the time went across components. The OpenTelemetry
+  layer is on only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
 
-Custom buckets are easy to add per metric if a future workload shape requires them; defer that change until the workload's distribution actually justifies it.
+Start from a metric that fires, narrow it by its labels, then go to the logs
+of the request or task, and to traces when the slow part is not clear.
 
-## The three legs: metrics, logs, traces
+## What Cloacina does not ship
 
-Cloacina deliberately uses all three observability surfaces because each is good at exactly one thing:
-
-- **Metrics** answer "how many / how fast / is it healthy" at low cost over long windows. They aggregate cheaply, fan out into dashboards, and drive alerts. Cloacina's `/metrics` endpoint is the always-on, no-config observability floor.
-- **Structured logs** answer "what happened to *this specific* request / task / firing" with full context. Cloacina emits logs with `request_id` spans so the operator can pivot from a metric anomaly to the request that drove it. JSON-formatted, daily-rotated, retention controlled by `--log-retention-days` (CLOACI-I-0109).
-- **Traces** answer "what was the critical path" across the request → DAL → scheduler → executor chain. Cloacina ships an OpenTelemetry layer that activates only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set; no overhead when disabled. Spans cover the same boundaries that the `request_id_middleware` log spans do, so logs and traces share IDs.
-
-Task output is not stored. A task's `print` and `println!` go to the log of the process that ran it; the server keeps the task's last error and, for a failed Python task, its traceback. Each log line that an agent or the server writes while a task runs carries the tenant, workflow, run id, task and attempt, and the server can link each task in the web UI to your log stack. See [Find a Task's Logs](../../../how-to/service/find-a-tasks-logs/).
-
-When to reach for which:
-
-- **A metric is firing**: start in dashboards, narrow to the affected dimension via metric labels.
-- **You know the request / task / firing ID**: go straight to logs (filter by `request_id` or `task_id`).
-- **The slow path is somewhere in a multi-component flow** and you can't tell which: turn on traces and look at the longest span.
-
-The three legs share enough context (IDs, namespaces, label conventions) that pivoting between them is a label-filter change, not a context switch.
-
-## Trade-offs
-
-A few choices Cloacina explicitly made the opposite way from common defaults:
-
-- **`/metrics` is unauthenticated.** Per ADR-0005, the server's `/metrics` and `/health` probes are public — Prometheus scrapes them without credentials. The trade-off: metric values leak as observable side channels (you can tell from `cloacina_workflows_total` whether a tenant is active). The benefit: no credential management on the scraper path. Metric labels also hold names that tenants choose (graphs, reactors, accumulators, sources), and by default every client that can reach the API port — a tenant's agent included — can read them. For deployments where this is unacceptable, set `--metrics-bind` so `/metrics` is served only on a separate address (the main listener then answers 404 for it), and limit who can reach that address; the Helm chart does both with `metrics.enabled` and `metrics.networkPolicy`. Cloacina still does not authenticate the scrape.
-- **No built-in alert rules.** Cloacina ships metrics with bounded labels and stable names but does not ship a Prometheus alert-rule file. The rationale: alert thresholds depend on operator SLOs (a CG-fire p99 of 100ms is fine for batch use cases and a disaster for tick-by-tick trading); the metrics are uniform but the alerts can't be.
-- **No metric for "current backlog of pending workflows".** The `*_active_*` gauges count Running/Pending state; for true queue depth, operators wire their own gauge against `workflow_executions` directly. The avoidance is deliberate — a separate "pending only" gauge would double-count with `cloacina_active_workflows` and create a measurement-coupling bug. The task backlog does have gauges: `cloacina_waiting_tasks` and `cloacina_oldest_waiting_task_age_seconds` count the tasks that are ready and wait for capacity (a task with no free agent is counted for as long as it waits), and `cloacina_schedule_lag_seconds` says how late the most overdue cron schedule is. Alert on the last two.
+- **Alert rules.** The thresholds depend on your service levels: a graph
+  firing at 100 ms at p99 is fine for batch work and too slow for others.
+  The metrics are the same everywhere; the alerts cannot be.
+- **A gauge of pending executions.** For the backlog of tasks, alert on
+  `cloacina_oldest_waiting_task_age_seconds` (tasks that are ready and wait
+  for a slot) and on `cloacina_schedule_lag_seconds` (how late the most
+  overdue cron schedule is).
 
 ## See also
 
-- [Metrics Catalog](../../../reference/metrics-catalog/) — every metric, type, labels, meaning, PromQL examples.
-- [Performance Characteristics](../performance-characteristics/) — what numbers to expect from the gauges and histograms.
-- [Performance Tuning](../../../how-to/service/performance-tuning/) — using these metrics to drive tuning decisions.
-- [Workflows: Observability](../../../how-to/embed/observe-execution-state/) — workflow-author perspective on which metric matters when.
-- CLOACI-A-0005 — deployment-mode trust model (`/metrics` posture).
-- CLOACI-I-0099 — the initiative that defined the `cloacina_*` namespace.
-- CLOACI-I-0108 — SQL-derived gauges + persist-failure `Degraded` threshold.
-- CLOACI-I-0109 — compiler `/metrics` + `--log-retention-days`.
+- [Metrics Catalog](../../../reference/metrics-catalog/)
+- [Performance Tuning](../../../how-to/service/performance-tuning/)
+- [Observe Execution State](../../../how-to/embed/observe-execution-state/)
