@@ -598,6 +598,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- **A badly formed `CLOACINA_OIDC_MAP` rule stops the server at start**
+  (CLOACINA-T-1231). Before, the server skipped it and its identities got no
+  membership. A rule needs `<group|domain|sub>:<name>=<tenant>:<role>`; the
+  error quotes each rule that does not have this shape. Check the map before
+  the upgrade.
 - **Every Kubernetes agent pod rolls once, and the server needs two pod
   verbs** (CLOACINA-T-1145). The actuator now starts each agent with
   `CLOACINA_AGENT_ID` set to its pod's name, so the pod template of every

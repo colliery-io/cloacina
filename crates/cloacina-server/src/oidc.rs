@@ -242,6 +242,22 @@ impl MappingPolicy {
     /// with an unknown role would grant nothing, and to skip it would let a
     /// later rule win for the same identity (CLOACINA-T-1055).
     pub fn check(raw: &str) -> Result<(), String> {
+        // CLOACINA-T-1231: `parse` skips a clause it cannot read, and the
+        // identities of that rule would get no membership, with nothing to
+        // say why. Such a clause stops the start.
+        let malformed: Vec<String> = raw
+            .split(';')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .filter(|clause| !clause_is_well_formed(clause))
+            .map(|clause| format!("{clause:?}"))
+            .collect();
+        if !malformed.is_empty() {
+            return Err(format!(
+                "a rule is not <group|domain|sub>:<name>=<tenant>:<role>[:<max_priority>]: {}",
+                malformed.join(", ")
+            ));
+        }
         // CLOACINA-T-1123: a third field that is not a priority from 0 to 10
         // would drop the rule, and a later rule would win.
         let bad_limits: Vec<String> = raw
@@ -287,7 +303,7 @@ impl MappingPolicy {
     /// global principal, and `<max_priority>` (CLOACINA-T-1123) is the
     /// highest priority a matched login may set, 0 to 10. A `domain:` rule
     /// matches only an identity with `email_verified` true. Malformed clauses
-    /// are skipped. Example:
+    /// are skipped here; [`check`](Self::check) refuses them at start. Example:
     /// `group:acme-admins=acme:admin;group:acme-ops=acme:write:2;domain:acme.com=acme:write`.
     pub fn parse(raw: &str) -> MappingPolicy {
         let mut rules = Vec::new();
@@ -329,6 +345,20 @@ impl MappingPolicy {
     pub fn rules(&self) -> &[MappingRule] {
         &self.rules
     }
+}
+
+/// True when `clause` has the shape `parse` reads: a `group:`, `domain:` or
+/// `sub:` match with a name, `=`, and `<tenant>:<role>` (CLOACINA-T-1231).
+/// The role and the priority limit are checked on their own.
+fn clause_is_well_formed(clause: &str) -> bool {
+    let Some((matcher, grant)) = clause.split_once('=') else {
+        return false;
+    };
+    let name_ok = match matcher.trim().split_once(':') {
+        Some(("group" | "domain" | "sub", v)) => !v.trim().is_empty(),
+        _ => false,
+    };
+    name_ok && grant.trim().contains(':')
 }
 
 /// The third field of a rule: a priority from 0 to 10 (CLOACINA-T-1123).
@@ -843,6 +873,24 @@ mod tests {
         assert!(parse_scopes(None).contains(&"openid".to_string()));
         assert!(parse_scopes(Some("  ")).contains(&"groups".to_string()));
         assert_eq!(parse_scopes(Some("openid, email")), vec!["openid", "email"]);
+    }
+
+    /// CLOACINA-T-1231: a rule that does not parse stops the server at start,
+    /// and the error names it.
+    #[test]
+    fn check_refuses_a_rule_that_does_not_parse() {
+        for bad in [
+            "group:ops",
+            "ops=acme:write",
+            "team:ops=acme:write",
+            "group:ops=acme",
+            "group:=acme:write",
+            "group:a=acme:read;domain acme.com=acme:write",
+        ] {
+            let err = MappingPolicy::check(bad).unwrap_err();
+            let clause = bad.rsplit(';').next().unwrap();
+            assert!(err.contains(&format!("{clause:?}")), "{bad}: {err}");
+        }
     }
 
     /// CLOACINA-T-1055: a rule with a role a person may not hold stops the
