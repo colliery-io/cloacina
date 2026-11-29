@@ -5,9 +5,7 @@ sidebar:
   order: 10
 ---
 
-`cloaca.ComputationGraphBuilder(name, reactor=..., graph={...})` takes a `graph`
-keyword whose value is a **topology dictionary**: a map from node name to a node
-spec. This page is the reference for that dictionary's shape.
+`cloaca.ComputationGraphBuilder(name, reactor=..., graph={...})` takes the keyword argument `graph`. Its value is a **topology dictionary**: a map from a node name to a node spec. This page gives the shape of that dictionary.
 
 ## Shape
 
@@ -15,7 +13,7 @@ spec. This page is the reference for that dictionary's shape.
 graph = {
     "<node_name>": {
         "inputs": ["<accumulator_name>", ...],   # optional
-        # exactly one of the following (or neither, for a terminal node):
+        # one of the following (or neither, for a terminal node):
         "next": "<downstream_node>",              # linear edge
         "routes": {"<Variant>": "<node>", ...},   # conditional routing
     },
@@ -23,51 +21,44 @@ graph = {
 }
 ```
 
-Each key is a node name that must have a matching `@cloaca.node`-decorated
-function registered inside the builder's `with` block.
+Each key is a node name. In the `with` block of `ComputationGraphBuilder`, you must define a function with the same name and the `@cloaca.node` decorator.
 
 ## Node spec keys
 
 | Key | Type | Required | Meaning |
 |-----|------|----------|---------|
-| `inputs` | `list[str]` | No | Accumulator names this node reads as cache inputs. Each must be one of the reactor's `accumulators`. Omit for nodes fed only by upstream node outputs. |
-| `next` | `str` | No | Name of the single downstream node this node's output flows to. Mutually exclusive with `routes`. |
-| `routes` | `dict[str, str]` | No | Conditional routing: maps an output **variant name** to the downstream node for that variant. Mutually exclusive with `next`. |
+| `inputs` | `list[str]` | No | The accumulator names that the node reads as cache inputs. Each name must be in the `accumulators` of the reactor. Omit it for a node that gets data only from upstream nodes. |
+| `next` | `str` | No | The name of the one downstream node that gets the output of this node. Use `next` or `routes`, not both. |
+| `routes` | `dict[str, str]` | No | Conditional routing: a map from an output **variant name** to the downstream node for that variant. Use `routes` or `next`, not both. |
 
-A node spec with **neither** `next` nor `routes` is a **terminal node** — its
-output is collected into the graph result and not forwarded.
+If a node spec has both `routes` and `next`, `ComputationGraphBuilder` uses `routes` and ignores `next`.
+
+A node spec with **neither** `next` nor `routes` is a **terminal node**. The graph result collects its output, and no other node gets it.
 
 ## Routing nodes
 
-A node that declares `routes` must return a `(variant_name, value)` tuple: the
-`variant_name` (a `str`) selects which route fires, and `value` (a dict) is passed
-to that downstream node. For example, a node with
-`"routes": {"Trade": "signal_handler", "NoAction": "audit_logger"}` returns either
-`("Trade", {...})` or `("NoAction", {...})`.
+A node with `routes` must return a `(variant_name, value)` tuple. The `variant_name` (a `str`) selects the route. The downstream node of that route gets `value` (a dict). For example, a node with `"routes": {"Trade": "signal_handler", "NoAction": "audit_logger"}` returns `("Trade", {...})` or `("NoAction", {...})`. If a routing node returns a value that is not a tuple, the traversal fails.
 
-Non-routing nodes return their output value directly.
+A node without `routes` returns its output value directly.
 
 ## Node function arguments
 
-How a node's `@cloaca.node` function is called depends on its place in the graph:
+The graph calls each `@cloaca.node` function with positional arguments. The arguments depend on the place of the node in the graph:
 
-- **Entry nodes** (those with `inputs`) receive one argument **per declared input**,
-  in `inputs` order, named to match — e.g. `inputs: ["orderbook", "pricing"]` →
-  `def decision(orderbook, pricing):`. An input with no data yet is passed as
-  `None`.
-- **Downstream nodes** (reached via `next`/`routes`) receive a **single positional
-  argument**: the value the upstream node produced — for a routing edge, the dict
-  from the upstream's `(variant, value)` tuple. The parameter name is yours to
-  choose (it is positional); e.g. `def signal_handler(signal):`.
+- **Entry nodes** (nodes with `inputs`) get one argument **for each declared input**, in the order of `inputs`. For example, `inputs: ["orderbook", "pricing"]` gives `def decision(orderbook, pricing):`. If an input has no data yet, the argument is `None`.
+- **Downstream nodes** (reached through `next` or `routes`) get one argument for each upstream node that sent a value. For a routing edge, the argument is the value from the `(variant, value)` tuple of the upstream node. You choose the parameter name. For example, `def signal_handler(signal):`.
+- **Root nodes of a graph without a reactor** (no `inputs` and no upstream node) get one argument: the task context.
 
 ## Validation
 
-The builder validates the topology when the `with` block exits and raises if:
+`ComputationGraphBuilder` checks the topology when the `with` block exits. It raises an error in these conditions:
 
-- a node in the topology has no registered `@cloaca.node` function (or vice versa);
-- a `reactor` is provided and an `inputs` entry isn't one of the reactor's
-  `accumulators`;
-- no `reactor` is provided (trigger-less graph) but a node declares `inputs`.
+- A node in the topology has no `@cloaca.node` function (`AttributeError`).
+- A `@cloaca.node` function is not in the topology (`ValueError`).
+- You give a `reactor`, and an `inputs` entry is not in the `accumulators` of the reactor (`ValueError`).
+- You give no `reactor` (a graph without a trigger), and a node declares `inputs` (`ValueError`).
+
+The constructor also checks the shape of the dictionary. If a node spec is not a dict, or `inputs` is not a list, or `routes` is not a dict, it raises `TypeError`.
 
 ## Example
 
@@ -108,6 +99,6 @@ with cloaca.ComputationGraphBuilder(
 
 ## See also
 
-- [Python CG Decorator Surface](../../explanation/engine/python-cg-decorator-surface/) — the decorators these nodes use.
-- [Computation Graph (Rust reference)](../computation-graphs/) — the `graph = { ... }` macro this dict mirrors.
-- [Python · CG · Tutorial 09](../../tutorials/embed/10-computation-graph/) — a first concrete example.
+- [Python CG Decorator Surface](../../explanation/engine/python-cg-decorator-surface/): the decorators that these nodes use.
+- [Computation Graph (Rust reference)](../computation-graphs/): the `graph = { ... }` macro that this dictionary mirrors.
+- [Tutorial 10: Your First Computation Graph](../../tutorials/embed/10-computation-graph/): a first example.

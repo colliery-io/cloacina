@@ -5,12 +5,12 @@ sidebar:
   order: 8
 ---
 
-Cloacina provides five procedural attribute macros for authoring workflows and computation graphs. These macros generate trait implementations, registration code, and compile-time validation.
+Cloacina has five procedural attribute macros to write workflows and computation graphs. The macros generate trait implementations and registration code. They also check the declarations at compile time.
 
-- **`#[task]`**, **`#[workflow]`**, and **`#[trigger]`** define the workflow-authoring surface and are documented in full below.
-- **`#[computation_graph]`** and **`#[reactor]`** define the computation-graph authoring surface. They are summarized under [Computation-graph macros](#computation-graph-macros) and documented in full in the [Computation Graph Reference](../computation-graphs/).
+- **`#[task]`**, **`#[workflow]`** and **`#[trigger]`** declare workflows. This page gives their full reference.
+- **`#[computation_graph]`** and **`#[reactor]`** declare computation graphs. The section [Computation-graph macros](#computation-graph-macros) gives a summary. The [Computation Graph Reference](../computation-graphs/) gives the full reference.
 
-(The crate also ships accumulator and constructor attribute macros used to build computation-graph sources and WASM providers; those are covered in the [Computation Graph Reference](../computation-graphs/) and the constructor guides.)
+The crate also has the accumulator macros and the constructor macros. The accumulator macros declare graph sources. The constructor macros declare WASM providers. The [Computation Graph Reference](../computation-graphs/) and the constructor guides describe them.
 
 ```rust
 use cloacina::{task, workflow, Context, TaskError};
@@ -19,7 +19,7 @@ use serde_json::Value;
 
 ## #[task]
 
-Applied to an `async fn` to define a task with retry policies, dependency declarations, trigger rules, and lifecycle callbacks.
+Put `#[task]` on a function to declare a task. The attributes set the retry policy, the dependencies, the trigger rules and the callbacks.
 
 ### Syntax
 
@@ -49,33 +49,47 @@ pub async fn my_task(context: &mut Context<Value>) -> Result<(), TaskError> {
 
 ### Attributes
 
+An attribute that is not in this table is a compile error.
+
 | Attribute | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `id` | string literal | no | function name | Unique identifier for the task within its workflow. Used for dependency references. Optional since CLOACI-T-0732 — when omitted it defaults to the function name. |
-| `dependencies` | array of string literals | no | `[]` | List of task IDs that must complete before this task runs. |
-| `retry_attempts` | integer | no | `3` | Maximum number of retry attempts on failure. |
-| `retry_backoff` | string literal | no | `"exponential"` | Backoff strategy between retries. See [Backoff Strategies](#backoff-strategies). |
-| `retry_delay_ms` | integer | no | `1000` | Initial delay between retries in milliseconds. |
-| `retry_max_delay_ms` | integer | no | `30000` | Maximum delay between retries in milliseconds (caps exponential/linear growth). |
-| `retry_condition` | string literal | no | `"all"` | When to retry. See [Retry Conditions](#retry-conditions). |
-| `retry_jitter` | boolean | no | `true` | Whether to add random jitter to retry delays to avoid thundering herd. |
-| `timeout_seconds` | integer (> 0) | no | -- | The task's own time limit in seconds. When set it replaces the executor's limit for this task: `task_timeout` in process, the server default (`--fleet-task-timeout-s`) on an [execution-agent fleet](../../explanation/service/execution-agent-fleet/#time-limits-and-retries), where the server maximum caps it. An attempt that runs past the limit fails as a timeout. |
-| `pool` | string literal | no | `"default"` | The [agent pool](../../explanation/service/execution-agent-fleet/#agent-pools) the task runs in on an execution-agent fleet. A task with a pool runs only on an agent of that pool; a task with none runs only on the pool `default`. The name follows the pool name rule: lowercase letters, digits and `-`, a letter or digit at both ends, 40 characters at most. See [Pool and requests](#pool-and-requests). |
-| `cpu` | string literal | no | -- | CPU request, a Kubernetes quantity above zero: `"500m"`, `"4"`. The fleet places the task on an agent that has this much CPU free. |
-| `memory` | string literal | no | -- | Memory request, a Kubernetes quantity above zero: `"512Mi"`, `"32Gi"`. The fleet places the task on an agent that has this much memory free, and the agent stops the task when it uses more. |
-| `inline` | boolean | no | `false` | On an execution-agent fleet, run the task inside the agent process and not in a worker process of its own. For a task that is short, uses little memory and runs often. See [Inline tasks](#inline-tasks). |
-| `priority` | integer, 0 to 10 | no | the workflow's priority | The task's own priority. 0 is the highest, 10 the lowest. It orders the task among the waiting tasks of the same workflow priority. A value outside 0 to 10 is a compile error. See [Priority](../../explanation/priority/). |
-| `trigger_rules` | expression | no | `always` | Trigger rule expression controlling when the task should execute. See [Trigger Rules](#trigger-rules). |
-| `on_success` | expression (path) | no | -- | Async callback on success. Signature: `async fn(&str, &Context<Value>) -> Result<(), E>` |
-| `on_failure` | expression (path) | no | -- | Async callback on failure. Signature: `async fn(&str, &TaskError, &Context<Value>) -> Result<(), E>` |
-| `invokes` | call-expression | no | -- | Embed a computation graph as this task. Form: `invokes = computation_graph("name")`. The graph runs once per task invocation with the task's context as input; terminal-node outputs merge back into the context. See [Invoke a computation graph from a workflow task](../../how-to/embed/invoke-computation-graph-from-workflow/) for the full recipe. |
-| `post_invocation` | expression (path) | no | -- | Only valid alongside `invokes`. Async callback to run after the embedded graph completes, receives the merged output context. Signature: `async fn(&mut Context<Value>) -> Result<(), TaskError>` |
+| `id` | string literal | no | function name | The task ID in its workflow. Dependencies refer to this ID. |
+| `dependencies` | array of string literals | no | `[]` | The IDs of the tasks that must complete before this task runs. |
+| `retry_attempts` | integer | no | `3` | The maximum number of attempts. |
+| `retry_backoff` | string literal | no | `"exponential"` | The backoff strategy between retries. See [Backoff Strategies](#backoff-strategies). |
+| `retry_delay_ms` | integer | no | `1000` | The initial delay between retries, in milliseconds. |
+| `retry_max_delay_ms` | integer | no | `30000` | The maximum delay between retries, in milliseconds. |
+| `retry_condition` | string literal | no | `"all"` | The errors that cause a retry. See [Retry Conditions](#retry-conditions). |
+| `retry_jitter` | boolean | no | `true` | If `true`, each retry delay changes by a random factor from 0.75 to 1.25. |
+| `timeout_seconds` | integer (> 0) | no | -- | The time limit of the task, in seconds. It replaces the limit of the executor for this task. In process, that is `task_timeout`. On a [fleet of agents](../../explanation/service/execution-agent-fleet/#time-limits-and-retries), that is the server default (`--fleet-task-timeout-s`), and the server maximum caps the value. An attempt that runs past the limit fails as a timeout. `0` is a compile error. |
+| `pool` | string literal | no | `"default"` | The [agent pool](../../explanation/service/execution-agent-fleet/#agent-pools) of the task on a fleet. A task with a pool runs only on an agent of that pool. A task with no pool runs only on the pool `default`. The name rule: lowercase letters, digits and `-`, a letter or digit at each end, 40 characters at most. See [Pool and requests](#pool-and-requests). |
+| `cpu` | string literal | no | -- | The CPU request, a Kubernetes quantity above zero: `"500m"`, `"4"`. The fleet puts the task on an agent that has this much CPU free. |
+| `memory` | string literal | no | -- | The memory request, a Kubernetes quantity above zero: `"512Mi"`, `"32Gi"`. The fleet puts the task on an agent that has this much memory free. The agent stops the task if it uses more. |
+| `inline` | boolean | no | `false` | On a fleet, the agent runs the task in the agent process, not in a worker process. Use it for a short task that uses little memory and runs often. See [Inline tasks](#inline-tasks). |
+| `priority` | integer, 0 to 10 | no | the priority of the workflow | The priority of the task. 0 is the highest and 10 is the lowest. It sets the order of the task among the waiting tasks with the same workflow priority. A value outside 0 to 10 is a compile error. See [Priority](../../explanation/priority/). |
+| `trigger_rules` | expression | no | `always` | The trigger rule expression that controls when the task runs. See [Trigger Rules](#trigger-rules). |
+| `on_success` | expression (path) | no | -- | An async callback that runs after the task succeeds. Signature: `async fn(&str, &Context<Value>) -> Result<(), E>`. |
+| `on_failure` | expression (path) | no | -- | An async callback that runs after the task fails. Signature: `async fn(&str, &TaskError, &Context<Value>) -> Result<(), E>`. |
+| `invokes` | call expression | no | -- | Runs a trigger-less computation graph as part of this task. Form: `invokes = computation_graph("name")`. See [Invoke a computation graph from a workflow task](../../how-to/embed/invoke-computation-graph-from-workflow/). |
+| `post_invocation` | expression (path) | no | -- | An async callback that runs after the invoked graph completes. It gets the merged context. Signature: `async fn(&mut Context<Value>) -> Result<(), E>`. Without `invokes`, it is a compile error. |
+
+If a callback returns an error, the task writes the error to standard error with `eprintln!`. The callback error does not change the result of the task.
+
+The generated `execute` runs these steps in this order:
+
+1. It runs the task function.
+2. If the function fails, it calls `on_failure` and returns the error.
+3. If the task has `invokes`, it runs the graph with a copy of the context. It writes the output of each terminal node into the context under the name of that node.
+4. If the task has `post_invocation`, it calls the callback.
+5. It calls `on_success`.
+
+If the runtime has no graph with that name, or if the graph or `post_invocation` fails, the task calls `on_failure` and fails.
 
 ### Pool and requests
 
-`pool`, `cpu` and `memory` say where a task runs on an
-[execution-agent fleet](../../explanation/service/execution-agent-fleet/#how-a-task-is-placed)
-and how much room it needs there. All three are optional.
+`pool`, `cpu` and `memory` tell the
+[fleet of agents](../../explanation/service/execution-agent-fleet/#how-a-task-is-placed)
+where a task runs and how much room it needs. All three are optional.
 
 ```rust
 #[task(pool = "large", cpu = "4", memory = "32Gi")]
@@ -89,38 +103,44 @@ pub async fn summarize(context: &mut Context<Value>) -> Result<(), TaskError> {
 }
 ```
 
-- The values are checked when the macro runs. A pool name that breaks the name
-  rule, or a quantity that is not a Kubernetes quantity above zero (`"32GB"`,
-  `"0"`, `cpu = 4` with no quotes), is a compile error at the attribute.
-- A quantity uses the Kubernetes forms: a number with no suffix (`"4"`,
-  `"0.5"`), a decimal suffix (`m`, `k`, `M`, `G`, `T`) or a binary suffix
-  (`Ki`, `Mi`, `Gi`, `Ti`). CPU is counted in millicores and memory in bytes,
-  both rounded up.
-- **A request is used for placement.** The server counts the requests of the
-  tasks in flight on each agent and sends a task where its request still fits.
-- **A memory request is also the task's limit.** On an agent a task runs in a
-  worker process of its own. A task that asks for `2Gi` and uses more is
-  stopped by the agent and fails with `task exceeded its memory limit of 2Gi`;
-  the other tasks on the agent go on. Ask for what the task needs at its peak.
-  A CPU request caps nothing. See
+- The macro checks the values. These values are a compile error at the
+  attribute:
+  - a pool name that breaks the name rule
+  - a quantity that is not a Kubernetes quantity above zero, for example
+    `"32GB"`, `"0"` or `cpu = 4` with no quotes
+- A quantity is a number with no suffix (`"4"`, `"0.5"`), or a number with
+  a suffix. The decimal suffixes are `n`, `u`, `m`, `k`, `M`, `G`, `T`, `P`
+  and `E`. The binary suffixes are `Ki`, `Mi`, `Gi`, `Ti`, `Pi` and `Ei`.
+- The fleet counts CPU in millicores and memory in bytes. It rounds both up.
+- **The server uses a request for placement.** The server counts the
+  requests of the running tasks on each agent. It sends a task to an agent
+  where the request still fits.
+- **A memory request is also the limit of the task.** On an agent, a task
+  runs in its own worker process. If a task asks for `2Gi` and uses more,
+  the agent stops it. The task fails with
+  `task exceeded its memory limit of 2Gi`. The other tasks on the agent
+  continue. Ask for the peak memory of the task.
+- A CPU request is not a limit. See
   [worker processes and limits](../../explanation/service/execution-agent-fleet/#worker-processes-and-limits).
-- A task with no request counts as one slot's share of its agent: what the
-  agent offers to tasks divided by its max concurrency. That share is also its
-  memory limit.
-- When a package is published, a task that names a pool the tenant does not
-  have, or that requests more than one agent of its pool can hold, makes the
-  package fail with an error that names the task. See
+- A task with no request counts as the share of one slot of its agent. The
+  share is the capacity that the agent offers to tasks, divided by its
+  maximum concurrency. That share is also the memory limit of the task.
+- When you publish a package, the server checks each task. If a task names
+  a pool that the tenant does not have, the publish fails. If a task asks
+  for more than one agent of its pool can hold, the publish fails. The
+  error names the task. See
   [what a publish checks](../../explanation/service/execution-agent-fleet/#what-a-publish-checks).
-- The in-process executor does not read these attributes. They take effect
-  when tasks run on a fleet.
+- The in-process executor does not read these attributes. They apply only
+  when a fleet runs the tasks.
 
 ### Inline tasks
 
-On an execution-agent fleet a task runs in a worker process: a new one, which
-opens the package's library, or a
-[warm worker](../../explanation/service/execution-agent-fleet/#warm-workers)
-that has it open from a task of the same package version and tenant.
-`inline = true` makes the agent run the task inside the agent process.
+On a fleet of agents, a task runs in a worker process. This is a new
+process that opens the library of the package, or a
+[warm worker](../../explanation/service/execution-agent-fleet/#warm-workers).
+A warm worker has the library open from a task of the same package version
+and tenant. `inline = true` tells the agent to run the task in the agent
+process.
 
 ```rust
 #[task(inline = true)]
@@ -129,13 +149,16 @@ pub async fn stamp(context: &mut Context<Value>) -> Result<(), TaskError> {
 }
 ```
 
-- An inline task saves the start of a process and the load of the package for
-  each run: the agent loads a package one time and keeps it.
-- It has no memory limit and it is not stopped: at its time limit the agent
-  stops waiting for it, and a blocking body runs on. A crash in it takes the
-  agent down with the tasks on it.
-- Its `pool`, `cpu` and `memory` still count for placement.
-- The default is `false`: a task runs in a worker process unless it says
+- An inline task does not start a process or load the package for each
+  run. The agent loads a package one time and keeps it.
+- An inline task has no memory limit, and the agent does not stop it. At
+  the time limit, the agent stops its wait for the task. A blocking body
+  continues to run.
+- If an inline task crashes, the agent stops, and all tasks on the agent
+  stop with it.
+- The `pool`, `cpu` and `memory` of an inline task still count for
+  placement.
+- The default is `false`. A task runs in a worker process unless it sets
   `inline = true`.
 - The in-process executor does not read the attribute.
 
@@ -145,41 +168,43 @@ See [worker processes and limits](../../explanation/service/execution-agent-flee
 
 | Value | Behavior |
 |---|---|
-| `"fixed"` | Constant delay of `retry_delay_ms` between every attempt |
-| `"linear"` | Delay increases by `retry_delay_ms` each attempt (1x, 2x, 3x, ...) |
-| `"exponential"` | Delay doubles each attempt (base 2, multiplier 1.0), capped at `retry_max_delay_ms` |
+| `"fixed"` | The delay is `retry_delay_ms` before each retry. |
+| `"linear"` | The delay is `retry_delay_ms` multiplied by the attempt number (1x, 2x, 3x, ...). |
+| `"exponential"` | The delay doubles at each attempt (base 2, multiplier 1.0). |
 
-Any other `retry_backoff` string is **silently treated as
-`"exponential"`** — there is no compile error for a typo like
-`"expnential"`.
+`retry_max_delay_ms` caps the delay of each strategy.
+
+The macro treats any other `retry_backoff` string as `"exponential"`. A
+typo such as `"expnential"` is not a compile error.
 
 ### Retry Conditions
 
 | Value | Behavior |
 |---|---|
-| `"never"` | Never retry, regardless of error type |
-| `"all"` | Retry on all errors |
-| `"transient"` | Retry only on transient errors |
-| `"pattern1,pattern2"` | Retry only when the error message matches one of the comma-separated patterns |
+| `"never"` | The task does not retry. |
+| `"all"` | The task retries on all errors. |
+| `"transient"` | The task retries only on transient errors. |
+| `"pattern1,pattern2"` | The task retries only when the error message matches one of the patterns. |
 
-Any string other than the three keywords is parsed as a
-comma-separated error-pattern list — a typo like `"trnsient"` becomes
-a pattern matcher that matches nothing, not a compile error.
+The macro reads any other string as a list of error patterns, separated
+by commas. A typo such as `"trnsient"` becomes a pattern that matches
+nothing. It is not a compile error.
 
 ### Trigger Rules
 
-Trigger rules are compile-time expressions that control conditional task execution:
+A trigger rule is an expression that the macro reads at compile time. It
+controls if the task runs:
 
 | Expression | Description |
 |---|---|
-| `always` | Task always runs when dependencies are satisfied |
-| `task_success("task_id")` | Run only if the named task succeeded |
-| `task_failed("task_id")` | Run only if the named task failed |
-| `task_skipped("task_id")` | Run only if the named task was skipped |
-| `context_value("key", operator, value)` | Run based on a context value comparison |
-| `all(cond1, cond2, ...)` | Run when all conditions are true |
-| `any(cond1, cond2, ...)` | Run when any condition is true |
-| `none(cond1, cond2, ...)` | Run when no conditions are true |
+| `always` | The task runs when its dependencies are complete. |
+| `task_success("task_id")` | The task runs only if the named task succeeded. |
+| `task_failed("task_id")` | The task runs only if the named task failed. |
+| `task_skipped("task_id")` | The task runs only if the named task was skipped. |
+| `context_value("key", operator, value)` | The task runs if the comparison of a context value is true. |
+| `all(cond1, cond2, ...)` | The task runs when all conditions are true. |
+| `any(cond1, cond2, ...)` | The task runs when one or more conditions are true. |
+| `none(cond1, cond2, ...)` | The task runs when no condition is true. |
 
 **Context value operators:** `equals`, `not_equals`, `greater_than`, `less_than`, `contains`, `not_contains`, `exists`, `not_exists`
 
@@ -200,15 +225,18 @@ pub async fn cleanup(context: &mut Context<Value>) -> Result<(), TaskError> {
 
 ### Function Signature
 
-The task function must:
+The task function must obey these rules:
 
-1. Have a `context` parameter (or `_context`) of type `&mut Context<Value>`
-2. Return `Result<(), TaskError>` (or any error type convertible to `TaskError`)
-3. Be `async` (or synchronous -- both are supported)
+1. It has a context parameter of type `&mut Context<Value>`. The name of the parameter is `context`, `_context`, or a name that starts with `context`.
+2. It returns `Result<(), E>`. If the error is not a `TaskError`, the task converts it to `TaskError::ExecutionFailed` with its `Debug` text. The macro reads `Result<()>` with one type argument as `Result<(), TaskError>`.
+3. It is `async` or synchronous. The macro accepts both.
 
-An optional second parameter named `handle` or `task_handle` provides access to a `TaskHandle` for concurrency slot management. When the macro detects a parameter with one of these names, it sets `requires_handle() = true` on the generated `Task` trait implementation. The executor then creates a `TaskHandle` and injects it via task-local storage at runtime.
+The function can have a second parameter named `handle` or `task_handle`, of type `&mut TaskHandle`. A `TaskHandle` controls the concurrency slot of the task. If the macro finds a parameter with one of these names, the generated `Task` returns `true` from `requires_handle()`. The executor then makes a `TaskHandle` and gives it to the task at run time.
 
 ```rust
+use cloacina::TaskHandle;
+use std::time::Duration;
+
 #[task]
 pub async fn wait_for_file(
     context: &mut Context<Value>,
@@ -223,7 +251,7 @@ pub async fn wait_for_file(
         timestamp: chrono::Utc::now(),
     })?;
 
-    // File exists -- slot has been reclaimed, proceed with work
+    // The file exists, and the task has its slot again.
     Ok(())
 }
 ```
@@ -232,26 +260,27 @@ pub async fn wait_for_file(
 
 | Method | Signature | Description |
 |--------|-----------|-------------|
-| `defer_until` | `async fn(&mut self, condition: F, poll_interval: Duration) -> Result<(), ExecutorError>` | Release the concurrency slot, poll `condition` at `poll_interval`, reclaim when `true` |
-| `is_slot_held` | `fn(&self) -> bool` | Whether the handle currently holds a concurrency slot |
-| `task_execution_id` | `fn(&self) -> UniversalUuid` | The task execution ID for this invocation |
+| `defer_until` | `async fn(&mut self, condition: F, poll_interval: Duration) -> Result<(), ExecutorError>` | Releases the concurrency slot, polls `condition` at `poll_interval`, and claims the slot again when `condition` is `true`. |
+| `is_slot_held` | `fn(&self) -> bool` | Returns `true` if the handle holds a concurrency slot now. |
+| `task_execution_id` | `fn(&self) -> UniversalUuid` | Returns the task execution ID of this invocation. |
 
 See [Task Deferral Architecture](../../explanation/engine/task-deferral/) for the full lifecycle and [Tutorial 08](../../tutorials/embed/08-task-deferral/) for a walkthrough.
 
 ### Generated Code
 
-The macro generates:
+The macro generates these items:
 
-1. The original function (preserved for direct testing)
-2. A `{PascalCase}Task` struct implementing `cloacina_workflow::Task`
-3. A `{fn_name}_task()` constructor function
-4. Static methods: `dependency_task_ids()`, `code_fingerprint()`, `create_retry_policy()`, `trigger_rules()`
+1. The original function, without changes, so that you can test it directly.
+2. A `{PascalCase}Task` struct that implements `cloacina_workflow::Task`.
+3. A `{fn_name}_task()` function that returns a new struct.
+4. On the struct: `new()`, `with_dependencies()`, and the static methods `dependency_task_ids()` and `code_fingerprint()`.
+5. On the struct: the methods `create_retry_policy(&self)` and `trigger_rules(&self)`.
+
+The `#[task]` macro keeps a list of the task IDs of one crate build. If a second `#[task]` in the same build has the same ID, the macro gives a compile error.
 
 ### Task documentation (`what:` / `why:`)
 
-The task's doc-comment is a documentation surface. Line-leading, case-insensitive
-`what:` / `why:` markers route the following doc text into the task's `what` and
-`why` fields; with no markers the whole comment becomes `what` and `why` is empty.
+The doc comment of a task is its documentation. Put a `what:` or `why:` marker at the start of a line. The marker sends the next doc text to the `what` or `why` field of the task. The markers are not case-sensitive. If the comment has no markers, the full comment becomes `what`, and `why` is empty.
 
 ```rust
 #[task(id = "validate")]
@@ -262,16 +291,13 @@ pub async fn validate(context: &mut Context<Value>) -> Result<(), TaskError> {
 }
 ```
 
-The compiler parses these from source at build time (see
-`crates/cloacina-compiler/src/doc_parse.rs`), folds them into the package
-manifest, and they surface per-task on `WorkflowTaskNode` (`doc_what` /
-`doc_why`). Parsing is best-effort and degrades gracefully — it never fails the
-build, and an undocumented task simply contributes nothing. The same convention
-applies to Python `@task` docstrings.
+The compiler reads these fields from the source when it builds the package. The parser is `crates/cloacina-compiler/src/doc_parse.rs`. The compiler stores the fields with the build. Each task shows them on `WorkflowTaskNode` as `doc_what` and `doc_why`.
+
+The parser never fails the build. A task with no doc comment adds nothing. The same rules apply to the docstrings of Python `@task` functions.
 
 ### Logging from a task
 
-Use the `tracing` macros or the `log` crate in a task, embedded or packaged.
+Use the `tracing` macros or the `log` crate in a task. This works in an embedded workflow and in a packaged workflow.
 
 ```rust
 #[task(id = "load")]
@@ -281,21 +307,18 @@ pub async fn load(context: &mut Context<Value>) -> Result<(), TaskError> {
 }
 ```
 
-The process that runs the task writes the line with its own logger, inside the
-span of the attempt, so the line carries the ids of the task (tenant,
-workflow, run, task, attempt). In a packaged workflow, `cloacina::package!()`
-sends the package's `tracing` events and `log` records to that process: its
-filter decides by the level and target of each line. The fields of an event
-come after the message as `name=value`. Spans that the task opens itself
-(`#[instrument]`, `info_span!`) are not kept. A line from a thread or a tokio
-task that the task starts itself is written without the ids.
+The process that runs the task writes the line with its own logger, in the span of the attempt. Thus the line has the IDs of the task: tenant, workflow, run, task and attempt.
 
-`println!` and `eprintln!` go to the process's stdout and stderr, with no ids.
+In a packaged workflow, `cloacina::package!()` sends the `tracing` events and the `log` records of the package to that process. The filter of the process selects each line by its level and its target. The fields of an event come after the message, as `name=value`.
+
+The process does not keep the spans that the task opens itself, for example with `#[instrument]` or `info_span!`. If the task starts a thread or a tokio task, a line from it has no IDs.
+
+`println!` and `eprintln!` write to the standard output and the standard error of the process, with no IDs.
 See [Find a Task's Logs](../../how-to/service/find-a-tasks-logs/).
 
 ## #[workflow]
 
-Applied to a `pub mod` containing `#[task]` functions. Auto-discovers tasks, validates dependencies, and generates registration code.
+Put `#[workflow]` on a `pub mod` that contains `#[task]` functions. The macro finds the tasks, checks the dependencies and generates the registration code.
 
 ### Syntax
 
@@ -321,28 +344,34 @@ pub mod etl_pipeline {
 }
 ```
 
+The module must contain one or more `#[task]` functions or `constructor!(...)` nodes. Refer to the constructor guides for `constructor!(...)`.
+
 ### Attributes
+
+An attribute that is not in this table is a compile error.
 
 | Attribute | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `name` | string literal | yes | -- | Unique workflow identifier. Used for registration and execution. |
-| `description` | string literal | no | -- | Human-readable description of the workflow. |
-| `tenant` | string literal | no | `"public"` | Tenant identifier for multi-tenant deployments. |
-| `author` | string literal | no | -- | Author information. |
-| `triggers` | list of string literals | no | -- | Trigger names this workflow subscribes to; the reconciler binds each named trigger to this workflow at load. |
-| `priority` | integer, 0 to 10 | no | `5` | The workflow's priority. 0 is the highest, 10 the lowest. Waiting tasks of a workflow with a better priority are dispatched first. Every task of an execution takes it, unless the task declares its own. A value outside 0 to 10 is a compile error. See [Priority](../../explanation/priority/). |
-| `params` | param list | no | -- | Declared, typed execute-time inputs (see below). |
-| `secrets` | name list | no | -- | `secrets( name1, name2, ... )` — required encrypted inputs (CLOACI-I-0133). Each must be bound at execute time with `{"$secret": "secret-name"}`. A name that collides with a declared param is a compile error. |
+| `name` | string literal | yes | -- | The workflow name. Registration and execution use it. |
+| `description` | string literal | no | -- | A description of the workflow. |
+| `tenant` | string literal | no | `"public"` | The tenant of the workflow. |
+| `author` | string literal | no | -- | The author of the workflow. |
+| `triggers` | list of string literals | no | -- | The names of the triggers that this workflow subscribes to. At load, the reconciler binds each named trigger to this workflow. |
+| `priority` | integer, 0 to 10 | no | `5` | The priority of the workflow. 0 is the highest and 10 is the lowest. The server dispatches the waiting tasks of a workflow with a higher priority first. Each task of an execution gets this priority, unless the task sets its own. A value outside 0 to 10 is a compile error. See [Priority](../../explanation/priority/). |
+| `params` | param list | no | -- | The typed inputs of an execution. See [Declared params](#declared-params). |
+| `secrets` | name list | no | -- | `secrets( name1, name2, ... )`: the required encrypted inputs. Bind each one at execute time with `{"$secret": "secret-name"}`. A name given two times is a compile error. A name that is also a param name is a compile error. |
 
 ### Declared params
 
-`params( name: Type [= default], … )` declares the workflow's injectable inputs.
-Each becomes a JSON-Schema-typed `InputSlot` (derived via `schemars`) exposed on
-the workflow's `declared_params` and rendered as a typed form in the web UI's
-Run-workflow dialog. A bare `name: Type` is **required**; `name: Type = expr`
-makes it **optional** with that default. At runtime declared params are a
-pass-through (validation happens at the execute API), so trigger/cron-fired
-workflows commonly declare all-defaulted params.
+`params( name: Type [= default], … )` declares the inputs that a caller can inject into the workflow.
+Each param becomes an `InputSlot` with a JSON Schema type, from `schemars`.
+The workflow shows the slots in `declared_params`. The web UI shows them as a typed form in the Run-workflow dialog.
+
+- A bare `name: Type` is a **required** param.
+- `name: Type = expr` is **optional**, with that default.
+- A param name given two times is a compile error.
+
+At run time, the declared params do nothing. The execute API checks them. Thus a workflow that a trigger or a cron schedule fires usually gives a default to each param.
 
 ```rust
 #[workflow(
@@ -356,39 +385,48 @@ workflows commonly declare all-defaulted params.
 mod etl_pipeline { /* … */ }
 ```
 
-The Python equivalent is `@cloaca.workflow_params(source_id=str, batch_size=(int, 500))`
-on the workflow's entry task. See
+In Python, use `@cloaca.workflow_params(source_id=str, batch_size=(int, 500))`
+on the entry task of the workflow. See
 [Declare workflow inputs](../../how-to/embed/declare-workflow-inputs/).
 
 ### Delivery Modes
 
-The `#[workflow]` macro generates different code depending on compilation features:
+The `#[workflow]` macro generates different code for each build mode:
 
 | Mode | Feature Flag | Behavior |
 |---|---|---|
-| **Embedded** | (default) | Emits `inventory::submit!` entries for the workflow + each task. `cloacina::Runtime::seed_from_inventory()` walks those entries at startup and populates the runtime registry. (Pre-I-0096 docs may reference `#[ctor]`; that path is gone — no `ctor` dependency is required.) |
-| **Packaged** | `packaged` feature on `cloacina-workflow` (injected by the compiler) | Generates FFI exports for `.cloacina` packages. Pair with the [`cloacina_workflow_plugin::package!()`](../package-shell-macro/) shell at the cdylib crate root. The workflow is loaded dynamically at runtime by the reconciler. |
+| **Embedded** | (default) | The macro emits `inventory::submit!` entries for the workflow and each task. At startup, `cloacina::Runtime::seed_from_inventory()` reads those entries and fills the runtime registry. No `ctor` dependency is necessary. |
+| **Packaged** | the `packaged` feature of the package crate. The compiler adds this feature to the `Cargo.toml` of the package. | The macro emits the code for a `.cloacina` package. Put the [`cloacina_workflow_plugin::package!()`](../package-shell-macro/) shell at the root of the library crate. At run time, the reconciler loads the workflow. |
 
 ### Compile-Time Validation
 
-The workflow macro performs these validations at compile time:
+The workflow macro does these checks at compile time:
 
-- **Duplicate task IDs**: Two tasks with the same `id` in the same workflow produce a compile error
-- **Cycle detection**: Circular dependencies (e.g., A depends on B, B depends on A) produce a compile error
-- **Similar name suggestions**: If a dependency references a non-existent task, the compiler suggests similar task names
+- **Missing dependencies**: A dependency on a task ID that is not in the workflow is a compile error. The error suggests similar task names.
+- **Cycle detection**: A circular dependency (for example, A depends on B and B depends on A) is a compile error.
+- **Node ID conflicts**: A `constructor!(id = ...)` node with the same ID as another node is a compile error.
 
 ## #[trigger]
 
-Applied to an `async fn` to define a trigger that fires a workflow on a schedule or condition. Two modes are available: custom poll triggers and cron triggers.
+Put `#[trigger]` on a function to declare a trigger. A trigger fires a workflow on a schedule or on a condition. There are two modes: custom poll triggers and cron triggers.
 
 ### Custom Poll Trigger
 
-The function body contains the poll logic. Called at `poll_interval` frequency. In the daemon and in embedded use it runs in the process that loaded the package; on a server it runs on an agent of the package's tenant, which answers fire or skip (see [Poll triggers on agents](../../explanation/service/execution-agent-fleet/#poll-triggers-on-agents), CLOACINA-T-1077). There each poll runs in a worker process of the agent (CLOACINA-T-1143): a static of the package lives as long as that worker, which is kept warm between polls of the same build for at most `--warm-worker-idle-seconds` (default 60).
+The function body is the poll code. The trigger calls it at each `poll_interval`.
+
+- In the daemon and in embedded use, the poll runs in the process that loaded the package.
+- On a server, the poll runs on an agent of the tenant of the package. The agent answers fire or skip. See [Poll triggers on agents](../../explanation/service/execution-agent-fleet/#poll-triggers-on-agents).
+- On an agent, each poll runs in a worker process. A static of the package lives as long as that worker.
+- The agent keeps the worker warm between polls of the same build. The agent flag `--warm-worker-idle-seconds` sets the maximum idle time. The default is 60.
 
 ```rust
+use cloacina::{trigger, Context, TriggerError, TriggerResult};
+
 #[trigger(on = "inbox_processor", poll_interval = "5s")]
 pub async fn check_inbox() -> Result<TriggerResult, TriggerError> {
     if has_new_messages().await? {
+        let mut context = Context::new();
+        context.insert("source", serde_json::json!("inbox")).ok();
         Ok(TriggerResult::Fire(Some(context)))
     } else {
         Ok(TriggerResult::Skip)
@@ -398,7 +436,7 @@ pub async fn check_inbox() -> Result<TriggerResult, TriggerError> {
 
 ### Cron Trigger
 
-The cron expression provides the schedule. The function body is ignored (consumed by the macro).
+The cron expression gives the schedule. The macro uses the function name and ignores the function body.
 
 ```rust
 #[trigger(on = "daily_report", cron = "0 2 * * *", timezone = "America/New_York")]
@@ -409,20 +447,20 @@ pub async fn nightly_report() {}
 
 | Attribute | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `on` | string literal | yes | -- | Name of the workflow to trigger. |
-| `poll_interval` | string literal | exactly one of `poll_interval` / `cron` | -- | Poll frequency. Format: `100ms`, `5s`, `2m`, `1h`. |
-| `cron` | string literal | exactly one of `poll_interval` / `cron` | -- | Cron expression (5-7 fields: minute hour day month weekday, optional year and seconds). Validated at compile time. |
-| `timezone` | string literal | no | `"UTC"` | IANA timezone for cron evaluation (e.g., `"America/New_York"`). Only applies to cron triggers. A packaged cron trigger registers its schedule in this timezone. |
-| `catchup` | string literal | no | not declared | Catch-up policy of the cron schedule: `"skip"` or `"run_all"`. Cron triggers only; another value, or `catchup` with `poll_interval`, is a compile error. When it is not declared, a new schedule gets `skip` and an existing schedule keeps its policy. See [missed fire times](../../explanation/engine/cron-scheduling/#missed-execution-handling). |
-| `max_active_runs` | integer literal | no | not declared | The most runs of the cron schedule that may be active at once, 1 or more. At the limit the scheduler starts no new run and leaves the schedule due. Cron triggers only; `0`, or `max_active_runs` with `poll_interval`, is a compile error. When it is not declared, a `run_all` schedule runs one fire time at a time and a `skip` schedule has no limit. See [a limit on active runs](../../explanation/engine/cron-scheduling/#a-limit-on-active-runs). |
-| `allow_concurrent` | boolean | no | `false` | Whether multiple trigger firings can overlap. |
-| `name` | string literal | no | function name | Override the trigger name (used for registration and schedule records). |
+| `on` | string literal | yes | -- | The name of the workflow that the trigger fires. |
+| `poll_interval` | string literal | exactly one of `poll_interval` / `cron` | -- | The poll interval. Format: `100ms`, `5s`, `2m`, `1h`. |
+| `cron` | string literal | exactly one of `poll_interval` / `cron` | -- | The cron expression: 5 to 7 fields (minute hour day month weekday, then an optional year and seconds). The macro checks it at compile time. |
+| `timezone` | string literal | no | `"UTC"` | The IANA timezone of the cron expression, for example `"America/New_York"`. It applies only to cron triggers. A packaged cron trigger registers its schedule in this timezone. |
+| `catchup` | string literal | no | not declared | The catch-up policy of the cron schedule: `"skip"` or `"run_all"`. Another value is a compile error. `catchup` with `poll_interval` is a compile error. If it is not declared, a new schedule gets `skip`, and an existing schedule keeps its policy. See [missed fire times](../../explanation/engine/cron-scheduling/#missed-execution-handling). |
+| `max_active_runs` | integer literal | no | not declared | The maximum number of active runs of the cron schedule, 1 or more. At the limit, the scheduler starts no new run, and the schedule stays due. `0` is a compile error. `max_active_runs` with `poll_interval` is a compile error. If it is not declared, a `run_all` schedule runs one fire time at a time, and a `skip` schedule has no limit. See [a limit on active runs](../../explanation/engine/cron-scheduling/#a-limit-on-active-runs). |
+| `allow_concurrent` | boolean | no | `false` | If `true`, two or more firings can run at the same time. |
+| `name` | string literal | no | function name | The trigger name. Registration and schedule records use it. |
 
-These eight keys are the whole surface — an unknown key is a compile
-error listing the valid set (`on, poll_interval, cron, timezone, catchup,
-max_active_runs, allow_concurrent, name`).
+The macro accepts only these eight keys. An unknown key is a compile
+error. The error lists the valid keys (`on, poll_interval, cron, timezone,
+catchup, max_active_runs, allow_concurrent, name`).
 
-A schedule that must run each missed hour, oldest first, four at a time:
+This schedule runs each missed hour, oldest first, four at a time:
 
 ```rust
 #[trigger(
@@ -436,12 +474,13 @@ fn hourly_table() {}
 
 **Validation rules:**
 
-- `on` is required; exactly one of `poll_interval` or `cron` must be specified (both or neither is a compile error).
-- Cron expressions must have 5-7 fields with valid characters (`0-9`, `,`, `-`, `*`, `/`).
-- Poll interval must use a recognized unit suffix (`ms`, `s`, `m`, `h`).
+- Always set `on`.
+- Set exactly one of `poll_interval` or `cron`. Both, or neither, is a compile error.
+- A cron expression must have 5 to 7 fields. Each field can contain only `0-9`, `,`, `-`, `*` and `/`.
+- A poll interval must have one of the unit suffixes `ms`, `s`, `m` or `h`.
 
-There is no macro attribute for binding a workflow to a **reactor** —
-that is a runtime subscription made via
+No macro attribute binds a workflow to a **reactor**. A reactor
+subscription is a run-time call:
 `runner.subscribe_workflow_to_reactor(reactor, workflow, tenant, predicate)`.
 See [Subscribe a workflow to a reactor](../../how-to/embed/subscribe-workflow-to-reactor/).
 
@@ -456,74 +495,78 @@ See [Subscribe a workflow to a reactor](../../how-to/embed/subscribe-workflow-to
 
 ## Computation-graph macros
 
-Two further attribute macros author Cloacina's **computation graphs**
-— the event-driven primitive that fires node DAGs when upstream data
-arrives. They are represented here for completeness; their attributes,
-generated code, and delivery-mode behavior are documented in full in the
-[Computation Graph Reference](../computation-graphs/).
+Two more attribute macros declare Cloacina **computation graphs**. A
+graph runs a DAG of nodes when new data arrives from upstream. This
+section gives a summary. The
+[Computation Graph Reference](../computation-graphs/) gives the
+attributes, the generated code and the behavior in each build mode.
 
 | Macro | Applied to | Purpose |
 |---|---|---|
-| `#[reactor]` | a unit struct | Declares a named firing primitive: the accumulator sources it consumes plus a `criteria = when_any(...) \| when_all(...)` firing rule. Graphs bind to it by string name. |
-| `#[computation_graph]` | a `mod` of async node functions | Compiles the module's node functions into a single async graph function, declares its topology, and subscribes it to a reactor via `trigger = reactor("name")`. |
+| `#[reactor]` | a unit struct | Declares a named reactor: the accumulator sources that it reads and a `criteria = when_any(...) \| when_all(...)` firing rule. A graph binds to it by its name. |
+| `#[computation_graph]` | a `mod` of async node functions | Compiles the node functions of the module into one async graph function. It declares the topology. With `trigger = reactor("name")`, it subscribes the graph to a reactor. |
 
-A workflow task can embed a trigger-less computation graph with the
-`#[task]` `invokes = computation_graph("name")` attribute — see that
-section above. For the full macro syntax, the accumulator source macros
-(`#[passthrough_accumulator]`, `#[stream_accumulator]`,
-`#[batch_accumulator]`, `#[polling_accumulator]`,
-`#[state_accumulator]`), node-function rules, and runtime types, see
-the [Computation Graph Reference](../computation-graphs/).
+A workflow task can run a trigger-less computation graph with the
+`#[task]` attribute `invokes = computation_graph("name")`. See the
+[`#[task]` attributes](#attributes) above. The
+[Computation Graph Reference](../computation-graphs/) gives these items:
+
+- the full macro syntax
+- the accumulator macros: `#[passthrough_accumulator]`,
+  `#[stream_accumulator]`, `#[batch_accumulator]`,
+  `#[polling_accumulator]` and `#[state_accumulator]`
+- the rules for node functions
+- the runtime types
 
 ## Code Fingerprinting
 
-Every `#[task]` function has a code fingerprint -- a 16-character hexadecimal hash computed at compile time. The fingerprint is used to detect when a task's implementation has changed.
+Each `#[task]` function has a code fingerprint. The fingerprint is a 16-character hexadecimal hash that the macro calculates at compile time. It shows when the code of a task changes.
 
 ### What Is Hashed
 
 The fingerprint includes:
 
-1. **Function parameter types** (excluding parameter names)
+1. **Function parameters**: each typed parameter, with its name and its type
 2. **Return type**
-3. **Function body** (the complete token stream of the block)
-4. **Async-ness** (whether the function is `async`)
+3. **Function body**: the full token stream of the block
+4. **Async mark**: if the function is `async` or not
 
 ### What Is NOT Hashed
 
 - The function name
-- Attributes (retry policy, dependencies, etc.)
-- Comments and whitespace (after tokenization)
+- The attributes, for example the retry policy, the dependencies and the doc comments
+- Comments and whitespace in the body
 - Items outside the function body
 
 ### When Fingerprints Change
 
-A new fingerprint is generated when:
+The fingerprint changes when:
 
-- The function body changes (any logic change)
-- The function signature changes (parameter types or return type)
-- The function changes from sync to async or vice versa
+- The function body changes
+- The function signature changes: a parameter name, a parameter type or the return type
+- The function changes from sync to async, or from async to sync
 
-A fingerprint does NOT change when:
+The fingerprint does NOT change when:
 
-- Only the task attributes change (e.g., updating `retry_attempts`)
+- Only the task attributes change, for example `retry_attempts`
 - Only the function name changes
-- Only comments change
+- Only the comments change
 
 ### Usage
 
-Fingerprints are available via the generated struct:
+The generated struct gives the fingerprint:
 
 ```rust
 // Static method
 let fp = MyTaskTask::code_fingerprint();
 
-// Via Task trait
+// Through the Task trait
 let task = my_task_task();
 let fp = task.code_fingerprint(); // Returns Option<String>
 ```
 
 ## See Also
 
-- [Cron Scheduling Architecture](../../explanation/engine/cron-scheduling/) -- how cron triggers are evaluated
-- [Errors Reference](../errors/) -- `TaskError`, `TriggerError` variants
-- [cloacina-testing API](../testing-crate/) -- testing tasks without a database
+- [Cron Scheduling Architecture](../../explanation/engine/cron-scheduling/): how the scheduler reads cron triggers
+- [Errors Reference](../errors/): the `TaskError` and `TriggerError` variants
+- [cloacina-testing API](../testing-crate/): how to test tasks without a database

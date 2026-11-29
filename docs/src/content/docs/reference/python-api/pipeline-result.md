@@ -1,45 +1,46 @@
 ---
 title: "WorkflowResult"
-description: "The result object returned by DefaultRunner.execute()"
+description: "The result object that DefaultRunner.execute() returns"
 sidebar:
   order: 80
 ---
 
-`DefaultRunner.execute()` returns a `WorkflowResult` — the outcome of one
-workflow execution. There is no `PipelineResult` class in `cloaca`; the class
-is named `WorkflowResult` (`crates/cloacina-python/src/bindings/runner.rs`,
+`DefaultRunner.execute()` returns a `WorkflowResult`: the outcome of one
+execution. The class name is `WorkflowResult`. The `cloaca` package has no
+`PipelineResult` class (`crates/cloacina-python/src/bindings/runner.rs`,
 `#[pyclass(name = "WorkflowResult")]`).
 
-`WorkflowResult` is **wheel-only**: it exists in the pip-installed `cloaca`
-package alongside `DefaultRunner`, and is not part of the authoring surface
-available inside packaged workflows (where the server is the runner).
+`WorkflowResult` is only in the pip-installed `cloaca` wheel, with
+`DefaultRunner`. A packaged workflow cannot use it, because there the server
+is the runner.
 
 ## Properties
 
-All properties are read-only.
+You can only read the properties. You cannot set them.
 
 | Property | Type | Meaning |
 |----------|------|---------|
-| `status` | `str` | Final execution status (see values below) |
-| `start_time` | `str` | Execution start, RFC 3339 timestamp string |
-| `end_time` | `str` or `None` | Execution end, RFC 3339 timestamp string; `None` if not recorded |
-| `final_context` | `Context` | The context after execution finished |
-| `error_message` | `str` or `None` | Failure message when the workflow did not complete; `None` on success |
+| `status` | `str` | The last status of the execution (see the values below) |
+| `start_time` | `str` | The start of the execution, as an RFC 3339 timestamp string |
+| `end_time` | `str` or `None` | The end of the execution, as an RFC 3339 timestamp string; `None` if the engine did not record it |
+| `final_context` | `Context` | The context at the end of the execution |
+| `error_message` | `str` or `None` | The failure message if the workflow did not complete; `None` on success |
 
-Timestamps are strings, not `datetime` objects — parse with
-`datetime.fromisoformat()` if you need arithmetic. There is no `duration`,
-`workflow_name`, or `execution_id` property.
+The timestamps are strings, not `datetime` objects. To calculate with them,
+parse them with `datetime.fromisoformat()`. The class has no `duration`,
+`workflow_name` or `execution_id` property.
+
+`repr(result)` gives `WorkflowResult(status=<status>, error=<message or None>)`.
 
 ## Status values
 
-`status` is the string form of the engine's workflow status enum
-(`crates/cloacina/src/executor/workflow_executor.rs`, `WorkflowStatus`):
+`status` is the name of a value of the engine's `WorkflowStatus` enum
+(`crates/cloacina/src/executor/workflow_executor.rs`):
 
-- `"Completed"` — all tasks finished successfully
-- `"Failed"` — the workflow failed
-- `"Pending"`, `"Running"`, `"Cancelled"`, `"Paused"` — the remaining enum
-  states; a synchronous `execute()` call normally returns only a terminal
-  status
+- `"Completed"`: all tasks completed.
+- `"Failed"`: the workflow failed.
+- `"Pending"`, `"Running"`, `"Cancelled"`, `"Paused"`: the other values of the
+  enum.
 
 ## Usage
 
@@ -47,7 +48,7 @@ Timestamps are strings, not `datetime` objects — parse with
 import cloaca
 from datetime import datetime
 
-runner = cloaca.DefaultRunner("sqlite:///:memory:")
+runner = cloaca.DefaultRunner("sqlite://:memory:")
 result = runner.execute("my_workflow", cloaca.Context({"input": 42}))
 
 print(result)  # WorkflowResult(status=Completed, error=None)
@@ -58,17 +59,17 @@ if result.status == "Completed":
 else:
     print(f"Workflow failed: {result.error_message}")
 
-# Timing (timestamps are RFC 3339 strings)
+# Timing (the timestamps are RFC 3339 strings)
 started = datetime.fromisoformat(result.start_time)
 if result.end_time is not None:
     finished = datetime.fromisoformat(result.end_time)
     print(f"Took {(finished - started).total_seconds():.2f}s")
 ```
 
-## Accessing the final context
+## Read the final context
 
-`final_context` is a regular [`Context`](../context/)
-— use `get()`, `to_dict()`, and the dictionary-style operations:
+`final_context` is a usual [`Context`](../context/). Use `get()`,
+`to_dict()` and the dictionary operations on it:
 
 ```python
 final = result.final_context
@@ -77,13 +78,12 @@ records = final.get("records_processed", 0)
 everything = final.to_dict()
 ```
 
-## Failure inspection
+## Examine a failure
 
-When `status` is not `"Completed"`, `error_message` carries the engine's
-failure message. Task-level detail (which task failed and why) lives in the
-execution records in the database, not on the result object; anything a task
-wrote into the context before the failure is still visible in
-`final_context`.
+If `status` is not `"Completed"`, `error_message` holds the failure message
+of the engine. The result object does not tell which task failed or why. The
+execution records in the database hold that data. `final_context` still holds
+the values that the tasks wrote before the failure.
 
 ```python
 if result.status == "Failed":
@@ -93,6 +93,6 @@ if result.status == "Failed":
 
 ## See Also
 
-- **[DefaultRunner](../runner/)** — `execute()` returns this object
-- **[Context](../context/)** — the type of `final_context`
-- **[Exceptions](../exceptions/)** — task failures are results, binding errors are exceptions
+- **[DefaultRunner](../runner/)**: `execute()` returns this object
+- **[Context](../context/)**: the type of `final_context`
+- **[Exceptions](../exceptions/)**: a task failure is a result; a binding error is an exception

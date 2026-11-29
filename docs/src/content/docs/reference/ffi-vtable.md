@@ -5,20 +5,24 @@ sidebar:
   order: 31
 ---
 
-Cloacina plugins (`.cloacina` packages) export a fixed FFI vtable that
-the host calls by **positional index**. The vtable is declared by the
-`CloacinaPlugin` trait in `crates/cloacina-workflow-plugin/src/lib.rs`
-and is dispatched at runtime by fidius — the plugin framework Cloacina
-uses to load shared libraries and call into them by index (published on
-crates.io as the `fidius` / `fidius-core` / `fidius-host` family). The
-host-side fidius API is provided by the `fidius-host` crate; the
-plugin-side helpers come from `fidius-core`. The fidius crates are the
-ABI authority: the descriptor layout (`PluginDescriptor` /
-`PluginRegistry`, the `FIDIUS\0\0` magic, the FNV-1a `interface_hash`
-drift detector) is defined there, and the wire format is **bincode**.
+A Rust package (a `.cloacina` archive) exports a fixed foreign function
+interface (FFI) vtable. The host calls each method by its **position
+index**. The `CloacinaPlugin` trait in
+`crates/cloacina-workflow-plugin/src/lib.rs` declares the vtable.
 
-The canonical method indices are exported as constants from
-`cloacina-workflow-plugin`:
+fidius dispatches the calls at run time. fidius is the plugin framework
+that Cloacina uses to load shared libraries and to call them by index. It
+is on crates.io as the crates `fidius`, `fidius-core` and `fidius-host`.
+The host side uses `fidius-host`. The plugin side uses `fidius-core`.
+
+The fidius crates own the application binary interface (ABI):
+
+- the descriptor layout (`PluginDescriptor` and `PluginRegistry`)
+- the descriptor magic bytes `FIDIUS\0\0`
+- the FNV-1a `interface_hash` of the trait shape
+- the wire format, which is **bincode**
+
+`cloacina-workflow-plugin` exports the method indices as constants:
 
 ```rust
 pub const METHOD_GET_TASK_METADATA: usize = 0;
@@ -34,11 +38,10 @@ pub const METHOD_GET_INPUT_INTERFACE: usize = 9;
 pub const METHOD_GET_CONSTRUCTOR_METADATA: usize = 10;
 ```
 
-Both the trait declaration and the constants live in the same file, so
-any reorder or addition forces a re-numbering in the same diff. The
-host re-exports these constants from
-`cloacina::computation_graph::packaging_bridge` so existing call sites
-don't have to change their import path.
+The trait and the constants are in the same file. Thus a change to the
+method order and a change to the constants go in the same diff.
+`cloacina::computation_graph::packaging_bridge` re-exports all the
+constants except `METHOD_GET_INPUT_INTERFACE`.
 
 ## Method Index 0 — `get_task_metadata`
 
@@ -48,49 +51,73 @@ don't have to change their import path.
 | Wire output | `Result<PackageTasksMetadata, PluginError>` |
 | Optional since | — (always present) |
 
-Returns the package's full task catalog — for each task, its namespace,
-dependency list, description, and source location. The reconciler calls
-this at load time (step 6 of the [reconciler pipeline](../../explanation/service/reconciler-pipeline/)) to register a `DynamicLibraryTask` constructor in the host
-`Runtime` per declared task.
+This method returns the task catalog of the package. For each task, the
+catalog gives its namespace, its dependencies, its description and its
+source location. The reconciler calls this method at load time, in step 6
+of the [reconciler pipeline](../../explanation/service/reconciler-pipeline/).
+For each task, it registers a `DynamicLibraryTask` constructor in the host
+`Runtime`.
 
-Each `TaskMetadataEntry` carries, in this order (the wire is positional):
-`index`, `id`, `namespaced_id_template`, `dependencies`, `description`,
-`source_location`, `trigger_rules` (JSON), `requires_handle`,
-`retry_policy` (JSON of the task's `RetryPolicy`; empty means the default
-policy), `timeout_seconds` (`Option<u64>`, the task's own time limit),
-`pool` (`Option<String>`, the task's agent pool), `cpu` and `memory`
-(`Option<String>`, the task's requests as Kubernetes quantities) and `inline`
-(`bool`).
-`retry_policy` and `timeout_seconds` were added under interface version 8
-(CLOACINA-T-1014): the host's `DynamicLibraryTask` answers `retry_policy()`
-and `timeout()` from them, so a packaged task's `retry_attempts`,
-`retry_condition` and `timeout_seconds` apply on the server.
-`pool`, `cpu`, `memory` and `inline` were added at the end under the same
-version 8 (CLOACINA-T-1027): the host's `DynamicLibraryTask` answers
-`placement()` from them, so a packaged task's pool and requests reach the
-fleet's placement.
+`PackageTasksMetadata` has these fields: `workflow_name`, `package_name`,
+`package_description`, `package_author`, `workflow_fingerprint`,
+`graph_data_json`, `tasks` and `triggers`.
+
+The wire format is positional. Each `TaskMetadataEntry` has these fields,
+in this order:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `index` | `u32` | The index of the task in the workflow. |
+| `id` | `String` | The local task ID. |
+| `namespaced_id_template` | `String` | The template of the namespaced ID. |
+| `dependencies` | `Vec<String>` | The local IDs of the upstream tasks. |
+| `description` | `String` | The task description. |
+| `source_location` | `String` | The source file location. |
+| `trigger_rules` | `String` | The trigger rules, as JSON. The default is `{"type":"Always"}`. |
+| `requires_handle` | `bool` | `true` if the task takes a `TaskHandle`. |
+| `retry_policy` | `String` | The `RetryPolicy` of the task, as JSON. An empty string means the default policy. |
+| `timeout_seconds` | `Option<u64>` | The time limit of the task. `None` means the limit of the executor. |
+| `pool` | `Option<String>` | The agent pool of the task. `None` means the pool `default`. |
+| `cpu` | `Option<String>` | The CPU request, as a Kubernetes quantity. |
+| `memory` | `Option<String>` | The memory request, as a Kubernetes quantity. |
+| `inline` | `bool` | The value of `#[task(inline = true)]`. |
+| `priority` | `Option<u8>` | The priority of the task, 0 (highest) to 10. `None` means the priority of the workflow. |
+| `workflow_priority` | `Option<u8>` | The priority of the workflow of the task. `None` means the default, 5. |
+
+The host's `DynamicLibraryTask` gets `retry_policy()` and `timeout()` from
+`retry_policy` and `timeout_seconds`. Thus the server applies the
+`retry_attempts`, `retry_condition` and `timeout_seconds` of a packaged
+task. The host gets `placement()` from `pool`, `cpu`, `memory`, `inline`,
+`priority` and `workflow_priority`. Thus the pool and the requests of a
+packaged task go to the placement of the fleet.
 
 ## Method Index 1 — `execute_task`
 
 | | |
 |---|---|
-| Wire input | `TaskExecutionRequest { task_name: String, context_json: String, resolved_secrets: BTreeMap<String, BTreeMap<String, String>> }` |
+| Wire input | `TaskExecutionRequest { task_name: String, context_json: String, resolved_secrets: BTreeMap<String, BTreeMap<String, String>>, task_execution_id: String }` |
 | Wire output | `Result<TaskExecutionResult, PluginError>` (with `success: bool`, `context_json: Option<String>`, `error: Option<String>`) |
 | Optional since | — |
 
-Executes a named task with a JSON-serialized context. The host calls
-this on the executor's blocking thread; the cdylib runs the task on
-its own tokio runtime. The result's `context_json` carries the updated
-context back across the boundary.
+This method runs a named task with a JSON context. The host calls it on a
+`tokio::task::spawn_blocking` thread. The plugin runs the task on its own
+tokio runtime. The `context_json` of the result holds the updated
+context.
 
-`resolved_secrets` (added in interface version 5, CLOACI-T-0895) carries
-the values of every `{"$secret"}`-referenced secret, keyed by concrete
-secret name → `{field: value}`: a resolver object cannot cross the
-plugin boundary, so the host resolves secrets up front and the plugin
-shell re-attaches them via a `MapSecretResolver` so `context.secret(...)`
-works identically inside the package. The map is empty when the task
-references no secrets; the struct's hand-written `Debug` impl prints
-secret names only, never values.
+`resolved_secrets` holds the value of each secret that the context
+references with `{"$secret"}`. The key is the concrete secret name. The
+value is a map of `{field: value}`. A resolver object cannot cross the
+plugin boundary. Thus the host resolves the secrets before the call. The
+plugin shell then attaches the values through a `MapSecretResolver`, and
+`context.secret(...)` works the same in the package.
+
+The map is empty when the task references no secrets. The `Debug` output
+of `TaskExecutionRequest` shows the secret names only, never the values.
+
+`task_execution_id` is the UUID of the running task, as a string. A
+packaged task that calls `handle.defer_until(..)` uses this ID when it
+calls back into the host. If the ID is empty, the packaged `TaskHandle`
+refuses to start.
 
 ## Method Index 2 — `get_graph_metadata`
 
@@ -100,29 +127,37 @@ secret names only, never values.
 | Wire output | `Result<GraphPackageMetadata, PluginError>` |
 | Optional since | — |
 
-Returns the package's primary reactor-bound computation graph metadata
-— a holdover slot from the pre-CLOACI-I-0101 1:1 reactor-per-graph model.
-As of I-0101, reactors are declared standalone via `#[reactor(...)]` and
-graphs bind to them via `trigger = reactor("name")` (see [Reactor
-Lifecycle](../../explanation/engine/reactor-lifecycle/)),
-so the "synthesized-reactor" form this method historically described no
-longer exists. The metadata still carries name, reaction mode (`when_any`
-/ `when_all`), input strategy (`latest` / `sequential`), and accumulator
-declarations for whichever reactor-bound graph the package nominates here.
-Packages without a CG return `PluginError`; the reconciler treats that as
-"no primary CG" and skips step 5.
+This method returns the metadata of the primary reactor-bound computation
+graph of the package. The slot comes from the older model with one reactor
+for each graph. Now, `#[reactor(...)]` declares a reactor on its own, and
+a graph binds to it with `trigger = reactor("name")`. Refer to
+[Reactor Lifecycle](../../explanation/engine/reactor-lifecycle/).
+
+`GraphPackageMetadata` has these fields:
+
+- `graph_name` and `package_name`
+- `reaction_mode`: `when_any` or `when_all`
+- `input_strategy`: `latest` or `sequential`. The default is `latest`.
+- `accumulators`: the accumulator declarations
+- `trigger_reactor`: the name of the bound reactor, or `None`
+- `graph_data_json`: the node and edge topology, as JSON, or `None`
+
+A package with no graph returns a `PluginError`. The loader treats any
+call error as "no primary graph".
 
 ## Method Index 3 — `execute_graph`
 
 | | |
 |---|---|
 | Wire input | `GraphExecutionRequest { cache: HashMap<String, String> }` |
-| Wire output | `Result<GraphExecutionResult, PluginError>` (with `terminal_outputs_json: Option<Vec<String>>`) |
+| Wire output | `Result<GraphExecutionResult, PluginError>` (with `success: bool`, `terminal_outputs_json: Option<Vec<String>>`, `error: Option<String>`) |
 | Optional since | — |
 
-Fires the bundled CG with a snapshot of accumulator boundary values.
-The reactor calls this on every fire; the result's
-`terminal_outputs_json` is the per-terminal-node serialized output.
+This method runs the graph of the package with a snapshot of the
+accumulator boundary values. The key of `cache` is the source name. The
+value is the boundary value, as JSON. The host calls the method on a
+`spawn_blocking` thread at each fire. `terminal_outputs_json` holds the
+output of each terminal node, as JSON.
 
 ## Method Index 4 — `get_reactor_metadata`
 
@@ -130,12 +165,13 @@ The reactor calls this on every fire; the result's
 |---|---|
 | Wire input | `()` |
 | Wire output | `Result<Vec<ReactorPackageMetadata>, PluginError>` |
-| Optional since | **v2** — pre-v2 plugins return `CallError::NotImplemented` |
+| Optional since | **v2** |
 
-Returns the package's reactor declarations (split-form CG support).
-The reconciler treats `NotImplemented` and `Ok(Vec::new())`
-identically — both mean "package declares no reactors" — and skips
-the reactor load step for that package.
+This method returns the reactor declarations of the package. Each
+`ReactorPackageMetadata` has `name`, `package_name`, `reaction_mode` and
+`accumulators`. The reconciler treats `CallError::NotImplemented` and
+`Ok(Vec::new())` the same: the package declares no reactors. It then skips
+the reactor step for that package.
 
 ## Method Index 5 — `get_trigger_metadata`
 
@@ -145,37 +181,51 @@ the reactor load step for that package.
 | Wire output | `Result<Vec<TriggerPackageMetadata>, PluginError>` |
 | Optional since | **v2** |
 
-Returns the package's trigger declarations. The reconciler routes
-cron-shaped entries (where `cron_expression: Some(...)`) to the cron
-scheduler via `CronWorkflowRegistrar`; non-cron entries get a host-side
-`FfiTriggerImpl` adapter that proxies `Trigger::poll()` back into the
-plugin via method 6.
+This method returns the trigger declarations of the package. The
+reconciler sends each entry with `cron_expression: Some(...)` to the cron
+scheduler, through `CronWorkflowRegistrar`. For each other entry, the host
+makes an `FfiTriggerImpl` adapter. The adapter sends `Trigger::poll()` to
+the plugin through method 6.
 
-`timezone: Option<String>` (added in interface version 8,
-CLOACINA-T-1019) carries the `#[trigger(timezone = "...")]` of a cron
-trigger. The reconciler registers the cron schedule in that timezone;
-`None` means UTC. A package built against interface version 7 fails the
-version gate and must be rebuilt.
+Each `TriggerPackageMetadata` has these fields:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | `String` | The trigger name. |
+| `workflow_name` | `String` | The workflow that the trigger fires (`#[trigger(on = "...")]`). An empty value means `name`. |
+| `package_name` | `String` | The Cargo package name. |
+| `poll_interval` | `String` | The poll interval, for example `5s`. The host ignores it for a cron trigger. |
+| `cron_expression` | `Option<String>` | The cron expression. |
+| `allow_concurrent` | `bool` | `true` if concurrent executions are allowed. |
+| `timezone` | `Option<String>` | The IANA timezone of the cron expression. `None` means UTC. |
+| `catchup_policy` | `Option<String>` | `"skip"` or `"run_all"`, from `#[trigger(catchup = "...")]`. |
+| `max_active_runs` | `Option<u32>` | The limit of active runs, from `#[trigger(max_active_runs = ...)]`. |
+
+The host reads `timezone`, `catchup_policy` and `max_active_runs` only for
+a cron trigger.
 
 ## Method Index 6 — `invoke_trigger_poll`
 
 | | |
 |---|---|
 | Wire input | `TriggerInvokeRequest { trigger_name: String }` |
-| Wire output | `Result<TriggerInvokeResult, PluginError>` (with `fire: bool`, optional `context_json`) |
+| Wire output | `Result<TriggerInvokeResult, PluginError>` (with `fire: bool`, `context_json: Option<String>`, `error: Option<String>`) |
 | Optional since | **v2** |
 
-Polls a named trigger across the FFI boundary. Why this exists:
-`inventory` entries do not span shared-library linker boundaries, so
-the host cannot build a host-side `Arc<dyn Trigger>` directly from the
-plugin's inventory section. The `FfiTriggerImpl` adapter caches the
-trigger's metadata (poll interval, cron expression, allow-concurrent
-flag) at registration time, so only the actual `poll()` call crosses
-the boundary on each tick.
+This method polls a named trigger across the FFI boundary. The method is
+necessary because `inventory` entries do not cross the linker boundary of
+a shared library. Thus the host cannot make an `Arc<dyn Trigger>` from the
+inventory of the plugin.
 
-The host calls this on a `tokio::task::spawn_blocking` so the cdylib's
-synchronous fidius dispatch doesn't block the host's async runtime
-while user `poll()` code runs.
+The `FfiTriggerImpl` adapter keeps the trigger metadata from
+registration: the poll interval, the cron expression and the
+`allow_concurrent` flag. Thus only the `poll()` call crosses the boundary
+at each tick.
+
+The host calls this method on a `tokio::task::spawn_blocking` thread. Thus
+the synchronous fidius call does not block the async runtime of the host
+while the `poll()` code runs. If the result has an `error`, the host returns
+`TriggerError::PollError`.
 
 ## Method Index 7 — `get_triggerless_graph_metadata`
 
@@ -185,25 +235,28 @@ while user `poll()` code runs.
 | Wire output | `Result<Vec<TriggerlessGraphMetadataEntry>, PluginError>` |
 | Optional since | **v2** |
 
-Returns trigger-less computation graphs declared by the package.
-Trigger-less CGs are *not* bound to a reactor and don't consume
-accumulator boundaries; they're invoked directly by workflow tasks
-via `#[task(invokes = computation_graph("graph_name"))]`. The metadata entry carries the
-graph name and its terminal-node-output names; the reconciler builds
-host-side `TriggerlessGraphRegistration` adapters that dispatch
-invocation through method 8.
+This method returns the trigger-less computation graphs of the package. A
+trigger-less graph has no reactor and uses no accumulator boundaries. A
+workflow task invokes it directly, with
+`#[task(invokes = computation_graph("graph_name"))]`.
+
+Each entry has `name`, `package_name` and `terminal_node_names`. The
+reconciler makes a host-side `TriggerlessGraphRegistration` adapter for
+each entry. The adapter sends each invocation through method 8.
 
 ## Method Index 8 — `invoke_triggerless_graph`
 
 | | |
 |---|---|
 | Wire input | `TriggerlessGraphInvokeRequest { graph_name: String, context_json: String }` |
-| Wire output | `Result<TriggerlessGraphInvokeResult, PluginError>` (with `terminal_outputs_json: Option<String>`) |
+| Wire output | `Result<TriggerlessGraphInvokeResult, PluginError>` (with `success: bool`, `terminal_outputs_json: Option<String>`, `error: Option<String>`) |
 | Optional since | **v2** |
 
-Invokes a named trigger-less CG with a workflow context. Same blocking
-+ cross-runtime pattern as method 6: the cdylib's tokio runtime drives
-the graph execution, the host receives the terminal outputs.
+This method invokes a named trigger-less graph with a workflow context. It
+uses the same pattern as method 6. The tokio runtime of the plugin runs
+the graph, and the host gets the terminal outputs.
+`terminal_outputs_json` is a JSON array in the order of
+`terminal_node_names`.
 
 ## Method Index 9 — `get_input_interface`
 
@@ -211,31 +264,29 @@ the graph execution, the host receives the terminal outputs.
 |---|---|
 | Wire input | `()` |
 | Wire output | `Result<InputInterfaceDescriptor, PluginError>` (with `entries: Vec<InputInterfaceEntry>`) |
-| Optional since | **v3** — pre-v3 plugins return `CallError::NotImplemented` |
+| Optional since | **v3** |
 
-Returns the package's declared **input interface** — the typed,
-injectable surfaces a package exposes (CLOACI-I-0128 / T-0756). The
-workflow-surface entry carries the workflow's declared params; later
-surface kinds (`accumulator`, `reactor`) carry their boundary slots.
-Each `InputInterfaceEntry` is `{ surface_kind, surface_name, slots_json }`,
-where `slots_json` is a JSON array of `cloacina_api_types::InputSlot`
-kept as a string so the fidius wire stays simple — the host parses it.
+This method returns the declared **input interface** of the package: the
+typed surfaces that a caller can inject values into. The workflow entry
+holds the declared params of the workflow. The `accumulator` and `reactor`
+entries hold their boundary slots.
 
-This is a **dedicated FFI descriptor entrypoint**, deliberately kept
-separate from `get_task_metadata`'s `TaskMetadataEntry` wire struct:
-piggy-backing the interface on the per-task metadata ABI is drift-prone
-(every field add reshapes a struct every package serializes), so the
-interface rides its own optional method instead. The per-task metadata
-ABI is left untouched.
+Each `InputInterfaceEntry` is `{ surface_kind, surface_name, slots_json }`.
+`slots_json` is a JSON array of `cloacina_api_types::InputSlot`, kept as a
+string. The host parses it.
 
-The host (`package_loader`) calls this at load time and treats
-`CallError::NotImplemented` — or any other call error — as **"no
-declared interface"** (an empty descriptor): `surface_kind == "workflow"`
-entries flow into the package's declared params, and other kinds become
-declared surfaces. To declare params or expose typed interfaces, a
-package must be compiled against interface version 3 or later — the
-unified `cloacina_workflow_plugin::package!()` shell emits this method
-and walks `inventory::iter::<WorkflowDescriptorEntry>` to populate it.
+This method is separate from `TaskMetadataEntry` on purpose. A new field
+in `TaskMetadataEntry` changes a struct that each package serializes. Thus
+the interface has its own optional method, and the task metadata stays
+the same.
+
+The package loader calls this method at load time. It treats
+`CallError::NotImplemented` and any other call error as **"no declared
+interface"**. An entry with `surface_kind == "workflow"` goes into the
+declared params of the package. An entry of another kind becomes a
+declared surface. The `cloacina_workflow_plugin::package!()` shell emits
+this method. It fills the result from
+`inventory::iter::<WorkflowDescriptorEntry>`.
 
 ## Method Index 10 — `get_constructor_metadata`
 
@@ -243,85 +294,86 @@ and walks `inventory::iter::<WorkflowDescriptorEntry>` to populate it.
 |---|---|
 | Wire input | `()` |
 | Wire output | `Result<Vec<ConstructorPackageMetadata>, PluginError>` |
-| Optional since | **v4** — pre-v4 plugins return `CallError::NotImplemented` |
+| Optional since | **v4** |
 
-Returns the package's declared `constructor!(...)` DAG nodes
-(CLOACI-T-0832). A packaged cdylib cannot link the WASM constructor
-loader, so it *declares* each node here; the host — which links
-wasmtime — resolves the provider via
-`load_constructor_node(.., GrantSpec::from_pairs(grants))` and injects
-the resulting task into the rebuilt workflow DAG. Each
-`ConstructorPackageMetadata` carries `{ workflow, id, from, constructor,
-config: Vec<(String, String)>, grants: Vec<(String, Vec<String>)>,
-dependencies }`; `config` values are JSON-encoded *strings* (not
-`serde_json::Value` — `deserialize_any` is unsupported on the fidius
-bincode wire), and the host parses each value back with
-`serde_json::from_str` before binding. The host treats `NotImplemented`
-as "package declares no constructor nodes". The unified
-`cloacina_workflow_plugin::package!()` shell walks
-`inventory::iter::<ConstructorEntry>` to populate it.
+This method returns the `constructor!(...)` DAG nodes of the package. A
+packaged library cannot link the WASM constructor loader. Thus the package
+declares each node here. The host links wasmtime. It resolves the provider
+with `load_constructor_node(.., GrantSpec::from_pairs(grants))` and adds
+the task to the rebuilt workflow DAG.
 
-## Python Plugins and Host-Build Requirements
+Each `ConstructorPackageMetadata` has these fields: `workflow`, `id`,
+`from`, `constructor`, `config: Vec<(String, String)>`,
+`grants: Vec<(String, Vec<String>)>` and `dependencies`.
 
-Python `.cloacina` packages are loaded via PyO3 rather than the FFI
-vtable — they do not implement `CloacinaPlugin` directly. However,
-the host must be compiled **with Python support** to load them. A
-host built without the Python feature will reject Python packages at
-load time with:
+Each `config` value is a JSON-encoded *string*, not a `serde_json::Value`.
+The bincode wire of fidius does not support `deserialize_any`. The host
+parses each value with `serde_json::from_str` before it binds the value.
+
+The host treats `NotImplemented` as "the package declares no constructor
+nodes". The `cloacina_workflow_plugin::package!()` shell fills the result
+from `inventory::iter::<ConstructorEntry>`.
+
+## Python Packages
+
+A Python `.cloacina` package does not implement `CloacinaPlugin`. The
+host loads it through PyO3. Thus the host process must have a Python
+runtime. If the process has no Python runtime, the reconciler refuses
+a Python package with this error:
 
 ```text
 RegistryError::RegistrationFailed(
-    "Python package <name> received but no PythonRuntime is attached"
+    "Python package <name> received but no PythonRuntime is attached to this process — this binary does not support Python workflows"
 )
 ```
 
-If you operate a multi-language deployment, ensure your host build
-includes Python support (or run separate hosts per language). Rust-
-only packages have no such requirement; the FFI vtable is
-language-neutral.
+The server attaches a Python runtime at startup. A Rust package has no such
+requirement.
 
 ## ABI Stability and Versioning
 
-- The trait is annotated `#[fidius::plugin_interface(version = 8,
-  buffer = PluginAllocated)]`. fidius-host computes an
-  `INTERFACE_HASH` from the trait shape; mismatched hashes are
-  rejected at load time, preventing silent ABI drift.
+- The trait has the attribute
+  `#[fidius::plugin_interface(version = 8, buffer = PluginAllocated)]`.
+- fidius computes an `INTERFACE_HASH` from the trait shape. The workflow
+  loaders do not check this hash. Instead, the loader reads the interface
+  version from the library descriptor (`check_plugin_interface`).
+- If the version is not the version of the host, the loader refuses the
+  library. The error starts with `plugin interface mismatch` and names
+  both versions.
 - Version history:
-  - **2 → 3** (CLOACI-I-0128 / T-0756): added `get_input_interface`
-    at method index 9, `#[optional(since = 3)]`.
-  - **3 → 4** (CLOACI-T-0832): added `get_constructor_metadata` at
-    method index 10, `#[optional(since = 4)]`.
-  - **4 → 5** (CLOACI-T-0895): no new method — `TaskExecutionRequest`
-    gained the `resolved_secrets` wire field, a **bincode layout
-    change**. Unlike the additive bumps, this one is a hard gate:
-    stale pre-v5 artifacts must fail the version check at load rather
-    than mis-decode the request.
-  - **5 → 6**, **6 → 7** (CLOACI-T-0897): `TaskExecutionRequest` gained
-    `task_execution_id`, then `TaskMetadataEntry` gained
-    `requires_handle`. Layout changes, hard gates.
-  - **7 → 8** (CLOACINA-T-1019, CLOACINA-T-1014):
-    `TriggerPackageMetadata` gained `timezone`, and `TaskMetadataEntry`
-    gained `retry_policy` and `timeout_seconds` at its end. Both are
-    layout changes under the one version 8, which no release shipped
-    in between. A package built against version 7 fails the gate and
-    must be rebuilt.
-  - **8, no bump** (CLOACINA-T-1027): `TaskMetadataEntry` gained `pool`,
-    `cpu`, `memory` and `inline` at its end, still under version 8, which
-    no release has shipped. A package built from an earlier commit of
-    version 8 must be rebuilt.
-- Method-additive bumps are backward-compatible: methods 4–8 are
-  `#[optional(since = 2)]`, 9 is `#[optional(since = 3)]`, 10 is
-  `#[optional(since = 4)]`; older plugins return
-  `CallError::NotImplemented` for methods they don't emit and the host
-  treats that as "declares none".
-- Adding a method requires bumping the version, marking the new
-  method `#[optional(since = N)]`, and adding the canonical method-index
-  constant in the same edit. The unified [`cloacina_workflow_plugin::package!()`](../package-shell-macro/)
-  shell macro emits the new method automatically.
-- Deleting or reordering a method is a hard breaking change. Don't.
+  - **2 → 3**: added `get_input_interface` at method index 9,
+    `#[optional(since = 3)]`.
+  - **3 → 4**: added `get_constructor_metadata` at method index 10,
+    `#[optional(since = 4)]`.
+  - **4 → 5**: no new method. `TaskExecutionRequest` got the
+    `resolved_secrets` field. This changes the bincode layout.
+  - **5 → 6**: `TaskExecutionRequest` got `task_execution_id`. This
+    changes the layout.
+  - **6 → 7**: `TaskMetadataEntry` got `requires_handle`. This changes
+    the layout.
+  - **7 → 8**: `TriggerPackageMetadata` got `timezone`.
+  - **8, no bump**: no release shipped version 8 before these fields, so
+    they did not get a new version:
+    - `TriggerPackageMetadata` got `catchup_policy` and `max_active_runs`.
+    - `TaskMetadataEntry` got `retry_policy` and `timeout_seconds`.
+    - `TaskMetadataEntry` got `pool`, `cpu`, `memory` and `inline`.
+    - `TaskMetadataEntry` got `priority` and `workflow_priority`.
+  - Build again each package that you built from an earlier commit of
+    version 8.
+- Methods 4 to 8 have `#[optional(since = 2)]`. Method 9 has
+  `#[optional(since = 3)]`. Method 10 has `#[optional(since = 4)]`. The
+  host treats `CallError::NotImplemented` from an optional method as
+  "declares none".
+- To add a method, do these steps in one edit:
+  1. Increase the version.
+  2. Mark the new method `#[optional(since = N)]`.
+  3. Add the method-index constant.
+- The [`cloacina_workflow_plugin::package!()`](../package-shell-macro/)
+  shell macro then emits the new method.
+- Do not delete or reorder a method. This breaks each built package.
 
 ## Related
 
-- [`package!()` macro reference](../package-shell-macro/) — what emits this vtable.
-- [Reconciler Pipeline](../../explanation/service/reconciler-pipeline/) — how the host consumes the vtable across the six load steps.
-- [Inventory and Runtime Seeding](../../explanation/engine/inventory-and-runtime-seeding/) — why these methods exist.
+- [`package!()` macro reference](../package-shell-macro/): the macro that emits this vtable.
+- [Reconciler Pipeline](../../explanation/service/reconciler-pipeline/): how the host uses the vtable in the load steps.
+- [Inventory and Runtime Seeding](../../explanation/engine/inventory-and-runtime-seeding/): why these methods exist.

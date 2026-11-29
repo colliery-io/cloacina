@@ -6,43 +6,40 @@ sidebar:
   label: "Package Manifest"
 ---
 
-:::caution[Moved — `manifest.json` has been removed]
-The old `manifest.json` schema this page documented is **no longer used**.
-Packages are described by a top-level **`package.toml`** (`[package]` identity +
-a closed `[metadata]` table), and the server reads `package.toml` directly. The
-`manifest.json` reader/writer machinery has been removed.
+:::caution[Moved: `manifest.json` is removed]
+Packages do **not use** the old `manifest.json` schema that this page described.
+A package has a top-level **`package.toml`** file: a `[package]` table for the identity and
+a closed `[metadata]` table. The server reads `package.toml` directly.
 :::
 
-The canonical manifest schema now lives with the archive format:
+The manifest schema is now with the archive format:
 
-- **[Package Format](../../explanation/engine/package-format/)** — the
-  `.cloacina` archive layout (Rust + Python) and the full `package.toml`
-  `[package]` / `[metadata]` schema, including which keys are accepted and which
-  are rejected (`package_type`, `[[metadata.triggers]]`).
-- **[Packaging Python Workflows](../../how-to/embed/packaging-python-workflows/)**
-  — the step-by-step Python packaging procedure.
+- **[Package Format](../../explanation/engine/package-format/)**: the layout of the
+  `.cloacina` archive (Rust and Python) and the full schema of the `[package]` and
+  `[metadata]` tables of `package.toml`. It also lists the keys that the
+  closed `[metadata]` table rejects (`package_type`, `[[metadata.triggers]]`).
+- **[Packaging Python Workflows](../../how-to/embed/packaging-python-workflows/)**:
+  the procedure to package a Python workflow.
 
 ## Triggers
 
-Triggers are **not** declared in the manifest. They are declared in code —
-`#[trigger]` (Rust) or `@cloaca.trigger` (Python) — and registered when the
-package is compiled/imported at load time. See
+The manifest does **not** declare triggers. The code declares them, with
+`#[trigger]` (Rust) or `@cloaca.trigger` (Python). Cloacina reads them from the
+package code when it loads the package. Refer to
 [Packaged Triggers](../../tutorials/embed/14-packaged-triggers/).
 
-## Declared params and per-task docs
+## Declared params and task docs
 
-The package metadata (the `workflow_packages.metadata` JSON the server reads
-from `package.toml`) now also carries:
+`package.toml` does not hold these facts. The compiler reads them from the code of
+the package and stores them in the metadata document of the package
+(`workflow_packages.metadata_document`):
 
-- **`declared_params`** — the JSON-Schema input slots derived from
-  `#[workflow(params(...))]` / `@cloaca.workflow_params(...)`. These are the
-  workflow's typed execute-time inputs; the web UI renders a typed Run-workflow
-  form from them, and the execute API validates against them. See
+- **`declared_params`**: the JSON Schema input slots from
+  `#[workflow(params(...))]` or `@cloaca.workflow_params(...)`. These are the
+  typed inputs of the workflow at execute time. The web UI shows a typed
+  run form from them, and the execute API validates the context against them. Refer to
   [Declared params](../macros/#declared-params).
-- **Per-task `what` / `why` doc fields** — the structured task documentation
-  parsed from `#[task]` doc-comments / `@task` docstrings (the `what:` / `why:`
-  convention). These surface on each `WorkflowTaskNode` as `doc_what` /
+- **Task `what` and `why` docs**: the structured task documentation from the
+  `#[task]` doc comments or the `@task` docstrings (the `what:` and `why:`
+  convention). Each `WorkflowTaskNode` of the API gives them as `doc_what` and
   `doc_why`.
-
-No manifest migration was needed to add these — they are additive fields in the
-existing metadata JSON.
