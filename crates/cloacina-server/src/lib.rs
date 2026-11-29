@@ -284,6 +284,13 @@ impl cloacina::computation_graph::scheduler::TenantDals for ServerTenantDals {
     }
 }
 
+/// `/ready` needs the database only (CLOACINA-T-1232).
+impl axum::extract::FromRef<AppState> for Database {
+    fn from_ref(state: &AppState) -> Self {
+        state.database.clone()
+    }
+}
+
 /// Shared application state accessible from all route handlers.
 #[derive(Clone)]
 pub struct AppState {
@@ -2997,14 +3004,26 @@ async fn health() -> impl IntoResponse {
         (status = 503, description = "Not ready — `reason` is one of two fixed strings: `database unreachable`, or `python runtime unavailable; restart required` (the embedded Python runtime is wedged and this process must be restarted). The package that wedged it is named in the server log only."),
     )
 )]
-async fn ready(State(state): State<AppState>) -> impl IntoResponse {
-    // Verify we can acquire a connection from the pool
-    let db_ready = state.database.get_postgres_connection().await.is_ok();
+async fn ready(State(database): State<Database>) -> impl IntoResponse {
+    let db_ready = database_reachable(&database).await;
 
     // PLATFORM predicate, not workload: this process's embedded interpreter is
     // unusable and only a restart fixes it (CLOACI-T-0919).
     let wedged = cloacina::python_runtime::python_runtime_wedged_reason();
     ready_response(db_ready, wedged.as_deref())
+}
+
+/// Whether a connection can be taken from the pool of the backend the server
+/// runs on (CLOACINA-T-1232).
+async fn database_reachable(database: &Database) -> bool {
+    match database.backend() {
+        #[cfg(feature = "postgres")]
+        cloacina::database::BackendType::Postgres => {
+            database.get_postgres_connection().await.is_ok()
+        }
+        #[cfg(feature = "sqlite")]
+        cloacina::database::BackendType::Sqlite => database.get_sqlite_connection().await.is_ok(),
+    }
 }
 
 /// The `reason` `/ready` gives when the embedded Python runtime is wedged.
@@ -3812,6 +3831,29 @@ mod tests {
 
         let (status, body) = send_request(app, req).await;
         assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "ready");
+    }
+
+    /// CLOACINA-T-1232: `/ready` checks the database the server runs on. A
+    /// healthy SQLite database answers ready.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    #[serial]
+    async fn ready_returns_200_on_sqlite() {
+        cloacina::python_runtime::reset_python_runtime_wedged_for_tests();
+        let dir = tempfile::TempDir::new().unwrap();
+        let url = format!("sqlite://{}", dir.path().join("ready.db").display());
+        let database = Database::new(&url, "", 2);
+        let app = Router::new()
+            .route("/ready", axum::routing::get(ready))
+            .with_state(database);
+
+        let req = axum::http::Request::builder()
+            .uri("/ready")
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = send_request(app, req).await;
+        assert_eq!(status, StatusCode::OK, "body: {body}");
         assert_eq!(body["status"], "ready");
     }
 
