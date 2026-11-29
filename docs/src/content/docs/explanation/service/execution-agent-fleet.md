@@ -1157,12 +1157,14 @@ poll. Keep state that must last in a store outside the process.
 The next interval polls again. A poll that answers clears `last_poll_error`.
 
 **One agent for a tenant with a poll trigger.** The fleet control loop reads,
-on each tick, which tenants have an enabled, unpaused poll trigger. For those
-the autoscaler's floor and the count the actuator reconciles to are at least
-one, also for a tenant whose desired count is 0. A tenant with no poll
-trigger keeps `CLOACINA_AUTOSCALE_FLOOR` (0 by default) and can scale to zero.
-The loop runs only with an actuator; with agents that register themselves,
-keep one agent of each such tenant running.
+on each tick, which tenants have an enabled, unpaused poll trigger or a
+loaded [Python polling accumulator](#polling-accumulators-on-agents). For
+those the autoscaler's floor of the pool `default` and the count the actuator
+reconciles to are at least one, also for a tenant whose desired count is 0. A
+tenant with neither keeps `CLOACINA_AUTOSCALE_FLOOR` (0 by default) and can
+scale to zero. The loop reads the database, so the replica that leads a tick
+sees what every replica loaded. The loop runs only with an actuator; with
+agents that register themselves, keep one agent of each such tenant running.
 
 **Cost.** Each poll is one dispatch: a trigger with a 10 s interval sends 360
 packets an hour. A poll in a warm worker adds under a millisecond; a poll in a
@@ -1222,11 +1224,15 @@ in `cloacina_fleet_polls_missed_total{reason}` or
 again. An agent of a release before polling accumulators registers no
 `job:accumulator_poll` and is never sent one.
 
-**Keep one agent.** The fleet's floor of one agent counts poll triggers only.
-A tenant whose polling accumulators are its only polled code keeps its
-configured floor (`CLOACINA_AUTOSCALE_FLOOR`, 0 by default) and can scale to
-zero; then nothing is polled. Keep one agent running for such a tenant: a
-floor of 1, or an agent the operator runs.
+**One agent for a tenant with a polling accumulator.** The fleet's floor of
+one agent (as for [a poll trigger](#poll-triggers-on-agents)) counts each
+Python polling accumulator of a package in service of the tenant: the active
+build of a Python package with a stored metadata document, paused or not. A
+tenant whose only polled code is a polling accumulator keeps one agent in its
+pool `default`, the pool its polls go to. When the package is deleted, or a
+new version with no polling accumulator replaces it, the floor no longer
+holds for it. With agents that register themselves, keep one agent of such a
+tenant running.
 
 **State between polls.** Module globals of the poll function last as long as
 the worker that runs the polls of the build: the same rules as a poll

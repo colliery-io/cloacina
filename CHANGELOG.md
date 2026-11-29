@@ -570,8 +570,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   poll to an agent of the tenant, which calls the poll function. Agents of
   this release register `job:accumulator_poll`; an older agent is never sent
   such a poll, and the poll emits nothing until an agent of this release runs.
-  The fleet's floor of one agent counts poll triggers only: keep one agent of
-  a tenant whose only polled code is a polling accumulator. A package the
+  The fleet's floor of one agent counts each loaded Python polling
+  accumulator as it counts a poll trigger (CLOACINA-T-1164): a tenant whose
+  only polled code is a polling accumulator keeps one agent. A package the
   previous release refused for its polling accumulator stays refused until a
   new version is uploaded.
 - **Chart: `/metrics` moves off the API port** (CLOACINA-T-1025,

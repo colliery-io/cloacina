@@ -146,6 +146,24 @@ fn effective_accumulators(
     out
 }
 
+/// The Python polling accumulators of `document`, sorted: the accumulators of
+/// type `polling` of its reactors and graph. Empty for a Rust document. The
+/// fleet keeps one agent for a tenant with one (CLOACINA-T-1164): its polls
+/// run on the tenant's agents. A Python document has the manifest's
+/// `[[metadata.accumulators]]` types folded in already.
+pub fn python_polling_accumulators(document: &PackageDescription) -> Vec<String> {
+    if document.language != "python" {
+        return Vec::new();
+    }
+    let mut names: Vec<String> = effective_accumulators(document, &[])
+        .into_iter()
+        .filter(|a| a.accumulator_type == "polling")
+        .map(|a| a.name)
+        .collect();
+    names.sort();
+    names
+}
+
 /// What of `document` would run tenant code in the process that loads it,
 /// computed from the document. `overrides` are the manifest's
 /// `[[metadata.accumulators]]` entries. Empty: nothing.
@@ -429,6 +447,35 @@ mod tests {
             names: vec!["watch".to_string()],
         }];
         assert!(refused_on_server(&doc, &[]).is_empty());
+    }
+
+    /// The Python polling accumulators of a document, each once: those of the
+    /// reactors and the graph (CLOACINA-T-1164). A Rust document has none.
+    #[test]
+    fn the_python_polling_accumulators_of_a_document() {
+        let mut doc = document("python");
+        doc.reactors = vec![reactor(vec![
+            acc("ticks", "polling", &[("interval", "2s")]),
+            acc("alpha", "passthrough", &[]),
+        ])];
+        assert_eq!(python_polling_accumulators(&doc), vec!["ticks"]);
+        doc.graph = Some(GraphPackageMetadata {
+            graph_name: "g".to_string(),
+            package_name: "pkg".to_string(),
+            reaction_mode: "when_any".to_string(),
+            input_strategy: "latest".to_string(),
+            accumulators: vec![
+                acc("ticks", "polling", &[("interval", "2s")]),
+                acc("prices", "polling", &[]),
+            ],
+            trigger_reactor: Some("rx".to_string()),
+            graph_data_json: None,
+        });
+        assert_eq!(python_polling_accumulators(&doc), vec!["prices", "ticks"]);
+
+        doc.language = "rust".to_string();
+        assert!(python_polling_accumulators(&doc).is_empty());
+        assert!(python_polling_accumulators(&document("python")).is_empty());
     }
 
     /// The server merges what the compiler recorded with what it computes.
