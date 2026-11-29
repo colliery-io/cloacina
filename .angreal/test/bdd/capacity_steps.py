@@ -13,8 +13,13 @@ Channels that are not the public API, and are the harness's own:
 - the chapter's extra agents are copies of the tenant's agent Deployment,
   applied with `kubectl`, with the pool and the totals set by the agent's
   own environment (`CLOACINA_AGENT_POOL`, `CLOACINA_AGENT_CPU`,
-  `CLOACINA_AGENT_MEMORY`);
+  `CLOACINA_AGENT_MEMORY`); the steps remove them after;
 - the metrics listener is read through `kubectl port-forward`.
+
+Team A's pool `sized` is made through the pool API with the bootstrap key
+when team A does not have it, with a max of 0 agents, and it stays: the
+packages of sized tasks name it. A pool `sized` that exists keeps its
+settings.
 
 A chapter's steps file names its chapter and its feature files; see
 `chapters.py`.
@@ -61,6 +66,9 @@ MIB = 1024 * 1024
 SIZED_AGENT_MEMORY = 1024 * MIB
 SIZED_TASK_MEMORY = 400 * MIB
 ROOMY_AGENT_MEMORY = 4096 * MIB
+# An agent keeps 128Mi of its memory for itself and registers the rest, which
+# is what it offers to tasks (CLOACINA-T-1028, `--reserved-memory`).
+AGENT_OWN_MEMORY = 128 * MIB
 SIZED_RUNS = 4
 
 PRIORITY_INSTANCE = "capacity_priority"
@@ -246,15 +254,25 @@ def _remove_agent(world, name):
                   "--ignore-not-found=true", "--wait=false", check=False)
 
 
-def _wait_pool_agent(world, memory_bytes, timeout_s=240):
-    """The live agent of team A in the pool with this memory total."""
+def offered_memory(total_bytes):
+    """What an agent with this memory total registers: the total less its own
+    share."""
+    return total_bytes - AGENT_OWN_MEMORY
+
+
+def _wait_pool_agent(world, total_bytes, timeout_s=240):
+    """The live agent of team A in the pool whose memory total is
+    `total_bytes`: its row holds what it offers to tasks."""
+    offered = offered_memory(total_bytes)
+
     def found():
         return [row for row in _live_agents(world)
                 if rules.pool_of_agent(row.get("capabilities")) == POOL
-                and int(row.get("memory_bytes") or 0) == memory_bytes]
+                and int(row.get("memory_bytes") or 0) == offered]
 
     agents = _wait(timeout_s, found, every=5)
-    assert agents, f"no live agent of {TEAM} in the pool {POOL} with {memory_bytes} bytes"
+    assert agents, (f"no live agent of {TEAM} in the pool {POOL} that offers {offered} bytes "
+                    f"(a total of {total_bytes})")
     return agents[0]
 
 
@@ -437,16 +455,31 @@ def t_others_on_time(world):
 
 @steps.given('team A has an agent in the pool "sized" with 1 CPU and 1Gi of memory')
 def g_sized_agent(world):
+    # The pool first: the packages of sized tasks name it, and a publish that
+    # names a pool the tenant does not have is refused.
+    made = world.ensure_pool(TEAM, POOL)
+    world.note(f"the pool {POOL} of {TEAM}: " + ("made, with a max of 0 agents" if made
+                                                 else "there already, its settings kept"))
     _clone_agent(world, SIZED_AGENT, POOL, "1", SIZED_AGENT_MEMORY // MIB)
-    agent = _wait_pool_agent(world, SIZED_AGENT_MEMORY)
+    try:
+        agent = _wait_pool_agent(world, SIZED_AGENT_MEMORY)
+    except AssertionError:
+        # The scenario stops here, before the step that removes the agent.
+        _remove_agent(world, SIZED_AGENT)
+        raise
     world.note(f"agent of the pool {POOL}: {agent.get('agent_id')}, {agent.get('cpu_millis')}m, "
-               f"{agent.get('memory_bytes')} bytes, {agent.get('max_concurrency')} slots")
+               f"{agent.get('memory_bytes')} bytes offered, {agent.get('max_concurrency')} slots")
 
 
 @steps.given("team A has published the packages of sized tasks")
 def g_sized_packages(world):
-    for package in (SIZED_PACKAGE, OVERSIZED_PACKAGE):
-        world.ensure_version(TEAM, package, package, "0.1.0", key=world.keys[TEAM])
+    try:
+        for package in (SIZED_PACKAGE, OVERSIZED_PACKAGE):
+            world.ensure_version(TEAM, package, package, "0.1.0", key=world.keys[TEAM])
+    except AssertionError:
+        # The scenario stops here, before the step that removes the agent.
+        _remove_agent(world, SIZED_AGENT)
+        raise
 
 
 @steps.when("team A starts four runs of the sized task at once")
@@ -472,7 +505,7 @@ def t_sized_where(world):
 
 @steps.then("the sized agent never held more sized tasks than its memory has room for")
 def t_sized_room(world):
-    room = SIZED_AGENT_MEMORY // SIZED_TASK_MEMORY
+    room = offered_memory(SIZED_AGENT_MEMORY) // SIZED_TASK_MEMORY
     most = _most_at_once(world.scratch["sized_rows"])
     world.note(f"at most {most} sized tasks ran at once; the agent has room for {room}")
     assert 1 <= most <= room, f"{most} sized tasks ran at once on an agent with room for {room}"
