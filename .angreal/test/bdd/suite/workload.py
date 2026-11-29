@@ -58,6 +58,18 @@ TARGETS = {"py": TARGET_PY, "rust": TARGET_RUST}
 HOLD_WORKFLOW = "standing_hold"
 HOLD_SECONDS = 120
 
+# The probe of the chapter "tenants" (CLOACINA-T-1113): a task that reports
+# what it can reach of another tenant. The self-driving workflow starts it in
+# these slots of its cycle, so each tenant runs it every fifteen minutes.
+PROBE_PACKAGE = "standing-probe-py"
+PROBE_WORKFLOW = "standing_probe"
+PROBE_SLOTS = (1, 4, 7, 10)
+# The key in the probe run's context that holds its report.
+PROBE_REPORT_KEY = "standing_probe_report"
+# The secret the probe declares, one field `token` whose value names the
+# tenant (`<tenant>-probe-only`), so another tenant's probe can look for it.
+PROBE_SECRET = "standing_probe_secret"
+
 # Each task body of the workload prints one line that starts with this when
 # it starts, with a JSON object after it (CLOACINA-T-1107, CLOACINA-T-1110):
 # the workflow, the task, and what names the run (`schedule_id` and
@@ -107,6 +119,8 @@ PACKAGES = (
             "holds an agent for two minutes; started through the API"),
     Package("standing-driver-py", DRIVER_WORKFLOW, "python",
             "the self-driving workflow"),
+    Package(PROBE_PACKAGE, PROBE_WORKFLOW, "python",
+            "reports what a task can reach of another tenant; started by the self-driving workflow"),
 )
 
 
@@ -171,7 +185,9 @@ EVIDENCE = {
     "failure.server_restart": ["standing_archive", HOLD_WORKFLOW, "standing_extract"],
     "failure.postgres_away": ["standing_rollup", "standing_extract", "standing_flaky"],
     "tenants.key": [DRIVER_WORKFLOW],
-    "tenants.task": [DRIVER_WORKFLOW],
+    "tenants.task": [PROBE_WORKFLOW, DRIVER_WORKFLOW],
+    "tenants.signing": [],
+    "tenants.network": [],
     "tenants.code_rust_load": [],
     "tenants.code_python_import": [],
     "tenants.code_default_chart": [],
@@ -194,6 +210,10 @@ EVIDENCE = {
 WITHOUT_EVIDENCE = {
     "workload.agents": "judged from the agent roster, not from a workflow",
     "capacity.fits": "no workflow of the workload names a pool; the Capacity chapter adds one",
+    "tenants.signing": "shown by a scenario of the chapter tenants (CLOACINA-T-1113), "
+                       "not by a workflow of the workload",
+    "tenants.network": "shown by a scenario of the chapter tenants (CLOACINA-T-1113), "
+                       "from pods it starts",
 }
 # The claims of CLOACINA-A-0019 are shown by the scenarios of the chapter
 # tenant_code, on its own tenant, and two of them from Postgres's catalogue.

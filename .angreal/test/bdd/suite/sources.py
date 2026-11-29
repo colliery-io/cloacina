@@ -257,11 +257,12 @@ def fetch(url, timeout_s=15, as_json=True):
 
 
 def collect(registry, api, database, keys, disturbances_path=None, now=None, logs=None,
-            alerts_url=None, metrics_url=None):
+            alerts_url=None, metrics_url=None, wall=None):
     """Take one snapshot: every source the registered rules need, for each
     tenant that has a key. `logs` is a `Logs` reader, or None. With
     `alerts_url` and `metrics_url`, also the alerts of the last three hours
-    and the server's metrics."""
+    and the server's metrics. With `wall` (a `tenant_wall.Wall`), also the
+    checker's own calls across tenants (CLOACINA-T-1113)."""
     snapshot = {
         "taken_at": time.time() if now is None else now,
         "tenants": {},
@@ -296,6 +297,11 @@ def collect(registry, api, database, keys, disturbances_path=None, now=None, log
             snapshot["admin"]["db"][name] = {"error": "no database URL was given"}
         else:
             snapshot["admin"]["db"][name] = database.query(sql)
+    if wall is not None:
+        try:
+            snapshot["tenant_wall"] = wall.collect(database)
+        except Exception as exc:  # noqa: BLE001 - a source that fails is a record
+            snapshot["tenant_wall"] = {"error": f"{exc.__class__.__name__}: {exc}"}
     return snapshot
 
 

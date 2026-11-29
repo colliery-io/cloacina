@@ -34,6 +34,11 @@ class StandingWorld(PublishWorld):
         self.database_port = database_port
         # Read keys for the checker, one for each tenant.
         self.checker_keys = {}
+        # An `agent` key of each tenant that no agent uses: the checker's
+        # calls on the agent routes of the other tenants (CLOACINA-T-1113).
+        self.checker_agent_keys = {}
+        # The agent image, for the pods a scenario starts (CLOACINA-T-1113).
+        self.agent_image = None
         # True once the packages, the secret and the schedules are in place.
         self.workload_ready = False
 
@@ -52,6 +57,10 @@ class StandingWorld(PublishWorld):
                                   body={"name": f"{tenant}-checker", "role": "read"},
                                   expect=(200, 201))
             self.checker_keys[tenant] = created["key"]
+            _, created = self.api("POST", f"/v1/tenants/{tenant}/keys", key=self.bootstrap_key,
+                                  body={"name": f"{tenant}-checker-agent", "role": "agent"},
+                                  expect=(200, 201))
+            self.checker_agent_keys[tenant] = created["key"]
         self.wait_for_agent_count(workload.AGENTS_PER_TENANT)
 
     def scale_agents(self, tenant, count, *, applied_by_driver):
@@ -116,6 +125,19 @@ class StandingWorld(PublishWorld):
             raise AssertionError(f"storing the self-driving secret of {tenant} -> {code}: "
                                  f"{str(body)[:200]}")
 
+    def ensure_probe_secret(self, tenant):
+        """The secret the probe of the chapter "tenants" declares. Its value
+        names the tenant, so another tenant's probe can look for it; it opens
+        nothing."""
+        fields = {"token": f"{tenant}-probe-only"}
+        code, body = self.api("POST", f"/v1/tenants/{tenant}/secrets", key=self.bootstrap_key,
+                              body={"name": workload.PROBE_SECRET, "fields": fields}, expect=None)
+        if code not in (200, 201):
+            code, body = self.api("PUT", f"/v1/tenants/{tenant}/secrets/{workload.PROBE_SECRET}",
+                                  key=self.bootstrap_key, body={"fields": fields}, expect=None)
+        if code not in (200, 201, 204):
+            raise AssertionError(f"storing the probe secret of {tenant} -> {code}: {str(body)[:200]}")
+
     def instance_params(self, tenant, schedule):
         if not schedule.bind_driver_secret:
             return {}
@@ -160,6 +182,7 @@ class StandingWorld(PublishWorld):
         for tenant in self.tenants:
             self.publish_workload(tenant)
             self.ensure_driver_secret(tenant)
+            self.ensure_probe_secret(tenant)
             self.setup_schedules(tenant)
         self.workload_ready = True
 
@@ -219,8 +242,10 @@ class StandingWorld(PublishWorld):
         os.chmod(str(path), 0o600)
 
     def write_checker_settings(self):
-        """Write what the checker needs: the server URL, the database URL and
-        a read key for each tenant. Owner-only: the file holds keys.
+        """Write what the checker needs: the server URL, the database URL, a
+        read key for each tenant, and for the tenant wall (CLOACINA-T-1113)
+        each tenant's admin key and the agent key no agent uses. Owner-only:
+        the file holds keys.
 
         The database credentials are the throwaway ones of the chart's test
         values, on a port that is forwarded to localhost."""
@@ -228,6 +253,8 @@ class StandingWorld(PublishWorld):
             "server": self.base_url,
             "database_url": f"postgres://cloacina:cloacina@127.0.0.1:{self.database_port}/cloacina",
             "keys": dict(self.checker_keys),
+            "admin_keys": dict(self.admin_keys),
+            "agent_keys": dict(self.checker_agent_keys),
         }
         self._write_owner_only(self.settings_path, settings)
         return settings

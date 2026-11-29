@@ -60,6 +60,16 @@ PROMISES = {
     ),
     "tenants.key": ("Tenants", "A key of one team does nothing in another."),
     "tenants.task": ("Tenants", "A task of one team cannot read another team's packages or secrets."),
+    # Decided by Dylan for the chapter of CLOACINA-T-1113 (its notes n-1, n-2).
+    "tenants.signing": (
+        "Tenants",
+        "A package signed by a key its team trusts loads and runs; one signed by another team's "
+        "key is refused.",
+    ),
+    "tenants.network": (
+        "Tenants",
+        "A pod outside the allowed set reaches neither the server API, the compiler nor Postgres.",
+    ),
     # The claims of the ADR CLOACINA-A-0019, in its order. Their scenarios
     # are in the chapter tenant_code (CLOACINA-T-1079), not in the chapter of
     # this row's task.
