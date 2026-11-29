@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 import urllib.request
 
@@ -211,6 +212,57 @@ class AuditReadTest(unittest.TestCase):
                 return 403, {"error": "denied"}
 
         self.assertEqual(chapter._audit(Refused(), "key"), (403, {"error": "denied"}))
+
+
+class _RetentionWorld:
+    """Answers the retention query with one row of the given age."""
+
+    def __init__(self, age_seconds):
+        since = None if age_seconds is None else engine.format_time(time.time() - age_seconds)
+        self.row = {"tenant_since": since, "old_finished": 0, "orphan_tasks": 0}
+        self.scratch = {}
+        self.notes = []
+
+    def psql(self, sql):
+        return json.dumps([self.row])
+
+    def note(self, text):
+        self.notes.append(text)
+
+
+class RetentionStepTest(unittest.TestCase):
+    def test_before_the_third_day_the_scenario_cannot_be_judged(self):
+        for age in (None, 3600, operations.RETENTION_SECONDS):
+            with self.assertRaises(gherkin.CannotJudge) as raised:
+                chapter.g_old_enough(_RetentionWorld(age))
+            self.assertIn("cannot be judged before the third day", str(raised.exception))
+
+    def test_from_the_third_day_the_step_passes(self):
+        age = operations.RETENTION_SECONDS + operations.RETENTION_SLACK_SECONDS + 3600
+        world = _RetentionWorld(age)
+        chapter.g_old_enough(world)
+        self.assertEqual(world.scratch["retention"], world.row)
+
+    def test_the_scenario_reports_cannot_judge_and_does_not_fail_the_run(self):
+        feature = chapters.load_features(chapters.find("operations"), ROOT)[0]
+        number = next(i for i, s in enumerate(feature.scenarios, start=1) if "retention" in s.name)
+        class World(_RetentionWorld):
+            release, ns = "bdd-standing", "cloacina-bdd-standing"
+
+            def ensure_workload(self):
+                pass
+
+            def kubectl_json(self, *args):
+                env = [{"name": "CLOACINA_RUN_HISTORY_RETENTION_DAYS",
+                        "value": str(workload.RUN_HISTORY_DAYS)}]
+                return {"spec": {"template": {"spec": {"containers": [{"env": env}]}}}}
+
+        results = gherkin.run(feature, chapter.steps, World(3600), only={number}, log=lambda text: None)
+        self.assertEqual([r.outcome for r in results], [gherkin.CANNOT_JUDGE])
+        self.assertFalse(gherkin.run_failed(results))
+        text = gherkin.report(feature, results)
+        self.assertIn("result: CANNOT JUDGE", text)
+        self.assertIn("1 cannot judge (of 1 run", text)
 
 
 class ReceiverTest(unittest.TestCase):

@@ -27,7 +27,7 @@ import subprocess
 import time
 import urllib.request
 
-from .gherkin import StepRegistry
+from .gherkin import CannotJudge, StepRegistry
 from .standing_world import TERMINAL
 from .suite import alerts, workload
 from .suite.engine import parse_metrics, parse_time
@@ -457,9 +457,12 @@ def g_old_enough(world):
     since = parse_time(row.get("tenant_since"))
     age = None if since is None else time.time() - since
     world.note(f"team A's oldest schedule is {int(age or 0) // 3600} h old")
-    assert age is not None and age > rules.RETENTION_SECONDS + rules.RETENTION_SLACK_SECONDS, (
-        f"team A is {int((age or 0) // 3600)} h old: the retention of "
-        f"{workload.RUN_HISTORY_DAYS} days cannot be judged before the third day")
+    # Before the third day there is no history old enough to be removed:
+    # "cannot judge", not a failure (Dylan, 2026-11-28, CLOACINA-T-1116 n-6).
+    if age is None or age <= rules.RETENTION_SECONDS + rules.RETENTION_SLACK_SECONDS:
+        raise CannotJudge(
+            f"team A is {int((age or 0) // 3600)} h old: the retention of "
+            f"{workload.RUN_HISTORY_DAYS} days cannot be judged before the third day")
 
 
 @steps.then("no finished run of any team is older than the retention period")

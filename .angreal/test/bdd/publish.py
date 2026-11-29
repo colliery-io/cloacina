@@ -13,7 +13,7 @@ is the maintainer's to run.
 
 Reading the result: at the end the run prints the rough-spots report and
 writes it to `bdd-publish-report.txt` in the working directory. Each scenario
-is pass / known gap / new failure / unexpected pass, with the observed facts
+is pass / known gap / new failure / unexpected pass / cannot judge, with the observed facts
 (what the probe task could read, the HTTP status a foreign key got, which
 version ran a task). A @gap scenario that fails does not fail the run; a @gap
 scenario that passes is called out loudly.

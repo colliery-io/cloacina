@@ -74,5 +74,103 @@ class DryRunTest(unittest.TestCase):
             self.assertEqual(len(problems), 3, text)
 
 
+FEATURE = """Feature: Outcomes
+
+  Scenario: Passes
+    Given it is set up
+    Then it holds
+
+  Scenario: Fails
+    Given it is set up
+    Then it does not hold
+
+  Scenario: Too early
+    Given it is old enough
+    Then it holds
+
+  Scenario: Fails, then too early
+    Given it is set up
+    Then it does not hold
+    And it is judged later
+
+  @gap @CLOACINA-T-1022
+  Scenario: A gap, too early
+    Given it is old enough
+    Then it holds
+"""
+
+
+def _registry(ran):
+    steps = gherkin.StepRegistry()
+
+    @steps.given("it is set up")
+    def set_up(world):
+        ran.append("set up")
+
+    @steps.given("it is old enough")
+    def old_enough(world):
+        raise gherkin.CannotJudge("too young: judged from the third day")
+
+    @steps.then("it holds")
+    def holds(world):
+        ran.append("holds")
+
+    @steps.then("it does not hold")
+    def does_not_hold(world):
+        raise AssertionError("it does not")
+
+    @steps.then("it is judged later")
+    def later(world):
+        raise gherkin.CannotJudge("later")
+
+    return steps
+
+
+class CannotJudgeTest(unittest.TestCase):
+    def run_feature(self, only=None):
+        ran = []
+        feature = gherkin.parse(FEATURE)
+        results = gherkin.run(feature, _registry(ran), object(), only=only, log=lambda text: None)
+        return feature, results, ran
+
+    def test_a_step_that_cannot_judge_stops_the_scenario_and_has_its_own_outcome(self):
+        _feature, results, ran = self.run_feature(only={3})
+        result = results[0]
+        self.assertEqual(result.outcome, gherkin.CANNOT_JUDGE)
+        self.assertEqual(result.failures, [])
+        self.assertEqual(str(result.cannot_judge[0]), "Given it is old enough")
+        self.assertEqual([str(step) for step in result.skipped], ["Then it holds"])
+        self.assertNotIn("holds", ran)
+
+    def test_cannot_judge_does_not_fail_the_run(self):
+        _feature, results, _ran = self.run_feature(only={1, 3, 5})
+        self.assertEqual([r.outcome for r in results],
+                         [gherkin.PASS, gherkin.CANNOT_JUDGE, gherkin.CANNOT_JUDGE])
+        self.assertFalse(gherkin.run_failed(results))
+
+    def test_a_failure_before_it_still_counts(self):
+        _feature, results, _ran = self.run_feature(only={4})
+        self.assertEqual(results[0].outcome, gherkin.NEW_FAILURE)
+        self.assertTrue(gherkin.run_failed(results))
+
+    def test_the_report_and_the_summary_count_it(self):
+        feature, results, _ran = self.run_feature()
+        text = gherkin.report(feature, results)
+        self.assertIn("3. Too early\n   result: CANNOT JUDGE\n", text)
+        self.assertIn("   cannot judge: Given it is old enough (line 12)\n"
+                      "           too young: judged from the third day\n", text)
+        self.assertIn("   note: the promise was not judged on this run.", text)
+        self.assertIn("5. A gap, too early\n   result: CANNOT JUDGE (CLOACINA-T-1022)\n", text)
+        self.assertNotIn("PASSED. The gap may be closed", text)
+        self.assertIn("Summary: 1 pass, 0 known gap, 2 new failure, 0 unexpected pass, 2 cannot judge "
+                      "(of 5 run, 5 in the feature)", text)
+        self.assertTrue(gherkin.run_failed(results))
+
+    def test_the_summary_of_a_run_with_none_says_zero(self):
+        feature, results, _ran = self.run_feature(only={1})
+        self.assertIn("Summary: 1 pass, 0 known gap, 0 new failure, 0 unexpected pass, 0 cannot judge "
+                      "(of 1 run, 5 in the feature)", gherkin.report(feature, results))
+
+
 if __name__ == "__main__":
     unittest.main()
