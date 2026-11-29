@@ -75,6 +75,11 @@ class Context:
     def set(self, key, value):
         self.values[key] = value
 
+    @property
+    def attempt(self):
+        """The attempt number the executor writes (CLOACINA-T-1174)."""
+        return self.values.get("task_attempt")
+
     def secret(self, name):
         return self.secrets[name]
 
@@ -402,18 +407,23 @@ class OtherFixturesTest(unittest.TestCase):
         self.assertFalse(flaky.planned_failure(None))
         self.assertFalse(flaky.planned_failure("not a time"))
 
-    def test_the_flaky_job_fails_once_for_a_fire_time_and_then_passes(self):
+    def test_the_flaky_job_fails_on_attempt_1_only_and_then_passes(self):
         flaky = load_fixture("standing-flaky-py", "standing_flaky")
-        fired = f"2026-11-27T12:05:00+00:00 test {os.getpid()}"
-        path = flaky._memory_path(fired)
-        self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+        fired = "2026-11-27T12:05:00+00:00"
         with open(os.devnull, "w", encoding="utf-8") as quiet:
             saved, sys.stdout = sys.stdout, quiet
             try:
                 with self.assertRaises(RuntimeError):
-                    flaky.wobble(Context({"scheduled_time": fired}))
-                context = flaky.wobble(Context({"scheduled_time": fired}))
-                self.assertTrue(context.values["standing_flaky_wobbled"])
+                    flaky.wobble(Context({"scheduled_time": fired, "task_attempt": 1}))
+                # Each retry passes, on any agent: no state is kept between
+                # attempts (CLOACINA-T-1174).
+                for attempt in (2, 3, 4):
+                    context = flaky.wobble(Context({"scheduled_time": fired, "task_attempt": attempt}))
+                    self.assertTrue(context.values["standing_flaky_wobbled"])
+                # Attempt 1 of the same fire time fails again: the fixture
+                # remembers nothing.
+                with self.assertRaises(RuntimeError):
+                    flaky.wobble(Context({"scheduled_time": fired, "task_attempt": 1}))
                 with self.assertRaises(RuntimeError):
                     flaky.settle(Context({"scheduled_time": "2026-11-27T12:30:00+00:00"}))
                 done = flaky.settle(Context({"scheduled_time": "2026-11-27T12:35:00+00:00"}))

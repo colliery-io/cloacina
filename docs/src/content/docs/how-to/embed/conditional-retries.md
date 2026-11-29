@@ -134,6 +134,32 @@ So `retry_attempts = 3, retry_condition = "never"` collapses to "fail
 on first error." `retry_attempts = 1, retry_condition = "all"` means
 "retry once on any error" — same as before.
 
+## Read the attempt number in a task
+
+A task reads which attempt it is from its context: `1` for the first run, `2`
+for the first retry. The executor writes it under the key `task_attempt` for
+each attempt and removes it from the context the task returns, so it is not
+saved and a later task does not see it. A retry on another agent reads the
+next number.
+
+```rust
+#[task(retry_attempts = 3)]
+async fn load(context: &mut Context<Value>) -> Result<(), TaskError> {
+    if context.attempt() == Some(1) {
+        // The first run.
+    }
+    Ok(())
+}
+```
+
+```python
+@cloaca.task(dependencies=[], retry_attempts=3)
+def load(context):
+    if context.attempt == 1:
+        pass  # The first run.
+    return context
+```
+
 ## Packaged workflows and the agent fleet
 
 The policy travels with the task. A packaged workflow carries each task's

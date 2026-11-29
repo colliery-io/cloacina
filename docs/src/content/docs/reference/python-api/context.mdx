@@ -252,6 +252,27 @@ context = cloaca.Context.from_json(json_data)
 name = context.get("name")  # "Alice"
 ```
 
+## Attempt Number
+
+### `attempt`
+
+The attempt number of the task that runs: `1` for the first run, `2` for the
+first retry, and so on. The executor writes it under the key `task_attempt`
+for each attempt, in process and on an agent, so `context.get("task_attempt")`
+gives the same value. It is `None` in a context that no executor built.
+
+The number is for this attempt only. The executor removes `task_attempt` from
+the context the task returns, so a later task does not see it, and a value a
+task sets under that key is dropped.
+
+```python
+@cloaca.task(retry_attempts=3)
+def load(context):
+    if context.attempt > 1:
+        print(f"retry, attempt {context.attempt}")
+    return context
+```
+
 ## Secret Access
 
 Inside a workflow whose package declares secrets

@@ -42,6 +42,7 @@ use crate::security::secret_grant::{
     DeclaredSecretResolver, SecretGrantMode, declared_secret_grant, secret_bindings,
 };
 use crate::task::TaskNamespace;
+use cloacina_workflow::TASK_ATTEMPT_KEY;
 use cloacina_workflow::secret::SECRET_REFS_KEY;
 
 /// Builds a task's input context by loading + merging its dependency contexts
@@ -265,12 +266,17 @@ impl TaskContextBuilder {
             .ok()
     }
 
-    /// Attach the secret resolver and apply the size limits.
+    /// Write the attempt number, attach the secret resolver and apply the
+    /// size limits.
     async fn finish(
         &self,
         claimed_task: &ClaimedTask,
         mut context: Context<serde_json::Value>,
     ) -> Result<Context<serde_json::Value>, ExecutorError> {
+        // CLOACINA-T-1174: a value a dependency or the caller left under the
+        // attempt key is not the caller's data: it is not measured, and the
+        // attempt below replaces it.
+        let _ = context.remove(TASK_ATTEMPT_KEY);
         // The secret resolution side channel (T-0858): runtime only, never
         // serialized. Resolved secrets are returned to the task, never written
         // into `data`.
@@ -285,6 +291,11 @@ impl TaskContextBuilder {
             context.set_secret_resolver(resolver);
         }
         self.check_input_size(claimed_task, &context)?;
+        // CLOACINA-T-1174: the attempt of this task, read by the task body.
+        // Written after the size check, so the limit and its message are
+        // about the caller's and the tasks' keys only. The result handler
+        // removes it from the returned context.
+        let _ = context.insert_as(TASK_ATTEMPT_KEY, claimed_task.attempt);
         Ok(context)
     }
 
@@ -548,6 +559,43 @@ mod input_size_tests {
             .build(&claimed, &[extract, enrich])
             .await
             .unwrap();
-        assert_eq!(built.data().len(), 2);
+        // The two keys and the attempt number (CLOACINA-T-1174).
+        assert_eq!(built.data().len(), 3);
+    }
+
+    /// CLOACINA-T-1174: the input context carries the attempt of the task,
+    /// with no dependency and with one, and the attempt replaces a value a
+    /// dependency left under the key.
+    #[tokio::test]
+    async fn the_input_context_carries_the_attempt_of_the_task() {
+        let dal = dal().await;
+        let mut initial = Context::<serde_json::Value>::new();
+        initial.insert("rows", serde_json::json!(3)).unwrap();
+        let workflow_id = workflow(&dal, Some(&initial)).await;
+
+        // A first task with no dependency, on its first run.
+        let claimed = task(&dal, workflow_id, "public::embedded::orders::extract").await;
+        let built = TaskContextBuilder::new(dal.clone())
+            .build(&claimed, &[])
+            .await
+            .unwrap();
+        assert_eq!(built.attempt(), Some(1));
+        assert_eq!(built.get("rows"), Some(&serde_json::json!(3)));
+
+        // A task whose dependency returned a stale value under the key, on
+        // its third attempt.
+        let extract = TaskNamespace::new("public", "embedded", "orders", "extract");
+        let mut stale = Context::<serde_json::Value>::new();
+        stale
+            .insert(TASK_ATTEMPT_KEY, serde_json::json!(4))
+            .unwrap();
+        dependency(&dal, workflow_id, &extract, &stale).await;
+        let mut claimed = task(&dal, workflow_id, "public::embedded::orders::load").await;
+        claimed.attempt = 3;
+        let built = TaskContextBuilder::new(dal)
+            .build(&claimed, &[extract])
+            .await
+            .unwrap();
+        assert_eq!(built.attempt(), Some(3));
     }
 }

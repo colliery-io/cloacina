@@ -62,6 +62,14 @@ impl PyContext {
         }
     }
 
+    /// The attempt number of the task that runs (CLOACINA-T-1174): 1 for the
+    /// first run, 2 for the first retry. `None` in a context that no executor
+    /// built. The same value as `context.get("task_attempt")`.
+    #[getter]
+    pub fn attempt(&self) -> Option<u32> {
+        self.inner.attempt()
+    }
+
     /// Sets a value in the context (insert or update)
     pub fn set(&mut self, key: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let json_value: serde_json::Value = depythonize(value)?;
@@ -470,6 +478,22 @@ mod tests {
 
         let cloned = py_ctx.clone_inner();
         assert_eq!(cloned.get("k"), Some(&serde_json::json!("v")));
+    }
+
+    /// CLOACINA-T-1174: `context.attempt` reads the number the executor wrote.
+    #[test]
+    fn test_attempt_reads_the_executor_key() {
+        Python::initialize();
+        let ctx = PyContext::new(None).unwrap();
+        assert_eq!(ctx.attempt(), None);
+
+        let mut rust_ctx = cloacina::Context::new();
+        rust_ctx
+            .insert(cloacina::TASK_ATTEMPT_KEY, serde_json::json!(1))
+            .unwrap();
+        let ctx = PyContext::from_rust_context(rust_ctx);
+        assert_eq!(ctx.attempt(), Some(1));
+        assert!(ctx.__contains__("task_attempt"));
     }
 
     #[test]
