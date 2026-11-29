@@ -3158,7 +3158,8 @@ export interface components {
          *     The codes are an open set: a client shows an unknown code with its
          *     message. The codes of this release: `plugin_interface`, `no_agent`,
          *     `platform`, `too_large`, `no_capacity`, `agent_refused`,
-         *     `artifact_fetch`, `dispatch_retry`, `pool_at_max`, `tenant_agent_limit`.
+         *     `artifact_fetch`, `dispatch_retry`, `secret_keys`, `pool_at_max`,
+         *     `tenant_agent_limit`.
          */
         TaskWaitReason: {
             /** @description A short code, for example `no_capacity`. */

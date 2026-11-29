@@ -74,6 +74,14 @@ When the default executor is `fleet` and a task becomes `Ready`, the server's
    and the task's retry policy decides what follows; a new attempt gets the
    full wait again. `cloacina_fleet_artifact_fetch_refusals_total` counts
    these refusals.
+   A task whose run binds a secret also waits when the chosen agent has **no
+   one-time secret key left**: the server takes the placement back, the task
+   stays `Ready` with its attempt count, and it is tried again after 2 s with
+   the wait reason `secret_keys`. The keys of all agents are in one table that
+   every server replica reads, so a key posted through one replica serves a
+   dispatch from another; the agent's next heartbeat refills the pool (see
+   [the secrets page](../secrets/#delivery-to-the-fleet-per-execution-envelope-wrap)).
+   `cloacina_fleet_secret_key_waits_total` counts these waits.
 3. **Resolve the artifact.** For the first task of an execution it looks up
    the active (built, non-superseded) version of the task's package in that
    tenant and records it as the execution's **version pin**. For each later

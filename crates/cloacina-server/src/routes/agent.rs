@@ -37,7 +37,6 @@ use cloacina::fleet::{
     AgentRegisterResponse, AgentResultRequest, AgentResultResponse, AgentUndecodableRequest,
     AgentUndecodableResponse, EphemeralKeyEntry, MIN_AGENT_PROTOCOL_VERSION, host_target_triple,
 };
-use cloacina::security::ServerKeyPool;
 use cloacina::security::ownership::{AgentOwner, Principal, Refusal};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
@@ -52,6 +51,12 @@ use crate::routes::error::ApiError;
 /// The heartbeat response asks the agent to top up toward this whenever
 /// consumption has drawn the pool below it. Matches the agent's own target.
 pub(crate) const AGENT_KEY_POOL_TARGET: usize = 32;
+
+/// CLOACINA-T-1172 — the most one-time keys the server holds for one agent. A
+/// top-up past it is cut to it, so an agent cannot grow the shared table
+/// without end. Twice the target leaves room for an agent of the previous
+/// minor during a roll, which tops up by its own count.
+pub(crate) const AGENT_KEY_POOL_MAX: usize = 2 * AGENT_KEY_POOL_TARGET;
 
 // `server_host_target_triple` moved to `cloacina::fleet::host_target_triple`
 // in T-0632 so server + agent compute it from the same code (the OQ-6
@@ -163,8 +168,10 @@ pub async fn register_agent(
     // `ephemeral_public_key` is accommodated by synthesizing one pool entry so
     // one secret-bearing dispatch can still be served; a modern agent sends a
     // full pool. A register by the key that holds the id overwrites the
-    // record (and its pool) wholesale.
+    // record (and its pool) wholesale. CLOACINA-T-1172: the pool is the
+    // shared table, held to AGENT_KEY_POOL_MAX keys.
     let mut pool_entries = req.ephemeral_key_pool.clone();
+    pool_entries.truncate(AGENT_KEY_POOL_MAX);
     if pool_entries.is_empty() {
         if let Some(pk) = req.ephemeral_public_key.clone() {
             pool_entries.push(EphemeralKeyEntry {
@@ -176,7 +183,7 @@ pub async fn register_agent(
     let pool_size = pool_entries.len();
 
     // CLOACI-T-0916: the roster row is DB-backed (visible to every replica);
-    // the one-time key pool is seeded on THIS replica (see agent_registry.rs).
+    // so is the one-time key pool (CLOACINA-T-1172).
     //
     // CLOACINA-T-1051: the row gets the tenant of the key and the key as its
     // owner. An id the server assigned is new. An id the caller chose is
@@ -199,7 +206,7 @@ pub async fn register_agent(
                 protocol_version: Some(req.protocol_version),
                 plugin_interface_version: req.plugin_interface_version,
             },
-            ServerKeyPool::from_entries(pool_entries),
+            pool_entries,
             &principal_of(&auth),
         )
         .await
@@ -355,12 +362,20 @@ pub async fn heartbeat_agent(
     }
     // CLOACI-T-0861 / D-5 — tell the agent how many one-time keys to top up if
     // secret-bearing dispatches have drawn the pool below its target. The pool
-    // is replica-local; a replica the agent has not topped up yet reports the
-    // full target, which is how each replica's pool gets established
-    // (CLOACI-T-0916 residual — see agent_registry.rs).
-    let replenish_keys = state
+    // is the shared table (CLOACINA-T-1172), so every replica answers the same.
+    // A failed read asks for none: the heartbeat itself has succeeded, and the
+    // next one asks again.
+    let replenish_keys = match state
         .agent_registry
-        .key_pool_deficit(&req.agent_id, AGENT_KEY_POOL_TARGET) as u32;
+        .key_pool_deficit(&req.agent_id, AGENT_KEY_POOL_TARGET)
+        .await
+    {
+        Ok(deficit) => deficit as u32,
+        Err(e) => {
+            warn!(agent_id = %req.agent_id, error = %e, "key pool count failed");
+            0
+        }
+    };
     Ok(Json(AgentHeartbeatResponse {
         protocol_version: AGENT_PROTOCOL_VERSION,
         replenish_keys,
@@ -381,11 +396,21 @@ pub async fn replenish_keys(
 ) -> Result<Json<AgentKeyReplenishResponse>, ApiError> {
     require_protocol_version(req.protocol_version)?;
     // CLOACI-T-0916: registration is checked against the DB-backed roster (any
-    // replica); the keys themselves land in THIS replica's local pool.
+    // replica); the keys land in the shared pool (CLOACINA-T-1172), cut to
+    // what the pool has room for below AGENT_KEY_POOL_MAX.
     require_agent_owner(&state, &auth, &req.agent_id).await?;
+    let room = state
+        .agent_registry
+        .key_pool_deficit(&req.agent_id, AGENT_KEY_POOL_MAX)
+        .await
+        .map_err(|e| ApiError::internal_logged("agent key pool count failed", &e))?;
+    let mut keys = req.keys;
+    keys.truncate(room);
     let accepted = state
         .agent_registry
-        .replenish_secret_keys(&req.agent_id, req.keys);
+        .replenish_secret_keys(&req.agent_id, keys)
+        .await
+        .map_err(|e| ApiError::internal_logged("agent key pool top-up failed", &e))?;
     debug!(agent_id = %req.agent_id, accepted, "agent key pool topped up");
     Ok(Json(AgentKeyReplenishResponse {
         protocol_version: AGENT_PROTOCOL_VERSION,

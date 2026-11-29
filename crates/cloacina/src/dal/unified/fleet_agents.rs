@@ -132,6 +132,19 @@ fn to_domain(r: UnifiedFleetAgent) -> FleetAgent {
     }
 }
 
+/// Delete the one-time keys of an agent (CLOACINA-T-1172), on the
+/// connection of the roster write. Postgres also deletes them by the
+/// table's foreign key; SQLite does not check it.
+macro_rules! delete_keys_of {
+    ($conn:ident, $agent:expr) => {
+        diesel::delete(
+            crate::database::schema::unified::fleet_agent_keys::table
+                .filter(crate::database::schema::unified::fleet_agent_keys::agent_id.eq($agent)),
+        )
+        .execute($conn)
+    };
+}
+
 fn cutoff_for(timeout: std::time::Duration) -> UniversalTimestamp {
     let now = UniversalTimestamp::now();
     UniversalTimestamp(
@@ -323,6 +336,8 @@ impl<'a> FleetAgentDAL<'a> {
                 )
                 .execute(conn)?;
                 if affected == 1 {
+                    // CLOACINA-T-1172: the agent's one-time keys go with it.
+                    delete_keys_of!(conn, &row.agent_id)?;
                     owned.push(row);
                 }
             }
@@ -332,10 +347,12 @@ impl<'a> FleetAgentDAL<'a> {
         Ok(rows.into_iter().map(to_domain).collect())
     }
 
-    /// Remove an agent from the roster. Idempotent.
+    /// Remove an agent from the roster, with its one-time keys
+    /// (CLOACINA-T-1172). Idempotent.
     pub async fn delete(&self, agent_id: &str) -> Result<(), ValidationError> {
         let agent_id = agent_id.to_string();
         crate::interact_on_backend!(self.dal, |conn| {
+            delete_keys_of!(conn, &agent_id)?;
             diesel::delete(fleet_agents::table.filter(fleet_agents::agent_id.eq(&agent_id)))
                 .execute(conn)
         })

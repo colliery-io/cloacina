@@ -310,9 +310,16 @@ pub fn decode_pool_public_key(entry: &EphemeralKeyEntry) -> Result<Vec<u8>, Flee
 /// stamped with a `key_id`, the agent [`take`](AgentKeyPool::take)s (removes) that
 /// key, unwraps, and the key is gone forever. The private key material never
 /// leaves the process and is never serialized.
+///
+/// CLOACINA-T-1172: the pool keeps the order the keys were minted in, so
+/// [`keep_newest`](AgentKeyPool::keep_newest) can drop the oldest past a
+/// cap. A key the server no longer holds (an agent row that was removed and
+/// registered again) is never asked for, and would otherwise stay for good.
 #[derive(Default)]
 pub struct AgentKeyPool {
     keys: HashMap<String, EphemeralPrivateKey>,
+    /// Key ids, oldest first.
+    order: VecDeque<String>,
 }
 
 impl std::fmt::Debug for AgentKeyPool {
@@ -342,9 +349,27 @@ impl AgentKeyPool {
                 key_id: key_id.clone(),
                 public_key_b64: b64.encode(&kp.public_key_bytes),
             });
+            self.order.push_back(key_id.clone());
             self.keys.insert(key_id, kp.private);
         }
         out
+    }
+
+    /// Keep at most `max` private keys: drop the oldest past it (and never
+    /// use them). Returns how many were dropped. A dropped key whose public
+    /// half the server still holds makes that one dispatch fail at the
+    /// agent; keep `max` well above the server's pool target.
+    pub fn keep_newest(&mut self, max: usize) -> usize {
+        let mut dropped = 0;
+        while self.keys.len() > max {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if self.keys.remove(&oldest).is_some() {
+                dropped += 1;
+            }
+        }
+        dropped
     }
 
     /// Number of unused private keys held.
@@ -361,7 +386,9 @@ impl AgentKeyPool {
     /// when the `key_id` is unknown or already consumed — the caller MUST then
     /// fail the execution cleanly rather than run with missing secrets.
     pub fn take(&mut self, key_id: &str) -> Option<EphemeralPrivateKey> {
-        self.keys.remove(key_id)
+        let key = self.keys.remove(key_id)?;
+        self.order.retain(|id| id != key_id);
+        Some(key)
     }
 }
 
@@ -551,6 +578,28 @@ mod tests {
 
     fn decode_pk(entry: &EphemeralKeyEntry) -> Vec<u8> {
         decode_pool_public_key(entry).unwrap()
+    }
+
+    /// CLOACINA-T-1172: the agent keeps at most a cap of private keys and
+    /// drops the oldest past it; a key taken is not counted.
+    #[test]
+    fn the_agent_pool_keeps_the_newest_keys_up_to_its_cap() {
+        let mut agent = AgentKeyPool::new();
+        let old = agent.mint(3);
+        let new = agent.mint(2);
+        assert!(agent.take(&old[1].key_id).is_some());
+        assert_eq!(agent.len(), 4);
+
+        assert_eq!(agent.keep_newest(2), 2);
+        assert_eq!(agent.len(), 2);
+        assert!(
+            agent.take(&old[0].key_id).is_none(),
+            "the oldest is dropped"
+        );
+        assert!(agent.take(&old[2].key_id).is_none());
+        assert!(agent.take(&new[0].key_id).is_some(), "the newest stay");
+        assert!(agent.take(&new[1].key_id).is_some());
+        assert_eq!(agent.keep_newest(2), 0);
     }
 
     /// Two dispatches consume two DIFFERENT pooled keys, and each execution's

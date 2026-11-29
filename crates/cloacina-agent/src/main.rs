@@ -71,13 +71,23 @@ use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, error, info, warn};
 
 /// CLOACI-T-0861 / D-5 — how many one-time ephemeral keys the agent advertises at
-/// registration, and the low-water mark below which it proactively tops up. The
-/// server consumes one key per secret-bearing dispatch, so this bounds how many
-/// secret dispatches can be served before a replenish is needed.
+/// registration, and the most it mints for one heartbeat answer. The server
+/// consumes one key per secret-bearing dispatch, so this bounds how many secret
+/// dispatches can be served before a replenish is needed.
 const KEY_POOL_TARGET: usize = 32;
-/// Proactively replenish when the local pool drops to (or below) this many keys,
-/// independent of the server's own replenish signal.
-const KEY_POOL_LOW_WATER: usize = 8;
+/// CLOACINA-T-1172 — the most private keys the agent keeps. Past it the oldest
+/// are dropped: keys the server no longer holds (a roster row that was removed
+/// and registered again) are never asked for. Four times the target keeps every
+/// key the server can still hold (at most twice the target).
+const KEY_POOL_MAX_HELD: usize = 4 * KEY_POOL_TARGET;
+
+/// CLOACINA-T-1172 — how many keys to mint for a heartbeat answer that asks for
+/// `requested`: what the server's shared pool lacks, at most the target. The
+/// agent no longer tops up by its own count: its count says nothing of the
+/// pool the server holds.
+fn keys_to_mint(requested: usize) -> usize {
+    requested.min(KEY_POOL_TARGET)
+}
 
 #[derive(Parser, Debug)]
 #[command(
@@ -741,8 +751,14 @@ async fn connect_and_serve(
     //       private halves stay in `key_pool` (shared across workers + reconnects);
     //       the server consumes one key per secret-bearing dispatch and stamps its
     //       `key_id` on the WorkPacket. A leaked key exposes at most ONE execution.
-    let ephemeral_key_pool: Vec<EphemeralKeyEntry> =
-        { key_pool.lock().await.mint(KEY_POOL_TARGET) };
+    //       CLOACINA-T-1172: a register replaces the server's pool, so the
+    //       keys of an earlier session are dropped past the cap.
+    let ephemeral_key_pool: Vec<EphemeralKeyEntry> = {
+        let mut pool = key_pool.lock().await;
+        let fresh = pool.mint(KEY_POOL_TARGET);
+        pool.keep_newest(KEY_POOL_MAX_HELD);
+        fresh
+    };
 
     // ── 1. Register (each session — the server may have restarted and
     //       forgotten us). The id is the one of the earlier sessions of this
@@ -1127,16 +1143,18 @@ fn spawn_heartbeat_loop(
             match sent {
                 Ok(resp) if resp.status().is_success() => {
                     debug!(in_flight = n, "heartbeat ok");
-                    // CLOACI-T-0861 / D-5 — honor the server's replenish signal AND
-                    // proactively top up when the local pool runs low.
+                    // CLOACI-T-0861 / D-5 — honor the server's replenish signal:
+                    // it is what the shared pool lacks (CLOACINA-T-1172).
                     let requested = resp
                         .json::<AgentHeartbeatResponse>()
                         .await
                         .map(|r| r.replenish_keys as usize)
                         .unwrap_or(0);
-                    let local = { key_pool.lock().await.len() };
-                    if requested > 0 || local <= KEY_POOL_LOW_WATER {
-                        maybe_replenish_keys(&http, &server, &api_key, &agent_id, &key_pool).await;
+                    if requested > 0 {
+                        maybe_replenish_keys(
+                            &http, &server, &api_key, &agent_id, &key_pool, requested,
+                        )
+                        .await;
                     }
                 }
                 Ok(resp) => warn!(status = %resp.status(), "heartbeat non-success"),
@@ -1146,23 +1164,30 @@ fn spawn_heartbeat_loop(
     })
 }
 
-/// CLOACI-T-0861 / D-5 — mint enough fresh one-time keys to bring the local pool
-/// back up to [`KEY_POOL_TARGET`] and POST them to the server's key-pool top-up
-/// endpoint. Best-effort: a failed top-up is retried on the next heartbeat.
+/// CLOACI-T-0861 / D-5 — mint the fresh one-time keys the server asked for
+/// ([`keys_to_mint`]) and POST them to the server's key-pool top-up endpoint.
+/// Then keep at most [`KEY_POOL_MAX_HELD`] private keys (CLOACINA-T-1172).
+/// Best-effort: a failed top-up is asked for again on the next heartbeat.
 async fn maybe_replenish_keys(
     http: &reqwest::Client,
     server: &str,
     api_key: &str,
     agent_id: &str,
     key_pool: &Arc<AsyncMutex<AgentKeyPool>>,
+    requested: usize,
 ) {
     let fresh: Vec<EphemeralKeyEntry> = {
         let mut pool = key_pool.lock().await;
-        let deficit = KEY_POOL_TARGET.saturating_sub(pool.len());
-        if deficit == 0 {
+        let n = keys_to_mint(requested);
+        if n == 0 {
             return;
         }
-        pool.mint(deficit)
+        let fresh = pool.mint(n);
+        let dropped = pool.keep_newest(KEY_POOL_MAX_HELD);
+        if dropped > 0 {
+            debug!(dropped, "dropped the oldest one-time keys past the cap");
+        }
+        fresh
     };
     let n = fresh.len();
     let body = AgentKeyReplenishRequest {
@@ -4536,6 +4561,18 @@ mod tests {
 
     fn empty_key_pool() -> Arc<AsyncMutex<AgentKeyPool>> {
         Arc::new(AsyncMutex::new(AgentKeyPool::new()))
+    }
+
+    /// CLOACINA-T-1172: the agent mints what the server's shared pool lacks,
+    /// also while it holds a full pool of its own, and at most the target for
+    /// one answer. Before, it minted only `target - its own count`, so a
+    /// replica that asked got nothing while the agent held 32 keys.
+    #[test]
+    fn the_agent_mints_what_the_server_asks_for() {
+        assert_eq!(keys_to_mint(0), 0);
+        assert_eq!(keys_to_mint(5), 5);
+        assert_eq!(keys_to_mint(KEY_POOL_TARGET), KEY_POOL_TARGET);
+        assert_eq!(keys_to_mint(1000), KEY_POOL_TARGET);
     }
 
     // The target_triple mismatch path is tested at the helper level — the
