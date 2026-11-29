@@ -46,6 +46,9 @@ FAIL_PACKAGE = "operations-fail-py"
 FAIL_WORKFLOW = "operations_fail"
 KEEPER_PACKAGE = "operations-keeper-py"
 KEEPER_WORKFLOW = "operations_keeper"
+# The pool of the keeper job. Team A has it with a max of 0 agents, so no
+# agent serves it and a run of the job waits.
+KEEPER_POOL = "keeper"
 OUTPUT_PREFIX = "OPERATIONS_OUTPUT"
 # Each task of the standing workload prints a line that starts with this.
 WORKLOAD_OUTPUT_PREFIX = "STANDING_MARK"
@@ -194,6 +197,9 @@ def g_receiver(world):
 
 @steps.given("team A has published the operations packages")
 def g_packages(world):
+    # A package whose task names a pool the tenant does not have is refused
+    # at publish (CLOACINA-T-1027): the pool of the keeper job first.
+    world.ensure_pool(TEAM, KEEPER_POOL)
     for package in (FAIL_PACKAGE, KEEPER_PACKAGE):
         world.ensure_version(TEAM, package, package, "0.1.0", key=world.keys[TEAM])
 

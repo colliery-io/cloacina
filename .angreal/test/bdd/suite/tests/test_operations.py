@@ -83,7 +83,7 @@ class FeatureTest(unittest.TestCase):
                 os.remove(path)
         self.assertEqual(fail.OUTPUT_PREFIX, chapter.OUTPUT_PREFIX)
         keeper = load_fixture(chapter.KEEPER_PACKAGE, chapter.KEEPER_WORKFLOW)
-        self.assertEqual(keeper.POOL, "keeper")
+        self.assertEqual(keeper.POOL, chapter.KEEPER_POOL)
         for package, module in ((chapter.FAIL_PACKAGE, chapter.FAIL_WORKFLOW),
                                 (chapter.KEEPER_PACKAGE, chapter.KEEPER_WORKFLOW)):
             with open(os.path.join(ROOT, "examples", "fixtures", package, "package.toml"),
@@ -99,6 +99,82 @@ class FeatureTest(unittest.TestCase):
         with open(os.path.join(BDD, "standing.py"), encoding="utf-8") as handle:
             self.assertIn("RUN_HISTORY_DAYS = workload.RUN_HISTORY_DAYS", handle.read())
         self.assertEqual(operations.RETENTION_SECONDS, workload.RUN_HISTORY_DAYS * 86400)
+
+
+class _Versions:
+    """A world with the versions of one package, for `ensure_version`. A
+    publish adds a row with the build state `build`; a second upload of a
+    version that has a row answers "already exists", as the server does."""
+
+    def __init__(self, rows, build="success"):
+        self.rows = [dict(row) for row in rows]
+        self.build = build
+        self.calls = []
+
+    def list_versions(self, tenant, name, *, key):
+        return [dict(row) for row in self.rows]
+
+    def wait_build_status(self, tenant, name, expected, *, key, version=None, timeout_s=900):
+        self.calls.append(("wait", version))
+        for row in self.rows:
+            if row.get("build_status") in ("pending", "building"):
+                row["build_status"] = self.build
+        return dict(next(row for row in self.rows if row["version"] == version))
+
+    def remove_version(self, tenant, name, version, *, key):
+        self.calls.append(("remove", version))
+        self.rows = [row for row in self.rows if row["version"] != version]
+
+    def stage_fixture(self, fixture, version=None):
+        return fixture
+
+    def pack(self, directory):
+        return directory
+
+    def publish_archive(self, archive, *, tenant, key):
+        self.calls.append(("publish", archive))
+        if any(row["version"] == "0.1.0" for row in self.rows):
+            return 1, "", "Error: Package already exists: pkg v0.1.0"
+        self.rows.insert(0, {"version": "0.1.0", "build_status": "pending", "superseded": False})
+        return 0, "id", ""
+
+    def active_version(self, tenant, name, *, key):
+        row = next((row for row in self.rows if row.get("build_status") == "success"), None)
+        return dict(row, active=True) if row else None
+
+    def api(self, *args, **kwargs):
+        raise AssertionError("no activate call is expected")
+
+
+class EnsureVersionTest(unittest.TestCase):
+    def ensure(self, world):
+        from bdd.world import PublishWorld
+        return PublishWorld.ensure_version(world, "team_a", "pkg", "pkg", "0.1.0", key="k")
+
+    def test_a_refused_version_is_removed_and_published_again(self):
+        world = _Versions([{"version": "0.1.0", "build_status": "failed", "superseded": False,
+                            "build_error": "refused: no pool keeper"}])
+        row = self.ensure(world)
+        self.assertEqual(row["build_status"], "success")
+        self.assertEqual([call[0] for call in world.calls], ["remove", "publish", "wait"])
+
+    def test_a_good_build_is_used_with_no_publish(self):
+        world = _Versions([{"version": "0.1.0", "build_status": "success", "superseded": False}])
+        self.ensure(world)
+        self.assertEqual(world.calls, [])
+
+    def test_a_build_still_to_come_is_waited_for_with_no_publish(self):
+        world = _Versions([{"version": "0.1.0", "build_status": "pending", "superseded": False}])
+        self.assertEqual(self.ensure(world)["build_status"], "success")
+        self.assertEqual([call[0] for call in world.calls], ["wait"])
+
+    def test_already_exists_is_not_a_failure(self):
+        world = _Versions([])
+        world.publish_archive = lambda archive, *, tenant, key: (
+            1, "", "Error: Package already exists: pkg v0.1.0")
+        world.rows = [{"version": "0.1.0", "build_status": "success", "superseded": False}]
+        world.list_versions = lambda tenant, name, *, key: []
+        self.assertEqual(self.ensure(world)["build_status"], "success")
 
 
 class ReceiverTest(unittest.TestCase):
