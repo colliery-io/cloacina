@@ -1122,6 +1122,169 @@ async fn a_package_with_a_second_live_signature_keeps_running() {
     clean_up(&state, &[&tenant]).await;
 }
 
+// ----- keys trusted through a trust ACL (CLOACINA-T-1151) -----
+
+/// The tenant's org trusts a child org through a trust ACL, and the child
+/// org trusts `keypair`. Returns the child org and the key's id.
+async fn trust_through_acl(
+    state: &AppState,
+    tenant: &str,
+    keypair: &GeneratedKeypair,
+) -> (cloacina::UniversalUuid, cloacina::UniversalUuid) {
+    let child_org = cloacina::UniversalUuid::new_v4();
+    let km = DbKeyManager::new(DAL::new(state.database.clone()));
+    km.grant_trust(tenant_org_id(tenant), child_org)
+        .await
+        .expect("grant the trust ACL");
+    let key = km
+        .trust_public_key(child_org, &keypair.public_key, Some(KEY_NAME))
+        .await
+        .expect("trust the key in the child org");
+    (child_org, key.id)
+}
+
+/// A key of a child org, trusted by the tenant through a trust ACL, signs a
+/// package loaded on two replicas. The child org revokes the key. At the next
+/// pass of each replica the package is gone, the row is `failed` with the
+/// key's fingerprint, and one audit row records the refusal.
+#[tokio::test]
+#[serial]
+async fn a_revoke_of_a_key_trusted_through_a_trust_acl_unloads_its_package() {
+    let state = state_with(true, None).await;
+    let token = create_test_api_key(&state).await;
+    let tenant = make_tenant(&state, "acl_key").await;
+    let keypair = generate_signing_keypair();
+    let (child_org, key_id) = trust_through_acl(&state, &tenant, &keypair).await;
+    let package_id = upload_signed_described(&state, &tenant, &token, &keypair).await;
+
+    let (first, first_runtime) = replica(&state, &tenant, None);
+    let (second, second_runtime) = replica(&state, &tenant, None);
+    for (reconciler, runtime) in [(&first, &first_runtime), (&second, &second_runtime)] {
+        let result = reconciler.reconcile().await.expect("reconcile");
+        assert_eq!(result.packages_loaded, vec![package_id], "{result:?}");
+        assert!(runtime.get_workflow(T1119_WORKFLOW).is_some());
+    }
+
+    DbKeyManager::new(DAL::new(state.database.clone()))
+        .revoke_trusted_key(child_org, key_id)
+        .await
+        .expect("revoke the key in the child org");
+    for (reconciler, runtime) in [(&first, &first_runtime), (&second, &second_runtime)] {
+        let result = reconciler
+            .reconcile()
+            .await
+            .expect("reconcile after the revoke");
+        assert!(
+            runtime.get_workflow(T1119_WORKFLOW).is_none(),
+            "a replica can still start a run of the package: {result:?}"
+        );
+    }
+    let (status, error) = build_state(&tenant, package_id).await;
+    assert_eq!(status, "failed");
+    assert!(
+        error.unwrap_or_default().contains(&keypair.fingerprint),
+        "the error names the key"
+    );
+    assert_eq!(signer_revoked_rows(&state, &tenant).await.len(), 1);
+
+    clean_up(&state, &[&tenant]).await;
+}
+
+/// The tenant's org revokes the trust ACL through which it trusts the key
+/// that signed a loaded package. At the next pass the package is unloaded,
+/// and its run that had not ended is cancelled.
+#[tokio::test]
+#[serial]
+async fn a_revoke_of_the_trust_acl_unloads_the_package_and_cancels_its_runs() {
+    let state = state_with(true, None).await;
+    let token = create_test_api_key(&state).await;
+    let tenant = make_tenant(&state, "acl").await;
+    let keypair = generate_signing_keypair();
+    let (child_org, _) = trust_through_acl(&state, &tenant, &keypair).await;
+    let package_id = upload_signed_described(&state, &tenant, &token, &keypair).await;
+    let package_name = package_name_of(&tenant, package_id).await;
+
+    let (reconciler, runtime) = replica(&state, &tenant, None);
+    let result = reconciler.reconcile().await.expect("reconcile");
+    assert_eq!(result.packages_loaded, vec![package_id], "{result:?}");
+    let run = running_execution(&tenant, &package_name).await;
+
+    DbKeyManager::new(DAL::new(state.database.clone()))
+        .revoke_trust(tenant_org_id(&tenant), child_org)
+        .await
+        .expect("revoke the trust ACL");
+    let result = reconciler
+        .reconcile()
+        .await
+        .expect("reconcile after the revoke");
+    assert!(
+        runtime.get_workflow(T1119_WORKFLOW).is_none(),
+        "the package is still loaded: {result:?}"
+    );
+    assert_eq!(build_state(&tenant, package_id).await.0, "failed");
+    let execution = DAL::new(tenant_database(&tenant))
+        .workflow_execution()
+        .get_by_id(run)
+        .await
+        .expect("run");
+    assert_eq!(execution.status, "Cancelled");
+    let rows = signer_revoked_rows(&state, &tenant).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["detail"]["cancelled_runs"], 1);
+
+    clean_up(&state, &[&tenant]).await;
+}
+
+/// The same bytes signed by a key trusted through a trust ACL and by a live
+/// key of the tenant: the ACL revoke leaves a valid signature, and the
+/// package keeps running.
+#[tokio::test]
+#[serial]
+async fn a_trust_acl_revoke_keeps_a_package_that_a_live_key_also_signs() {
+    let state = state_with(true, None).await;
+    let token = create_test_api_key(&state).await;
+    let tenant = make_tenant(&state, "acl_second").await;
+    let child_key = generate_signing_keypair();
+    let tenant_key = generate_signing_keypair();
+    let (child_org, _) = trust_through_acl(&state, &tenant, &child_key).await;
+    trust(&state, &tenant, &token, &tenant_key).await;
+    let bytes = package_bytes();
+    let mut ids = Vec::new();
+    for key in [&child_key, &tenant_key] {
+        let answer = upload(&state, &tenant, &token, &bytes, Some(&sign(&bytes, key))).await;
+        assert_eq!(answer.0, StatusCode::CREATED, "body: {:?}", answer.1);
+        ids.push(
+            answer.1["package_id"]
+                .as_str()
+                .expect("package id")
+                .to_string(),
+        );
+    }
+    assert_eq!(ids[0], ids[1], "the same bytes are one package");
+    let package_id = uuid::Uuid::parse_str(&ids[0]).expect("uuid");
+    let _ = state.tenant_runners.shutdown_all().await;
+    mark_built_described(&tenant, package_id).await;
+
+    let (reconciler, runtime) = replica(&state, &tenant, None);
+    let result = reconciler.reconcile().await.expect("reconcile");
+    assert_eq!(result.packages_loaded, vec![package_id], "{result:?}");
+
+    DbKeyManager::new(DAL::new(state.database.clone()))
+        .revoke_trust(tenant_org_id(&tenant), child_org)
+        .await
+        .expect("revoke the trust ACL");
+    let result = reconciler
+        .reconcile()
+        .await
+        .expect("reconcile after the revoke");
+    assert!(result.packages_unloaded.is_empty(), "{result:?}");
+    assert!(runtime.get_workflow(T1119_WORKFLOW).is_some());
+    assert_eq!(build_state(&tenant, package_id).await.0, "success");
+    assert!(signer_revoked_rows(&state, &tenant).await.is_empty());
+
+    clean_up(&state, &[&tenant]).await;
+}
+
 /// With signatures not required, a revoke changes no loaded package.
 #[tokio::test]
 #[serial]
