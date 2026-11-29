@@ -670,7 +670,8 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
             .find(|(_, hash, status)| hash == &content_hash && status == "success")
         {
             if live.len() > 1 {
-                self.abandon_candidates(&pkg_name).await?;
+                // The same bytes as the active row: the same version.
+                self.abandon_candidates(&pkg_name, &pkg_version).await?;
             }
             return Ok(*id);
         }
@@ -981,13 +982,14 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
     ) -> Result<Option<crate::registry::traits::SignerRevokeMarker>, RegistryError> {
         let trust = trust_database.unwrap_or(&self.database).clone();
         let key_manager = crate::security::DbKeyManager::new(crate::dal::DAL::new(trust));
-        let (revoked_keys, latest) = key_manager
+        let marker = key_manager
             .revoked_key_marker(org_ids)
             .await
             .map_err(|e| RegistryError::Internal(format!("revoke marker: {e}")))?;
         Ok(Some(crate::registry::traits::SignerRevokeMarker {
-            revoked_keys,
-            last_revoked_at: latest.map(|t| t.0),
+            revoked_keys: marker.revoked_keys,
+            revoked_trust_acls: marker.revoked_trust_acls,
+            last_revoked_at: marker.last_revoked_at.map(|t| t.0),
         }))
     }
 
@@ -1287,6 +1289,12 @@ mod tests {
         assert_eq!(versions.len(), 3);
         let v3_row = versions.iter().find(|v| v.id == id_v3).unwrap();
         assert!(v3_row.superseded && !v3_row.active);
+        // CLOACINA-T-1173: it was never built, and it says why.
+        assert_eq!(v3_row.build_status, "skipped");
+        assert_eq!(
+            v3_row.build_error.as_deref(),
+            Some("superseded by version 1.0.0 (made active) before it was built")
+        );
         let active: Vec<_> = versions.iter().filter(|v| v.active).collect();
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].id, id_v1);

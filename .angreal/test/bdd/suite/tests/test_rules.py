@@ -50,9 +50,10 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(registry.problems(), [])
         self.assertEqual(rules.chapter_modules(),
                          ["capacity", "failure", "operations", "publishing", "run_once", "schedules",
-                          "standing", "tenant_code"])
+                          "standing", "tenant_code", "tenants"])
         ids = sorted(rule.id for rule in registry.rules)
-        self.assertEqual(ids, ["capacity.fits_in_flight", "capacity.held_work_runs",
+        self.assertEqual(ids, ["capacity.fits_in_flight", "capacity.held_back_reasons",
+                               "capacity.held_work_runs",
                                "capacity.no_failure_while_full", "capacity.others_on_time",
                                "capacity.priority_order",
                                "failure.agent_death", "failure.postgres_fire_times",
@@ -68,7 +69,10 @@ class RegistryTest(unittest.TestCase):
                                "schedules.interval", "schedules.on_time",
                                "standing.agents", "standing.schedules",
                                "standing.self_driving", "tenant_code.build_role_reach",
-                               "tenant_code.tenant_pool_role"])
+                               "tenant_code.tenant_pool_role", "tenants.ack_refused",
+                               "tenants.agent_credentials", "tenants.agent_routes",
+                               "tenants.declared_secrets", "tenants.key_matrix",
+                               "tenants.probe_reach"])
 
     def test_each_rule_names_its_sources(self):
         registry = rules.load()
@@ -174,11 +178,29 @@ class WorkloadRulesTest(unittest.TestCase):
 class PublishRulesTest(unittest.TestCase):
     def test_a_published_version_that_never_built(self):
         data = healthy()
-        version_row(data, "team_a", "py", "0.1.3")["build_status"] = "pending"
+        row = version_row(data, "team_a", "py", "0.1.3")
+        row["build_status"] = "pending"
+        row["superseded"] = False
         verdict = judge(data)["publishing.new_version_built"]
         self.assertEqual(verdict.state, engine.BROKEN)
         self.assertIn("standing-target-py 0.1.3", verdict.details[0])
         self.assertIn("is pending", verdict.details[0])
+
+    def test_a_version_superseded_before_its_build_is_no_fault(self):
+        # A newer version came first; the compiler builds the newer one only.
+        data = healthy()
+        row = version_row(data, "team_a", "py", "0.1.3")
+        row["build_status"] = "pending"
+        row["superseded"] = True
+        verdict = judge(data)["publishing.new_version_built"]
+        self.assertEqual(verdict.state, engine.HOLDS, verdict.evidence)
+
+    def test_a_superseded_version_whose_build_failed_is_still_a_fault(self):
+        data = healthy()
+        row = version_row(data, "team_a", "py", "0.1.3")
+        row["build_status"] = "failed"
+        row["superseded"] = True
+        self.assertEqual(judge(data)["publishing.new_version_built"].state, engine.BROKEN)
 
     def test_a_published_version_that_is_not_listed(self):
         data = healthy()
@@ -287,6 +309,8 @@ class SourcesAwayTest(unittest.TestCase):
                                for name in data["admin"]["db"]}
         for tenant in data["tenants"].values():
             tenant["db"] = {name: {"error": "psql: connection refused"} for name in tenant["db"]}
+        # The tenant wall reads the agents and the rows from the database first.
+        data["tenant_wall"] = {"error": "the agents query failed: psql: connection refused"}
         for rule_id, verdict in judge(data).items():
             self.assertEqual(verdict.state, engine.UNKNOWN, rule_id)
 
@@ -375,7 +399,7 @@ class ReplayTest(unittest.TestCase):
             code, text = self.run_check(["--replay", HEALTHY, "--out", folder])
             self.assertEqual(code, 0, text)
             # No rule of this snapshot is a gap any more (CLOACINA-T-1080 is in).
-            self.assertIn("holds 23", text)
+            self.assertIn("holds 25", text)
             self.assertNotIn("holds now", text)
             with open(os.path.join(folder, "report", "report.json"), encoding="utf-8") as handle:
                 made = json.load(handle)

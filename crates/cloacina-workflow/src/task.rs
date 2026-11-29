@@ -38,9 +38,11 @@ use serde::{Deserialize, Serialize};
 /// - `Running` -> `Completed`: When task completes successfully
 /// - `Running` -> `Failed`: When task encounters an error
 /// - `Failed` -> `Running`: When task is retried
+/// - `Pending` or `Running` -> `Cancelled`: When the run is cancelled
 ///
 /// Terminal states (`Completed` and `Failed`) do not transition to other states
-/// unless a retry is attempted.
+/// unless a retry is attempted. `Cancelled` is terminal: nothing moves a
+/// cancelled task, not a retry and not a late result.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum TaskState {
     /// Task is registered but not yet started
@@ -59,6 +61,9 @@ pub enum TaskState {
         reason: String,
         skip_time: DateTime<Utc>,
     },
+    /// The run was cancelled before the task ended. A terminal state, like
+    /// `Completed` and `Failed`: nothing moves a cancelled task.
+    Cancelled { cancel_time: DateTime<Utc> },
 }
 
 impl TaskState {
@@ -85,6 +90,11 @@ impl TaskState {
     /// Returns true if the task was skipped
     pub fn is_skipped(&self) -> bool {
         matches!(self, TaskState::Skipped { .. })
+    }
+
+    /// Returns true if the task was cancelled with its run
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, TaskState::Cancelled { .. })
     }
 }
 

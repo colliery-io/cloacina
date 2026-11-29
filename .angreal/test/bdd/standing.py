@@ -62,7 +62,9 @@ NS = "cloacina-bdd-standing"
 BOOTSTRAP_KEY = "bdd-standing-bootstrap-key"
 BOOTSTRAP_SECRET = "cloacina-bootstrap"
 SERVER_PORT = 18100
-DATABASE_PORT = 15432
+# Not 15432: the dev Postgres of `angreal services up` holds that port, and a
+# forward there would fail or reach the wrong database.
+DATABASE_PORT = 15442
 REPORT_DIR = PROJECT_ROOT / "bdd-standing-report"
 # Days of finished runs the standing deployment keeps.
 RUN_HISTORY_DAYS = workload.RUN_HISTORY_DAYS
@@ -228,7 +230,7 @@ def _disturb_dry_run():
 def _disturb_stop():
     path = disturb.request_stop(str(_hostdir() / "disturb.stop"))
     print(f"asked the disturbance schedule to stop ({path}). It ends the disturbance in hand, "
-          "brings Postgres back if it is away, closes the record, and exits.")
+          "brings Postgres or the server back if it is down, closes the record, and exits.")
     return 0
 
 
@@ -253,7 +255,8 @@ def _disturb():
             settings["keys"],
             disturb.Record(str(REPORT_DIR / "disturbances.jsonl"),
                            str(REPORT_DIR / "disturbance-log.jsonl")),
-            read_keys=settings.get("read_keys"),
+            # No read keys: the roster (`GET /v1/agents`) needs `agents.read`,
+            # which the `read` role does not hold; the write keys do.
             stop_path=str(_hostdir() / "disturb.stop"),
             lock_path=str(_hostdir() / "disturb.lock"),
         )
@@ -404,6 +407,7 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
 
         print(f"\n--- the tenants ({', '.join(workload.TENANTS)}), their agents, keys and compilers ---\n")
         world.chart_compilers = chart_actuator
+        world.agent_image = agent_ref
         world.provision_workload_tenants(compiler_ref, agent_ref=None if chart_actuator else agent_ref)
 
         print("\n--- build cloacinactl (host) ---\n")

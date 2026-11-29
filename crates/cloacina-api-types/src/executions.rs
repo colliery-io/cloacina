@@ -102,6 +102,26 @@ pub struct ExecutionDetail {
     pub priority: Option<crate::priority::PriorityGrant>,
 }
 
+/// `POST /tenants/{tenant_id}/executions/{exec_id}/cancel` response
+/// (CLOACINA-T-1166).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct CancelExecutionResponse {
+    pub tenant_id: String,
+    pub execution_id: String,
+    /// The run's status after the call: `Cancelled`, or the status of a run
+    /// that had ended before it.
+    pub status: String,
+    /// `true` when this call cancelled the run; `false` when the run had
+    /// ended (`Completed`, `Failed` or `Cancelled`) and nothing changed.
+    pub cancelled: bool,
+    /// How many tasks of the run this call moved to `Cancelled`: the ones
+    /// that waited and the ones that ran.
+    pub tasks_cancelled: u64,
+    /// How many of those tasks ran on an agent that was told to stop them.
+    pub agents_told: u64,
+}
+
 /// One row in the execution event log.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -138,6 +158,11 @@ pub struct TaskExecutionDetail {
     pub id: String,
     /// Task identifier within the workflow.
     pub task_name: String,
+    /// The task's status: `NotStarted`, `Ready`, `Running`, `Completed`,
+    /// `Failed`, `Skipped` or `Cancelled` in this release (`Cancelled`: the
+    /// run was cancelled before the task ended, CLOACINA-T-1166). The set is
+    /// open: a newer server may send another value, and a client shows it as
+    /// it is.
     pub status: String,
     /// RFC 3339 timestamp; `null` until the task starts.
     pub started_at: Option<String>,
@@ -181,7 +206,8 @@ pub struct TaskExecutionDetail {
 /// The codes are an open set: a client shows an unknown code with its
 /// message. The codes of this release: `plugin_interface`, `no_agent`,
 /// `platform`, `too_large`, `no_capacity`, `agent_refused`,
-/// `artifact_fetch`, `dispatch_retry`, `pool_at_max`, `tenant_agent_limit`.
+/// `artifact_fetch`, `dispatch_retry`, `secret_keys`, `pool_at_max`,
+/// `tenant_agent_limit`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TaskWaitReason {
@@ -211,6 +237,10 @@ impl TaskWaitReason {
     /// The server could not read the tasks in flight or write the placement;
     /// it tries again.
     pub const DISPATCH_RETRY: &'static str = "dispatch_retry";
+    /// The task's run binds a secret, and the agent it was placed on has no
+    /// one-time key left; the agent adds keys at its next heartbeat
+    /// (CLOACINA-T-1172).
+    pub const SECRET_KEYS: &'static str = "secret_keys";
     /// The task's pool is at its `max_agents`, and the autoscaler holds back
     /// the agents its waiting work needs (CLOACINA-T-1167).
     pub const POOL_AT_MAX: &'static str = "pool_at_max";
@@ -228,6 +258,7 @@ impl TaskWaitReason {
         Self::AGENT_REFUSED,
         Self::ARTIFACT_FETCH,
         Self::DISPATCH_RETRY,
+        Self::SECRET_KEYS,
         Self::POOL_AT_MAX,
         Self::TENANT_AGENT_LIMIT,
     ];
@@ -325,4 +356,51 @@ pub struct TaskOutputResponse {
 pub struct TaskOutputQuery {
     /// Only this attempt.
     pub attempt: Option<i32>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CLOACINA-T-1166: a task row reads with `Cancelled` and with a status
+    /// this client does not know.
+    #[test]
+    fn a_task_row_reads_any_status() {
+        for status in ["Cancelled", "SomeLaterStatus"] {
+            let row: TaskExecutionDetail = serde_json::from_value(serde_json::json!({
+                "id": "00000000-0000-0000-0000-000000000001",
+                "task_name": "t::p::w::a",
+                "status": status,
+                "started_at": null,
+                "completed_at": null,
+                "attempt": 1,
+                "max_attempts": 1,
+                "created_at": "2026-01-01T00:00:00Z",
+                "updated_at": "2026-01-01T00:00:00Z",
+                "sub_status": null,
+                "last_error": null,
+                "error_details": null,
+                "log_url": null,
+            }))
+            .unwrap();
+            assert_eq!(row.status, status);
+        }
+    }
+
+    #[test]
+    fn the_cancel_answer_round_trips() {
+        let answer = CancelExecutionResponse {
+            tenant_id: "acme".into(),
+            execution_id: "00000000-0000-0000-0000-000000000001".into(),
+            status: "Cancelled".into(),
+            cancelled: true,
+            tasks_cancelled: 3,
+            agents_told: 1,
+        };
+        let back: CancelExecutionResponse =
+            serde_json::from_value(serde_json::to_value(&answer).unwrap()).unwrap();
+        assert_eq!(back.status, "Cancelled");
+        assert!(back.cancelled);
+        assert_eq!((back.tasks_cancelled, back.agents_told), (3, 1));
+    }
 }

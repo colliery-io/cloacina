@@ -50,11 +50,15 @@ pub struct LoadSignatureRefusal {
 /// What the reconciler reads on each pass to learn that a trusted key was
 /// revoked (CLOACINA-T-1119): the number of revoked trusted keys of the
 /// organizations whose keys count, and the latest `revoked_at` among them.
-/// Any revoke in one of them changes it.
+/// Any revoke in one of them changes it. CLOACINA-T-1151: the keys of a child
+/// org trusted through a trust ACL count too, and so do the revoked ACLs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignerRevokeMarker {
-    /// How many trusted keys of the organizations are revoked.
+    /// How many trusted keys of the organizations, and of the child orgs
+    /// they trust through a trust ACL, are revoked.
     pub revoked_keys: usize,
+    /// How many trust ACLs of the organizations are revoked.
+    pub revoked_trust_acls: usize,
     /// The latest revoke among them.
     pub last_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
 }

@@ -28,6 +28,15 @@ use std::fmt::Debug;
 use std::sync::Arc;
 use tracing::{debug, warn};
 
+/// Context key of the attempt number of the task that runs (CLOACINA-T-1174):
+/// 1 for the first run, 2 for the first retry, and so on.
+///
+/// The executor writes it into the input context of each attempt, in process
+/// and on an agent, and removes it from the context the task returns. So a
+/// later task never sees the attempt of an earlier one, and a value a task
+/// writes under this key is dropped. Read it with [`Context::attempt`].
+pub const TASK_ATTEMPT_KEY: &str = "task_attempt";
+
 /// A context that holds data for pipeline execution.
 ///
 /// The context is a type-safe, serializable container that flows through your pipeline,
@@ -440,6 +449,27 @@ where
 /// This mirrors the ergonomics Python authors already get from
 /// `context.get(key, default)` / `context.set(key, value)`.
 impl Context<serde_json::Value> {
+    /// The attempt number of the task that runs (CLOACINA-T-1174): 1 for the
+    /// first run, 2 for the first retry. `None` when no executor wrote it, for
+    /// example in a context a test builds. See [`TASK_ATTEMPT_KEY`].
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use cloacina_workflow::{Context, context::TASK_ATTEMPT_KEY};
+    ///
+    /// let mut ctx = Context::new();
+    /// assert_eq!(ctx.attempt(), None);
+    /// ctx.insert(TASK_ATTEMPT_KEY, serde_json::json!(2)).unwrap();
+    /// assert_eq!(ctx.attempt(), Some(2));
+    /// ```
+    pub fn attempt(&self) -> Option<u32> {
+        self.data
+            .get(TASK_ATTEMPT_KEY)
+            .and_then(|value| value.as_u64())
+            .and_then(|n| u32::try_from(n).ok())
+    }
+
     /// Get a value by key and deserialize it into `V`.
     ///
     /// Returns `Ok(None)` when the key is absent, `Ok(Some(value))` when it is

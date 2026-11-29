@@ -77,9 +77,49 @@ class FeatureTest(unittest.TestCase):
             self.assertIn("host", context.values[fixture.RESULT_KEY])
 
     def test_the_sizes_leave_room_for_two_sized_tasks_and_not_for_the_oversized_one(self):
-        self.assertEqual(chapter.SIZED_AGENT_MEMORY // chapter.SIZED_TASK_MEMORY, 2)
-        self.assertLess(chapter.SIZED_AGENT_MEMORY, 2048 * chapter.MIB)
-        self.assertGreaterEqual(chapter.ROOMY_AGENT_MEMORY, 2048 * chapter.MIB)
+        # What an agent offers is its total less its own 128Mi (CLOACINA-T-1028).
+        sized = chapter.offered_memory(chapter.SIZED_AGENT_MEMORY)
+        roomy = chapter.offered_memory(chapter.ROOMY_AGENT_MEMORY)
+        self.assertEqual(sized, 896 * chapter.MIB)
+        self.assertEqual(sized // chapter.SIZED_TASK_MEMORY, 2)
+        self.assertLess(sized, 2048 * chapter.MIB)
+        self.assertGreaterEqual(roomy, 2048 * chapter.MIB)
+
+
+class _PoolApi:
+    """A world with the pool API only: `pools` holds the tenant's pools."""
+
+    def __init__(self, pools):
+        self.bootstrap_key = "bootstrap"
+        self.pools = dict(pools)
+        self.calls = []
+
+    def api(self, method, path, *, key, body=None, expect=None):
+        self.calls.append((method, path, body))
+        pool = path.rsplit("/", 1)[-1]
+        if method == "GET":
+            return (200, {"pool": pool}) if pool in self.pools else (404, None)
+        self.pools[pool] = body
+        return 200, {"pool": pool}
+
+
+class PoolTest(unittest.TestCase):
+    def ensure(self, pools):
+        from bdd.standing_world import StandingWorld
+        world = _PoolApi(pools)
+        made = StandingWorld.ensure_pool(world, "team_a", chapter.POOL)
+        return made, world
+
+    def test_a_pool_the_tenant_does_not_have_is_made_with_no_agent(self):
+        made, world = self.ensure({})
+        self.assertTrue(made)
+        self.assertEqual(world.pools[chapter.POOL], {"max_agents": 0})
+        self.assertEqual(world.calls[-1][:2], ("PUT", "/v1/tenants/team_a/pools/sized"))
+
+    def test_a_pool_that_exists_keeps_its_settings(self):
+        made, world = self.ensure({chapter.POOL: {"max_agents": 1, "max_concurrency": 1}})
+        self.assertFalse(made)
+        self.assertEqual([call[0] for call in world.calls], ["GET"])
 
 
 class HelpersTest(unittest.TestCase):
@@ -138,9 +178,11 @@ class HealthyTest(unittest.TestCase):
         verdicts = judge(healthy())
         for rule_id in ("capacity.held_work_runs", "capacity.no_failure_while_full",
                         "capacity.others_on_time", "capacity.priority_order",
-                        "capacity.fits_in_flight"):
+                        "capacity.fits_in_flight", "capacity.held_back_reasons"):
             self.assertEqual(verdicts[rule_id].state, engine.HOLDS,
                              f"{rule_id}: {verdicts[rule_id].evidence}")
+        self.assertIn("1 waiting tasks say that a max holds them back",
+                      verdicts["capacity.held_back_reasons"].evidence)
         self.assertIn("3 of them waited", verdicts["capacity.held_work_runs"].evidence)
         # team_b 11:25 (two jobs) and team_c 11:25; team_b 11:30 is after the window.
         self.assertIn("3 runs of other tenants", verdicts["capacity.others_on_time"].evidence)
@@ -329,10 +371,66 @@ class FitsTest(unittest.TestCase):
         self.assertEqual(judge(data)["capacity.fits_in_flight"].state, engine.UNKNOWN)
 
 
+class HeldBackTest(unittest.TestCase):
+    """CLOACINA-T-1169: the wait reasons of a max (CLOACINA-T-1167)."""
+
+    def held_back(self, data):
+        return tenant_rows(data, "team_c", "capacity_held_back")
+
+    def test_a_placed_task_that_keeps_the_code(self):
+        data = healthy()
+        self.held_back(data)[0].update({"status": "Running", "fleet_agent_id": "agent-c2"})
+        verdict = judge(data)["capacity.held_back_reasons"]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("is Running on agent-c2: a placed task must not keep the code",
+                      verdict.details[0])
+
+    def test_a_message_that_does_not_name_the_pool(self):
+        data = healthy()
+        self.held_back(data)[0]["wait_message"] = "the pool is full"
+        verdict = judge(data)["capacity.held_back_reasons"]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("does not name the pool sized and its max", verdict.details[0])
+
+    def test_the_agent_limit_of_the_pool_default(self):
+        rows = [{"task_name": "team_a::standing_hold::hold", "status": "Ready", "pool": None,
+                 "fleet_agent_id": None, "wait_reason": "tenant_agent_limit",
+                 "wait_message": "tenant team_a is at its agent limit of 2: the autoscaler adds "
+                                 "no agent to pool default for the tasks that wait"}]
+        self.assertEqual(capacity.held_back_faults(rows), [])
+        rows[0]["wait_message"] = "no room"
+        self.assertIn("does not name the agent limit", capacity.held_back_faults(rows)[0])
+
+    def test_no_task_held_back_is_cannot_judge(self):
+        data = healthy()
+        self.held_back(data)[:] = []
+        self.assertEqual(judge(data)["capacity.held_back_reasons"].state, engine.UNKNOWN)
+
+    def test_the_pool_goes_back_to_its_own_settings(self):
+        stored = {"pool": "sized", "settings": {"max_agents": 0, "max_concurrency": 4,
+                                                "image": None}}
+        self.assertEqual(chapter.pool_settings_to_restore((200, stored)),
+                         {"max_agents": 0, "max_concurrency": 4})
+        # No pool before: one with no agent, so tasks that name it stay valid.
+        self.assertEqual(chapter.pool_settings_to_restore((404, {"code": "pool_not_found"})),
+                         {"max_agents": 0})
+        self.assertEqual(chapter.pool_settings_to_restore((200, {"settings": {"cpu_limit": "1"}})),
+                         {"cpu_limit": "1", "max_agents": 0})
+
+    def test_the_scenario_reads_the_message_the_server_writes(self):
+        # The text of `held_back_reason` (cloacina-server autoscaler/step.rs).
+        message = ("pool sized of tenant team_a is at its max of 1 agent(s): the autoscaler "
+                   "adds no agent for the tasks that wait")
+        self.assertIn(f"pool {chapter.POOL} ", message)
+        self.assertIn(f"max of {chapter.CAPPED_MAX_AGENTS} ", message)
+        # One run fills the pool; the next one waits.
+        self.assertEqual(chapter.CAPPED_MAX_AGENTS * chapter.CAPPED_SLOTS + 1, chapter.CAPPED_RUNS)
+
+
 class SqlTest(unittest.TestCase):
     def test_the_tenant_queries_name_the_schema_and_the_roster_query_does_not(self):
         for sql in (capacity.HOLD_TASKS_SQL, capacity.FAILURES_SQL, capacity.SCHEDULED_RUNS_SQL,
-                    capacity.IN_FLIGHT_SQL):
+                    capacity.IN_FLIGHT_SQL, capacity.HELD_BACK_SQL):
             self.assertIn("{schema}.", sql)
             self.assertTrue(sql.startswith("SELECT"))
         self.assertNotIn("{schema}", capacity.LIVE_AGENTS_SQL)

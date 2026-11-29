@@ -746,9 +746,12 @@ these values:
 - `building`
 - `failed`
 - `superseded`: it was active before.
-- `abandoned`: a newer version replaced it before its build.
+- `skipped`: a newer version replaced it before its build or during its
+  build. The server did not build it.
+- `abandoned`: a newer version replaced it after its build failed.
 
-`--output json` prints the raw rows.
+The `BUILD` column shows the build status from the server. `--output json`
+prints the raw rows. The `build_error` of a `skipped` row gives the reason.
 
 ### `package activate <NAME> <VERSION>`
 
@@ -804,6 +807,7 @@ cloacinactl constructor package <CRATE-DIR> [--out <PATH>]
 |---|---|---|
 | `execution list [--workflow <F>] [--status <S>] [--limit <N>] [--offset <N>]` | `GET /v1/tenants/<tenant>/executions?status=…&workflow=…&limit=…&offset=…` | Default limit: 50, server maximum 1000. Default offset: 0. `--status` and `--workflow` become the server query parameters of the same names. |
 | `execution status <ID>` | `GET /v1/tenants/<tenant>/executions/<id>` | The current state of one execution. |
+| `execution cancel <ID>` | `POST /v1/tenants/<tenant>/executions/<id>/cancel` | Cancels an execution. Its waiting tasks do not start. The server tells the agents of its running tasks to stop them. The server does not change an execution that has ended: the answer has `cancelled: false`. It needs a `write` or `admin` key. CLOACINA-T-1166. |
 | `execution events <ID> [--since <DURATION>] [--follow]` | `GET /v1/tenants/<tenant>/executions/<id>/events?since=<dur>` | `--follow` shows live events over the WebSocket delivery of the server, until you stop it. You cannot use `--since` with `--follow`. For the history, use `--since` with no `--follow`. |
 | `execution output <ID> <TASK_ID> [--attempt <N>]` | `GET /v1/tenants/<tenant>/executions/<id>/tasks/<task_id>/output?attempt=<n>` | The end of what each attempt of the task wrote on stdout and stderr. The server keeps it for tasks that ran in the worker process of an agent. `TASK_ID` is the `id` of the task in the task list of the execution. The table format prints a header line for each attempt, and the text as it is. `-o json` gives the answer of the route. See [The end of a task's output](../../how-to/service/find-a-tasks-logs/#the-end-of-the-output-of-a-task). |
 

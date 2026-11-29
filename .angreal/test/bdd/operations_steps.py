@@ -27,7 +27,7 @@ import subprocess
 import time
 import urllib.request
 
-from .gherkin import StepRegistry
+from .gherkin import CannotJudge, StepRegistry
 from .standing_world import TERMINAL
 from .suite import alerts, workload
 from .suite.engine import parse_metrics, parse_time
@@ -46,12 +46,19 @@ FAIL_PACKAGE = "operations-fail-py"
 FAIL_WORKFLOW = "operations_fail"
 KEEPER_PACKAGE = "operations-keeper-py"
 KEEPER_WORKFLOW = "operations_keeper"
+# The pool of the keeper job. Team A has it with a max of 0 agents, so no
+# agent serves it and a run of the job waits.
+KEEPER_POOL = "keeper"
 OUTPUT_PREFIX = "OPERATIONS_OUTPUT"
 # Each task of the standing workload prints a line that starts with this.
 WORKLOAD_OUTPUT_PREFIX = "STANDING_MARK"
 LAG_INSTANCE = "operations_lag"
 METRICS_PORT = 9090
 ALERT_WAIT_SECONDS = 120
+# The most rows the audit route gives in one page (`limit` 1..=200), and the
+# most pages a read takes.
+AUDIT_PAGE = 200
+AUDIT_PAGES = 50
 
 
 # --- helpers ------------------------------------------------------------------
@@ -159,10 +166,26 @@ def _start_fail_run(world, mode):
 
 
 def _audit(world, key):
+    """Team A's audit record of the last three hours, page by page: the route
+    gives at most `AUDIT_PAGE` rows at a time, and `next_cursor` while older
+    rows are left. Returns (status, {"items": rows}), or the first answer
+    that is not 200."""
     since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3 * 3600))
-    code, body = world.api("GET", f"/v1/tenants/{TEAM}/audit?since={since}&limit=500", key=key,
-                           expect=None)
-    return code, body
+    rows = []
+    cursor = None
+    for _ in range(AUDIT_PAGES):
+        path = f"/v1/tenants/{TEAM}/audit?since={since}&limit={AUDIT_PAGE}"
+        if cursor is not None:
+            path += f"&cursor={cursor}"
+        code, body = world.api("GET", path, key=key, expect=None)
+        if code != 200:
+            return code, body
+        rows.extend((body or {}).get("items") or [])
+        cursor = (body or {}).get("next_cursor")
+        if cursor is None:
+            return 200, {"items": rows}
+    raise AssertionError(f"team A's audit record has more than {AUDIT_PAGES * AUDIT_PAGE} rows "
+                         "in three hours")
 
 
 def _server_log(world, since):
@@ -194,6 +217,9 @@ def g_receiver(world):
 
 @steps.given("team A has published the operations packages")
 def g_packages(world):
+    # A package whose task names a pool the tenant does not have is refused
+    # at publish (CLOACINA-T-1027): the pool of the keeper job first.
+    world.ensure_pool(TEAM, KEEPER_POOL)
     for package in (FAIL_PACKAGE, KEEPER_PACKAGE):
         world.ensure_version(TEAM, package, package, "0.1.0", key=world.keys[TEAM])
 
@@ -431,9 +457,12 @@ def g_old_enough(world):
     since = parse_time(row.get("tenant_since"))
     age = None if since is None else time.time() - since
     world.note(f"team A's oldest schedule is {int(age or 0) // 3600} h old")
-    assert age is not None and age > rules.RETENTION_SECONDS + rules.RETENTION_SLACK_SECONDS, (
-        f"team A is {int((age or 0) // 3600)} h old: the retention of "
-        f"{workload.RUN_HISTORY_DAYS} days cannot be judged before the third day")
+    # Before the third day there is no history old enough to be removed:
+    # "cannot judge", not a failure (Dylan, 2026-11-28, CLOACINA-T-1116 n-6).
+    if age is None or age <= rules.RETENTION_SECONDS + rules.RETENTION_SLACK_SECONDS:
+        raise CannotJudge(
+            f"team A is {int((age or 0) // 3600)} h old: the retention of "
+            f"{workload.RUN_HISTORY_DAYS} days cannot be judged before the third day")
 
 
 @steps.then("no finished run of any team is older than the retention period")

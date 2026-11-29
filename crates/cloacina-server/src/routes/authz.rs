@@ -1062,6 +1062,12 @@ pub fn build_authz_table() -> AuthzTable {
         "/v1/tenants/{tenant_id}/workflows/{name}/backfills/{id}/retry",
         Row::tenant(P::WorkflowsRun).audit(a::BACKFILL_RETRY, Some("id")),
     );
+    // CLOACINA-T-1166: cancel a run, as a backfill cancel stops one.
+    t.add(
+        post.clone(),
+        "/v1/tenants/{tenant_id}/executions/{exec_id}/cancel",
+        Row::tenant(P::WorkflowsRun).audit(a::EXECUTION_CANCEL, Some("exec_id")),
+    );
     t.add(
         post.clone(),
         "/v1/tenants/{tenant_id}/triggers/{name}/pause",
@@ -2300,8 +2306,9 @@ mod tests {
         // `GET /v1/agent/python-vendor/{digest}` of CLOACINA-T-1073;
         // `GET /v1/packages/needs-new-build` of CLOACINA-T-1085;
         // `PATCH /v1/tenants/{tenant_id}/keys/{key_id}` of CLOACINA-T-1123;
-        // the task output route of CLOACINA-T-1091.
-        assert_eq!(table.len(), 100);
+        // the task output route of CLOACINA-T-1091; the run cancel of
+        // CLOACINA-T-1166.
+        assert_eq!(table.len(), 101);
         for permission in Permission::ALL {
             let by_row = table
                 .rows()
@@ -2436,8 +2443,9 @@ mod tests {
         // retry); plus reactor fire, accumulator inject,
         // the accumulator connect, agent register, agent key top-up, the two
         // logins and logout; the add and the revoke of a trusted key
-        // (CLOACINA-T-1061); the key update (CLOACINA-T-1123).
-        assert_eq!(audited, 43);
+        // (CLOACINA-T-1061); the key update (CLOACINA-T-1123); the run cancel
+        // (CLOACINA-T-1166).
+        assert_eq!(audited, 44);
         unaudited.sort();
         assert_eq!(
             unaudited,

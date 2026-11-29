@@ -140,25 +140,26 @@ class PoolRoleRuleTest(unittest.TestCase):
         rule = next(r for r in rules.load().rules if r.id == "tenant_code.tenant_pool_role")
         self.assertIsNone(rule.gap)
 
-    def test_it_holds_when_each_tenant_has_connections_of_its_role(self):
+    def test_it_holds_when_each_tenant_has_a_server_role_on_its_schema(self):
         verdict = judge(healthy())["tenant_code.tenant_pool_role"]
         self.assertEqual(verdict.state, engine.HOLDS, verdict.evidence)
-        self.assertIn("team_a$server 3", verdict.evidence)
+        self.assertIn("team_a$server", verdict.evidence)
 
-    def test_the_admin_role_only_is_broken(self):
+    def test_a_tenant_with_no_server_role_is_broken(self):
         data = healthy()
-        data["admin"]["db"]["connections"]["rows"] = [{"role": "cloacina", "connections": 20}]
+        rows = data["admin"]["db"]["tenant_role_reach"]["rows"]
+        rows[:] = [row for row in rows if row["tenant"] != "team_c"]
         verdict = judge(data)["tenant_code.tenant_pool_role"]
         self.assertEqual(verdict.state, engine.BROKEN)
-        self.assertEqual(len(verdict.details), 3)
-        self.assertIn("no connection uses the role team_a$server", verdict.details[0])
+        self.assertIn("no role team_c$server with rights on the schema team_c", verdict.details)
 
-    def test_the_tenant_name_role_is_not_the_server_role(self):
-        # Before CLOACINA-T-1080 the role had the tenant's name; that is not enough now.
+    def test_connections_are_not_read(self):
+        # The pools take the role with SET ROLE; pg_stat_activity shows the
+        # login user only (CLOACINA-T-1080), so the rule does not read it.
         data = healthy()
-        data["admin"]["db"]["connections"]["rows"] = [{"role": "team_a", "connections": 3}]
+        data["admin"]["db"].pop("connections", None)
         verdict = judge(data)["tenant_code.tenant_pool_role"]
-        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertEqual(verdict.state, engine.HOLDS, verdict.evidence)
 
     def test_a_tenant_role_with_rights_on_another_tenant(self):
         data = healthy()
@@ -180,8 +181,7 @@ class SqlTest(unittest.TestCase):
     def test_the_queries_read_the_catalogue_only(self):
         from suite.rules import tenant_code
 
-        for sql in (tenant_code.BUILD_ROLE_REACH_SQL, tenant_code.TENANT_ROLE_REACH_SQL,
-                    tenant_code.CONNECTIONS_SQL):
+        for sql in (tenant_code.BUILD_ROLE_REACH_SQL, tenant_code.TENANT_ROLE_REACH_SQL):
             self.assertNotIn("{schema}", sql)
             self.assertTrue(sql.startswith("SELECT"))
         self.assertIn("has_table_privilege", tenant_code.BUILD_ROLE_REACH_SQL)

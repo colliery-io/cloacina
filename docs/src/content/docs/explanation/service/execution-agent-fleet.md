@@ -40,8 +40,14 @@ On the server:
 2. **Pin the version.** The first task of an execution pins the package
    version that is active then; every later task of the execution uses that
    version, also when another version becomes active. If the pinned version
-   is deleted, the task fails. The retry policy, time limit and placement
-   come from the loaded (active) version.
+   is deleted, the task fails. The pin covers the artifact that an agent
+   runs, the dependencies of the task (step 4), and the retry policy, time
+   limit and placement of the task. These come from the metadata document
+   that the server keeps with the pinned version. The scheduler uses the
+   edges of the pinned version to decide when a task is ready. A version with
+   no stored task list or no document uses the loaded (active) version for
+   what it does not have. An execution with no pin yet (its first task is not
+   dispatched) uses the loaded version.
 3. **Pick an agent.** It picks a live agent of the task's tenant and pool,
    with a free slot, room for the task's CPU and memory requests, and an
    architecture that can run the pinned build (see
@@ -49,6 +55,16 @@ On the server:
    work of the tenant its key belongs to. When no agent can take the task,
    the task waits: it stays `Ready`, keeps its attempt count, and is tried
    again after 2 seconds. Waiting for room never fails a task.
+
+   A task whose execution binds a secret also waits when the chosen agent
+   has **no one-time secret key left**. The server takes the placement back.
+   The task stays `Ready` with its attempt count, and the server tries it
+   again after 2 seconds, with the wait reason `secret_keys`. The keys of all
+   agents are in one table that each server replica reads. So a key that an
+   agent posts through one replica serves a dispatch from another replica.
+   The next heartbeat of the agent fills the pool again (see
+   [the secrets page](../secrets/#delivery-to-the-fleet-per-execution-envelope-wrap)).
+   `cloacina_fleet_secret_key_waits_total` counts these waits.
 4. **Build the input.** It builds the task's input context from its
    dependencies' outputs with the same code as the in-process executor, so a
    task sees the same input on an agent as in process.
@@ -88,6 +104,10 @@ wait for the result stores it in the `fleet_result_inbox` table and answers
 row (a delete, so one replica gets it). Each replica also reads the inbox
 for its waits every 5 seconds, in case a notice is lost. If the report
 cannot be stored, the server answers `5xx` and the agent sends it again.
+The replica that stores a report counts it in
+`cloacina_fleet_results_stored_for_replica_total`, by the tenant of the agent.
+The sum over the replicas tells how often a report reaches a replica that did
+not dispatch its task.
 
 A stored report resolves only its own dispatch, the final write is made by
 the executor that holds the claim, and a report that no replica waits for
@@ -171,6 +191,32 @@ agent works on it. A packet that arrives twice starts no second run.
 The moved packet keeps its task and its `dispatch_id`, so the wait gets the
 new agent's result and the task completes with no workflow failure. A
 removed agent is no longer registered: a result it posts later is refused.
+
+### An evicted agent whose socket is still open
+
+An agent can be evicted while it is alive. While the database is away no
+heartbeat is written, so when the database comes back the first sweep evicts
+each agent that has not sent a heartbeat since. The server places work only
+on agents in the roster, so an evicted agent gets no work, even with its
+delivery socket open.
+
+An evicted agent finds out from its next heartbeat: the server answers
+`404 agent_not_registered`. The agent then logs one warning, closes its
+delivery socket and registers again under the same id. It uses the reconnect
+backoff: 1 s, doubled up to 30 s. The backoff starts again at 1 s when the
+server took a heartbeat of the lost session. The tasks in flight of the agent
+continue, and report under that id. A `500` on a heartbeat is not a lost
+session: the agent keeps the session and tries again at the next beat.
+
+On each sweeper tick, each replica therefore compares the agent sockets it
+holds with the roster. It closes the socket of each agent that has no roster
+row, and writes one warn log line per socket with the agent id. The agent's
+session ends with its socket; the agent registers again under the same id,
+connects again and gets work. The gauge
+`cloacina_fleet_agent_sockets_unregistered` counts the sockets the last tick
+of a replica closed. A tick that cannot read the roster closes nothing.
+`/ready` does not count these agents: a server replica stays ready while an
+agent is out of the roster.
 
 ## Time limits and retries
 
@@ -608,7 +654,9 @@ With `--single-trust` the server calls the poll function in its own process.
 
 The server's `/metrics` carry the fleet: `cloacina_fleet_agents_evicted_total`
 (agents declared dead), `cloacina_fleet_work_reassigned_total` (work moved
-off them), `cloacina_delivery_outbox_open` (packets not yet acked), the
+off them), `cloacina_fleet_agent_sockets_unregistered` (per replica, the
+agent sockets that the last sweeper tick closed because their agent had no
+roster row), `cloacina_delivery_outbox_open` (packets not yet acked), the
 waiting-task gauges by pool, and the pool gauges. Agents expose no HTTP
 endpoint: watch their logs and the server's metrics. See the
 [Metrics Catalog](../../../reference/metrics-catalog/).

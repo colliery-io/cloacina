@@ -127,8 +127,9 @@ The default is 600 s. Tune it for your packages:
 
 The compiler kills a build that passes the time limit (SIGKILL). The heartbeat
 of the row stops, and the stale-build sweeper sets the row back to `pending`.
-The build can then run again. Before you raise the limit, find out why a
-package needs more than 600 s.
+The build can then run again. If a newer version replaced the row during
+its build, the row becomes `skipped`, and the build does not run again.
+Before you raise the limit, find out why a package needs more than 600 s.
 
 ### 4. Set `--build-rlimit-*`
 

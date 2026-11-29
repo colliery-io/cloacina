@@ -194,6 +194,9 @@ pub enum ExecutionEventType {
     WorkflowPaused,
     /// Paused workflow was resumed
     WorkflowResumed,
+    /// Workflow execution was cancelled, with its tasks that had not ended
+    /// (CLOACINA-T-1166)
+    WorkflowCancelled,
 }
 
 impl ExecutionEventType {
@@ -219,6 +222,7 @@ impl ExecutionEventType {
             ExecutionEventType::WorkflowFailed => "workflow_failed",
             ExecutionEventType::WorkflowPaused => "workflow_paused",
             ExecutionEventType::WorkflowResumed => "workflow_resumed",
+            ExecutionEventType::WorkflowCancelled => "workflow_cancelled",
         }
     }
 
@@ -245,6 +249,7 @@ impl ExecutionEventType {
             "workflow_failed" | "pipeline_failed" => Some(ExecutionEventType::WorkflowFailed),
             "workflow_paused" | "pipeline_paused" => Some(ExecutionEventType::WorkflowPaused),
             "workflow_resumed" | "pipeline_resumed" => Some(ExecutionEventType::WorkflowResumed),
+            "workflow_cancelled" => Some(ExecutionEventType::WorkflowCancelled),
             _ => None,
         }
     }
@@ -277,6 +282,7 @@ impl ExecutionEventType {
                 | ExecutionEventType::WorkflowFailed
                 | ExecutionEventType::WorkflowPaused
                 | ExecutionEventType::WorkflowResumed
+                | ExecutionEventType::WorkflowCancelled
         )
     }
 }

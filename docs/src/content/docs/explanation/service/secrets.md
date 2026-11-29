@@ -90,12 +90,16 @@ each secret for one execution, with HPKE (hybrid public-key encryption,
 RFC 9180):
 
 1. Each agent makes a pool of one-time key pairs and sends the public halves,
-   each with a key id, when it registers. When its heartbeat answer says the
-   pool runs low, or the pool falls below a floor, it sends new ones
-   (`POST /v1/agent/keys`).
+   each with a key id, when it registers. The server keeps the public halves
+   in one table (`cloacina_global.fleet_agent_keys`), so each server replica
+   uses the same pool. Each heartbeat answer gives the number of keys that
+   the pool needs to reach its target (32). The agent makes that many and
+   sends them (`POST /v1/agent/keys`).
 2. For each secret-bearing dispatch, the server resolves the secret, **consumes
    exactly one** of that agent's one-time public keys, and HPKE-wraps the value
-   to it. Only the resulting ciphertext and the key id ride in the work packet.
+   to it. A key is taken with one delete of its row: of two replicas that pick
+   the same key, only the one whose delete removed the row uses it. Only the
+   resulting ciphertext and the key id ride in the work packet.
 3. The agent looks up the matching private key, unwraps **once** into memory,
    discards the key, and serves the value to the task body through the same
    `context.secret(...)` accessor.
@@ -103,15 +107,16 @@ RFC 9180):
 Each execution gets a fresh single-use key, so a captured ciphertext cannot
 be replayed: the associated data binds it to one agent, one execution and one
 secret name. The agent never holds the KEK and never stores the plaintext. A
-key is never used twice: when the pool is empty the dispatch fails and is
-tried again.
+key is never used twice.
 
-The one-time keys are held per server replica, because one key must be used
-once, by the replica that dispatches. The heartbeat answer reports the
-replica's own pool, so an agent behind a load balancer builds a pool on each
-replica it reaches. Until the dispatching replica has keys of that agent, a
-dispatch that names a secret fails and is tried again; dispatches with no
-secret are not affected.
+When the chosen agent has no key left, the task **waits**. It stays `Ready`,
+keeps its attempt count, and has the wait reason `secret_keys`. The server
+tries the dispatch again after 2 s. The next heartbeat of the agent fills the
+pool again. The agent keeps at most 128 private keys, and drops the oldest
+keys after that number. So keys that the server does not hold any more (for
+example, after the server removed an agent row and the agent registered
+again) do not collect. The server deletes the keys of an agent with its
+roster row.
 
 ## Authorization is tenant scope
 

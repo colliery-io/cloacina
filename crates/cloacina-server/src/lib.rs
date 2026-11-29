@@ -42,6 +42,7 @@ pub mod fleet_coordinator;
 pub mod fleet_executor;
 pub mod fleet_graph_executor;
 pub mod fleet_poll_dispatcher;
+pub mod fleet_sweep;
 pub mod identity;
 pub mod oidc;
 pub mod openapi;
@@ -912,6 +913,16 @@ pub async fn run(
          while they still run."
     );
     metrics::describe_counter!(
+        "cloacina_fleet_results_stored_for_replica_total",
+        "Agent reports that reached a replica with no wait for them, and that \
+         this replica stored in the result inbox for the replica that \
+         dispatched the task (CLOACINA-T-1015, CLOACINA-T-1165). `tenant` is \
+         the tenant of the agent that sent the report. A report that no \
+         replica takes is also counted here, and later in \
+         `cloacina_fleet_orphan_results_total`. Non-zero only with more than \
+         one server replica."
+    );
+    metrics::describe_counter!(
         "cloacina_fleet_cancels_sent_total",
         "Cancel messages the server sent to an agent for a dispatch whose \
          result wait ended with no report (CLOACINA-T-1028). The agent kills \
@@ -986,11 +997,28 @@ pub async fn run(
          package artifact is gone."
     );
     metrics::describe_counter!(
+        "cloacina_fleet_secret_key_waits_total",
+        "Fleet dispatches of a task that binds a secret, put back in the \
+         queue because the chosen agent had no one-time secret key left \
+         (CLOACINA-T-1172). The task keeps its attempt, waits with the reason \
+         secret_keys and is tried again after 2 s; the agent's next heartbeat \
+         refills its pool. Sustained growth means an agent does not post new \
+         keys."
+    );
+    metrics::describe_counter!(
         "cloacina_fleet_work_reassigned_total",
         "In-flight delivery_outbox rows re-targeted from an evicted (dead) \
          agent to a live agent by the heartbeat sweeper's reclaim path \
          (CLOACI-T-0634). Tracks how much work crashed agents shed onto the \
          rest of the fleet."
+    );
+    metrics::describe_gauge!(
+        "cloacina_fleet_agent_sockets_unregistered",
+        "Agent delivery sockets that this replica's last heartbeat-sweeper \
+         tick found with no roster row, and closed (CLOACINA-T-1190). Such an \
+         agent gets no work until it registers again; with its socket closed \
+         it does. Non-zero after a database outage means the sweep evicted \
+         agents that were alive."
     );
     metrics::describe_counter!(
         "cloacina_reactor_persist_failures_total",
@@ -1862,11 +1890,14 @@ pub async fn run(
     // dead agent's reclaim is owned by exactly one of them; the reclaim
     // target is chosen from the DB-read live roster (any replica's agents are
     // eligible). Each tick also refreshes this replica's cached snapshot for
-    // the sync `has_capacity()`/`metrics()` path.
+    // the sync `has_capacity()`/`metrics()` path. CLOACINA-T-1190: and it
+    // closes the delivery socket of each agent connected to this replica that
+    // has no roster row, so the agent registers again ([`fleet_sweep`]).
     {
         let sweep_registry = agent_registry.clone();
         let sweep_dal = unified_dal.clone();
         let sweep_wake = delivery_wake.clone();
+        let sweep_sink = delivery_sink.clone();
         let mut sweep_shutdown = substrate_shutdown_rx.clone();
         // Heartbeat interval the server advertises to agents = sweep cadence;
         // the eviction window (interval × misses, CLOACI-T-0639) is baked into
@@ -1879,97 +1910,15 @@ pub async fn run(
             loop {
                 tokio::select! {
                     _ = ticker.tick() => {
-                        let dead = match sweep_registry.sweep_dead().await {
-                            Ok(dead) => dead,
-                            Err(e) => {
-                                warn!(error = %e, "fleet: heartbeat sweep failed");
-                                continue;
-                            }
-                        };
-                        if !dead.is_empty() {
-                            info!(
-                                evicted = ?dead,
-                                "fleet: heartbeat sweeper evicted stale agent(s)"
-                            );
-                            metrics::counter!("cloacina_fleet_agents_evicted_total")
-                                .increment(dead.len() as u64);
-
-                            // Dead-agent reclaim (CLOACI-T-0634): re-target each
-                            // dead agent's in-flight work to a live agent so it
-                            // isn't pinned to a recipient whose connection is
-                            // gone (which would spin on NoRoute). The work keeps
-                            // its task_execution_id, so the FleetExecutor's
-                            // awaiting rendezvous receives the new agent's result
-                            // unchanged. If no live agent exists, the rows stay
-                            // put and the FleetExecutor's timeout → retry path
-                            // still recovers the task (degraded, not lost).
-                            for dead_rec in &dead {
-                                let dead_id = &dead_rec.agent_id;
-                                // CLOACI-T-0916: the reclaim target comes from
-                                // the DB-read live roster — an agent connected
-                                // to ANY replica is eligible (the reassigned
-                                // outbox rows are delivered by whichever
-                                // replica holds its socket).
-                                let snap = match sweep_registry.live_agents().await {
-                                    Ok(snap) => snap,
-                                    Err(e) => {
-                                        warn!(
-                                            dead_agent = %dead_id,
-                                            error = %e,
-                                            "fleet: reclaim roster read failed"
-                                        );
-                                        continue;
-                                    }
-                                };
-                                // Reclaim only to a live agent in the SAME tenant
-                                // as the dead one (REQ-008 tenant isolation),
-                                // greedy on most-free-capacity.
-                                let target = snap
-                                    .iter()
-                                    .filter(|a| {
-                                        a.available_capacity > 0
-                                            && a.tenant_id == dead_rec.tenant_id
-                                    })
-                                    .max_by_key(|a| a.available_capacity);
-                                match target {
-                                    Some(t) => {
-                                        match sweep_dal
-                                            .delivery_outbox()
-                                            .reassign_open_rows(
-                                                &format!("agent:{dead_id}"),
-                                                &format!("agent:{}", t.agent_id),
-                                            )
-                                            .await
-                                        {
-                                            Ok(n) if n > 0 => {
-                                                info!(
-                                                    dead_agent = %dead_id,
-                                                    target_agent = %t.agent_id,
-                                                    reassigned = n,
-                                                    "fleet: reclaimed dead agent's in-flight work"
-                                                );
-                                                metrics::counter!(
-                                                    "cloacina_fleet_work_reassigned_total"
-                                                )
-                                                .increment(n as u64);
-                                                sweep_wake.wake();
-                                            }
-                                            Ok(_) => {}
-                                            Err(e) => warn!(
-                                                dead_agent = %dead_id,
-                                                error = %e,
-                                                "fleet: reclaim reassign failed"
-                                            ),
-                                        }
-                                    }
-                                    None => warn!(
-                                        dead_agent = %dead_id,
-                                        "fleet: no live agent to reclaim work; \
-                                         FleetExecutor timeout will retry"
-                                    ),
-                                }
-                            }
-                        }
+                        // CLOACINA-T-1190: the tick also closes the socket of
+                        // an agent connected here that has no roster row.
+                        crate::fleet_sweep::sweep_tick(
+                            &sweep_registry,
+                            &sweep_dal,
+                            &sweep_wake,
+                            &sweep_sink,
+                        )
+                        .await;
                     }
                     res = sweep_shutdown.changed() => {
                         if res.is_err() || *sweep_shutdown.borrow() {
@@ -2783,6 +2732,11 @@ fn registered_routes(
             "/tenants/{tenant_id}/executions/{exec_id}",
             crate::routes::executions::get_execution,
         )
+        // CLOACINA-T-1166: cancel a run.
+        .post(
+            "/tenants/{tenant_id}/executions/{exec_id}/cancel",
+            crate::routes::executions::cancel_execution,
+        )
         .get(
             "/tenants/{tenant_id}/executions/{exec_id}/events",
             crate::routes::executions::get_execution_events,
@@ -3397,6 +3351,7 @@ mod tests {
 
     /// Router tests of the audit record (CLOACINA-T-1024).
     mod agent_ownership;
+
     /// The tasks route gives the error of each failed attempt (CLOACINA-T-1100).
     mod attempt_errors;
     mod audit_routes;
@@ -3404,6 +3359,11 @@ mod tests {
     mod authz_routes;
     /// Router tests of backfills (CLOACINA-T-1020).
     mod backfill_routes;
+    /// Router tests of the run cancel (CLOACINA-T-1166).
+    mod execution_cancel_routes;
+    /// The one-time key pool is shared by the server replicas
+    /// (CLOACINA-T-1172).
+    mod fleet_key_pool;
     /// The package delete in each build state (CLOACINA-T-1122).
     mod package_delete;
     /// Who set a priority, and the limit that holds it (CLOACINA-T-1123).
@@ -4109,7 +4069,7 @@ mod tests {
                     protocol_version: None,
                     plugin_interface_version: None,
                 },
-                cloacina::security::ServerKeyPool::new(),
+                Vec::new(),
                 &crate::routes::agent::principal_of(&auth),
             )
             .await
@@ -4330,7 +4290,7 @@ mod tests {
                     protocol_version: None,
                     plugin_interface_version: None,
                 },
-                cloacina::security::ServerKeyPool::new(),
+                Vec::new(),
                 &owner_key,
             )
             .await

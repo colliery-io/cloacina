@@ -836,6 +836,8 @@ mod postgres_impl {
         "agent_pools",
         "api_keys",
         "audit_events",
+        // CLOACINA-T-1172: the agents' one-time public secret keys.
+        "fleet_agent_keys",
         "fleet_agents",
         "fleet_result_inbox",
         "key_trust_acls",
@@ -1460,6 +1462,11 @@ mod postgres_impl {
         ("agent_desired_counts", "tenant_id = $1"),
         ("agent_pool_scale", "tenant_id = $1"),
         ("agent_pools", "tenant_id = $1"),
+        // CLOACINA-T-1172: the agents' keys, before the agents they name.
+        (
+            "fleet_agent_keys",
+            "agent_id IN (SELECT agent_id FROM fleet_agents WHERE tenant_id = $1)",
+        ),
         ("fleet_agents", "tenant_id = $1"),
     ];
 

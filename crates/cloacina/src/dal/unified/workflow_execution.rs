@@ -23,6 +23,7 @@ use super::DAL;
 use super::models::{
     NewUnifiedExecutionEvent, NewUnifiedWorkflowExecution, UnifiedWorkflowExecution,
 };
+use super::retention::TERMINAL_EXECUTION_STATUSES;
 use crate::database::schema::unified::{delivery_outbox, execution_events, workflow_executions};
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use crate::error::ValidationError;
@@ -46,6 +47,40 @@ pub struct ExecutionListFilter {
     pub limit: i64,
     /// SQL `OFFSET`.
     pub offset: i64,
+}
+
+/// The run statuses a cancel moves to `Cancelled` (CLOACINA-T-1166).
+pub const CANCELLABLE_RUN_STATUSES: [&str; 3] = ["Pending", "Running", "Paused"];
+
+/// The task statuses of a task that has not ended: a run cancel moves them
+/// to `Cancelled` (CLOACINA-T-1166).
+pub const OPEN_TASK_STATUSES: [&str; 3] = ["NotStarted", "Ready", "Running"];
+
+/// A fleet dispatch that a run cancel ended (CLOACINA-T-1166): the agent that
+/// has the packet is told to stop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoppedDispatch {
+    /// The task the dispatch ran.
+    pub task_execution_id: UniversalUuid,
+    /// The agent the fleet placed the task on.
+    pub agent_id: String,
+    /// The dispatch the agent stops.
+    pub dispatch_id: String,
+    /// The packet's outbox row, when it was recorded.
+    pub packet_row_id: Option<i64>,
+}
+
+/// What a run cancel did ([`WorkflowExecutionDAL::cancel_run`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunCancel {
+    /// The run's status before the call.
+    pub previous_status: String,
+    /// `true` when the run moved to `Cancelled`; `false` when it had ended.
+    pub cancelled: bool,
+    /// How many tasks moved to `Cancelled`.
+    pub tasks_cancelled: usize,
+    /// The fleet dispatches of the run that were open.
+    pub stopped_dispatches: Vec<StoppedDispatch>,
 }
 
 /// Data access layer for workflow execution operations with compile-time backend selection.
@@ -208,12 +243,11 @@ impl<'a> WorkflowExecutionDAL<'a> {
                 let now = UniversalTimestamp::now();
 
                 // Only transition from Running to Completed — prevents duplicate
-                // WorkflowCompleted events when two scheduler ticks race.
-                let rows = diesel::update(
-                    workflow_executions::table
-                        .find(id)
-                        .filter(workflow_executions::status.ne_all(vec!["Completed", "Failed"])),
-                )
+                // WorkflowCompleted events when two scheduler ticks race. A
+                // cancelled run stays cancelled (CLOACINA-T-1166).
+                let rows = diesel::update(workflow_executions::table.find(id).filter(
+                    workflow_executions::status.ne_all(TERMINAL_EXECUTION_STATUSES.to_vec()),
+                ))
                 .set((
                     workflow_executions::status.eq("Completed"),
                     workflow_executions::completed_at.eq(Some(now)),
@@ -305,12 +339,11 @@ impl<'a> WorkflowExecutionDAL<'a> {
                 let now = UniversalTimestamp::now();
 
                 // Only transition from Running to Failed — prevents duplicate
-                // WorkflowFailed events when two scheduler ticks race.
-                let rows = diesel::update(
-                    workflow_executions::table
-                        .find(id)
-                        .filter(workflow_executions::status.ne_all(vec!["Completed", "Failed"])),
-                )
+                // WorkflowFailed events when two scheduler ticks race. A
+                // cancelled run stays cancelled (CLOACINA-T-1166).
+                let rows = diesel::update(workflow_executions::table.find(id).filter(
+                    workflow_executions::status.ne_all(TERMINAL_EXECUTION_STATUSES.to_vec()),
+                ))
                 .set((
                     workflow_executions::status.eq("Failed"),
                     workflow_executions::completed_at.eq(Some(now)),
@@ -351,51 +384,153 @@ impl<'a> WorkflowExecutionDAL<'a> {
         Ok(())
     }
 
-    /// Marks a workflow execution as cancelled.
-    ///
-    /// When the server switched on run-finished notices for cancelled runs
-    /// ([`run_alerts`]), the same transaction also writes the notice row, but
-    /// only for a run that had not already ended.
+    /// Cancels a workflow execution ([`cancel_run`](Self::cancel_run)), and
+    /// drops what the cancel did. A run that has ended, or that is not there,
+    /// is left as it is.
     pub async fn cancel(&self, id: UniversalUuid) -> Result<(), ValidationError> {
-        self.cancel_with_notice(id, run_alerts::is_enabled(RunOutcome::Cancelled))
+        self.cancel_run(id).await.map(|_| ())
+    }
+
+    /// Cancels a workflow execution (CLOACINA-T-1166), in one transaction:
+    ///
+    /// - a run that is `Pending`, `Running` or `Paused` goes `Cancelled`;
+    /// - each of its tasks that has not ended (`NotStarted`, `Ready`,
+    ///   `Running`) goes `Cancelled`, and loses its claim and its fleet
+    ///   dispatch. The task writes that come later (a result, a retry, a
+    ///   start) change nothing on a `Cancelled` task;
+    /// - an execution event `workflow_cancelled`, and, when the server
+    ///   switched on run-finished notices for cancelled runs
+    ///   ([`run_alerts`]), the notice row.
+    ///
+    /// A run that has ended changes nothing: the answer has `cancelled:
+    /// false` and its status. `None`: no run has the id.
+    ///
+    /// The answer lists the fleet dispatches that were open, so the caller
+    /// can tell each agent to stop.
+    pub async fn cancel_run(
+        &self,
+        id: UniversalUuid,
+    ) -> Result<Option<RunCancel>, ValidationError> {
+        self.cancel_run_with_notice(id, run_alerts::is_enabled(RunOutcome::Cancelled))
             .await
     }
 
+    #[cfg(test)]
     async fn cancel_with_notice(
         &self,
         id: UniversalUuid,
         notice: bool,
     ) -> Result<(), ValidationError> {
+        self.cancel_run_with_notice(id, notice).await.map(|_| ())
+    }
+
+    async fn cancel_run_with_notice(
+        &self,
+        id: UniversalUuid,
+        notice: bool,
+    ) -> Result<Option<RunCancel>, ValidationError> {
+        use crate::database::schema::unified::task_executions;
         use diesel::connection::Connection;
 
         let now = UniversalTimestamp::now();
         let tenant = self.dal.database.schema().map(str::to_string);
-        crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
-                // Read the status only when a notice may be written: with the
-                // notices off this is the one UPDATE it always was.
-                let was_open = if notice {
-                    let status: Option<String> = workflow_executions::table
-                        .find(id)
-                        .select(workflow_executions::status)
-                        .first(conn)
-                        .optional()?;
-                    status.is_some_and(|s| {
-                        !matches!(s.as_str(), "Completed" | "Failed" | "Cancelled")
-                    })
-                } else {
-                    false
+        let outcome = crate::interact_on_backend!(self.dal, |conn| {
+            conn.transaction::<Option<RunCancel>, diesel::result::Error, _>(|conn| {
+                let status: Option<String> = workflow_executions::table
+                    .find(id)
+                    .select(workflow_executions::status)
+                    .first(conn)
+                    .optional()?;
+                let Some(previous_status) = status else {
+                    return Ok(None);
                 };
-
-                diesel::update(workflow_executions::table.find(id))
+                let ended = RunCancel {
+                    previous_status: previous_status.clone(),
+                    cancelled: false,
+                    tasks_cancelled: 0,
+                    stopped_dispatches: Vec::new(),
+                };
+                if !CANCELLABLE_RUN_STATUSES.contains(&previous_status.as_str()) {
+                    return Ok(Some(ended));
+                }
+                let rows =
+                    diesel::update(workflow_executions::table.find(id).filter(
+                        workflow_executions::status.eq_any(CANCELLABLE_RUN_STATUSES.to_vec()),
+                    ))
                     .set((
                         workflow_executions::status.eq("Cancelled"),
                         workflow_executions::completed_at.eq(Some(now)),
                         workflow_executions::updated_at.eq(now),
                     ))
                     .execute(conn)?;
+                if rows == 0 {
+                    return Ok(Some(ended));
+                }
 
-                if was_open {
+                type OpenTask = (UniversalUuid, Option<String>, Option<String>, Option<i64>);
+                let open: Vec<OpenTask> = task_executions::table
+                    .filter(task_executions::workflow_execution_id.eq(id))
+                    .filter(task_executions::status.eq_any(OPEN_TASK_STATUSES.to_vec()))
+                    .select((
+                        task_executions::id,
+                        task_executions::fleet_agent_id,
+                        task_executions::fleet_dispatch_id,
+                        task_executions::fleet_packet_row_id,
+                    ))
+                    .load(conn)?;
+                let stopped_dispatches = open
+                    .iter()
+                    .filter_map(|(task, agent, dispatch, row)| match (agent, dispatch) {
+                        (Some(agent_id), Some(dispatch_id)) => Some(StoppedDispatch {
+                            task_execution_id: *task,
+                            agent_id: agent_id.clone(),
+                            dispatch_id: dispatch_id.clone(),
+                            packet_row_id: *row,
+                        }),
+                        _ => None,
+                    })
+                    .collect();
+                let tasks_cancelled = diesel::update(
+                    task_executions::table
+                        .filter(task_executions::workflow_execution_id.eq(id))
+                        .filter(task_executions::status.eq_any(OPEN_TASK_STATUSES.to_vec())),
+                )
+                .set((
+                    task_executions::status.eq("Cancelled"),
+                    task_executions::completed_at.eq(Some(now)),
+                    task_executions::waiting_since.eq(None::<UniversalTimestamp>),
+                    task_executions::wait_reason.eq(None::<String>),
+                    task_executions::wait_message.eq(None::<String>),
+                    task_executions::claimed_by.eq(None::<UniversalUuid>),
+                    task_executions::heartbeat_at.eq(None::<UniversalTimestamp>),
+                    task_executions::fleet_agent_id.eq(None::<String>),
+                    task_executions::fleet_dispatch_id.eq(None::<String>),
+                    task_executions::fleet_packet_row_id.eq(None::<i64>),
+                    task_executions::fleet_dispatch_claimed_by.eq(None::<UniversalUuid>),
+                    task_executions::updated_at.eq(now),
+                ))
+                .execute(conn)?;
+
+                let event_data = serde_json::json!({
+                    "previous_status": previous_status,
+                    "tasks_cancelled": tasks_cancelled,
+                })
+                .to_string();
+                diesel::insert_into(execution_events::table)
+                    .values(&NewUnifiedExecutionEvent {
+                        id: UniversalUuid::new_v4(),
+                        workflow_execution_id: id,
+                        task_execution_id: None,
+                        event_type: ExecutionEventType::WorkflowCancelled.as_str().to_string(),
+                        event_data: Some(event_data),
+                        worker_id: None,
+                        created_at: now,
+                        request_id: None,
+                        runner_id: None,
+                        tenant_id: None,
+                    })
+                    .execute(conn)?;
+                if notice {
                     diesel::insert_into(delivery_outbox::table)
                         .values(&run_alerts::outbox_row(
                             id,
@@ -406,11 +541,16 @@ impl<'a> WorkflowExecutionDAL<'a> {
                         .execute(conn)?;
                 }
 
-                Ok(())
+                Ok(Some(RunCancel {
+                    previous_status,
+                    cancelled: true,
+                    tasks_cancelled,
+                    stopped_dispatches,
+                }))
             })
         })?;
 
-        Ok(())
+        Ok(outcome)
     }
 
     /// Cancels the runs of a package version that have not ended
@@ -784,5 +924,277 @@ mod run_alert_notice_tests {
 
         assert!(notices(&dal).await.is_empty());
         assert_eq!(dal.delivery_outbox().count_open().await.unwrap(), 0);
+    }
+}
+
+/// The cancel of a run (CLOACINA-T-1166).
+#[cfg(all(test, feature = "sqlite"))]
+mod run_cancel_tests {
+    use super::*;
+    use crate::database::Database;
+    use crate::models::task_execution::NewTaskExecution;
+
+    async fn unique_dal() -> DAL {
+        let url = format!(
+            "file:run_cancel_test_{}?mode=memory&cache=shared",
+            uuid::Uuid::new_v4()
+        );
+        let db = Database::new(&url, "", 5);
+        db.run_migrations()
+            .await
+            .expect("migrations should succeed");
+        DAL::new(db)
+    }
+
+    async fn running_execution(dal: &DAL) -> UniversalUuid {
+        dal.workflow_execution()
+            .create(NewWorkflowExecution {
+                workflow_name: "run-cancel-test".into(),
+                workflow_version: "1.0".into(),
+                status: "Running".into(),
+                context_id: None,
+            })
+            .await
+            .unwrap()
+            .id
+    }
+
+    async fn task(dal: &DAL, run: UniversalUuid, name: &str, status: &str) -> UniversalUuid {
+        dal.task_execution()
+            .create(NewTaskExecution {
+                workflow_execution_id: run,
+                task_name: name.into(),
+                status: status.into(),
+                attempt: 1,
+                max_attempts: 3,
+                trigger_rules: r#"{"type":"Always"}"#.into(),
+                task_configuration: "{}".into(),
+            })
+            .await
+            .unwrap()
+            .id
+    }
+
+    async fn status_of_run(dal: &DAL, run: UniversalUuid) -> String {
+        dal.workflow_execution()
+            .get_by_id(run)
+            .await
+            .unwrap()
+            .status
+    }
+
+    /// Gap 1 of note n-1: the dispatcher starts no waiting task of a
+    /// cancelled run.
+    #[tokio::test]
+    async fn the_waiting_set_leaves_out_the_tasks_of_a_cancelled_run() {
+        let dal = unique_dal().await;
+        let cancelled = running_execution(&dal).await;
+        let open = running_execution(&dal).await;
+        let waiting = task(&dal, cancelled, "t::p::w::waiting", "Ready").await;
+        let other = task(&dal, open, "t::p::w::other", "Ready").await;
+
+        dal.workflow_execution().cancel(cancelled).await.unwrap();
+
+        let ids: Vec<UniversalUuid> = dal
+            .task_execution()
+            .get_waiting_for_dispatch()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert!(!ids.contains(&waiting), "a task of a cancelled run waits");
+        assert!(ids.contains(&other), "the task of an open run is left out");
+        let retry_ids: Vec<UniversalUuid> = dal
+            .task_execution()
+            .get_ready_for_retry()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert!(!retry_ids.contains(&waiting));
+        assert!(retry_ids.contains(&other));
+    }
+
+    /// Gap 2 of note n-1: the completion of a run does not move a cancelled
+    /// run to `Completed` or `Failed`.
+    #[tokio::test]
+    async fn a_cancelled_run_stays_cancelled_when_its_tasks_end() {
+        let dal = unique_dal().await;
+        let completes = running_execution(&dal).await;
+        let fails = running_execution(&dal).await;
+        dal.workflow_execution().cancel(completes).await.unwrap();
+        dal.workflow_execution().cancel(fails).await.unwrap();
+
+        dal.workflow_execution()
+            .mark_completed(completes)
+            .await
+            .unwrap();
+        dal.workflow_execution()
+            .mark_failed(fails, "1 task(s) failed")
+            .await
+            .unwrap();
+
+        assert_eq!(status_of_run(&dal, completes).await, "Cancelled");
+        assert_eq!(status_of_run(&dal, fails).await, "Cancelled");
+    }
+
+    async fn status_of_task(dal: &DAL, task: UniversalUuid) -> String {
+        dal.task_execution().get_by_id(task).await.unwrap().status
+    }
+
+    /// The cancel ends the run and each task that had not ended, in one
+    /// transaction, and names the fleet dispatches that were open.
+    #[tokio::test]
+    async fn cancel_run_ends_the_run_and_its_open_tasks() {
+        let dal = unique_dal().await;
+        let run = running_execution(&dal).await;
+        let done = task(&dal, run, "t::p::w::done", "Completed").await;
+        let not_started = task(&dal, run, "t::p::w::later", "NotStarted").await;
+        let ready = task(&dal, run, "t::p::w::ready", "Ready").await;
+        let on_agent = task(&dal, run, "t::p::w::on_agent", "Ready").await;
+        let runner = UniversalUuid::new_v4();
+        dal.task_execution()
+            .claim_for_runner(on_agent, runner)
+            .await
+            .unwrap();
+        assert!(
+            dal.task_execution()
+                .mark_started_in_fleet_dispatch(on_agent, runner, "dispatch-1", 42)
+                .await
+                .unwrap()
+        );
+        assert!(
+            dal.task_execution()
+                .place_on_fleet_agent(on_agent, runner, "agent-1", None, None)
+                .await
+                .unwrap()
+        );
+
+        let outcome = dal.workflow_execution().cancel_run(run).await.unwrap();
+        let outcome = outcome.expect("the run is there");
+        assert!(outcome.cancelled);
+        assert_eq!(outcome.previous_status, "Running");
+        assert_eq!(outcome.tasks_cancelled, 3);
+        assert_eq!(
+            outcome.stopped_dispatches,
+            vec![StoppedDispatch {
+                task_execution_id: on_agent,
+                agent_id: "agent-1".into(),
+                dispatch_id: "dispatch-1".into(),
+                packet_row_id: Some(42),
+            }]
+        );
+
+        assert_eq!(status_of_run(&dal, run).await, "Cancelled");
+        assert_eq!(status_of_task(&dal, done).await, "Completed");
+        for t in [not_started, ready, on_agent] {
+            let row = dal.task_execution().get_by_id(t).await.unwrap();
+            assert_eq!(row.status, "Cancelled");
+            assert!(row.completed_at.is_some());
+            assert_eq!(row.claimed_by, None);
+            assert_eq!(row.fleet_dispatch_id, None);
+            assert_eq!(row.fleet_agent_id, None);
+        }
+        assert!(
+            dal.task_execution()
+                .check_workflow_completion(run)
+                .await
+                .unwrap()
+        );
+        let events = dal.execution_event().list_by_workflow(run).await.unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| e.event_type == ExecutionEventType::WorkflowCancelled.as_str()),
+            "no workflow_cancelled event"
+        );
+    }
+
+    /// A run that has ended, or that is not there, is left as it is.
+    #[tokio::test]
+    async fn cancel_run_of_an_ended_run_changes_nothing() {
+        let dal = unique_dal().await;
+        let run = running_execution(&dal).await;
+        let finished = task(&dal, run, "t::p::w::a", "Completed").await;
+        dal.workflow_execution().mark_completed(run).await.unwrap();
+
+        let outcome = dal.workflow_execution().cancel_run(run).await.unwrap();
+        let outcome = outcome.expect("the run is there");
+        assert!(!outcome.cancelled);
+        assert_eq!(outcome.previous_status, "Completed");
+        assert_eq!(outcome.tasks_cancelled, 0);
+        assert_eq!(status_of_run(&dal, run).await, "Completed");
+        assert_eq!(status_of_task(&dal, finished).await, "Completed");
+
+        // A second cancel of a cancelled run changes nothing.
+        let other = running_execution(&dal).await;
+        assert!(
+            dal.workflow_execution()
+                .cancel_run(other)
+                .await
+                .unwrap()
+                .unwrap()
+                .cancelled
+        );
+        let again = dal
+            .workflow_execution()
+            .cancel_run(other)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!again.cancelled);
+        assert_eq!(again.previous_status, "Cancelled");
+
+        assert_eq!(
+            dal.workflow_execution()
+                .cancel_run(UniversalUuid::new_v4())
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    /// Decisions 2 and 3 of note n-2: a result, a failure, a retry or a start
+    /// that comes after the cancel changes nothing on a cancelled task.
+    #[tokio::test]
+    async fn the_writes_after_a_cancel_change_nothing() {
+        let dal = unique_dal().await;
+        let run = running_execution(&dal).await;
+        let running = task(&dal, run, "t::p::w::running", "Ready").await;
+        let waiting = task(&dal, run, "t::p::w::waiting", "NotStarted").await;
+        let runner = UniversalUuid::new_v4();
+        dal.task_execution()
+            .claim_for_runner(running, runner)
+            .await
+            .unwrap();
+        dal.task_execution().mark_started(running).await.unwrap();
+
+        dal.workflow_execution().cancel(run).await.unwrap();
+
+        let tasks = dal.task_execution();
+        assert!(!tasks.mark_completed(running, Some(runner)).await.unwrap());
+        assert!(!tasks.mark_completed(running, None).await.unwrap());
+        assert!(!tasks.mark_failed(running, "late", None).await.unwrap());
+        tasks
+            .schedule_retry(running, UniversalTimestamp::now(), 2, Some("late failure"))
+            .await
+            .unwrap();
+        tasks.mark_ready(waiting).await.unwrap();
+        tasks.mark_started(waiting).await.unwrap();
+        tasks.mark_skipped(waiting, "late").await.unwrap();
+        assert_eq!(
+            tasks.claim_for_runner(waiting, runner).await.unwrap(),
+            crate::dal::unified::task_execution::RunnerClaimResult::AlreadyClaimed
+        );
+
+        for t in [running, waiting] {
+            let row = tasks.get_by_id(t).await.unwrap();
+            assert_eq!(row.status, "Cancelled", "{}", row.task_name);
+            assert_eq!(row.attempt, 1);
+            assert_eq!(row.claimed_by, None);
+        }
+        assert_eq!(status_of_run(&dal, run).await, "Cancelled");
     }
 }

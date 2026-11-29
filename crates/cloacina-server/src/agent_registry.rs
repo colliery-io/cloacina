@@ -23,29 +23,25 @@
 //! flap and reclaim fire against agents alive on another replica. Reads are
 //! heartbeat-recency-filtered ([`AgentRegistry::live_agents`]).
 //!
-//! Two things deliberately stay replica-local:
+//! The one-time ephemeral secret keys of each agent (CLOACI-T-0861 / D-5)
+//! are in the shared `fleet_agent_keys` table too (CLOACINA-T-1172): a key
+//! posted through any replica serves a dispatch from any replica, the
+//! heartbeat replenish signal is the same on every replica, and a key is
+//! taken with one delete of its row, so it is used once.
 //!
-//! - **A cached roster snapshot** ([`AgentRegistry::cached_agents`]) for the
-//!   sync `TaskExecutor::has_capacity()` / `metrics()` calls, refreshed on
-//!   every async roster touch and on each fleet-sweeper tick — never used for
-//!   selection or reclaim decisions.
-//! - **The one-time ephemeral secret-key pools** (CLOACI-T-0861 / D-5). A
-//!   pooled key must be consumed exactly once, and the pool is seeded/topped
-//!   up by the replica that handles the agent's `register`/`keys` call. The
-//!   heartbeat replenish signal reports the LOCAL pool's deficit, so an agent
-//!   heartbeating through several replicas establishes a pool on each of them
-//!   over time; until the dispatching replica has one, a secret-bearing
-//!   dispatch fails CLOSED (clean failure + retry — never plaintext, never a
-//!   reused key). This is the documented residual of T-0916.
+//! One thing deliberately stays replica-local: **a cached roster snapshot**
+//! ([`AgentRegistry::cached_agents`]) for the sync
+//! `TaskExecutor::has_capacity()` / `metrics()` calls, refreshed on every
+//! async roster touch and on each fleet-sweeper tick — never used for
+//! selection or reclaim decisions.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, RwLock};
+use std::sync::RwLock;
 use std::time::Duration;
 
 use cloacina::dal::unified::{FleetAgent, FleetAgentRegistration};
 use cloacina::error::ValidationError;
 use cloacina::fleet::EphemeralKeyEntry;
-use cloacina::security::ServerKeyPool;
 use cloacina::security::ownership::{AgentOwner, Principal, Refusal};
 
 pub struct AgentRegistry {
@@ -55,8 +51,6 @@ pub struct AgentRegistry {
     /// Heartbeat-recency window for "live": heartbeat interval × allowed
     /// misses (CLOACI-T-0639).
     liveness_timeout: Duration,
-    /// Per-replica one-time key pools (see module docs).
-    key_pools: Mutex<HashMap<String, ServerKeyPool>>,
     /// Last-known live roster, for the sync `has_capacity()`/`metrics()` path.
     cache: RwLock<Vec<FleetAgent>>,
     /// CLOACINA-T-1027: one placement at a time in this process. See
@@ -69,7 +63,6 @@ impl AgentRegistry {
         Self {
             dal: cloacina::dal::DAL::new(database),
             liveness_timeout: liveness_timeout.max(Duration::from_secs(1)),
-            key_pools: Mutex::new(HashMap::new()),
             cache: RwLock::new(Vec::new()),
             placement_lock: tokio::sync::Mutex::new(()),
         }
@@ -96,24 +89,23 @@ impl AgentRegistry {
 
     // ── roster (DB-backed, multi-replica) ──────────────────────────────────
 
-    /// Register an agent for the key `by`, and seed this replica's one-time
-    /// key pool for it wholesale. The key becomes the owner of the row
-    /// (CLOACINA-T-1051). `Ok(Err(_))`: another tenant or another key holds
-    /// the id; nothing is written and the key pool of the holder is kept.
+    /// Register an agent for the key `by`, and set its one-time key pool to
+    /// `keys` (the shared table, CLOACINA-T-1172): the keys of an earlier
+    /// process with the same id are dropped. The key becomes the owner of the
+    /// row (CLOACINA-T-1051). `Ok(Err(_))`: another tenant or another key
+    /// holds the id; nothing is written and the key pool of the holder is
+    /// kept.
     pub async fn register(
         &self,
         reg: FleetAgentRegistration,
-        key_pool: ServerKeyPool,
+        keys: Vec<EphemeralKeyEntry>,
         by: &Principal,
     ) -> Result<Result<(), Refusal>, ValidationError> {
         let agent_id = reg.agent_id.clone();
         if let Err(refusal) = self.dal.fleet_agents().register(reg, by).await? {
             return Ok(Err(refusal));
         }
-        {
-            let mut pools = self.key_pools.lock().unwrap_or_else(|e| e.into_inner());
-            pools.insert(agent_id, key_pool);
-        }
+        self.dal.fleet_agent_keys().replace(&agent_id, keys).await?;
         self.refresh_cache().await;
         Ok(Ok(()))
     }
@@ -189,68 +181,58 @@ impl AgentRegistry {
     /// Evict agents whose heartbeat is older than `liveness_timeout`,
     /// returning the records THIS replica evicted (per-row compare-and-set
     /// delete in the DAL, so concurrent sweepers on other replicas never
-    /// double-own a reclaim). Also drops any local key pool for the evicted
-    /// agents and refreshes the cache.
+    /// double-own a reclaim). The DAL deletes the evicted agents' one-time
+    /// keys with their rows. Refreshes the cache.
     pub async fn sweep_dead(&self) -> Result<Vec<FleetAgent>, ValidationError> {
         let dead = self
             .dal
             .fleet_agents()
             .sweep_dead(self.liveness_timeout)
             .await?;
-        if !dead.is_empty() {
-            let mut pools = self.key_pools.lock().unwrap_or_else(|e| e.into_inner());
-            for rec in &dead {
-                pools.remove(&rec.agent_id);
-            }
-        }
         self.refresh_cache().await;
         Ok(dead)
     }
 
-    /// Remove an agent from the roster (and this replica's key pool for it).
-    /// Idempotent.
+    /// Remove an agent from the roster, with its one-time keys. Idempotent.
     pub async fn deregister(&self, agent_id: &str) -> Result<(), ValidationError> {
-        self.dal.fleet_agents().delete(agent_id).await?;
-        let mut pools = self.key_pools.lock().unwrap_or_else(|e| e.into_inner());
-        pools.remove(agent_id);
-        Ok(())
+        self.dal.fleet_agents().delete(agent_id).await
     }
 
-    // ── one-time key pools (replica-local — see module docs) ───────────────
+    // ── one-time key pools (shared table, CLOACINA-T-1172) ─────────────────
 
-    /// CLOACI-T-0861 / D-5 — consume exactly ONE unused one-time key from the
-    /// agent's LOCAL pool (FIFO), removing it so it can never be handed out
-    /// again. Returns `None` if this replica holds no pool for the agent OR
-    /// the pool is exhausted — the caller MUST then fail the dispatch cleanly
-    /// (never plaintext, never reuse).
-    pub fn consume_secret_key(&self, agent_id: &str) -> Option<EphemeralKeyEntry> {
-        let mut pools = self.key_pools.lock().unwrap_or_else(|e| e.into_inner());
-        pools.get_mut(agent_id)?.consume()
+    /// CLOACI-T-0861 / D-5 — take exactly ONE unused one-time key of the
+    /// agent (the oldest first) and remove it from the shared pool, so no
+    /// replica can hand it out again. `Ok(None)`: the pool is empty; the
+    /// caller then sends no secrets (never plaintext, never reuse) and the
+    /// task waits.
+    pub async fn consume_secret_key(
+        &self,
+        agent_id: &str,
+    ) -> Result<Option<EphemeralKeyEntry>, ValidationError> {
+        self.dal.fleet_agent_keys().take(agent_id).await
     }
 
-    /// CLOACI-T-0861 / D-5 — append fresh one-time keys to this replica's pool
-    /// for the agent (creating the pool if this replica has none yet — that is
-    /// how pools self-establish on every replica the agent talks to). Returns
-    /// the number accepted (de-duped by key_id). The caller is responsible for
-    /// verifying the agent is registered (in the DB roster) first.
-    pub fn replenish_secret_keys(&self, agent_id: &str, entries: Vec<EphemeralKeyEntry>) -> usize {
-        let mut pools = self.key_pools.lock().unwrap_or_else(|e| e.into_inner());
-        pools
-            .entry(agent_id.to_string())
-            .or_insert_with(ServerKeyPool::new)
-            .replenish(entries)
+    /// CLOACI-T-0861 / D-5 — add fresh one-time keys to the agent's shared
+    /// pool. Returns the number accepted (a key id the pool has is skipped).
+    /// The caller checks first that the key holds the agent.
+    pub async fn replenish_secret_keys(
+        &self,
+        agent_id: &str,
+        entries: Vec<EphemeralKeyEntry>,
+    ) -> Result<usize, ValidationError> {
+        self.dal.fleet_agent_keys().add(agent_id, entries).await
     }
 
     /// CLOACI-T-0861 / D-5 — how many more keys the agent should top up to
-    /// reach `target` on THIS replica (a replica with no pool yet reports the
-    /// full target, which is what seeds it). Backs the heartbeat replenish
-    /// signal.
-    pub fn key_pool_deficit(&self, agent_id: &str, target: usize) -> usize {
-        let pools = self.key_pools.lock().unwrap_or_else(|e| e.into_inner());
-        pools
-            .get(agent_id)
-            .map(|p| p.replenish_deficit(target))
-            .unwrap_or(target)
+    /// reach `target` in its shared pool. Backs the heartbeat replenish
+    /// signal; every replica answers the same.
+    pub async fn key_pool_deficit(
+        &self,
+        agent_id: &str,
+        target: usize,
+    ) -> Result<usize, ValidationError> {
+        let held = self.dal.fleet_agent_keys().count(agent_id).await?;
+        Ok(target.saturating_sub(held))
     }
 }
 
@@ -769,12 +751,13 @@ mod tests {
             W::AGENT_REFUSED,
             W::ARTIFACT_FETCH,
             W::DISPATCH_RETRY,
+            W::SECRET_KEYS,
             W::POOL_AT_MAX,
             W::TENANT_AGENT_LIMIT,
         ] {
             assert!(W::CODES.contains(&code), "{code}");
         }
-        assert_eq!(W::CODES.len(), 10);
+        assert_eq!(W::CODES.len(), 11);
         for code in W::HELD_BACK.iter().chain(W::EXPLAINED_BY_A_MAX) {
             assert!(W::CODES.contains(code), "{code}");
         }
@@ -857,68 +840,9 @@ mod tests {
         assert_eq!(fails_at_once_reason(&wait, None, None), None);
     }
 
-    // ── replica-local key pools (the deliberate residual) ────────────────────
-
-    fn pool_registry() -> AgentRegistry {
-        // The DB is never touched by the pool paths; any URL works unconnected.
-        AgentRegistry::new(
-            cloacina::database::Database::new(
-                "postgres://cloacina:cloacina@localhost:15432/cloacina",
-                "cloacina",
-                1,
-            ),
-            Duration::from_secs(60),
-        )
-    }
-
-    fn entries(keys: &[&str]) -> Vec<EphemeralKeyEntry> {
-        keys.iter()
-            .map(|k| EphemeralKeyEntry {
-                key_id: k.to_string(),
-                public_key_b64: "AAAA".to_string(),
-            })
-            .collect()
-    }
-
-    /// D-5: each dispatch consumes a distinct key; exhaustion yields None; a
-    /// replenish restores capacity.
-    #[test]
-    fn consume_secret_key_is_one_time_then_exhausts_and_replenishes() {
-        let r = pool_registry();
-        assert_eq!(r.replenish_secret_keys("a1", entries(&["k1", "k2"])), 2);
-
-        let first = r.consume_secret_key("a1").expect("k1");
-        let second = r.consume_secret_key("a1").expect("k2");
-        assert_ne!(
-            first.key_id, second.key_id,
-            "each dispatch spends a fresh key"
-        );
-        assert!(
-            r.consume_secret_key("a1").is_none(),
-            "exhausted pool yields no key"
-        );
-        assert_eq!(r.key_pool_deficit("a1", 4), 4);
-
-        assert_eq!(r.replenish_secret_keys("a1", entries(&["k3"])), 1);
-        assert_eq!(r.consume_secret_key("a1").unwrap().key_id, "k3");
-    }
-
-    /// A replica that has never seen the agent's register/keys call holds no
-    /// pool: consumption fails CLOSED, and the heartbeat replenish signal
-    /// reports the FULL deficit so the agent seeds a pool here.
-    #[test]
-    fn poolless_replica_fails_closed_and_requests_full_target() {
-        let r = pool_registry();
-        assert!(r.consume_secret_key("elsewhere").is_none());
-        assert_eq!(
-            r.key_pool_deficit("elsewhere", 8),
-            8,
-            "a poolless replica must ask the agent for a full top-up"
-        );
-        // The top-up creates the local pool (self-healing across replicas).
-        assert_eq!(r.replenish_secret_keys("elsewhere", entries(&["k1"])), 1);
-        assert!(r.consume_secret_key("elsewhere").is_some());
-    }
+    // The one-time key pools are in the database (CLOACINA-T-1172): their
+    // tests are in `fleet_agent_keys` (SQLite), `tests::fleet_key_pool`
+    // (Postgres, two replicas) and the executor's `refusals` tests.
 
     // ── selection over the live (DB-read) roster ─────────────────────────────
 

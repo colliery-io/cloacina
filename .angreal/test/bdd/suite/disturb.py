@@ -16,7 +16,11 @@ What each kind does:
   the plain way (SIGTERM: the agent drains, CLOACINA-T-1029); odd cycles with
   `--grace-period=0 --force` (the agent dies with its work).
 - `restart_server`: delete one pod of the server Deployment (the same two
-  modes), and wait for the Deployment to be available again.
+  modes), and wait for the Deployment to be available again. A scenario can
+  also ask for the server to be down across a fire time (schedules scenario
+  5, CLOACINA-T-1111): the server Deployment is scaled to zero until a given
+  time, then back to the replicas it had, and the runner waits for its
+  rollout and the server's `/ready`. That window is not in the schedule.
 - `postgres_away`: scale the Postgres Deployment to zero, wait some minutes,
   scale it back to one, and wait for the server to be ready.
 - `fill_capacity`: start more held runs of `standing_hold` than the tenant's
@@ -33,8 +37,9 @@ Containment. The runner acts on the suite's own k3s cluster only:
   the cluster is the k3s of the suite (`https://localhost:6443`), and the
   cluster holds the suite's namespace and server Deployment;
 - each command is checked against a short list: the verbs it may use, the
-  namespaces of the suite and of the workload's tenants, and the one
-  Deployment it may scale;
+  namespaces of the suite and of the workload's tenants, and the two
+  Deployments it may scale (Postgres to 0 or 1; the server to 0 or to the
+  replicas it had, read from the Deployment before the scale);
 - the API it calls is on a loopback address.
 
 The record. A line is written to the disturbance record before each action
@@ -133,6 +138,10 @@ FILL_RUNS = 2 * workload.AGENTS_PER_TENANT * workload.AGENT_SLOTS
 # Timeouts of the waits after an action.
 ROLLOUT_TIMEOUT_SECONDS = 300
 READY_TIMEOUT_SECONDS = 300
+# The server down across a fire time (schedules scenario 5): the longest a
+# scenario may keep it down, and the most replicas the runner scales it back to.
+SERVER_DOWN_MAX_SECONDS = 600
+SERVER_MAX_REPLICAS = 10
 
 # After the action ends, the time by which the system must be well again
 # (the window's `settle_until`).
@@ -157,7 +166,7 @@ MAX_ACTION_SECONDS = {
 class Planned:
     """One disturbance of the schedule, or one asked for now."""
 
-    def __init__(self, at, kind, tenant, mode, cycle, pod=None, together=False):
+    def __init__(self, at, kind, tenant, mode, cycle, pod=None, together=False, down_until=None):
         self.at = at
         self.kind = kind
         self.tenant = tenant
@@ -169,9 +178,15 @@ class Planned:
         # `restart_server` only, asked by a scenario: every server pod at
         # once, so no replica serves until the new ones are ready.
         self.together = together
+        # `restart_server` only, asked by a scenario: the server Deployment is
+        # scaled to zero until this time (epoch seconds), then back.
+        self.down_until = down_until
 
     def describe(self):
         mode = f" ({self.mode})" if self.mode else ""
+        if self.kind == "restart_server" and self.down_until is not None:
+            return (f"{format_time(self.at)}  {self.kind} (down) of the server Deployment, "
+                    f"until {format_time(self.down_until)}")
         target = self.tenant if self.kind in ("kill_agent", "fill_capacity") else (
             "one server replica" if self.kind == "restart_server" else "Postgres")
         return f"{format_time(self.at)}  {self.kind}{mode} of {target}"
@@ -255,8 +270,12 @@ def allowed_namespaces():
     return {NAMESPACE} | {tenant_namespace(tenant) for tenant in workload.TENANTS}
 
 
-def check_command(args):
-    """Why a kubectl command is refused, or None when it is allowed."""
+def check_command(args, server_replicas=None):
+    """Why a kubectl command is refused, or None when it is allowed.
+
+    `server_replicas` is the replica count the server Deployment had before
+    the runner scaled it down, as the runner read it; the server may be
+    scaled to 0 or to that count only, and not at all while it is unknown."""
     args = list(args)
     if not args:
         return "an empty command"
@@ -284,10 +303,19 @@ def check_command(args):
             return "a delete names its pod; no selector"
         return None
     if verb == "scale":
-        if len(args) < 2 or args[1] != f"deployment/{POSTGRES_DEPLOYMENT}" or namespace != NAMESPACE:
-            return "only the suite's Postgres Deployment may be scaled"
-        if not any(re.fullmatch(r"--replicas=[01]", arg) for arg in args):
-            return "Postgres is scaled to 0 or 1 only"
+        target = args[1] if len(args) >= 2 else None
+        if namespace != NAMESPACE or target not in (f"deployment/{POSTGRES_DEPLOYMENT}",
+                                                    f"deployment/{SERVER_DEPLOYMENT}"):
+            return "only the suite's Postgres or server Deployment may be scaled"
+        counts = [arg for arg in args if arg.startswith("--replicas")]
+        if target == f"deployment/{POSTGRES_DEPLOYMENT}":
+            if len(counts) != 1 or not re.fullmatch(r"--replicas=[01]", counts[0]):
+                return "Postgres is scaled to 0 or 1 only"
+            return None
+        if not isinstance(server_replicas, int) or not 1 <= server_replicas <= SERVER_MAX_REPLICAS:
+            return "the server is scaled only once the runner has read its replica count"
+        if len(counts) != 1 or counts[0] not in ("--replicas=0", f"--replicas={server_replicas}"):
+            return f"the server is scaled to 0 or to its {server_replicas} replicas only"
         return None
     if verb == "rollout":
         if len(args) < 3 or args[1] != "status" or not args[2].startswith("deployment/"):
@@ -320,13 +348,17 @@ class Kube:
                if not name.startswith(("KUBECONFIG", "KUBE_"))}
         env["KUBECONFIG"] = self.kubeconfig
         self.env = env
+        # The server Deployment's replica count, set by the runner from the
+        # Deployment (or from the record of a window left open); until then
+        # the server may not be scaled.
+        self.server_replicas = None
 
     def argv(self, args):
         return ["kubectl", "--kubeconfig", self.kubeconfig, "--context", CONTEXT, *args]
 
     def call(self, *args, timeout=120):
         """Run one allowed command. Returns (code, stdout, stderr)."""
-        why = check_command(args)
+        why = check_command(args, server_replicas=self.server_replicas)
         if why:
             raise Refused(f"kubectl {' '.join(args)}: {why}")
         argv = self.argv(args)
@@ -522,6 +554,14 @@ def postgres_scale_args(replicas):
     return ["scale", f"deployment/{POSTGRES_DEPLOYMENT}", f"--replicas={replicas}", "-n", NAMESPACE]
 
 
+def server_scale_args(replicas):
+    return ["scale", f"deployment/{SERVER_DEPLOYMENT}", f"--replicas={replicas}", "-n", NAMESPACE]
+
+
+def server_deployment_args():
+    return ["get", "deployment", SERVER_DEPLOYMENT, "-n", NAMESPACE]
+
+
 def hold_path(tenant):
     return f"/v1/tenants/{tenant}/workflows/{workload.HOLD_WORKFLOW}/execute"
 
@@ -538,6 +578,17 @@ def commands_of(item):
             f"kubectl get pods -n {ns} -l {AGENT_PODS} -o json: a running pod named as that agent",
             "kubectl " + " ".join(delete_pod_args("<the pod of that agent>", ns, item.mode)),
             "kubectl " + " ".join(rollout_args(AGENT_DEPLOYMENT, ns)),
+        ]
+    elif item.kind == "restart_server" and item.down_until is not None:
+        steps = [
+            f"kubectl get pods -n {NAMESPACE} -l {SERVER_PODS} -o json",
+            "kubectl " + " ".join(server_deployment_args()) + " -o json: its replica count N",
+            "kubectl " + " ".join(server_scale_args(0)),
+            f"wait until {format_time(item.down_until)} (the fire time and about 30 s; "
+            f"at most {SERVER_DOWN_MAX_SECONDS} s)",
+            "kubectl " + " ".join(server_scale_args("N")),
+            "kubectl " + " ".join(rollout_args(SERVER_DEPLOYMENT, NAMESPACE)),
+            f"GET /ready until it answers 200 (up to {READY_TIMEOUT_SECONDS} s)",
         ]
     elif item.kind == "restart_server":
         steps = [
@@ -570,6 +621,15 @@ def plan_text(start, hours=24):
         lines.append(f"    tests: {tested}; settles {SETTLE_SECONDS[item.kind]} s after it ends")
         for step in commands_of(item):
             lines.append(f"    {step}")
+    lines.append("")
+    lines.append("Asked for by a scenario only, not in the schedule:")
+    down = Planned(start, "restart_server", workload.TENANTS[0], None, cycle=0,
+                   down_until=start + 80)
+    lines.append(down.describe() + "  (schedules scenario 5, a fire time 50 s away)")
+    lines.append(f"    tests: {', '.join(promises.DISTURBANCE_TESTS[down.kind])}; settles "
+                 f"{SETTLE_SECONDS[down.kind]} s after it ends")
+    for step in commands_of(down):
+        lines.append(f"    {step}")
     problems = schedule_problems()
     lines.append("")
     lines.append("schedule: " + ("sound" if not problems else "; ".join(problems)))
@@ -617,24 +677,34 @@ class Runner:
 
     # -- one disturbance ---------------------------------------------------
 
-    def run_now(self, kind, tenant=None, mode=None, pod=None, together=False):
+    def run_now(self, kind, tenant=None, mode=None, pod=None, together=False, down_until=None):
         """One disturbance now, outside the schedule (a scenario asks for it).
         `pod` names the agent or server pod to delete; it must be a running
         pod of that tenant's agents or of the server. `together` (only
         `restart_server`, no `pod`) deletes every server pod at once, each by
-        its name, in one window. Returns the closed record entry, or None
-        when nothing was done."""
+        its name, in one window. `down_until` (only `restart_server`, no pod,
+        no mode, not `together`) scales the server Deployment to zero until
+        that time (epoch seconds), then back to the replicas it had. Returns
+        the closed record entry, or None when nothing was done."""
         if kind not in KINDS:
             raise Refused(f"unknown kind of disturbance: {kind}")
         tenant = tenant or workload.TENANTS[0]
-        if kind in ("kill_agent", "restart_server"):
+        if down_until is not None:
+            if kind != "restart_server" or pod is not None or together or mode is not None:
+                raise Refused("only restart_server, with no pod, no mode and not together, "
+                              "takes the server down until a time")
+            wait = down_until - self.clock()
+            if not 0 < wait <= SERVER_DOWN_MAX_SECONDS:
+                raise Refused(f"the server is taken down for 0 to {SERVER_DOWN_MAX_SECONDS} s only, "
+                              f"not {int(wait)} s")
+        elif kind in ("kill_agent", "restart_server"):
             mode = mode or MODES[0]
         elif pod is not None:
             raise Refused(f"{kind} takes no pod")
         if together and (kind != "restart_server" or pod is not None):
             raise Refused("only restart_server, with no pod named, restarts every replica together")
         return self.disturb(Planned(self.clock(), kind, tenant, mode, cycle=0, pod=pod,
-                                    together=together))
+                                    together=together, down_until=down_until))
 
     def disturb(self, item):
         if item.kind not in KINDS:
@@ -764,6 +834,8 @@ class Runner:
             self.record.log("skipped", kind=item.kind, target="server",
                             reason=f"{item.pod} is not a running server pod")
             return None
+        if item.down_until is not None:
+            return self._server_down(pods, item)
         if item.together:
             return self._restart_every_server(pods, item)
         pod = item.pod or pods[item.cycle % len(pods)]
@@ -803,11 +875,79 @@ class Runner:
             self.out(f"restart_server ({item.mode}), every pod of {len(pods)} together: {outcome}")
         return closed
 
+    def server_replicas(self):
+        """The replica count the server Deployment asks for, or None."""
+        data = self.kube.json(*server_deployment_args())
+        try:
+            return int(((data or {}).get("spec") or {}).get("replicas"))
+        except (TypeError, ValueError):
+            return None
+
+    def restore_server(self, replicas):
+        """Scale the server back to `replicas` and wait for its rollout and
+        `/ready`. Returns the outcome in words, and whether it is well."""
+        self.kube.server_replicas = replicas
+        code, _out, err = self._call(server_scale_args(replicas))
+        if code != 0:
+            return f"the server could not be scaled back to {replicas}: {err.strip()[:200]}", False
+        code, _out, _err = self._call(rollout_args(SERVER_DEPLOYMENT, NAMESPACE),
+                                      timeout=ROLLOUT_TIMEOUT_SECONDS + 30)
+        if code != 0:
+            return (f"the server not available {ROLLOUT_TIMEOUT_SECONDS} s after it was scaled "
+                    f"back to {replicas}"), False
+        if self._wait_ready():
+            return f"the server back to {replicas} replicas and ready", True
+        return f"the server back to {replicas} replicas; not ready after {READY_TIMEOUT_SECONDS} s", False
+
+    def _server_down(self, pods, item):
+        """The server Deployment scaled to zero until `item.down_until`, then
+        back to the replicas it had: one `restart_server` window, mode
+        `down` (schedules scenario 5, CLOACINA-T-1111)."""
+        replicas = self.server_replicas()
+        if replicas is None or not 1 <= replicas <= SERVER_MAX_REPLICAS:
+            self.record.log("skipped", kind=item.kind, target="server",
+                            reason=f"the server Deployment's replica count is {replicas}")
+            return None
+        self.kube.server_replicas = replicas
+        entry = self.record.open("restart_server", "the server Deployment, scaled to 0",
+                                 pods=list(pods), replicas=replicas, mode="down",
+                                 down_until=format_time(item.down_until))
+        outcome, well = "interrupted", True
+        started = self.clock()
+        try:
+            code, _out, err = self._call(server_scale_args(0))
+            if code != 0:
+                outcome = f"the scale to zero failed: {err.strip()[:200]}"
+            else:
+                self._wait(item.down_until - self.clock(), step=5)
+                down = int(self.clock() - started)
+                outcome = f"down {down} s" + (", cut short by a stop" if self.stop_requested() else "")
+        finally:
+            # Whatever happened, the server is brought back before the window closes.
+            restored, well = self.restore_server(replicas)
+            outcome = f"{outcome}; {restored}"
+            closed = self._close(entry, outcome, recovered=well)
+            if not well:
+                self.halted = outcome
+                self.out("The server did not recover. The schedule stops. Bring it back by hand:\n"
+                         f"  kubectl --kubeconfig {self.kube.kubeconfig} "
+                         + " ".join(server_scale_args(replicas)))
+            self.out(f"restart_server (down until {format_time(item.down_until)}): {outcome}")
+        return closed
+
     # postgres_away
 
     def _ready(self):
         status, _body = self.api.call("GET", "/ready")
         return status == 200
+
+    def _wait_ready(self):
+        deadline = self.clock() + READY_TIMEOUT_SECONDS
+        while self.clock() < deadline:
+            if self._ready():
+                return True
+            self.sleep(10)
+        return False
 
     def restore_postgres(self):
         """Scale Postgres back and wait for it and the server. Returns the
@@ -819,11 +959,8 @@ class Runner:
                                       timeout=ROLLOUT_TIMEOUT_SECONDS + 30)
         if code != 0:
             return f"Postgres not available {ROLLOUT_TIMEOUT_SECONDS} s after it was scaled back", False
-        deadline = self.clock() + READY_TIMEOUT_SECONDS
-        while self.clock() < deadline:
-            if self._ready():
-                return "Postgres back; the server is ready", True
-            self.sleep(10)
+        if self._wait_ready():
+            return "Postgres back; the server is ready", True
         return f"Postgres back; the server not ready after {READY_TIMEOUT_SECONDS} s", False
 
     def _postgres_away(self, item):
@@ -893,6 +1030,13 @@ class Runner:
                 outcome, well = "closed by the runner after it was left open", True
                 if entry.get("kind") == "postgres_away":
                     restored, well = self.restore_postgres()
+                    outcome = f"{outcome}; {restored}"
+                elif entry.get("kind") == "restart_server" and entry.get("mode") == "down":
+                    replicas = entry.get("replicas")
+                    if isinstance(replicas, int) and 1 <= replicas <= SERVER_MAX_REPLICAS:
+                        restored, well = self.restore_server(replicas)
+                    else:
+                        restored, well = f"the record holds no replica count ({replicas!r})", False
                     outcome = f"{outcome}; {restored}"
                 closed.append(self._close(entry, outcome, recovered=well))
                 if not well:

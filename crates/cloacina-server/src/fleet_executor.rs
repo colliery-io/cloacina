@@ -482,6 +482,17 @@ pub struct FleetExecutor {
     artifact_fetch_wait: Duration,
 }
 
+/// Why the secrets of a dispatch were not wrapped (CLOACINA-T-1172).
+#[derive(Debug)]
+enum SecretWrapError {
+    /// The attempt fails: no resolver, no grant, or a key or secret that
+    /// cannot be used.
+    Failed(String),
+    /// The task waits and keeps its attempt: the agent has no one-time key
+    /// left, or its pool could not be read.
+    Wait(TaskWaitReason),
+}
+
 impl FleetExecutor {
     pub fn new(
         dal: cloacina::dal::DAL,
@@ -549,11 +560,14 @@ impl FleetExecutor {
     /// CLOACI-T-0861 / D-5 — resolve + HPKE-wrap this task's `$secret`-referenced
     /// secrets to a ONE-TIME pooled key consumed from the selected agent.
     ///
-    /// Returns `(wrapped_secrets, Some(key_id))` on success. Fails closed (Err,
-    /// which the caller turns into a clean dispatch failure — NEVER plaintext,
-    /// NEVER a reused key) when: no resolver factory is configured, no
-    /// grant/resolver exists for the scope, or the agent's one-time key pool is
-    /// exhausted. All secrets in one dispatch wrap to the SAME key.
+    /// Returns `(wrapped_secrets, Some(key_id))` on success. Fails closed —
+    /// NEVER plaintext, NEVER a reused key — with
+    /// [`SecretWrapError::Failed`] (the caller fails the attempt) when no
+    /// resolver factory is configured or no grant/resolver exists for the
+    /// scope, and with [`SecretWrapError::Wait`] (the task waits and keeps
+    /// its attempt, CLOACINA-T-1172) when the agent's one-time key pool is
+    /// empty or cannot be read. All secrets in one dispatch wrap to the SAME
+    /// key.
     async fn wrap_task_secrets(
         &self,
         namespace: &TaskNamespace,
@@ -561,15 +575,15 @@ impl FleetExecutor {
         execution_id: &str,
         secret_names: &[String],
         grant: &SecretGrant,
-    ) -> Result<(Vec<WrappedSecret>, Option<String>), String> {
+    ) -> Result<(Vec<WrappedSecret>, Option<String>), SecretWrapError> {
         let Some(factory) = self.secret_resolver_factory.as_ref() else {
-            return Err(format!(
+            return Err(SecretWrapError::Failed(format!(
                 "task references {} secret(s) {:?} but this server has no secret \
                  resolver configured (CLOACINA_SECRET_KEK unset / secrets subsystem \
                  not wired) — refusing to dispatch (no plaintext fallback)",
                 secret_names.len(),
                 secret_names
-            ));
+            )));
         };
         let Some(resolver) = factory
             .resolver_for(
@@ -579,28 +593,77 @@ impl FleetExecutor {
             )
             .await
         else {
-            return Err(format!(
+            return Err(SecretWrapError::Failed(format!(
                 "no secret grants/resolver for tenant '{}' package '{}'",
                 namespace.tenant_id, namespace.package_name
-            ));
+            )));
         };
-        // Consume a ONE-TIME pooled key from the selected agent (D-5). Exhaustion
-        // fails the dispatch cleanly — the server never reuses a key or sends
-        // plaintext. The heartbeat replenish signal refills the pool for next time.
-        let Some(key) = self.agent_registry.consume_secret_key(agent_id) else {
-            return Err(format!(
-                "agent '{}' one-time secret-key pool is exhausted — refusing to \
-                 dispatch secrets (never reuse a key, never send plaintext)",
-                agent_id
-            ));
+        // Consume a ONE-TIME pooled key from the selected agent (D-5), from the
+        // pool every replica shares (CLOACINA-T-1172). An empty pool sends
+        // nothing — the server never reuses a key or sends plaintext — and the
+        // task waits; the heartbeat replenish signal refills the pool.
+        let key = match self.agent_registry.consume_secret_key(agent_id).await {
+            Ok(Some(key)) => key,
+            Ok(None) => {
+                return Err(SecretWrapError::Wait(TaskWaitReason::new(
+                    TaskWaitReason::SECRET_KEYS,
+                    format!(
+                        "agent {agent_id} has no one-time secret key left; the task waits \
+                         for the agent to add keys at its next heartbeat (a key is never \
+                         reused, a secret never sent in plain text)"
+                    ),
+                )));
+            }
+            Err(e) => {
+                return Err(SecretWrapError::Wait(TaskWaitReason::new(
+                    TaskWaitReason::DISPATCH_RETRY,
+                    format!(
+                        "the server could not read the one-time secret keys of agent \
+                         {agent_id} ({e}); it tries again"
+                    ),
+                )));
+            }
         };
-        let pubkey = decode_pool_public_key(&key)
-            .map_err(|e| format!("decode consumed pool public key: {e}"))?;
+        let pubkey = decode_pool_public_key(&key).map_err(|e| {
+            SecretWrapError::Failed(format!("decode consumed pool public key: {e}"))
+        })?;
         let wrapped =
             resolve_and_wrap_secrets(resolver.as_ref(), secret_names, execution_id, &pubkey)
                 .await
-                .map_err(|e| format!("resolve+wrap secrets: {e}"))?;
+                .map_err(|e| SecretWrapError::Failed(format!("resolve+wrap secrets: {e}")))?;
         Ok((wrapped, Some(key.key_id)))
+    }
+
+    /// CLOACINA-T-1172: the chosen agent has no one-time key for the task's
+    /// secrets (or the pool could not be read). Take the placement back and
+    /// put the task back in the queue with its attempt kept, like a wait for
+    /// capacity. The start is not stamped yet, so the task is still `Ready`.
+    async fn defer_for_secret_keys(
+        &self,
+        event: &TaskReadyEvent,
+        why: &TaskWaitReason,
+    ) -> ExecutionResult {
+        if why.code == TaskWaitReason::SECRET_KEYS {
+            metrics::counter!("cloacina_fleet_secret_key_waits_total").increment(1);
+        }
+        if let Err(e) = self
+            .dal
+            .task_execution()
+            .clear_fleet_placement(event.task_execution_id)
+            .await
+        {
+            warn!(
+                task_id = %event.task_execution_id,
+                error = %e,
+                "fleet: could not take the placement back; it ends with the claim"
+            );
+        }
+        info!(
+            task_id = %event.task_execution_id,
+            code = %why.code,
+            "fleet: the task waits: {}", why.message
+        );
+        self.defer_for_capacity(event, why).await
     }
 
     pub fn with_name(mut self, name: impl Into<String>) -> Self {
@@ -938,32 +1001,14 @@ impl TaskExecutor for FleetExecutor {
             // CLOACINA-T-1014: the task's own retry policy and time limit come
             // from the task loaded in the server runtime, the same object the
             // in-process executor asks. A task that is not loaded fails in
-            // step 3; until then it has the default policy.
+            // step 3; until then it has the default policy. CLOACINA-T-1146:
+            // once the pin is resolved below, the pinned version's own
+            // values replace these.
             let loaded_task = self.runtime.get_task(&namespace);
             let retry_policy = loaded_task
                 .as_ref()
                 .map(|task| task.retry_policy())
                 .unwrap_or_default();
-            let time_limit = self
-                .time_limits
-                .limit_for(loaded_task.as_ref().and_then(|task| task.timeout()));
-            // CLOACINA-T-1027: the task's agent pool and its CPU and memory
-            // requests, from the same loaded task. A task that declares none
-            // is work for the pool `default` with no request.
-            let placement = loaded_task
-                .as_ref()
-                .map(|task| task.placement())
-                .unwrap_or_default();
-            let demand = TaskDemand::of(&placement);
-            if let Some(asked) = time_limit.capped_from {
-                warn!(
-                    task = %event.task_name,
-                    asked_s = asked.as_secs(),
-                    max_s = time_limit.seconds,
-                    "fleet: the task's time limit is above the server maximum; \
-                     the maximum applies"
-                );
-            }
             // CLOACI-T-0817: "public" is now a first-class named tenant in the
             // WORK/AGENT realm — public agents register as `Some("public")` (the
             // actuator/demo mint a public-tenant-scoped key, never the bootstrap
@@ -1051,6 +1096,54 @@ impl TaskExecutor for FleetExecutor {
                         .await);
                 }
             };
+
+            // CLOACINA-T-1146: the retry policy, the time limit and the
+            // placement of the task in the version the execution is pinned
+            // to, from that version's metadata document. A version with no
+            // document, or a document that does not list the task, uses the
+            // loaded task. CLOACINA-T-1027: a task that declares no placement
+            // is work for the pool `default` with no request.
+            let (retry_policy, own_limit, placement) = match self
+                .dal
+                .workflow_packages()
+                .task_settings_in_version(pinned_package_id, &namespace.task_id)
+                .await
+            {
+                Ok(Some(pinned)) => (pinned.retry_policy, pinned.timeout, pinned.placement),
+                Ok(None) => (
+                    retry_policy,
+                    loaded_task.as_ref().and_then(|task| task.timeout()),
+                    loaded_task
+                        .as_ref()
+                        .map(|task| task.placement())
+                        .unwrap_or_default(),
+                ),
+                Err(e) => {
+                    return Ok(self
+                        .reconcile_error(
+                            &event,
+                            &claimed_task,
+                            &retry_policy,
+                            start.elapsed(),
+                            format!(
+                                "settings of task `{}` in version {} could not be read: {}",
+                                event.task_name, package_version, e
+                            ),
+                        )
+                        .await);
+                }
+            };
+            let time_limit = self.time_limits.limit_for(own_limit);
+            let demand = TaskDemand::of(&placement);
+            if let Some(asked) = time_limit.capped_from {
+                warn!(
+                    task = %event.task_name,
+                    asked_s = asked.as_secs(),
+                    max_s = time_limit.seconds,
+                    "fleet: the task's time limit is above the server maximum; \
+                     the maximum applies"
+                );
+            }
 
             // CLOACI-T-0780: an INTERPRETED package (e.g. Python) has no arch-specific
             // cdylib — it runs from its source on ANY agent. A COMPILED package runs
@@ -1455,7 +1548,12 @@ impl TaskExecutor for FleetExecutor {
                     .await
                 {
                     Ok(pair) => pair,
-                    Err(msg) => {
+                    // CLOACINA-T-1172: no key left on the agent: the task
+                    // waits with its attempt kept; it does not fail the run.
+                    Err(SecretWrapError::Wait(why)) => {
+                        return Ok(self.defer_for_secret_keys(&event, &why).await);
+                    }
+                    Err(SecretWrapError::Failed(msg)) => {
                         return Ok(self
                             .reconcile_error(
                                 &event,
@@ -1967,14 +2065,50 @@ impl FleetExecutor {
             task_name: task.task_name.clone(),
             attempt: task.attempt,
         };
+        // CLOACINA-T-1146: the retry policy and time limit of the pinned
+        // version, as `execute` reads them; the loaded task when the version
+        // has no document for the task, or the read fails.
+        let pinned = match self
+            .dal
+            .workflow_packages()
+            .get_execution_pin(task.workflow_execution_id, &namespace.package_name)
+            .await
+        {
+            Ok(Some(pin)) => self
+                .dal
+                .workflow_packages()
+                .task_settings_in_version(pin.package_id.0, &namespace.task_id)
+                .await
+                .unwrap_or_else(|e| {
+                    warn!(
+                        task_id = %task_id,
+                        error = %e,
+                        "fleet: could not read the pinned version's task; the loaded task applies"
+                    );
+                    None
+                }),
+            Ok(None) => None,
+            Err(e) => {
+                warn!(
+                    task_id = %task_id,
+                    error = %e,
+                    "fleet: could not read the version pin; the loaded task applies"
+                );
+                None
+            }
+        };
         let loaded_task = self.runtime.get_task(&namespace);
-        let retry_policy = loaded_task
-            .as_ref()
-            .map(|t| t.retry_policy())
-            .unwrap_or_default();
-        let time_limit = self
-            .time_limits
-            .limit_for(loaded_task.as_ref().and_then(|t| t.timeout()));
+        let (retry_policy, own_limit) = match pinned {
+            Some(pinned) => (pinned.retry_policy, pinned.timeout),
+            None => (
+                loaded_task
+                    .as_ref()
+                    .map(|t| t.retry_policy())
+                    .unwrap_or_default(),
+                loaded_task.as_ref().and_then(|t| t.timeout()),
+            ),
+        };
+        let time_limit = self.time_limits.limit_for(own_limit);
 
         // A report stored before this wait existed.
         if let Err(e) = self.coordinator.collect_stored(&self.outbox_dal).await {
@@ -2623,20 +2757,12 @@ mod tests {
         use cloacina::security::{AgentKeyPool, InMemorySecretResolver, resolve_and_wrap_secrets};
         use std::collections::BTreeMap;
 
-        // Agent mints a 1-key pool; this replica's registry stores the public
-        // entries (CLOACI-T-0916: the pool is replica-local; the roster row
-        // itself lives in the DB and is not touched by the pool paths).
+        // Agent mints a 1-key pool; the server holds the public entries. The
+        // server's pool is the shared table (CLOACINA-T-1172, tested in
+        // `fleet_agent_keys` and `tests::fleet_key_pool`); here the in-memory
+        // `ServerKeyPool` stands in for it, to test the wrap and the unwrap.
         let mut agent_pool = AgentKeyPool::new();
-        let entries = agent_pool.mint(1);
-        let registry = AgentRegistry::new(
-            cloacina::database::Database::new(
-                "postgres://cloacina:cloacina@localhost:15432/cloacina",
-                "cloacina",
-                1,
-            ),
-            std::time::Duration::from_secs(60),
-        );
-        assert_eq!(registry.replenish_secret_keys("a1", entries), 1);
+        let mut server_pool = cloacina::security::ServerKeyPool::from_entries(agent_pool.mint(1));
 
         // The "gated resolver" the factory would return — here an in-memory one
         // holding the resolved plaintext (stands in for SecretStoreResolver).
@@ -2648,9 +2774,7 @@ mod tests {
         )]));
 
         // Server side: consume ONE pooled key, wrap to it.
-        let key = registry
-            .consume_secret_key("a1")
-            .expect("a pooled key to consume");
+        let key = server_pool.consume().expect("a pooled key to consume");
         let pubkey = cloacina::security::decode_pool_public_key(&key).unwrap();
         let wrapped = resolve_and_wrap_secrets(&resolver, &["db".to_string()], "exec-7", &pubkey)
             .await
@@ -2669,8 +2793,8 @@ mod tests {
         );
 
         // One-time: the pool is now exhausted — a second dispatch gets no key
-        // (the executor would fail closed, never reuse/plaintext).
-        assert!(registry.consume_secret_key("a1").is_none());
+        // (the executor makes the task wait, never reuse/plaintext).
+        assert!(server_pool.consume().is_none());
     }
 
     // ── CLOACINA-T-1043: what an agent's refusal does to the task row ────────
@@ -2833,7 +2957,7 @@ mod tests {
                         protocol_version: None,
                         plugin_interface_version: None,
                     },
-                    cloacina::security::ServerKeyPool::new(),
+                    Vec::new(),
                     // CLOACINA-T-1050: the agent's tenant is its key's.
                     &cloacina::security::ownership::Principal {
                         key_id: uuid::Uuid::new_v4(),
@@ -2949,6 +3073,21 @@ mod tests {
             outcome: AgentOutcome,
             output: Option<cloacina::fleet::AttemptOutput>,
         ) -> i64 {
+            agent_reports_on_attempt(stack, event, after, outcome, output, 1)
+                .await
+                .0
+        }
+
+        /// [`agent_reports_with_output`] for a packet of `attempt`. Returns
+        /// the id of the outbox row and the packet (CLOACINA-T-1174).
+        async fn agent_reports_on_attempt(
+            stack: &Stack,
+            event: &TaskReadyEvent,
+            after: i64,
+            outcome: AgentOutcome,
+            output: Option<cloacina::fleet::AttemptOutput>,
+            attempt: i32,
+        ) -> (i64, WorkPacket) {
             let recipient = format!("{}{}", AGENT_RECIPIENT_PREFIX, AGENT);
             let mut found = None;
             for _ in 0..400 {
@@ -2972,7 +3111,10 @@ mod tests {
                 packet.task_execution_id,
                 event.task_execution_id.0.to_string()
             );
-            assert_eq!(packet.attempt, 1, "each dispatch is of attempt 1");
+            assert_eq!(
+                packet.attempt, attempt,
+                "the dispatch is of attempt {attempt}"
+            );
             // CLOACINA-T-1091: the packet tells the agent how much output to
             // keep.
             assert_eq!(
@@ -3014,7 +3156,7 @@ mod tests {
                 Ok(crate::fleet_coordinator::Accepted::Local),
                 "the executor waits for this report"
             );
-            push.id
+            (push.id, packet)
         }
 
         fn refused(reason: RefusalReason) -> AgentOutcome {
@@ -3469,6 +3611,79 @@ mod tests {
             );
         }
 
+        // ── CLOACINA-T-1174: the attempt number in the work packet ───────────
+
+        /// The packet of attempt 1 carries 1 in the context, the packet of the
+        /// retry carries 2, and the saved result has no attempt number, even
+        /// when the agent's context returns one.
+        #[tokio::test]
+        async fn the_work_packet_carries_the_attempt_and_the_saved_result_does_not() {
+            use cloacina::TASK_ATTEMPT_KEY;
+
+            let stack = stack(policy(3, RetryCondition::AllErrors)).await;
+            let event = waiting_task(&stack.dal).await;
+
+            let executor = stack.executor.clone();
+            let dispatched = event.clone();
+            let run = tokio::spawn(async move { executor.execute(dispatched).await });
+            let (first, packet) = agent_reports_on_attempt(
+                &stack,
+                &event,
+                0,
+                AgentOutcome::Failure {
+                    message: "planned failure of attempt 1".into(),
+                    classification: cloacina::fleet::FailureClassification::TaskError,
+                },
+                None,
+                1,
+            )
+            .await;
+            run.await.unwrap().expect("the dispatch returns a result");
+            assert_eq!(packet.context[TASK_ATTEMPT_KEY], serde_json::json!(1));
+            let after = row(&stack.dal, &event).await;
+            assert_eq!(after.status, "Ready");
+            assert_eq!(after.attempt, 2);
+
+            let retry = TaskReadyEvent::new(
+                event.task_execution_id,
+                event.workflow_execution_id,
+                TASK.to_string(),
+                after.attempt,
+            );
+            let executor = stack.executor.clone();
+            let dispatched = retry.clone();
+            let run = tokio::spawn(async move { executor.execute(dispatched).await });
+            let (_, packet) = agent_reports_on_attempt(
+                &stack,
+                &retry,
+                first,
+                AgentOutcome::Success {
+                    context: serde_json::json!({"done": true, TASK_ATTEMPT_KEY: 2}),
+                },
+                None,
+                2,
+            )
+            .await;
+            run.await.unwrap().expect("the dispatch returns a result");
+            assert_eq!(packet.context[TASK_ATTEMPT_KEY], serde_json::json!(2));
+            assert_eq!(row(&stack.dal, &event).await.status, "Completed");
+
+            let metadata = stack
+                .dal
+                .task_execution_metadata()
+                .get_by_task_execution(event.task_execution_id)
+                .await
+                .unwrap();
+            let saved = stack
+                .dal
+                .context()
+                .read::<serde_json::Value>(metadata.context_id.expect("a saved context"))
+                .await
+                .unwrap();
+            assert_eq!(saved.get("done"), Some(&serde_json::json!(true)));
+            assert!(saved.get(TASK_ATTEMPT_KEY).is_none(), "{:?}", saved.data());
+        }
+
         // ── CLOACINA-T-1137: the dependency context of the pinned version ───
 
         /// The execution's version (1.0.0) has `long_task` depend on
@@ -3634,6 +3849,207 @@ mod tests {
                 "the packet carries the output of `extract`, a dependency in the \
                  pinned version: {}",
                 packet.context
+            );
+        }
+
+        // ── CLOACINA-T-1146: retry policy, time limit and placement ─────────
+
+        /// The execution's version (1.0.0) gives `long_task` three attempts,
+        /// a 600 s limit, the pool `large` and the inline mark. Version 2.0.0
+        /// is active, and the loaded `long_task` has one attempt, no limit of
+        /// its own and no placement. The dispatch follows version 1.0.0: the
+        /// packet goes to the agent of pool `large` with 600 s and the inline
+        /// mark, and a failure leaves the task Ready for attempt 2.
+        #[tokio::test]
+        async fn retry_policy_time_limit_and_placement_come_from_the_pinned_version() {
+            use cloacina::database::schema::unified::workflow_packages;
+            use diesel::prelude::*;
+
+            const LARGE_AGENT: &str = "agent-large";
+            let stack = stack(policy(1, RetryCondition::AllErrors)).await;
+            let event = waiting_task(&stack.dal).await;
+            AgentRegistry::new(stack.db.clone(), Duration::from_secs(60))
+                .register(
+                    FleetAgentRegistration {
+                        agent_id: LARGE_AGENT.to_string(),
+                        target_triple: host_target_triple(),
+                        capabilities: vec!["pool:large".to_string()],
+                        max_concurrency: 1,
+                        cpu_millis: None,
+                        memory_bytes: None,
+                        agent_version: None,
+                        protocol_version: None,
+                        plugin_interface_version: None,
+                    },
+                    Vec::new(),
+                    &cloacina::security::ownership::Principal {
+                        key_id: uuid::Uuid::new_v4(),
+                        tenant_id: Some("public".to_string()),
+                        is_admin: false,
+                    },
+                )
+                .await
+                .unwrap()
+                .expect("a new agent id is free");
+
+            // Version 1.0.0 (the row of `stack`) stores its document.
+            let document = serde_json::json!({
+                "format_version": 2,
+                "language": "python",
+                "described_by": "test",
+                "package_name": "full_pkg",
+                "workflow_name": "full_wf",
+                "tasks": [{
+                    "index": 0,
+                    "id": "long_task",
+                    "namespaced_id_template": "{tenant}::full_pkg::full_wf::long_task",
+                    "dependencies": [],
+                    "trigger_rules": {"type": "Always"},
+                    "retry_policy": policy(3, RetryCondition::AllErrors),
+                    "timeout_seconds": 600,
+                    "pool": "large",
+                    "inline": true,
+                }],
+            })
+            .to_string();
+            let set: Result<usize, diesel::result::Error> =
+                cloacina::interact_on_backend!(stack.dal, |conn| {
+                    diesel::update(
+                        workflow_packages::table
+                            .filter(workflow_packages::package_name.eq("full_pkg")),
+                    )
+                    .set(workflow_packages::metadata_document.eq(Some(document)))
+                    .execute(conn)
+                });
+            assert_eq!(set.unwrap(), 1);
+
+            // The execution starts on version 1.0.0.
+            let v1 = stack
+                .dal
+                .workflow_packages()
+                .resolve_dispatch_for_execution(event.workflow_execution_id, "full_pkg", None)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(v1.version, "1.0.0");
+
+            // Version 2.0.0 becomes active, with no document.
+            let v1_id = UniversalUuid(v1.package_id);
+            let retired: Result<usize, diesel::result::Error> =
+                cloacina::interact_on_backend!(stack.dal, |conn| {
+                    diesel::update(workflow_packages::table.find(v1_id))
+                        .set(
+                            workflow_packages::superseded
+                                .eq(cloacina::database::universal_types::UniversalBool(true)),
+                        )
+                        .execute(conn)
+                });
+            assert_eq!(retired.unwrap(), 1);
+            let v2_metadata = serde_json::from_value(serde_json::json!({
+                "package_name": "full_pkg",
+                "workflow_name": "full_wf",
+                "version": "2.0.0",
+                "description": null,
+                "author": null,
+                "tasks": [],
+                "graph_data": null,
+                "architecture": "any",
+                "symbols": [],
+            }))
+            .unwrap();
+            let v2_id = stack
+                .dal
+                .workflow_packages()
+                .store_package_metadata(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &v2_metadata,
+                    cloacina::models::workflow_packages::StorageType::Database,
+                    None,
+                )
+                .await
+                .unwrap();
+            let built: Result<usize, diesel::result::Error> =
+                cloacina::interact_on_backend!(stack.dal, |conn| {
+                    diesel::update(workflow_packages::table.find(UniversalUuid(v2_id)))
+                        .set((
+                            workflow_packages::build_status.eq("success"),
+                            workflow_packages::content_hash.eq("digest-2"),
+                        ))
+                        .execute(conn)
+                });
+            assert_eq!(built.unwrap(), 1);
+
+            // Dispatch; the packet goes to one of the two agents.
+            let executor = stack.executor.clone();
+            let dispatched = event.clone();
+            let run = tokio::spawn(async move { executor.execute(dispatched).await });
+            let mut found = None;
+            for _ in 0..400 {
+                for agent in [AGENT, LARGE_AGENT] {
+                    let recipient = format!("{}{}", AGENT_RECIPIENT_PREFIX, agent);
+                    let open = stack
+                        .dal
+                        .delivery_outbox()
+                        .list_open_for_recipient(&recipient, 10)
+                        .await
+                        .unwrap_or_default();
+                    if let Some(push) = open.into_iter().next() {
+                        found = Some((
+                            agent,
+                            serde_json::from_slice::<WorkPacket>(&push.payload).unwrap(),
+                        ));
+                    }
+                }
+                if found.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let (agent, packet) = found.expect("the executor enqueues a work packet");
+            for _ in 0..400 {
+                if row(&stack.dal, &event).await.started_at.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let report = crate::fleet_coordinator::CheckedReport {
+                agent_tenant: Some("public".to_string()),
+                report: AgentResultRequest {
+                    protocol_version: AGENT_PROTOCOL_VERSION,
+                    agent_id: agent.to_string(),
+                    task_execution_id: packet.task_execution_id.clone(),
+                    attempt: packet.attempt,
+                    dispatch_id: packet.dispatch_id.clone(),
+                    duration_ms: 0,
+                    outcome: AgentOutcome::Failure {
+                        message: "boom".into(),
+                        classification: cloacina::fleet::FailureClassification::TaskError,
+                    },
+                    output: None,
+                },
+            };
+            stack
+                .coordinator
+                .accept(&stack.dal, event.task_execution_id, report)
+                .await
+                .expect("the executor waits for this report");
+            run.await.unwrap().expect("the dispatch returns a result");
+            let after = row(&stack.dal, &event).await;
+
+            assert_eq!(packet.artifact.digest, "digest-1", "the pinned build");
+            assert_eq!(
+                (agent, packet.pool.as_deref(), packet.inline),
+                (LARGE_AGENT, Some("large"), true),
+                "the placement of the pinned version"
+            );
+            assert_eq!(
+                packet.timeout_seconds, 600,
+                "the time limit of the pinned version"
+            );
+            assert_eq!(
+                (after.status.as_str(), after.attempt),
+                ("Ready", 2),
+                "the retry policy of the pinned version gives three attempts"
             );
         }
 
@@ -4114,6 +4530,252 @@ mod tests {
                 let after = until_status(&a.dal, &event, "Completed").await;
                 assert_eq!(after.status, "Completed");
                 assert_eq!(packets(&a, &event).await.len(), 1);
+            }
+        }
+
+        // ── CLOACINA-T-1172: the one-time secret keys of the agent ──────────
+
+        mod secret_keys {
+            use super::*;
+            use cloacina::security::{AgentKeyPool, InMemorySecretResolver};
+            use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+            /// Resolves the one secret `db` for any scope that may read it.
+            struct OneSecret;
+
+            #[async_trait]
+            impl FleetSecretResolverFactory for OneSecret {
+                async fn resolver_for(
+                    &self,
+                    _tenant: &str,
+                    _package: &str,
+                    allowed: &BTreeSet<String>,
+                ) -> Option<Arc<dyn cloacina::SecretResolver>> {
+                    if !allowed.contains("db") {
+                        return None;
+                    }
+                    let mut fields = BTreeMap::new();
+                    fields.insert("password".to_string(), "pw-1".to_string());
+                    Some(Arc::new(InMemorySecretResolver::new(HashMap::from([(
+                        "db".to_string(),
+                        fields,
+                    )]))))
+                }
+            }
+
+            /// [`stack`] whose package declares the secret `db`, with an
+            /// executor that resolves it. The task has no retry: a failed
+            /// attempt fails the run. The agent's pool is empty.
+            async fn secret_stack() -> Stack {
+                use cloacina::database::schema::unified::workflow_packages;
+                use diesel::prelude::*;
+
+                let base = stack(RetryPolicy::builder().max_attempts(1).build()).await;
+                let document = serde_json::json!({
+                    "format_version": 1,
+                    "declared_secrets": ["db"],
+                })
+                .to_string();
+                let declared: Result<usize, diesel::result::Error> =
+                    cloacina::interact_on_backend!(base.dal, |conn| {
+                        diesel::update(
+                            workflow_packages::table
+                                .filter(workflow_packages::package_name.eq("full_pkg")),
+                        )
+                        .set(workflow_packages::metadata_document.eq(Some(document)))
+                        .execute(conn)
+                    });
+                assert_eq!(declared.unwrap(), 1);
+
+                let executor = Arc::new(
+                    FleetExecutor::new(
+                        base.dal.clone(),
+                        base.dal.clone(),
+                        Arc::new(AgentRegistry::new(base.db.clone(), Duration::from_secs(60))),
+                        base.coordinator.clone(),
+                        cloacina::delivery::WakeHandle::default(),
+                        TaskResultHandler::new(
+                            base.dal.clone(),
+                            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                            None,
+                        ),
+                        base.runtime.clone(),
+                    )
+                    .with_secret_resolver_factory(Arc::new(OneSecret)),
+                );
+                Stack {
+                    dal: base.dal,
+                    coordinator: base.coordinator,
+                    executor,
+                    db: base.db,
+                    runtime: base.runtime,
+                }
+            }
+
+            /// A `Ready` task on attempt 1 whose run binds the secret `db`.
+            async fn secret_task(dal: &DAL) -> TaskReadyEvent {
+                let mut initial = Context::<serde_json::Value>::new();
+                initial
+                    .insert("__cloacina_secret_refs__", serde_json::json!({"db": "db"}))
+                    .unwrap();
+                let context_id = dal.context().create(&initial).await.unwrap();
+                let workflow_id = dal
+                    .workflow_execution()
+                    .create(NewWorkflowExecution {
+                        workflow_name: "full_wf".into(),
+                        workflow_version: "1.0.0".into(),
+                        status: "Pending".into(),
+                        context_id,
+                    })
+                    .await
+                    .unwrap()
+                    .id;
+                let task_id = dal
+                    .task_execution()
+                    .create(NewTaskExecution {
+                        workflow_execution_id: workflow_id,
+                        task_name: TASK.into(),
+                        status: "Ready".into(),
+                        attempt: 1,
+                        max_attempts: 1,
+                        trigger_rules: r#"{"type":"Always"}"#.into(),
+                        task_configuration: "{}".into(),
+                    })
+                    .await
+                    .unwrap()
+                    .id;
+                TaskReadyEvent::new(task_id, workflow_id, TASK.to_string(), 1)
+            }
+
+            /// The agent has no key left: the task waits with its attempt
+            /// kept and the reason `secret_keys`, and nothing is sent. Before,
+            /// the attempt failed ("pool is exhausted") and so did the run.
+            #[tokio::test]
+            async fn a_task_whose_agent_has_no_key_waits_with_its_attempt() {
+                let stack = secret_stack().await;
+                let event = secret_task(&stack.dal).await;
+
+                stack
+                    .executor
+                    .execute(event.clone())
+                    .await
+                    .expect("the dispatch returns");
+
+                let after = row(&stack.dal, &event).await;
+                assert_eq!(after.status, "Ready", "the task waits; it did not fail");
+                assert_eq!(after.attempt, 1, "a wait for a key uses no attempt");
+                assert_eq!(after.last_error, None, "a wait is not an error");
+                assert_eq!(after.claimed_by, None, "the claim is released");
+                assert_eq!(after.started_at, None);
+                assert_eq!(
+                    after.wait_reason.as_deref(),
+                    Some(TaskWaitReason::SECRET_KEYS)
+                );
+                assert!(
+                    after
+                        .wait_message
+                        .as_deref()
+                        .is_some_and(|m| m.contains(AGENT)),
+                    "{:?}",
+                    after.wait_message
+                );
+                assert!(
+                    after.retry_at.is_some_and(|at| at.0 > chrono::Utc::now()),
+                    "the next dispatch try is delayed"
+                );
+                let recipient = format!("{}{}", AGENT_RECIPIENT_PREFIX, AGENT);
+                assert!(
+                    stack
+                        .dal
+                        .delivery_outbox()
+                        .list_open_for_recipient(&recipient, 10)
+                        .await
+                        .unwrap()
+                        .is_empty(),
+                    "no work packet is sent without its secrets"
+                );
+                // The placement is taken back: the agent's slot is free.
+                assert!(
+                    stack
+                        .dal
+                        .task_execution()
+                        .fleet_placements()
+                        .await
+                        .unwrap()
+                        .is_empty()
+                );
+            }
+
+            /// The agent posts keys through another replica; the next try
+            /// takes one, wraps the secret to it and the task completes on
+            /// attempt 1. The key is gone from the pool.
+            #[tokio::test]
+            async fn a_key_posted_through_another_replica_serves_the_next_try() {
+                let stack = secret_stack().await;
+                let event = secret_task(&stack.dal).await;
+                stack
+                    .executor
+                    .execute(event.clone())
+                    .await
+                    .expect("the dispatch returns");
+                assert_eq!(row(&stack.dal, &event).await.status, "Ready");
+
+                let mut agent_pool = AgentKeyPool::new();
+                let other_replica = AgentRegistry::new(stack.db.clone(), Duration::from_secs(60));
+                assert_eq!(
+                    other_replica
+                        .replenish_secret_keys(AGENT, agent_pool.mint(1))
+                        .await
+                        .unwrap(),
+                    1
+                );
+
+                let executor = stack.executor.clone();
+                let dispatched = event.clone();
+                let run = tokio::spawn(async move { executor.execute(dispatched).await });
+                let recipient = format!("{}{}", AGENT_RECIPIENT_PREFIX, AGENT);
+                let mut packet = None;
+                for _ in 0..400 {
+                    let open = stack
+                        .dal
+                        .delivery_outbox()
+                        .list_open_for_recipient(&recipient, 10)
+                        .await
+                        .unwrap_or_default();
+                    if let Some(push) = open.into_iter().next() {
+                        packet = Some(serde_json::from_slice::<WorkPacket>(&push.payload).unwrap());
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let packet = packet.expect("the work packet is sent");
+                let key_id = packet.secret_key_id.clone().expect("a key is named");
+                assert_eq!(packet.wrapped_secrets.len(), 1);
+                assert!(!packet.wrapped_secrets[0].ciphertext_b64.contains("pw-1"));
+                assert!(
+                    agent_pool.take(&key_id).is_some(),
+                    "the secret is wrapped to the agent's key"
+                );
+                assert_eq!(
+                    stack.dal.fleet_agent_keys().count(AGENT).await.unwrap(),
+                    0,
+                    "the key is used once"
+                );
+
+                agent_reports(
+                    &stack,
+                    &event,
+                    0,
+                    AgentOutcome::Success {
+                        context: serde_json::json!({}),
+                    },
+                )
+                .await;
+                run.await.unwrap().expect("the dispatch returns a result");
+                let after = row(&stack.dal, &event).await;
+                assert_eq!(after.status, "Completed");
+                assert_eq!(after.attempt, 1);
             }
         }
     }

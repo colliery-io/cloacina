@@ -87,6 +87,7 @@ The record never holds a secret value, an API key, a password, a request body or
 | `backfill.create` | `POST /v1/tenants/{t}/workflows/{name}/backfills` | backfill id | `workflow`, `start`, `end`, `intervals`; with a priority, as `instance.create` |
 | `backfill.cancel` | `POST /v1/tenants/{t}/workflows/{name}/backfills/{id}/cancel` | backfill id | `workflow`, `was_enabled`, `remaining` |
 | `backfill.retry` | `POST /v1/tenants/{t}/workflows/{name}/backfills/{id}/retry` | id of the backfill that is retried | `workflow`, `new_backfill_id`, `intervals` |
+| `execution.cancel` | `POST /v1/tenants/{t}/executions/{id}/cancel` | execution id | `cancelled`, `previous_status`, `tasks_cancelled`, `agents_told` |
 | `key.create` | `POST /v1/auth/keys`, `POST /v1/tenants/{t}/keys` | key id | `name`, `role`, and `expires_at`, `max_priority` when set |
 | `key.revoke` | `DELETE /v1/auth/keys/{id}`, `DELETE /v1/tenants/{t}/keys/{id}` | key id | — |
 | `key.update` | `PATCH /v1/tenants/{t}/keys/{id}` | key id | `max_priority` (`null` when cleared) |

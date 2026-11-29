@@ -98,6 +98,8 @@
 #[cfg(feature = "postgres")]
 pub mod admin;
 pub mod connection;
+#[cfg(all(test, feature = "sqlite"))]
+mod migration_089_tests;
 pub mod migration_lock;
 pub mod schema;
 pub mod schema_release;

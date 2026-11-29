@@ -510,21 +510,6 @@ class PublishWorld:
             return []
         return [t for t in body.get("items", []) if t.get("workflow_name") == workflow]
 
-    def wake_tenant(self, tenant, workflow, *, key, timeout_s=60):
-        """Make the server start the tenant's runner, with one execute call.
-
-        The server makes a tenant's runner on the first execute, trigger fire
-        or instance call for that tenant, not when a package is published.
-        Until then no schedule of the tenant exists. The first call may answer
-        "workflow not found": the runner it just made has not loaded yet.
-        Returns the HTTP status of that first call."""
-        code, _ = self.api("POST", f"/v1/tenants/{tenant}/workflows/{workflow}/execute",
-                           key=key, body={"context": {}}, expect=None)
-        deadline = time.time() + timeout_s
-        while time.time() < deadline and not self.schedules(tenant, workflow, key=key):
-            time.sleep(2)
-        return code
-
     def wait_build_status(self, tenant, name, expected, *, key, version=None, timeout_s=900):
         """Poll the versions list until `version` of package `name` (or, with
         no version, the newest upload) reaches one of `expected` build states.
@@ -550,14 +535,28 @@ class PublishWorld:
         """Make `version` of package `name` the one in service: publish it when
         the tenant does not have a good build of it yet, else make that build
         active again. Returns the row. For `Given` steps, so a scenario does
-        not depend on which scenarios ran before it."""
-        rows = self.list_versions(tenant, name, key=key) or []
-        good = next((r for r in rows if r.get("version") == version
-                     and r.get("build_status") == "success"), None)
+        not depend on which scenarios ran before it.
+
+        A version the tenant has already is taken as it is, so a second run
+        does not fail on "Package already exists": a good build is used, a
+        build still to come is waited for, and a build that was refused or
+        failed is removed and the version published again."""
+        rows = [r for r in (self.list_versions(tenant, name, key=key) or [])
+                if r.get("version") == version]
+        good = next((r for r in rows if r.get("build_status") == "success"), None)
+        live = [r for r in rows if not r.get("superseded")]
+        if good is None and any(r.get("build_status") in ("pending", "building") for r in live):
+            row = self.wait_build_status(tenant, name, {"success", "failed"}, key=key,
+                                         version=version, timeout_s=timeout_s)
+            good = row if row.get("build_status") == "success" else None
         if good is None:
+            if live:
+                self.remove_version(tenant, name, version, key=key)
             archive = self.pack(self.stage_fixture(fixture, version=version))
             code, out, err = self.publish_archive(archive, tenant=tenant, key=key)
-            assert code == 0, f"publishing {name} {version} failed: {err or out}"
+            # "already exists": another upload of the version came first.
+            assert code == 0 or "already exists" in f"{err} {out}", (
+                f"publishing {name} {version} failed: {err or out}")
             good = self.wait_build_status(tenant, name, {"success", "failed"}, key=key,
                                           version=version, timeout_s=timeout_s)
             assert good.get("build_status") == "success", (
@@ -572,6 +571,13 @@ class PublishWorld:
                          key=key, body={}, expect=None)
             time.sleep(2)
         raise AssertionError(f"{name} {version} is built but did not come into service")
+
+    def remove_version(self, tenant, name, version, *, key):
+        """Remove every row of one version of a package, in any build state
+        but `building` (CLOACINA-T-1122). A version that is not there is not
+        an error."""
+        self.api("DELETE", f"/v1/tenants/{tenant}/workflows/{name}/{version}", key=key,
+                 expect=(200, 404))
 
     def list_versions(self, tenant, name, *, key):
         """The CLOACINA-T-1018 versions list, or None when the route is absent."""

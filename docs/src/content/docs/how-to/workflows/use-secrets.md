@@ -183,6 +183,11 @@ let creds = context.secret("dst_credentials").await.map_err(|e| TaskError::Unkno
 })?;
 ```
 
+Each task of the execution gets the bindings of the first context of the
+execution. The output of a task does not change them. A task that runs after
+a failed task also has them. A task that runs after a task that returned a
+new context also has them.
+
 A `$secret` value must be exactly `{"$secret": "<name>"}`: one key with a
 string value that is not empty. The runtime refuses each other form as a
 malformed secret reference.

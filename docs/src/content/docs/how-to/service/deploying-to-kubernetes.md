@@ -662,8 +662,9 @@ You can run the server with `replicaCount > 1`, with **no session affinity**:
 
 - A PostgreSQL advisory lock selects the leader of the reconciler and the
   autoscaler.
-- WebSocket tickets, the agent roster and OIDC login flows are in PostgreSQL,
-  so any request or heartbeat can go to any replica.
+- WebSocket tickets, the agent roster, the one-time secret keys of the
+  agents and OIDC login flows are in PostgreSQL. So any request or heartbeat
+  can go to any replica.
 - Work packets go through the durable delivery outbox to the replica that
   holds the socket of the recipient.
 - Readiness (`/ready`) checks only the health of the platform (the database
@@ -671,8 +672,9 @@ You can run the server with `replicaCount > 1`, with **no session affinity**:
   replica from the load balancer. `GET /v1/health/graphs` shows it.
 
 See [Horizontal Scaling](../../../explanation/service/horizontal-scaling/)
-for the two known limits: the fleet secret key pools are local to each
-replica, and the placement of reactors. When you increase the replica count,
+for the state that stays on one replica: the fleet result waits, which
+another replica takes over, and the placement of reactors. When you increase
+the replica count,
 the chart adds two items for high availability:
 
 | Value | Default | Effect |

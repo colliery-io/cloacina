@@ -57,6 +57,7 @@ pub mod checkpoint;
 pub mod context;
 pub mod delivery_outbox;
 pub mod execution_event;
+pub mod fleet_agent_keys;
 pub mod fleet_agents;
 pub mod fleet_result_inbox;
 #[cfg(feature = "postgres")]
@@ -96,6 +97,7 @@ pub use checkpoint::CheckpointDAL;
 pub use context::ContextDAL;
 pub use delivery_outbox::DeliveryOutboxDAL;
 pub use execution_event::ExecutionEventDAL;
+pub use fleet_agent_keys::FleetAgentKeyDAL;
 pub use fleet_agents::{FleetAgent, FleetAgentDAL, FleetAgentRegistration};
 pub use fleet_result_inbox::{FleetResultInboxDAL, StoredFleetResult};
 #[cfg(feature = "postgres")]
@@ -285,6 +287,12 @@ impl DAL {
     /// for multi-replica selection, capacity views and reclaim). CLOACI-T-0916.
     pub fn fleet_agents(&self) -> FleetAgentDAL<'_> {
         FleetAgentDAL::new(self)
+    }
+
+    /// Returns the DAL of the agents' one-time public secret keys: one pool
+    /// per agent, shared by every server replica. CLOACINA-T-1172.
+    pub fn fleet_agent_keys(&self) -> FleetAgentKeyDAL<'_> {
+        FleetAgentKeyDAL::new(self)
     }
 
     /// Returns the agent-pools DAL: the settings of each pool of a tenant

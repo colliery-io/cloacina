@@ -119,6 +119,9 @@ def s2_packages(world):
 def s2_secret(world):
     for tenant in world.tenants:
         world.ensure_driver_secret(tenant)
+        # The secret the probe declares (the chapter "tenants", CLOACINA-T-1113),
+        # which the self-driving workflow starts.
+        world.ensure_probe_secret(tenant)
         code, _ = world.api("GET", f"/v1/tenants/{tenant}/secrets/{workload.DRIVER_SECRET}",
                             key=world.admin_keys[tenant], expect=None)
         assert code == 200, f"{tenant}: the secret of the self-driving workflow is not there ({code})"

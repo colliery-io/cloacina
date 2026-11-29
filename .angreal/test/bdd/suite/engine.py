@@ -310,6 +310,32 @@ class Snapshot:
         return [(labels, value) for metric, labels, value in parse_metrics(entry.get("text") or "")
                 if metric == name]
 
+    def wall(self):
+        """What the checker's own calls across tenants answered
+        (`tenant_wall.py`, CLOACINA-T-1113)."""
+        entry = self.data.get("tenant_wall")
+        if entry is None:
+            raise Missing("the tenant wall was not tried in this pass")
+        if entry.get("error"):
+            raise Missing(f"the tenant wall was not tried: {entry['error']}")
+        return entry
+
+    def replica_metrics(self, name):
+        """The series of one metric on each server replica that answered:
+        `{pod: [(labels, value)]}` (CLOACINA-T-1165). A replica that could
+        not be read raises: a sum without it would be short."""
+        entry = self.data.get("replica_metrics")
+        if entry is None:
+            raise Missing("the server replicas' metrics were not read")
+        if entry.get("error"):
+            raise Missing(f"the server replicas' metrics are away: {entry['error']}")
+        if entry.get("errors"):
+            pods = ", ".join(sorted(entry["errors"]))
+            raise Missing(f"the metrics of server replica(s) {pods} could not be read")
+        return {pod: [(labels, value) for metric, labels, value in parse_metrics(text or "")
+                      if metric == name]
+                for pod, text in (entry.get("pods") or {}).items()}
+
     def windows(self, kind=None):
         return [w for w in self._windows if kind is None or w.kind == kind]
 

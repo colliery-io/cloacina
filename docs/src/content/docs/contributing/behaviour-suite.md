@@ -23,7 +23,7 @@ It has three parts:
 | Run once | A task runs one time: a long task, a task with no free agent, a task whose result lands on another replica. |
 | Schedules | A schedule fires on time while other work is slow. An execution knows its interval. A backlog drains in order at its limit. |
 | Failure | An agent dies during a task, and the task finishes on another agent. The server restarts, and the executions continue. Postgres goes away for minutes, and nothing is lost or doubled beyond the stated rule. |
-| Tenants | A key of one team does nothing in another. A task of one team cannot read the packages or secrets of another team. |
+| Tenants | A key of one team does nothing in another. A task of one team cannot read the packages or secrets of another team. A package that a trusted key of its team signs loads. The server refuses a package that a key of another team signs. A pod outside the allowed set cannot reach the server API, the compiler or Postgres. The claims of the ADR on tenant code (the chapter `tenant_code`). |
 | Capacity | Work waits when a tenant is full, and runs when capacity arrives. A task lands on an agent that fits it. |
 | Operations | A failed execution raises an alert. The audit record shows who did what. The backlog and the lag are visible. The server removes old history when retention is set. |
 | Upgrade | An operator upgrades the server during executions, and the executions finish. |
@@ -44,6 +44,7 @@ There are three tenants: `team_a`, `team_b` and `team_c`. Each tenant has two ag
 | `standing-flaky-py` | Python | every five minutes | Its first task fails one time in each execution, and passes on a retry. At minutes 0 and 30, the execution fails permanently. |
 | `standing-hold-py` | Python | none | Holds an agent for two minutes. A client starts it through the API. |
 | `standing-driver-py` | Python | every five minutes | The self-driving workflow. |
+| `standing-probe-py` | Python | four times an hour, started by the self-driving workflow | Reports what a task can reach of another tenant, of its own tenant's undeclared secret, and of its agent's key and token. Names, counts and status codes only. |
 
 The self-driving workflow acts on the server that it runs on. It uses a write key of its own tenant, which it reads from a tenant secret. In an hourly cycle, it does these actions:
 
@@ -52,11 +53,11 @@ The self-driving workflow acts on the server that it runs on. It uses a write ke
 - It goes back one version.
 - It starts twelve holding executions at the same time. This is more than the agents of the tenant take.
 
-On each execution, it also starts one execution by hand, and tries its key on another tenant. It writes each action, with its status code, into its context under `standing_driver_actions`. The checker reads that list.
+On each execution, it also starts one execution by hand, and tries its key on another tenant. Four times an hour, it starts the probe (the chapter `tenants`). It writes each action, with its status code, into its context under `standing_driver_actions`. The checker reads that list.
 
 Each task of the workload prints one line that starts with `STANDING_MARK` when its body starts. These lines count the real starts, without the records of the server. The JSON object after the mark names the workflow, the task and the execution. A scheduled execution has `schedule_id` and `scheduled_time`. An execution by hand has `run_once_tag`, a key of its context. The checker reads these lines from the output of the agent pods. It compares them with the attempts that the server recorded (the chapter `run_once`).
 
-The server runs two replicas. So the result of a task can reach a replica that did not dispatch the task.
+The server runs two replicas. So the result of a task can reach a replica that did not dispatch the task. The server counts each such result in `cloacina_fleet_results_stored_for_replica_total`, by tenant. With a kubeconfig, the checker reads the metrics of each ready server replica. It opens a `kubectl port-forward` of its own to each pod, and adds the values. The metrics forward of `--check` reaches only one replica (the chapter `run_once`).
 
 The checker calculates the fire times of each schedule from its cron expression in the workload description (`.angreal/test/bdd/suite/cron.py`). It does not use the next fire time of the server. It compares these times with the fires that the server recorded (the chapter `schedules`).
 
@@ -125,7 +126,17 @@ Then the task does these steps:
 
 Each step makes only what is missing. So you can run the task again on a deployment that is up.
 
-Each feature run of a chapter writes `bdd-<chapter>-report.txt` at the root of the repository. The file shows each scenario as pass, known gap, new failure or unexpected pass, with the facts that it found.
+Each feature run of a chapter writes `bdd-<chapter>-report.txt` at the root of the repository. The file shows each scenario with its outcome and the facts that it found. The summary line counts each outcome.
+
+| Outcome | Meaning |
+|---|---|
+| pass | Each step held. |
+| new failure | A step failed in a scenario with no `@gap` tag. The run fails. |
+| known gap | A step failed in a scenario with the tag `@gap` and a task code (or `@unfiled`). The run does not fail. |
+| unexpected pass | A scenario with the tag `@gap` passed. Maybe the gap is closed: check, then remove the tags. |
+| cannot judge | A step raised `CannotJudge`: the case that the scenario needs is not there yet. The scenario stops. It is not a pass and not a failure, and the run does not fail. If a step failed before it, the scenario is a failure or a known gap. |
+
+The retention scenario of the Operations chapter gives "cannot judge" until team A has run for longer than the retention period of two days. So it gives "cannot judge" before the third day of the deployment.
 
 ## Run the checker
 
@@ -154,9 +165,21 @@ python3 -I .angreal/test/bdd/suite/check.py --config suite.json
   "database_url": "postgres://checker:PASSWORD@192.0.2.11:5432/cloacina",
   "keys": {"team_a": "KEY", "team_b": "KEY", "team_c": "KEY"},
   "kubeconfig": "/path/to/kubeconfig",
-  "namespace": "cloacina-bdd-standing"
+  "namespace": "cloacina-bdd-standing",
+  "admin_keys": {"team_a": "KEY", "team_b": "KEY", "team_c": "KEY"},
+  "agent_keys": {"team_a": "KEY", "team_b": "KEY", "team_c": "KEY"}
 }
 ```
+
+With `admin_keys` and `agent_keys`, the checker also tries the keys of each tenant on the routes of each other tenant, on each pass. This is the tenant wall of the chapter `tenants` (`.angreal/test/bdd/suite/tenant_wall.py`). `admin_keys` holds the `admin` key of each tenant. `agent_keys` holds an `agent` key of each tenant that no agent uses. `angreal test bdd standing` writes both into the settings of the checker.
+
+The tenant wall does these calls:
+
+- The read and admin keys go to the packages, package source, executions, secrets, keys and runs of the other tenants.
+- The agent key goes to the heartbeat, the result, the register and the delivery stream of a live agent of each other tenant.
+- The read key of each tenant opens a delivery stream of its own. On it, the key acks a row of each other tenant that has an ack already. The checker reads the refusal line of the server from the output of the server replicas.
+
+Each refusal has a control: the same call with the key of the tenant, or the recent heartbeat of the agent itself. A refused call changes nothing. Each control also changes nothing: it is a list, a read, or a run of a workflow name that no tenant has. The snapshot keeps names, status codes and error codes only.
 
 With `kubeconfig`, the checker also reads the output of the pods with `kubectl logs`. It reads the marks of the agent pods of each tenant, and lines of the server replicas in `namespace`. It keeps each line for three hours in `<out>/logs`. So the lines of a pod that a disturbance deleted stay in later passes. Without a kubeconfig, the rules that read the output of the pods cannot judge. `angreal test bdd standing --check` gives both values.
 
@@ -178,7 +201,7 @@ With `kubeconfig`, the checker also reads the output of the pods with `kubectl l
 | `--alerts-url URL` | The list of the alert receiver (`alerts_url` in the config file). Without it, the alert rules cannot judge. |
 | `--metrics-url URL` | The `/metrics` of the server (`metrics_url` in the config file). Without it, the gauge rules cannot judge. |
 
-The checker needs one key for each tenant with the `read` role. It also needs a database user that can read the schema of each tenant. It uses only the Python standard library. The checker never writes its keys or the database password to the report or to a snapshot.
+The checker needs one key for each tenant with the `read` role. It also needs a database user that can read the schema of each tenant and `cloacina_global`. The tenant wall needs the admin and agent keys above. The checker uses only the Python standard library. The checker never writes its keys or the database password to the report or to a snapshot.
 
 A source that is not available does not stop the checker. If a pass has no server or no database, the checker records "cannot judge" for the rules that need it. The next pass tries again.
 
@@ -240,6 +263,7 @@ The schedule is one table, `SCHEDULE` in `.angreal/test/bdd/suite/disturb.py`. A
 |---|---|---|
 | `kill_agent` | The roster names an agent of the tenant with a task in progress. The agent ID is the name of its pod. The runner deletes that pod, in one of two modes. In the plain mode (SIGTERM), the agent drains its work. With `--grace-period=0 --force`, the agent dies with the pod. | An agent dies during a task, and the task finishes on another agent. A long task runs one time. |
 | `restart_server` | The runner deletes one pod of the server Deployment, in the same two modes, and waits for the Deployment. The standing deployment runs two server replicas (`--server-replicas 1` runs one). A scenario can ask for all server pods in one window. The runner then deletes each pod by its name (the chapter `schedules`). | The server restarts, and the executions continue. A task whose result lands on another replica runs one time. A schedule fires on time. |
+| `restart_server`, mode `down` | Only a scenario asks for it (schedules scenario 5). It is not in the schedule. The runner reads the replica count of the server Deployment and scales it to zero. It keeps it at zero until the time that the scenario gives (a fire time and 30 s, at most ten minutes). Then it scales it back to that count, and waits for its rollout and the `/ready` of the server. The record line has `mode: down`, `replicas` and `down_until`. | The server does not lose a fire that is due while no server runs. The rules that tolerate `restart_server` tolerate this window. |
 | `postgres_away` | The runner scales the Postgres Deployment to zero for eleven minutes, then back to one. Eleven minutes holds two fire times of the five-minute schedules, so the catch-up policies give different answers. The runner then waits for Postgres and for the `/ready` of the server. | Postgres goes away, and nothing is lost or doubled. A backlog drains in order. |
 | `fill_capacity` | The runner starts sixteen held executions of `standing_hold` through the API, with the write key of the tenant. This is two times what its agents take at the same time. | Work waits when a tenant is full, and runs when capacity arrives. A task with no free agent runs one time. A schedule fires on time. |
 
@@ -253,6 +277,7 @@ Each disturbance has a window that ends 15 or 20 minutes after the action, for r
 The runner checks each command against a short list:
 
 - the verbs `get`, `logs`, `delete pod`, `rollout status`, and `scale` of the Postgres Deployment to 0 or 1,
+- `scale` of the server Deployment to 0, or to the replica count that the runner read from it before,
 - the namespaces of the suite and of its tenants,
 - no `--all-namespaces`, and no selector on a delete.
 
@@ -260,11 +285,13 @@ The API that it calls is on a loopback address. A refusal stops the schedule.
 
 **The runner records everything.** The disturbance record is `bdd-standing-report/disturbances.jsonl`, the file that the checker reads. The log of the run, `bdd-standing-report/disturbance-log.jsonl`, holds each check, command (with its exit code), refusal and skip, with its time and target. If a `kill_agent` finds no agent with work in progress in three minutes, the runner does not do it, and the log tells why.
 
-**A stop leaves nothing half done.** `--disturb-stop` writes a stop file. The runner reads the file between steps. It ends the current disturbance, and scales Postgres back if necessary. Then it closes the record and exits. Ctrl-C does the same. A runner that starts closes each window that an earlier runner left open, and brings Postgres back.
+**A stop leaves nothing half done.** `--disturb-stop` writes a stop file. The runner reads the file between steps. It ends the current disturbance. It scales Postgres back if Postgres is away, and the server back to its replica count if the server is down. Then it closes the record and exits. Ctrl-C does the same.
+
+A runner that starts closes each window that an earlier runner left open. It brings Postgres back, or the server back to the replica count in the record.
 
 One disturbance runs at a time, across processes. While one runs, a lock file makes each other disturbance a skip with a line in the log. This applies to the schedule and to a scenario.
 
-If Postgres or the server does not come back, the record shows `"recovered": false`. The schedule stops, and the runner prints the command that brings Postgres back. That is a finding of the run: bring the deployment back by hand, and make a task for the failure.
+If Postgres or the server does not come back, the record shows `"recovered": false`. The schedule stops, and the runner prints the command that brings Postgres or the server back. That is a finding of the run: bring the deployment back by hand, and make a task for the failure.
 
 ## The Failure chapter
 

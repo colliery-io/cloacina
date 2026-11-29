@@ -2183,6 +2183,103 @@
         ]
       }
     },
+    "/v1/tenants/{tenant_id}/executions/{exec_id}/cancel": {
+      "post": {
+        "tags": [
+          "executions"
+        ],
+        "summary": "POST /tenants/:tenant_id/executions/:id/cancel — cancel a run\n(CLOACINA-T-1166).",
+        "description": "The run goes `Cancelled`, and each of its tasks that has not ended goes\n`Cancelled`: a waiting task never starts. A task that runs on an agent:\nthe server stops its wait at once and tells the agent to stop the task;\nwhat the agent reports after changes nothing. A task that runs in the\nserver's process runs to its end; its result changes nothing. A run that\nhas ended is left as it is: the answer has `cancelled: false`.",
+        "operationId": "cancel_execution",
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "description": "Tenant identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "exec_id",
+            "in": "path",
+            "description": "Execution UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The run after the cancel",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelExecutionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid execution ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Tenant access or role denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Execution not found in this tenant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
     "/v1/tenants/{tenant_id}/executions/{exec_id}/events": {
       "get": {
         "tags": [
@@ -6970,6 +7067,46 @@
           }
         }
       },
+      "CancelExecutionResponse": {
+        "type": "object",
+        "description": "`POST /tenants/{tenant_id}/executions/{exec_id}/cancel` response\n(CLOACINA-T-1166).",
+        "required": [
+          "tenant_id",
+          "execution_id",
+          "status",
+          "cancelled",
+          "tasks_cancelled",
+          "agents_told"
+        ],
+        "properties": {
+          "agents_told": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many of those tasks ran on an agent that was told to stop them.",
+            "minimum": 0
+          },
+          "cancelled": {
+            "type": "boolean",
+            "description": "`true` when this call cancelled the run; `false` when the run had\nended (`Completed`, `Failed` or `Cancelled`) and nothing changed."
+          },
+          "execution_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "The run's status after the call: `Cancelled`, or the status of a run\nthat had ended before it."
+          },
+          "tasks_cancelled": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many tasks of the run this call moved to `Cancelled`: the ones\nthat waited and the ones that ran.",
+            "minimum": 0
+          },
+          "tenant_id": {
+            "type": "string"
+          }
+        }
+      },
       "CompilerStatus": {
         "type": "object",
         "description": "Build-pipeline state, derived from the build queue in the database — the\nsame rows the compiler's own `/v1/status` reports. The server reads them\ndirectly, so this needs no HTTP coupling to the compiler service.",
@@ -9361,7 +9498,8 @@
             "description": "RFC 3339 timestamp; `null` until the task starts."
           },
           "status": {
-            "type": "string"
+            "type": "string",
+            "description": "The task's status: `NotStarted`, `Ready`, `Running`, `Completed`,\n`Failed`, `Skipped` or `Cancelled` in this release (`Cancelled`: the\nrun was cancelled before the task ended, CLOACINA-T-1166). The set is\nopen: a newer server may send another value, and a client shows it as\nit is."
           },
           "sub_status": {
             "type": [
@@ -9420,7 +9558,7 @@
       },
       "TaskWaitReason": {
         "type": "object",
-        "description": "Why a task waits (CLOACINA-T-1148): a short code and the same in words.\n\nThe codes are an open set: a client shows an unknown code with its\nmessage. The codes of this release: `plugin_interface`, `no_agent`,\n`platform`, `too_large`, `no_capacity`, `agent_refused`,\n`artifact_fetch`, `dispatch_retry`, `pool_at_max`, `tenant_agent_limit`.",
+        "description": "Why a task waits (CLOACINA-T-1148): a short code and the same in words.\n\nThe codes are an open set: a client shows an unknown code with its\nmessage. The codes of this release: `plugin_interface`, `no_agent`,\n`platform`, `too_large`, `no_capacity`, `agent_refused`,\n`artifact_fetch`, `dispatch_retry`, `secret_keys`, `pool_at_max`,\n`tenant_agent_limit`.",
         "required": [
           "code",
           "message"
@@ -9997,7 +10135,7 @@
                 },
                 "build_status": {
                   "type": "string",
-                  "description": "`pending`, `building`, `success` or `failed`."
+                  "description": "`pending`, `building`, `success`, `failed` or `skipped`. `skipped`\n(CLOACINA-T-1173): a newer version superseded this one before it was\nbuilt, or while it was building; it is final, the version is never\nmade active, and `build_error` says why. A later release can add a\nvalue: a client shows a value it does not know as it is."
                 },
                 "compiled_at": {
                   "type": [
@@ -10991,7 +11129,7 @@
           },
           "build_status": {
             "type": "string",
-            "description": "`pending`, `building`, `success` or `failed`."
+            "description": "`pending`, `building`, `success`, `failed` or `skipped`. `skipped`\n(CLOACINA-T-1173): a newer version superseded this one before it was\nbuilt, or while it was building; it is final, the version is never\nmade active, and `build_error` says why. A later release can add a\nvalue: a client shows a value it does not know as it is."
           },
           "compiled_at": {
             "type": [

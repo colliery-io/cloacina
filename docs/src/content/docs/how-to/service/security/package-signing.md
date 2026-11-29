@@ -127,7 +127,7 @@ On each pass of its reconciler (every 5 seconds by default), each replica reads 
 
 One `package.signer_revoked` row in the [audit record](../audit-record/) and one warning in the server log name the package, the version and the fingerprint. A package that also has a valid signature from a live trusted key continues to run. To bring back a refused package, publish a new version with a signature from a key that the tenant trusts.
 
-A revoke of a key of the server-wide verification org has an effect on each tenant whose packages the key signed. A tenant can also trust the keys of a child org through a trust ACL (access control list). The replicas do not read a revoke of such a key: the server refuses its packages only at their next load. Without `--require-signatures`, a revoke changes no loaded package.
+A revoke of a key of the server-wide verification org has an effect on each tenant whose packages the key signed. A tenant can also trust the keys of a child org through a trust ACL (access control list). A revoke of such a key, or a revoke of the trust ACL, has the same effect. The server refuses each package whose only valid signatures are from these keys, as above. Without `--require-signatures`, a revoke changes no loaded package.
 
 Over HTTP, the same operations are `POST`, `GET` and `DELETE` on `/v1/tenants/{tenant_id}/trusted-keys`. See the [HTTP API Reference](../../../../reference/http-api/#trusted-keys). Each add and each revoke writes a row to the [audit record](../audit-record/) (`trusted_key.add`, `trusted_key.revoke`).
 

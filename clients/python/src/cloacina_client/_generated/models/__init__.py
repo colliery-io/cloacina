@@ -31,6 +31,7 @@ from .backfill_detail import BackfillDetail
 from .backfill_failed_interval import BackfillFailedInterval
 from .backfill_progress import BackfillProgress
 from .backfill_summary import BackfillSummary
+from .cancel_execution_response import CancelExecutionResponse
 from .compiler_status import CompilerStatus
 from .create_account_request import CreateAccountRequest
 from .create_backfill_request import CreateBackfillRequest
@@ -207,6 +208,7 @@ __all__ = (
     "BackfillFailedInterval",
     "BackfillProgress",
     "BackfillSummary",
+    "CancelExecutionResponse",
     "CompilerStatus",
     "CreateAccountRequest",
     "CreateBackfillRequest",

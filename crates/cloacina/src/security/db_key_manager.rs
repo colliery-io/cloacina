@@ -528,6 +528,17 @@ impl KeyManager for DbKeyManager {
     }
 }
 
+/// The answer of [`DbKeyManager::revoked_key_marker`] (CLOACINA-T-1151).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RevokedKeyMarker {
+    /// Revoked trusted keys of the orgs and of their child orgs.
+    pub revoked_keys: usize,
+    /// Revoked trust ACLs whose parent is one of the orgs.
+    pub revoked_trust_acls: usize,
+    /// The latest `revoked_at` of both.
+    pub last_revoked_at: Option<UniversalTimestamp>,
+}
+
 // Backend-agnostic query helpers (CLOACI-I-0135). These collapse the former
 // `*_postgres`/`*_sqlite` twin pairs that were each called from more than one
 // trait method; single-call twins were inlined directly into their trait method
@@ -554,27 +565,57 @@ impl DbKeyManager {
         Ok(keys.into_iter().map(Self::to_trusted_key_info).collect())
     }
 
-    /// The revoked trusted keys of `org_ids`: how many there are and the
-    /// latest `revoked_at` (CLOACINA-T-1119). A revoke in one of the orgs
-    /// changes the answer, whichever process made it, so each reconciler
-    /// reads it on each pass to learn of a revoke. Keys inherited through a
-    /// trust ACL are not counted.
+    /// The revokes that can take trust from a key of `org_ids`
+    /// (CLOACINA-T-1119, CLOACINA-T-1151): how many trusted keys are
+    /// revoked, how many trust ACLs are revoked, and the latest `revoked_at`
+    /// of both. A revoke in one of the orgs changes the answer, whichever
+    /// process made it, so each reconciler reads it on each pass to learn of
+    /// a revoke.
+    ///
+    /// The keys counted are those of `org_ids` and those of each child org of
+    /// a trust ACL whose parent is one of `org_ids`; the ACLs counted are
+    /// those whose parent is one of `org_ids`. A revoked ACL keeps its child
+    /// org in the count, so the counts only grow.
     pub async fn revoked_key_marker(
         &self,
         org_ids: &[UniversalUuid],
-    ) -> Result<(usize, Option<UniversalTimestamp>), KeyError> {
-        let ids = org_ids.to_vec();
+    ) -> Result<RevokedKeyMarker, KeyError> {
+        let parents = org_ids.to_vec();
+        let acls: Vec<(UniversalUuid, Option<UniversalTimestamp>)> =
+            crate::interact_on_backend!(self.dal, |conn| {
+                key_trust_acls::table
+                    .filter(key_trust_acls::parent_org_id.eq_any(parents))
+                    .select((key_trust_acls::child_org_id, key_trust_acls::revoked_at))
+                    .load(conn)
+            })
+            .map_err(|e| KeyError::Database(e.to_string()))?;
+        let mut orgs = org_ids.to_vec();
+        for (child, _) in &acls {
+            if !orgs.contains(child) {
+                orgs.push(*child);
+            }
+        }
         let revoked: Vec<Option<UniversalTimestamp>> =
             crate::interact_on_backend!(self.dal, |conn| {
                 trusted_keys::table
-                    .filter(trusted_keys::org_id.eq_any(ids))
+                    .filter(trusted_keys::org_id.eq_any(orgs))
                     .filter(trusted_keys::revoked_at.is_not_null())
                     .select(trusted_keys::revoked_at)
                     .load(conn)
             })
             .map_err(|e| KeyError::Database(e.to_string()))?;
-        let latest = revoked.iter().flatten().max_by_key(|t| t.0).copied();
-        Ok((revoked.len(), latest))
+        let revoked_acls: Vec<UniversalTimestamp> = acls.iter().filter_map(|(_, at)| *at).collect();
+        let latest = revoked
+            .iter()
+            .flatten()
+            .chain(revoked_acls.iter())
+            .max_by_key(|t| t.0)
+            .copied();
+        Ok(RevokedKeyMarker {
+            revoked_keys: revoked.len(),
+            revoked_trust_acls: revoked_acls.len(),
+            last_revoked_at: latest,
+        })
     }
 
     async fn list_direct_trusted_keys(
@@ -752,6 +793,47 @@ mod tests {
     }
 
     // ── Database-backed KeyManager tests ─────────────────────────────
+
+    /// CLOACINA-T-1151: a revoke of a key of a child org trusted through a
+    /// trust ACL, and a revoke of the ACL itself, each move the marker. A
+    /// revoke in an org the parent does not trust does not.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn the_revoke_marker_moves_on_a_trust_acl_key_and_on_the_acl() {
+        let km = DbKeyManager::new(unique_dal().await);
+        let parent = UniversalUuid::new_v4();
+        let child = UniversalUuid::new_v4();
+        let stranger = UniversalUuid::new_v4();
+        km.grant_trust(parent, child).await.unwrap();
+        let child_key = crate::crypto::generate_signing_keypair();
+        let child_key = km
+            .trust_public_key(child, &child_key.public_key, Some("child"))
+            .await
+            .unwrap();
+        let other = crate::crypto::generate_signing_keypair();
+        let other = km
+            .trust_public_key(stranger, &other.public_key, Some("stranger"))
+            .await
+            .unwrap();
+        let start = km.revoked_key_marker(&[parent]).await.unwrap();
+        assert_eq!((start.revoked_keys, start.revoked_trust_acls), (0, 0));
+
+        km.revoke_trusted_key(stranger, other.id).await.unwrap();
+        assert_eq!(km.revoked_key_marker(&[parent]).await.unwrap(), start);
+
+        km.revoke_trusted_key(child, child_key.id).await.unwrap();
+        let after_key = km.revoked_key_marker(&[parent]).await.unwrap();
+        assert_eq!(after_key.revoked_keys, 1);
+        assert!(after_key.last_revoked_at.is_some());
+
+        km.revoke_trust(parent, child).await.unwrap();
+        let after_acl = km.revoked_key_marker(&[parent]).await.unwrap();
+        assert_eq!(
+            (after_acl.revoked_keys, after_acl.revoked_trust_acls),
+            (1, 1)
+        );
+        assert_ne!(after_acl, after_key);
+    }
 
     #[cfg(feature = "sqlite")]
     #[tokio::test]

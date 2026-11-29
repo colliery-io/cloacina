@@ -154,6 +154,50 @@ fn truncate_reason(reason: &str) -> String {
     reason[start..].to_string()
 }
 
+/// The build status of a version that was superseded before it was built
+/// (CLOACINA-T-1173). It is final: the compiler never builds the row, and
+/// `build_error` says why.
+pub const BUILD_SKIPPED: &str = "skipped";
+
+/// The reason of a version superseded while the compiler built it
+/// (CLOACINA-T-1173).
+const SKIPPED_WHILE_BUILDING: &str =
+    "superseded by a newer version while it was building; this build was not made active";
+
+/// The reason of a version superseded before it was built (CLOACINA-T-1173).
+/// `made_active`: the newer version was made active (an activation, or the
+/// active version published again), not published as a new candidate.
+fn skipped_before_build(newer_version: &str, made_active: bool) -> String {
+    if made_active {
+        format!("superseded by version {newer_version} (made active) before it was built")
+    } else {
+        format!("superseded by version {newer_version} before it was built")
+    }
+}
+
+/// Mark the live `pending` rows of a package name superseded and `skipped`,
+/// with `reason` (CLOACINA-T-1173). Runs on the connection of a transaction
+/// of either backend; gives the number of rows changed.
+macro_rules! skip_pending {
+    ($conn:expr, $name:expr, $reason:expr, $now:expr) => {{
+        use crate::database::schema::unified::workflow_packages;
+        use crate::database::universal_types::UniversalBool;
+        diesel::update(
+            workflow_packages::table
+                .filter(workflow_packages::package_name.eq($name))
+                .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                .filter(workflow_packages::build_status.eq("pending")),
+        )
+        .set((
+            workflow_packages::superseded.eq(UniversalBool(true)),
+            workflow_packages::build_status.eq(BUILD_SKIPPED),
+            workflow_packages::build_error.eq(Some($reason.to_string())),
+            workflow_packages::updated_at.eq($now),
+        ))
+        .execute($conn)
+    }};
+}
+
 /// Build the task dependency graph (one node per task, with its upstream
 /// dependencies) from the persisted package metadata's task list, so the API
 /// and UI can render the full DAG. (CLOACI-T-0663)
@@ -637,29 +681,37 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
 
     /// Mark the candidates of `name` (not superseded, not built) superseded.
     /// The active row is not touched. Returns the number of rows changed.
-    /// (CLOACINA-T-1018)
+    /// (CLOACINA-T-1018) A candidate that waits for its build ends `skipped`,
+    /// with `active_version` (the version published again) in its reason
+    /// (CLOACINA-T-1173).
     pub(super) async fn abandon_candidates(
         &self,
         package_name: &str,
+        active_version: &str,
     ) -> Result<usize, RegistryError> {
         use crate::database::schema::unified::workflow_packages;
         use crate::database::universal_types::{UniversalBool, UniversalTimestamp};
 
         let name = package_name.to_string();
         let now = UniversalTimestamp::now();
+        let reason = skipped_before_build(active_version, true);
         let dal = self.dal();
         crate::interact_on_backend!(dal, |conn| {
-            diesel::update(
-                workflow_packages::table
-                    .filter(workflow_packages::package_name.eq(&name))
-                    .filter(workflow_packages::superseded.eq(UniversalBool(false)))
-                    .filter(workflow_packages::build_status.ne("success")),
-            )
-            .set((
-                workflow_packages::superseded.eq(UniversalBool(true)),
-                workflow_packages::updated_at.eq(now),
-            ))
-            .execute(conn)
+            conn.transaction::<_, diesel::result::Error, _>(|tx| {
+                let skipped = skip_pending!(tx, &name, &reason, now)?;
+                let rest = diesel::update(
+                    workflow_packages::table
+                        .filter(workflow_packages::package_name.eq(&name))
+                        .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                        .filter(workflow_packages::build_status.ne("success")),
+                )
+                .set((
+                    workflow_packages::superseded.eq(UniversalBool(true)),
+                    workflow_packages::updated_at.eq(now),
+                ))
+                .execute(tx)?;
+                Ok(skipped + rest)
+            })
         })
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
@@ -668,7 +720,9 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     ///
     /// One transaction (CLOACINA-T-1018):
     /// - earlier candidates of the name (not superseded, not built) are marked
-    ///   superseded: a newer upload replaces an upload that is not in service;
+    ///   superseded: a newer upload replaces an upload that is not in service.
+    ///   One that waits for its build (`pending`) ends `skipped`, with this
+    ///   version in `build_error` (CLOACINA-T-1173);
     /// - the new row is inserted `pending`. The active row is NOT touched: it
     ///   stays in service until [`Self::mark_build_success_with_docs`] swaps
     ///   the two, and stays for good when the build fails.
@@ -733,6 +787,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let pkg_name = package_metadata.package_name.clone();
         let pkg_version = package_metadata.version.clone();
         let name_in_tx = pkg_name.clone();
+        let skip_reason = skipped_before_build(&pkg_version, false);
 
         let dal = self.dal();
         crate::interact_on_backend!(dal, |conn| {
@@ -740,6 +795,9 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 let live = workflow_packages::table
                     .filter(workflow_packages::package_name.eq(&name_in_tx))
                     .filter(workflow_packages::superseded.eq(UniversalBool(false)));
+                // CLOACINA-T-1173: a candidate that waits for its build is
+                // never built once superseded: it ends `skipped`.
+                skip_pending!(tx, &name_in_tx, &skip_reason, now)?;
                 if born_active {
                     // Already built: this row is active at once, so every
                     // other live row of the name is retired.
@@ -879,6 +937,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let name = package_name.to_string();
         let ver = version.to_string();
         let now = UniversalTimestamp::now();
+        let skip_reason = skipped_before_build(version, true);
         let dal = self.dal();
         let outcome: Outcome = crate::interact_on_backend!(dal, |conn| {
             conn.transaction::<_, diesel::result::Error, _>(|tx| {
@@ -914,7 +973,9 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                         .optional()?;
 
                 // Retire the active row and the candidates first: the unique
-                // index allows one active row per name.
+                // index allows one active row per name. A candidate that waits
+                // for its build ends `skipped` (CLOACINA-T-1173).
+                skip_pending!(tx, &name, &skip_reason, now)?;
                 diesel::update(
                     workflow_packages::table
                         .filter(workflow_packages::package_name.eq(&name))
@@ -1400,6 +1461,22 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                     .first(tx)
                     .optional()?;
                 let Some(name) = name else {
+                    // CLOACINA-T-1173: a build that a newer version
+                    // superseded while it ran ends `skipped`, not `building`
+                    // (which the stale sweeper would put back to `pending`).
+                    diesel::update(
+                        workflow_packages::table
+                            .filter(workflow_packages::id.eq(pid))
+                            .filter(workflow_packages::build_status.eq("building"))
+                            .filter(workflow_packages::superseded.eq(UniversalBool(true))),
+                    )
+                    .set((
+                        workflow_packages::build_status.eq(BUILD_SKIPPED),
+                        workflow_packages::build_error.eq(Some(SKIPPED_WHILE_BUILDING)),
+                        workflow_packages::build_claimed_at.eq::<Option<UniversalTimestamp>>(None),
+                        workflow_packages::updated_at.eq(now),
+                    ))
+                    .execute(tx)?;
                     return Ok(0);
                 };
                 // Retire the active row first: the unique index allows one
@@ -2489,7 +2566,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     }
 
     /// Reset rows stuck in `building` whose last heartbeat is older than
-    /// `stale_threshold`. Returns the number of rows reset.
+    /// `stale_threshold`. A live row goes back to `pending`; a superseded row
+    /// ends `skipped` (CLOACINA-T-1173). Returns the number of rows changed.
     pub async fn sweep_stale_builds(
         &self,
         stale_threshold: std::time::Duration,
@@ -2504,8 +2582,24 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         );
         let dal = self.dal();
         let n: usize = crate::interact_on_backend!(dal, |conn| {
+            use crate::database::universal_types::UniversalBool;
             use diesel::prelude::*;
-            diesel::update(
+            // CLOACINA-T-1173: a superseded row is never built again, so its
+            // stale build ends `skipped`; only a live row goes back to
+            // `pending`.
+            let skipped = diesel::update(
+                workflow_packages::table
+                    .filter(workflow_packages::build_status.eq("building"))
+                    .filter(workflow_packages::build_claimed_at.lt(Some(cutoff)))
+                    .filter(workflow_packages::superseded.eq(UniversalBool(true))),
+            )
+            .set((
+                workflow_packages::build_status.eq(BUILD_SKIPPED),
+                workflow_packages::build_claimed_at.eq::<Option<UniversalTimestamp>>(None),
+                workflow_packages::build_error.eq(Some(SKIPPED_WHILE_BUILDING)),
+            ))
+            .execute(conn)?;
+            let reset = diesel::update(
                 workflow_packages::table
                     .filter(workflow_packages::build_status.eq("building"))
                     .filter(workflow_packages::build_claimed_at.lt(Some(cutoff))),
@@ -2516,7 +2610,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 workflow_packages::build_error
                     .eq(Some("(reset after stale heartbeat)".to_string())),
             ))
-            .execute(conn)
+            .execute(conn)?;
+            Ok::<usize, diesel::result::Error>(skipped + reset)
         })
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
         Ok(n)
@@ -3369,6 +3464,160 @@ mod tests {
         (v.superseded, v.build_status)
     }
 
+    /// Test helper: `build_error` of a row, read with no filter.
+    #[cfg(feature = "sqlite")]
+    async fn build_error_of(
+        registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+        name: &str,
+        id: Uuid,
+    ) -> Option<String> {
+        registry
+            .list_package_versions(name)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|v| v.id == id)
+            .expect("row exists")
+            .build_error
+    }
+
+    /// CLOACINA-T-1173: a version superseded by a newer publish before it was
+    /// built ends `skipped`, with the newer version in its reason, and the
+    /// compiler never claims it. Before this task it stayed `pending`.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_version_superseded_before_its_build_ends_skipped() {
+        let registry = create_test_registry().await;
+        let id_v1 = upload_and_build(&registry, "pkg-s", "0.1.0", "hash-s1").await;
+        let id_v2 = registry
+            .insert_candidate(
+                &Uuid::new_v4().to_string(),
+                &sample_metadata("pkg-s", "0.1.1"),
+                "hash-s2",
+                None,
+            )
+            .await
+            .unwrap();
+        // 0.1.2 arrives before 0.1.1 is claimed.
+        let id_v3 = registry
+            .insert_candidate(
+                &Uuid::new_v4().to_string(),
+                &sample_metadata("pkg-s", "0.1.2"),
+                "hash-s3",
+                None,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            row_state(&registry, "pkg-s", id_v2).await,
+            (true, BUILD_SKIPPED.to_string())
+        );
+        assert_eq!(
+            build_error_of(&registry, "pkg-s", id_v2).await.as_deref(),
+            Some("superseded by version 0.1.2 before it was built")
+        );
+        // The active row and the new candidate are not touched.
+        assert_eq!(
+            row_state(&registry, "pkg-s", id_v1).await,
+            (false, "success".into())
+        );
+        assert_eq!(
+            row_state(&registry, "pkg-s", id_v3).await,
+            (false, "pending".into())
+        );
+        let claimed = registry.claim_next_build().await.unwrap().expect("claim");
+        assert_eq!(claimed.id, id_v3);
+        assert!(registry.claim_next_build().await.unwrap().is_none());
+    }
+
+    /// CLOACINA-T-1173: a candidate replaced by a publish of bytes that were
+    /// built before (content-hash reuse, born active) ends `skipped` too.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_prebuilt_publish_skips_the_waiting_candidate() {
+        let registry = create_test_registry().await;
+        let _id_v1 = upload_and_build(&registry, "pkg-p", "1", "hash-p1").await;
+        let id_v2 = registry
+            .insert_candidate(
+                &Uuid::new_v4().to_string(),
+                &sample_metadata("pkg-p", "2"),
+                "hash-p2",
+                None,
+            )
+            .await
+            .unwrap();
+        let id_v3 = registry
+            .insert_candidate(
+                &Uuid::new_v4().to_string(),
+                &sample_metadata("pkg-p", "3"),
+                "hash-p1",
+                Some(Vec::new()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            row_state(&registry, "pkg-p", id_v2).await,
+            (true, BUILD_SKIPPED.to_string())
+        );
+        assert_eq!(
+            build_error_of(&registry, "pkg-p", id_v2).await.as_deref(),
+            Some("superseded by version 3 before it was built")
+        );
+        assert_eq!(
+            row_state(&registry, "pkg-p", id_v3).await,
+            (false, "success".into())
+        );
+    }
+
+    /// CLOACINA-T-1173: the stale sweeper puts a live build back to
+    /// `pending`, and ends a superseded one `skipped`.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn the_sweeper_ends_a_superseded_stale_build_skipped() {
+        let registry = create_test_registry().await;
+        let id_v1 = registry
+            .insert_candidate(
+                &Uuid::new_v4().to_string(),
+                &sample_metadata("pkg-w", "1"),
+                "hash-w1",
+                None,
+            )
+            .await
+            .unwrap();
+        let claimed = registry.claim_next_build().await.unwrap().expect("claim");
+        assert_eq!(claimed.id, id_v1);
+        let id_v2 = registry
+            .insert_candidate(
+                &Uuid::new_v4().to_string(),
+                &sample_metadata("pkg-w", "2"),
+                "hash-w2",
+                None,
+            )
+            .await
+            .unwrap();
+        let claimed = registry.claim_next_build().await.unwrap().expect("claim");
+        assert_eq!(claimed.id, id_v2);
+
+        let n = registry
+            .sweep_stale_builds(std::time::Duration::from_secs(0))
+            .await
+            .unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(
+            row_state(&registry, "pkg-w", id_v1).await,
+            (true, BUILD_SKIPPED.to_string())
+        );
+        assert_eq!(
+            build_error_of(&registry, "pkg-w", id_v1).await.as_deref(),
+            Some(SKIPPED_WHILE_BUILDING)
+        );
+        assert_eq!(
+            row_state(&registry, "pkg-w", id_v2).await,
+            (false, "pending".into())
+        );
+    }
+
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_insert_candidate_fresh_name() {
@@ -3665,6 +3914,15 @@ mod tests {
         let list = registry.list_all_packages().await.unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, id_v1);
+        // CLOACINA-T-1173: the refused build ends `skipped`, not `building`.
+        assert_eq!(
+            row_state(&registry, "pkg-n", id_v2).await,
+            (true, "skipped".into())
+        );
+        assert_eq!(
+            build_error_of(&registry, "pkg-n", id_v2).await.as_deref(),
+            Some(SKIPPED_WHILE_BUILDING)
+        );
 
         // v3 builds and swaps in.
         let claimed = registry
@@ -3786,9 +4044,14 @@ mod tests {
             (true, "success".into())
         );
         // The candidate was abandoned: its build cannot undo the activation.
+        // It ends `skipped`, naming the version made active (CLOACINA-T-1173).
         assert_eq!(
             row_state(&registry, "pkg-r", id_v3).await,
-            (true, "pending".into())
+            (true, "skipped".into())
+        );
+        assert_eq!(
+            build_error_of(&registry, "pkg-r", id_v3).await.as_deref(),
+            Some("superseded by version 1 (made active) before it was built")
         );
         assert!(registry.claim_next_build().await.unwrap().is_none());
 

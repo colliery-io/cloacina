@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **`TaskState` has a new variant `Cancelled`** (CLOACINA-T-1166).
+  `TaskState::Cancelled { cancel_time }` is a terminal state, like `Completed`
+  and `Failed`, with `is_cancelled()`. The embedded `WorkflowExecutionResult`
+  reports a task of a cancelled run with it. Code that matches on
+  `TaskState` exhaustively needs an arm for it.
 - **Server: the global tables move to the schema `cloacina_global`, and each
   tenant's pool takes the tenant's server role** (CLOACINA-T-1080).
   - A connection of a tenant's pool, `public`'s included, is still the admin
@@ -155,6 +160,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it signed again signed by a live trusted key, or plan the outage. At the
   first start after the upgrade, a loaded package whose signer was revoked
   before is refused at load, as before.
+- **Signing: a revoke of a key trusted through a trust ACL, or of the ACL,
+  unloads the package** (CLOACINA-T-1151). The revoke check of each replica
+  also counts the keys of a child org that the tenant's org or the
+  server-wide org trusts through a trust ACL, and the revoked ACLs of those
+  two orgs. A package left with no valid signature is refused, its runs
+  cancelled and its schedules removed, as for a revoke of the tenant's own
+  key. Before, it was refused at its next load only.
 - **In-process executions are pinned to their package version**
   (CLOACINA-T-1137). An execution run by the in-process executor runs all its
   tasks on the version of the package its first task ran on, as on the agent
@@ -402,6 +414,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A task reads its attempt number** (CLOACINA-T-1174). The executor writes
+  the attempt of the task that runs into its input context under the reserved
+  key `task_attempt`: 1 for the first run, 2 for the first retry. It does so in
+  process and on an agent, where the number travels in the work packet, so a
+  retry on another agent reads the next number. Rust reads it with
+  `context.attempt()`, Python with `context.attempt`. The executor removes the
+  key from the context a task returns, so it is not saved and a later task
+  does not see it. A team whose own code uses the key `task_attempt` loses
+  that value: the executor's number replaces it on the way in and drops it on
+  the way out. The behaviour suite's `standing_flaky` fixture now fails
+  `wobble` on attempt 1 only, in place of a note in its temporary folder.
+- **Each tenant connection names its Postgres role in `pg_stat_activity`**
+  (CLOACINA-T-1170). A tenant pool's checkout sets `application_name` to the
+  role it takes with `SET ROLE` (`<tenant>$server`), in the same batch, so a
+  check outside the server sees which role each connection uses. A checkout
+  that fails to take its role leaves `failed:<tenant>$server`. The server sets
+  the name; it is not proof of the role.
+- **A route cancels a run** (CLOACINA-T-1166).
+  `POST /v1/tenants/{tenant_id}/executions/{exec_id}/cancel` (`workflows.run`:
+  a `write` or `admin` key) moves the run and each of its tasks that has not
+  ended to `Cancelled`, in one transaction. A waiting task never starts. For
+  a task on an agent the server ends its wait at once and tells the agent to
+  stop it; a later report changes nothing. A task that runs in the server's
+  own process runs to its end, and its result changes nothing. A run that has
+  ended is left as it is: `200` with `cancelled: false`. The audit record gets
+  `execution.cancel`, and the run's event log `workflow_cancelled`.
+  `cloacinactl execution cancel <ID>`, `Client::cancel_execution` (Rust),
+  `cancelExecution` (TypeScript) and `cancel_execution` (Python) call it.
+  `DefaultRunner::cancel_execution` of an embedded run ends the tasks the same
+  way.
+- **A task status `Cancelled`** (CLOACINA-T-1166). The task rows of
+  `GET .../executions/{id}/tasks` show it for the tasks of a cancelled run.
+  `status` stays a string in the spec and the clients: a client of an older
+  release reads it as it is.
 - **A waiting task says why** (CLOACINA-T-1148). While the agent fleet puts
   a task off, its row in `GET .../executions/{id}/tasks` has `wait_reason`,
   a code and a message (for example `no_capacity`, `no_agent`,
@@ -461,6 +507,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A package version superseded before it was built ends `skipped`**
+  (CLOACINA-T-1173). Before, it stayed `pending` for ever: the compiler does
+  not build a superseded row. Now a newer publish or an activation sets a
+  waiting version's `build_status` to `skipped`, with "superseded by version X
+  before it was built" in `build_error`. A version superseded while it was
+  building also ends `skipped` when its build finishes or its heartbeat goes
+  stale; it is still never made active. `cloacinactl package versions` shows
+  the state `skipped`. Migration 087 sets the rows that are already superseded
+  and `pending` to `skipped`.
+- **An agent's one-time secret keys are shared by the server replicas, and
+  a task waits when none is left** (CLOACINA-T-1172). Before, each replica
+  kept its own pool of an agent's keys in memory, so a dispatch from a
+  replica that had not received the agent's keys failed with "one-time
+  secret-key pool is exhausted", keys held by a replica that restarted were
+  lost, and the agent never replaced them. Now the public keys are in one
+  table (`fleet_agent_keys`) that every replica reads, a dispatch takes a key
+  with one delete of its row, the heartbeat asks for what the shared pool
+  lacks, and the agent mints that many and keeps at most 128 private keys.
+  When the chosen agent has no key left, the task waits and keeps its
+  attempt, with the wait reason `secret_keys`, instead of failing. Keys are
+  still used once and never sent in plain text.
+- **Server: an agent evicted while its delivery socket is open registers
+  again** (CLOACINA-T-1190). After a Postgres outage the heartbeat sweep
+  evicted live agents; an agent whose socket stayed open got no work for
+  hours, until the replica that held its socket restarted. Each replica's
+  sweeper tick now closes the socket of an agent that has no roster row, so
+  the agent registers again. New gauge
+  `cloacina_fleet_agent_sockets_unregistered`, and one warn log per socket
+  closed.
+- **A running execution keeps its pinned version's edges, retry policy, time
+  limit and placement after an upload** (CLOACINA-T-1146). The scheduler
+  decides when a task is ready from the edges of the version the execution is
+  pinned to, so a new version that removes an edge no longer makes a task
+  ready early, and one that adds an edge no longer leaves a task waiting for a
+  task the execution has no row for. Fleet dispatch reads the task's retry
+  policy, time limit and placement from the pinned version's metadata
+  document. Before, all four came from the active version.
+- **A cancelled run stays cancelled** (CLOACINA-T-1166). Before, the
+  dispatcher still started a `Ready` task of a cancelled run, and the end of
+  the run's last task moved the run from `Cancelled` to `Completed` or
+  `Failed`.
 - **A stored pool row with a field the server does not know loads**
   (CLOACINA-T-1162). A server rolled back one minor reads the pool settings
   that a newer server stored, and drops the fields it does not know. Before,
@@ -525,9 +612,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `071`, `072` (Postgres only). Back up the database before the upgrade; there
   is no downgrade,
   restore the backup to go back.
+- **Database migration `089`** (CLOACINA-T-1166, Postgres and SQLite): the
+  check of `task_executions.status` takes `Cancelled`. On Postgres it is
+  replaced in place. On SQLite the table is built again with its rows, and the
+  rows that point to it stay; the time it takes grows with the number of task
+  rows. The down migration makes each `Cancelled` task `Skipped`.
 - **Database migration `077`** (CLOACINA-T-1085, Postgres and SQLite): two
   nullable columns on `workflow_packages`, `interface_checked_for` and
   `needs_new_build`.
+- **Database migration `087`** (CLOACINA-T-1173, Postgres and SQLite): no
+  schema change. Package rows that are superseded and `pending` get the build
+  status `skipped`, with "superseded by a newer version before it was built"
+  in `build_error`. A client that lists versions sees a build status it may
+  not know; `build_status` is a string.
+- **Database migration `086`** (CLOACINA-T-1172, Postgres and SQLite): a new
+  table `fleet_agent_keys`, the agents' one-time public secret keys. The
+  server moves it to `cloacina_global` at start, with the other global
+  tables. The server no longer holds the keys in memory, so the pools of the
+  agents start empty after the upgrade: each agent's next heartbeat asks it
+  for a full pool, and until then a task that binds a secret waits
+  (`secret_keys`). An agent of the previous minor tops up only to its own
+  count of 32 keys, so after the server restarts it posts no keys until it
+  registers again: roll the agents after the server, as the upgrade order
+  says. Until an agent restarts, its tasks that bind a secret wait; before,
+  they failed.
 - **After a release that changes the plugin interface: change the pin,
   publish again** (CLOACINA-T-1085). This release changes the plugin
   interface from 7 (0.12) to 8. A Rust package built for the old interface

@@ -1294,6 +1294,146 @@ mod tests {
         }
 
         // -----------------------------------------------------------------------
+        // CLOACINA-T-1174: a task reads its attempt number
+        // -----------------------------------------------------------------------
+
+        /// A task that fails on attempt 1 and passes after, and records each
+        /// attempt it read. It also writes the key, which must be dropped.
+        struct AttemptTask {
+            seen: Arc<std::sync::Mutex<Vec<Option<u32>>>>,
+        }
+
+        #[async_trait]
+        impl Task for AttemptTask {
+            async fn execute(
+                &self,
+                mut context: Context<serde_json::Value>,
+            ) -> Result<Context<serde_json::Value>, crate::error::TaskError> {
+                let attempt = context.attempt();
+                self.seen.lock().unwrap().push(attempt);
+                if attempt == Some(1) {
+                    return Err(crate::error::TaskError::ExecutionFailed {
+                        message: "planned failure of attempt 1".into(),
+                        task_id: "attempt_task".into(),
+                        timestamp: chrono::Utc::now(),
+                    });
+                }
+                context.insert_as("ran_on", attempt).unwrap();
+                context
+                    .insert_as(cloacina_workflow::TASK_ATTEMPT_KEY, 99)
+                    .unwrap();
+                Ok(context)
+            }
+            fn id(&self) -> &str {
+                "attempt_task"
+            }
+            fn dependencies(&self) -> &[crate::task::TaskNamespace] {
+                &[]
+            }
+            fn retry_policy(&self) -> crate::retry::RetryPolicy {
+                crate::retry::RetryPolicy::builder()
+                    .max_attempts(3)
+                    .initial_delay(std::time::Duration::from_millis(1))
+                    .build()
+            }
+        }
+
+        /// Attempt 1 reads 1 and fails, the retry reads 2 and passes, and the
+        /// saved context of the task has no attempt number.
+        #[tokio::test]
+        async fn a_task_reads_its_attempt_and_the_saved_context_does_not_keep_it() {
+            use crate::models::task_execution::NewTaskExecution;
+            use crate::models::workflow_execution::NewWorkflowExecution;
+
+            let url = format!(
+                "file:executor_attempt_{}?mode=memory&cache=shared",
+                uuid::Uuid::new_v4()
+            );
+            let db = Database::new(&url, "", 5);
+            db.run_migrations().await.expect("migrations");
+            let dal = DAL::new(db.clone());
+
+            let task_name = "public::embedded::attempt_wf::attempt_task";
+            let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let runtime = Arc::new(Runtime::empty());
+            let task_seen = seen.clone();
+            runtime.register_task(parse_namespace(task_name).unwrap(), move || {
+                Arc::new(AttemptTask {
+                    seen: task_seen.clone(),
+                })
+            });
+            let exec = ThreadTaskExecutor::with_runtime_and_registry(
+                db,
+                Arc::new(TaskRegistry::new()),
+                runtime,
+                ExecutorConfig {
+                    enable_claiming: false,
+                    ..ExecutorConfig::default()
+                },
+            );
+
+            let run = dal
+                .workflow_execution()
+                .create(NewWorkflowExecution {
+                    workflow_name: "attempt_wf".into(),
+                    workflow_version: "1.0".into(),
+                    status: "Running".into(),
+                    context_id: None,
+                })
+                .await
+                .unwrap();
+            let task = dal
+                .task_execution()
+                .create(NewTaskExecution {
+                    workflow_execution_id: run.id,
+                    task_name: task_name.into(),
+                    status: "Ready".into(),
+                    attempt: 1,
+                    max_attempts: 3,
+                    trigger_rules: r#"{"type":"Always"}"#.into(),
+                    task_configuration: "{}".into(),
+                })
+                .await
+                .unwrap();
+
+            let first = TaskExecutor::execute(
+                &exec,
+                TaskReadyEvent::new(task.id, run.id, task_name.to_string(), 1),
+            )
+            .await
+            .unwrap();
+            assert_eq!(first.status, crate::dispatcher::ExecutionStatus::Retry);
+            let row = dal.task_execution().get_by_id(task.id).await.unwrap();
+            assert_eq!(row.attempt, 2, "the retry is attempt 2");
+
+            let second = TaskExecutor::execute(
+                &exec,
+                TaskReadyEvent::new(task.id, run.id, task_name.to_string(), row.attempt),
+            )
+            .await
+            .unwrap();
+            assert_eq!(second.status, crate::dispatcher::ExecutionStatus::Completed);
+            assert_eq!(seen.lock().unwrap().clone(), vec![Some(1), Some(2)]);
+
+            let metadata = dal
+                .task_execution_metadata()
+                .get_by_task_execution(task.id)
+                .await
+                .unwrap();
+            let saved = dal
+                .context()
+                .read::<serde_json::Value>(metadata.context_id.expect("a saved context"))
+                .await
+                .unwrap();
+            assert_eq!(saved.get("ran_on"), Some(&serde_json::json!(2)));
+            assert!(
+                saved.get(cloacina_workflow::TASK_ATTEMPT_KEY).is_none(),
+                "the saved context keeps the attempt: {:?}",
+                saved.data()
+            );
+        }
+
+        // -----------------------------------------------------------------------
         // CLOACINA-T-1137: an in-process execution and an upload
         // -----------------------------------------------------------------------
 

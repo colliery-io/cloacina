@@ -136,6 +136,13 @@ affinity. Each piece of state they share is in PostgreSQL:
   owner (`307`) before the upgrade. An event injected through another
   replica is forwarded to the owner, or written to the outbox when no owner
   address is published, so it is slow but not lost.
+- **The one-time secret keys of the agents** are in the table
+  `fleet_agent_keys`. A key that an agent posts to a replica goes into the
+  one pool of the agent. The replenish count of the heartbeat is the same on
+  each replica. A dispatch takes a key with a delete of its row, so two
+  replicas never wrap secrets to the same key. When the agent has no key
+  left, the task waits with the reason `secret_keys` and keeps its attempt.
+  See [Secrets](../secrets/#delivery-to-the-fleet-per-execution-envelope-wrap).
 
 **Readiness covers the platform only.** `GET /ready` checks the database. A
 tenant's broken graph does not fail it: that would mark every replica not
@@ -149,8 +156,6 @@ liveness check of the process.
   replica, and the dispatch is recorded on the task row. When the replica
   stops, another one takes over the wait 60 to 75 seconds later. See
   [A replica that stops](../execution-agent-fleet/#a-replica-that-stops-another-one-takes-over-the-wait).
-- **The one-time keys for secret delivery** are per replica. See
-  [Secrets](../secrets/#delivery-to-the-fleet-per-execution-envelope-wrap).
 
 ## See also
 

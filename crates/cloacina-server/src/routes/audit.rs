@@ -84,6 +84,8 @@ pub mod actions {
     pub const BACKFILL_CREATE: Action = action("backfill.create", "backfill");
     pub const BACKFILL_CANCEL: Action = action("backfill.cancel", "backfill");
     pub const BACKFILL_RETRY: Action = action("backfill.retry", "backfill");
+    // CLOACINA-T-1166.
+    pub const EXECUTION_CANCEL: Action = action("execution.cancel", "execution");
     pub const KEY_CREATE: Action = action("key.create", "key");
     pub const KEY_REVOKE: Action = action("key.revoke", "key");
     pub const KEY_UPDATE: Action = action("key.update", "key");

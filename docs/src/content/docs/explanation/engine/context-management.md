@@ -52,6 +52,24 @@ context in another way: for several dependencies they take each saved context in
 the declared order of the dependencies and replace a key with the later value,
 with no deep merge.
 
+## The attempt number
+
+The executor writes one key of its own into each input context:
+`task_attempt` (`cloacina_workflow::TASK_ATTEMPT_KEY`). Its value is the
+attempt number of the task that runs: `1` for the first run, `2` for the first
+retry. The executor writes it after the merge above. So it replaces a value
+that an upstream task or the caller put under that key.
+
+The executor in the process and the fleet executor build the input context
+with the same code. So a task reads the same number in the process and on an
+agent. On an agent, the number goes in the work packet.
+
+The task cannot change the key. The executor removes it from the context that
+the task returns, before the size check and the save. So the saved context of
+a task and the output of an execution never hold it, and a later task never
+sees the attempt of an earlier task. Read it with `context.attempt()` in Rust
+(`Option<u32>`) and `context.attempt` in Python.
+
 ## Why keys are not namespaced
 
 Cloacina does not prefix keys with the task name. Tasks that mean to share data

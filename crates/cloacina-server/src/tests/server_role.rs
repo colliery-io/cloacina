@@ -128,6 +128,86 @@ async fn a_tenants_server_connection_cannot_read_another_tenants_table() {
     assert!(err.contains("permission denied"), "refused: {err}");
 }
 
+/// The `application_name` of each connection in `pg_stat_activity` whose
+/// name is `name`, read from a connection of its own, as a check outside the
+/// server reads it.
+fn application_names(name: &str) -> Vec<String> {
+    let mut conn = PgConnection::establish(TEST_DB_URL).expect("connect");
+    diesel::sql_query(
+        "SELECT application_name::text AS name FROM pg_stat_activity \
+         WHERE application_name = $1 AND pid <> pg_backend_pid()",
+    )
+    .bind::<diesel::sql_types::Text, _>(name)
+    .load::<Name>(&mut conn)
+    .expect("pg_stat_activity")
+    .into_iter()
+    .map(|row| row.name)
+    .collect()
+}
+
+/// CLOACINA-T-1170: a tenant pool's connection shows its server role as its
+/// `application_name` in `pg_stat_activity`, so a check outside the server
+/// sees it. A pool that cannot take its role shows `failed:<role>`.
+#[tokio::test]
+#[serial]
+async fn pg_stat_activity_shows_the_role_of_each_tenant_connection() {
+    let admin_db = admin_database();
+    let admin = DatabaseAdmin::new(admin_db.clone());
+    let tenant = make_tenant(&admin, "seen").await;
+    let broken = make_tenant(&admin, "broken").await;
+    let role = cloacina::database::server_role_name(&tenant);
+    let broken_role = cloacina::database::server_role_name(&broken);
+
+    let cache = TenantDatabaseCache::new(TEST_DB_URL.to_string());
+    let outcome = async {
+        let db = cache
+            .resolve(&tenant, &admin_db)
+            .await
+            .map_err(|e| format!("resolve: {e}"))?;
+        let user = current_user(&db).await?;
+        // The connection is back in the pool, idle: still seen.
+        let seen = application_names(&role);
+
+        let broken_db = cache
+            .resolve(&broken, &admin_db)
+            .await
+            .map_err(|e| format!("resolve: {e}"))?;
+        // The role goes after the pool is made: its checkouts fail.
+        PgConnection::establish(TEST_DB_URL)
+            .expect("connect")
+            .batch_execute(&format!(
+                "DROP OWNED BY \"{broken_role}\"; DROP ROLE \"{broken_role}\";"
+            ))
+            .expect("drop the server role");
+        let checkout = current_user(&broken_db).await;
+        let marked = application_names(
+            &cloacina::database::connection::failed_role_application_name(&broken_role),
+        );
+        let claimed = application_names(&broken_role);
+        db.close();
+        broken_db.close();
+        Ok::<_, String>((user, seen, checkout, marked, claimed))
+    }
+    .await;
+    cache.evict(&tenant).await;
+    cache.evict(&broken).await;
+    remove_tenants(&admin, &[&tenant, &broken]).await;
+    admin_db.close();
+
+    let (user, seen, checkout, marked, claimed) = outcome.expect("tenant pools");
+    assert_eq!(user, role);
+    assert!(!seen.is_empty(), "no connection named {role}");
+    checkout.expect_err("a checkout without the role fails");
+    assert!(
+        !marked.is_empty(),
+        "no connection marked failed:{broken_role}"
+    );
+    assert!(
+        claimed.is_empty(),
+        "a connection claims a role it did not take"
+    );
+}
+
 fn refused(result: Result<(), String>, what: &str) {
     match result {
         Err(e) if e.contains("permission denied") => {}

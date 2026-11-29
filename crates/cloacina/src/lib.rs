@@ -581,6 +581,8 @@ pub use cloacina_computation_graph::{
 pub use computation_graph::ComputationGraphRegistration;
 pub use computation_graph::{TriggerlessGraph, TriggerlessGraphFn, TriggerlessGraphRegistration};
 pub use context::Context;
+// CLOACINA-T-1174: the context key of the attempt number.
+pub use cloacina_workflow::TASK_ATTEMPT_KEY;
 // CLOACI-T-0858: the secret resolution side channel (D-1). The trait + error
 // types live in cloacina-workflow (authoring surface); re-export for consumers.
 pub use cloacina_workflow::{SecretAccessError, SecretResolver, SecretResolverError};

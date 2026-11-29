@@ -21,19 +21,47 @@ stateDiagram-v2
     Running --> Completed: success
     Running --> Ready: failure, retry left (after the delay)
     Running --> Failed: failure, no retry left
+    NotStarted --> Cancelled: execution cancelled
+    Ready --> Cancelled: execution cancelled
+    Running --> Cancelled: execution cancelled
     Completed --> [*]
     Skipped --> [*]
     Failed --> [*]
+    Cancelled --> [*]
 ```
 
 When an execution is scheduled, each of its tasks gets a row in `NotStarted`,
 with attempt 1, its trigger rules and its task configuration. The scheduler loop
 moves a task to `Ready` or `Skipped` (see [Trigger rules](../trigger-rules/)).
-`Completed`, `Failed` and `Skipped` are terminal; a task that waits for a retry
+`Completed`, `Failed`, `Skipped` and `Cancelled` are terminal; a task that waits for a retry
 is `Ready` again with a retry time, so the tasks below it keep waiting.
 
 A running task can also carry a sub-status, `Active` or `Deferred`, when it
 waits with [deferral](../task-deferral/).
+
+### Cancelled
+
+A task becomes `Cancelled` when a client cancels its execution before the
+task ends (`POST /v1/tenants/{tenant_id}/executions/{exec_id}/cancel`, or
+`cloacinactl execution cancel`). In one transaction, the server changes the
+execution and each of its tasks in `NotStarted`, `Ready` or `Running` to
+`Cancelled`. No later write moves a task out of `Cancelled`:
+
+- The dispatcher starts no task of a cancelled execution, and a claim of one
+  fails.
+- A result, a failure or a retry of the task changes nothing.
+- The completion of the execution does not change a cancelled execution to
+  `Completed` or `Failed`.
+
+For a task that runs on an agent, the server ends its wait for the result at
+once and tells the agent to stop the task. A task that runs in the process of
+the server runs to its end, and its result changes nothing. A task that
+depends on a cancelled task never becomes ready, because its execution has
+ended.
+
+In the Rust result of an embedded execution (`WorkflowExecutionResult`), a
+cancelled task reads as `TaskState::Cancelled { cancel_time }`. As with
+`Completed` and `Failed`, it is a terminal state: nothing moves it.
 
 ## From ready to running
 

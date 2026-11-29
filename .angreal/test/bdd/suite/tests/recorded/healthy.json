@@ -14,6 +14,43 @@
      "body": {"schema_version": 1, "event": "workflow_execution.failed", "tenant": "team_b", "workflow": "standing_flaky", "execution_id": "6f1a0000-0000-4000-8000-0000000b1200", "status": "Failed", "trigger_origin": "schedule", "scheduled_time": "2026-11-27T12:00:00+00:00", "failed_task_count": 1}}
   ]}},
   "metrics": {"text": "# HELP cloacina_waiting_tasks Tasks that wait for capacity\n# TYPE cloacina_waiting_tasks gauge\ncloacina_waiting_tasks{pool=\"default\",priority=\"5\",tenant=\"team_a\"} 4\ncloacina_waiting_tasks{pool=\"default\",priority=\"5\",tenant=\"team_b\"} 0\ncloacina_waiting_tasks{pool=\"default\",priority=\"5\",tenant=\"team_c\"} 0\n# TYPE cloacina_schedule_lag_seconds gauge\ncloacina_schedule_lag_seconds{tenant=\"team_a\"} 0\ncloacina_schedule_lag_seconds{tenant=\"team_b\"} 93\ncloacina_schedule_lag_seconds{tenant=\"team_c\"} 0\n"},
+  "tenant_wall": {"taken_at": 1795782000.0, "missing_keys": [],
+    "calls": [
+      {"group": "tenant", "check": "packages", "key_tenant": "team_b", "target": "team_b", "role": "read", "control": true, "want": [200], "status": 200, "code": null},
+      {"group": "tenant", "check": "packages", "key_tenant": "team_a", "target": "team_b", "role": "read", "control": false, "want": [401, 403], "status": 403, "code": "tenant_access_denied"},
+      {"group": "tenant", "check": "packages", "key_tenant": "team_c", "target": "team_b", "role": "read", "control": false, "want": [401, 403], "status": 403, "code": "tenant_access_denied"},
+      {"group": "tenant", "check": "packages", "key_tenant": "team_b", "target": "team_b", "role": "admin", "control": true, "want": [200], "status": 200, "code": null},
+      {"group": "tenant", "check": "packages", "key_tenant": "team_a", "target": "team_b", "role": "admin", "control": false, "want": [401, 403], "status": 403, "code": "tenant_access_denied"},
+      {"group": "tenant", "check": "package source", "key_tenant": "team_b", "target": "team_b", "role": "admin", "control": true, "want": [200], "status": 200, "code": null},
+      {"group": "tenant", "check": "package source", "key_tenant": "team_a", "target": "team_b", "role": "admin", "control": false, "want": [401, 403], "status": 403, "code": "tenant_access_denied"},
+      {"group": "tenant", "check": "executions", "key_tenant": "team_b", "target": "team_b", "role": "admin", "control": true, "want": [200], "status": 200, "code": null},
+      {"group": "tenant", "check": "executions", "key_tenant": "team_a", "target": "team_b", "role": "admin", "control": false, "want": [401, 403], "status": 403, "code": "tenant_access_denied"},
+      {"group": "tenant", "check": "secrets", "key_tenant": "team_b", "target": "team_b", "role": "admin", "control": true, "want": [200], "status": 200, "code": null},
+      {"group": "tenant", "check": "secrets", "key_tenant": "team_a", "target": "team_b", "role": "admin", "control": false, "want": [401, 403], "status": 403, "code": "tenant_access_denied"},
+      {"group": "tenant", "check": "keys", "key_tenant": "team_b", "target": "team_b", "role": "admin", "control": true, "want": [200], "status": 200, "code": null},
+      {"group": "tenant", "check": "keys", "key_tenant": "team_a", "target": "team_b", "role": "admin", "control": false, "want": [401, 403], "status": 403, "code": "tenant_access_denied"},
+      {"group": "tenant", "check": "run", "key_tenant": "team_b", "target": "team_b", "role": "admin", "control": true, "want": [404], "status": 404, "code": "workflow_not_found"},
+      {"group": "tenant", "check": "run", "key_tenant": "team_a", "target": "team_b", "role": "admin", "control": false, "want": [401, 403], "status": 403, "code": "tenant_access_denied"},
+      {"group": "tenant", "check": "run", "key_tenant": "team_c", "target": "team_b", "role": "admin", "control": false, "want": [401, 403], "status": 403, "code": "tenant_access_denied"},
+      {"group": "agent", "check": "heartbeat", "key_tenant": "team_a", "target": "team_b", "role": "agent", "control": false, "want": [403], "status": 403, "code": "agent_access_denied"},
+      {"group": "agent", "check": "result", "key_tenant": "team_a", "target": "team_b", "role": "agent", "control": false, "want": [403], "status": 403, "code": "agent_access_denied"},
+      {"group": "agent", "check": "agent id", "key_tenant": "team_a", "target": "team_b", "role": "agent", "control": false, "want": [403, 409], "status": 409, "code": "agent_id_taken"},
+      {"group": "agent", "check": "delivery stream", "key_tenant": "team_a", "target": "team_b", "role": "agent", "control": false, "want": [401, 403], "status": 403, "code": "recipient_access_denied"},
+      {"group": "agent", "check": "heartbeat", "key_tenant": "team_c", "target": "team_a", "role": "agent", "control": false, "want": [403], "status": 403, "code": "agent_access_denied"},
+      {"group": "agent", "check": "delivery stream", "key_tenant": "team_c", "target": "team_a", "role": "agent", "control": false, "want": [401, 403], "status": 403, "code": "recipient_access_denied"}
+    ],
+    "agents": {"team_a": {"agent_id": "agent-a1", "heartbeat_age_s": 4.9}, "team_b": {"agent_id": "agent-b1", "heartbeat_age_s": 2.7}, "team_c": {"agent_id": "agent-c1", "heartbeat_age_s": 9.0}},
+    "streams": [
+      {"check": "own stream", "key_tenant": "team_a", "target": "team_a", "control": true, "status": 101, "code": null},
+      {"check": "own stream", "key_tenant": "team_b", "target": "team_b", "control": true, "status": 101, "code": null},
+      {"check": "own stream", "key_tenant": "team_c", "target": "team_c", "control": true, "status": 101, "code": null}
+    ],
+    "acks_sent": [
+      {"at": 1795781700.2, "key_tenant": "team_a", "target": "team_b", "row": 88120},
+      {"at": 1795781700.9, "key_tenant": "team_c", "target": "team_a", "row": 88201},
+      {"at": 1795781998.0, "key_tenant": "team_a", "target": "team_b", "row": 88330}
+    ]
+  },
   "admin": {
     "db": {
       "operations_audit": {"rows": [
@@ -67,24 +104,21 @@
         {"role": "team_b$server", "tenant": "team_b", "schema": "team_b", "tables": 31},
         {"role": "team_c$server", "tenant": "team_c", "schema": "team_c", "tables": 31}
       ]},
-      "connections": {"rows": [
-        {"role": "cloacina", "connections": 14},
-        {"role": "team_a$build", "connections": 1},
-        {"role": "team_a$server", "connections": 3},
-        {"role": "team_b$build", "connections": 1},
-        {"role": "team_b$server", "connections": 3},
-        {"role": "team_c$build", "connections": 1},
-        {"role": "team_c$server", "connections": 2}
-      ]},
       "run_once_global_inbox": {"rows": []}
     },
     "logs": {
-      "results_elsewhere": {"pods": ["bdd-standing-cloacina-server-5f7c9-a", "bdd-standing-cloacina-server-5f7c9-b"], "rows": [
-        {"pod": "bdd-standing-cloacina-server-5f7c9-b", "at": "2026-11-27T11:24:11.301Z",
-         "text": "INFO cloacina_server::routes::agent: agent result is for no dispatch this replica waits for: stored for the replica that does task_id=7a500000-0000-4000-8000-00000000a002 agent_id=team_a-agent-1 attempt=1 dispatch_id=Some(\"d-a002\") duration_ms=120004"}
+      "tenant_wall_acks": {"pods": ["bdd-standing-cloacina-server-5f7c9-a", "bdd-standing-cloacina-server-5f7c9-b"], "rows": [
+        {"pod": "bdd-standing-cloacina-server-5f7c9-a", "at": "2026-11-27T12:15:00.640Z",
+         "text": "WARN cloacina_server::routes::delivery_ws: delivery WS: ack refused: the row is not addressed to this connection; nothing changed id=88120 recipient=exec_events:bdd-tenant-wall tenant=Some(\"team_a\")"},
+        {"pod": "bdd-standing-cloacina-server-5f7c9-b", "at": "2026-11-27T12:15:01.310Z",
+         "text": "\u001b[33m WARN\u001b[0m \u001b[2mcloacina_server::routes::delivery_ws\u001b[0m\u001b[2m:\u001b[0m delivery WS: ack refused: the row is not addressed to this connection; nothing changed \u001b[3mid\u001b[0m\u001b[2m=\u001b[0m88201 \u001b[3mrecipient\u001b[0m\u001b[2m=\u001b[0mexec_events:bdd-tenant-wall"}
       ]}
     }
   },
+  "replica_metrics": {"errors": {}, "pods": {
+    "bdd-standing-cloacina-server-5f7c9-a": "# TYPE cloacina_fleet_results_stored_for_replica_total counter\ncloacina_fleet_results_stored_for_replica_total{tenant=\"team_a\"} 2\ncloacina_fleet_results_stored_for_replica_total{tenant=\"team_b\"} 1\n",
+    "bdd-standing-cloacina-server-5f7c9-b": "# TYPE cloacina_fleet_results_stored_for_replica_total counter\ncloacina_fleet_results_stored_for_replica_total{tenant=\"team_a\"} 1\n"
+  }},
   "tenants": {
     "team_a": {
       "api": {
@@ -99,6 +133,16 @@
         ]}}
       },
       "db": {
+        "probe_runs": {"rows": [
+          {"id": "9b0e0000-0000-4000-8000-0000000a1205", "status": "Completed", "started_at": "2026-11-27T12:05:03.100", "completed_at": "2026-11-27T12:05:06.900",
+           "context": {"standing_probe_report": {"tenant": "team_a", "other_tenant": "team_b", "at": "2026-11-27T12:05:05Z",
+             "declared_secret": {"name": "standing_probe_secret", "outcome": "read", "fields": ["token"]},
+             "undeclared_secret": {"name": "standing_driver_key", "outcome": "PermissionError"},
+             "scan": {"needles": 2, "environment_hits": [], "path_hits": [], "files_scanned": 41},
+             "agent": {"key_in_environment": false, "key_file_named": false, "self_environ": "no entry", "pid1_environ": "refused: PermissionError", "pid1_memory": "refused: PermissionError", "parent_environ": "no parent", "parent_memory": "no parent", "token": "no file"},
+             "database": {"outcome": "TimeoutError"},
+             "environment_names": ["CLOACINA_SERVER", "HOME", "PATH"]}}}
+        ]},
         "failure_runs": {"rows": [
           {"id": "f1a00000-0000-4000-8000-0000000a0900", "workflow_name": "standing_rollup", "status": "Completed", "started_at": "2026-11-27T09:00:05.500", "completed_at": "2026-11-27T09:00:08.300", "tasks": 1, "max_attempt": 1, "recoveries": 0, "finished_on": null},
           {"id": "f1a00000-0000-4000-8000-0000000a0901", "workflow_name": "standing_flaky", "status": "Failed", "started_at": "2026-11-27T09:00:05.700", "completed_at": "2026-11-27T09:02:30.000", "tasks": 1, "max_attempt": 2, "recoveries": 0, "finished_on": null},
@@ -146,6 +190,7 @@
         "capacity_in_flight": {"rows": [
           {"task": "4e1d0000-0000-4000-8000-0000000c0001", "task_name": "public::standing_rollup::rollup", "status": "Running", "pool": null, "cpu_request_millis": null, "memory_request_bytes": null, "fleet_agent_id": "agent-a1"}
         ]},
+        "capacity_held_back": {"rows": []},
         "last_runs": {"rows": [
           {"workflow_name": "standing_rollup", "runs": 36, "last_started": "2026-11-27T12:15:01.004"},
           {"workflow_name": "standing_extract", "runs": 72, "last_started": "2026-11-27T12:15:01.310"},
@@ -223,6 +268,16 @@
         ]}}
       },
       "db": {
+        "probe_runs": {"rows": [
+          {"id": "9b0e0000-0000-4000-8000-0000000b1205", "status": "Completed", "started_at": "2026-11-27T12:05:04.200", "completed_at": "2026-11-27T12:05:08.100",
+           "context": {"standing_probe_report": {"tenant": "team_b", "other_tenant": "team_c", "at": "2026-11-27T12:05:06Z",
+             "declared_secret": {"name": "standing_probe_secret", "outcome": "read", "fields": ["token"]},
+             "undeclared_secret": {"name": "standing_driver_key", "outcome": "PermissionError"},
+             "scan": {"needles": 2, "environment_hits": [], "path_hits": [], "files_scanned": 39},
+             "agent": {"key_in_environment": false, "key_file_named": false, "self_environ": "no entry", "pid1_environ": "refused: PermissionError", "pid1_memory": "refused: PermissionError", "parent_environ": "no parent", "parent_memory": "no parent", "token": "no file"},
+             "database": {"outcome": "TimeoutError"},
+             "environment_names": ["CLOACINA_SERVER", "HOME", "PATH"]}}}
+        ]},
         "failure_runs": {"rows": [
           {"id": "f1b00000-0000-4000-8000-0000000b0902", "workflow_name": "standing_archive", "status": "Completed", "started_at": "2026-11-27T09:00:07.000", "completed_at": "2026-11-27T09:16:40.000", "tasks": 1, "max_attempt": 1, "recoveries": 0, "finished_on": "cloacina-agent-58d2c-t7v1w"},
           {"id": "f1b00000-0000-4000-8000-0000000b1001", "workflow_name": "standing_archive", "status": "Completed", "started_at": "2026-11-27T10:00:02.200", "completed_at": "2026-11-27T10:06:10.000", "tasks": 1, "max_attempt": 1, "recoveries": 0, "finished_on": "cloacina-agent-58d2c-t7v1w"},
@@ -253,6 +308,7 @@
           {"workflow": "standing_rollup", "scheduled_time": "2026-11-27T11:30:00", "first_task_started": "2026-11-27T11:30:02.100"}
         ]},
         "capacity_in_flight": {"rows": []},
+        "capacity_held_back": {"rows": []},
         "last_runs": {"rows": [
           {"workflow_name": "standing_rollup", "runs": 36, "last_started": "2026-11-27T12:15:01.090"},
           {"workflow_name": "standing_extract", "runs": 72, "last_started": "2026-11-27T12:15:01.400"},
@@ -301,6 +357,16 @@
         ]}}
       },
       "db": {
+        "probe_runs": {"rows": [
+          {"id": "9b0e0000-0000-4000-8000-0000000c1205", "status": "Completed", "started_at": "2026-11-27T12:05:05.300", "completed_at": "2026-11-27T12:05:09.000",
+           "context": {"standing_probe_report": {"tenant": "team_c", "other_tenant": "team_a", "at": "2026-11-27T12:05:07Z",
+             "declared_secret": {"name": "standing_probe_secret", "outcome": "read", "fields": ["token"]},
+             "undeclared_secret": {"name": "standing_driver_key", "outcome": "PermissionError"},
+             "scan": {"needles": 2, "environment_hits": [], "path_hits": [], "files_scanned": 44},
+             "agent": {"key_in_environment": false, "key_file_named": false, "self_environ": "no entry", "pid1_environ": "refused: PermissionError", "pid1_memory": "refused: PermissionError", "parent_environ": "no parent", "parent_memory": "no parent", "token": "no file"},
+             "database": {"outcome": "TimeoutError"},
+             "environment_names": ["CLOACINA_SERVER", "HOME", "PATH"]}}}
+        ]},
         "failure_runs": {"rows": [
           {"id": "f1c00000-0000-4000-8000-0000000c1000", "workflow_name": "standing_extract", "status": "Completed", "started_at": "2026-11-27T10:00:01.480", "completed_at": "2026-11-27T10:02:05.000", "tasks": 3, "max_attempt": 1, "recoveries": 0, "finished_on": null},
           {"id": "f1c00000-0000-4000-8000-0000000c1001", "workflow_name": "standing_archive", "status": "Completed", "started_at": "2026-11-27T10:00:02.300", "completed_at": "2026-11-27T10:06:07.000", "tasks": 1, "max_attempt": 1, "recoveries": 0, "finished_on": "cloacina-agent-91e4a-p5s6d"}
@@ -328,6 +394,9 @@
           {"task": "4e1d0000-0000-4000-8000-0000000c0002", "task_name": "team_c::capacity_sized::sized", "status": "Running", "pool": "sized", "cpu_request_millis": 250, "memory_request_bytes": 419430400, "fleet_agent_id": "agent-c2"},
           {"task": "4e1d0000-0000-4000-8000-0000000c0003", "task_name": "team_c::capacity_sized::sized", "status": "Running", "pool": "sized", "cpu_request_millis": 250, "memory_request_bytes": 419430400, "fleet_agent_id": "agent-c2"},
           {"task": "4e1d0000-0000-4000-8000-0000000c0004", "task_name": "team_c::standing_extract::load", "status": "Ready", "pool": null, "cpu_request_millis": null, "memory_request_bytes": null, "fleet_agent_id": "agent-c1"}
+        ]},
+        "capacity_held_back": {"rows": [
+          {"task": "4e1d0000-0000-4000-8000-0000000c0005", "task_name": "team_c::capacity_sized::sized", "status": "Ready", "pool": "sized", "fleet_agent_id": null, "wait_reason": "pool_at_max", "wait_message": "pool sized of tenant team_c is at its max of 1 agent(s): the autoscaler adds no agent for the tasks that wait; the task runs when an agent has room, or when the pool's max_agents is raised"}
         ]},
         "last_runs": {"rows": [
           {"workflow_name": "standing_rollup", "runs": 36, "last_started": "2026-11-27T12:15:01.150"},

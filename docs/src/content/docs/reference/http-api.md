@@ -1116,7 +1116,8 @@ response has the shape of `/pause`, with `status: "resumed"` and
 ### Package versions
 
 A package keeps each version that a client uploaded. Each row has a build
-state (`pending`, `building`, `success`, `failed`) and a `superseded` flag:
+state (`pending`, `building`, `success`, `failed`, `skipped`) and a
+`superseded` flag:
 
 | `superseded` | `build_status` | State | Meaning |
 |---|---|---|---|
@@ -1124,7 +1125,13 @@ state (`pending`, `building`, `success`, `failed`) and a `superseded` flag:
 | `false` | `pending`, `building` | candidate | Waits for its build. The active version is not touched. |
 | `false` | `failed` | failed | The build failed. The active version is not touched. |
 | `true` | `success` | superseded | Was active. Can be made active again. |
-| `true` | other | abandoned | A candidate that a newer upload or an activation replaced. |
+| `true` | `skipped` | skipped | A newer upload or an activation replaced it before it was built, or while it was building. It is never built or made active again. `build_error` names the version that replaced it. |
+| `true` | other | abandoned | A candidate that a newer upload or an activation replaced, after its build failed. |
+
+`build_status` is a string, and a later release can add a value. A client
+shows a value that it does not know as it is. An older server left some
+superseded rows `pending`. The upgrade changes these rows to `skipped`. Their
+reason does not name the newer version.
 
 An execution runs all its tasks on the version that it started with. With the
 agent fleet, the dispatch of the first task pins the active version for the
@@ -1177,7 +1184,7 @@ its metadata document from its stored build. Otherwise the field is absent.
 Make an earlier built version the active version. There is no rebuild. The
 next reconcile pass puts the stored build back in service. The version that
 was active becomes superseded. A candidate that waits for a build becomes
-abandoned. The package keeps its paused flag.
+`skipped`. The package keeps its paused flag.
 
 Executions that run now stay on the version that they started with. The call
 is idempotent for the active version. This route needs `packages.publish`
@@ -1526,6 +1533,69 @@ Get execution status.
 | `400` | `{"error": "invalid execution ID"}` | `exec_id` is not a valid UUID |
 | `404` | `{"error": "<detail>", "code": "execution_not_found"}` | Execution not found |
 
+### POST /v1/tenants/{tenant_id}/executions/{exec_id}/cancel
+
+Cancel an execution (CLOACINA-T-1166). This route needs `workflows.run`
+(role `write` or `admin` in the tenant). It has no request body.
+
+In one transaction, the server changes an execution that is `Pending`,
+`Running` or `Paused` to `Cancelled`. It also changes each task of the
+execution that has not ended (`NotStarted`, `Ready`, `Running`) to
+`Cancelled`:
+
+- A task that waits does not start.
+- For a task that runs on an agent, the server stops its wait for the
+  result at once. It tells the agent to stop the task. A later report of the agent
+  changes nothing.
+- A task that runs in the process of the server (a server with no agent
+  fleet) runs to its end. Its result changes nothing: the task and the
+  execution stay `Cancelled`.
+
+The event log of the execution gets `workflow_cancelled`. If run-finished
+notices are on for cancelled executions, the alert webhook gets one.
+
+The server does not change an execution that has ended (`Completed`,
+`Failed` or `Cancelled`). The answer is `200`, with `cancelled: false` and the
+status of the execution.
+
+**Path parameters:**
+
+| Parameter | Type | Description |
+|---|---|---|
+| `tenant_id` | string | Tenant identifier |
+| `exec_id` | UUID | Execution identifier |
+
+**Response:** `200 OK`
+
+```json
+{
+  "tenant_id": "tenant_acme",
+  "execution_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+  "status": "Cancelled",
+  "cancelled": true,
+  "tasks_cancelled": 3,
+  "agents_told": 1
+}
+```
+
+| Field | Description |
+|---|---|
+| `status` | The status of the execution after the call |
+| `cancelled` | `true` when this call cancelled the execution; `false` when it had ended |
+| `tasks_cancelled` | How many tasks this call changed to `Cancelled` |
+| `agents_told` | How many of them ran on an agent that the server told to stop |
+
+The audit record gets `execution.cancel`, with the execution ID as target.
+
+**Errors:**
+
+| Status | Body | Cause |
+|---|---|---|
+| `400` | `{"error": "invalid execution ID"}` | `exec_id` is not a valid UUID |
+| `403` | `{"code": "insufficient_role", ...}` | The key cannot run workflows (`read`) |
+| `403` | `{"code": "tenant_access_denied", ...}` | The key is of another tenant |
+| `404` | `{"code": "execution_not_found", ...}` | No run of this tenant has the id |
+
 ### GET /v1/tenants/{tenant_id}/executions/{exec_id}/events
 
 Get the event log of one execution. `task_name` is the local name of the task
@@ -1583,6 +1653,11 @@ execution, task by task. This route needs `executions.read` in the tenant.
 `completed_at`, `attempt`, `max_attempts`, `created_at`, `updated_at` and
 `context_size_bytes`, and the fields below.
 
+`status` is one of `NotStarted`, `Ready`, `Running`, `Completed`, `Failed`,
+`Skipped` and `Cancelled`. `Cancelled` means that a client cancelled the
+execution before the task ended. The set can grow: a client shows a status
+that it does not know as it is.
+
 - `last_error`: the message of the failure of the last attempt.
 - `error_details`: the traceback of a failed Python task, or the reason of a skipped or abandoned task. It is `null` when there is none.
 - `log_url`: the URL of the logs of the attempt in your log stack. It is `null` unless the server has `--task-log-url-template`. See [Find a Task's Logs](../../how-to/service/find-a-tasks-logs/).
@@ -1610,6 +1685,7 @@ shows a code that it does not know with its message.
 | `agent_refused` | the agent it was sent to refused it: full or shutting down |
 | `artifact_fetch` | the agent could not fetch the package artifact |
 | `dispatch_retry` | the server could not read the tasks in flight or write the placement |
+| `secret_keys` | its run binds a secret, and the agent it was placed on has no one-time key left; the agent adds keys at its next heartbeat |
 | `pool_at_max` | its pool is at its `max_agents`, and the autoscaler adds no agent for the work that waits; the message names the pool and the max |
 | `tenant_agent_limit` | its tenant is at its agent limit, and the autoscaler adds no agent to the pool `default`; the message names the limit |
 
@@ -2457,8 +2533,8 @@ For the limit and provision routes that set how many agents a tenant runs, see
 | Method | Path | Purpose |
 |--------|------|---------|
 | `POST` | `/v1/agent/register` | An agent announces itself and its advertised heartbeat interval (plus a pool of one-time ephemeral secret keys). |
-| `POST` | `/v1/agent/heartbeat` | Liveness heartbeat; missing heartbeats let the sweeper evict the agent and reassign its in-flight work. |
-| `POST` | `/v1/agent/keys` | An agent replenishes its one-time ephemeral secret-key pool (used for HPKE-wrapped secret delivery, CLOACI-T-0861). |
+| `POST` | `/v1/agent/heartbeat` | Liveness heartbeat; missing heartbeats let the sweeper evict the agent and reassign its in-flight work. The answer's `replenish_keys` is how many one-time keys the agent's pool lacks, the same on every replica. |
+| `POST` | `/v1/agent/keys` | An agent replenishes its one-time ephemeral secret-key pool (used for HPKE-wrapped secret delivery, CLOACI-T-0861). The pool is one table that every replica reads. |
 | `POST` | `/v1/agent/result` | An agent returns the outcome of a dispatched unit of work. |
 | `POST` | `/v1/agent/undecodable` | An agent says that it cannot decode a pushed work packet, by the packet's delivery row id. The dispatch of that packet fails at once. |
 | `GET`  | `/v1/agent/artifact/{digest}` | An agent fetches a content-addressed package artifact by digest. |

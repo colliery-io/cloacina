@@ -223,15 +223,8 @@ def s2_schedule(world):
     count = _execution_count(world, TEAM_A, REPORT_WORKFLOW, key=key)
     world.note(f"after the publish and the build, with no other call for the tenant: "
                f"{listed} schedule(s) listed, {count} execution(s) in 90s (schedule fired: {fired})")
-    if not fired:
-        # Record what it takes to start it; the expectation above still failed.
-        first = world.wake_tenant(TEAM_A, REPORT_WORKFLOW, key=key)
-        after = _wait_schedule_fires(world, TEAM_A, REPORT_WORKFLOW, key=key, timeout_s=60)
-        world.note(f"then one `execute` call for the tenant answered {first}; after it "
-                   f"{len(world.schedules(TEAM_A, REPORT_WORKFLOW, key=key))} schedule(s) listed, "
-                   f"schedule fired within 60s: {after}")
     assert fired, ("the report job's schedule did not start after the publish: no execution "
-                   "within 90s until another call made the server start the tenant's runner")
+                   "within 90s, with no other call for the tenant")
 
 
 @steps.then("the report job still runs on its schedule")
@@ -256,11 +249,7 @@ def s2_norestart(world):
 def s3_v1(world):
     row = world.ensure_version(TEAM_A, REPORT_PKG, REPORT_FIXTURE, "0.1.0", key=world.keys[TEAM_A])
     world.scratch["v1_hash"] = row.get("content_hash")
-    # "In service" includes a running schedule. The server starts a tenant's
-    # schedules only after a first call for the tenant (scenario 2 records
-    # that), so make that call here.
-    if not world.schedules(TEAM_A, REPORT_WORKFLOW, key=world.keys[TEAM_A]):
-        world.wake_tenant(TEAM_A, REPORT_WORKFLOW, key=world.keys[TEAM_A])
+    # "In service" includes a running schedule.
     assert _wait_schedule_fires(world, TEAM_A, REPORT_WORKFLOW, key=world.keys[TEAM_A]), (
         "the report job 0.1.0 does not run on its schedule, so there is nothing to keep in service")
 
