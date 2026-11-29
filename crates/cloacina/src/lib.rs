@@ -552,6 +552,11 @@ pub use inventory;
 // macros route JSON handling through `cloacina::serde_json` so umbrella users
 // don't need a direct serde_json dep.
 pub use serde_json;
+// Re-export `tracing` for the same reason (CLOACINA-T-1228): a stream
+// accumulator with state logs through `cloacina::tracing` when its saved
+// state cannot be loaded.
+#[doc(hidden)]
+pub use tracing;
 pub mod security;
 pub mod task;
 pub mod task_logs;

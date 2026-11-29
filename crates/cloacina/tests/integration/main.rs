@@ -50,6 +50,7 @@ pub mod registry_workflow_registry_tests;
 pub mod runner_configurable_registry_tests;
 pub mod scheduler;
 pub mod signing;
+pub mod stream_accumulator_state;
 pub mod task;
 pub mod unified_workflow;
 pub mod workflow;
