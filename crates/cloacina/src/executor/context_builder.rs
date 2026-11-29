@@ -229,19 +229,18 @@ impl TaskContextBuilder {
         // CLOACINA-T-1081: the secret bindings are the caller's, from the
         // run's first context. A task's output cannot change which stored
         // secret a later task gets.
-        if context.get(SECRET_REFS_KEY).is_some() {
-            let bindings = self
-                .initial_context(claimed_task)
-                .await
-                .and_then(|initial| initial.get(SECRET_REFS_KEY).cloned());
-            match bindings {
-                Some(value) => {
-                    let _ = context.update(SECRET_REFS_KEY, value);
-                }
-                None => {
-                    let _ = context.remove(SECRET_REFS_KEY);
-                }
-            }
+        //
+        // CLOACINA-T-1171: and every task of the run gets them, whatever its
+        // dependencies left: a failed dependency saves no context (the
+        // scheduler still runs the next task), and a task may return a new
+        // context without the bindings.
+        let bindings = self
+            .initial_context(claimed_task)
+            .await
+            .and_then(|initial| initial.get(SECRET_REFS_KEY).cloned());
+        let _ = context.remove(SECRET_REFS_KEY);
+        if let Some(value) = bindings {
+            let _ = context.insert(SECRET_REFS_KEY, value);
         }
         self.finish(claimed_task, context).await
     }

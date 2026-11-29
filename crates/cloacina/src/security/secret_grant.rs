@@ -650,6 +650,84 @@ mod declared_tests {
         ));
     }
 
+    /// CLOACINA-T-1171: the second task of a run gets the run's bindings when
+    /// the first task left no output (it failed, and the scheduler runs the
+    /// next task after a failed one) or an output without them.
+    #[tokio::test]
+    async fn the_second_task_gets_the_bindings_of_the_run_whatever_the_first_left() {
+        let (dal, resolver) = tenant().await;
+        let first_run = run(&dal, &[("db", "a_secret")]).await;
+        let second_run = run(&dal, &[("db", "a_secret")]).await;
+
+        // The first task failed: it saved no context.
+        let failed = ns("pkg_a", "plan");
+        task(&dal, first_run, &failed).await;
+        let second = task(&dal, first_run, &ns("pkg_a", "act")).await;
+        let ctx = build(&dal, &resolver, &second, &[failed]).await;
+        assert_eq!(
+            ctx.get(SECRET_REFS_KEY),
+            Some(&serde_json::json!({ "db": "a_secret" })),
+            "the bindings of the run, after a failed first task"
+        );
+        assert_eq!(ctx.secret("db").await.unwrap()["token"], "value-a");
+
+        // The first task returned a new context, without the bindings.
+        let upstream = ns("pkg_a", "plan");
+        let up = task(&dal, second_run, &upstream).await;
+        let mut output = Context::<serde_json::Value>::new();
+        output
+            .insert("plan", serde_json::json!({"slot": 3}))
+            .unwrap();
+        let context_id = dal.context().create(&output).await.unwrap();
+        dal.task_execution_metadata()
+            .create(NewTaskExecutionMetadata {
+                task_execution_id: up.task_execution_id,
+                workflow_execution_id: second_run,
+                task_name: upstream.to_string(),
+                context_id,
+                context_size_bytes: None,
+            })
+            .await
+            .unwrap();
+        let second = task(&dal, second_run, &ns("pkg_a", "act")).await;
+        let ctx = build(&dal, &resolver, &second, &[upstream]).await;
+        assert_eq!(
+            ctx.get(SECRET_REFS_KEY),
+            Some(&serde_json::json!({ "db": "a_secret" })),
+            "the bindings of the run, after an output without them"
+        );
+        assert_eq!(ctx.get("plan"), Some(&serde_json::json!({"slot": 3})));
+        assert_eq!(ctx.secret("db").await.unwrap()["token"], "value-a");
+    }
+
+    /// A run that binds nothing gives a later task no bindings, even when an
+    /// upstream output carries some.
+    #[tokio::test]
+    async fn a_run_with_no_bindings_gives_a_later_task_none() {
+        let (dal, resolver) = tenant().await;
+        let run = run(&dal, &[]).await;
+        let upstream = ns("pkg_a", "plan");
+        let up = task(&dal, run, &upstream).await;
+        let mut output = Context::<serde_json::Value>::new();
+        output
+            .insert(SECRET_REFS_KEY, serde_json::json!({ "db": "a_secret" }))
+            .unwrap();
+        let context_id = dal.context().create(&output).await.unwrap();
+        dal.task_execution_metadata()
+            .create(NewTaskExecutionMetadata {
+                task_execution_id: up.task_execution_id,
+                workflow_execution_id: run,
+                task_name: upstream.to_string(),
+                context_id,
+                context_size_bytes: None,
+            })
+            .await
+            .unwrap();
+        let second = task(&dal, run, &ns("pkg_a", "act")).await;
+        let ctx = build(&dal, &resolver, &second, &[upstream]).await;
+        assert_eq!(ctx.get(SECRET_REFS_KEY), None);
+    }
+
     /// A package with no stored document, one that declares nothing, and a
     /// task of a package that is not stored all read no secret.
     #[tokio::test]
