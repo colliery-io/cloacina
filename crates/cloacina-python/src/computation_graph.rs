@@ -1743,6 +1743,7 @@ mod tests {
     /// as a `state` accumulator carrying the requested capacity (both on the
     /// struct field and mirrored into config).
     #[test]
+    #[serial_test::serial]
     fn test_state_accumulator_decorator_registers_state_with_capacity() {
         Python::initialize();
         Python::attach(|py| {
@@ -1900,6 +1901,7 @@ mod tests {
     /// Accumulator declarations are scoped too: a tenant's
     /// `get_registered_accumulators()` must not include another tenant's.
     #[test]
+    #[serial_test::serial]
     fn test_cloaci_t_0921_accumulator_registry_scoped_by_tenant() {
         Python::initialize();
         Python::attach(|py| {
@@ -1946,5 +1948,102 @@ mod tests {
 
             let _ = drain_accumulators();
         });
+    }
+
+    /// CLOACINA-T-1175: `ACCUMULATOR_REGISTRY` is process-wide and a drain
+    /// empties every scope. Each lib test that registers, drains or reads it
+    /// must be `#[serial]`, or a test running beside it can empty the
+    /// registry between a registration and its read.
+    #[test]
+    #[serial_test::serial]
+    fn test_accumulator_registry_tests_are_serial() {
+        fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    rust_files(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        fn touches_registry(line: &str) -> bool {
+            let line = line.trim();
+            [
+                "drain_accumulators(",
+                "register_accumulator(",
+                "registered_accumulators(",
+                "_accumulator_decorator(",
+            ]
+            .iter()
+            .any(|needle| line.contains(needle))
+                || (line.starts_with('@') && line.contains("_accumulator"))
+        }
+        fn is_fn_line(line: &str) -> bool {
+            let line = line.trim_start();
+            line.starts_with("fn ") || line.starts_with("async fn ")
+        }
+
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        files.sort();
+
+        let mut offenders = Vec::new();
+        for file in &files {
+            let text = std::fs::read_to_string(file).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            let mut i = 0;
+            while i < lines.len() {
+                let attr = lines[i].trim();
+                if attr != "#[test]" && !attr.starts_with("#[tokio::test") {
+                    i += 1;
+                    continue;
+                }
+                // The attribute block: the lines before and after `#[test]`
+                // up to the `fn` line.
+                let mut start = i;
+                while start > 0 && lines[start - 1].trim().starts_with("#[") {
+                    start -= 1;
+                }
+                let mut fn_line = i;
+                while fn_line < lines.len() && !is_fn_line(lines[fn_line]) {
+                    fn_line += 1;
+                }
+                if fn_line == lines.len() {
+                    break;
+                }
+                let serial = lines[start..fn_line]
+                    .iter()
+                    .any(|l| l.trim().starts_with("#[") && l.contains("serial"));
+                // The body ends at the closing brace on the `fn` line's indent.
+                let indent: String = lines[fn_line]
+                    .chars()
+                    .take_while(|c| c.is_whitespace())
+                    .collect();
+                let close = format!("{indent}}}");
+                let mut end = fn_line + 1;
+                while end < lines.len() && lines[end] != close {
+                    end += 1;
+                }
+                let body = &lines[fn_line..end.min(lines.len())];
+                if !serial && body.iter().any(|l| touches_registry(l)) {
+                    let name = lines[fn_line]
+                        .trim_start()
+                        .trim_start_matches("async ")
+                        .trim_start_matches("fn ")
+                        .split('(')
+                        .next()
+                        .unwrap_or_default();
+                    let rel = file.strip_prefix(&src).unwrap_or(file);
+                    offenders.push(format!("{}: {}", rel.display(), name));
+                }
+                i = end + 1;
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "tests that use the shared accumulator registry without #[serial]: {offenders:?}"
+        );
     }
 }
