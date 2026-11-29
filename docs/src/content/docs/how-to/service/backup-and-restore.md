@@ -1,72 +1,87 @@
 ---
 title: "Back Up and Restore"
-description: "Back up and restore the Cloacina database — PostgreSQL (per-tenant or full) and SQLite."
+description: "Back up and restore the Cloacina database: PostgreSQL (one tenant or the full database) and SQLite."
 sidebar:
   order: 35
 ---
 
-Cloacina has no built-in backup command — it stores all state in your database, so
-you back up and restore with the standard tooling for that backend. This guide
-gives the concrete commands for both.
+Cloacina has no backup command. It keeps its state in the database, so you
+use the tools of that database to back up and restore. This page gives the
+commands for PostgreSQL and for SQLite.
 
 :::caution[Warning]
-Take backups against a quiescent or point-in-time-consistent source, and test a
-restore before you rely on it. Include the bootstrap/admin key material in your
-secret backups separately — it lives in `~/.cloacina/`, not the database.
+Back up from a source that is idle, or from a consistent point in time. Test a
+restore before you trust a backup. Some secrets are not in the database: the
+bootstrap key file (`bootstrap-key` in the server's home folder) and the key
+encryption key in `CLOACINA_SECRET_KEK`. Keep a copy of each in your secret
+store. Without the same `CLOACINA_SECRET_KEK`, the server cannot read the
+stored secrets of a restored database.
 :::
 
 ## PostgreSQL
 
-### Full database
+### Back up and restore the full database
 
-```bash
-# Back up everything (all tenant schemas)
-pg_dump -h "$PGHOST" -d cloacina -Fc -f cloacina.dump
+1. Back up all schemas:
 
-# Restore into a fresh database
-pg_restore -h "$PGHOST" -d cloacina --clean --if-exists cloacina.dump
-```
+   ```bash
+   pg_dump -h "$PGHOST" -d cloacina -Fc -f cloacina.dump
+   ```
 
-### A single tenant
+2. To restore, load the dump into the database:
 
-Each tenant is an isolated PostgreSQL **schema**, so you can back up and restore one
-tenant independently:
+   ```bash
+   pg_restore -h "$PGHOST" -d cloacina --clean --if-exists cloacina.dump
+   ```
 
-```bash
-# Back up one tenant's schema
-pg_dump -h "$PGHOST" -d cloacina --schema=tenant_acme -f tenant_acme.sql
+### Back up and restore one tenant
 
-# Restore that tenant
-psql -h "$PGHOST" -d cloacina -f tenant_acme.sql
-```
+Each tenant is a PostgreSQL schema with the name of the tenant. You can back
+up and restore one tenant alone. The examples use the tenant `acme`.
+
+1. Back up the schema of the tenant:
+
+   ```bash
+   pg_dump -h "$PGHOST" -d cloacina --schema=acme -f acme.sql
+   ```
+
+2. To restore, load the file:
+
+   ```bash
+   psql -h "$PGHOST" -d cloacina -f acme.sql
+   ```
 
 See [Multi-Tenancy](../../../explanation/service/multi-tenancy/) for how
 schemas map to tenants.
 
 ## SQLite
 
-SQLite stores everything in a single file. Use the `sqlite3` online-backup command
-(safe while the server is running) rather than copying the file underneath a live
-process:
+The daemon (`cloacinactl daemon`) and an embedded runner keep all state in one
+SQLite file. Do not copy the file while a process writes to it. Use the online
+backup of `sqlite3`, which is safe while the process runs.
 
-```bash
-# Consistent online backup
-sqlite3 /var/lib/cloacina/cloacina.db ".backup '/backups/cloacina-$(date +%F).db'"
+1. Make the backup with one of these two commands:
 
-# Equivalent using VACUUM INTO
-sqlite3 /var/lib/cloacina/cloacina.db "VACUUM INTO '/backups/cloacina.db'"
-```
+   ```bash
+   sqlite3 /var/lib/cloacina/cloacina.db ".backup '/backups/cloacina-$(date +%F).db'"
+   ```
 
-To restore, stop the server, put the backup file back in place, and start it again:
+   ```bash
+   sqlite3 /var/lib/cloacina/cloacina.db "VACUUM INTO '/backups/cloacina.db'"
+   ```
 
-```bash
-# (server stopped)
-cp /backups/cloacina-2026-06-15.db /var/lib/cloacina/cloacina.db
-# (start the server — it re-runs migrations on connect if needed)
-```
+2. To restore, stop the process.
+3. Copy the backup file into place:
+
+   ```bash
+   cp /backups/cloacina-2026-06-15.db /var/lib/cloacina/cloacina.db
+   ```
+
+4. Start the process. At start it runs the migrations that the file does not
+   have.
 
 ## See also
 
-- [Multi-Tenant Recovery](../multi-tenant-recovery/) — recovering interrupted work after a failure.
-- [Production Deployment](../production-deployment/) — where backups fit in the production checklist.
-- [Database Backends](../../../explanation/service/database-backends/) — PostgreSQL vs SQLite trade-offs.
+- [Multi-Tenant Recovery](../multi-tenant-recovery/): recover interrupted work after a failure.
+- [Production Deployment](../production-deployment/): where backups fit in the production checklist.
+- [Database Backends](../../../explanation/service/database-backends/): PostgreSQL and SQLite compared.
