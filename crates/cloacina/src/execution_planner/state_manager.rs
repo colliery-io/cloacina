@@ -351,3 +351,261 @@ impl<'a> StateManager<'a> {
         }
     }
 }
+
+/// CLOACINA-T-1146: readiness uses the edges of the version an execution is
+/// pinned to, not those of the workflow loaded now.
+#[cfg(all(test, feature = "sqlite"))]
+mod pinned_edge_tests {
+    use super::*;
+    use crate::database::Database;
+    use crate::database::universal_types::UniversalUuid;
+    use crate::models::task_execution::NewTaskExecution;
+    use crate::models::workflow_execution::NewWorkflowExecution;
+    use crate::task::TaskNamespace;
+    use crate::{Context, Task, TaskError};
+    use async_trait::async_trait;
+
+    const PACKAGE: &str = "edges_pkg";
+    const WORKFLOW: &str = "edges_wf";
+
+    fn ns(task: &str) -> TaskNamespace {
+        TaskNamespace::new("public", PACKAGE, WORKFLOW, task)
+    }
+
+    struct EdgeTask {
+        id: String,
+        deps: Vec<TaskNamespace>,
+    }
+
+    #[async_trait]
+    impl Task for EdgeTask {
+        async fn execute(
+            &self,
+            context: Context<serde_json::Value>,
+        ) -> Result<Context<serde_json::Value>, TaskError> {
+            Ok(context)
+        }
+        fn id(&self) -> &str {
+            &self.id
+        }
+        fn dependencies(&self) -> &[TaskNamespace] {
+            &self.deps
+        }
+    }
+
+    /// A built row of the package at `version` whose stored task list is
+    /// `tasks` (local id, local ids it depends on). The rows made before it
+    /// are superseded: it is the active version.
+    async fn built_row(dal: &DAL, version: &str, tasks: &[(&str, &[&str])]) -> uuid::Uuid {
+        use crate::database::schema::unified::workflow_packages;
+        use crate::database::universal_types::UniversalBool;
+        use diesel::prelude::*;
+        crate::interact_on_backend!(dal, |conn| {
+            diesel::update(workflow_packages::table)
+                .set(workflow_packages::superseded.eq(UniversalBool(true)))
+                .execute(conn)
+        })
+        .unwrap();
+        let tasks: Vec<serde_json::Value> = tasks
+            .iter()
+            .enumerate()
+            .map(|(i, (id, deps))| {
+                serde_json::json!({
+                    "index": i,
+                    "local_id": id,
+                    "namespaced_id_template": format!("{{tenant}}::{PACKAGE}::{WORKFLOW}::{id}"),
+                    "dependencies": deps,
+                    "description": "",
+                    "source_location": "",
+                })
+            })
+            .collect();
+        let metadata = serde_json::from_value(serde_json::json!({
+            "package_name": PACKAGE,
+            "workflow_name": WORKFLOW,
+            "version": version,
+            "description": null,
+            "author": null,
+            "tasks": tasks,
+            "graph_data": null,
+            "architecture": "any",
+            "symbols": [],
+        }))
+        .unwrap();
+        let id = dal
+            .workflow_packages()
+            .store_package_metadata(
+                &uuid::Uuid::new_v4().to_string(),
+                &metadata,
+                crate::models::workflow_packages::StorageType::Database,
+                None,
+            )
+            .await
+            .unwrap();
+        let pid = UniversalUuid(id);
+        crate::interact_on_backend!(dal, |conn| {
+            diesel::update(workflow_packages::table.find(pid))
+                .set(workflow_packages::build_status.eq("success"))
+                .execute(conn)
+        })
+        .unwrap();
+        id
+    }
+
+    /// A runtime that holds the workflow of the loaded version: `tasks` with
+    /// their edges, each recorded as loaded from row `loaded_row`.
+    fn loaded(tasks: &[(&str, &[&str])], loaded_row: uuid::Uuid) -> Arc<Runtime> {
+        let runtime = Arc::new(Runtime::empty());
+        let mut workflow = crate::workflow::Workflow::new(WORKFLOW);
+        workflow.set_package(PACKAGE);
+        for (id, deps) in tasks {
+            workflow
+                .add_task(Arc::new(EdgeTask {
+                    id: id.to_string(),
+                    deps: deps.iter().map(|d| ns(d)).collect(),
+                }))
+                .unwrap();
+            runtime.set_task_version(
+                ns(id),
+                crate::runtime::LoadedTaskVersion {
+                    package_id: loaded_row,
+                    version: "2.0.0".to_string(),
+                },
+            );
+        }
+        runtime.register_workflow(WORKFLOW.to_string(), move || workflow.clone());
+        runtime
+    }
+
+    async fn dal() -> DAL {
+        let url = format!(
+            "file:pinned_edges_{}?mode=memory&cache=shared",
+            uuid::Uuid::new_v4()
+        );
+        let db = Database::new(&url, "", 5);
+        db.run_migrations().await.expect("migrations");
+        DAL::new(db)
+    }
+
+    /// An execution with a row of each `(task, status)`.
+    async fn execution(
+        dal: &DAL,
+        rows: &[(&str, &str)],
+    ) -> (WorkflowExecutionRecord, HashMap<String, TaskExecution>) {
+        let run = dal
+            .workflow_execution()
+            .create(NewWorkflowExecution {
+                workflow_name: WORKFLOW.into(),
+                workflow_version: "1.0.0".into(),
+                status: "Running".into(),
+                context_id: None,
+            })
+            .await
+            .unwrap();
+        let mut out = HashMap::new();
+        for (task, status) in rows {
+            let row = dal
+                .task_execution()
+                .create(NewTaskExecution {
+                    workflow_execution_id: run.id,
+                    task_name: ns(task).to_string(),
+                    status: status.to_string(),
+                    attempt: 1,
+                    max_attempts: 1,
+                    trigger_rules: r#"{"type":"Always"}"#.into(),
+                    task_configuration: "{}".into(),
+                })
+                .await
+                .unwrap();
+            out.insert(task.to_string(), row);
+        }
+        (run, out)
+    }
+
+    async fn readiness_pass(
+        dal: &DAL,
+        runtime: Arc<Runtime>,
+        run: &WorkflowExecutionRecord,
+        rows: &HashMap<String, TaskExecution>,
+        pending: &str,
+    ) -> String {
+        let statuses: HashMap<String, String> = rows
+            .values()
+            .map(|r| (r.task_name.clone(), r.status.clone()))
+            .collect();
+        let manager = StateManager::new(dal, runtime);
+        manager
+            .update_workflow_task_readiness(run, &[rows[pending].clone()], &statuses)
+            .await
+            .unwrap();
+        dal.task_execution()
+            .get_by_id(rows[pending].id)
+            .await
+            .unwrap()
+            .status
+    }
+
+    /// Version 1.0.0 has `load` depend on `extract`; version 2.0.0, loaded
+    /// now, drops the edge. An execution pinned to 1.0.0 keeps `load`
+    /// waiting while `extract` runs.
+    #[tokio::test]
+    async fn a_version_that_removes_an_edge_does_not_make_a_task_ready_early() {
+        let dal = dal().await;
+        let v1 = built_row(&dal, "1.0.0", &[("extract", &[]), ("load", &["extract"])]).await;
+        let v2 = built_row(&dal, "2.0.0", &[("extract", &[]), ("load", &[])]).await;
+        let runtime = loaded(&[("extract", &[]), ("load", &[])], v2);
+        let (run, rows) = execution(&dal, &[("extract", "Running"), ("load", "NotStarted")]).await;
+        dal.workflow_packages()
+            .pin_execution_to_version(run.id, PACKAGE, UniversalUuid(v1), "1.0.0")
+            .await
+            .unwrap();
+
+        let status = readiness_pass(&dal, runtime, &run, &rows, "load").await;
+        assert_eq!(
+            status, "NotStarted",
+            "`load` depends on `extract` in the pinned version 1.0.0, which still runs"
+        );
+    }
+
+    /// Version 2.0.0, loaded now, adds a task `audit` and has `load` depend
+    /// on it. An execution pinned to 1.0.0 has no row for `audit`: `load`
+    /// is ready once `extract`, its one dependency in 1.0.0, ends.
+    #[tokio::test]
+    async fn a_version_that_adds_an_edge_does_not_leave_a_task_waiting_for_a_missing_row() {
+        let dal = dal().await;
+        let v1 = built_row(&dal, "1.0.0", &[("extract", &[]), ("load", &["extract"])]).await;
+        let v2 = built_row(
+            &dal,
+            "2.0.0",
+            &[("extract", &[]), ("audit", &[]), ("load", &["extract", "audit"])],
+        )
+        .await;
+        let runtime = loaded(
+            &[("extract", &[]), ("audit", &[]), ("load", &["extract", "audit"])],
+            v2,
+        );
+        let (run, rows) = execution(&dal, &[("extract", "Completed"), ("load", "NotStarted")]).await;
+        dal.workflow_packages()
+            .pin_execution_to_version(run.id, PACKAGE, UniversalUuid(v1), "1.0.0")
+            .await
+            .unwrap();
+
+        let status = readiness_pass(&dal, runtime, &run, &rows, "load").await;
+        assert_eq!(
+            status, "Ready",
+            "`load` has no `audit` in the pinned version 1.0.0"
+        );
+    }
+
+    /// An execution with no pin yet uses the edges of the loaded workflow.
+    #[tokio::test]
+    async fn an_execution_with_no_pin_uses_the_loaded_edges() {
+        let dal = dal().await;
+        let v2 = built_row(&dal, "2.0.0", &[("extract", &[]), ("load", &[])]).await;
+        let runtime = loaded(&[("extract", &[]), ("load", &[])], v2);
+        let (run, rows) = execution(&dal, &[("extract", "Running"), ("load", "NotStarted")]).await;
+
+        let status = readiness_pass(&dal, runtime, &run, &rows, "load").await;
+        assert_eq!(status, "Ready");
+    }
+}

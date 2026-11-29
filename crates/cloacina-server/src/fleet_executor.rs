@@ -3637,6 +3637,207 @@ mod tests {
             );
         }
 
+        // ── CLOACINA-T-1146: retry policy, time limit and placement ─────────
+
+        /// The execution's version (1.0.0) gives `long_task` three attempts,
+        /// a 600 s limit, the pool `large` and the inline mark. Version 2.0.0
+        /// is active, and the loaded `long_task` has one attempt, no limit of
+        /// its own and no placement. The dispatch follows version 1.0.0: the
+        /// packet goes to the agent of pool `large` with 600 s and the inline
+        /// mark, and a failure leaves the task Ready for attempt 2.
+        #[tokio::test]
+        async fn retry_policy_time_limit_and_placement_come_from_the_pinned_version() {
+            use cloacina::database::schema::unified::workflow_packages;
+            use diesel::prelude::*;
+
+            const LARGE_AGENT: &str = "agent-large";
+            let stack = stack(policy(1, RetryCondition::AllErrors)).await;
+            let event = waiting_task(&stack.dal).await;
+            AgentRegistry::new(stack.db.clone(), Duration::from_secs(60))
+                .register(
+                    FleetAgentRegistration {
+                        agent_id: LARGE_AGENT.to_string(),
+                        target_triple: host_target_triple(),
+                        capabilities: vec!["pool:large".to_string()],
+                        max_concurrency: 1,
+                        cpu_millis: None,
+                        memory_bytes: None,
+                        agent_version: None,
+                        protocol_version: None,
+                        plugin_interface_version: None,
+                    },
+                    cloacina::security::ServerKeyPool::new(),
+                    &cloacina::security::ownership::Principal {
+                        key_id: uuid::Uuid::new_v4(),
+                        tenant_id: Some("public".to_string()),
+                        is_admin: false,
+                    },
+                )
+                .await
+                .unwrap()
+                .expect("a new agent id is free");
+
+            // Version 1.0.0 (the row of `stack`) stores its document.
+            let document = serde_json::json!({
+                "format_version": 2,
+                "language": "python",
+                "described_by": "test",
+                "package_name": "full_pkg",
+                "workflow_name": "full_wf",
+                "tasks": [{
+                    "index": 0,
+                    "id": "long_task",
+                    "namespaced_id_template": "{tenant}::full_pkg::full_wf::long_task",
+                    "dependencies": [],
+                    "trigger_rules": {"type": "Always"},
+                    "retry_policy": policy(3, RetryCondition::AllErrors),
+                    "timeout_seconds": 600,
+                    "pool": "large",
+                    "inline": true,
+                }],
+            })
+            .to_string();
+            let set: Result<usize, diesel::result::Error> =
+                cloacina::interact_on_backend!(stack.dal, |conn| {
+                    diesel::update(
+                        workflow_packages::table
+                            .filter(workflow_packages::package_name.eq("full_pkg")),
+                    )
+                    .set(workflow_packages::metadata_document.eq(Some(document)))
+                    .execute(conn)
+                });
+            assert_eq!(set.unwrap(), 1);
+
+            // The execution starts on version 1.0.0.
+            let v1 = stack
+                .dal
+                .workflow_packages()
+                .resolve_dispatch_for_execution(event.workflow_execution_id, "full_pkg", None)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(v1.version, "1.0.0");
+
+            // Version 2.0.0 becomes active, with no document.
+            let v1_id = UniversalUuid(v1.package_id);
+            let retired: Result<usize, diesel::result::Error> =
+                cloacina::interact_on_backend!(stack.dal, |conn| {
+                    diesel::update(workflow_packages::table.find(v1_id))
+                        .set(
+                            workflow_packages::superseded
+                                .eq(cloacina::database::universal_types::UniversalBool(true)),
+                        )
+                        .execute(conn)
+                });
+            assert_eq!(retired.unwrap(), 1);
+            let v2_metadata = serde_json::from_value(serde_json::json!({
+                "package_name": "full_pkg",
+                "workflow_name": "full_wf",
+                "version": "2.0.0",
+                "description": null,
+                "author": null,
+                "tasks": [],
+                "graph_data": null,
+                "architecture": "any",
+                "symbols": [],
+            }))
+            .unwrap();
+            let v2_id = stack
+                .dal
+                .workflow_packages()
+                .store_package_metadata(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &v2_metadata,
+                    cloacina::models::workflow_packages::StorageType::Database,
+                    None,
+                )
+                .await
+                .unwrap();
+            let built: Result<usize, diesel::result::Error> =
+                cloacina::interact_on_backend!(stack.dal, |conn| {
+                    diesel::update(workflow_packages::table.find(UniversalUuid(v2_id)))
+                        .set((
+                            workflow_packages::build_status.eq("success"),
+                            workflow_packages::content_hash.eq("digest-2"),
+                        ))
+                        .execute(conn)
+                });
+            assert_eq!(built.unwrap(), 1);
+
+            // Dispatch; the packet goes to one of the two agents.
+            let executor = stack.executor.clone();
+            let dispatched = event.clone();
+            let run = tokio::spawn(async move { executor.execute(dispatched).await });
+            let mut found = None;
+            for _ in 0..400 {
+                for agent in [AGENT, LARGE_AGENT] {
+                    let recipient = format!("{}{}", AGENT_RECIPIENT_PREFIX, agent);
+                    let open = stack
+                        .dal
+                        .delivery_outbox()
+                        .list_open_for_recipient(&recipient, 10)
+                        .await
+                        .unwrap_or_default();
+                    if let Some(push) = open.into_iter().next() {
+                        found = Some((
+                            agent,
+                            serde_json::from_slice::<WorkPacket>(&push.payload).unwrap(),
+                        ));
+                    }
+                }
+                if found.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let (agent, packet) = found.expect("the executor enqueues a work packet");
+            for _ in 0..400 {
+                if row(&stack.dal, &event).await.started_at.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let report = crate::fleet_coordinator::CheckedReport {
+                agent_tenant: Some("public".to_string()),
+                report: AgentResultRequest {
+                    protocol_version: AGENT_PROTOCOL_VERSION,
+                    agent_id: agent.to_string(),
+                    task_execution_id: packet.task_execution_id.clone(),
+                    attempt: packet.attempt,
+                    dispatch_id: packet.dispatch_id.clone(),
+                    duration_ms: 0,
+                    outcome: AgentOutcome::Failure {
+                        message: "boom".into(),
+                        classification: cloacina::fleet::FailureClassification::TaskError,
+                    },
+                    output: None,
+                },
+            };
+            stack
+                .coordinator
+                .accept(&stack.dal, event.task_execution_id, report)
+                .await
+                .expect("the executor waits for this report");
+            run.await.unwrap().expect("the dispatch returns a result");
+            let after = row(&stack.dal, &event).await;
+
+            assert_eq!(packet.artifact.digest, "digest-1", "the pinned build");
+            assert_eq!(
+                (agent, packet.pool.as_deref(), packet.inline),
+                (LARGE_AGENT, Some("large"), true),
+                "the placement of the pinned version"
+            );
+            assert_eq!(
+                packet.timeout_seconds, 600,
+                "the time limit of the pinned version"
+            );
+            assert_eq!(
+                (after.status.as_str(), after.attempt),
+                ("Ready", 2),
+                "the retry policy of the pinned version gives three attempts"
+            );
+        }
+
         // ── CLOACINA-T-1084: the replica that sent a task stops ─────────────
         //
         // Two replicas are two stacks over one database. Replica A dispatches
