@@ -5,25 +5,32 @@ sidebar:
   order: 16
 ---
 
-In the previous tutorials, events arrived via WebSocket pushed by an external process. In this tutorial you'll declare a **stream accumulator** in `package.toml`. The server reads events from a Kafka topic automatically — once the graph loads, the accumulator connects to Kafka and pulls messages without any application code changes.
+In the earlier tutorials, an external process sent events through a WebSocket.
+In this tutorial, you declare a **stream accumulator** in `package.toml`. Then the accumulator reads events from a Kafka topic.
+When the graph loads, the accumulator connects to Kafka and reads messages. You do not change application code.
 
-## What you'll learn
+## What you learn
 
 - The `[[metadata.accumulators]]` configuration block in `package.toml`
-- Setting `CLOACINA_VAR_KAFKA_BROKER` so the server knows where to connect
-- Starting Kafka locally with `docker compose`
-- Creating topics and producing test messages with `kafka-console-producer.sh`
-- Verifying the graph fires after Kafka messages arrive
+- How to set `CLOACINA_VAR_KAFKA_BROKER`, so that the accumulator knows where to connect
+- How to start Kafka locally with `docker compose`
+- How to create topics and send test messages with `kafka-console-producer.sh`
+- How to make sure that the graph fires after Kafka messages arrive
 
 ## Prerequisites
 
-- Tutorial 04 complete (you know how to package and upload a CG)
-- Docker and Docker Compose available
-- `curl` and `python3` available
+- You completed tutorial 04. You know how to package and upload a computation graph.
+- Docker and Docker Compose.
+- `curl` and `python3`.
 
-No special server build is required: the Kafka client ships inside the
-`cloacina-provider-kafka` constructor provider your package bundles, not in
-the server (CLOACI-T-0898).
+You do not need a special server build. The Kafka client is in the
+`cloacina-provider-kafka` constructor provider that your package includes, not in the server.
+
+:::caution[This package needs single trust]
+The Kafka provider is a native library. It runs in the process that runs the accumulator.
+A server without single trust runs no tenant code, so it refuses a package with a native stream provider.
+Start the server with `--single-trust`, as in [tutorial 01](../01-deploy-a-server/).
+:::
 
 ## Time estimate
 
@@ -33,28 +40,30 @@ the server (CLOACI-T-0898).
 
 ## Background
 
-A **stream accumulator** delivers events to the reactor exactly like a WebSocket accumulator, except a background Kafka reader feeds messages into the channel for you. For how accumulators buffer and deliver events, see [Accumulator](../../../explanation/primitives/computation-graphs/accumulator/).
+A **stream accumulator** sends events to the reactor in the same way as a WebSocket accumulator.
+The difference is that a Kafka reader in the background puts the messages into the channel.
+For how accumulators keep and send events, see [Accumulator](../../../explanation/primitives/computation-graphs/accumulator/).
 
 ---
 
 ## Step 1: Start Kafka
 
-The Cloacina development environment includes Kafka (Apache Kafka 3.9 in KRaft mode — no ZooKeeper). Start it:
+The Cloacina development environment has Kafka (Apache Kafka 3.9.0 in KRaft mode, without ZooKeeper). Start it:
 
 ```bash
 # From the Cloacina repository root
 docker compose -f .angreal/docker-compose.yaml up -d kafka
 ```
 
-Wait for the health check to pass:
+Wait until the health check passes:
 
 ```bash
 docker compose -f .angreal/docker-compose.yaml ps
 ```
 
-You should see `cloacina-kafka` with status `healthy`. This usually takes 20–30 seconds on first start.
+The output shows `cloacina-kafka` with the status `healthy`. At the first start, this usually takes 20–30 seconds.
 
-Verify it's accepting connections:
+Make sure that Kafka accepts connections:
 
 ```bash
 docker exec cloacina-kafka \
@@ -62,7 +71,7 @@ docker exec cloacina-kafka \
   --bootstrap-server localhost:9092
 ```
 
-If you see a list of API versions, Kafka is ready.
+If the output is a list of API versions, Kafka is ready.
 
 ## Step 2: Create the Kafka topic
 
@@ -84,17 +93,20 @@ Created topic price.orderbook.
 
 ## Step 3: Set CLOACINA_VAR_KAFKA_BROKER
 
-The server resolves broker URLs through the `CLOACINA_VAR_` convention. The accumulator's `broker` config key names the variable to look up:
+The server finds broker URLs through `CLOACINA_VAR_` environment variables.
+The `broker` config key of the accumulator names the variable. `{{ KAFKA_BROKER }}` reads `CLOACINA_VAR_KAFKA_BROKER`.
+Set the variable in the environment of the server, before you start it:
 
 ```bash
 export CLOACINA_VAR_KAFKA_BROKER="localhost:9092"
 ```
 
-If you're running the server as a system service, add this to the service environment file. The variable must be set before the graph is loaded — changing it after loading has no effect on already-running accumulator tasks.
+If the server runs as a system service, add the variable to the environment file of the service.
+Set the variable before the graph loads. A change after the load has no effect on accumulator tasks that run.
 
 ## Step 4: Write `package.toml` with a stream accumulator
 
-Create a new project directory:
+Make a new project directory:
 
 ```bash
 mkdir kafka-price-signal
@@ -131,23 +143,24 @@ group = "kafka-price-signal-group"
 cloacina-provider-kafka = "0.1"
 ```
 
-A `stream` accumulator's source is a **constructor provider** the package
-bundles — the Kafka client ships inside `cloacina-provider-kafka`, not the
-server (see [Consume a Constructor Provider](../../../how-to/constructors/consume-a-provider/)).
-The `[[metadata.accumulators]]` array table declares each accumulator. Fields:
+The source of a `stream` accumulator is a **constructor provider** that the package includes.
+The Kafka client is in `cloacina-provider-kafka`, not in the server.
+See [Consume a Constructor Provider](../../../how-to/constructors/consume-a-provider/).
+The `[[metadata.accumulators]]` array table declares each accumulator. The fields are:
 
 | Field | Required | Meaning |
 |---|---|---|
 | `name` | Yes | Must match the accumulator name in the graph macro |
-| `accumulator_type` | Yes | `"passthrough"` (WebSocket) or `"stream"` (provider-sourced) |
-| `config.provider` | Yes (stream) | The bundled provider that supplies the source (declared under `[metadata.providers]`) |
-| `config.constructor` | Yes (stream) | The provider member to instantiate (`kafka_source`) |
-| `config.broker` | Yes (stream) | Broker URL or a `{{ VAR }}` template (resolved from `CLOACINA_VAR_{VAR}`) |
-| `config.topic` | Yes (stream) | Kafka topic to consume from |
+| `accumulator_type` | No | `"passthrough"` (the default, WebSocket), `"stream"` (from a provider), `"batch"`, `"polling"` or `"state"` |
+| `config.provider` | Yes (stream) | The bundled provider that gives the source. Declare it in `[metadata.providers]` |
+| `config.constructor` | Yes (stream) | The member of the provider to make (`kafka_source`) |
+| `config.broker` | Yes (stream) | The broker URL, or a `{{ VAR }}` template that reads `CLOACINA_VAR_{VAR}` |
+| `config.topic` | Yes (stream) | The Kafka topic to read from |
 | `config.group` | Yes (stream) | Consumer group ID |
 
 :::note[Multiple accumulators]
-You can mix `passthrough` and `stream` accumulators in the same graph. For example, one accumulator could receive WebSocket pushes while another pulls from a Kafka topic. Add another `[[metadata.accumulators]]` block for each additional accumulator.
+A graph can have `passthrough` and `stream` accumulators together. For example, one accumulator can receive events from a WebSocket,
+and a different accumulator can read from a Kafka topic. Add a `[[metadata.accumulators]]` block for each accumulator.
 :::
 
 ## Step 5: Write `Cargo.toml`
@@ -167,14 +180,14 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 ```
 
-No `[lib] crate-type`, no `[features]` section, no `build.rs` — the
-`cloacina-compiler` service injects the cdylib crate-type and the
-`packaged` feature at build time (see
-[03 — Packaged Workflows](../03-packaged-workflows/)).
+The file has no `[lib] crate-type`, no `[features]` section and no `build.rs`.
+At build time, the `cloacina-compiler` service adds the cdylib crate-type and the `packaged` feature.
+See [03 — Packaged Workflows](../03-packaged-workflows/).
 
-## Step 6: Write `src/lib.rs` — passthrough pattern
+## Step 6: Write `src/lib.rs`
 
-The simplest pattern: each Kafka message is deserialized as-is and forwarded to the reactor. The reactor fires on every message (because `reaction_mode = "when_any"`).
+This is the simplest pattern. The accumulator deserializes each Kafka message and sends it to the reactor.
+The reactor fires on each message, because its criteria are `when_any(orderbook)`.
 
 ```rust
 use serde::{Deserialize, Serialize};
@@ -246,23 +259,23 @@ pub mod kafka_price_signal {
 cd ..
 cloacinactl package validate kafka-price-signal
 cloacinactl package pack kafka-price-signal
-# kafka-price-signal/kafka-price-signal.cloacina
+# kafka-price-signal-0.1.0.cloacina
 
 BASE_URL="http://localhost:8080"
-TOKEN="clk_your_token_here"
+API_KEY="clk_your_api_key_here"
 
 curl -s -w "\nHTTP %{http_code}\n" \
   -X POST "${BASE_URL}/v1/tenants/public/workflows" \
-  -H "Authorization: Bearer ${TOKEN}" \
-  -F "file=@kafka-price-signal/kafka-price-signal.cloacina;type=application/octet-stream"
+  -H "Authorization: Bearer ${API_KEY}" \
+  -F "file=@kafka-price-signal-0.1.0.cloacina;type=application/octet-stream"
 ```
 
-Wait for compilation (60–120 seconds on first build):
+Wait for the compile. The first build takes 60–120 seconds:
 
 ```bash
 for i in $(seq 1 30); do
   result=$(curl -s "${BASE_URL}/v1/health/graphs" \
-    -H "Authorization: Bearer ${TOKEN}")
+    -H "Authorization: Bearer ${API_KEY}")
   if echo "$result" | python3 -c "import sys,json; d=json.load(sys.stdin); exit(0 if any(r['name']=='kafka_price_signal' for r in d['items']) else 1)" 2>/dev/null; then
     echo "Graph loaded!"
     echo "$result" | python3 -m json.tool
@@ -275,7 +288,7 @@ done
 
 ## Step 8: Produce messages and verify the graph fires
 
-Use `kafka-console-producer.sh` inside the container to send a test event. Each line is one Kafka message.
+Use `kafka-console-producer.sh` in the container to send a test event. Each line is one Kafka message.
 
 ```bash
 echo '{"best_bid": 100.10, "best_ask": 100.15}' | \
@@ -285,11 +298,11 @@ echo '{"best_bid": 100.10, "best_ask": 100.15}' | \
   --topic price.orderbook
 ```
 
-After a short delay (the Kafka consumer poll interval is at most a few hundred milliseconds), verify the reactor fired:
+Wait a short time, and then make sure that the reactor fired:
 
 ```bash
 curl -s "${BASE_URL}/v1/health/graphs/kafka_price_signal" \
-  -H "Authorization: Bearer ${TOKEN}" | python3 -m json.tool
+  -H "Authorization: Bearer ${API_KEY}" | python3 -m json.tool
 ```
 
 Expected:
@@ -307,14 +320,14 @@ Expected:
 }
 ```
 
-The `fires` counter increments on every graph fire. For per-fire records (inputs, outputs, duration), list the reactor's recent fires:
+The `fires` counter increases on each fire of the graph. To see a record of each fire (inputs, outputs, duration), list the recent fires of the reactor:
 
 ```sh
 curl -s "${BASE_URL}/v1/health/reactors/kafka_price_signal_reactor/fires" \
-  -H "Authorization: Bearer ${TOKEN}" | python3 -m json.tool
+  -H "Authorization: Bearer ${API_KEY}" | python3 -m json.tool
 ```
 
-Produce several more messages and watch the counter increment:
+Send more messages, and watch the counter increase:
 
 ```bash
 for i in $(seq 1 10); do
@@ -333,15 +346,21 @@ done
 
 ## Variations
 
-This tutorial covered the passthrough path, where each Kafka message fires the graph. Other accumulators can batch, deduplicate, or combine multiple sources before firing — pick one based on your event semantics. See [Choosing Accumulator Types](../../../how-to/computation-graphs/accumulator-types/) for the decision guide, and the [Accumulator](../../../explanation/primitives/computation-graphs/accumulator/) reference for the underlying primitive (including consumer-group offset and restart behavior).
+In this tutorial, each Kafka message fires the graph. Other accumulators can batch events, remove duplicates or combine sources before the graph fires.
+Select one for the meaning of your events. See [Choosing Accumulator Types](../../../how-to/computation-graphs/accumulator-types/).
+For the primitive, its consumer-group offsets and its behavior on restart, see [Accumulator](../../../explanation/primitives/computation-graphs/accumulator/).
 
 ---
 
 ## Troubleshooting
 
-**Accumulator shows a degraded `state` and graph never fires**: The Kafka connection failed. Check the server logs for `provider stream accumulator FAILED` or `kafka_source[...]: poll error` messages. Verify `CLOACINA_VAR_KAFKA_BROKER` is set correctly and that the broker is reachable from the server process. If running the server inside a container, `localhost:9092` may not resolve correctly — use the Docker network hostname instead (e.g., `cloacina-kafka:9092`).
+**Accumulator shows a bad `state` and the graph does not fire**: The Kafka connection failed.
+Look for `provider stream accumulator FAILED` or `kafka_source[...]: poll error` messages in the server log.
+Make sure that `CLOACINA_VAR_KAFKA_BROKER` is correct and that the server process can reach the broker.
+If the server runs in a container, `localhost:9092` is the container itself. Use the host name of Kafka on the Docker network, for example `cloacina-kafka:9092`.
 
-**Messages produce but the graph's `fires` counter stays at 0**: The message payload is not valid JSON matching your boundary type. Verify with `kafka-console-consumer.sh`:
+**Kafka accepts the messages but the `fires` counter of the graph stays at 0**: The message payload is not JSON of your boundary type.
+Read the messages with `kafka-console-consumer.sh`:
 
 ```bash
 docker exec cloacina-kafka \
@@ -352,16 +371,12 @@ docker exec cloacina-kafka \
   --max-messages 5
 ```
 
-**`stream accumulator declares no provider`** error in server logs: the
-accumulator config is missing the `provider`/`constructor` routing keys — add
-them (and the `[metadata.providers]` declaration) as shown in Step 4. Kafka
-support ships in the bundled provider, not the server, so there is no server
-feature flag to enable.
+**`` stream accumulator declares no `provider` ``** error in the server log: the accumulator config has no `provider` and `constructor` keys.
+Add them, and the `[metadata.providers]` declaration, as in step 4.
+The Kafka support is in the bundled provider, not in the server. Thus no server feature flag turns it on.
 
-**Topic does not exist**: the provider's consumer logs a poll error and keeps
-retrying (the stream stays alive) — the topic is picked up as soon as it
-exists. Auto-topic-creation on the first produced message also works with the
-default broker config.
+**Topic does not exist**: the consumer of the provider logs a poll error and tries again. The stream stays alive.
+The consumer reads the topic when the topic exists.
 
 ---
 

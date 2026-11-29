@@ -5,34 +5,41 @@ sidebar:
   order: 14
 ---
 
-In this tutorial you'll take a computation graph from Rust source code all the way to a running graph loaded inside the Cloacina server. You'll author it from the canonical scaffold, pack it into a `.cloacina` source archive, upload it via the REST API, and verify that the compiler service builds it and the reconciler loads it.
+In this tutorial, you take a computation graph from Rust source code to a running graph in the Cloacina server.
+You write it from the standard scaffold and pack it into a `.cloacina` source archive.
+Then you upload it through the REST API, and make sure that the compiler builds it and the reconciler loads it.
 
-## What you'll learn
+## What you learn
 
-- The directory layout and `package.toml` fields for a computation graph package
-- How to write a minimal single-accumulator graph with `#[computation_graph]`
-- Packing the source into a `.cloacina` archive and uploading via `POST /v1/tenants/public/workflows`
-- Polling the health endpoints to confirm the graph is live
+- The directory layout and the `package.toml` fields of a computation graph package
+- How to write a small graph with one accumulator and `#[computation_graph]`
+- How to pack the source into a `.cloacina` archive and upload it with `POST /v1/tenants/public/workflows`
+- How to poll the health endpoints to make sure that the graph is live
 
 ## Prerequisites
 
-- Completion of the library tutorial [07 - Your First Computation Graph](../../embed/10-computation-graph/)
-- The Cloacina server running and reachable, **with a `cloacina-compiler` service attached to the same database** (Rust packages stay `pending` forever without one — see [03 — Packaged Workflows](../03-packaged-workflows/))
-- A valid API key (bootstrap key or one created via the key endpoints)
-- Rust toolchain installed (`rustc`, `cargo`)
-- `curl` available in your shell
+- You completed the embedded tutorial [10 — Your First Computation Graph](../../embed/10-computation-graph/).
+- A Cloacina server that you can reach, **with a `cloacina-compiler` service on the same database**.
+  Without a compiler, packages stay `pending`. See [03 — Packaged Workflows](../03-packaged-workflows/).
+- A valid API key: the bootstrap key, or a key that you made with the key endpoints.
+- A Rust toolchain (`rustc`, `cargo`).
+- `curl` in your shell.
 
 ## Time estimate
 
-20–30 minutes (most of which is waiting for the first Rust compile)
+20–30 minutes. Most of this time is the first Rust compile.
 
 ---
 
 ## Background: how packaged graphs work
 
-A `.cloacina` package is a **source archive** (tar + bzip2). After upload, the separate `cloacina-compiler` service claims the pending package, compiles the crate to a shared library, and writes the result back to the database; the server's reconciler then loads the library via fidius FFI. Once loaded, the graph's accumulators and reactor are registered with the `ComputationGraphScheduler` and start accepting events.
+A `.cloacina` package is a **source archive** (tar + bzip2). After the upload, the separate `cloacina-compiler` service claims the pending package.
+It compiles the crate to a shared library and writes the result back to the database.
+Then the reconciler of the server loads the package. The `ComputationGraphScheduler` registers the accumulators and the reactor of the graph, and they start to accept events.
 
-The key distinction from a packaged workflow: the graph plugin exposes graph-execution FFI methods that receive a serialized input-cache snapshot and return the terminal node outputs. The host server owns all accumulator channels and the reactor loop — your plugin only contains the pure computation logic.
+The important difference from a packaged workflow: the graph plugin has FFI (foreign function interface) methods that execute the graph.
+They receive a serialized snapshot of the input cache and return the outputs of the terminal nodes.
+The host server owns all accumulator channels and the reactor loop. Your plugin contains only the computation logic.
 
 ---
 
@@ -43,7 +50,7 @@ cloacinactl package new my-price-signal --lang rust --kind graph
 cd my-price-signal
 ```
 
-This emits the canonical graph package layout:
+This command writes the standard layout of a graph package:
 
 ```
 my-price-signal/
@@ -55,7 +62,7 @@ my-price-signal/
 
 ## Step 2: The `package.toml` manifest
 
-The scaffolded manifest identifies the package and declares the graph's firing behavior:
+The manifest of the scaffold identifies the package and declares how the graph fires:
 
 ```toml
 [package]
@@ -77,17 +84,19 @@ The `[metadata]` fields for computation graph packages:
 
 | Field | Required | Meaning |
 |---|---|---|
-| `graph_name` | Yes | Identifier used for accumulator and reactor names |
-| `language` | Yes | `"rust"` — tells the compiler service how to build |
-| `description` | No | Human-readable package description |
+| `graph_name` | Yes | The identifier of the graph |
+| `language` | Yes | `"rust"`. It tells the compiler how to build the package |
+| `description` | No | A description of the package for people |
 | `reaction_mode` | No | Firing criteria: `"when_any"` or `"when_all"` |
 | `input_strategy` | No | `"latest"` or `"sequential"` |
 
-**Note**: Earlier versions accepted `package_type = ["computation_graph"]` and `[[triggers]]` stanzas in `[metadata]`. Both are now hard-rejected at load time — package classification flows through the FFI metadata the compiled plugin reports, and trigger declarations live on macros in the source.
+**Note**: Earlier versions accepted `package_type = ["computation_graph"]` and `[[triggers]]` sections in `[metadata]`.
+Cloacina now rejects both. The compiled plugin reports the kind of the package through FFI metadata, and the macros in the source declare the triggers.
 
 ## Step 3: The `Cargo.toml`
 
-The scaffold's `Cargo.toml` carries only dependencies. Add the two graph crates (`cloacina-macros` for the graph/reactor attribute macros, `cloacina-computation-graph` for the runtime types) so the full dependency list reads:
+The `Cargo.toml` of the scaffold has only dependencies. For a graph package (`--kind graph`), it also has two graph crates.
+They are `cloacina-macros` for the graph and reactor attribute macros, and `cloacina-computation-graph` for the runtime types.
 
 ```toml
 [package]
@@ -96,21 +105,24 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+cloacina-computation-graph = "0.12"
+cloacina-macros = "0.12"
 cloacina-workflow = { version = "0.12", features = ["packaged", "macros"] }
 cloacina-workflow-plugin = "0.12"
-cloacina-macros = "0.12"
-cloacina-computation-graph = "0.12"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 ```
 
-:::caution[No build wiring — the compiler injects it]
-There is no `[lib] crate-type`, no `[features]` section, and no `build.rs` — the `cloacina-compiler` service injects `crate-type = ["cdylib", "rlib"]` and the `packaged` feature at build time. Older documentation showed graph packages declaring these plus a `cloacina-build` build-dependency; that model is retired.
+:::caution[No build settings: the compiler adds them]
+The file has no `[lib] crate-type`, no `[features]` section and no `build.rs`.
+At build time, the `cloacina-compiler` service adds `crate-type = ["cdylib", "rlib"]` and the `packaged` feature.
+Older documents showed graph packages that declared these settings and a `cloacina-build` build-dependency. Packages do not use that model now.
 :::
 
 ## Step 4: Write `src/lib.rs`
 
-Replace the scaffolded example with a minimal graph: a single `orderbook` accumulator drives a `compute_signal` entry node which produces a `PriceSignal` terminal output.
+Replace the example of the scaffold with a small graph. One `orderbook` accumulator sends data to the entry node `compute_signal`.
+The graph returns a terminal output from `emit`.
 
 ```rust
 use serde::{Deserialize, Serialize};
@@ -181,11 +193,11 @@ pub mod price_signal {
 
 The topology `compute_signal(orderbook) -> emit` means:
 
-- `compute_signal` is an **entry node** — it reads from the `orderbook` accumulator (by receiving `Option<&OrderBook>`)
-- `emit` is a **terminal node** — it receives the output of `compute_signal` and its return value is the final graph output
-- The reactor fires when the `orderbook` accumulator delivers a new value (`when_any`)
+- `compute_signal` is an **entry node**. It reads from the `orderbook` accumulator, and receives `Option<&OrderBook>`.
+- `emit` is a **terminal node**. It receives the output of `compute_signal`. Its return value is the final output of the graph.
+- The reactor fires when the `orderbook` accumulator sends a new value (`when_any`).
 
-Update `package.toml` so `graph_name = "price_signal"` matches the module name.
+Change `package.toml` to `graph_name = "price_signal"`, so that it is the same as the module name.
 
 ## Step 5: Check it compiles locally (optional)
 
@@ -193,7 +205,8 @@ Update `package.toml` so `graph_name = "price_signal"` matches the module name.
 cloacinactl package build .
 ```
 
-This runs a plain `cargo build` to catch errors before upload. You won't get a shared library out of it — the cdylib is produced **server-side** by the compiler service, which injects the crate-type at build time.
+This command runs a plain `cargo build` to find errors before the upload. It does not make a shared library.
+The compiler service makes the cdylib after the upload, because it adds the crate-type at build time.
 
 ## Step 6: Validate and pack
 
@@ -201,27 +214,27 @@ This runs a plain `cargo build` to catch errors before upload. You won't get a s
 cd ..
 cloacinactl package validate my-price-signal
 cloacinactl package pack my-price-signal
-# my-price-signal/my-price-signal.cloacina
+# my-price-signal-0.1.0.cloacina
 ```
 
-`pack` produces the `.cloacina` source archive with the layout the server expects — no hand-rolled `tar` invocations needed.
+`pack` makes the `.cloacina` source archive in the current directory, with the layout that the server expects. You do not need to run `tar`.
 
 ## Step 7: Upload the package
 
-Set your server base URL and API key:
+Set the base URL of your server and your API key:
 
 ```bash
 BASE_URL="http://localhost:8080"
-TOKEN="clk_your_bootstrap_or_api_key_here"
+API_KEY="clk_your_bootstrap_or_api_key_here"
 ```
 
-Upload via multipart form — the multipart field **must** be named `file`:
+Upload the archive as a multipart form. The name of the multipart field **must** be `file`:
 
 ```bash
 curl -s -w "\nHTTP %{http_code}\n" \
   -X POST "${BASE_URL}/v1/tenants/public/workflows" \
-  -H "Authorization: Bearer ${TOKEN}" \
-  -F "file=@my-price-signal/my-price-signal.cloacina;type=application/octet-stream"
+  -H "Authorization: Bearer ${API_KEY}" \
+  -F "file=@my-price-signal-0.1.0.cloacina;type=application/octet-stream"
 ```
 
 Expected response (HTTP 201):
@@ -233,40 +246,42 @@ Expected response (HTTP 201):
 }
 ```
 
-(The CLI equivalent is `cloacinactl package upload my-price-signal/my-price-signal.cloacina`.)
+The CLI command for the same upload is `cloacinactl package upload my-price-signal-0.1.0.cloacina --tenant public`.
 
-The package row lands with `build_status = pending` — the compiler service picks it up from there.
+The server writes the package row with `build_status = pending`. Then the compiler service claims it.
 
 ## Step 8: Wait for the compile and load
 
-The first Rust compile of a new package typically takes 60–120 seconds. The compiler service claims the pending row, injects the build wiring, runs the cargo build, and writes back success; the server's reconciler then loads the shared library.
+The first Rust compile of a new package usually takes 60–120 seconds.
+The compiler service claims the pending row, adds the build settings, runs the cargo build and writes back the result.
+Then the reconciler of the server loads the shared library.
 
-Check compiler progress:
+To see the progress of the compiler, run this command:
 
 ```bash
 cloacinactl compiler status
 ```
 
-Poll the graph health endpoint until your graph appears:
+Poll the graph health endpoint until your graph is in the list:
 
 ```bash
 # Poll every 5 seconds for up to 2 minutes
 for i in $(seq 1 24); do
   echo "--- attempt $i ---"
   curl -s "${BASE_URL}/v1/health/graphs" \
-    -H "Authorization: Bearer ${TOKEN}" | \
+    -H "Authorization: Bearer ${API_KEY}" | \
     python3 -m json.tool
   sleep 5
 done
 ```
 
-While compiling you'll see an empty graph list:
+While the compiler builds the package, the list is empty:
 
 ```json
 { "items": [], "total": 0 }
 ```
 
-Once loaded:
+When the reconciler has loaded the graph, the list has it:
 
 ```json
 {
@@ -286,7 +301,7 @@ Once loaded:
 
 ```bash
 curl -s "${BASE_URL}/v1/health/accumulators" \
-  -H "Authorization: Bearer ${TOKEN}" | python3 -m json.tool
+  -H "Authorization: Bearer ${API_KEY}" | python3 -m json.tool
 ```
 
 Expected (abridged):
@@ -296,7 +311,7 @@ Expected (abridged):
   "items": [
     {
       "name": "orderbook",
-      "state": "live",
+      "state": "socket_only",
       "reactor": "price_signal_rx"
     }
   ],
@@ -304,38 +319,45 @@ Expected (abridged):
 }
 ```
 
-If the accumulator is `"live"` and the graph is `"running"`, your packaged computation graph is ready to receive events. (See [Monitoring Computation Graph Health](../../../how-to/computation-graphs/computation-graph-health/) for the full state set.)
+The `state` of an accumulator with no source, as here, is `"socket_only"`. It is healthy, because its ingest endpoint is up.
+An accumulator with a source shows `"live"` when it has a connection to its source.
+If the accumulator is healthy and the graph is `"running"`, your packaged computation graph is ready to receive events.
+For all the states, see [Monitoring Computation Graph Health](../../../how-to/computation-graphs/computation-graph-health/).
 
 ---
 
 ## How your package gets compiled and loaded
 
-When you upload a `.cloacina` source package:
+When you upload a `.cloacina` source package, these steps occur:
 
-1. The server stores it in `workflow_packages` with `build_status = pending`
-2. The `cloacina-compiler` service (a separate process polling the same database) claims the row, extracts the source, injects the cdylib crate-type + `packaged` feature, and runs the cargo build
-3. On success the compiled shared library is written back and `build_status` becomes `success`
-4. The server's registry reconciler picks up the built package, loads it via fidius FFI, converts the reported graph metadata into a `ComputationGraphDeclaration`, and calls `ComputationGraphScheduler::load_graph()` to spawn the accumulator tasks and reactor loop
+1. The server stores the package in `workflow_packages` with `build_status = pending`.
+2. The `cloacina-compiler` service claims the row. The compiler is a separate process that polls the same database.
+   It extracts the source, adds the cdylib crate-type and the `packaged` feature, and runs the cargo build.
+3. If the build is successful, the compiler writes back the shared library and the metadata document, and sets `build_status` to `success`.
+4. The registry reconciler of the server finds the built package. It changes the graph metadata into a `ComputationGraphDeclaration`,
+   and calls `ComputationGraphScheduler::load_graph()`. This starts the accumulator tasks and the reactor loop.
 
-The fidius FFI boundary always uses **bincode** for serialized values — there is no debug/release wire-format split.
+The fidius FFI boundary always uses **bincode** for serialized values. Debug and release builds use the same format.
 
 ---
 
 ## Troubleshooting
 
-**HTTP 400 on upload**: The archive is malformed. Re-produce it with `cloacinactl package pack` and check `package.toml` is present at the archive root.
+**HTTP 400 on upload**: The archive is not correct. Make it again with `cloacinactl package pack`, and make sure that `package.toml` is at the root of the archive.
 
-**Package stays `pending` forever**: No `cloacina-compiler` service is running against the server's database. Start one (`cloacinactl compiler start --database-url ...`).
+**Package stays `pending`**: No `cloacina-compiler` service runs on the database of the server. Start one with `cloacinactl compiler start --database-url ...`.
 
-**Graph never appears in `/v1/health/graphs`**: Check the compiler and server logs. Look for `cargo build` errors — the most common cause is a version mismatch in `Cargo.toml`. Make sure `cloacina-workflow`, `cloacina-workflow-plugin`, `cloacina-macros`, and `cloacina-computation-graph` all use the same version.
+**Graph does not appear in `/v1/health/graphs`**: Read the logs of the compiler and the server, and look for `cargo build` errors.
+The most usual cause is different versions in `Cargo.toml`. Make sure that `cloacina-workflow`, `cloacina-workflow-plugin`, `cloacina-macros` and `cloacina-computation-graph` use the same version.
 
-**Accumulator shows a degraded state**: The accumulator task crashed, usually due to a deserialization failure on the first event. Check that the event payload you send matches the boundary type (`OrderBook` in this example).
+**Accumulator shows a bad state**: The accumulator task stopped. Usually, it could not deserialize the first event.
+Make sure that the event payload that you send has the boundary type (`OrderBook` in this example).
 
 ---
 
 ## Next steps
 
-Now that your graph is deployed and running, the next step is to push events into it:
+You deployed your graph, and it runs. Next, send events to it:
 
-- [**Tutorial 05: WebSocket Event Injection**](../05-websocket-events/) — push events to the `orderbook` accumulator over a WebSocket connection
-- [**Tutorial 06: Kafka-Sourced Computation Graphs**](../06-kafka-stream/) — drive accumulators from a Kafka topic instead of WebSocket
+- [**Tutorial 05: WebSocket Event Injection**](../05-websocket-events/): send events to the `orderbook` accumulator through a WebSocket connection
+- [**Tutorial 06: Kafka-Sourced Computation Graphs**](../06-kafka-stream/): send events to accumulators from a Kafka topic, not from a WebSocket

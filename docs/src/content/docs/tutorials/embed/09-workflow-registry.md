@@ -143,6 +143,14 @@ for package_info in &packages {
 
 **Result:** one or more packages, for example `- Package simple-packaged-demo (v0.1.0) - ID: ...`.
 
+:::caution[A package needs a build before it loads]
+The registry writes a new package with the build status `pending`.
+The reconciler loads only packages with the build status `success`.
+A `cloacina-compiler` on the same database builds pending packages and sets the status.
+The `cloacina-compiler` binary of a release supports only PostgreSQL.
+See [Use cloacina-compiler Locally](../../../how-to/service/use-cloacina-compiler-locally/).
+:::
+
 ## Step 4: Make a runner with the registry reconciler
 
 The fields of `DefaultRunnerConfig` are private, so use its builder. Turn on the

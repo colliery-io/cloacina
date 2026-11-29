@@ -166,6 +166,7 @@ for the full format and the steps to build and deploy.
 Before you make the package, test the workflow in your process. The module uses bare decorators.
 Thus put the **import** in a `WorkflowBuilder` with the same name as `workflow_name`.
 The `WorkflowBuilder` gives the context that the package loader gives. Use it only for local tests, not in the package.
+
 This test calls the trigger function directly. The runner does not poll the trigger.
 
 ```python
