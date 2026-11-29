@@ -173,9 +173,10 @@ keeps running. To bring a refused package back, publish a new version signed
 by a key the tenant trusts.
 
 A revoke of a key of the server-wide org reaches every tenant whose packages
-it signed. A revoke of a key of a child org that the tenant trusts through a
-trust ACL is not read: its packages are refused at their next load only.
-Without `--require-signatures` a revoke changes no loaded package.
+it signed. The same holds for a key of a child org that the tenant trusts
+through a trust ACL, and for a revoke of the trust ACL itself: each package
+whose only valid signatures were by keys of that child org is refused as
+above. Without `--require-signatures` a revoke changes no loaded package.
 
 The same operations over HTTP are `POST`, `GET` and `DELETE` on
 `/v1/tenants/{tenant_id}/trusted-keys`: see the

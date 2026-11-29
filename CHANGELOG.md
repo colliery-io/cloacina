@@ -155,6 +155,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it signed again signed by a live trusted key, or plan the outage. At the
   first start after the upgrade, a loaded package whose signer was revoked
   before is refused at load, as before.
+- **Signing: a revoke of a key trusted through a trust ACL, or of the ACL,
+  unloads the package** (CLOACINA-T-1151). The revoke check of each replica
+  also counts the keys of a child org that the tenant's org or the
+  server-wide org trusts through a trust ACL, and the revoked ACLs of those
+  two orgs. A package left with no valid signature is refused, its runs
+  cancelled and its schedules removed, as for a revoke of the tenant's own
+  key. Before, it was refused at its next load only.
 - **In-process executions are pinned to their package version**
   (CLOACINA-T-1137). An execution run by the in-process executor runs all its
   tasks on the version of the package its first task ran on, as on the agent
