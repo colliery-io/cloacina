@@ -50,10 +50,8 @@ for its value:
 
 The CLI rejects a literal `NAME=value`.
 
-:::caution
-The interactive prompt does not hide what you type. The terminal shows the
-value. For a sensitive value, use a file or standard input.
-:::
+On a terminal the prompt does not show what you type. When standard input is
+not a terminal (a pipe or a file), the prompt reads one line from it.
 
 ```bash
 # password from a file, host and user from prompts
