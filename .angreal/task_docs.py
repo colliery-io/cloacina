@@ -236,6 +236,29 @@ def authz_table_check():
 
 @docs()
 @angreal.command(
+    name="ste",
+    about="check the docs against the Simplified Technical English rules and the baseline",
+    when_to_use=["CI", "after editing a page of tutorials/, how-to/ or reference/"],
+    when_not_to_use=["explanation/ pages (not in scope)"],
+)
+@angreal.argument(name="report", long="report", takes_value=True, required=False,
+                  help="list each finding of this page (path under docs/src/content/docs/)")
+@angreal.argument(name="update", long="update", is_flag=True, takes_value=False,
+                  help="write docs/ste-baseline.json again")
+def ste(report=None, update=False):
+    """Run .angreal/ste_check.py. The rules are in the Kairos document
+    CLOACINA-D-0020. The check fails when a page has more findings than its
+    count in docs/ste-baseline.json."""
+    args = [sys.executable, str(PROJECT_ROOT / ".angreal" / "ste_check.py")]
+    if report:
+        args += ["--report", report]
+    if update:
+        args.append("--update")
+    return subprocess.run(args, cwd=str(PROJECT_ROOT), check=False).returncode
+
+
+@docs()
+@angreal.command(
     name="build",
     about="render the API reference and build the docs site into docs/dist",
     when_to_use=["CI/CD pipelines", "checking that each page builds"],
