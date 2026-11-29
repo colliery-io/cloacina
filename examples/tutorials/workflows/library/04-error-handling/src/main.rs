@@ -379,6 +379,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             cloacina::task::TaskState::Pending => ("PEND", "Pending"),
             cloacina::task::TaskState::Running { .. } => ("RUN", "Running"),
             cloacina::task::TaskState::Skipped { .. } => ("SKIP", "Skipped"),
+            cloacina::task::TaskState::Cancelled { .. } => ("CANC", "Cancelled"),
         };
 
         let attempts_text = if task_result.attempt_count > 1 {

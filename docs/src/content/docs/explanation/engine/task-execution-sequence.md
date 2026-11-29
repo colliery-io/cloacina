@@ -49,8 +49,8 @@ process runs to its end, and its result changes nothing. A task that depends
 on a cancelled task never becomes ready: its run has ended.
 
 In the Rust result of an embedded run (`WorkflowExecutionResult`), a
-cancelled task reads as `TaskState::Skipped` with the reason "the run was
-cancelled".
+cancelled task reads as `TaskState::Cancelled { cancel_time }`. Like
+`Completed` and `Failed`, it is a terminal state: nothing moves it.
 
 ## Task Initialization
 

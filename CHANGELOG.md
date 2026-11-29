@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **`TaskState` has a new variant `Cancelled`** (CLOACINA-T-1166).
+  `TaskState::Cancelled { cancel_time }` is a terminal state, like `Completed`
+  and `Failed`, with `is_cancelled()`. The embedded `WorkflowExecutionResult`
+  reports a task of a cancelled run with it. Code that matches on
+  `TaskState` exhaustively needs an arm for it.
 - **Server: the global tables move to the schema `cloacina_global`, and each
   tenant's pool takes the tenant's server role** (CLOACINA-T-1080).
   - A connection of a tenant's pool, `public`'s included, is still the admin
