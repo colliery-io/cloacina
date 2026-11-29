@@ -6,42 +6,48 @@ sidebar:
   label: "Observe Execution State"
 ---
 
-This guide shows the four observability surfaces Cloacina exposes —
-the `/metrics` endpoint, structured logs, the `x-request-id` header,
-and OpenTelemetry tracing — and how to wire each into your operations
-stack.
+This guide shows the four observability surfaces of Cloacina: the
+`/metrics` endpoint, structured logs, the `x-request-id` header, and
+OpenTelemetry tracing. It also shows how to connect each one to your
+operations tools.
 
-> **When to use this:** debugging a stuck workflow, building
-> dashboards, correlating a failing API request to a specific
-> backend log line, exporting traces to your APM tool.
+> **When to use this guide:** to find the cause of a stuck workflow, to make
+> dashboards, to find the log lines of a failed API request, or to send
+> traces to your APM (application performance monitoring) tool.
 
-> **Scope:** these surfaces are exposed by the deployed processes —
-> `cloacina-server` and `cloacinactl daemon`. If you embed the
-> library directly in your own process, there is no `/metrics`
-> endpoint or request middleware; observe executions through the
-> runner's own APIs instead — see
-> [Monitoring Executions](../monitoring-executions/) —
-> and wire `cloacina::init_logging` (or your own `tracing`
-> subscriber) into your service's log pipeline.
+> **Scope:** `cloacina-server` gives all four surfaces. `cloacinactl daemon`
+> gives the structured logs and the `daemon status` command only. It has no
+> HTTP API, thus it has no `/metrics` endpoint and no `x-request-id`. If you
+> embed the library in your own process, there is no `/metrics` endpoint
+> and no request middleware. Use the runner API to monitor executions (see
+> [Monitoring Executions](../monitoring-executions/)). Connect
+> `cloacina::init_logging` (or your own `tracing` subscriber) to the log
+> system of your service.
 
-## The Four Surfaces
+## The four surfaces
 
-| Surface | What it answers | Production-readiness |
+| Surface | What it tells you | Notes |
 |---|---|---|
-| `/metrics` (Prometheus) | "How many workflows are running? What's p99 task duration?" | Production-ready. Includes counters, histograms, gauges. |
-| Structured logs (stderr + JSON file) | "What did the server do during the last hour?" | Production-ready. Daily rotation, JSON-parseable. |
-| `x-request-id` header | "Which log lines correspond to this failed API call?" | Production-ready. Set automatically by middleware. |
-| OpenTelemetry tracing | "Where did this 5-second request spend its time?" | Production-ready when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. |
+| `/metrics` (Prometheus) | "How many workflows run? What is the p99 task duration?" | Counters, histograms and gauges. |
+| Structured logs (stderr and a JSON file) | "What did the server do in the last hour?" | Daily rotation. One JSON object per line in the file. |
+| `x-request-id` header | "Which log lines are for this failed API call?" | The server middleware sets it on each response. |
+| OpenTelemetry tracing | "Where did this 5-second request use its time?" | Needs the `telemetry` build feature and `OTEL_EXPORTER_OTLP_ENDPOINT`. |
 
-Use them in combination. A typical incident-response loop is: spot a
-metric anomaly → grab a `x-request-id` from the affected request →
-search logs by request ID → optionally correlate to OTel spans.
+Use the surfaces together. For example, during an incident:
 
-## Surface 1: Prometheus Metrics
+1. Find a metric with an unusual value.
+2. Get the `x-request-id` of an affected request.
+3. Search the logs for the request ID.
+4. If you use OpenTelemetry, find the spans of the request.
 
-`cloacina-server` exposes Prometheus metrics at `GET /metrics`
-(unauthenticated). The format is `text/plain; version=0.0.4` —
-parseable by any Prometheus-compatible scraper.
+## Surface 1: Prometheus metrics
+
+`cloacina-server` gives Prometheus metrics at `GET /metrics`, with no
+authentication. The content type is `text/plain; version=0.0.4`. Each
+Prometheus-compatible scraper can read it. By default, `/metrics` is on the
+main listener (`--bind`). If you set `--metrics-bind` (or
+`CLOACINA_METRICS_BIND`), the server gives `/metrics` only on that address,
+and the main listener returns 404 for it.
 
 ### Counters
 
@@ -54,14 +60,15 @@ cloacina_tasks_total{status="retried",reason="timeout",workflow,tenant}
 cloacina_api_requests_total{method="POST",status="201"}
 ```
 
-Failure-reason labels for `cloacina_tasks_total`: `task_error`,
+The failure `reason` labels of `cloacina_tasks_total` are: `task_error`,
 `timeout`, `validation_failed`, `infrastructure`, `context_load_failed`,
-`task_not_found`, `claim_lost`, `unknown`. `status="retried"` is an attempt
-that failed and has a retry scheduled.
+`context_too_large`, `task_not_found`, `claim_lost` and `unknown`.
+`status="retried"` is an attempt that failed and has a scheduled retry.
 
-`workflow` is the workflow name and `tenant` the tenant schema. Workflow
-names are capped at 100 per tenant (`other` after that); see the
-[Metrics Catalog](../../reference/metrics-catalog/).
+`workflow` is the workflow name. `tenant` is the tenant schema (`public` for
+the default tenant). The server keeps at most 100 workflow names for each
+tenant and uses `other` after that. See the
+[Metrics Catalog](../../../reference/metrics-catalog/).
 
 ### Histograms
 
@@ -81,10 +88,10 @@ cloacina_oldest_waiting_task_age_seconds{tenant, pool, priority}
 cloacina_schedule_lag_seconds{tenant}
 ```
 
-### Useful Alert Queries
+### Useful alert queries
 
 ```promql
-# Task failure rate spike
+# Task failure rate is high
 sum(rate(cloacina_tasks_total{status="failed"}[5m]))
   / sum(rate(cloacina_tasks_total[5m])) > 0.05
 
@@ -92,24 +99,24 @@ sum(rate(cloacina_tasks_total{status="failed"}[5m]))
 histogram_quantile(0.99,
     rate(cloacina_task_duration_seconds_bucket[5m]))
 
-# Failed runs, with the workflow and tenant to name in the alert
+# Failed executions, with the workflow and tenant to name in the alert
 sum by (tenant, workflow) (
     increase(cloacina_workflows_total{status="failed"}[15m])) > 0
 
-# Backlog: a task has waited for capacity for more than 5 minutes
+# Backlog: a task waited for capacity for more than 5 minutes
 cloacina_oldest_waiting_task_age_seconds > 300
 
 # A cron schedule is more than 2 minutes late
 cloacina_schedule_lag_seconds > 120
 
-# Stuck active workflows (no churn for 30 minutes)
+# Stuck active workflows (no change for 30 minutes)
 sum by (tenant) (cloacina_active_workflows) > 0
   unless sum by (tenant) (changes(cloacina_workflows_total[30m])) > 0
 ```
 
-### Scraping
+### Scrape configuration
 
-Prometheus config:
+Prometheus configuration:
 
 ```yaml
 scrape_configs:
@@ -119,35 +126,41 @@ scrape_configs:
     metrics_path: /metrics
 ```
 
-> **`/metrics` is unauthenticated.** Reverse-proxy it if you need
-> access control. See [HTTP API Reference](../../../reference/http-api/#operational-caveats).
+> **`/metrics` has no authentication.** To control access, put it behind a
+> reverse proxy, or serve it on a private address with `--metrics-bind`. See
+> [HTTP API Reference](../../../reference/http-api/#operational-caveats).
 
-## Surface 2: Structured Logs
+## Surface 2: Structured logs
 
-`cloacina-server` and `cloacinactl daemon` emit dual logs:
+`cloacina-server` and `cloacinactl daemon` write logs to two places:
 
-- **stderr** — human-readable lines, suitable for `journalctl` or
-  Docker logs.
-- **`~/.cloacina/logs/`** — JSON-structured, daily-rotated files:
-  `cloacina-server.YYYY-MM-DD.log` for the server,
-  `cloacina.YYYY-MM-DD.log` for the daemon. The JSON shape is stable
-  across releases.
+- **stderr**: human-readable lines, for `journalctl` or Docker logs. For
+  `cloacina-server`, set `--log-format json` (or `CLOACINA_LOG_FORMAT=json`)
+  to write JSON lines to stderr.
+- **`<home>/logs/`** (default `~/.cloacina/logs/`): JSON files with daily
+  rotation. The server writes `cloacina-server.YYYY-MM-DD.log`. The daemon
+  writes `cloacina.YYYY-MM-DD.log`. `--log-retention-days` sets the number
+  of files to keep (default 14; `0` keeps all files).
 
-Every log line includes:
+Each JSON line has these fields:
 
 | Field | Always present | Description |
 |---|---|---|
-| `timestamp` | yes | RFC 3339 with microsecond precision. |
+| `timestamp` | yes | RFC 3339 timestamp. |
 | `level` | yes | `TRACE` / `DEBUG` / `INFO` / `WARN` / `ERROR`. |
-| `target` | yes | Module path (e.g., `cloacina_server::routes::workflows`). |
-| `message` | yes | The log message. |
-| `request_id` | when in a request scope | UUID matching the `x-request-id` response header. |
-| `tenant_id` | when applicable | Resolved tenant for the request. |
-| `package_id` / `workflow_name` / `task_name` / `execution_id` | when applicable | Domain identifiers. |
+| `target` | yes | Module path (for example, `cloacina_server::routes::workflows`). |
+| `fields.message` | yes | The log message. Other fields of the event are also in `fields`. |
+| `span` | in a span | The fields of the current span. |
+| `spans` | in a span | The list of all open spans, outermost first, each with its fields. |
 
-### Filtering
+The server opens a `request` span for each HTTP request. Its fields are
+`request_id`, `method`, `path`, and (after authentication) `tenant_id`,
+`key_id` and `role`. A line that the server writes while a task runs has the
+IDs of the task under `span`.
 
-Set the level globally via `RUST_LOG`:
+### Filter
+
+Set the level with `RUST_LOG`:
 
 ```bash
 RUST_LOG=info cloacinactl server start ...
@@ -155,31 +168,26 @@ RUST_LOG=cloacina=debug,cloacina_server=debug,axum=info \
     cloacinactl server start ...
 ```
 
-Or use the daemon's `--verbose` / `-v` shortcut (sets `debug`
-level).
+Or use the global `--verbose` / `-v` flag. It sets the `debug` level.
 
-### Searching
+### Search
 
-The JSON log is a stream of one object per line. Standard tools:
+The JSON log has one object on each line. Use standard tools:
 
 ```bash
-# All errors in the last hour
+# All errors in the log of today
 jq 'select(.level == "ERROR")' ~/.cloacina/logs/cloacina-server.$(date +%F).log
 
-# All logs for a specific request_id
+# All lines of one request
 jq --arg rid "$REQUEST_ID" \
-    'select(.request_id == $rid)' \
-    ~/.cloacina/logs/cloacina-server.$(date +%F).log
-
-# All logs for a specific workflow execution
-jq --arg eid "$EXEC_ID" \
-    'select(.execution_id == $eid)' \
+    'select(any(.spans[]?; .request_id == $rid))' \
     ~/.cloacina/logs/cloacina-server.$(date +%F).log
 ```
 
-## Surface 3: Request-ID Correlation
+## Surface 3: Request ID correlation
 
-Every HTTP request gets a unique UUID assigned by middleware:
+The server middleware gives each HTTP request a new UUID (universally
+unique identifier). The server returns it in the `x-request-id` header:
 
 ```
 > POST /v1/tenants/acme/workflows/etl/execute
@@ -187,38 +195,38 @@ Every HTTP request gets a unique UUID assigned by middleware:
 < x-request-id: 3f6c3dde-8e22-4f4a-bd15-1bea4c2b4f59
 ```
 
-The same UUID appears as the `request_id` field in every log line
-emitted while handling that request — including any internal calls
-into the reconciler, scheduler, or DAL.
+Each log line that the server writes in that request has the same UUID as
+the `request_id` field of the `request` span.
 
-### Recipe: Correlate a 500 Error to a Stack Trace
+### Find the log lines of a 500 error
+
+1. Get the `request_id` from the response. Or configure your client to log
+   it.
+2. Get all the log lines of that request:
 
 ```bash
-# 1. Capture the request_id from the response (or have your client
-#    log it).
 REQUEST_ID="3f6c3dde-8e22-4f4a-bd15-1bea4c2b4f59"
-
-# 2. Pull every log line for that request.
 jq --arg rid "$REQUEST_ID" \
-    'select(.request_id == $rid)' \
+    'select(any(.spans[]?; .request_id == $rid))' \
     ~/.cloacina/logs/cloacina-server.$(date +%F).log
 ```
 
-The trace will include any `WARN` / `ERROR` lines emitted while the
-request was being handled, including the underlying cause.
+The result includes the `WARN` and `ERROR` lines that the server wrote for
+the request. These lines include the cause of the error.
 
-### Recipe: Surface request_id in client tooling
+### Show the request ID in client tools
 
-When your client makes a server call, log the `x-request-id`
-response header alongside the result. If the request fails, the
-operations team can use that ID to find the server-side root cause
-without correlating timestamps.
+When your client calls the server, log the `x-request-id` response header
+with the result. If the request fails, the operations team can use that ID
+to find the cause on the server. They do not need to compare timestamps.
 
-## Surface 4: OpenTelemetry Tracing
+## Surface 4: OpenTelemetry tracing
 
-If you set `OTEL_EXPORTER_OTLP_ENDPOINT`, `cloacina-server`
-exports spans to a gRPC-based OTLP collector (Jaeger, Tempo,
-Honeycomb, Datadog, etc.).
+OpenTelemetry tracing is in `cloacina-server` builds with the `telemetry`
+Cargo feature only. The `Dockerfile` of the repository does not enable this
+feature. If the feature is enabled and you set `OTEL_EXPORTER_OTLP_ENDPOINT`,
+`cloacina-server` sends spans to an OTLP (OpenTelemetry Protocol) collector
+over gRPC. Examples are Jaeger, Tempo, Honeycomb and Datadog.
 
 ```bash
 export OTEL_EXPORTER_OTLP_ENDPOINT="http://otel-collector.internal:4317"
@@ -227,57 +235,51 @@ export OTEL_SERVICE_NAME="cloacina-prod"   # Default: "cloacina"
 cloacinactl server start ...
 ```
 
-Spans cover:
-- HTTP request lifecycle (one span per request, named
-  `request POST /v1/...`).
-- Database transactions (when DAL methods are instrumented).
-- Reconciler load/unload steps.
+The server sends each `tracing` span as an OpenTelemetry span. Each HTTP
+request has a span with the name `request`. Its attributes include
+`request_id`, `method` and `path`. Thus you can go from a log line to its
+trace, and back, with the request ID.
 
-The `request_id` field is propagated as a span attribute, so you
-can pivot from logs to traces (and vice versa) by ID.
+### Without an exporter
 
-### Without an Exporter
+If `OTEL_EXPORTER_OTLP_ENDPOINT` is not set, the server does not start the
+OpenTelemetry layer and sends no spans.
 
-If `OTEL_EXPORTER_OTLP_ENDPOINT` is unset, the OTel pipeline is
-disabled and no spans are exported. There is no overhead.
+## The `daemon status` command
 
-## The Daemon's `daemon status` Command
-
-For local daemon deployments, `cloacinactl daemon status` is a
-quick way to see live state:
+For a local daemon, `cloacinactl daemon status` shows the current state:
 
 ```text
 $ cloacinactl daemon status
-Daemon
-  Health:               OK
-  Uptime:               2d 14h 32m
-  Watch directories:    3
-  Loaded packages:      7
-  Last reconciliation:  2026-04-02T14:31:18 (12s ago)
-  Workflows ready:      12
-  Workflows running:    2
-  Tasks running:        4
+Status:       OK
+PID:          41872
+Uptime:       2d 14h 32m
+Database:     sqlite (connected)
+Workflows:    2 active
+Packages:     7 loaded
+Last reconcile: 2026-04-02T14:31:18+00:00
 ```
 
-The values come from the Unix-socket health pulse, so this is a
-local probe — no HTTP, no auth.
+The command reads the values from the Unix socket `daemon.sock` in the
+daemon home. Thus it is a local probe, with no HTTP and no authentication.
+`Status` is `OK`, `DEGRADED` or `UNHEALTHY`.
 
-## Verification Checklist
+## Verification checklist
 
-After wiring observability:
+After you connect the surfaces, make sure that:
 
 - [ ] `curl http://localhost:8080/metrics | grep cloacina_` returns
-  metric output.
-- [ ] Log lines include `request_id` when emitted from request
-  handlers.
-- [ ] An HTTP response includes `x-request-id` in its headers.
-- [ ] If using OTel: a request to `/v1/health/status` produces a
-  span in your tracer's UI.
-- [ ] Prometheus scrapes `cloacina-server` without errors.
+  metrics. If you set `--metrics-bind`, use that address.
+- [ ] The log lines of request handlers have a `request` span with a
+  `request_id`.
+- [ ] An HTTP response has the `x-request-id` header.
+- [ ] If you use OpenTelemetry, a request to `/health` makes a span in the
+  UI of your tracing tool.
+- [ ] Prometheus scrapes `cloacina-server` with no errors.
 
 ## Related
 
-- [HTTP API Reference](../../../reference/http-api/) — full endpoint surface, including `/metrics` semantics and the operational-caveats section.
-- [Production Deployment](../../service/production-deployment/) — TLS termination + reverse proxy; how to gate `/metrics` if needed.
-- [Daemon Status & Health](../../../reference/cli/#daemon-status) — full `daemon status` output reference.
-- [Metrics Catalog](../../../reference/metrics-catalog/) — every `cloacina_*` metric with labels, descriptions, and PromQL recipes.
+- [HTTP API Reference](../../../reference/http-api/) — all the endpoints, the `/metrics` behaviour and the operational caveats.
+- [Production Deployment](../../service/production-deployment/) — TLS termination and the reverse proxy; how to control access to `/metrics`.
+- [Daemon Status & Health](../../../reference/cli/#daemon-status) — the full `daemon status` output reference.
+- [Metrics Catalog](../../../reference/metrics-catalog/) — each `cloacina_*` metric with its labels, a description and PromQL examples.

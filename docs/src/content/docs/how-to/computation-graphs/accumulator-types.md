@@ -5,32 +5,32 @@ sidebar:
   order: 20
 ---
 
-This guide explains the five accumulator types available in Cloacina's computation graph system, when to use each, and how to implement them.
+This guide describes the five accumulator types of a computation graph. It tells you when to use each type and how to write it.
 
 ## Prerequisites
 
-- Familiarity with computation graph concepts (see the [computation graphs tutorial series](../../../tutorials/embed/))
-- A computation graph declared with `#[cloacina_macros::computation_graph]`
+- You know the concepts of a computation graph (see the [computation graphs tutorial series](../../../tutorials/embed/)).
+- You have a computation graph that you declare with `#[cloacina_macros::computation_graph]`.
 
 ## What Is an Accumulator?
 
-An accumulator sits between an external data source and a reactor. It receives raw events, transforms them into typed boundaries, and forwards those boundaries to the reactor that drives your graph. Every accumulator exposes a socket channel for external pushes regardless of type.
+An accumulator sits between an external data source and a reactor. It receives raw events, changes them into typed boundaries, and sends the boundaries to the reactor of your graph. Each accumulator type has a socket channel for external pushes.
 
 ## Decision Matrix
 
 | Type | Source | Emission pattern | Use when |
 |------|--------|-----------------|----------|
-| Passthrough | External push (socket only) | One-in, one-out | No broker, lowest overhead |
-| Stream | Message broker (Kafka, etc.) | Broker-driven + socket | Continuous high-volume feed from a topic |
-| Polling | Timer | Periodic | Pull-based sources (databases, REST APIs) |
-| Batch | Socket buffer | Timer / size / reactor signal | Collect events between graph executions |
-| State | Socket + bounded history buffer (DAL-persisted) | Retains the last *N* boundaries | Cyclic/stateful graphs that read their own recent outputs back as input |
+| Passthrough | External push (socket only) | One in, one out | You have no broker and want the lowest overhead |
+| Stream | Message broker (Kafka, and others) | Broker and socket | You read a continuous, high-volume feed from a topic |
+| Polling | Timer | Periodic | You pull from a source, for example a database or a REST API |
+| Batch | Socket buffer | Timer, size or reactor signal | You collect the events that arrive between two traversals |
+| State | Socket and a bounded history buffer, persisted to the DAL | Keeps the last *N* boundaries | A cyclic graph reads its own recent outputs back as input |
 
 ---
 
 ## Passthrough
 
-`#[passthrough_accumulator]` transforms each event as it arrives and emits one boundary per event. It has no active event loop — all events arrive via the socket channel. Health state is reported as `SocketOnly` immediately on startup.
+`#[passthrough_accumulator]` changes each event when it arrives and emits one boundary for each event. It has no event loop of its own: all events come in through the socket channel. The runtime reports the health state `SocketOnly` at startup.
 
 ### Function signature
 
@@ -65,7 +65,7 @@ fn normalize_price(event: RawPrice) -> NormalizedPrice {
 }
 ```
 
-The macro generates `NormalizePriceAccumulator` implementing the `Accumulator` trait. Instantiate and run it with `accumulator_runtime`:
+The macro generates the unit struct `NormalizePriceAccumulator`, which implements the `Accumulator` trait. Run it with `accumulator_runtime`:
 
 ```rust
 use cloacina::computation_graph::accumulator::{
@@ -89,25 +89,27 @@ tokio::spawn(accumulator_runtime(
     AccumulatorRuntimeConfig::default(),
 ));
 
-// Push events via the socket channel
-use cloacina::computation_graph::types::serialize;
-socket_tx.send(serialize(&RawPrice { symbol: "BTC".into(), price: 42000.50 }).unwrap()).await.unwrap();
+// Push events through the socket channel as JSON bytes.
+let event = RawPrice { symbol: "BTC".into(), price: 42000.50 };
+socket_tx.send(serde_json::to_vec(&event).unwrap()).await.unwrap();
 ```
+
+The generated accumulator reads each socket event as JSON. It drops an event that is not valid JSON for the input type.
 
 ---
 
 ## Stream
 
-`#[stream_accumulator(type = "...", topic = "...")]` wires a message broker backend into the accumulator runtime. Events arrive from the broker and from the socket channel. Health transitions through `Starting → Connecting → Live` as the broker connection is established.
+`#[stream_accumulator(type = "...", topic = "...")]` connects a message broker backend to the accumulator runtime. Events come from the broker and from the socket channel. The health state goes from `Starting` to `Connecting`. It changes to `Live` when the runtime starts the source task.
 
-### Required arguments
+### Arguments
 
 | Argument | Type | Description |
 |----------|------|-------------|
-| `type` | string | Backend type, e.g. `"kafka"` |
-| `topic` | string | Topic or queue name to consume |
-| `group` | string (optional) | Consumer group. Defaults to `"{fn_name}_group"` |
-| `state` | Rust type (optional) | Carry mutable state across events |
+| `type` | string (required) | Backend type, for example `"kafka"` |
+| `topic` | string (required) | The topic or queue to consume |
+| `group` | string (optional) | Consumer group. The default is `"{fn_name}_group"` |
+| `state` | Rust type (optional) | Mutable state that the function keeps across events |
 
 ### Stateless example
 
@@ -136,11 +138,11 @@ fn process_order(event: OrderEvent) -> OrderSummary {
 }
 ```
 
-The macro generates `ProcessOrderAccumulator` with `new()` and `Default` implementations.
+The macro generates `ProcessOrderAccumulator` with `new()` and a `Default` implementation.
 
-### Stateful example — running total
+### Stateful example: a running total
 
-Add `state = Type` to carry mutable state across events. The function receives `&mut State` as its second argument.
+Add `state = Type` to keep mutable state across events. The function receives `&mut State` as its second argument.
 
 ```rust
 use cloacina_macros::stream_accumulator;
@@ -171,17 +173,17 @@ The macro generates `AccumulateSalesAccumulator` with `new(initial_state: Runnin
 let acc = AccumulateSalesAccumulator::new(RunningTotal::default());
 ```
 
-Stateful accumulators are well-suited for sliding windows, running totals, and deduplication tables where you need memory across events.
+Use a stateful accumulator when you must keep memory across events, for example a window, a total or a deduplication table.
 
 ---
 
 ## Polling
 
-`#[polling_accumulator(interval = "...")]` calls an async function on a fixed timer and emits a boundary when the function returns `Some`. This is the right choice for pull-based sources such as REST APIs, databases, and configuration services.
+`#[polling_accumulator(interval = "...")]` calls an async function on a fixed timer. It emits a boundary when the function returns `Some`. Use it for a source that you pull from, for example a REST API, a database or a configuration service.
 
 ### Function signature
 
-The function must be async and return `Option<OutputType>`. Return `None` when the source has not changed since the last poll.
+The function must be async and return `Option<OutputType>`. Return `None` when the source has no change since the last poll.
 
 ```rust
 async fn my_poller() -> Option<OutputType> { ... }
@@ -189,9 +191,9 @@ async fn my_poller() -> Option<OutputType> { ... }
 
 ### Interval format
 
-Supports `ms`, `s`, and `m` suffixes: `"100ms"`, `"5s"`, `"1m"`.
+The interval accepts the suffixes `ms`, `s` and `m`: `"100ms"`, `"5s"`, `"1m"`.
 
-### Example — polling a REST API
+### Example: poll a REST API
 
 ```rust
 use cloacina_macros::polling_accumulator;
@@ -206,7 +208,7 @@ pub struct ExchangeRate {
 #[polling_accumulator(interval = "30s")]
 async fn fetch_exchange_rate() -> Option<ExchangeRate> {
     // In production, make an HTTP request here.
-    // Return None if the rate has not changed.
+    // Return None if the rate has no change.
     Some(ExchangeRate {
         base: "USD".to_string(),
         rate: 1.08,
@@ -214,7 +216,7 @@ async fn fetch_exchange_rate() -> Option<ExchangeRate> {
 }
 ```
 
-The macro generates `FetchExchangeRateAccumulator`. Run it with `polling_accumulator_runtime`:
+The macro generates the unit struct `FetchExchangeRateAccumulator`. Run it with `polling_accumulator_runtime`:
 
 ```rust
 use cloacina::computation_graph::accumulator::{
@@ -238,20 +240,20 @@ tokio::spawn(polling_accumulator_runtime(
 ));
 ```
 
-The first poll fires after one full interval, not immediately on startup. The last successful poll result is checkpointed to the DAL when a checkpoint handle is provided, so restarts emit the previously-seen value immediately and only wait one interval for fresh data.
+The first poll occurs after one full interval, not at startup. One poll runs at a time: the runtime skips an interval that passes while a poll runs. If `checkpoint` holds a handle, the runtime saves the last successful poll result to the DAL. After a restart, the runtime emits that saved value immediately. Then it waits one interval for new data.
 
 ---
 
 ## Batch
 
-`#[batch_accumulator(flush_interval = "...")]` buffers incoming socket events and flushes them as a `Vec<Event>` on three triggers: a timer, a maximum buffer size, or a signal from the reactor after graph execution. This is ideal when you want to collect everything that arrived between graph runs and process it as a unit.
+`#[batch_accumulator(flush_interval = "...")]` keeps the socket events in a buffer. It flushes them as a `Vec<Event>` on one of three triggers: a timer, a maximum buffer size, or a signal from the reactor after a traversal. Use it to collect all events between two traversals and process them as one unit.
 
-### Required arguments
+### Arguments
 
 | Argument | Type | Description |
 |----------|------|-------------|
-| `flush_interval` | string | Timer-based flush interval |
-| `max_buffer_size` | integer (optional) | Also flush when buffer reaches this size |
+| `flush_interval` | string (required) | The interval of the timer flush |
+| `max_buffer_size` | integer (optional) | The runtime also flushes when the buffer reaches this size |
 
 ### Function signature
 
@@ -259,9 +261,9 @@ The first poll fires after one full interval, not immediately on startup. The la
 fn my_batcher(events: Vec<EventType>) -> Option<OutputType> { ... }
 ```
 
-Return `None` from `process_batch` to suppress emission for empty or uninteresting batches.
+Return `None` to emit no boundary for a batch. The runtime does not call the function for an empty buffer. The generated accumulator drops an event that is not valid JSON for the event type.
 
-### Example — audit log aggregator
+### Example: an audit log aggregator
 
 ```rust
 use cloacina_macros::batch_accumulator;
@@ -290,7 +292,7 @@ fn aggregate_audit(events: Vec<AuditEvent>) -> Option<AuditBatch> {
 }
 ```
 
-The macro generates `AggregateAuditAccumulator`. Run it with `batch_accumulator_runtime`:
+The macro generates the unit struct `AggregateAuditAccumulator`. Its function `AggregateAuditAccumulator::config()` returns a `BatchAccumulatorConfig` with the values of the macro arguments. Run it with `batch_accumulator_runtime`:
 
 ```rust
 use cloacina::computation_graph::accumulator::{
@@ -298,7 +300,7 @@ use cloacina::computation_graph::accumulator::{
 };
 use std::time::Duration;
 
-// Create the flush signal — reactor holds the sender end
+// Create the flush signal. The reactor holds the sender end.
 let (flush_tx, flush_rx) = flush_signal();
 
 let (socket_tx, socket_rx) = tokio::sync::mpsc::channel(256);
@@ -324,38 +326,45 @@ tokio::spawn(batch_accumulator_runtime(
     config,
 ));
 
-// Pass flush_tx to Reactor::with_batch_flush_senders so the reactor
-// triggers a flush after each graph execution.
+// Give flush_tx to Reactor::with_batch_flush_senders. Then the reactor
+// sends a flush after each traversal.
 ```
 
-The reactor signals the flush sender after every successful graph execution. The timer and size threshold serve as fallbacks. On shutdown, any remaining buffered events are flushed automatically.
+The reactor sends a signal on the flush sender after each successful traversal. The timer and the size limit are fallbacks. At shutdown, the runtime flushes the events that stay in the buffer.
 
 ---
 
 ## State
 
-`#[state_accumulator(capacity = N)]` maintains a bounded history buffer of the
-most recent `N` boundaries, persisted to the DAL so it survives restarts. It is
-socket-driven (no external source) and is the right choice for **cyclic or
-stateful graphs** that need to read their own recent outputs back as input.
+`#[state_accumulator(capacity = N)]` keeps a bounded history buffer of the most
+recent `N` boundaries. It persists the buffer to the DAL, so the history stays
+after a restart. It gets its values from the socket and has no external source.
+Use it for a cyclic graph that reads its own recent outputs back as input.
 
 ### Function signature
 
-The function takes no event argument and declares the buffered history type as a
-`VecDeque<T>`; the macro manages the bounded buffer:
+The function takes no argument and returns the history type as a
+`VecDeque<T>`. The macro uses only the signature and manages the buffer:
 
 ```rust
+use cloacina_macros::state_accumulator;
 use std::collections::VecDeque;
 
 #[state_accumulator(capacity = 10)]
-fn previous_outputs() -> VecDeque<DecisionOutput>;
+fn previous_outputs() -> VecDeque<DecisionOutput> {
+    VecDeque::new()
+}
 ```
 
-The buffer keeps the last `capacity` entries, evicting the oldest as new
-boundaries arrive. Capacity is signed: a positive value bounds the window, a
-negative value (e.g. `-1`) makes it unbounded, and `0` makes the accumulator a
-write-only sink that emits no history back. Because it is DAL-persisted, a
-restarted graph resumes with its prior history intact. See the
+The macro generates `PreviousOutputsStateAccumulator`. Its function `create()` returns a `StateAccumulator<DecisionOutput>`; run that with `state_accumulator_runtime`.
+
+The buffer keeps the last `capacity` entries. When a new boundary arrives, it removes the oldest entry. The capacity is a signed integer:
+
+- A positive value sets the size of the window.
+- A negative value (for example `-1`) makes the buffer unbounded.
+- `0` makes the accumulator a write-only sink that emits no history back.
+
+The runtime reports the health state `SocketOnly`. A graph that restarts gets its earlier history back from the DAL. See the
 [Computation Graphs reference](../../../reference/computation-graphs/)
 for the generated runtime details.
 
@@ -363,21 +372,21 @@ for the generated runtime details.
 
 ## Health states
 
-All accumulator types report health through a `watch::Receiver<AccumulatorHealth>`. The states are:
+Each accumulator type reports health through a `watch::Receiver<AccumulatorHealth>`. The states are:
 
 | State | Meaning |
 |-------|---------|
-| `Starting` | Loading checkpoint from DAL |
-| `Connecting` | Checkpoint loaded, connecting to broker (stream only) |
-| `Live` | Processing events and pushing boundaries |
-| `Disconnected` | Lost broker connection, retrying (stream only) |
-| `SocketOnly` | No active source — healthy by definition (passthrough) |
+| `Starting` | The runtime loads the checkpoint from the DAL |
+| `Connecting` | The checkpoint is loaded and the source task starts (stream only) |
+| `Live` | The accumulator processes events and pushes boundaries |
+| `Disconnected` | The accumulator lost the broker connection and tries again (stream only) |
+| `SocketOnly` | The accumulator has no source of its own and is healthy (passthrough, state) |
 
-Pass a health sender via `AccumulatorContext::health` to enable reporting. The reactor uses these receivers to gate its own startup and detect degraded mode.
+To enable the reports, give a health sender in `AccumulatorContext::health`. The reactor uses these receivers to gate its own startup and to find degraded mode.
 
 ## In a package on a server
 
-In a package, the server builds each accumulator from its type and its config (the `[[metadata.accumulators]]` entry wins); the body of a function under an accumulator macro or decorator is not called there. A server without single trust runs no tenant code in its process ([security model](../../../explanation/service/security-model/#tenant-code-and-the-server-process)), so it accepts these types:
+In a package, the server builds each accumulator from its type and its config. The `[[metadata.accumulators]]` entry wins over the macro. The server does not call the body of a function under an accumulator macro or decorator. A server without single trust runs no tenant code in its process ([security model](../../../explanation/service/security-model/#tenant-code-and-the-server-process)). So it accepts these types:
 
 | Type | Rust package | Python package |
 |---|---|---|
@@ -385,19 +394,21 @@ In a package, the server builds each accumulator from its type and its config (t
 | `stream` | loads, unless its `provider` is native | refused |
 | `polling` | refused: a package carries no poll code | loads; the poll function runs on an agent of the tenant |
 
-The graph of a package that loads runs on an agent of the tenant at each firing. A refused package gets `build_status` `failed`, and `build_error` names the accumulators. With `--single-trust`, and in embedded use and the daemon, no type is refused.
+The graph of a package that loads runs on an agent of the tenant at each firing. The server gives a refused package the `build_status` `failed`, and the `build_error` names the accumulators. With `--single-trust`, in embedded use and in the daemon, the server refuses no type.
 
-A Python `polling` accumulator keeps its timer, its last-output checkpoint and the send to its reactor in the server; at each interval the server sends the poll to an agent of the tenant, which calls the poll function and answers its value or no change ([polling accumulators on agents](../../../explanation/service/execution-agent-fleet/#polling-accumulators-on-agents)). So on a server:
+For a Python `polling` accumulator, the server keeps the timer, the last-output checkpoint and the send to the reactor. At each interval, the server sends the poll to an agent of the tenant. The agent calls the poll function and answers with its value or with no change ([polling accumulators on agents](../../../explanation/service/execution-agent-fleet/#polling-accumulators-on-agents)). So on a server:
 
-- each poll is one dispatch and needs a live agent of the tenant; a poll with no answer emits nothing that interval;
-- one poll runs at a time; an interval that passes while a poll is out is skipped;
-- module globals of the poll function last only as long as the agent's worker that runs the polls; keep state that must last outside the process.
+- Each poll is one dispatch and needs a live agent of the tenant. A poll with no answer emits nothing for that interval.
+- One poll runs at a time. The server skips an interval that passes while a poll is out.
+- The module globals of the poll function last only as long as the worker process of the agent that runs the polls. Keep durable state outside the process.
 
 ### Input strategy
 
-The `input_strategy` of `[metadata]` in `package.toml` (`latest` or `sequential`; `latest` when it is not set) is the strategy of the package's graph. The reactor of the same package that the graph binds to runs with it too. The rule is the same for a Rust and a Python package, for the load in process (single trust, embedded use, the daemon) and for the load from the stored document; the document the compiler stores says the same strategy.
+The `input_strategy` of `[metadata]` in `package.toml` sets the strategy of the graph of the package. The values are `latest` and `sequential`; the default is `latest`. The reactor of the same package that the graph binds to also uses this strategy.
 
-A reactor of another package keeps the strategy it was loaded with. A graph that binds to such a reactor with another strategy does not load: the package load fails, and its error names the graph, the reactor and `input strategy differs`. Give the graph the reactor's strategy in `package.toml`.
+The rule is the same for a Rust package and a Python package. It is also the same for a load in process (single trust, embedded use, the daemon) and for a load from the stored document. The document that the compiler stores gives the same strategy.
+
+A reactor of another package keeps the strategy that it loaded with. If a graph binds to that reactor with a different strategy, the graph does not load. The package load fails, and its error names the graph, the reactor and `input strategy differs`. To fix it, give the graph the strategy of the reactor in `package.toml`.
 
 ```toml
 [metadata]
@@ -407,6 +418,6 @@ input_strategy = "sequential"
 
 ## Related
 
-- [Computation graphs tutorial 12 — full multi-source pipeline](../../../tutorials/embed/12-full-pipeline/)
+- [Computation graphs tutorial 12: a full multi-source graph](../../../tutorials/embed/12-full-pipeline/)
 - [How to monitor computation graph health](../computation-graph-health/)
 - [How to use when_all reaction criteria](../when-all-criteria/)

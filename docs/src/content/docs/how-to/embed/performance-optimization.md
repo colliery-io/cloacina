@@ -5,21 +5,21 @@ sidebar:
   order: 30
 ---
 
-This guide covers the concrete Cloacina-specific knobs you can turn to tune a
-production runner: `DefaultRunnerConfig` sizing and connection parameters on the
+This guide shows the settings that tune a production runner. You set the size
+of the runner in `DefaultRunnerConfig`. You set connection parameters on the
 database URL.
 
-> **Why these knobs matter — and why workflow design matters more.** The largest
-> performance lever is how you decompose work into tasks, structure
-> dependencies, and size the context. Turn to
+> **Workflow design has a larger effect than these settings.** The split of
+> work into tasks, the dependencies and the size of the context have the
+> largest effect on performance. Read
 > [Workflow Performance and Design Trade-offs](../../../explanation/embed/performance/)
-> for the rationale before reaching for the tunables below.
+> before you change the settings below.
 
 ## Tune the connection pool
 
-The runner's connection pool is sized by **`db_pool_size` on
-`DefaultRunnerConfig`** (default 10) — not by URL query parameters. Cloacina
-does not read `pool_*`-style parameters from the connection URL:
+The `db_pool_size` field of `DefaultRunnerConfig` sets the size of the
+PostgreSQL connection pool. The default is 10. Cloacina does not read pool
+parameters from the connection URL.
 
 ```python
 import os
@@ -31,9 +31,12 @@ config = cloaca.DefaultRunnerConfig(
 runner = cloaca.DefaultRunner.with_config(os.environ["DATABASE_URL"], config)
 ```
 
-PostgreSQL URL query parameters *are* passed through to the PostgreSQL client
-library, so standard libpq connection parameters work on the URL — for example
-`sslmode=require`, `connect_timeout=10`, or `application_name=cloacina_prod`:
+For SQLite, the pool size is always 4. The runner ignores `db_pool_size` for
+SQLite.
+
+Cloacina gives the PostgreSQL URL query parameters to libpq. Thus the standard
+libpq connection parameters work on the URL, for example `sslmode=require`,
+`connect_timeout=10` or `application_name=cloacina_prod`:
 
 ```python
 runner = cloaca.DefaultRunner.with_config(
@@ -43,15 +46,18 @@ runner = cloaca.DefaultRunner.with_config(
 )
 ```
 
-Note for multi-tenant deployments: `DefaultRunner.with_schema(url, schema)` does
-not currently take a config, so each schema-scoped runner uses the default pool
-size of 10. Budget your database's `max_connections` for ~10 connections per
-tenant runner.
+If the URL has no `gssencmode` parameter, Cloacina adds `gssencmode=disable`.
+If you use GSSAPI encryption, set `gssencmode` on the URL.
 
-## Size the runner with DefaultRunnerConfig
+`DefaultRunner.with_schema(url, schema)` takes no config. Thus each runner
+for a schema uses the default pool size of 10. In a multi-tenant deployment,
+plan `max_connections` of the database for 10 connections for each tenant
+runner.
 
-`DefaultRunnerConfig` controls concurrency, timeouts, and pool size at the runner
-level. Pass it via `with_config`:
+## Set the size of the runner with DefaultRunnerConfig
+
+`DefaultRunnerConfig` sets the concurrency, the timeouts and the pool size of
+the runner. Give it to `with_config`:
 
 ```python
 import cloaca
@@ -65,16 +71,20 @@ config.workflow_timeout_seconds = 7200  # 2 hr per workflow
 runner = cloaca.DefaultRunner.with_config(database_url, config)
 ```
 
-- **`max_concurrent_tasks`** — how many tasks execute simultaneously. Raise it
-  for CPU- or I/O-bound workloads that can absorb the parallelism; keep it in line
-  with `db_pool_size` so tasks aren't starved waiting on connections.
-- **`db_pool_size`** — runner-side connection pool. Should be at least
-  `max_concurrent_tasks` for high-concurrency PostgreSQL workloads.
-- **`task_timeout_seconds`** / **`workflow_timeout_seconds`** — bound how long a
-  single task or an entire workflow may run before it is considered timed out.
+- **`max_concurrent_tasks`** sets the number of tasks that run at the same
+  time. The default is 4. Increase it for workloads that can use more
+  parallel work. Keep it near `db_pool_size`, so that tasks do not wait for
+  connections.
+- **`db_pool_size`** sets the size of the connection pool of the runner. For a
+  PostgreSQL workload with high concurrency, set it to `max_concurrent_tasks`
+  or more.
+- **`task_timeout_seconds`** sets the maximum time of one task. The default is
+  300.
+- **`workflow_timeout_seconds`** sets the maximum time of one execution. The
+  default is 3600.
 
-See the [Configuration Reference](../../../reference/python-api/configuration/)
-for the full list of fields and defaults.
+The [Configuration Reference](../../../reference/python-api/configuration/)
+gives all the fields and their defaults.
 
 ## See Also
 
