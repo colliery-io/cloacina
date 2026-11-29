@@ -64,9 +64,14 @@ cloacinactl --tenant acme package upload my-pipeline-0.1.0.cloacina
   version running. `cloacinactl package versions <name>` lists them and
   `cloacinactl package activate <name> <version>` goes back to an earlier one.
 - **A running execution and an upload:** an execution runs all its tasks on
-  the version its first task ran on. On the agent fleet, each later task is
-  dispatched on that version, and gets the input context of its dependencies
-  in that version. The in-process executor (single trust, or embedded use
+  the version its first task ran on. The scheduler decides when each later
+  task is ready from the edges of that version: a new version that adds or
+  removes an edge does not change a running execution. On the agent fleet,
+  each later task is dispatched on that version, with that version's retry
+  policy, time limit and placement (pool, requests, inline mark), and gets
+  the input context of its dependencies in that version. A version stored
+  without a task list or a metadata document uses the loaded version for
+  what it lacks. The in-process executor (single trust, or embedded use
   with a package loaded by the reconciler) holds one loaded version of a
   package: after the swap, a later task of an execution that started on the
   old version fails, and its error names the pinned version and the loaded

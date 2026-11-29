@@ -125,6 +125,9 @@ pub struct SchedulerLoop<'a> {
     /// that already wait for their turn.
     ordered_pass:
         std::sync::Mutex<Option<(tokio::sync::oneshot::Receiver<()>, std::time::Instant)>>,
+    /// The edges of the version each pinned active execution runs on
+    /// (CLOACINA-T-1146). An execution leaves it when it is no longer active.
+    pinned_edges: super::state_manager::PinnedEdgeCache,
 }
 
 impl<'a> SchedulerLoop<'a> {
@@ -148,6 +151,7 @@ impl<'a> SchedulerLoop<'a> {
             waiting_gauge_pools: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             priority_aging_interval: cloacina_api_types::DEFAULT_PRIORITY_AGING_INTERVAL,
             ordered_pass: std::sync::Mutex::new(None),
+            pinned_edges: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -412,7 +416,15 @@ impl<'a> SchedulerLoop<'a> {
             .await?;
         let empty_statuses: HashMap<String, String> = HashMap::new();
 
-        let state_manager = StateManager::new(self.dal, self.runtime.clone());
+        // CLOACINA-T-1146: the pinned edges of executions that ended go.
+        let active: std::collections::HashSet<UniversalUuid> =
+            active_executions.iter().map(|e| e.id).collect();
+        self.pinned_edges
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|id, _| active.contains(id));
+        let state_manager =
+            StateManager::new(self.dal, self.runtime.clone()).with_edge_cache(&self.pinned_edges);
 
         // Process each workflow execution's tasks
         for execution in &active_executions {

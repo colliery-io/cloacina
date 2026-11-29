@@ -1166,8 +1166,23 @@ impl<'a> WorkflowPackagesDAL<'a> {
         package_id: Uuid,
         task: &crate::task::TaskNamespace,
     ) -> Result<Option<Vec<crate::task::TaskNamespace>>, RegistryError> {
+        match self.version_task_edges(package_id).await? {
+            Some(edges) => edges.dependencies_of(task).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// The edges of every task of the package row `package_id`, from the task
+    /// list stored on the row (CLOACINA-T-1146). The scheduler decides when a
+    /// task of a pinned execution is ready from them.
+    ///
+    /// Returns `Ok(None)` when the row stores no task list, and an error when
+    /// the row is gone.
+    pub async fn version_task_edges(
+        &self,
+        package_id: Uuid,
+    ) -> Result<Option<VersionTaskEdges>, RegistryError> {
         use crate::registry::loader::package_loader::PackageMetadata;
-        use crate::task::TaskNamespace;
 
         let pid = UniversalUuid(package_id);
         let stored: Option<String> = crate::interact_on_backend!(self.dal, |conn| {
@@ -1179,50 +1194,65 @@ impl<'a> WorkflowPackagesDAL<'a> {
         })
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
         let stored = stored.ok_or_else(|| {
-            RegistryError::Internal(format!(
-                "package row {} of task `{}` is gone",
-                package_id, task
-            ))
+            RegistryError::Internal(format!("package row {} is gone", package_id))
         })?;
         let metadata: PackageMetadata =
             serde_json::from_str(&stored).map_err(RegistryError::Serialization)?;
         if metadata.tasks.is_empty() {
             return Ok(None);
         }
-        let entry = metadata
+        Ok(Some(VersionTaskEdges {
+            version: metadata.version,
+            tasks: metadata
+                .tasks
+                .into_iter()
+                .map(|t| (t.local_id, t.dependencies))
+                .collect(),
+        }))
+    }
+
+    /// The retry policy, time limit and placement of the task `task_id` in
+    /// the package row `package_id`, from the metadata document stored on the
+    /// row (CLOACINA-T-1146). Fleet dispatch reads them for the version an
+    /// execution is pinned to.
+    ///
+    /// Returns `Ok(None)` when the row has no document, the document does not
+    /// read, or it does not list the task: the caller uses the loaded task.
+    /// Returns an error when the row is gone.
+    pub async fn task_settings_in_version(
+        &self,
+        package_id: Uuid,
+        task_id: &str,
+    ) -> Result<Option<VersionTaskSettings>, RegistryError> {
+        use crate::registry::package_description::PackageDescription;
+
+        let pid = UniversalUuid(package_id);
+        let stored: Option<Option<String>> = crate::interact_on_backend!(self.dal, |conn| {
+            workflow_packages::table
+                .filter(workflow_packages::id.eq(pid))
+                .select(workflow_packages::metadata_document)
+                .first::<Option<String>>(conn)
+                .optional()
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+        let stored = stored.ok_or_else(|| {
+            RegistryError::Internal(format!("package row {} is gone", package_id))
+        })?;
+        let Some(document) = stored
+            .as_deref()
+            .and_then(|json| serde_json::from_str::<PackageDescription>(json).ok())
+        else {
+            return Ok(None);
+        };
+        Ok(document
             .tasks
-            .iter()
-            .find(|t| t.local_id == task.task_id)
-            .ok_or_else(|| {
-                RegistryError::Internal(format!(
-                    "version {} of package `{}` has no task `{}`",
-                    metadata.version, task.package_name, task.task_id
-                ))
-            })?;
-        entry
-            .dependencies
-            .iter()
-            .map(|dep| {
-                if dep.contains("::") {
-                    let full = dep.replace("{tenant}", &task.tenant_id);
-                    crate::parse_namespace(&full).map_err(|e| {
-                        RegistryError::Internal(format!(
-                            "version {} of package `{}`: dependency `{}` of task `{}` does \
-                             not parse: {}",
-                            metadata.version, task.package_name, dep, task.task_id, e
-                        ))
-                    })
-                } else {
-                    Ok(TaskNamespace::new(
-                        &task.tenant_id,
-                        &task.package_name,
-                        &task.workflow_id,
-                        dep,
-                    ))
-                }
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map(Some)
+            .into_iter()
+            .find(|t| t.id == task_id)
+            .map(|t| VersionTaskSettings {
+                placement: t.placement(),
+                timeout: t.timeout_seconds.map(std::time::Duration::from_secs),
+                retry_policy: t.retry_policy,
+            }))
     }
 
     async fn get_active_row_for_package(
@@ -1377,6 +1407,67 @@ pub struct DispatchPackage {
     /// its rebuild from kept source still had another plugin interface.
     /// `None`: it needs nothing.
     pub needs_new_build: Option<String>,
+}
+
+/// The edges of the tasks of one package version, as its row stores them
+/// (CLOACINA-T-1146): each local task id with the dependencies it names, a
+/// local id or a `{tenant}::package::workflow::task` template.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionTaskEdges {
+    /// The version of the row.
+    pub version: String,
+    /// Local task id to the dependencies it names.
+    pub tasks: std::collections::HashMap<String, Vec<String>>,
+}
+
+impl VersionTaskEdges {
+    /// The dependencies of `task` in this version. Local ids and templates
+    /// resolve in the tenant, package and workflow of `task`, as the task
+    /// registrar does. An error when the version does not list the task.
+    pub fn dependencies_of(
+        &self,
+        task: &crate::task::TaskNamespace,
+    ) -> Result<Vec<crate::task::TaskNamespace>, RegistryError> {
+        let deps = self.tasks.get(&task.task_id).ok_or_else(|| {
+            RegistryError::Internal(format!(
+                "version {} of package `{}` has no task `{}`",
+                self.version, task.package_name, task.task_id
+            ))
+        })?;
+        deps.iter()
+            .map(|dep| {
+                if dep.contains("::") {
+                    let full = dep.replace("{tenant}", &task.tenant_id);
+                    crate::parse_namespace(&full).map_err(|e| {
+                        RegistryError::Internal(format!(
+                            "version {} of package `{}`: dependency `{}` of task `{}` does \
+                             not parse: {}",
+                            self.version, task.package_name, dep, task.task_id, e
+                        ))
+                    })
+                } else {
+                    Ok(crate::task::TaskNamespace::new(
+                        &task.tenant_id,
+                        &task.package_name,
+                        &task.workflow_id,
+                        dep,
+                    ))
+                }
+            })
+            .collect()
+    }
+}
+
+/// What fleet dispatch reads from the task of one package version
+/// (CLOACINA-T-1146).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VersionTaskSettings {
+    /// The task's retry policy.
+    pub retry_policy: cloacina_workflow::RetryPolicy,
+    /// The task's own time limit. `None`: the executor's limit.
+    pub timeout: Option<std::time::Duration>,
+    /// The task's pool, requests, inline mark and priorities.
+    pub placement: cloacina_workflow::TaskPlacement,
 }
 
 impl DispatchPackage {

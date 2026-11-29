@@ -938,32 +938,14 @@ impl TaskExecutor for FleetExecutor {
             // CLOACINA-T-1014: the task's own retry policy and time limit come
             // from the task loaded in the server runtime, the same object the
             // in-process executor asks. A task that is not loaded fails in
-            // step 3; until then it has the default policy.
+            // step 3; until then it has the default policy. CLOACINA-T-1146:
+            // once the pin is resolved below, the pinned version's own
+            // values replace these.
             let loaded_task = self.runtime.get_task(&namespace);
             let retry_policy = loaded_task
                 .as_ref()
                 .map(|task| task.retry_policy())
                 .unwrap_or_default();
-            let time_limit = self
-                .time_limits
-                .limit_for(loaded_task.as_ref().and_then(|task| task.timeout()));
-            // CLOACINA-T-1027: the task's agent pool and its CPU and memory
-            // requests, from the same loaded task. A task that declares none
-            // is work for the pool `default` with no request.
-            let placement = loaded_task
-                .as_ref()
-                .map(|task| task.placement())
-                .unwrap_or_default();
-            let demand = TaskDemand::of(&placement);
-            if let Some(asked) = time_limit.capped_from {
-                warn!(
-                    task = %event.task_name,
-                    asked_s = asked.as_secs(),
-                    max_s = time_limit.seconds,
-                    "fleet: the task's time limit is above the server maximum; \
-                     the maximum applies"
-                );
-            }
             // CLOACI-T-0817: "public" is now a first-class named tenant in the
             // WORK/AGENT realm — public agents register as `Some("public")` (the
             // actuator/demo mint a public-tenant-scoped key, never the bootstrap
@@ -1051,6 +1033,54 @@ impl TaskExecutor for FleetExecutor {
                         .await);
                 }
             };
+
+            // CLOACINA-T-1146: the retry policy, the time limit and the
+            // placement of the task in the version the execution is pinned
+            // to, from that version's metadata document. A version with no
+            // document, or a document that does not list the task, uses the
+            // loaded task. CLOACINA-T-1027: a task that declares no placement
+            // is work for the pool `default` with no request.
+            let (retry_policy, own_limit, placement) = match self
+                .dal
+                .workflow_packages()
+                .task_settings_in_version(pinned_package_id, &namespace.task_id)
+                .await
+            {
+                Ok(Some(pinned)) => (pinned.retry_policy, pinned.timeout, pinned.placement),
+                Ok(None) => (
+                    retry_policy,
+                    loaded_task.as_ref().and_then(|task| task.timeout()),
+                    loaded_task
+                        .as_ref()
+                        .map(|task| task.placement())
+                        .unwrap_or_default(),
+                ),
+                Err(e) => {
+                    return Ok(self
+                        .reconcile_error(
+                            &event,
+                            &claimed_task,
+                            &retry_policy,
+                            start.elapsed(),
+                            format!(
+                                "settings of task `{}` in version {} could not be read: {}",
+                                event.task_name, package_version, e
+                            ),
+                        )
+                        .await);
+                }
+            };
+            let time_limit = self.time_limits.limit_for(own_limit);
+            let demand = TaskDemand::of(&placement);
+            if let Some(asked) = time_limit.capped_from {
+                warn!(
+                    task = %event.task_name,
+                    asked_s = asked.as_secs(),
+                    max_s = time_limit.seconds,
+                    "fleet: the task's time limit is above the server maximum; \
+                     the maximum applies"
+                );
+            }
 
             // CLOACI-T-0780: an INTERPRETED package (e.g. Python) has no arch-specific
             // cdylib — it runs from its source on ANY agent. A COMPILED package runs
@@ -1967,14 +1997,50 @@ impl FleetExecutor {
             task_name: task.task_name.clone(),
             attempt: task.attempt,
         };
+        // CLOACINA-T-1146: the retry policy and time limit of the pinned
+        // version, as `execute` reads them; the loaded task when the version
+        // has no document for the task, or the read fails.
+        let pinned = match self
+            .dal
+            .workflow_packages()
+            .get_execution_pin(task.workflow_execution_id, &namespace.package_name)
+            .await
+        {
+            Ok(Some(pin)) => self
+                .dal
+                .workflow_packages()
+                .task_settings_in_version(pin.package_id.0, &namespace.task_id)
+                .await
+                .unwrap_or_else(|e| {
+                    warn!(
+                        task_id = %task_id,
+                        error = %e,
+                        "fleet: could not read the pinned version's task; the loaded task applies"
+                    );
+                    None
+                }),
+            Ok(None) => None,
+            Err(e) => {
+                warn!(
+                    task_id = %task_id,
+                    error = %e,
+                    "fleet: could not read the version pin; the loaded task applies"
+                );
+                None
+            }
+        };
         let loaded_task = self.runtime.get_task(&namespace);
-        let retry_policy = loaded_task
-            .as_ref()
-            .map(|t| t.retry_policy())
-            .unwrap_or_default();
-        let time_limit = self
-            .time_limits
-            .limit_for(loaded_task.as_ref().and_then(|t| t.timeout()));
+        let (retry_policy, own_limit) = match pinned {
+            Some(pinned) => (pinned.retry_policy, pinned.timeout),
+            None => (
+                loaded_task
+                    .as_ref()
+                    .map(|t| t.retry_policy())
+                    .unwrap_or_default(),
+                loaded_task.as_ref().and_then(|t| t.timeout()),
+            ),
+        };
+        let time_limit = self.time_limits.limit_for(own_limit);
 
         // A report stored before this wait existed.
         if let Err(e) = self.coordinator.collect_stored(&self.outbox_dal).await {

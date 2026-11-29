@@ -461,6 +461,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A running execution keeps its pinned version's edges, retry policy, time
+  limit and placement after an upload** (CLOACINA-T-1146). The scheduler
+  decides when a task is ready from the edges of the version the execution is
+  pinned to, so a new version that removes an edge no longer makes a task
+  ready early, and one that adds an edge no longer leaves a task waiting for a
+  task the execution has no row for. Fleet dispatch reads the task's retry
+  policy, time limit and placement from the pinned version's metadata
+  document. Before, all four came from the active version.
 - **A stored pool row with a field the server does not know loads**
   (CLOACINA-T-1162). A server rolled back one minor reads the pool settings
   that a newer server stored, and drops the fields it does not know. Before,

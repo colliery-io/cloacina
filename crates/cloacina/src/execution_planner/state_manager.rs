@@ -27,6 +27,8 @@ use std::sync::Arc;
 
 use crate::Runtime;
 use crate::dal::DAL;
+use crate::dal::unified::workflow_packages::VersionTaskEdges;
+use crate::database::universal_types::UniversalUuid;
 use crate::error::ValidationError;
 use crate::models::task_execution::TaskExecution;
 use crate::models::workflow_execution::WorkflowExecutionRecord;
@@ -34,16 +36,98 @@ use crate::models::workflow_execution::WorkflowExecutionRecord;
 use super::context_manager::ContextManager;
 use super::trigger_rules::{TriggerCondition, TriggerRule};
 
+/// The edges of the version each pinned execution runs on, kept by the
+/// scheduler loop across its passes (CLOACINA-T-1146). A pin does not change
+/// once written, nor the task list of a row, so an execution is read once.
+/// `None`: the pinned row stores no task list. An execution that is not
+/// pinned yet has no entry.
+pub type PinnedEdgeCache = std::sync::Mutex<HashMap<UniversalUuid, Option<Arc<VersionTaskEdges>>>>;
+
 /// State management operations for the scheduler.
 pub struct StateManager<'a> {
     dal: &'a DAL,
     runtime: Arc<Runtime>,
+    edge_cache: Option<&'a PinnedEdgeCache>,
 }
 
 impl<'a> StateManager<'a> {
     /// Creates a new StateManager.
     pub fn new(dal: &'a DAL, runtime: Arc<Runtime>) -> Self {
-        Self { dal, runtime }
+        Self {
+            dal,
+            runtime,
+            edge_cache: None,
+        }
+    }
+
+    /// Keep the pinned edges of each execution in `cache` (CLOACINA-T-1146).
+    /// Without it, each pass reads the pin of each execution again.
+    pub fn with_edge_cache(mut self, cache: &'a PinnedEdgeCache) -> Self {
+        self.edge_cache = Some(cache);
+        self
+    }
+
+    /// The edges of the version `workflow_execution` is pinned to
+    /// (CLOACINA-T-1146). `None` when its tasks were not loaded from a
+    /// package (no version is recorded for them), when it is not pinned yet,
+    /// or when the pinned row stores no task list: readiness then uses the
+    /// loaded workflow. A read that fails is an error: the execution waits
+    /// for the next pass rather than use edges of another version.
+    async fn pinned_edges(
+        &self,
+        workflow_execution: &WorkflowExecutionRecord,
+        pending_tasks: &[TaskExecution],
+    ) -> Result<Option<Arc<VersionTaskEdges>>, ValidationError> {
+        let Some(first) = pending_tasks.first() else {
+            return Ok(None);
+        };
+        let Ok(namespace) = crate::task::TaskNamespace::from_string(&first.task_name) else {
+            return Ok(None);
+        };
+        // Only a task loaded from a package version is pinned.
+        if self.runtime.task_version(&namespace).is_none() {
+            return Ok(None);
+        }
+        if let Some(cache) = self.edge_cache {
+            let cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(edges) = cache.get(&workflow_execution.id) {
+                return Ok(edges.clone());
+            }
+        }
+        let packages = self.dal.workflow_packages();
+        let pin = packages
+            .get_execution_pin(workflow_execution.id, &namespace.package_name)
+            .await
+            .map_err(|e| ValidationError::DatabaseQuery {
+                message: format!("version pin of execution {}: {e}", workflow_execution.id),
+            })?;
+        let Some(pin) = pin else {
+            return Ok(None);
+        };
+        let edges = packages
+            .version_task_edges(pin.package_id.0)
+            .await
+            .map_err(|e| ValidationError::DatabaseQuery {
+                message: format!(
+                    "edges of version {} of package `{}`: {e}",
+                    pin.version, pin.package_name
+                ),
+            })?
+            .map(Arc::new);
+        if edges.is_none() {
+            debug!(
+                "Version {} of package `{}` stores no task list; execution {} uses the \
+                 loaded edges",
+                pin.version, pin.package_name, workflow_execution.id
+            );
+        }
+        if let Some(cache) = self.edge_cache {
+            cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(workflow_execution.id, edges.clone());
+        }
+        Ok(edges)
     }
 
     /// Updates task readiness for a specific workflow execution using pre-loaded tasks.
@@ -58,11 +142,17 @@ impl<'a> StateManager<'a> {
         statuses: &HashMap<String, String>,
     ) -> Result<(), ValidationError> {
         let workflow_execution_id = workflow_execution.id;
+        // CLOACINA-T-1146: the edges of the version the execution is pinned to.
+        let pinned = self.pinned_edges(workflow_execution, pending_tasks).await?;
         for task_execution in pending_tasks {
             // CLOACI-T-0745: dependency gating resolves from the pre-loaded
             // per-execution status map — no per-task DB round-trips.
-            let dependencies_satisfied =
-                self.check_task_dependencies(task_execution, workflow_execution, statuses)?;
+            let dependencies_satisfied = self.check_task_dependencies(
+                task_execution,
+                workflow_execution,
+                statuses,
+                pinned.as_deref(),
+            )?;
 
             if dependencies_satisfied {
                 // All dependencies are in terminal states, now evaluate trigger rules
@@ -105,28 +195,48 @@ impl<'a> StateManager<'a> {
     /// already-loaded `WorkflowExecutionRecord` (no per-task `get_by_id`) and a
     /// `task_name -> status` map for the whole execution (no per-task status
     /// query), so this does zero DB round-trips.
+    ///
+    /// CLOACINA-T-1146: with `pinned`, the edges of the version the execution
+    /// is pinned to, a task's dependencies are those of that version. A task
+    /// the version does not list, or no `pinned`, uses the loaded workflow.
     pub fn check_task_dependencies(
         &self,
         task_execution: &TaskExecution,
         workflow_execution: &WorkflowExecutionRecord,
         statuses: &HashMap<String, String>,
+        pinned: Option<&VersionTaskEdges>,
     ) -> Result<bool, ValidationError> {
-        let workflow = match self.runtime.get_workflow(&workflow_execution.workflow_name) {
-            Some(wf) => wf,
-            None => {
-                return Err(ValidationError::WorkflowNotFound(
-                    workflow_execution.workflow_name.clone(),
-                ));
-            }
-        };
-
         // Parse the task name string to TaskNamespace
         let task_namespace = crate::task::TaskNamespace::from_string(&task_execution.task_name)
             .map_err(ValidationError::InvalidTaskName)?;
 
-        let dependencies = workflow
-            .get_dependencies(&task_namespace)
-            .map_err(|e| ValidationError::InvalidTaskName(e.to_string()))?;
+        let pinned_dependencies = match pinned.map(|edges| edges.dependencies_of(&task_namespace)) {
+            Some(Ok(deps)) => Some(deps),
+            Some(Err(e)) => {
+                // The task fails at dispatch, which reads the same version.
+                warn!(
+                    "{}; task '{}' uses the edges of the loaded workflow",
+                    e, task_execution.task_name
+                );
+                None
+            }
+            None => None,
+        };
+        let dependencies = match pinned_dependencies {
+            Some(deps) => deps,
+            None => {
+                let workflow = self
+                    .runtime
+                    .get_workflow(&workflow_execution.workflow_name)
+                    .ok_or_else(|| {
+                        ValidationError::WorkflowNotFound(workflow_execution.workflow_name.clone())
+                    })?;
+                workflow
+                    .get_dependencies(&task_namespace)
+                    .map_err(|e| ValidationError::InvalidTaskName(e.to_string()))?
+                    .to_vec()
+            }
+        };
 
         if dependencies.is_empty() {
             return Ok(true);
@@ -577,14 +687,23 @@ mod pinned_edge_tests {
         let v2 = built_row(
             &dal,
             "2.0.0",
-            &[("extract", &[]), ("audit", &[]), ("load", &["extract", "audit"])],
+            &[
+                ("extract", &[]),
+                ("audit", &[]),
+                ("load", &["extract", "audit"]),
+            ],
         )
         .await;
         let runtime = loaded(
-            &[("extract", &[]), ("audit", &[]), ("load", &["extract", "audit"])],
+            &[
+                ("extract", &[]),
+                ("audit", &[]),
+                ("load", &["extract", "audit"]),
+            ],
             v2,
         );
-        let (run, rows) = execution(&dal, &[("extract", "Completed"), ("load", "NotStarted")]).await;
+        let (run, rows) =
+            execution(&dal, &[("extract", "Completed"), ("load", "NotStarted")]).await;
         dal.workflow_packages()
             .pin_execution_to_version(run.id, PACKAGE, UniversalUuid(v1), "1.0.0")
             .await
@@ -594,6 +713,46 @@ mod pinned_edge_tests {
         assert_eq!(
             status, "Ready",
             "`load` has no `audit` in the pinned version 1.0.0"
+        );
+    }
+
+    /// A pinned row that stores no task list (metadata from before the list
+    /// was stored) uses the edges of the loaded workflow. A second pass with
+    /// the cache gives the same answer.
+    #[tokio::test]
+    async fn a_pinned_version_with_no_task_list_uses_the_loaded_edges() {
+        let dal = dal().await;
+        let v1 = built_row(&dal, "1.0.0", &[]).await;
+        let v2 = built_row(&dal, "2.0.0", &[("extract", &[]), ("load", &["extract"])]).await;
+        let runtime = loaded(&[("extract", &[]), ("load", &["extract"])], v2);
+        let (run, rows) = execution(&dal, &[("extract", "Running"), ("load", "NotStarted")]).await;
+        dal.workflow_packages()
+            .pin_execution_to_version(run.id, PACKAGE, UniversalUuid(v1), "1.0.0")
+            .await
+            .unwrap();
+
+        let cache = PinnedEdgeCache::default();
+        let statuses: HashMap<String, String> = rows
+            .values()
+            .map(|r| (r.task_name.clone(), r.status.clone()))
+            .collect();
+        for _ in 0..2 {
+            StateManager::new(&dal, runtime.clone())
+                .with_edge_cache(&cache)
+                .update_workflow_task_readiness(&run, &[rows["load"].clone()], &statuses)
+                .await
+                .unwrap();
+        }
+        assert_eq!(cache.lock().unwrap().get(&run.id), Some(&None));
+        let status = dal
+            .task_execution()
+            .get_by_id(rows["load"].id)
+            .await
+            .unwrap()
+            .status;
+        assert_eq!(
+            status, "NotStarted",
+            "the loaded `load` depends on `extract`"
         );
     }
 

@@ -84,11 +84,14 @@ When the default executor is `fleet` and a task becomes `Ready`, the server's
    was deleted, the task fails; it does not move to another version.
    The per-architecture artifact is looked up for that same version.
 
-   Limits of the rule: the pin covers the artifact an agent runs and the
-   task's dependencies (step 4). The retry policy, the time limit and the
-   placement of the task come from the task the server has loaded, which is
-   the active version. The scheduler decides when a task is ready from the
-   edges of the active version. A runner that executes tasks in its own
+   The pin covers the artifact an agent runs, the task's dependencies (step
+   4), and the task's retry policy, time limit and placement, read from the
+   metadata document stored with the pinned version. The scheduler decides
+   when a task is ready from the edges of the pinned version. A version with
+   no stored task list or no document uses the task the server has loaded,
+   which is the active version, for what it lacks. An execution with no pin
+   yet (its first task not dispatched) uses the loaded version. A runner
+   that executes tasks in its own
    process (no fleet) holds one loaded version of a package: it pins an
    execution to that version too, and fails a later task of the execution
    when another version is loaded, with an error that names both versions.
