@@ -441,10 +441,11 @@ def plan(context):
 
 
 @cloaca.workflow_secrets("standing_driver_key")
-# Only after `plan` succeeded: a failed `plan` leaves no plan to act on
-# (Dylan, 2026-11-29; CLOACINA-T-1116).
-@cloaca.task(dependencies=["plan"], trigger_rules=cloaca.task_success("plan"),
-             retry_attempts=0, timeout_seconds=240)
+# No trigger rule yet: in a packaged workflow a rule that names `plan` is
+# never met, because the task's status is stored under its full namespaced
+# name (CLOACINA-T-1246). Add `trigger_rules=cloaca.task_success("plan")`
+# back once that is fixed (Dylan, 2026-11-29; CLOACINA-T-1116).
+@cloaca.task(dependencies=["plan"], retry_attempts=0, timeout_seconds=240)
 def act(context):
     _mark(context, "act")
     tenant = context.get("tenant", "") or ""

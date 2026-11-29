@@ -98,12 +98,15 @@ HOLD_BURST = 12
 class Package:
     """A package the driver publishes from `examples/fixtures/<fixture>`."""
 
-    def __init__(self, name, workflow, language, what):
+    def __init__(self, name, workflow, language, what, version="0.1.0"):
         self.name = name
         self.fixture = name
         self.workflow = workflow
         self.language = language
         self.what = what
+        # The version the bring-up publishes. A fixture change that a running
+        # deployment needs gets a new version, so the bring-up publishes it.
+        self.version = version
 
 
 PACKAGES = (
@@ -117,8 +120,9 @@ PACKAGES = (
             "fails once and passes on a retry; twice an hour the run fails for good"),
     Package("standing-hold-py", HOLD_WORKFLOW, "python",
             "holds an agent for two minutes; started through the API"),
+    # 0.1.1: the trigger rule of `act` taken out again (CLOACINA-T-1246).
     Package("standing-driver-py", DRIVER_WORKFLOW, "python",
-            "the self-driving workflow"),
+            "the self-driving workflow", version="0.1.1"),
     Package(PROBE_PACKAGE, PROBE_WORKFLOW, "python",
             "reports what a task can reach of another tenant; started by the self-driving workflow"),
 )
