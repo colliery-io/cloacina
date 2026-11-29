@@ -340,6 +340,18 @@ def helm_lint():
         "    - ports:\n        - protocol: TCP\n          port: 9000",
     ])
 
+    # The chart's compiler writes only to its volumes (CLOACINA-T-1188): its
+    # home is the home volume, and cargo builds into the target volume. The
+    # root filesystem is read-only.
+    out = _render(db + ["--set", "compiler.enabled=true"])
+    _expect(out, "compiler writable paths", present=[
+        _env("CLOACINA_HOME", "/home/cloacina/.cloacina"),
+        '- "--cargo-target-dir"\n            - "/workspace/target"',
+        "- name: home\n              mountPath: /home/cloacina",
+        "- name: target\n              mountPath: /workspace/target",
+        "readOnlyRootFilesystem: true",
+    ])
+
     # Bundled Postgres: open to the chart's pods; the tenant compilers with
     # the Kubernetes actuator; a listed peer; off with its value.
     pg = ["--set", "postgresql.enabled=true"]

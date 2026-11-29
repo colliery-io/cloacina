@@ -758,11 +758,12 @@ the compiler uses its default. All tenant compilers get the same settings.
 **The image.** `fleet.compiler.image` (by default the image of
 `compiler.image`) must hold `uv` and a Python interpreter.
 
-- The image of `docker/Dockerfile.compiler` copies `uv` to
-  `/usr/local/bin/uv` and installs `python3` (3.11 on Debian bookworm). A test
-  of `cloacina-server` checks that this Dockerfile does both.
 - The release image `ghcr.io/colliery-io/cloacina-compiler` comes from
-  `deploy/docker/compiler.Dockerfile`. It installs `python3`, but not `uv`.
+  `deploy/docker/compiler.Dockerfile`. It copies `uv` to `/usr/local/bin/uv`
+  and installs `python3` (3.11 on Debian bookworm).
+- The dev and e2e image of `docker/Dockerfile.compiler` does the same.
+- A test of `cloacina-server` checks that both Dockerfiles copy `uv` and
+  install `python3`, with one `uv` version.
 
 For an image of your own, check it before you use it:
 
