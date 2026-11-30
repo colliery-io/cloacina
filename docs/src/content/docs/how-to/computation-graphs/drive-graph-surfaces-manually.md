@@ -45,6 +45,8 @@ curl -s http://localhost:8080/v1/health/accumulators/orderbook/interface \
 
 An empty `slots` array means that the surface has no declared types. The server then has no schema, so it accepts the input as you send it. A `slots` array with entries gives the typed forms of the web UI and the validation on the server.
 
+The slots come from the packages of your key's tenant. Two tenants can each have a reactor or an accumulator of the same name: each key sees and is checked against its own tenant's slots. A platform admin key sees the slots of the tenant that has the name. When more than one tenant has the name, an admin key gets an empty `slots` array.
+
 ## Fire a reactor
 
 A manual fire replaces the full cache. It has no partial or merge mode. There are two modes:

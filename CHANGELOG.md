@@ -565,6 +565,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--cargo-target-dir /workspace/target`, the volume of
   `compiler.buildCacheSize`. The chart sets `--cargo-target-dir`: remove it
   from `compiler.extraArgs`.
+- **The reactor and accumulator routes read the declared slots of the
+  caller's tenant** (CLOACINA-T-1247). The interface, fire and inject routes
+  and the source package of `GET /v1/health/graphs/{name}` read the declared
+  surfaces from the tenant's database, not the server's. Before, a tenant
+  with a reactor or an accumulator of the same name as one of `public` saw
+  and was checked against `public`'s slots.
 - **A package version superseded before it was built ends `skipped`**
   (CLOACINA-T-1173). Before, it stayed `pending` for ever: the compiler does
   not build a superseded row. Now a newer publish or an activation sets a
