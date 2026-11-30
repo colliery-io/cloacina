@@ -82,6 +82,14 @@ pub struct PackageDescription {
     /// The architecture of the process that described the package.
     #[serde(default)]
     pub architecture: String,
+    /// The target of the library: the `<arch>-<os>` of the process that
+    /// described it (the form of an agent's `target_triple`). The describe
+    /// loads the library, so the library is of this target. Fleet dispatch
+    /// sends the primary build only to an agent of this target
+    /// (CLOACINA-T-1201). `None` for a Python package, and in a document
+    /// written before the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_triple: Option<String>,
     /// Every task of the workflow.
     #[serde(default)]
     pub tasks: Vec<TaskDescription>,
@@ -357,6 +365,7 @@ impl PackageDescription {
             author: meta.tasks.package_author,
             fingerprint: meta.tasks.workflow_fingerprint,
             architecture: host_architecture(),
+            target_triple: Some(crate::fleet::protocol::host_target_triple()),
             tasks,
             graph_data,
             workflow_triggers: meta.tasks.triggers,
@@ -478,6 +487,8 @@ impl PackageDescription {
             author: manifest.author.clone(),
             fingerprint: None,
             architecture: host_architecture(),
+            // A Python package has no library: it runs on any target.
+            target_triple: None,
             tasks,
             graph_data,
             // A Python workflow names no triggers: each trigger names the

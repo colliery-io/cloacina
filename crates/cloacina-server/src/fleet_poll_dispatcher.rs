@@ -51,7 +51,7 @@ use cloacina::database::universal_types::UniversalUuid;
 use cloacina::fleet::{
     ACCUMULATOR_POLL_CAPABILITY, AGENT_PROTOCOL_VERSION, AGENT_RECIPIENT_PREFIX, ArtifactRef,
     POLL_JOB_CAPABILITY, POLL_PACKET_KIND, PollFailure, PollWorkPacket,
-    accumulator_poll_from_outcome, host_target_triple, poll_result_from_outcome,
+    accumulator_poll_from_outcome, poll_result_from_outcome,
 };
 use cloacina::models::delivery_outbox::NewDeliveryOutbox;
 use cloacina::trigger::{AccumulatorPollRequest, PollDispatcher, PollRequest};
@@ -408,6 +408,9 @@ impl FleetPollDispatcher {
             }
         };
         let interpreted = active.language.eq_ignore_ascii_case("python");
+        // CLOACINA-T-1201: the primary is built for the target of its
+        // compiler, not this server's.
+        let primary_target = active.primary_build_target();
         let runnable_triples: Option<Vec<String>> = if interpreted {
             active.python_platforms.clone()
         } else {
@@ -417,7 +420,7 @@ impl FleetPollDispatcher {
                 .get_artifact_triples_for_package(&package_name, &active.version)
                 .await
                 .unwrap_or_default();
-            t.push(host_target_triple());
+            t.push(primary_target.clone());
             Some(t)
         };
 
@@ -461,8 +464,10 @@ impl FleetPollDispatcher {
         };
         let agent_id = agent.agent_id.clone();
 
-        let digest = if interpreted {
-            active.content_hash.clone()
+        // The build of the agent's target when there is one, else the
+        // primary, stamped with the target each was built for.
+        let (digest, build_target_triple) = if interpreted {
+            (active.content_hash.clone(), agent.target_triple.clone())
         } else {
             match self
                 .dal
@@ -474,14 +479,9 @@ impl FleetPollDispatcher {
                 )
                 .await
             {
-                Ok(Some(arch_digest)) => arch_digest,
-                _ => active.content_hash.clone(),
+                Ok(Some(arch_digest)) => (arch_digest, agent.target_triple.clone()),
+                _ => (active.content_hash.clone(), primary_target),
             }
-        };
-        let build_target_triple = if interpreted {
-            agent.target_triple.clone()
-        } else {
-            host_target_triple()
         };
 
         // 3. Wait before the enqueue, so a fast agent cannot answer first.
@@ -726,6 +726,7 @@ pub fn describe_metrics() {
 mod tests {
     use super::*;
     use crate::agent_registry::test_fleet_agent;
+    use cloacina::fleet::host_target_triple;
 
     fn request() -> PollRequest {
         PollRequest {

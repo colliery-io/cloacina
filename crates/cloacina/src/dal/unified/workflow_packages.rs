@@ -1407,6 +1407,22 @@ pub struct DispatchPackage {
     /// its rebuild from kept source still had another plugin interface.
     /// `None`: it needs nothing.
     pub needs_new_build: Option<String>,
+    /// CLOACINA-T-1201: the target of the primary build of a Rust package,
+    /// as its metadata document records it (the target of the compiler that
+    /// built it). `None`: a Python package, or a document that does not
+    /// record it (written before the field, or no document).
+    pub primary_target_triple: Option<String>,
+}
+
+impl DispatchPackage {
+    /// The target an agent must have to run the primary build: the recorded
+    /// target, or for a build that records none this process's own target,
+    /// the answer from before the record (CLOACINA-T-1201).
+    pub fn primary_build_target(&self) -> String {
+        self.primary_target_triple
+            .clone()
+            .unwrap_or_else(crate::fleet::protocol::host_target_triple)
+    }
 }
 
 /// The edges of the tasks of one package version, as its row stores them
@@ -1485,7 +1501,15 @@ impl DispatchPackage {
             .metadata_document
             .as_deref()
             .and_then(declared_secrets_of_document);
+        let primary_target_triple = if has_cdylib {
+            row.metadata_document
+                .as_deref()
+                .and_then(target_triple_of_document)
+        } else {
+            None
+        };
         Self {
+            primary_target_triple,
             package_id: row.id.0,
             version: row.version,
             content_hash: row.content_hash,
@@ -1505,6 +1529,19 @@ impl DispatchPackage {
             },
         }
     }
+}
+
+/// CLOACINA-T-1201: the `target_triple` of a stored metadata document: the
+/// target of the library it describes. `None` when the text is not a JSON
+/// object, or the document records no target.
+pub fn target_triple_of_document(document_json: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(document_json).ok()?;
+    value
+        .as_object()?
+        .get("target_triple")?
+        .as_str()
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
 }
 
 /// CLOACINA-T-1081: the `declared_secrets` of a stored metadata document.
@@ -2177,6 +2214,19 @@ mod tests {
 
         assert_eq!(declared_secrets_of_document("{}"), Some(Vec::new()));
         assert_eq!(declared_secrets_of_document("not json"), None);
+    }
+
+    /// CLOACINA-T-1201: the target of the primary build is the document's
+    /// `target_triple`; a document with none, or no JSON, records none.
+    #[test]
+    fn the_target_of_a_document_is_its_target_triple() {
+        assert_eq!(
+            target_triple_of_document(r#"{"target_triple":"aarch64-linux"}"#).as_deref(),
+            Some("aarch64-linux")
+        );
+        assert_eq!(target_triple_of_document(r#"{"target_triple":""}"#), None);
+        assert_eq!(target_triple_of_document("{}"), None);
+        assert_eq!(target_triple_of_document("not json"), None);
     }
 
     /// A stored metadata document whose reactor has the given accumulators.

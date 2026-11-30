@@ -580,6 +580,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `environ`, `fd/`, `maps` and `ptrace` of the agent and of another worker.
   The agent and its workers write no core dump. On Linux 5.11 and later a
   worker gets no descriptor of the agent beyond its stdio and its result pipe.
+- **Fleet dispatch sends a Rust package's primary build to agents of the
+  compiler's target** (CLOACINA-T-1201). The compiler records the target of
+  the library in the metadata document (`target_triple`). Task, graph and
+  poll dispatch use it in place of the server's own target, so a server and
+  a compiler of different architectures no longer send the primary build to
+  agents that refuse it. A package built before the record keeps the old
+  rule (the server's target) until it is built again. The poll dispatcher
+  also stamps a per-target build with the agent's target.
 - **A package version superseded before it was built ends `skipped`**
   (CLOACINA-T-1173). Before, it stayed `pending` for ever: the compiler does
   not build a superseded row. Now a newer publish or an activation sets a

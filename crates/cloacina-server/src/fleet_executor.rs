@@ -46,7 +46,7 @@ use cloacina::executor::{TaskContextBuilder, TaskResultHandler};
 use cloacina::fleet::{
     AGENT_PROTOCOL_VERSION, AGENT_RECIPIENT_PREFIX, AgentOutcome, AgentResultRequest, ArtifactRef,
     CANCEL_PACKET_KIND, CancelPacket, FailureClassification, WORK_PACKET_KIND, WorkPacket,
-    WrappedSecret, host_target_triple,
+    WrappedSecret,
 };
 use cloacina::models::delivery_outbox::NewDeliveryOutbox;
 use cloacina::retry::RetryPolicy;
@@ -1039,8 +1039,9 @@ impl TaskExecutor for FleetExecutor {
             //       capacity (so load spreads). Tenant isolation (REQ-008): an agent
             //       only ever receives work in its tenant scope.
             //
-            //       CLOACI-T-0780: the runnable arches are the host primary (built
-            //       for host_target_triple()) ∪ this package's per-target builds.
+            //       CLOACI-T-0780: the runnable arches are the primary (built for
+            //       the target of its compiler, CLOACINA-T-1201) ∪ this
+            //       package's per-target builds.
             //       Filtering selection by this means we never hand an agent a
             //       package it has no cdylib for — so it can't fail-closed refuse,
             //       which would otherwise churn retries and log noise. A genuinely
@@ -1064,6 +1065,7 @@ impl TaskExecutor for FleetExecutor {
                 declared_secrets,
                 package_interface,
                 needs_new_build,
+                primary_target,
             ) = match self
                 .dal
                 .workflow_packages()
@@ -1074,16 +1076,22 @@ impl TaskExecutor for FleetExecutor {
                 )
                 .await
             {
-                Ok(Some(pkg)) => (
-                    pkg.package_id,
-                    pkg.content_hash,
-                    pkg.language,
-                    pkg.version,
-                    pkg.python_platforms,
-                    pkg.declared_secrets,
-                    pkg.plugin_interface_version,
-                    pkg.needs_new_build,
-                ),
+                Ok(Some(pkg)) => {
+                    // CLOACINA-T-1201: the target of the compiler that built
+                    // the primary, not this server's.
+                    let primary_target = pkg.primary_build_target();
+                    (
+                        pkg.package_id,
+                        pkg.content_hash,
+                        pkg.language,
+                        pkg.version,
+                        pkg.python_platforms,
+                        pkg.declared_secrets,
+                        pkg.plugin_interface_version,
+                        pkg.needs_new_build,
+                        primary_target,
+                    )
+                }
                 Ok(None) => {
                     return Ok(self
                         .reconcile_error(
@@ -1177,7 +1185,7 @@ impl TaskExecutor for FleetExecutor {
                     .get_artifact_triples_for_package(&namespace.package_name, &package_version)
                     .await
                     .unwrap_or_default();
-                t.push(host_target_triple().to_string());
+                t.push(primary_target.clone());
                 Some(t)
             };
             // CLOACI-T-0916: selection reads the DB-backed roster
@@ -1504,7 +1512,7 @@ impl TaskExecutor for FleetExecutor {
                         );
                         (arch_digest, agent_triple.clone())
                     }
-                    _ => (primary_digest, host_target_triple()),
+                    _ => (primary_digest, primary_target),
                 }
             };
 
@@ -2606,6 +2614,8 @@ const _: fn(UniversalUuid) = |_| {};
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use cloacina::fleet::host_target_triple;
 
     // ── CLOACINA-T-1014: time limits ─────────────────────────────────────────
 
@@ -3023,14 +3033,22 @@ mod tests {
 
         /// [`stack`] with the server's `--fleet-artifact-fetch-wait-s`.
         async fn stack_with_fetch_wait(retry_policy: RetryPolicy, fetch_wait: Duration) -> Stack {
-            stack_with(retry_policy, fetch_wait, FleetTaskTimeLimits::default()).await
+            stack_with(
+                retry_policy,
+                fetch_wait,
+                FleetTaskTimeLimits::default(),
+                host_target_triple(),
+            )
+            .await
         }
 
-        /// [`stack_with_fetch_wait`] with the server's fleet task time limits.
+        /// [`stack_with_fetch_wait`] with the server's fleet task time limits
+        /// and the agent of `agent_triple`.
         async fn stack_with(
             retry_policy: RetryPolicy,
             fetch_wait: Duration,
             time_limits: FleetTaskTimeLimits,
+            agent_triple: String,
         ) -> Stack {
             use cloacina::database::schema::unified::workflow_packages;
             use diesel::prelude::*;
@@ -3083,7 +3101,7 @@ mod tests {
                 .register(
                     FleetAgentRegistration {
                         agent_id: AGENT.to_string(),
-                        target_triple: host_target_triple(),
+                        target_triple: agent_triple,
                         capabilities: vec![],
                         max_concurrency: 1,
                         cpu_millis: None,
@@ -3396,6 +3414,7 @@ mod tests {
                 RetryPolicy::builder().max_attempts(1).build(),
                 Duration::from_secs(DEFAULT_ARTIFACT_FETCH_WAIT_SECONDS),
                 limits,
+                host_target_triple(),
             )
             .await;
             let event = waiting_task(&stack.dal).await;
@@ -3483,6 +3502,7 @@ mod tests {
                 RetryPolicy::builder().max_attempts(1).build(),
                 Duration::from_secs(DEFAULT_ARTIFACT_FETCH_WAIT_SECONDS),
                 limits,
+                host_target_triple(),
             )
             .await;
             let event = waiting_task(&stack.dal).await;
@@ -3965,6 +3985,110 @@ mod tests {
                 .unwrap();
             assert_eq!(saved.get("done"), Some(&serde_json::json!(true)));
             assert!(saved.get(TASK_ATTEMPT_KEY).is_none(), "{:?}", saved.data());
+        }
+
+        // ── CLOACINA-T-1201: the target of the primary build ────────────────
+
+        /// A target that is not this server's.
+        fn compiler_target() -> String {
+            if host_target_triple() == "riscv64-linux" {
+                "s390x-linux".to_string()
+            } else {
+                "riscv64-linux".to_string()
+            }
+        }
+
+        /// The package of the stack becomes a Rust build (a library) whose
+        /// metadata document records the compiler's target.
+        async fn rust_build_of(dal: &DAL, target: &str) {
+            use cloacina::database::schema::unified::workflow_packages;
+            use cloacina::database::universal_types::UniversalBinary;
+            use diesel::prelude::*;
+
+            let document = serde_json::json!({
+                "format_version": cloacina::registry::PACKAGE_DESCRIPTION_VERSION,
+                "language": "rust",
+                "described_by": "test",
+                "package_name": "full_pkg",
+                "workflow_name": "full_wf",
+                "target_triple": target,
+            })
+            .to_string();
+            let built: Result<usize, diesel::result::Error> =
+                cloacina::interact_on_backend!(dal, |conn| {
+                    diesel::update(
+                        workflow_packages::table
+                            .filter(workflow_packages::package_name.eq("full_pkg")),
+                    )
+                    .set((
+                        workflow_packages::compiled_data
+                            .eq(Some(UniversalBinary::new(b"a library".to_vec()))),
+                        workflow_packages::metadata_document.eq(Some(document)),
+                    ))
+                    .execute(conn)
+                });
+            assert_eq!(built.unwrap(), 1);
+        }
+
+        /// CLOACINA-T-1201: the compiler built the primary for another target
+        /// than the server's. Of two agents, one of the server's target and
+        /// one of the compiler's, the task goes to the agent of the
+        /// compiler's target, and the packet names that target.
+        #[tokio::test]
+        async fn a_primary_build_of_another_target_goes_to_an_agent_of_that_target() {
+            let target = compiler_target();
+            let stack = stack_with(
+                policy(1, RetryCondition::AllErrors),
+                Duration::from_secs(DEFAULT_ARTIFACT_FETCH_WAIT_SECONDS),
+                FleetTaskTimeLimits::default(),
+                target.clone(),
+            )
+            .await;
+            rust_build_of(&stack.dal, &target).await;
+            // An agent of the server's own target, with room.
+            AgentRegistry::new(stack.db.clone(), Duration::from_secs(60))
+                .register(
+                    FleetAgentRegistration {
+                        agent_id: "agent-of-the-server-target".to_string(),
+                        target_triple: host_target_triple(),
+                        capabilities: vec![],
+                        max_concurrency: 4,
+                        cpu_millis: None,
+                        memory_bytes: None,
+                        agent_version: None,
+                        protocol_version: None,
+                        plugin_interface_version: None,
+                    },
+                    Vec::new(),
+                    &cloacina::security::ownership::Principal {
+                        key_id: uuid::Uuid::new_v4(),
+                        tenant_id: Some("public".to_string()),
+                        is_admin: false,
+                    },
+                )
+                .await
+                .unwrap()
+                .expect("a new agent id is free");
+            let event = waiting_task(&stack.dal).await;
+
+            let executor = stack.executor.clone();
+            let dispatched = event.clone();
+            let run = tokio::spawn(async move { executor.execute(dispatched).await });
+            let (_, packet) = agent_reports_on_attempt(
+                &stack,
+                &event,
+                0,
+                AgentOutcome::Success {
+                    context: serde_json::json!({}),
+                },
+                None,
+                1,
+            )
+            .await;
+            run.await.unwrap().expect("the dispatch returns a result");
+            assert_eq!(packet.artifact.build_target_triple, target);
+            assert_eq!(packet.language.as_deref(), Some("rust"));
+            assert_eq!(row(&stack.dal, &event).await.status, "Completed");
         }
 
         // ── CLOACINA-T-1137: the dependency context of the pinned version ───
