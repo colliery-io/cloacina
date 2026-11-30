@@ -571,6 +571,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   surfaces from the tenant's database, not the server's. Before, a tenant
   with a reactor or an accumulator of the same name as one of `public` saw
   and was checked against `public`'s slots.
+- **A task in a worker cannot open its agent's memory** (CLOACINA-T-1252,
+  security). The agent and its workers run as one user, and the agent was
+  dumpable, so a task could open `/proc/<agent pid>/mem` and read the agent's
+  API key and its one-time private keys. Now, on Linux, the agent makes itself
+  non-dumpable before it reads its key, and each worker does the same before
+  it reads a job: the kernel refuses a process of the same user `mem`,
+  `environ`, `fd/`, `maps` and `ptrace` of the agent and of another worker.
+  The agent and its workers write no core dump. On Linux 5.11 and later a
+  worker gets no descriptor of the agent beyond its stdio and its result pipe.
 - **A package version superseded before it was built ends `skipped`**
   (CLOACINA-T-1173). Before, it stayed `pending` for ever: the compiler does
   not build a superseded row. Now a newer publish or an activation sets a

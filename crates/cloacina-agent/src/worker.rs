@@ -1403,10 +1403,26 @@ mod spawn {
             .stdout(Stdio::from(output_write))
             .stderr(Stdio::from(output_write_err));
         // SAFETY: the closure runs after fork and before exec. It calls only
-        // `fcntl`, which is async-signal-safe, and does not allocate. It lets
-        // the write end of the result pipe pass the exec, in this child only.
+        // the `close_range` system call and `fcntl`, which are
+        // async-signal-safe, and does not allocate. It lets the write end of
+        // the result pipe pass the exec, in this child only.
         unsafe {
             cmd.pre_exec(move || {
+                // CLOACINA-T-1252: no descriptor of the agent above stdio
+                // reaches the worker, also one that native code in an inline
+                // task opened without close-on-exec. Stdio is already in
+                // place. A kernel older than 5.11 refuses the flag; the
+                // descriptors the agent opens itself are close-on-exec anyway.
+                #[cfg(target_os = "linux")]
+                {
+                    let first_above_stdio: libc::c_uint = 3;
+                    libc::syscall(
+                        libc::SYS_close_range,
+                        first_above_stdio,
+                        libc::c_uint::MAX,
+                        libc::CLOSE_RANGE_CLOEXEC,
+                    );
+                }
                 let flags = libc::fcntl(result_fd, libc::F_GETFD);
                 if flags < 0 || libc::fcntl(result_fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0
                 {
@@ -1853,6 +1869,26 @@ pub(crate) use spawn::run_in_worker;
 #[cfg(unix)]
 const WORKER_NICE: libc::c_int = 5;
 
+/// Make this process non-dumpable (CLOACINA-T-1252). Linux then refuses other
+/// processes of the same user, the agent's workers among them, the ways into
+/// this process: `/proc/<pid>/mem`, `environ`, `fd/`, `maps`, `ptrace` and
+/// `process_vm_readv`. Only a process with `CAP_SYS_PTRACE` passes.
+///
+/// The agent calls it first in `main`, before it takes its key out of the
+/// environment; a worker calls it before it reads a job, so one worker cannot
+/// read another's secrets. Side effects: no core dump, and the process's own
+/// `/proc/<pid>` files turn root-owned. The world-readable ones (`stat`,
+/// `status`, `cgroup`), which the watchdog reads, stay readable; a file that
+/// only the owner may write, such as `oom_score_adj`, must be written before.
+#[cfg(target_os = "linux")]
+pub(crate) fn refuse_same_user_access() -> std::io::Result<()> {
+    // SAFETY: `prctl` with integer arguments; no pointer is passed.
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// The entry of the agent binary in worker mode. Reads a job from stdin,
 /// runs it, writes the outcome to the result pipe, and waits for the next
 /// job; the agent sends one only of the same key (CLOACINA-T-1126). Ends
@@ -1880,6 +1916,23 @@ pub(crate) fn worker_main() -> ! {
         std::fs::File::from_raw_fd(result_fd)
     };
 
+    // The kernel picks a worker, not the agent, when the pod is out of
+    // memory; and the agent gets the CPU before its workers do. The score is
+    // written before the process turns non-dumpable: the file is root-owned
+    // after.
+    #[cfg(target_os = "linux")]
+    let _ = std::fs::write("/proc/self/oom_score_adj", "1000");
+    // SAFETY: `setpriority` has no memory-safety preconditions.
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, WORKER_NICE);
+    }
+    // Before any job with secrets arrives: other workers of the agent, and
+    // what their tasks start, cannot read this one (CLOACINA-T-1252).
+    #[cfg(target_os = "linux")]
+    if let Err(e) = refuse_same_user_access() {
+        fail(&format!("make the worker non-dumpable: {e}"));
+    }
+
     // The jobs come on stdin, one line each, read on a thread of their own.
     // stdin closes when the agent is gone, or when the agent retires this
     // worker: end this worker and what its jobs started.
@@ -1903,15 +1956,6 @@ pub(crate) fn worker_main() -> ! {
             libc::killpg(libc::getpgrp(), libc::SIGKILL);
         }
     });
-
-    // The kernel picks a worker, not the agent, when the pod is out of
-    // memory; and the agent gets the CPU before its workers do.
-    #[cfg(target_os = "linux")]
-    let _ = std::fs::write("/proc/self/oom_score_adj", "1000");
-    // SAFETY: `setpriority` has no memory-safety preconditions.
-    unsafe {
-        libc::setpriority(libc::PRIO_PROCESS, 0, WORKER_NICE);
-    }
 
     let write_event = |event: &WorkerEvent| {
         if let Ok(mut text) = serde_json::to_string(event) {
@@ -2096,6 +2140,12 @@ pub(crate) mod tests {
             fail: bool,
             block_ms: u64,
         },
+        /// CLOACINA-T-1252: try the ways into the parent process (the agent)
+        /// and say for each whether the kernel let it through; say whether
+        /// this worker is dumpable, and whether a descriptor of `marker` came
+        /// in from the parent. `ptrace` also tries `PTRACE_SEIZE`.
+        #[cfg(target_os = "linux")]
+        ProbeAgent { marker: PathBuf, ptrace: bool },
     }
 
     /// Run a test action. Called by `run_job` in place of the package load.
@@ -2189,6 +2239,55 @@ pub(crate) mod tests {
                 } else {
                     ok(serde_json::json!({ "pid": std::process::id() }))
                 }
+            }
+            #[cfg(target_os = "linux")]
+            TestAction::ProbeAgent { marker, ptrace } => {
+                // SAFETY: `getppid` has no preconditions.
+                let parent = unsafe { libc::getppid() };
+                let said = |r: std::io::Result<()>| match r {
+                    Ok(()) => "opened".to_string(),
+                    Err(e) => format!("refused: {e}"),
+                };
+                let mem = said(std::fs::File::open(format!("/proc/{parent}/mem")).map(drop));
+                let environ = said(std::fs::read(format!("/proc/{parent}/environ")).map(drop));
+                let fd = said(std::fs::read_dir(format!("/proc/{parent}/fd")).map(drop));
+                let ptrace = if ptrace {
+                    // SAFETY: `PTRACE_SEIZE` takes no pointer. It does not stop
+                    // the parent; the kernel detaches when this worker ends.
+                    let got = unsafe {
+                        libc::ptrace(
+                            libc::PTRACE_SEIZE,
+                            parent,
+                            std::ptr::null_mut::<libc::c_void>(),
+                            std::ptr::null_mut::<libc::c_void>(),
+                        )
+                    };
+                    if got == 0 {
+                        "attached".to_string()
+                    } else {
+                        format!("refused: {}", std::io::Error::last_os_error())
+                    }
+                } else {
+                    "not tried".to_string()
+                };
+                // SAFETY: `prctl` with integer arguments.
+                let dumpable = unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) };
+                let marker_inherited = std::fs::read_dir("/proc/self/fd")
+                    .map(|entries| {
+                        entries
+                            .flatten()
+                            .any(|e| std::fs::read_link(e.path()).is_ok_and(|to| to == marker))
+                    })
+                    .unwrap_or(false);
+                ok(serde_json::json!({
+                    "parent": parent,
+                    "mem": mem,
+                    "environ": environ,
+                    "fd": fd,
+                    "ptrace": ptrace,
+                    "dumpable": dumpable,
+                    "marker_inherited": marker_inherited,
+                }))
             }
         }
     }
@@ -2592,6 +2691,113 @@ pub(crate) mod tests {
         let tmp = PathBuf::from(got["tmpdir"].as_str().unwrap());
         assert!(tmp.starts_with(&settings.work_root), "{tmp:?}");
         assert!(!tmp.exists(), "the worker's directory is removed");
+    }
+
+    // ── CLOACINA-T-1252: a worker cannot reach into its agent ────────────
+
+    /// A task in a worker has the agent's user id. The test runs itself
+    /// again as a child that plays the agent, so this test process keeps its
+    /// own state. The child lets any process trace it (`PR_SET_PTRACER_ANY`:
+    /// a host with Yama's default lets only an ancestor trace, a pod usually
+    /// has no Yama), so the first worker shows the defect: it opens the
+    /// child's `/proc/<pid>/mem`. Then the child runs the agent's guard, and a
+    /// second worker is refused every way in. Skipped as root: there
+    /// `CAP_SYS_PTRACE` passes the kernel's check.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_worker_cannot_open_its_agents_memory() {
+        const AGENT: &str = "CLOACINA_AGENT_TEST_PROBE_AGENT";
+        const DONE: &str = "agent child: the guarded agent refused its worker";
+        if std::env::var_os(AGENT).is_none() {
+            // SAFETY: `geteuid` has no preconditions.
+            if unsafe { libc::geteuid() } == 0 {
+                eprintln!("skipped: as root, CAP_SYS_PTRACE passes the kernel's check");
+                return;
+            }
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "worker::tests::a_worker_cannot_open_its_agents_memory",
+                    "--test-threads=1",
+                    "--nocapture",
+                ])
+                .env(AGENT, "1")
+                .output()
+                .expect("run the agent child");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains(DONE),
+                "agent child failed: {stdout}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+
+        let yama = std::fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope")
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        // SAFETY: `prctl` with integer arguments. Without Yama it fails, and
+        // nothing needs it.
+        unsafe {
+            libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY, 0, 0, 0);
+        }
+        // A descriptor that is not close-on-exec, as native code in an
+        // inline task could leave one.
+        let dir = tempdir("probe-agent");
+        let marker = dir.join("inherited-marker");
+        std::fs::write(&marker, "marker").unwrap();
+        let path = std::ffi::CString::new(marker.to_str().unwrap()).unwrap();
+        // SAFETY: a NUL-terminated path; the descriptor stays open on purpose.
+        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY) };
+        assert!(fd >= 0, "open the marker");
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let settings = test_settings("probe-agent", fast_watchdog(AgentMemory::Unknown));
+            let probe = |name: &str, ptrace: bool| {
+                job(
+                    name,
+                    TestAction::ProbeAgent {
+                        marker: marker.clone(),
+                        ptrace,
+                    },
+                )
+            };
+
+            if yama < 2 {
+                let before =
+                    success(run_here_or_in_worker(probe("before", false), &settings).await);
+                assert_eq!(
+                    before["mem"], "opened",
+                    "control: an agent without the guard lets its worker open its memory: {before}"
+                );
+            } else {
+                println!("control skipped: Yama ptrace_scope is {yama}");
+            }
+
+            refuse_same_user_access().expect("the agent's guard");
+            let after = success(run_here_or_in_worker(probe("after", true), &settings).await);
+            assert_eq!(after["parent"], std::process::id(), "{after}");
+            for way in ["mem", "environ", "fd", "ptrace"] {
+                assert!(
+                    after[way]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with("refused")),
+                    "the worker got in by {way}: {after}"
+                );
+            }
+            assert_eq!(after["dumpable"], 0, "the worker is not dumpable: {after}");
+            assert_eq!(
+                after["marker_inherited"], false,
+                "the agent's descriptor reached the worker: {after}"
+            );
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        println!("{DONE}");
     }
 
     // ── Memory: the task over its limit fails alone ───────────────────────
