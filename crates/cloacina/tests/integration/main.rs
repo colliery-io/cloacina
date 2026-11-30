@@ -37,6 +37,7 @@ pub mod event_dedup;
 pub mod executor;
 pub mod fidius_validation;
 pub mod graph_library_lifetime;
+pub mod invoked_graph_outputs;
 pub mod logging;
 pub mod models;
 #[cfg(feature = "sqlite")]

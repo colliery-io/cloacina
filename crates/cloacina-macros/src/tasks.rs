@@ -1049,6 +1049,23 @@ pub fn generate_task_impl(attrs: TaskAttributes, input: ItemFn) -> TokenStream2 
                                         } else {
                                             let _ = context.insert(name.as_str(), value.clone());
                                         }
+                                    } else {
+                                        // CLOACINA-T-1222: an output the task
+                                        // cannot put in its context fails the
+                                        // task, not dropped with no sign.
+                                        let task_error = ::cloacina_workflow::TaskError::ExecutionFailed {
+                                            message: format!(
+                                                "computation_graph '{}': terminal node '{}' gave \
+                                                 an output that is not a JSON value, so the \
+                                                 task cannot put it in its context",
+                                                #graph_name_lit,
+                                                name,
+                                            ),
+                                            task_id: #task_id.to_string(),
+                                            timestamp: ::cloacina_workflow::__private::chrono::Utc::now(),
+                                        };
+                                        #on_failure_call
+                                        return Err(task_error);
                                     }
                                 }
                             }

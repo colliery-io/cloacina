@@ -83,7 +83,7 @@ The generated `execute` runs these steps in this order:
 4. If the task has `post_invocation`, it calls the callback.
 5. It calls `on_success`.
 
-If the runtime has no graph with that name, or if the graph or `post_invocation` fails, the task calls `on_failure` and fails.
+If the runtime has no graph with that name, or if the graph or `post_invocation` fails, the task calls `on_failure` and fails. A terminal output that is not a JSON value fails the task the same way; the error names the terminal node. A graph made by `#[computation_graph]` gives JSON values.
 
 ### Pool and requests
 
