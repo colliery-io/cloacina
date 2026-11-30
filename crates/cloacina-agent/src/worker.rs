@@ -2321,10 +2321,13 @@ pub(crate) mod tests {
         }
     }
 
-    /// The `NoNewPrivs:` value of this process's `/proc/self/status`.
+    /// The `NoNewPrivs:` value of the calling thread. `no_new_privs` is a
+    /// flag of each thread, and `/proc/self/status` shows the main thread;
+    /// the test worker runs `worker_main` on a test thread, not on the main
+    /// thread.
     #[cfg(target_os = "linux")]
     fn no_new_privs_of_self() -> Option<String> {
-        std::fs::read_to_string("/proc/self/status")
+        std::fs::read_to_string("/proc/thread-self/status")
             .ok()?
             .lines()
             .find_map(|line| line.strip_prefix("NoNewPrivs:"))
