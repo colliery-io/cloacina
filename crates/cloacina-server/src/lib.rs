@@ -3424,6 +3424,10 @@ mod tests {
     /// (CLOACINA-T-1134).
     mod secret_binding_routes;
 
+    /// The reactor and accumulator routes read the declared slots from the
+    /// caller's tenant (CLOACINA-T-1247).
+    mod surface_tenant;
+
     /// The database of these tests. `CLOACINA_SERVER_TEST_DATABASE_URL` at
     /// build time points them at another database, for example a scratch
     /// database made for one run.
