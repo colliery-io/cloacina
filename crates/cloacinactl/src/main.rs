@@ -378,6 +378,61 @@ async fn run() -> std::result::Result<(), CliError> {
 }
 
 #[cfg(test)]
+mod profile_set_api_key_tests {
+    use super::*;
+
+    /// clap checks the whole command tree, also a duplicate argument name
+    /// (CLOACINA-T-1239).
+    #[test]
+    fn command_tree_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    /// CLOACINA-T-1239: `config profile set NAME URL --api-key KEY` stores
+    /// the key in the profile.
+    #[test]
+    fn profile_set_stores_the_api_key() {
+        let home = tempfile::TempDir::new().unwrap();
+        let home_arg = home.path().to_str().unwrap().to_string();
+        let cli = Cli::try_parse_from([
+            "cloacinactl",
+            "--home",
+            &home_arg,
+            "config",
+            "profile",
+            "set",
+            "prod",
+            "http://192.0.2.10:8080",
+            "--api-key",
+            "env:PROD_KEY",
+        ])
+        .unwrap();
+        let config_path = cli.globals.home.join("config.toml");
+        let Commands::Config {
+            command:
+                ConfigCommands::Profile {
+                    command:
+                        ProfileCommands::Set {
+                            name,
+                            server,
+                            api_key,
+                            default,
+                        },
+                },
+        } = cli.command
+        else {
+            panic!("not a profile set command");
+        };
+        commands::config::run_profile_set(&config_path, &name, &server, &api_key, default).unwrap();
+
+        let config = commands::config::CloacinaConfig::load(&config_path);
+        let profile = &config.profiles["prod"];
+        assert_eq!(profile.server, "http://192.0.2.10:8080");
+        assert_eq!(profile.api_key, "env:PROD_KEY");
+    }
+}
+
+#[cfg(test)]
 mod crypto_provider_tests {
     /// CLOACINA-T-1030: after the call `main` makes first, rustls has a
     /// process default provider, whichever backends are compiled in.
