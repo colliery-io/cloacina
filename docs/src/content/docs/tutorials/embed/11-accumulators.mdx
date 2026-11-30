@@ -10,20 +10,6 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 In tutorial 10, you called the compiled graph yourself. In this tutorial, you implement an `Accumulator`
 and connect it to a `Reactor` with channels. Then the graph fires each time an event arrives.
 
-## What you learn
-
-- The `Accumulator` trait: `process()` and the `Output` associated type
-- `BoundarySender`: how the accumulator sends data to the reactor
-- `AccumulatorContext` and `AccumulatorRuntimeConfig`
-- `accumulator_runtime()`: two or three tokio tasks that a merge channel connects
-- `shutdown_signal()`, which stops all the parts together
-- `Reactor` with `ReactionCriteria::WhenAny` and `InputStrategy::Latest`
-- How to send serialized events and see the graph fire
-
-## Prerequisites
-
-- You completed [Tutorial 10 — Your First Computation Graph](../10-computation-graph/).
-
 ## The complete example
 
 The full source is here:
@@ -49,15 +35,10 @@ python examples/tutorials/python/computation-graphs/10_accumulators.py
 </TabItem>
 </Tabs>
 
----
-
 ## Step 1: Boundary types and the graph
 
-The graph has the same structure as the graph in tutorial 10. A pricing update comes from outside.
-The accumulator changes it into a pricing signal. The graph then analyzes and formats the signal.
+The graph has the structure of the graph of tutorial 10. Declare the reactor `pricing_graph_reactor` with `accumulators = [pricing]` and `criteria = when_any(pricing)`. Declare the graph `pricing_graph` with the topology `ingest(pricing) -> analyze`, `analyze -> format_signal`. The entry node `ingest` takes `Option<&PricingSignal>`. The full code is in the example. The accumulator changes an external `PricingUpdate` into a `PricingSignal`:
 
-<Tabs>
-<TabItem label="Rust">
 ```rust
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PricingUpdate {
@@ -70,110 +51,9 @@ pub struct PricingSignal {
     pub price: f64,
     pub change_pct: f64,
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SignalOutput {
-    pub message: String,
-}
-
-#[cloacina_macros::reactor(
-    name = "pricing_graph_reactor",
-    accumulators = [pricing],
-    criteria = when_any(pricing),
-)]
-pub struct PricingGraphReactor;
-
-#[cloacina_macros::computation_graph(
-    trigger = reactor("pricing_graph_reactor"),
-    graph = {
-        ingest(pricing) -> analyze,
-        analyze -> format_signal,
-    }
-)]
-pub mod pricing_graph {
-    use super::*;
-
-    pub async fn ingest(pricing: Option<&PricingSignal>) -> PricingSignal {
-        pricing.expect("pricing data should be present").clone()
-    }
-
-    pub async fn analyze(input: &PricingSignal) -> PricingSignal {
-        let change_pct = if input.price > 100.0 {
-            ((input.price - 100.0) / 100.0) * 100.0
-        } else {
-            0.0
-        };
-        PricingSignal { price: input.price, change_pct }
-    }
-
-    pub async fn format_signal(input: &PricingSignal) -> SignalOutput {
-        SignalOutput {
-            message: format!(
-                "Price: {:.2}, Change: {:.2}%",
-                input.price, input.change_pct
-            ),
-        }
-    }
-}
-```
-</TabItem>
-<TabItem label="Python">
-The graph topology is the same as in tutorial 10. Only the source name is different. In Python, the boundary types are plain dicts, not structs.
-
-```python
-# Declare the reactor that fires the graph.
-@cloaca.reactor(
-    name="pricing_graph_reactor",
-    accumulators=["pricing"],
-    mode="when_any",
-)
-class PricingGraphReactor:
-    pass
-
-
-with cloaca.ComputationGraphBuilder(
-    "pricing_graph",
-    reactor=PricingGraphReactor,
-    graph={
-        "ingest": {
-            "inputs": ["pricing"],
-            "next": "analyze",
-        },
-        "analyze": {
-            "next": "format_signal",
-        },
-        "format_signal": {},
-    },
-) as builder:
-
-    @cloaca.node
-    def ingest(pricing):
-        """Entry node: receive pricing data from accumulator."""
-        if pricing is None:
-            return {"price": 0.0, "change_pct": 0.0}
-        return pricing  # accumulator already shaped the data
-
-    @cloaca.node
-    def analyze(input_data):
-        """Analyze pricing for large moves."""
-        price = input_data["price"]
-        change_pct = ((price - 100.0) / 100.0) * 100.0 if price > 100.0 else 0.0
-        return {"price": price, "change_pct": change_pct}
-
-    @cloaca.node
-    def format_signal(input_data):
-        """Terminal node: format the signal."""
-        return {
-            "message": f"Price: {input_data['price']:.2f}, Change: {input_data['change_pct']:.2f}%",
-        }
 ```
 
-`ingest` only returns its input. The accumulator already changed `mid_price` into the `{price, change_pct}` structure.
-Thus each part has one job: accumulators change raw external data, and nodes process structured graph data.
-</TabItem>
-</Tabs>
-
-The graph uses the pattern of tutorial 10. The new parts start in step 2.
+In Python, the boundary types are plain dicts. Each part has one job: accumulators change raw external data, and nodes process structured graph data.
 
 ---
 
@@ -198,12 +78,8 @@ impl Accumulator for PricingAccumulator {
     type Output = PricingSignal;   // what goes out to the reactor
 
     fn process(&mut self, event: Vec<u8>) -> Option<PricingSignal> {
-        // The runtime hands `process` the raw serialized bytes; deserialize
-        // to the type the sender used (types::serialize == bincode).
         let update: PricingUpdate =
             cloacina::computation_graph::types::deserialize(&event).ok()?;
-        // Passthrough: convert PricingUpdate → PricingSignal.
-        // Returning None would suppress this event (e.g. for filtering).
         Some(PricingSignal {
             price: update.mid_price,
             change_pct: 0.0, // analysis happens in the graph
@@ -221,11 +97,6 @@ import cloaca
 
 @cloaca.passthrough_accumulator
 def pricing(event):
-    """Transform a raw pricing event into a pricing signal.
-
-    Input event shape:  {"mid_price": float}
-    Output shape:       {"price": float, "change_pct": float}
-    """
     return {"price": event["mid_price"], "change_pct": 0.0}
 ```
 
@@ -258,16 +129,13 @@ The runtime uses three channels:
 There is also a **shutdown** signal. It is a watch channel, and all parts watch it.
 
 ```rust
-// Boundary channel: accumulator sends named data to reactor
 let (boundary_tx, boundary_rx) = tokio::sync::mpsc::channel(10);
 
-// Socket channel: external code pushes raw events to accumulator
 let (socket_tx, socket_rx) = tokio::sync::mpsc::channel(10);
 
-// Manual command channel for the reactor (required but unused here)
+// Manual command channel: required, not used here
 let (_manual_tx, manual_rx) = tokio::sync::mpsc::channel(10);
 
-// Shutdown signal — shared by all components
 let (shutdown_tx, shutdown_rx) = shutdown_signal();
 ```
 
@@ -393,15 +261,9 @@ events = [
 ]
 
 for i, event in enumerate(events, 1):
-    print(f"Event {i}: {event}")
-
-    # Step 1: accumulator transforms the raw event
-    processed = pricing(event)
-    print(f"  Accumulator output: {processed}")
-
-    # Step 2: graph processes the accumulator's output
-    result = builder.execute({"pricing": processed})
-    print(f"  Graph result: {result.get('message', 'N/A')}\n")
+    processed = pricing(event)                          # the accumulator
+    result = builder.execute({"pricing": processed})  # the graph
+    print(result["message"])
 ```
 
 `pricing(event)` calls your accumulator function and returns the changed dict.
@@ -412,71 +274,4 @@ In a live runtime, the accumulator sends to the boundary channel and the reactor
 
 Each event causes one traversal of the graph. In Rust, `fire_count` is 3 after three events.
 
----
-
-## Expected output
-
-<Tabs>
-<TabItem label="Rust">
-```
-=== Tutorial 08: Accumulators ===
-
-Spawning accumulator runtime...
-Spawning reactor...
-
-Pushing event 1: PricingUpdate { mid_price: 99.5, timestamp: 1 }
-  Graph has fired 1 time(s)
-
-Pushing event 2: PricingUpdate { mid_price: 101.25, timestamp: 2 }
-  Graph has fired 2 time(s)
-
-Pushing event 3: PricingUpdate { mid_price: 103.75, timestamp: 3 }
-  Graph has fired 3 time(s)
-
-Shutting down...
-
-Total graph executions: 3
-
-=== Tutorial 08 Complete ===
-```
-</TabItem>
-<TabItem label="Python">
-```
-=== Python Tutorial 10: Accumulators ===
-
-Event 1: {'mid_price': 99.5}
-  Accumulator output: {'price': 99.5, 'change_pct': 0.0}
-  Graph result: Price: 99.50, Change: 0.00%
-
-Event 2: {'mid_price': 101.25}
-  Accumulator output: {'price': 101.25, 'change_pct': 0.0}
-  Graph result: Price: 101.25, Change: 1.25%
-
-Event 3: {'mid_price': 103.75}
-  Accumulator output: {'price': 103.75, 'change_pct': 0.0}
-  Graph result: Price: 103.75, Change: 3.75%
-
-=== Tutorial 10 Complete ===
-```
-
-Event 1 gives `Change: 0.00%` because the price is less than 100. Events 2 and 3 give the percentage above 100.
-</TabItem>
-</Tabs>
-
----
-
-## Summary
-
-You connected your first live computation graph:
-
-- **`Accumulator`** changes raw events into typed outputs. If it returns `None`, it drops the event.
-- **`BoundarySender`** adds a `SourceName` to each output. The reactor uses it to find the cache entry.
-- **`accumulator_runtime()`** runs the accumulator: raw bytes → `process()` (which deserializes the bytes) → serialize → send.
-- **`Reactor`** receives on the boundary channel and fires the compiled graph when the criteria are true.
-- **`shutdown_signal()`** stops all the parts together.
-
-The next tutorial uses the same pattern: socket channel → accumulator → boundary channel → reactor → compiled graph.
-
-## What's next?
-
-- [Tutorial 12 — A Graph with Many Sources](../12-full-pipeline/): connect many accumulators to one reactor, and handle optional inputs in the graph
+Next: [Tutorial 13 — Routing](../13-routing/): connect two accumulators to one reactor, and route on the result.
