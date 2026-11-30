@@ -138,15 +138,16 @@ missing = context.remove("missing")   # Returns None
 
 This operation returns the value of a key.
 
+A key whose value is `None` (JSON `null`) returns `None`.
+
 **Raises:** `KeyError` if the key does not exist.
-It also raises `KeyError` if the value of the key is `None` (JSON `null`).
-To read a key that can hold `None`, use `get`.
 
 **Example:**
 ```python
-context = cloaca.Context({"name": "Alice"})
+context = cloaca.Context({"name": "Alice", "note": None})
 
 name = context["name"]        # "Alice"
+note = context["note"]        # None
 # missing = context["missing"] # KeyError
 ```
 

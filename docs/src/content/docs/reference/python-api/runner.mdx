@@ -205,17 +205,14 @@ schedule_id = runner.register_workflow_instance(
 )
 ```
 
-### `list_cron_schedules(enabled_only, limit, offset)`
+### `list_cron_schedules(enabled_only=None, limit=None, offset=None)`
 
 List the cron schedules.
 
-You must give all three arguments. Give `None` for an argument that you do
-not use.
-
 **Parameters:**
-- `enabled_only` (bool or None): If `True`, only the enabled schedules. `None` is the same as `False`.
-- `limit` (int or None): The maximum number of results. `None` gives 100.
-- `offset` (int or None): The number of results to skip. `None` gives 0.
+- `enabled_only` (bool, optional): If `True`, only the enabled schedules. `None` is the same as `False`.
+- `limit` (int, optional): The maximum number of results. The default is 100.
+- `offset` (int, optional): The number of results to skip. The default is 0.
 
 **Returns:** a list of dicts. Each dict has the keys `id`, `workflow_name`,
 `cron_expression`, `timezone`, `enabled`, `catchup_policy`,
@@ -225,13 +222,13 @@ not use.
 **Example:**
 ```python
 # All schedules
-schedules = runner.list_cron_schedules(None, None, None)
+schedules = runner.list_cron_schedules()
 
 # Only the enabled schedules
-enabled_schedules = runner.list_cron_schedules(True, None, None)
+enabled_schedules = runner.list_cron_schedules(enabled_only=True)
 
 # One page of results
-first_page = runner.list_cron_schedules(None, 10, 0)
+first_page = runner.list_cron_schedules(limit=10, offset=0)
 
 for schedule in schedules:
     print(f"Schedule: {schedule['workflow_name']} - {schedule['cron_expression']}")
@@ -304,17 +301,14 @@ Delete a cron schedule permanently.
 runner.delete_cron_schedule(schedule_id)
 ```
 
-### `get_cron_execution_history(schedule_id, limit, offset)`
+### `get_cron_execution_history(schedule_id, limit=None, offset=None)`
 
 Get the execution history of a cron schedule.
 
-You must give all three arguments. Give `None` for an argument that you do
-not use.
-
 **Parameters:**
 - `schedule_id` (str): The schedule UUID
-- `limit` (int or None): The maximum number of results. `None` gives 100.
-- `offset` (int or None): The number of results to skip. `None` gives 0.
+- `limit` (int, optional): The maximum number of results. The default is 100.
+- `offset` (int, optional): The number of results to skip. The default is 0.
 
 **Returns:** a list of execution records. Each dict has the keys `id`,
 `schedule_id`, `scheduled_time`, `claimed_at`, `workflow_execution_id`,
@@ -322,7 +316,7 @@ not use.
 
 **Example:**
 ```python
-history = runner.get_cron_execution_history(schedule_id, 20, None)
+history = runner.get_cron_execution_history(schedule_id, limit=20)
 
 for execution in history:
     print(f"Scheduled: {execution['scheduled_time']}")
@@ -363,7 +357,7 @@ true. To define a trigger, see [Trigger Decorator](../trigger/).
 List the registered trigger schedules.
 
 **Parameters:**
-- `enabled_only` (bool, optional): If `True`, only the enabled triggers. Then the runner ignores `limit` and `offset`.
+- `enabled_only` (bool, optional): If `True`, only the enabled triggers.
 - `limit` (int, optional): The maximum number of results. The default is 100.
 - `offset` (int, optional): The number of results to skip. The default is 0.
 
@@ -711,11 +705,11 @@ from datetime import datetime, timedelta, timezone
 
 def monitor_cron_schedules(runner):
     """Check the health of the cron schedules."""
-    schedules = runner.list_cron_schedules(True, None, None)
+    schedules = runner.list_cron_schedules(enabled_only=True)
 
     for schedule in schedules:
         # Check the recent execution history
-        history = runner.get_cron_execution_history(schedule['id'], 5, None)
+        history = runner.get_cron_execution_history(schedule['id'], limit=5)
 
         if not history:
             print(f"Warning: No recent executions for {schedule['workflow_name']}")

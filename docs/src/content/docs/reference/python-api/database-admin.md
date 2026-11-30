@@ -103,13 +103,13 @@ This object holds the configuration of a new tenant.
 ### Constructor
 
 ```python
-TenantConfig(schema_name: str, username: str, password: str | None)
+TenantConfig(schema_name: str, username: str, password: str | None = None)
 ```
 
 **Parameters:**
 - `schema_name` (str): The name of the PostgreSQL schema of the tenant
 - `username` (str): The database user name of the tenant
-- `password` (str or None): The password of the user. This argument has no default value, so you must give it. If the value is `None` or an empty string, `create_tenant` generates a password of 32 characters
+- `password` (str or None, optional): The password of the user. The default is `None`. If the value is `None` or an empty string, `create_tenant` generates a password of 32 characters
 
 **Example:**
 ```python
@@ -124,7 +124,6 @@ config = cloaca.TenantConfig(
 config = cloaca.TenantConfig(
     schema_name="tenant_acme",
     username="acme_user",
-    password=None,
 )
 ```
 

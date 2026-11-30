@@ -106,6 +106,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PackageTasksMetadata` rides plugin interface version 8: a Rust package built
   from an earlier commit of version 8 must be built again.
 
+- **Python `context[key]` returns `None` for a key whose value is `None`**
+  (CLOACINA-T-1216). Before, it raised `KeyError`, as for a missing key. A
+  missing key still raises `KeyError`. Code that caught `KeyError` to detect
+  a `None` value must now check the value.
+- **Python `list_trigger_schedules(enabled_only=True)` applies `limit` and
+  `offset`** (CLOACINA-T-1214). Before, it gave every enabled trigger and
+  ignored both. Now it gives at most `limit` (default 100), newest first, as
+  the call without `enabled_only` does. It now also lists an enabled trigger
+  that is paused. To read more than 100, page with `offset`.
+
 - **The runner and `RetryPolicy` have one rule for retry conditions and one
   list of transient words** (CLOACINA-T-1220).
   - Under `retry_condition = "transient"`, the runner now also retries a
@@ -739,6 +749,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Before, it parsed them and did nothing with them. `--poll-interval` wins
   over `poll_interval_ms`; `-v`/`--verbose` and `RUST_LOG` win over
   `log_level`. A file that sets one of these keys now changes the daemon.
+- **Python argument defaults** (CLOACINA-T-1219). `cloaca.TenantConfig` takes
+  `password=None` by default, so `create_tenant` generates a password.
+  `DefaultRunner.list_cron_schedules` and `get_cron_execution_history` take
+  `enabled_only`, `limit` and `offset` as optional arguments. Before, each
+  argument was required.
 - **The contexts of a task's dependencies merge in the declared order of the
   dependencies, and a `context_value` trigger rule reads the same merge**
   (CLOACINA-T-1196, CLOACINA-T-1197). Before, the task got the contexts in
