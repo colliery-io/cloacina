@@ -147,14 +147,16 @@ pub(crate) fn checked_max_priority(
 #[utoipa::path(
     post,
     path = "/v1/auth/keys",
+    summary = "Create a key",
+    description = "Creates a key of the `public` tenant, or a platform admin key with `platform_admin: true`. The answer holds the plaintext key, once: it cannot be read again.",
     tag = "keys",
     request_body = CreateKeyRequest,
     responses(
-        (status = 201, description = "Key created — plaintext returned exactly once", body = KeyCreatedResponse),
-        (status = 400, description = "No role, an unknown role, `platform_admin` with a role other than admin, an expires_at that is not a future RFC 3339 timestamp, or a body that is not a key request", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Platform admin key required", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 201, description = "Key created. The plaintext is in this answer only", body = KeyCreatedResponse),
+        (status = 400, description = "No role, an unknown role, `platform_admin` with a role other than admin, an expires_at that is not a future RFC 3339 timestamp, or a body that is not a key request. Codes: `invalid_expires_at`, `invalid_priority`, `invalid_request`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not a platform admin key, or its role lacks the permission, or `max_priority` is above the highest priority the caller may set. Codes: `admin_required`, `insufficient_permissions`, `priority_above_limit`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -244,12 +246,14 @@ pub async fn create_key(
 #[utoipa::path(
     get,
     path = "/v1/auth/keys",
+    summary = "List all keys",
+    description = "Every key of every tenant, without hashes or plaintext.",
     tag = "keys",
     responses(
         (status = 200, description = "All keys (no hashes or plaintext)", body = ListResponse<KeyInfo>),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Admin role required", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -289,15 +293,18 @@ pub async fn list_keys(
 #[utoipa::path(
     delete,
     path = "/v1/auth/keys/{key_id}",
+    summary = "Revoke a key",
+    description = "The server keeps the last live platform admin key: make another one first.",
     tag = "keys",
     params(("key_id" = String, Path, description = "Key UUID")),
     responses(
         (status = 200, description = "Key revoked", body = KeyRevokedResponse),
-        (status = 400, description = "Invalid key ID format", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Admin role required", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Key not found or already revoked", body = cloacina_api_types::ErrorBody),
-        (status = 409, description = "The key is the last live platform admin key", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid key ID format. Codes: `invalid_key_id`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Key not found or already revoked. Codes: `key_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "The key is the last live platform admin key. Codes: `last_platform_admin_key`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -353,15 +360,17 @@ pub async fn revoke_key(
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/keys",
+    summary = "Create a key of a tenant",
+    description = "The role is one of `read`, `write`, `admin`, `agent`, and must be given. The answer holds the plaintext key, once: it cannot be read again.",
     tag = "keys",
     params(("tenant_id" = String, Path, description = "Tenant identifier")),
     request_body = CreateKeyRequest,
     responses(
-        (status = 201, description = "Tenant-scoped key created — plaintext returned exactly once", body = KeyCreatedResponse),
-        (status = 400, description = "No role, an unknown role, `platform_admin: true`, an expires_at that is not a future RFC 3339 timestamp, or a body that is not a key request", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or admin role denied", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 201, description = "Key created. The plaintext is in this answer only", body = KeyCreatedResponse),
+        (status = 400, description = "No role, an unknown role, `platform_admin: true`, an expires_at that is not a future RFC 3339 timestamp, or a body that is not a key request. Codes: `invalid_expires_at`, `invalid_priority`, `invalid_request`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission, or `max_priority` is above the highest priority the caller may set. Codes: `tenant_access_denied`, `insufficient_permissions`, `priority_above_limit`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -446,13 +455,15 @@ pub async fn create_tenant_key(
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/keys",
+    summary = "List the keys of a tenant",
+    description = "The keys of this tenant, without hashes or plaintext.",
     tag = "keys",
     params(("tenant_id" = String, Path, description = "Tenant identifier")),
     responses(
         (status = 200, description = "Tenant keys (no hashes or plaintext)", body = ListResponse<KeyInfo>),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or admin role denied", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -494,6 +505,8 @@ pub async fn list_tenant_keys(
 #[utoipa::path(
     delete,
     path = "/v1/tenants/{tenant_id}/keys/{key_id}",
+    summary = "Revoke a key of a tenant",
+    description = "The key of another tenant, or an unknown ID, is not found and is not revoked.",
     tag = "keys",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -501,10 +514,11 @@ pub async fn list_tenant_keys(
     ),
     responses(
         (status = 200, description = "Key revoked", body = KeyRevokedResponse),
-        (status = 400, description = "Invalid key ID format", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or admin role denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Key not found in this tenant", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid key ID format. Codes: `invalid_key_id`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Key not found in this tenant. Codes: `key_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -568,6 +582,8 @@ pub async fn revoke_tenant_key(
 #[utoipa::path(
     patch,
     path = "/v1/tenants/{tenant_id}/keys/{key_id}",
+    summary = "Set the highest priority a key may set",
+    description = "Sets or clears `max_priority` of a key of the tenant. The new limit applies to the next request of the key, on every replica, and to the next run of each package and schedule that the key gave a priority.",
     tag = "keys",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -576,10 +592,11 @@ pub async fn revoke_tenant_key(
     request_body = UpdateKeyRequest,
     responses(
         (status = 200, description = "The key, with its new limit", body = KeyInfo),
-        (status = 400, description = "Invalid key ID, a priority outside 0 to 10, a `read` or `agent` key, or a body that is not a key update", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or admin role denied, or a limit above the caller's own", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Key not found in this tenant, or revoked", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid key ID, a priority outside 0 to 10, a `read` or `agent` key, or a body that is not a key update. Codes: `invalid_key_id`, `invalid_priority`, `invalid_request`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission, or `max_priority` is above the highest priority the caller may set. Codes: `tenant_access_denied`, `insufficient_permissions`, `priority_above_limit`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Key not found in this tenant, or revoked. Codes: `key_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -669,10 +686,14 @@ pub async fn update_tenant_key(
 #[utoipa::path(
     post,
     path = "/v1/auth/ws-ticket",
-    tag = "keys",
+    summary = "Get a WebSocket ticket",
+    description = "Exchanges the caller's key for a single-use ticket that lives 60 seconds. A browser cannot set a header on a WebSocket upgrade, so it sends the ticket in `?token=`.",
+    tag = "auth",
     responses(
         (status = 200, description = "Single-use WebSocket ticket", body = WsTicketResponse),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The role of the key lacks the permission. Codes: `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]

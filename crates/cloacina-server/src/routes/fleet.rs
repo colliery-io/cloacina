@@ -54,10 +54,10 @@ pub struct FleetScaleInfo {
     pub desired_count: u32,
     /// Agents currently live (heartbeat-recent) for this tenant, read from the
     /// DB-backed roster — the WHOLE fleet, regardless of which server replica
-    /// each agent registered against (CLOACI-T-0916).
+    /// each agent registered against.
     pub actual_count: u32,
     /// The hard ceiling provisioning clamps to: the per-tenant override if set,
-    /// else the platform default (T-0808 `effective_limit`).
+    /// else the platform default.
     pub effective_limit: u32,
     /// Platform-wide default (`CLOACINA_DEFAULT_MAX_AGENTS`).
     pub default_max_agents: u32,
@@ -118,13 +118,15 @@ async fn fleet_info(state: &AppState, tenant_id: &str) -> Result<FleetScaleInfo,
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/fleet",
+    summary = "Read the fleet size of a tenant",
+    description = "The desired count, the live count and the limit.",
     tag = "fleet",
     params(("tenant_id" = String, Path, description = "Tenant identifier")),
     responses(
         (status = 200, description = "The tenant's fleet-scaling view", body = FleetScaleInfo),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -144,14 +146,16 @@ pub async fn get_fleet(
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/fleet/provision",
+    summary = "Add an agent to a tenant",
+    description = "Raises the desired count by one. Refused when the count is at the limit.",
     tag = "fleet",
     params(("tenant_id" = String, Path, description = "Tenant identifier")),
     responses(
         (status = 200, description = "Provisioned; returns the updated fleet view", body = FleetScaleInfo),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 409, description = "At capacity (desired count is at the effective limit)", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "At capacity (desired count is at the effective limit). Codes: `at_capacity`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -198,13 +202,15 @@ pub async fn provision(
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/fleet/deprovision",
+    summary = "Remove an agent from a tenant",
+    description = "Lowers the desired count by one. It does not go below zero.",
     tag = "fleet",
     params(("tenant_id" = String, Path, description = "Tenant identifier")),
     responses(
         (status = 200, description = "Deprovisioned; returns the updated fleet view", body = FleetScaleInfo),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]

@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Trusted keys of package signing, per tenant (CLOACINA-A-0018).
+//! Trusted keys of package signing, per tenant.
 //!
 //! A trusted key is an Ed25519 public key. An upload to a tenant passes the
 //! signature check when its signer is a live trusted key of the tenant.

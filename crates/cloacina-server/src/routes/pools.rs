@@ -210,13 +210,15 @@ fn removal_blocker(pool: &str, settings: &AgentPoolSettings, live_agents: u32) -
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/pools",
+    summary = "List the agent pools of a tenant",
+    description = "Always includes `default`.",
     tag = "fleet",
     params(("tenant_id" = String, Path, description = "Tenant identifier")),
     responses(
         (status = 200, description = "The tenant's agent pools, `default` first", body = ListResponse<AgentPoolInfo>),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -240,6 +242,8 @@ pub async fn list_pools(
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/pools/{pool}",
+    summary = "Read an agent pool",
+    description = "The settings and the size of one agent pool.",
     tag = "fleet",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -247,10 +251,10 @@ pub async fn list_pools(
     ),
     responses(
         (status = 200, description = "The pool", body = AgentPoolInfo),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "The tenant has no such pool", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "The tenant has no such pool. Codes: `pool_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -270,6 +274,8 @@ pub async fn get_pool(
 #[utoipa::path(
     put,
     path = "/v1/tenants/{tenant_id}/pools/{pool}",
+    summary = "Create or replace an agent pool",
+    description = "Sets the settings of the pool as a whole. The actuator applies them on its next pass; a changed setting rolls the agents of the pool.",
     tag = "fleet",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -278,10 +284,10 @@ pub async fn get_pool(
     request_body = AgentPoolSettings,
     responses(
         (status = 200, description = "Settings stored; returns the pool", body = AgentPoolInfo),
-        (status = 400, description = "A setting or the pool name is not valid", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Platform-admin required", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "A setting or the pool name is not valid. Codes: `invalid_pool_settings`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -362,6 +368,8 @@ fn pool_settings_request(
 #[utoipa::path(
     delete,
     path = "/v1/tenants/{tenant_id}/pools/{pool}",
+    summary = "Delete an agent pool",
+    description = "Refused while the pool has agents.",
     tag = "fleet",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -369,11 +377,11 @@ fn pool_settings_request(
     ),
     responses(
         (status = 204, description = "Pool removed (for `default`: settings cleared)"),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Platform-admin required", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "The tenant has no such pool", body = cloacina_api_types::ErrorBody),
-        (status = 409, description = "The pool still has agents", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "The tenant has no such pool. Codes: `pool_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "The pool still has agents. Codes: `pool_has_agents`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]

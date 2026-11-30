@@ -97,15 +97,17 @@ pub(crate) fn namespace_conflict(tenant: &str, existing: &[String]) -> Option<Ap
 #[utoipa::path(
     post,
     path = "/v1/tenants",
+    summary = "Create a tenant",
+    description = "Creates the database schema, the database user and the tables of a new tenant.",
     tag = "tenants",
     request_body = CreateTenantRequest,
     responses(
         (status = 201, description = "Tenant created (credentials intentionally excluded)", body = TenantCreatedResponse),
-        (status = 400, description = "Invalid tenant name", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Admin (god-mode) key required", body = cloacina_api_types::ErrorBody),
-        (status = 409, description = "A tenant of this name exists (`tenant_exists`), or a tenant of another name has its Kubernetes namespace (`tenant_namespace_taken`)", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid tenant name. Codes: `tenant_creation_failed`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "A tenant of this name exists, or a tenant of another name has its Kubernetes namespace. Codes: `tenant_exists`, `tenant_namespace_taken`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -282,14 +284,16 @@ pub(crate) const FLEET_LOCK_WAIT: std::time::Duration = std::time::Duration::fro
 #[utoipa::path(
     delete,
     path = "/v1/tenants/{schema_name}",
+    summary = "Remove a tenant",
+    description = "Tears down the tenant step by step. Each step is idempotent: after a failure, call it again to continue.",
     tag = "tenants",
     params(("schema_name" = String, Path, description = "Tenant schema name")),
     responses(
-        (status = 200, description = "Tenant removed — teardown report", body = TenantRemovedResponse),
-        (status = 400, description = "Invalid tenant name", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Admin (god-mode) key required", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Teardown step failed (safe to retry)", body = cloacina_api_types::ErrorBody),
+        (status = 200, description = "Tenant removed, with a report of each teardown step", body = TenantRemovedResponse),
+        (status = 400, description = "Invalid tenant name. Codes: `tenant_removal_failed`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "A teardown step failed. Call the route again to continue. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -513,12 +517,14 @@ pub async fn remove_tenant(
 #[utoipa::path(
     get,
     path = "/v1/tenants",
+    summary = "List tenants",
+    description = "Every tenant of the server.",
     tag = "tenants",
     responses(
         (status = 200, description = "Tenant schemas", body = ListResponse<TenantSummary>),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Admin (god-mode) key required", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]

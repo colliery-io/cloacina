@@ -38,11 +38,15 @@ use crate::identity::{DEFAULT_MINTED_KEY_TTL, mint_for_principal};
 use crate::routes::error::ApiError;
 use crate::routes::session::oidc_session_max_age;
 
-/// One minted tenant membership handed back to the SPA after an OIDC login.
-#[derive(serde::Serialize)]
-struct Membership {
+/// One tenant membership of an OIDC login: a key minted for one tenant the
+/// identity maps to.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct OidcMembership {
+    /// The plaintext key. It is shown this once.
     key: String,
+    /// The tenant of the key.
     tenant: String,
+    /// The role of the key.
     role: String,
 }
 
@@ -56,6 +60,18 @@ fn oidc_disabled() -> axum::response::Response {
 }
 
 /// `GET /v1/auth/oidc/login` — start the authorization-code + PKCE flow.
+#[utoipa::path(
+    get,
+    path = "/v1/auth/oidc/login",
+    summary = "Start an OIDC login",
+    description = "Starts the authorization-code flow with PKCE and redirects the browser to the identity provider.",
+    tag = "auth",
+    responses(
+        (status = 303, description = "Redirect to the authorization page of the identity provider"),
+        (status = 500, description = "The login could not start. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
+        (status = 501, description = "The server has no OIDC login. Codes: `oidc_disabled`.", body = cloacina_api_types::ErrorBody),
+    ),
+)]
 pub async fn oidc_login(State(state): State<AppState>) -> impl IntoResponse {
     let Some(provider) = state.oidc.as_ref() else {
         return oidc_disabled();
@@ -82,6 +98,27 @@ pub struct CallbackQuery {
 }
 
 /// `GET /v1/auth/callback` — the IdP redirects here with `code` + `state`.
+#[utoipa::path(
+    get,
+    path = "/v1/auth/callback",
+    summary = "Finish an OIDC login",
+    description = "The identity provider redirects here. The server checks the login, maps the identity to tenants with the allowlist (`CLOACINA_OIDC_MAP`) and mints one short-lived key for each tenant. With `CLOACINA_OIDC_SUCCESS_REDIRECT` set, it redirects there with the keys in the URL fragment; else it answers them as JSON.",
+    tag = "auth",
+    params(
+        ("code" = Option<String>, Query, description = "The authorization code from the identity provider"),
+        ("state" = Option<String>, Query, description = "The state of the login that `/v1/auth/oidc/login` started"),
+        ("error" = Option<String>, Query, description = "The error from the identity provider, if any"),
+    ),
+    responses(
+        (status = 200, description = "One key for each tenant the identity maps to (when no success redirect is set)", body = Vec<OidcMembership>),
+        (status = 303, description = "Redirect to `CLOACINA_OIDC_SUCCESS_REDIRECT`, with the memberships in the URL fragment as `#memberships=<base64url JSON>`"),
+        (status = 400, description = "The callback has no `code` or no `state`. Codes: `invalid_callback`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "The identity provider sent an error, the login state is unknown, used or expired, or the login failed. Codes: `unauthorized`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The identity matches no rule of the tenant allowlist. Codes: `identity_not_mapped`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
+        (status = 501, description = "The server has no OIDC login. Codes: `oidc_disabled`.", body = cloacina_api_types::ErrorBody),
+    ),
+)]
 pub async fn oidc_callback(
     State(state): State<AppState>,
     Query(q): Query<CallbackQuery>,
@@ -195,7 +232,7 @@ pub async fn oidc_callback(
                     )
                     .detail(serde_json::json!({ "via": "oidc", "role": info.permissions })),
                 );
-                memberships.push(Membership {
+                memberships.push(OidcMembership {
                     key: plaintext,
                     tenant: info.tenant_id.unwrap_or_default(),
                     role: info.permissions,

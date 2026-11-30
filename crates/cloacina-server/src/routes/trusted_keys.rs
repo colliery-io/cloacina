@@ -102,15 +102,18 @@ fn exists(revoked: bool) -> ApiError {
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/trusted-keys",
+    summary = "Trust a signing key",
+    description = "Adds an Ed25519 public key to the keys the tenant trusts to sign packages.",
     tag = "trusted-keys",
     params(("tenant_id" = String, Path, description = "Tenant identifier")),
     request_body = AddTrustedKeyRequest,
     responses(
         (status = 201, description = "Key added", body = TrustedKeySummary),
-        (status = 400, description = "No key, two keys, or a key that is not Ed25519", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or admin role denied", body = cloacina_api_types::ErrorBody),
-        (status = 409, description = "The tenant already has this key, live or revoked", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "No key, two keys, or a key that is not Ed25519. Codes: `invalid_public_key`, `invalid_request`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "The tenant already has this key, live or revoked. Codes: `trusted_key_exists`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -184,12 +187,15 @@ pub async fn add_trusted_key(
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/trusted-keys",
+    summary = "List the trusted keys of a tenant",
+    description = "Revoked keys are in the list, marked.",
     tag = "trusted-keys",
     params(("tenant_id" = String, Path, description = "Tenant identifier")),
     responses(
         (status = 200, description = "The tenant's trusted keys, oldest first", body = ListResponse<TrustedKeySummary>),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or admin role denied", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -218,6 +224,8 @@ pub async fn list_trusted_keys(
 #[utoipa::path(
     delete,
     path = "/v1/tenants/{tenant_id}/trusted-keys/{key_id}",
+    summary = "Revoke a trusted key",
+    description = "The key of another tenant is not found, and is not revoked.",
     tag = "trusted-keys",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -225,10 +233,11 @@ pub async fn list_trusted_keys(
     ),
     responses(
         (status = 200, description = "Key revoked", body = TrustedKeyRevokedResponse),
-        (status = 400, description = "Invalid key ID format", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or admin role denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "No such trusted key in this tenant", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid key ID format. Codes: `invalid_key_id`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "No such trusted key in this tenant. Codes: `trusted_key_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]

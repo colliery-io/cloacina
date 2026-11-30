@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Named workflow-instance types (CLOACI-T-0894).
+//! Named workflow-instance types.
 //!
 //! An *instance* is a persistent, named binding of a workflow to a set of
 //! parameter values, optionally on a cron schedule. I-0116 shipped the engine
@@ -58,8 +58,8 @@ pub struct CreateInstanceRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(minimum = 1))]
     pub max_active_runs: Option<u32>,
-    /// The workflow priority of each fire, 0 (the highest) to 10
-    /// (CLOACINA-T-1123). Each fire is held to the creator's limit at the
+    /// The workflow priority of each fire, 0 (the highest) to 10.
+    /// Each fire is held to the creator's limit at the
     /// time of the fire; a priority above the limit is not refused. Not set:
     /// the priority the workflow declares.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -96,7 +96,7 @@ pub struct WorkflowInstanceSummary {
     /// RFC 3339 timestamp.
     pub created_at: String,
     /// The priority the instance asks for and the one its fires get now,
-    /// held to the creator's limit at this time (CLOACINA-T-1123). Absent
+    /// held to the creator's limit at this time. Absent
     /// for an instance created with no priority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<crate::priority::PriorityGrant>,

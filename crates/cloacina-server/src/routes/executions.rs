@@ -49,6 +49,8 @@ use crate::routes::error::ApiError;
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/execute",
+    summary = "Run a workflow",
+    description = "Starts an execution with the given context. The answer comes when the execution is queued, not when it ends. A priority above the highest the key may set is lowered to that limit.",
     tag = "executions",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -57,11 +59,12 @@ use crate::routes::error::ApiError;
     request_body = ExecuteRequest,
     responses(
         (status = 202, description = "Execution scheduled", body = ExecuteResponse),
-        (status = 400, description = "Execution failed", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or role denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Workflow not registered for this tenant (I-0138 cross-tenant gate; `public` is exempt)", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "A param, the interval, the priority or a secret binding is not valid, or the runner refused the execution. Codes: `execution_failed`, `invalid_interval`, `invalid_priority`, `secret_not_declared`, `workflow_input_invalid`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "No workflow of this name is registered in this tenant. Codes: `workflow_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "The workflow or its schedule is paused. Codes: `workflow_paused`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -369,6 +372,8 @@ const MAX_EXECUTIONS_LIMIT: i64 = 1000;
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/executions",
+    summary = "List executions",
+    description = "Filter with `status` and `workflow_name`; page with `limit` and `offset`.",
     tag = "executions",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -376,10 +381,10 @@ const MAX_EXECUTIONS_LIMIT: i64 = 1000;
     ),
     responses(
         (status = 200, description = "Executions page", body = TenantListResponse<ExecutionSummary>),
-        (status = 400, description = "Invalid pagination", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid pagination. Codes: `invalid_pagination`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -455,6 +460,8 @@ pub async fn list_executions(
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/executions/{exec_id}",
+    summary = "Read an execution",
+    description = "One execution and its status.",
     tag = "executions",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -462,10 +469,11 @@ pub async fn list_executions(
     ),
     responses(
         (status = 200, description = "Execution detail", body = ExecutionDetail),
-        (status = 400, description = "Invalid execution ID", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Execution not found", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid execution ID. Codes: `invalid_request`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Execution not found. Codes: `execution_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -524,6 +532,8 @@ pub async fn get_execution(
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/executions/{exec_id}/cancel",
+    summary = "Cancel an execution",
+    description = "The execution and each task that has not ended go `Cancelled`; a waiting task never starts. An agent running a task is told to stop it. A task running in the server process runs to its end, and its result changes nothing. An execution that has ended is left as it is: the answer has `cancelled: false`.",
     tag = "executions",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -531,11 +541,11 @@ pub async fn get_execution(
     ),
     responses(
         (status = 200, description = "The run after the cancel", body = CancelExecutionResponse),
-        (status = 400, description = "Invalid execution ID", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or role denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Execution not found in this tenant", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid execution ID. Codes: `invalid_request`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Execution not found in this tenant. Codes: `execution_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -639,6 +649,8 @@ pub async fn cancel_execution(
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/executions/{exec_id}/events",
+    summary = "Read the event log of an execution",
+    description = "The events of the execution in order: each has a type, its data, the task it concerns and a sequence number.",
     tag = "executions",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -646,10 +658,10 @@ pub async fn cancel_execution(
     ),
     responses(
         (status = 200, description = "Execution event log", body = ExecutionEventsResponse),
-        (status = 400, description = "Invalid execution ID", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid execution ID. Codes: `invalid_request`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -721,6 +733,8 @@ pub async fn get_execution_events(
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/executions/{exec_id}/tasks",
+    summary = "Read the tasks of an execution",
+    description = "One row for each task: its status, attempts, times, errors, and why a waiting task waits.",
     tag = "executions",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -728,10 +742,10 @@ pub async fn get_execution_events(
     ),
     responses(
         (status = 200, description = "Per-task execution rows", body = ExecutionTasksResponse),
-        (status = 400, description = "Invalid execution ID", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid execution ID. Codes: `invalid_request`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -859,6 +873,8 @@ pub async fn get_execution_tasks(
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/executions/{exec_id}/tasks/{task_id}/output",
+    summary = "Read the output of a task",
+    description = "The end of the output of each attempt of the task.",
     tag = "executions",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -868,10 +884,10 @@ pub async fn get_execution_tasks(
     ),
     responses(
         (status = 200, description = "The stored output of each attempt, in attempt order; empty when none was kept", body = TaskOutputResponse),
-        (status = 400, description = "Invalid execution or task ID", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid execution or task ID. Codes: `invalid_request`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]

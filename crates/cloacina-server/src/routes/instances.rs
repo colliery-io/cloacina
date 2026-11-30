@@ -161,6 +161,8 @@ async fn to_summary_with_priority(
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/instances",
+    summary = "Create a named instance",
+    description = "A named binding of the workflow with its own params and priority, and an optional cron schedule.",
     tag = "instances",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -169,11 +171,11 @@ async fn to_summary_with_priority(
     request_body = CreateInstanceRequest,
     responses(
         (status = 200, description = "Instance created", body = WorkflowInstanceSummary),
-        (status = 400, description = "Invalid params, cron expression, or timezone", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 409, description = "Instance name already exists for this workflow", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "The instance name, the params, the priority, the cron expression, the timezone or a schedule option is not valid. Codes: `instance_params_invalid`, `invalid_cron`, `invalid_instance_name`, `invalid_priority`, `invalid_schedule_options`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "Instance name already exists for this workflow. Codes: `instance_exists`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -430,6 +432,8 @@ pub async fn create_instance(
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/instances",
+    summary = "List the instances of a workflow",
+    description = "The named instances of the workflow. Page with `limit` and `offset`.",
     tag = "instances",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -438,10 +442,10 @@ pub async fn create_instance(
     ),
     responses(
         (status = 200, description = "Instances for this workflow", body = TenantListResponse<WorkflowInstanceSummary>),
-        (status = 400, description = "Invalid pagination", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid pagination. Codes: `invalid_pagination`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -505,6 +509,8 @@ pub async fn list_instances(
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/instances/{instance}",
+    summary = "Read an instance",
+    description = "One named instance of the workflow.",
     tag = "instances",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -513,10 +519,10 @@ pub async fn list_instances(
     ),
     responses(
         (status = 200, description = "Instance detail", body = WorkflowInstanceSummary),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Instance not found", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Instance not found. Codes: `instance_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -558,6 +564,8 @@ pub async fn get_instance(
 #[utoipa::path(
     delete,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/instances/{instance}",
+    summary = "Delete an instance",
+    description = "Removes the instance and its schedule. Executions it started stay.",
     tag = "instances",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -566,10 +574,10 @@ pub async fn get_instance(
     ),
     responses(
         (status = 200, description = "Instance deleted", body = DeleteInstanceResponse),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Instance not found", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Instance not found. Codes: `instance_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]

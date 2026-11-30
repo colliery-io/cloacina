@@ -3038,7 +3038,9 @@ async fn version_header(
 #[utoipa::path(
     get,
     path = "/health",
-    tag = "operational",
+    summary = "Liveness",
+    description = "Answers 200 while the process runs. Reads no database.",
+    tag = "health",
     responses((status = 200, description = "Server process is alive — `{\"status\": \"ok\", \"version\": \"<release>\"}`"))
 )]
 async fn health() -> impl IntoResponse {
@@ -3067,10 +3069,12 @@ async fn health() -> impl IntoResponse {
 #[utoipa::path(
     get,
     path = "/ready",
-    tag = "operational",
+    summary = "Readiness",
+    description = "200 when the database answers and the embedded Python runtime works, else 503. The health of tenant workloads is not part of it: a crashed graph shows in `GET /v1/health/graphs` and in the metrics, and does not take a replica out of the load balancer.",
+    tag = "health",
     responses(
-        (status = 200, description = "Ready — DB reachable and the embedded Python runtime is usable. Tenant-workload health (e.g. crashed computation graphs) does NOT affect readiness; see /v1/health/graphs."),
-        (status = 503, description = "Not ready — `reason` is one of two fixed strings: `database unreachable`, or `python runtime unavailable; restart required` (the embedded Python runtime is wedged and this process must be restarted). The package that wedged it is named in the server log only."),
+        (status = 200, description = "Ready: the database answers and the embedded Python runtime works"),
+        (status = 503, description = "Not ready. `reason` is one of two fixed strings: `database unreachable`, or `python runtime unavailable; restart required` (the embedded Python runtime is wedged and this process must be restarted). The package that wedged it is named in the server log only."),
     )
 )]
 async fn ready(State(database): State<Database>) -> impl IntoResponse {
@@ -3131,6 +3135,17 @@ fn ready_response(
 }
 
 /// GET /metrics — Prometheus metrics rendered from the recorder installed at startup.
+#[utoipa::path(
+    get,
+    path = "/metrics",
+    summary = "Prometheus metrics",
+    description = "The metrics of the server in the Prometheus text format. With `--metrics-bind`, the metrics are on that listener only and this route answers 404.",
+    tag = "health",
+    responses(
+        (status = 200, description = "Prometheus metrics in the text exposition format", body = String, content_type = "text/plain; version=0.0.4"),
+        (status = 404, description = "The server serves metrics on a separate listener (`--metrics-bind`)"),
+    ),
+)]
 async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
     render_metrics(&state.metrics_handle)
 }
