@@ -425,16 +425,12 @@ pub fn import_and_register_python_workflow_named(
                 if namespace.tenant_id == t
                     && namespace.package_name == p
                     && namespace.workflow_id == w
+                    && let Some(task_instance) = rt.get_task(&namespace)
                 {
-                    if let Some(task_instance) = rt.get_task(&namespace) {
-                        namespaces.push(namespace.clone());
-                        workflow.add_task(task_instance).map_err(|e| {
-                            PythonLoaderError::RegistrationError(format!(
-                                "Failed to add task: {}",
-                                e
-                            ))
-                        })?;
-                    }
+                    namespaces.push(namespace.clone());
+                    workflow.add_task(task_instance).map_err(|e| {
+                        PythonLoaderError::RegistrationError(format!("Failed to add task: {}", e))
+                    })?;
                 }
             }
 

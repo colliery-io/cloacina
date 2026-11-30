@@ -232,9 +232,11 @@ fn resolve_graph_key<V>(map: &HashMap<GraphKey, V>, name: &str) -> Option<GraphK
     }
 }
 
-static ACCUMULATOR_REGISTRY: Lazy<
-    Mutex<HashMap<GraphKey, (Py<PyAny>, PyAccumulatorRegistration)>>,
-> = Lazy::new(|| Mutex::new(HashMap::new()));
+/// Each accumulator by graph key: its Python function and its registration.
+type AccumulatorEntries = HashMap<GraphKey, (Py<PyAny>, PyAccumulatorRegistration)>;
+
+static ACCUMULATOR_REGISTRY: Lazy<Mutex<AccumulatorEntries>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
 
 fn register_accumulator(name: String, func: Py<PyAny>, reg: PyAccumulatorRegistration) {
     ACCUMULATOR_REGISTRY
@@ -1014,10 +1016,10 @@ impl PythonGraphExecutor {
         // real wire shape.
         let mut cache_values: HashMap<String, serde_json::Value> = HashMap::new();
         for acc_name in &executor.accumulators {
-            if let Some(Ok(json_bytes)) = cache.get::<Vec<u8>>(acc_name) {
-                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&json_bytes) {
-                    cache_values.insert(acc_name.clone(), val);
-                }
+            if let Some(Ok(json_bytes)) = cache.get::<Vec<u8>>(acc_name)
+                && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&json_bytes)
+            {
+                cache_values.insert(acc_name.clone(), val);
             }
         }
 
@@ -1606,13 +1608,13 @@ fn build_node_args<'py>(
         .get(node_name)
         .map(|v| !v.is_empty())
         .unwrap_or(false);
-    if let Some(ctx) = trigger_less_ctx {
-        if !has_incoming && node_decl.cache_inputs.is_empty() {
-            args.push(ctx.clone_ref(py));
-            return PyTuple::new(py, &args).map_err(|e| {
-                GraphError::NodeExecution(format!("args tuple creation failed: {}", e))
-            });
-        }
+    if let Some(ctx) = trigger_less_ctx
+        && !has_incoming
+        && node_decl.cache_inputs.is_empty()
+    {
+        args.push(ctx.clone_ref(py));
+        return PyTuple::new(py, &args)
+            .map_err(|e| GraphError::NodeExecution(format!("args tuple creation failed: {}", e)));
     }
 
     // Cache inputs
