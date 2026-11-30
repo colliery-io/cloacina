@@ -35,6 +35,7 @@ use cloacina_workflow::secret::SecretResolver;
 
 use crate::context::Context;
 use crate::dal::DAL;
+use crate::database::universal_types::UniversalUuid;
 use crate::error::ExecutorError;
 use crate::executor::context_size::{ContextKind, ContextSizeLimits, check_context_size};
 use crate::executor::types::ClaimedTask;
@@ -115,10 +116,11 @@ impl TaskContextBuilder {
     /// Build the execution context for `claimed_task` given its `dependencies`.
     ///
     /// - **No dependencies**: load the workflow's initial context (if any).
-    /// - **With dependencies**: batch-load each dependency's persisted context
-    ///   and smart-merge (latest-wins for primitives, recursive for objects,
-    ///   dedup-concat for arrays). A dependency context that fails to parse is
-    ///   a hard `ContextLoadFailed` (COR-11) — never a silent partial context.
+    /// - **With dependencies**: [`Self::merge_dependency_contexts`]: each
+    ///   dependency's persisted context, in declared order, smart-merged
+    ///   (latest-wins for primitives, recursive for objects, dedup-concat for
+    ///   arrays). A dependency context that fails to parse is a hard
+    ///   `ContextLoadFailed` (COR-11) — never a silent partial context.
     ///
     /// The built context is measured, and one over the hard size limit is
     /// [`ExecutorError::ContextTooLarge`] (CLOACINA-T-1047).
@@ -134,10 +136,9 @@ impl TaskContextBuilder {
             dependencies
         );
 
-        let mut context = Context::new();
-
         // Load initial workflow context if task has no dependencies.
         if dependencies.is_empty() {
+            let mut context = Context::new();
             if let Some(initial_context) = self.initial_context(claimed_task).await {
                 for (key, value) in initial_context.data() {
                     let _ = context.insert(key, value.clone());
@@ -150,75 +151,13 @@ impl TaskContextBuilder {
             return self.finish(claimed_task, context).await;
         }
 
-        // Batch-load dependency contexts (eager loading strategy).
-        debug!(
-            "Loading dependency contexts for {} dependencies: {:?}",
-            dependencies.len(),
-            dependencies
-        );
-        let dep_metadata_with_contexts = self
-            .dal
-            .task_execution_metadata()
-            .get_dependency_metadata_with_contexts(claimed_task.workflow_execution_id, dependencies)
-            .await
-            .map_err(|e| {
-                error!(
-                    "Failed to load dependency contexts for task '{}': {}",
-                    claimed_task.task_name, e
-                );
-                ExecutorError::ContextLoadFailed(format!(
-                    "dependency context load failed for '{}': {}",
-                    claimed_task.task_name, e
-                ))
-            })?;
-
-        debug!(
-            "Found {} dependency metadata records",
-            dep_metadata_with_contexts.len()
-        );
-        for (_task_metadata, context_json) in dep_metadata_with_contexts {
-            if let Some(json_str) = context_json {
-                // COR-11: a parse failure here fails the task explicitly rather
-                // than silently continuing with a partial context.
-                let dep_context = match Context::<serde_json::Value>::from_json(json_str) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        metrics::counter!(
-                            "cloacina_context_merge_failures_total",
-                            "kind" => "parse",
-                        )
-                        .increment(1);
-                        return Err(ExecutorError::ContextLoadFailed(format!(
-                            "dependency context JSON parse failed for task '{}': {}",
-                            claimed_task.task_name, e
-                        )));
-                    }
-                };
-                debug!(
-                    "Merging dependency context with {} keys: {:?}",
-                    dep_context.data().len(),
-                    dep_context.data().keys().collect::<Vec<_>>()
-                );
-                for (key, value) in dep_context.data() {
-                    if let Some(existing_value) = context.get(key) {
-                        let merged_value = Self::merge_context_values(existing_value, value);
-                        if context.update(key, merged_value).is_err() {
-                            metrics::counter!(
-                                "cloacina_context_merge_failures_total",
-                                "kind" => "merge",
-                            )
-                            .increment(1);
-                        }
-                    } else if context.insert(key, value.clone()).is_err() {
-                        metrics::counter!(
-                            "cloacina_context_merge_failures_total",
-                            "kind" => "merge",
-                        )
-                        .increment(1);
-                    }
-                }
-            }
-        }
+        let mut context = Self::merge_dependency_contexts(
+            &self.dal,
+            claimed_task.workflow_execution_id,
+            &claimed_task.task_name,
+            dependencies,
+        )
+        .await?;
 
         debug!(
             "Final context for task {} has {} keys: {:?}",
@@ -244,6 +183,94 @@ impl TaskContextBuilder {
             let _ = context.insert(SECRET_REFS_KEY, value);
         }
         self.finish(claimed_task, context).await
+    }
+
+    /// The merge of the saved output contexts of `dependencies`, the one merge
+    /// that both a task and a `context_value` trigger rule read
+    /// (CLOACINA-T-1196, CLOACINA-T-1197).
+    ///
+    /// The contexts merge in the order of `dependencies`, the declared order
+    /// of the task's dependencies: a later dependency's value is the "new"
+    /// value of [`Self::merge_context_values`], so it wins a shared scalar
+    /// key. A dependency with no saved context adds nothing. A dependency
+    /// context that does not parse is [`ExecutorError::ContextLoadFailed`]
+    /// (COR-11), never a partial context.
+    pub(crate) async fn merge_dependency_contexts(
+        dal: &DAL,
+        workflow_execution_id: UniversalUuid,
+        task_name: &str,
+        dependencies: &[TaskNamespace],
+    ) -> Result<Context<serde_json::Value>, ExecutorError> {
+        let mut context = Context::new();
+        debug!(
+            "Loading dependency contexts for {} dependencies: {:?}",
+            dependencies.len(),
+            dependencies
+        );
+        let dep_metadata_with_contexts = dal
+            .task_execution_metadata()
+            .get_dependency_metadata_with_contexts(workflow_execution_id, dependencies)
+            .await
+            .map_err(|e| {
+                error!(
+                    "Failed to load dependency contexts for task '{}': {}",
+                    task_name, e
+                );
+                ExecutorError::ContextLoadFailed(format!(
+                    "dependency context load failed for '{}': {}",
+                    task_name, e
+                ))
+            })?;
+
+        debug!(
+            "Found {} dependency metadata records",
+            dep_metadata_with_contexts.len()
+        );
+        for (_task_metadata, context_json) in dep_metadata_with_contexts {
+            let Some(json_str) = context_json else {
+                continue;
+            };
+            // COR-11: a parse failure here fails the task explicitly rather
+            // than silently continuing with a partial context.
+            let dep_context = match Context::<serde_json::Value>::from_json(json_str) {
+                Ok(c) => c,
+                Err(e) => {
+                    metrics::counter!(
+                        "cloacina_context_merge_failures_total",
+                        "kind" => "parse",
+                    )
+                    .increment(1);
+                    return Err(ExecutorError::ContextLoadFailed(format!(
+                        "dependency context JSON parse failed for task '{}': {}",
+                        task_name, e
+                    )));
+                }
+            };
+            debug!(
+                "Merging dependency context with {} keys: {:?}",
+                dep_context.data().len(),
+                dep_context.data().keys().collect::<Vec<_>>()
+            );
+            for (key, value) in dep_context.data() {
+                if let Some(existing_value) = context.get(key) {
+                    let merged_value = Self::merge_context_values(existing_value, value);
+                    if context.update(key, merged_value).is_err() {
+                        metrics::counter!(
+                            "cloacina_context_merge_failures_total",
+                            "kind" => "merge",
+                        )
+                        .increment(1);
+                    }
+                } else if context.insert(key, value.clone()).is_err() {
+                    metrics::counter!(
+                        "cloacina_context_merge_failures_total",
+                        "kind" => "merge",
+                    )
+                    .increment(1);
+                }
+            }
+        }
+        Ok(context)
     }
 
     /// The run's first context, as the caller wrote it.
@@ -596,5 +623,41 @@ mod input_size_tests {
             .await
             .unwrap();
         assert_eq!(built.attempt(), Some(3));
+    }
+
+    /// CLOACINA-T-1196: the dependency contexts merge in the declared order
+    /// of the dependencies, whatever order the rows were saved in. The last
+    /// declared dependency wins a shared scalar key.
+    #[tokio::test]
+    async fn dependency_contexts_merge_in_declared_order() {
+        let dal = dal().await;
+        let workflow_id = workflow(&dal, None).await;
+        let extract = TaskNamespace::new("public", "embedded", "orders", "extract");
+        let enrich = TaskNamespace::new("public", "embedded", "orders", "enrich");
+        let mut from_extract = Context::<serde_json::Value>::new();
+        from_extract
+            .insert("source", serde_json::json!("extract"))
+            .unwrap();
+        let mut from_enrich = Context::<serde_json::Value>::new();
+        from_enrich
+            .insert("source", serde_json::json!("enrich"))
+            .unwrap();
+        // Saved in the reverse of the declared order.
+        dependency(&dal, workflow_id, &enrich, &from_enrich).await;
+        dependency(&dal, workflow_id, &extract, &from_extract).await;
+        let claimed = task(&dal, workflow_id, "public::embedded::orders::load").await;
+
+        let built = TaskContextBuilder::new(dal.clone())
+            .build(&claimed, &[extract.clone(), enrich.clone()])
+            .await
+            .unwrap();
+        assert_eq!(built.get("source"), Some(&serde_json::json!("enrich")));
+
+        // The other declared order gives the other value.
+        let built = TaskContextBuilder::new(dal)
+            .build(&claimed, &[enrich, extract])
+            .await
+            .unwrap();
+        assert_eq!(built.get("source"), Some(&serde_json::json!("extract")));
     }
 }

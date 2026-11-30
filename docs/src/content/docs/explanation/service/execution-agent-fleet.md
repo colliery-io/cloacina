@@ -37,9 +37,13 @@ On the server:
 1. **Claim.** The fleet executor claims the task with the same atomic claim
    as the in-process executor (see [Horizontal Scaling](../horizontal-scaling/#claims)),
    so one replica owns it.
-2. **Pin the version.** The first task of an execution pins the package
-   version that is active then; every later task of the execution uses that
-   version, also when another version becomes active. If the pinned version
+2. **Pin the version.** An execution is pinned when it starts, to the
+   loaded package version whose workflow made its task rows; the pin is
+   written in the transaction that writes those rows. An execution started
+   before this rule, or one whose loaded version was deleted as it started,
+   has no pin: its first dispatch pins the version that is active then.
+   Every task of the execution uses the pinned version, also when another
+   version becomes active. If the pinned version
    is deleted, the task fails. The pin covers the artifact that an agent
    runs, the dependencies of the task (step 4), and the retry policy, time
    limit and placement of the task. These come from the metadata document
@@ -192,11 +196,28 @@ The moved packet keeps its task and its `dispatch_id`, so the wait gets the
 new agent's result and the task completes with no workflow failure. A
 removed agent is no longer registered: a result it posts later is refused.
 
+### After a database outage
+
+While the database is away no heartbeat is written, so when it comes back
+every agent's last heartbeat is old. A sweep that fails marks the database
+as away, and nothing is evicted. The first sweep that reads the database
+again starts a hold of one liveness window: no agent is evicted, and no work
+is moved, until the hold ends. Each live agent sends heartbeats in that
+window and keeps its place and its packets. An agent that is still silent
+when the hold ends is evicted as usual. A sweep that fails during the hold
+marks the database as away again, and the hold starts again at the next
+good sweep. Each replica keeps its own hold.
+
+New work goes only to agents with a recent heartbeat, so an agent that has
+not sent one since the return gets no new work during the hold. The cost: an
+agent that died during the outage stays in the roster one window longer, and
+its open packets are moved one window later.
+
 ### An evicted agent whose socket is still open
 
-An agent can be evicted while it is alive. While the database is away no
-heartbeat is written, so when the database comes back the first sweep evicts
-each agent that has not sent a heartbeat since. The server places work only
+An agent can still be evicted while it is alive: a replica that started
+after the database came back saw no outage, holds nothing, and evicts each
+agent whose heartbeat is older than the window. The server places work only
 on agents in the roster, so an evicted agent gets no work, even with its
 delivery socket open.
 

@@ -881,14 +881,20 @@ pub async fn inject_accumulator(
     responses(
         (status = 200, description = "Declared reactor input interface", body = DeclaredSurface),
         (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Reactor not found / not visible", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
 pub async fn get_reactor_interface(
     State(state): State<AppState>,
-    Extension(_auth): Extension<AuthenticatedKey>,
+    Extension(auth): Extension<AuthenticatedKey>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
+    // CLOACINA-T-1195: the tenant gate of the fires routes.
+    if !reactor_visible(&state, &auth, &name).await {
+        return ApiError::not_found("reactor_not_found", format!("reactor '{}' not found", name))
+            .into_response();
+    }
     let storage = UnifiedRegistryStorage::new(state.database.clone());
     let slots = match WorkflowRegistryImpl::new(storage, state.database.clone()) {
         Ok(registry) => registry
@@ -902,6 +908,38 @@ pub async fn get_reactor_interface(
         name,
         slots,
     })
+    .into_response()
+}
+
+/// True if an accumulator named `name` is visible to the caller: the caller's
+/// accumulator list holds it (the gate of `GET /v1/health/accumulators`), or
+/// it belongs to a reactor on another replica that the caller may act for
+/// (the check of `inject_accumulator`). CLOACINA-T-1195.
+async fn accumulator_visible(state: &AppState, auth: &AuthenticatedKey, name: &str) -> bool {
+    let ctx = key_context(auth);
+    if state
+        .endpoint_registry
+        .list_accumulators_with_health_for_key(&ctx)
+        .await
+        .iter()
+        .any(|(n, _, _)| n == name)
+    {
+        return true;
+    }
+    match state
+        .graph_scheduler
+        .foreign_reactor_for_accumulator(
+            cloacina::TenantScope {
+                tenant_id: ctx.tenant_id,
+                is_admin: ctx.is_admin,
+            },
+            name,
+        )
+        .await
+    {
+        Some(reactor_key) => ctx.may_act_for(reactor_key.tenant_id.as_deref()),
+        None => false,
+    }
 }
 
 /// GET /v1/health/accumulators/{name}/interface — the accumulator's declared
@@ -916,14 +954,22 @@ pub async fn get_reactor_interface(
     responses(
         (status = 200, description = "Declared accumulator input interface", body = DeclaredSurface),
         (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Accumulator not found / not visible", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
 pub async fn get_accumulator_interface(
     State(state): State<AppState>,
-    Extension(_auth): Extension<AuthenticatedKey>,
+    Extension(auth): Extension<AuthenticatedKey>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
+    if !accumulator_visible(&state, &auth, &name).await {
+        return ApiError::not_found(
+            "accumulator_not_found",
+            format!("accumulator '{}' not found", name),
+        )
+        .into_response();
+    }
     let storage = UnifiedRegistryStorage::new(state.database.clone());
     let slots = match WorkflowRegistryImpl::new(storage, state.database.clone()) {
         Ok(registry) => registry
@@ -940,6 +986,7 @@ pub async fn get_accumulator_interface(
         name,
         slots,
     })
+    .into_response()
 }
 
 #[cfg(test)]

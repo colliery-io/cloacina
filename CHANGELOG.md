@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **The runner and `RetryPolicy` have one rule for retry conditions and one
+  list of transient words** (CLOACINA-T-1220).
+  - Under `retry_condition = "transient"`, the runner now also retries a
+    task error whose message contains `busy`, `overloaded` or `rate limit`.
+    Before, only `RetryPolicy::should_retry` did. The list is
+    `cloacina_workflow::retry::TRANSIENT_ERROR_PATTERNS`.
+  - A `RetryPolicy` with more than one condition now retries when any
+    condition allows it, in the runner too (`RetryPolicy::conditions_allow`).
+    Before, the runner retried only when all of them did. The `#[task]`
+    macro and `@cloaca.task` make one condition, so only a policy built in
+    Rust with two or more conditions changes.
+- **The `#[task]` macro's default maximum retry delay is 60 s, not 30 s**
+  (CLOACINA-T-1234). A task with no `retry_max_delay_ms` now waits at most
+  60 s between attempts, the value of `RetryPolicy::default()` and of
+  `@cloaca.task`. The macro now starts from `RetryPolicy::default()` for each
+  retry attribute a task does not set. Set `retry_max_delay_ms = 30000` to
+  keep the old cap.
+- **`#[stream_accumulator(state = T)]` saves its state** (CLOACINA-T-1228).
+  The state is saved to the accumulator's checkpoint after each event and
+  loaded when the accumulator starts, so `T` must implement `Serialize` and
+  `Deserialize`. The `Accumulator` trait has a new method `save_state`, with a
+  default that does nothing; the runtime calls it after each event. The
+  macro's `type = "..."` argument also parses now (a keyword key was refused).
 - **`TaskState` has a new variant `Cancelled`** (CLOACINA-T-1166).
   `TaskState::Cancelled { cancel_time }` is a terminal state, like `Completed`
   and `Failed`, with `is_cancelled()`. The embedded `WorkflowExecutionResult`
@@ -507,6 +530,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The contexts of a task's dependencies merge in the declared order of the
+  dependencies, and a `context_value` trigger rule reads the same merge**
+  (CLOACINA-T-1196, CLOACINA-T-1197). Before, the task got the contexts in
+  the order the database returned them, so which dependency won a shared
+  scalar key was not defined; and the rule replaced each top-level key with
+  the later value, with no deep merge, so for a nested or shared key the rule
+  and the task could see different values. Now the dependency listed last
+  wins a shared scalar key, objects merge key by key and arrays combine, for
+  the task and for the rule. A rule over a dependency context that does not
+  parse is now an error, as it is for the task.
+- **An execution is pinned to its package version when it starts**
+  (CLOACINA-T-1192). Before, the pin was written at the first dispatch, so a
+  version uploaded between the start and the first dispatch ran the task rows
+  of the old version. Now the pin is written with the task rows, from the
+  loaded version whose workflow made them. Executions with no pin (started
+  before the upgrade) are still pinned at their first dispatch.
+- **The release compiler image has `uv`, and the chart's compiler writes to
+  its volumes** (CLOACINA-T-1188). `ghcr.io/colliery-io/cloacina-compiler`
+  now copies `uv` (0.9.21, as `docker/Dockerfile.compiler`), so a Python
+  package with a lock file and no `vendor/` builds. The chart's compiler pod
+  sets `CLOACINA_HOME=/home/cloacina/.cloacina` on its home volume (the image's
+  `/var/lib/cloacina` is on the read-only root filesystem) and passes
+  `--cargo-target-dir /workspace/target`, the volume of
+  `compiler.buildCacheSize`. The chart sets `--cargo-target-dir`: remove it
+  from `compiler.extraArgs`.
 - **A package version superseded before it was built ends `skipped`**
   (CLOACINA-T-1173). Before, it stayed `pending` for ever: the compiler does
   not build a superseded row. Now a newer publish or an activation sets a
@@ -598,6 +646,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- **A badly formed `CLOACINA_OIDC_MAP` rule stops the server at start**
+  (CLOACINA-T-1231). Before, the server skipped it and its identities got no
+  membership. A rule needs `<group|domain|sub>:<name>=<tenant>:<role>`; the
+  error quotes each rule that does not have this shape. Check the map before
+  the upgrade.
 - **Every Kubernetes agent pod rolls once, and the server needs two pod
   verbs** (CLOACINA-T-1145). The actuator now starts each agent with
   `CLOACINA_AGENT_ID` set to its pod's name, so the pod template of every

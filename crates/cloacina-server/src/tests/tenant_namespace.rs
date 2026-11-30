@@ -51,8 +51,9 @@ async fn delete(state: &AppState, token: &str, tenant: &str) -> StatusCode {
 async fn a_name_whose_namespace_is_taken_is_a_conflict() {
     let state = test_state().await;
     let token = create_test_api_key(&state).await;
-    let first = format!("t1070_{}", uuid::Uuid::new_v4().simple());
-    let second = format!("{first}_");
+    let cleanup = Cleanup::new();
+    let first = cleanup.tenant(&format!("t1070_{}", uuid::Uuid::new_v4().simple()));
+    let second = cleanup.tenant(&format!("{first}_"));
     assert_eq!(
         crate::actuator::kubernetes::tenant_namespace(&first),
         crate::actuator::kubernetes::tenant_namespace(&second)
@@ -91,8 +92,9 @@ async fn a_name_whose_namespace_is_taken_is_a_conflict() {
 async fn a_namespace_is_free_again_after_its_tenant_is_removed() {
     let state = test_state().await;
     let token = create_test_api_key(&state).await;
-    let first = format!("t1070_{}", uuid::Uuid::new_v4().simple());
-    let second = format!("_{first}");
+    let cleanup = Cleanup::new();
+    let first = cleanup.tenant(&format!("t1070_{}", uuid::Uuid::new_v4().simple()));
+    let second = cleanup.tenant(&format!("_{first}"));
 
     assert_eq!(create(&state, &token, &first).await.0, StatusCode::CREATED);
     assert_eq!(delete(&state, &token, &first).await, StatusCode::OK);

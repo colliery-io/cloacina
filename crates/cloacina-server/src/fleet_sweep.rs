@@ -20,6 +20,9 @@
 //!
 //! 1. It evicts the agents whose heartbeat is older than the liveness window
 //!    and moves their open work packets to a live agent of the same tenant.
+//!    After a database outage it evicts nothing for one liveness window
+//!    from the database's return, so live agents can heartbeat again
+//!    (CLOACINA-T-1191, [`AgentRegistry::sweep_dead`]).
 //! 2. It closes the delivery socket of each agent connected to this replica
 //!    that has no roster row (CLOACINA-T-1190). An agent's session lives as
 //!    long as its socket, so an agent that was evicted while its socket
@@ -190,10 +193,14 @@ mod tests {
     }
 
     async fn register(registry: &AgentRegistry) {
+        register_as(registry, AGENT).await
+    }
+
+    async fn register_as(registry: &AgentRegistry, agent_id: &str) {
         registry
             .register(
                 FleetAgentRegistration {
-                    agent_id: AGENT.to_string(),
+                    agent_id: agent_id.to_string(),
                     target_triple: "x86_64-unknown-linux-gnu".to_string(),
                     capabilities: vec![],
                     max_concurrency: 2,
@@ -285,6 +292,96 @@ mod tests {
             DeliveryOutcome::Delivered
         );
         assert!(socket.recv().await.is_some(), "the work packet arrives");
+    }
+
+    /// Rename the roster table away (`away = true`) or back. While it is
+    /// away every roster read fails, as while Postgres is away.
+    async fn roster_away(db: &Database, away: bool) {
+        use diesel::RunQueryDsl;
+        let sql = if away {
+            "ALTER TABLE fleet_agents RENAME TO fleet_agents_away"
+        } else {
+            "ALTER TABLE fleet_agents_away RENAME TO fleet_agents"
+        };
+        let conn = db.get_sqlite_connection().await.expect("connection");
+        conn.interact(move |c| diesel::sql_query(sql).execute(c))
+            .await
+            .expect("interact")
+            .expect("rename");
+    }
+
+    /// CLOACINA-T-1191: after a database outage longer than the liveness
+    /// window, the sweep evicts no agent until one window has passed since
+    /// the database came back. An agent that heartbeats in that window is
+    /// kept with its work; an agent silent for the whole window is evicted.
+    #[tokio::test]
+    async fn after_an_outage_the_sweep_waits_one_window_before_it_evicts() {
+        const SILENT: &str = "agent-silent";
+        let db = database().await;
+        let outbox = cloacina::dal::DAL::new(db.clone());
+        let registry = AgentRegistry::new(db.clone(), Duration::from_secs(1));
+        let sink = WsDeliverySink::new();
+        let wake = cloacina::delivery::WakeHandle::new();
+
+        register(&registry).await;
+        register_as(&registry, SILENT).await;
+        let packet = outbox
+            .delivery_outbox()
+            .enqueue(cloacina::models::delivery_outbox::NewDeliveryOutbox {
+                recipient: format!("agent:{AGENT}"),
+                kind: "work".to_string(),
+                tenant_id: Some(TENANT.to_string()),
+                payload: b"x".to_vec(),
+            })
+            .await
+            .expect("enqueue");
+
+        // The database is away for longer than the window.
+        roster_away(&db, true).await;
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        sweep_tick(&registry, &outbox, &wake, &sink).await;
+        roster_away(&db, false).await;
+
+        // The first tick after the return evicts nothing.
+        sweep_tick(&registry, &outbox, &wake, &sink).await;
+        assert!(
+            registry.agent_owner(AGENT).await.unwrap().is_some(),
+            "the first sweep after the return keeps an agent with an old heartbeat"
+        );
+        assert!(registry.agent_owner(SILENT).await.unwrap().is_some());
+
+        // One agent heartbeats; the other stays silent for a full window.
+        assert!(registry.record_heartbeat(AGENT, 1, 1).await.unwrap());
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert!(registry.record_heartbeat(AGENT, 1, 1).await.unwrap());
+        sweep_tick(&registry, &outbox, &wake, &sink).await;
+        assert!(
+            registry.agent_owner(SILENT).await.unwrap().is_some(),
+            "no eviction before one window since the return"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(registry.record_heartbeat(AGENT, 1, 1).await.unwrap());
+        sweep_tick(&registry, &outbox, &wake, &sink).await;
+
+        assert!(
+            registry.agent_owner(SILENT).await.unwrap().is_none(),
+            "an agent silent for a full window after the return is evicted"
+        );
+        assert!(
+            registry.agent_owner(AGENT).await.unwrap().is_some(),
+            "an agent that heartbeats after the return is kept"
+        );
+        let row = outbox
+            .delivery_outbox()
+            .get(packet.id)
+            .await
+            .unwrap()
+            .expect("the packet");
+        assert_eq!(
+            row.recipient,
+            format!("agent:{AGENT}"),
+            "the work of a kept agent is not moved"
+        );
     }
 
     /// The tick closes only agent sockets with no roster row: a registered

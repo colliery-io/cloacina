@@ -33,10 +33,13 @@ use crate::registry::{TaskInfo, get_registry};
 ///
 /// * `id` - Unique identifier for the task (required)
 /// * `dependencies` - List of task IDs this task depends on
+/// The retry attributes that a task does not set take the values of
+/// `RetryPolicy::default()` (CLOACINA-T-1234).
+///
 /// * `retry_attempts` - Maximum number of retry attempts (default: 3)
 /// * `retry_backoff` - Backoff strategy: "fixed", "linear", or "exponential" (default: "exponential")
 /// * `retry_delay_ms` - Initial delay between retries in milliseconds (default: 1000)
-/// * `retry_max_delay_ms` - Maximum delay between retries in milliseconds (default: 30000)
+/// * `retry_max_delay_ms` - Maximum delay between retries in milliseconds (default: 60000)
 /// * `retry_condition` - Condition for retrying: "never", "all", "transient", or error patterns
 /// * `retry_jitter` - Whether to add random jitter to retry delays (default: true)
 /// * `timeout_seconds` - The task's own time limit in seconds (default: none, the executor's limit applies)
@@ -351,62 +354,81 @@ pub fn calculate_function_fingerprint(func: &ItemFn) -> String {
 ///
 /// A `TokenStream2` containing the generated code for retry policy creation
 pub fn generate_retry_policy_code(attrs: &TaskAttributes) -> TokenStream2 {
-    let max_attempts = attrs.retry_attempts.unwrap_or(3);
-    let initial_delay_ms = attrs.retry_delay_ms.unwrap_or(1000);
-    let max_delay_ms = attrs.retry_max_delay_ms.unwrap_or(30000);
-    let with_jitter = attrs.retry_jitter.unwrap_or(true);
+    // CLOACINA-T-1234: the generated policy starts from
+    // `RetryPolicy::default()` and sets only the attributes the task gives,
+    // so the macro and the library have one set of defaults.
+    let mut sets = Vec::new();
+    if let Some(max_attempts) = attrs.retry_attempts {
+        sets.push(quote! { policy.max_attempts = #max_attempts; });
+    }
+    if let Some(initial_delay_ms) = attrs.retry_delay_ms {
+        sets.push(quote! {
+            policy.initial_delay = std::time::Duration::from_millis(#initial_delay_ms as u64);
+        });
+    }
+    if let Some(max_delay_ms) = attrs.retry_max_delay_ms {
+        sets.push(quote! {
+            policy.max_delay = std::time::Duration::from_millis(#max_delay_ms as u64);
+        });
+    }
+    if let Some(with_jitter) = attrs.retry_jitter {
+        sets.push(quote! { policy.jitter = #with_jitter; });
+    }
 
     // Generate backoff strategy
     // Use absolute path ::cloacina_workflow to work with both direct dependencies
     // and indirect dependencies through cloacina's re-export
     let backoff_strategy = match attrs.retry_backoff.as_deref() {
-        Some("fixed") => quote! {
+        None => None,
+        Some("fixed") => Some(quote! {
             ::cloacina_workflow::BackoffStrategy::Fixed
-        },
-        Some("linear") => quote! {
+        }),
+        Some("linear") => Some(quote! {
             ::cloacina_workflow::BackoffStrategy::Linear { multiplier: 1.0 }
-        },
-        Some("exponential") | None => quote! {
-            ::cloacina_workflow::BackoffStrategy::Exponential { base: 2.0, multiplier: 1.0 }
-        },
-        Some(_other) => {
-            // Custom backoff - for now, default to exponential
-            quote! {
+        }),
+        Some(_) => {
+            // "exponential", and for now each other string
+            Some(quote! {
                 ::cloacina_workflow::BackoffStrategy::Exponential { base: 2.0, multiplier: 1.0 }
-            }
+            })
         }
     };
+    if let Some(strategy) = backoff_strategy {
+        sets.push(quote! { policy.backoff_strategy = #strategy; });
+    }
 
     // Generate retry condition
     let retry_condition = match attrs.retry_condition.as_deref() {
-        Some("never") => quote! {
+        None => None,
+        Some("never") => Some(quote! {
             vec![::cloacina_workflow::RetryCondition::Never]
-        },
-        Some("all") | None => quote! {
+        }),
+        Some("all") => Some(quote! {
             vec![::cloacina_workflow::RetryCondition::AllErrors]
-        },
-        Some("transient") => quote! {
+        }),
+        Some("transient") => Some(quote! {
             vec![::cloacina_workflow::RetryCondition::TransientOnly]
-        },
+        }),
         Some(patterns) => {
             // Parse comma-separated patterns
             let pattern_list: Vec<&str> = patterns.split(',').map(|s| s.trim()).collect();
-            quote! {
+            Some(quote! {
                 vec![::cloacina_workflow::RetryCondition::ErrorPattern {
                     patterns: vec![#(#pattern_list.to_string()),*]
                 }]
-            }
+            })
         }
     };
+    if let Some(conditions) = retry_condition {
+        sets.push(quote! { policy.retry_conditions = #conditions; });
+    }
 
     quote! {
-        ::cloacina_workflow::RetryPolicy {
-            max_attempts: #max_attempts,
-            initial_delay: std::time::Duration::from_millis(#initial_delay_ms as u64),
-            max_delay: std::time::Duration::from_millis(#max_delay_ms as u64),
-            backoff_strategy: #backoff_strategy,
-            retry_conditions: #retry_condition,
-            jitter: #with_jitter,
+        {
+            #[allow(unused_mut)]
+            let mut policy = <::cloacina_workflow::RetryPolicy as ::core::default::Default>::default();
+            #(#sets)*
+            policy
         }
     }
 }

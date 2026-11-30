@@ -142,9 +142,16 @@ The `compiler.*` values:
 | `compiler.extraArgs` | `--cargo-flags-replace=build`, `--cargo-flags-replace=--lib` | More compiler flags. The default removes `--frozen --offline`, so builds in the cluster download crates. |
 | `compiler.extraEnv` | `[]` | More environment variables of the compiler container. |
 | `compiler.python.*` | see [Deploying to Kubernetes](../deploying-to-kubernetes/#the-compiler-and-python-dependencies) | Python vendoring settings. |
-| `compiler.buildCacheSize` | `8Gi` | Size limit of the `emptyDir` at `/workspace/target`. |
+| `compiler.buildCacheSize` | `8Gi` | Size limit of the `emptyDir` at `/workspace/target`. The chart passes it as `--cargo-target-dir`, so cargo builds every package there and reuses compiled dependencies. |
 | `compiler.resources` | requests `500m`/`1Gi`, limits `2`/`4Gi` | Requests and limits of the compiler container. |
 | `compiler.securityContext` | no privilege escalation, read-only root filesystem, all capabilities dropped | The hardening of the compiler container. |
+
+The compiler pod has a read-only root filesystem. The pod writes to three
+`emptyDir` volumes: `/workspace/target` (the cargo target folder), `/tmp`
+(the `uv` cache, by default) and `/home/cloacina`. The chart sets
+`CLOACINA_HOME=/home/cloacina/.cloacina`, so the compiler's logs and the
+unpacked packages are on the home volume, not on the image's
+`/var/lib/cloacina`.
 
 The compiler pods need no Service. If you read `/v1/status` from outside the
 cluster, add one ClusterIP Service.

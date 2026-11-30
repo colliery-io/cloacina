@@ -57,6 +57,10 @@ spec:
             {{- end }}
             - "--poll-interval-ms"
             - {{ .Values.compiler.pollIntervalMs | quote }}
+            # Cargo builds every package into the target volume, so the
+            # compiled dependencies are reused (CLOACINA-T-1188).
+            - "--cargo-target-dir"
+            - "/workspace/target"
             {{- with .Values.compiler.python }}
             {{- range .platforms }}
             - "--python-platform"
@@ -91,6 +95,11 @@ spec:
               protocol: TCP
           {{- end }}
           env:
+            # The root filesystem is read-only: the compiler's home (logs,
+            # unpacked packages) is on the home volume, not on the image's
+            # /var/lib/cloacina (CLOACINA-T-1188).
+            - name: CLOACINA_HOME
+              value: "/home/cloacina/.cloacina"
             {{- if .Values.postgresql.enabled }}
             # The password of bundled Postgres, from its Secret
             # (CLOACINA-T-1069).

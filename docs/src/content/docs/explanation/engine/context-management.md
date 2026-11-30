@@ -42,15 +42,16 @@ When two dependencies set the same key, the values are merged by kind:
 | Array | Array | The existing items, then each new item not already in the list |
 | Anything else | | The new value |
 
-So objects and arrays combine, and for a scalar one value wins. The order in
-which the dependency contexts are merged is the order the database returns them
-in, which is not defined. Do not let two parallel tasks write the same scalar
-key and rely on which one wins.
+So objects and arrays combine, and for a scalar one value wins. The dependency
+contexts merge in the declared order of the dependencies: the order the task
+lists them in `dependencies`. The "new value" comes from the later dependency
+in that list. So for a scalar key that two dependencies set, the dependency
+listed last wins, on each run and on each database backend. For
+`dependencies = ["extract", "enrich"]`, a key that both set gets the value of
+`enrich`.
 
 [Trigger rules](../trigger-rules/) with a `context_value` condition read the
-context in another way: for several dependencies they take each saved context in
-the declared order of the dependencies and replace a key with the later value,
-with no deep merge.
+same merge: the rule and the task it gates see one value for each key.
 
 ## The attempt number
 

@@ -27,6 +27,7 @@ use crate::Context;
 use crate::Runtime;
 use crate::dal::DAL;
 use crate::error::ValidationError;
+use crate::executor::TaskContextBuilder;
 use crate::models::task_execution::TaskExecution;
 
 use super::trigger_rules::ValueOperator;
@@ -88,113 +89,26 @@ impl<'a> ContextManager<'a> {
                 debug!("Context loaded: empty initial context");
                 Ok(Context::new())
             }
-        } else if dependencies.len() == 1 {
-            // Single dependency: read that task's saved context
-            let dep_task_namespace = &dependencies[0];
-            let dep_task_name = dep_task_namespace.to_string();
-            match self
-                .dal
-                .task_execution_metadata()
-                .get_by_workflow_and_task(task_execution.workflow_execution_id, dep_task_namespace)
-                .await
-            {
-                Ok(task_metadata) => {
-                    if let Some(context_id) = task_metadata.context_id {
-                        match self
-                            .dal
-                            .context()
-                            .read::<serde_json::Value>(context_id)
-                            .await
-                        {
-                            Ok(context) => {
-                                debug!(
-                                    "Context loaded: from dependency '{}' ({} keys)",
-                                    dep_task_name,
-                                    context.data().len()
-                                );
-                                Ok(context)
-                            }
-                            Err(e) => Err(ValidationError::ContextEvaluationFailed {
-                                key: format!("context_read_error:{}", e),
-                            }),
-                        }
-                    } else {
-                        // Task completed but has no output context
-                        debug!(
-                            "Context loaded: empty (dependency '{}' has no output context)",
-                            dep_task_name
-                        );
-                        Ok(Context::new())
-                    }
-                }
-                Err(_) => {
-                    // Dependency task hasn't completed yet or no metadata saved
-                    debug!(
-                        "Context loaded: empty (dependency '{}' not found)",
-                        dep_task_name
-                    );
-                    Ok(Context::new())
-                }
-            }
         } else {
-            // Multiple dependencies: merge their saved contexts
-            self.merge_dependency_contexts(task_execution, dependencies)
-                .await
+            // CLOACINA-T-1197: the merge the task gets, in the declared order
+            // of the dependencies (CLOACINA-T-1196).
+            let context = TaskContextBuilder::merge_dependency_contexts(
+                self.dal,
+                task_execution.workflow_execution_id,
+                &task_execution.task_name,
+                dependencies,
+            )
+            .await
+            .map_err(|e| ValidationError::ContextEvaluationFailed {
+                key: format!("dependency_context:{}", e),
+            })?;
+            debug!(
+                "Context loaded: merged from {} dependencies ({} total keys)",
+                dependencies.len(),
+                context.data().len()
+            );
+            Ok(context)
         }
-    }
-
-    /// Merges contexts from multiple dependencies.
-    async fn merge_dependency_contexts(
-        &self,
-        task_execution: &TaskExecution,
-        dependencies: &[crate::task::TaskNamespace],
-    ) -> Result<Context<serde_json::Value>, ValidationError> {
-        let mut merged_context = Context::new();
-        let mut sources = Vec::new();
-
-        for dep_task_namespace in dependencies {
-            let dep_task_name = dep_task_namespace.to_string();
-            if let Ok(task_metadata) = self
-                .dal
-                .task_execution_metadata()
-                .get_by_workflow_and_task(task_execution.workflow_execution_id, dep_task_namespace)
-                .await
-            {
-                if let Some(context_id) = task_metadata.context_id {
-                    if let Ok(dep_context) = self
-                        .dal
-                        .context()
-                        .read::<serde_json::Value>(context_id)
-                        .await
-                    {
-                        sources.push(format!("{}({})", dep_task_name, dep_context.data().len()));
-                        // Merge dependency context (later dependencies override earlier ones)
-                        for (key, value) in dep_context.data() {
-                            if merged_context.get(key).is_some() {
-                                merged_context
-                                    .update(key.clone(), value.clone())
-                                    .map_err(|e| ValidationError::ContextEvaluationFailed {
-                                        key: format!("merge_error:{}", e),
-                                    })?;
-                            } else {
-                                merged_context
-                                    .insert(key.clone(), value.clone())
-                                    .map_err(|e| ValidationError::ContextEvaluationFailed {
-                                        key: format!("merge_error:{}", e),
-                                    })?;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        debug!(
-            "Context loaded: merged from {} ({} total keys)",
-            sources.join(", "),
-            merged_context.data().len()
-        );
-        Ok(merged_context)
     }
 
     /// Evaluates a context-based condition using the provided operator.
@@ -584,5 +498,148 @@ mod tests {
         )
         .unwrap();
         assert!(!result);
+    }
+}
+
+/// CLOACINA-T-1197: a `context_value` trigger rule reads the context the
+/// task it gates gets. On SQLite in memory.
+#[cfg(all(test, feature = "sqlite"))]
+mod same_merge_tests {
+    use super::*;
+    use crate::database::Database;
+    use crate::database::universal_types::UniversalUuid;
+    use crate::executor::{ClaimedTask, TaskContextBuilder};
+    use crate::models::task_execution::NewTaskExecution;
+    use crate::models::task_execution_metadata::NewTaskExecutionMetadata;
+    use crate::models::workflow_execution::NewWorkflowExecution;
+    use crate::task::TaskNamespace;
+    use crate::{Task, TaskError};
+    use async_trait::async_trait;
+    use serde_json::json;
+
+    const PACKAGE: &str = "merge_pkg";
+    const WORKFLOW: &str = "merge_wf";
+
+    fn ns(task: &str) -> TaskNamespace {
+        TaskNamespace::new("public", PACKAGE, WORKFLOW, task)
+    }
+
+    struct StubTask {
+        id: String,
+        deps: Vec<TaskNamespace>,
+    }
+
+    #[async_trait]
+    impl Task for StubTask {
+        async fn execute(
+            &self,
+            context: Context<serde_json::Value>,
+        ) -> Result<Context<serde_json::Value>, TaskError> {
+            Ok(context)
+        }
+        fn id(&self) -> &str {
+            &self.id
+        }
+        fn dependencies(&self) -> &[TaskNamespace] {
+            &self.deps
+        }
+    }
+
+    fn runtime(tasks: &[(&str, &[&str])]) -> Arc<Runtime> {
+        let runtime = Arc::new(Runtime::empty());
+        let mut workflow = crate::workflow::Workflow::new(WORKFLOW);
+        workflow.set_package(PACKAGE);
+        for (id, deps) in tasks {
+            workflow
+                .add_task(Arc::new(StubTask {
+                    id: id.to_string(),
+                    deps: deps.iter().map(|d| ns(d)).collect(),
+                }))
+                .unwrap();
+        }
+        runtime.register_workflow(WORKFLOW.to_string(), move || workflow.clone());
+        runtime
+    }
+
+    async fn dal() -> DAL {
+        let url = format!(
+            "file:same_merge_{}?mode=memory&cache=shared",
+            uuid::Uuid::new_v4()
+        );
+        let db = Database::new(&url, "", 5);
+        db.run_migrations().await.expect("migrations");
+        DAL::new(db)
+    }
+
+    async fn task_row(dal: &DAL, run: UniversalUuid, task: &str, status: &str) -> TaskExecution {
+        dal.task_execution()
+            .create(NewTaskExecution {
+                workflow_execution_id: run,
+                task_name: ns(task).to_string(),
+                status: status.into(),
+                attempt: 1,
+                max_attempts: 1,
+                trigger_rules: r#"{"type":"Always"}"#.into(),
+                task_configuration: "{}".into(),
+            })
+            .await
+            .unwrap()
+    }
+
+    /// A completed dependency with its saved context.
+    async fn completed(dal: &DAL, run: UniversalUuid, task: &str, value: serde_json::Value) {
+        let row = task_row(dal, run, task, "Completed").await;
+        let mut ctx = Context::<serde_json::Value>::new();
+        ctx.insert("settings", value).unwrap();
+        let context_id = dal.context().create(&ctx).await.unwrap();
+        dal.task_execution_metadata()
+            .create(NewTaskExecutionMetadata {
+                task_execution_id: row.id,
+                workflow_execution_id: run,
+                task_name: ns(task).to_string(),
+                context_id,
+                context_size_bytes: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_rule_and_the_task_see_the_same_nested_value() {
+        let dal = dal().await;
+        let runtime = runtime(&[("left", &[]), ("right", &[]), ("join", &["left", "right"])]);
+        let run = dal
+            .workflow_execution()
+            .create(NewWorkflowExecution {
+                workflow_name: WORKFLOW.into(),
+                workflow_version: "1.0.0".into(),
+                status: "Running".into(),
+                context_id: None,
+            })
+            .await
+            .unwrap()
+            .id;
+        completed(&dal, run, "left", json!({"mode": "full", "region": "eu"})).await;
+        completed(&dal, run, "right", json!({"mode": "fast"})).await;
+        let join = task_row(&dal, run, "join", "NotStarted").await;
+
+        let rule_context = ContextManager::new(&dal, runtime)
+            .load_context_for_task(&join)
+            .await
+            .unwrap();
+        let claimed = ClaimedTask {
+            task_execution_id: join.id,
+            workflow_execution_id: run,
+            task_name: join.task_name.clone(),
+            attempt: 1,
+        };
+        let task_context = TaskContextBuilder::new(dal.clone())
+            .build(&claimed, &[ns("left"), ns("right")])
+            .await
+            .unwrap();
+
+        let expected = json!({"mode": "fast", "region": "eu"});
+        assert_eq!(task_context.get("settings"), Some(&expected));
+        assert_eq!(rule_context.get("settings"), Some(&expected));
     }
 }

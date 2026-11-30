@@ -60,9 +60,10 @@ fn unique(label: &str) -> String {
     )
 }
 
-/// Makes a tenant the way the server does (`create_tenant`).
-async fn make_tenant(admin: &DatabaseAdmin, label: &str) -> String {
-    let name = unique(label);
+/// Makes a tenant the way the server does (`create_tenant`); `cleanup`
+/// drops it at the end of the test (CLOACINA-T-1193).
+async fn make_tenant(cleanup: &Cleanup, admin: &DatabaseAdmin, label: &str) -> String {
+    let name = cleanup.tenant(&unique(label));
     admin
         .create_tenant(TenantConfig {
             schema_name: name.clone(),
@@ -137,9 +138,10 @@ async fn drop_tenants(admin: &DatabaseAdmin, tenants: &[&str]) {
 #[tokio::test]
 #[serial]
 async fn the_build_role_runs_every_query_of_a_compiler() {
+    let cleanup = Cleanup::new();
     let admin_db = admin_database();
     let admin = DatabaseAdmin::new(admin_db.clone());
-    let tenant = make_tenant(&admin, "build").await;
+    let tenant = make_tenant(&cleanup, &admin, "build").await;
 
     // The upload, as the server does it (admin role, tenant schema).
     let package = std::fs::read(fixture_path("python-workflow.cloacina")).expect("fixture");
@@ -294,10 +296,11 @@ async fn the_build_role_runs_every_query_of_a_compiler() {
 #[serial]
 async fn the_build_role_reads_the_schema_check_of_a_compiler() {
     use cloacina::database::schema_release::{RELEASE, schema_status};
+    let cleanup = Cleanup::new();
     let admin_db = admin_database();
     admin_db.run_migrations().await.expect("public migrations");
     let admin = DatabaseAdmin::new(admin_db.clone());
-    let tenant = make_tenant(&admin, "status").await;
+    let tenant = make_tenant(&cleanup, &admin, "status").await;
     let url = build_url(&admin, &tenant).await;
 
     let compiler_db = cloacina::Database::try_new_with_schema(&url, "", 1, Some(&tenant))
@@ -319,11 +322,12 @@ async fn the_build_role_reads_the_schema_check_of_a_compiler() {
 #[tokio::test]
 #[serial]
 async fn the_build_role_reaches_only_its_own_build_tables() {
+    let cleanup = Cleanup::new();
     let admin_db = admin_database();
     admin_db.run_migrations().await.expect("public migrations");
     let admin = DatabaseAdmin::new(admin_db.clone());
-    let tenant = make_tenant(&admin, "mine").await;
-    let other = make_tenant(&admin, "other").await;
+    let tenant = make_tenant(&cleanup, &admin, "mine").await;
+    let other = make_tenant(&cleanup, &admin, "other").await;
 
     let url = build_url(&admin, &tenant).await;
     let mut conn = build_connection(&url, &tenant);
@@ -379,9 +383,10 @@ async fn the_build_role_reaches_only_its_own_build_tables() {
 #[tokio::test]
 #[serial]
 async fn the_start_makes_the_build_role_of_public() {
+    let cleanup = Cleanup::new();
     let admin_db = admin_database();
     let admin = DatabaseAdmin::new(admin_db.clone());
-    let tenant = make_tenant(&admin, "named").await;
+    let tenant = make_tenant(&cleanup, &admin, "named").await;
 
     crate::startup_migrations::migrate_at_start(
         &admin_db,
@@ -444,13 +449,14 @@ fn all_migrations() -> Vec<Box<dyn Migration<Pg>>> {
 #[tokio::test]
 #[serial]
 async fn a_table_made_by_a_later_migration_reaches_the_build_role() {
+    let cleanup = Cleanup::new();
     let admin_db = admin_database();
     admin_db.run_migrations().await.expect("public migrations");
     let admin = DatabaseAdmin::new(admin_db.clone());
 
     // A tenant schema at the level before 039, made by hand, with no build
     // role: an older server made it.
-    let tenant = unique("old");
+    let tenant = cleanup.tenant(&unique("old"));
     {
         let mut conn = admin_connection();
         conn.batch_execute(&format!(
@@ -503,9 +509,10 @@ async fn a_table_made_by_a_later_migration_reaches_the_build_role() {
 #[tokio::test]
 #[serial]
 async fn tenant_create_makes_the_build_role_and_tenant_delete_drops_it() {
+    let cleanup = Cleanup::new();
     let admin_db = admin_database();
     let admin = DatabaseAdmin::new(admin_db.clone());
-    let tenant = make_tenant(&admin, "gone").await;
+    let tenant = make_tenant(&cleanup, &admin, "gone").await;
     let role = build_role_name(&tenant);
     let made = role_count(&role);
 

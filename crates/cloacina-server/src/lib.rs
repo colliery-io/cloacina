@@ -284,6 +284,13 @@ impl cloacina::computation_graph::scheduler::TenantDals for ServerTenantDals {
     }
 }
 
+/// `/ready` needs the database only (CLOACINA-T-1232).
+impl axum::extract::FromRef<AppState> for Database {
+    fn from_ref(state: &AppState) -> Self {
+        state.database.clone()
+    }
+}
+
 /// Shared application state accessible from all route handlers.
 #[derive(Clone)]
 pub struct AppState {
@@ -543,8 +550,9 @@ pub async fn run(
     // the server does not start. Checked before any heavy start-up work.
     check_route_coverage(&crate::routes::authz::build_authz_table())
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    // A rule of the OIDC map with a role that is not `read`, `write` or
-    // `admin` stops the start: to skip it would change which rule wins.
+    // A rule of the OIDC map that does not parse (CLOACINA-T-1231), or with a
+    // role that is not `read`, `write` or `admin`, stops the start: to skip
+    // it would change which rule wins.
     crate::oidc::MappingPolicy::check(&std::env::var("CLOACINA_OIDC_MAP").unwrap_or_default())
         .map_err(|e| anyhow::anyhow!("CLOACINA_OIDC_MAP: {e}"))?;
 
@@ -2169,9 +2177,11 @@ pub async fn run(
     // Shared shutdown signal — used by supervision loop and graceful shutdown.
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
 
-    // Start supervision loop — auto-restart crashed accumulator/reactor tasks
-    let _supervision_handle = scheduler_for_shutdown
-        .start_supervision(shutdown_rx.clone(), std::time::Duration::from_secs(5));
+    // Supervision loop — auto-restart crashed accumulator/reactor tasks. The
+    // runner started it in `set_graph_scheduler` (CLOACINA-T-1227); this call
+    // does nothing while it runs. `shutdown_all` stops it.
+    scheduler_for_shutdown
+        .ensure_supervision(cloacina::computation_graph::scheduler::SUPERVISION_INTERVAL);
 
     if let Some(listener) = metrics_listener {
         let mut rx = shutdown_rx.clone();
@@ -2997,14 +3007,30 @@ async fn health() -> impl IntoResponse {
         (status = 503, description = "Not ready — `reason` is one of two fixed strings: `database unreachable`, or `python runtime unavailable; restart required` (the embedded Python runtime is wedged and this process must be restarted). The package that wedged it is named in the server log only."),
     )
 )]
-async fn ready(State(state): State<AppState>) -> impl IntoResponse {
-    // Verify we can acquire a connection from the pool
-    let db_ready = state.database.get_postgres_connection().await.is_ok();
+async fn ready(State(database): State<Database>) -> impl IntoResponse {
+    let db_ready = database_reachable(&database).await;
 
     // PLATFORM predicate, not workload: this process's embedded interpreter is
     // unusable and only a restart fixes it (CLOACI-T-0919).
     let wedged = cloacina::python_runtime::python_runtime_wedged_reason();
     ready_response(db_ready, wedged.as_deref())
+}
+
+/// Whether a connection can be taken from the pool of the backend the server
+/// runs on (CLOACINA-T-1232).
+async fn database_reachable(database: &Database) -> bool {
+    match database.backend() {
+        #[cfg(feature = "postgres")]
+        cloacina::database::BackendType::Postgres => {
+            database.get_postgres_connection().await.is_ok()
+        }
+        #[cfg(feature = "sqlite")]
+        cloacina::database::BackendType::Sqlite => database.get_sqlite_connection().await.is_ok(),
+        // A workspace build can turn on `cloacina/sqlite` while this crate's
+        // `sqlite` feature is off; the server does not run on that backend then.
+        #[allow(unreachable_patterns)]
+        _ => false,
+    }
 }
 
 /// The `reason` `/ready` gives when the embedded Python runtime is wedged.
@@ -3348,6 +3374,10 @@ mod tests {
         let err = check_route_coverage(&short).unwrap_err();
         assert_eq!(err.routes_without_row, vec!["GET /health"]);
     }
+
+    /// The clean-up of the tenants and roles a test makes (CLOACINA-T-1193).
+    mod role_cleanup;
+    use role_cleanup::Cleanup;
 
     /// Router tests of the audit record (CLOACINA-T-1024).
     mod agent_ownership;
@@ -3812,6 +3842,29 @@ mod tests {
 
         let (status, body) = send_request(app, req).await;
         assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "ready");
+    }
+
+    /// CLOACINA-T-1232: `/ready` checks the database the server runs on. A
+    /// healthy SQLite database answers ready.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    #[serial]
+    async fn ready_returns_200_on_sqlite() {
+        cloacina::python_runtime::reset_python_runtime_wedged_for_tests();
+        let dir = tempfile::TempDir::new().unwrap();
+        let url = format!("sqlite://{}", dir.path().join("ready.db").display());
+        let database = Database::new(&url, "", 2);
+        let app = Router::new()
+            .route("/ready", axum::routing::get(ready))
+            .with_state(database);
+
+        let req = axum::http::Request::builder()
+            .uri("/ready")
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = send_request(app, req).await;
+        assert_eq!(status, StatusCode::OK, "body: {body}");
         assert_eq!(body["status"], "ready");
     }
 
@@ -4731,6 +4784,125 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "public inject: {body}");
+
+        scheduler.shutdown_all().await;
+    }
+
+    /// CLOACINA-T-1195: the reactor and accumulator interface routes check
+    /// the tenant of the caller, as the fires routes do. A key of another
+    /// tenant gets 404 for each; the owner tenant's key and the platform
+    /// admin get 200.
+    #[tokio::test]
+    #[serial]
+    async fn t1195_interface_routes_refuse_another_tenant() {
+        use cloacina::computation_graph::reactor::{
+            CompiledGraphFn, InputStrategy, ReactionCriteria,
+        };
+        use cloacina::computation_graph::scheduler::{
+            AccumulatorDeclaration, AccumulatorFactory, AccumulatorSpawnConfig,
+            ComputationGraphDeclaration, ReactorDeclaration,
+        };
+        use cloacina::computation_graph::types::GraphResult;
+        use cloacina::computation_graph::{InputCache, SourceName};
+        use tokio::sync::{mpsc, watch};
+
+        /// An accumulator that reads its socket and emits nothing.
+        struct DrainFactory;
+        impl AccumulatorFactory for DrainFactory {
+            fn spawn(
+                &self,
+                _name: String,
+                _boundary_tx: mpsc::Sender<(SourceName, Vec<u8>)>,
+                mut shutdown_rx: watch::Receiver<bool>,
+                _config: AccumulatorSpawnConfig,
+            ) -> (mpsc::Sender<Vec<u8>>, tokio::task::JoinHandle<()>) {
+                let (socket_tx, mut socket_rx) = mpsc::channel::<Vec<u8>>(64);
+                let handle = tokio::spawn(async move {
+                    loop {
+                        tokio::select! {
+                            changed = shutdown_rx.changed() => {
+                                if changed.is_err() || *shutdown_rx.borrow() {
+                                    break;
+                                }
+                            }
+                            event = socket_rx.recv() => {
+                                if event.is_none() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                });
+                (socket_tx, handle)
+            }
+        }
+
+        let graph_fn: CompiledGraphFn =
+            Arc::new(|_cache: InputCache| Box::pin(async { GraphResult::completed(vec![]) }));
+        let decl = ComputationGraphDeclaration {
+            name: "t1195_graph".to_string(),
+            accumulators: vec![AccumulatorDeclaration {
+                name: "t1195_acc".to_string(),
+                factory: Arc::new(DrainFactory),
+            }],
+            reactor: ReactorDeclaration {
+                criteria: ReactionCriteria::WhenAny,
+                strategy: InputStrategy::Latest,
+                graph_fn,
+                constructor: None,
+            },
+            tenant_id: Some("public".to_string()),
+            reactor_name: Some("t1195_rx".to_string()),
+            topology: None,
+        };
+
+        let mut state = test_state().await;
+        let registry = EndpointRegistry::requiring_tenants();
+        state.endpoint_registry = registry.clone();
+        state.graph_scheduler = Arc::new(ComputationGraphScheduler::new(registry.clone()));
+        state
+            .graph_scheduler
+            .load_graph(decl)
+            .await
+            .expect("the public graph loads");
+
+        let admin_key = create_test_api_key(&state).await;
+        let public_key = create_tenant_api_key(&state, "public", "read").await;
+        let other_key = create_tenant_api_key(&state, "t1195_other", "admin").await;
+        let scheduler = state.graph_scheduler.clone();
+        let app = build_router(state);
+
+        let get = |uri: &str, key: &str| {
+            axum::http::Request::builder()
+                .uri(uri)
+                .header("Authorization", format!("Bearer {key}"))
+                .body(Body::empty())
+                .unwrap()
+        };
+        let routes = [
+            (
+                "/v1/health/reactors/t1195_rx/interface",
+                "reactor_not_found",
+            ),
+            (
+                "/v1/health/accumulators/t1195_acc/interface",
+                "accumulator_not_found",
+            ),
+        ];
+
+        for (uri, code) in routes {
+            let (status, body) = send_request(app.clone(), get(uri, &other_key)).await;
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "another tenant: {uri}: {body}"
+            );
+            assert_eq!(body["code"], code, "another tenant: {uri}: {body}");
+            for (who, key) in [("public", &public_key), ("admin", &admin_key)] {
+                let (status, body) = send_request(app.clone(), get(uri, key)).await;
+                assert_eq!(status, StatusCode::OK, "{who}: {uri}: {body}");
+            }
+        }
 
         scheduler.shutdown_all().await;
     }
@@ -6051,14 +6223,15 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_create_tenant_returns_201() {
+        let cleanup = Cleanup::new();
         let state = test_state().await;
         let token = create_test_api_key(&state).await;
         let app = build_router(state);
 
-        let name = format!(
+        let name = cleanup.tenant(&format!(
             "test_{}",
             uuid::Uuid::new_v4().to_string().replace('-', "_")
-        );
+        ));
         // CLOACI-T-0594 / API-01: request body now uses `{name, description?, password?}`.
         let body_json = serde_json::json!({
             "name": name,
@@ -6086,13 +6259,14 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_create_tenant_twice_returns_409_without_sql_text() {
+        let cleanup = Cleanup::new();
         let state = test_state().await;
         let token = create_test_api_key(&state).await;
 
-        let name = format!(
+        let name = cleanup.tenant(&format!(
             "test_{}",
             uuid::Uuid::new_v4().to_string().replace('-', "_")
-        );
+        ));
         let body_json = serde_json::json!({ "name": name, "password": "testpass123" });
         let request = || {
             axum::http::Request::builder()
@@ -6810,13 +6984,14 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_create_tenant_auto_provisions_initial_desired() {
+        let cleanup = Cleanup::new();
         let state = test_state().await;
         let token = create_test_api_key(&state).await; // god
 
-        let tenant = format!(
+        let tenant = cleanup.tenant(&format!(
             "test_0812_{}",
             uuid::Uuid::new_v4().to_string().replace('-', "_")
-        );
+        ));
 
         // Create the tenant.
         let req = axum::http::Request::builder()
@@ -6869,6 +7044,7 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_tenant_runner_cache_keeps_every_runner_above_the_limit() {
+        let cleanup = Cleanup::new();
         let mut state = test_state().await;
         let token = create_test_api_key(&state).await;
 
@@ -6899,6 +7075,7 @@ mod tests {
             uuid::Uuid::new_v4().to_string().replace('-', "_")
         );
         for s in [&schema_a, &schema_b, &schema_c] {
+            cleanup.tenant(s);
             let req = axum::http::Request::builder()
                 .method("POST")
                 .uri("/v1/tenants")
@@ -7107,14 +7284,17 @@ mod tests {
         pkg_a: SeededFetchPackage,
         pkg_b: SeededFetchPackage,
         pkg_public: SeededFetchPackage,
+        /// Last: it drops the two tenants after the state's connections.
+        _cleanup: Cleanup,
     }
 
     async fn setup_fetch_tenants() -> FetchTenants {
+        let cleanup = Cleanup::new();
         let state = test_state().await;
         let admin_token = create_test_api_key(&state).await;
 
-        let schema_a = format!("test_t1016_a_{}", uuid::Uuid::new_v4().simple());
-        let schema_b = format!("test_t1016_b_{}", uuid::Uuid::new_v4().simple());
+        let schema_a = cleanup.tenant(&format!("test_t1016_a_{}", uuid::Uuid::new_v4().simple()));
+        let schema_b = cleanup.tenant(&format!("test_t1016_b_{}", uuid::Uuid::new_v4().simple()));
         for s in [&schema_a, &schema_b] {
             let req = axum::http::Request::builder()
                 .method("POST")
@@ -7160,6 +7340,7 @@ mod tests {
             pkg_a,
             pkg_b,
             pkg_public,
+            _cleanup: cleanup,
         }
     }
 
@@ -7302,13 +7483,14 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_remove_tenant_idempotent_retry() {
+        let cleanup = Cleanup::new();
         let state = test_state().await;
         let token = create_test_api_key(&state).await;
 
-        let schema = format!(
+        let schema = cleanup.tenant(&format!(
             "test_idem_{}",
             uuid::Uuid::new_v4().to_string().replace('-', "_")
-        );
+        ));
 
         // Create.
         let req = axum::http::Request::builder()
@@ -7364,18 +7546,19 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_tenant_runners_share_inventory_arc() {
+        let cleanup = Cleanup::new();
         let state = test_state().await;
         let token = create_test_api_key(&state).await;
 
         // Create two distinct tenant schemas.
-        let schema_a = format!(
+        let schema_a = cleanup.tenant(&format!(
             "test_arc_a_{}",
             uuid::Uuid::new_v4().to_string().replace('-', "_")
-        );
-        let schema_b = format!(
+        ));
+        let schema_b = cleanup.tenant(&format!(
             "test_arc_b_{}",
             uuid::Uuid::new_v4().to_string().replace('-', "_")
-        );
+        ));
         for s in [&schema_a, &schema_b] {
             let req = axum::http::Request::builder()
                 .method("POST")
@@ -7487,13 +7670,14 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_create_then_delete_tenant() {
+        let cleanup = Cleanup::new();
         let state = test_state().await;
         let token = create_test_api_key(&state).await;
 
-        let schema = format!(
+        let schema = cleanup.tenant(&format!(
             "test_{}",
             uuid::Uuid::new_v4().to_string().replace('-', "_")
-        );
+        ));
         let body_json = serde_json::json!({
             "name": schema,
             "password": "testpass123",

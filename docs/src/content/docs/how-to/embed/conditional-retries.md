@@ -26,11 +26,21 @@ forms:
 The runner treats these errors as transient:
 
 - a task timeout, a database error, or a connection pool error
-- a task error whose message contains `timeout`, `connection`, `network`,
-  `temporary` or `unavailable` (not case-sensitive)
+- a task error whose message contains `connection`, `network`, `timeout`,
+  `temporary`, `unavailable`, `busy`, `overloaded` or `rate limit` (not
+  case-sensitive)
+
+The list is `cloacina_workflow::retry::TRANSIENT_ERROR_PATTERNS`.
+`RetryPolicy::should_retry` reads the same list.
 
 The runner tests the error message only, not the details of the failure.
 For example, it does not test a Python traceback.
+
+A `RetryPolicy` that you build in Rust can hold more than one condition
+(`retry_conditions`). The task retries when any one of them allows it. The
+runner and `RetryPolicy::should_retry` use this one rule
+(`RetryPolicy::conditions_allow`). The macro and the Python decorator make a
+policy with one condition.
 
 The Python `@cloaca.task` decorator accepts `"all"`, `"never"` and
 `"transient"` only. It has no substring form.
