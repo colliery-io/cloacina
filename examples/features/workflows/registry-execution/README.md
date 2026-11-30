@@ -1,63 +1,95 @@
 # Registry Execution Demo
 
-This example demonstrates the end-to-end workflow execution using Cloacina's workflow registry system.
+This example runs a packaged workflow from the workflow registry of an
+embedded runner, on SQLite.
 
 ## What it does
 
-1. **Builds a .cloacina package** - Uses cloacina-ctl to compile the workflow example into a distributable package
-2. **Registers the package** - Loads the package into the workflow registry with metadata extraction
-3. **Lists available workflows** - Shows what workflows are available in the registry
-4. **Loads the workflow** - Dynamically loads the workflow from the registry
-5. **Executes the workflow** - Runs the workflow using DefaultRunner with full scheduling and execution
+1. **Packs a .cloacina package** from the `simple-packaged` example (a source
+   archive).
+2. **Registers the package** in the workflow registry of a new SQLite
+   database (`/tmp/cloacina_demo.db`). The registry stores it with build
+   status `pending`.
+3. **Compiles the package.** The registry lists a package, and the reconciler
+   loads it, only after its build succeeds. On a server the compiler service
+   does this step. Here the example runs `cargo build --lib` on
+   `simple-packaged` and records the build with `claim_next_build` and
+   `mark_build_success`. `simple-packaged` names its cloacina dependencies by
+   crates.io version; the build patches them to the crates of this workspace,
+   as the compiler's `--dev-workspace` does.
+4. **Lists the package and reads it back** from the registry.
+5. **Starts a `DefaultRunner`** with the registry reconciler on the same
+   database. The reconciler loads the compiled library.
+6. **Executes the workflow** `data_processing` and prints the result.
+7. **Registers a cron schedule** (every 30 seconds), runs for 20 seconds, and
+   prints the cron statistics.
+
+The example needs `cargo` on the `PATH`. The first run compiles the
+dependencies of `simple-packaged` into `simple-packaged/target/`.
 
 ## Running the demo
 
 ```bash
-cd examples/registry-execution-demo
+cd examples/features/workflows/registry-execution
 cargo run
 ```
 
+Or from the repository root: `angreal demos features registry-execution`.
+
 ## Expected output
+
+The IDs, the times and the cron statistics change from run to run. The block
+leaves out the log lines, the output of cargo and the lines the tasks print.
 
 ```
 🚀 Cloacina Registry Execution Demo
 
 📦 Building workflow package...
-✅ Package built: 1048576 bytes
+✅ Package built: 4667 bytes
 
-📋 Registering workflow package...
-✅ Package registered with ID: 550e8400-e29b-41d4-a716-446655440000
+📋 Setting up shared database...
+📋 Using fresh database at: /tmp/cloacina_demo.db
+📋 Registering workflow package using DAL system...
+✅ Package registered with DAL ID: <uuid>
+
+🔨 Compiling the package (cargo build)...
+✅ Build recorded: the package is ready to load
 
 🔍 Available workflows:
-  - analytics_pipeline (v2.1.0) - 4 tasks
+  - Package simple-packaged-demo (v0.1.0) - ID: <uuid>
 
-📥 Loading workflow from registry...
-✅ Workflow loaded into namespace: analytics_pipeline_v2_1_0
+📥 Getting workflow from registry...
+✅ Workflow loaded: simple-packaged-demo v0.1.0
 
-▶️  Executing workflow...
+▶️  Setting up execution environment with shared database...
+⏳ Waiting for registry reconciler to load workflow...
+   Waiting for reconciler startup and task registration (30 seconds)...
+🔍 Checking if workflow is available for execution...
+✅ Workflow is available for execution
+🚀 Executing workflow from registry...
 ✅ Workflow executed successfully!
-   Pipeline ID: 550e8400-e29b-41d4-a716-446655440001
+   Execution ID: <uuid>
    Status: Completed
-   Extracted records: 2600
-   Generated 4 reports
 
-🎉 Demo complete!
+⏰ Setting up cron scheduling for automated workflow execution...
+✅ Cron schedule registered (ID: <uuid>) - workflow will run every 30 seconds
+🕐 Running scheduled executions for 20 seconds (you can monitor the logs)...
+⏰ Demo time completed
+
+📊 Gathering execution statistics...
+📈 Execution Statistics (last hour):
+   Total executions: 0
+   ...
+🎉 Registry Execution Demo with Cron Scheduling complete!
 ```
 
-## Key features demonstrated
-
-- **Package compilation**: Shows how to build distributable packages
-- **Registry management**: Demonstrates package registration and metadata extraction
-- **Dynamic loading**: Loads workflows from the registry at runtime
-- **Complete execution**: Full workflow execution through scheduler/executor pipeline
-- **Context passing**: Shows how data flows through the workflow tasks
+If a step fails (no package listed, the workflow not loaded, a failed
+build), the example stops with an error and a non-zero exit code.
 
 ## Architecture
 
 The demo uses:
-- `FilesystemRegistryStorage` for binary package storage
-- SQLite in-memory database for metadata and execution tracking
-- `DefaultRunner` which manages both scheduler and executor
-- The simple-packaged example as the workflow to execute
-
-This demonstrates how Cloacina can dynamically load and execute workflows from packages, enabling a plugin-style architecture for workflow distribution.
+- `UnifiedRegistryStorage`, which stores the package archive in the database
+- SQLite for the registry, the metadata and the execution state
+- `DefaultRunner` with the registry reconciler (`registry_storage_backend("sqlite")`)
+- The `simple-packaged` example as the workflow to execute
