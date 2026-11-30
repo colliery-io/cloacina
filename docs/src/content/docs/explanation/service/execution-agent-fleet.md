@@ -167,10 +167,12 @@ built for. So a package can have more than one build: the primary build in
 `workflow_packages`, and one row per extra target triple in
 `package_artifacts`.
 
-- **A Rust package** can run on the server's own triple (the primary build)
-  and on each triple with a `package_artifacts` row. Agent selection keeps
-  only agents of those triples, and the packet carries the build for the
-  chosen agent's triple.
+- **A Rust package** can run on the triple of the primary build and on each
+  triple with a `package_artifacts` row. The compiler builds the primary for
+  its own triple and records it in the package's metadata document
+  (`target_triple`). A package built before that record is taken to be of
+  the server's own triple. Agent selection keeps only agents of those
+  triples, and the packet carries the build for the chosen agent's triple.
 - **A Python package** runs from source. With no vendored native wheels it
   runs on any agent. A package with native wheels records the platforms they
   are for and runs only on agents of those platforms.
