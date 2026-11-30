@@ -135,7 +135,9 @@ print(f"Final context: {result.final_context.to_dict()}")
 `register_workflow_constructor(name, constructor)` calls `constructor` one
 time, immediately. The constructor must return a `Workflow`. The function
 registers that workflow under `name`. If the constructor raises an exception
-or does not return a `Workflow`, the function raises `ValueError`.
+or does not return a `Workflow`, the function raises `ValueError`. A
+`with WorkflowBuilder(...)` block that ends in the constructor registers
+nothing itself, so the workflow is registered under `name` only.
 
 ## Workflow Validation
 

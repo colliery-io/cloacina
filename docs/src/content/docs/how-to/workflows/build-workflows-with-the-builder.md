@@ -217,8 +217,11 @@ def create_manual_workflow():
 cloaca.register_workflow_constructor("manual_workflow_alias", create_manual_workflow)
 ```
 
-The `with` block also registers the workflow under `manual_workflow` when it
-ends.
+A `with` block that ends while `register_workflow_constructor` runs the
+constructor registers nothing itself, so the workflow is registered once,
+under `manual_workflow_alias`, and not under `manual_workflow`. A call of
+`create_manual_workflow()` outside `register_workflow_constructor` registers
+it under `manual_workflow`, as any block does.
 
 ## Check and inspect a workflow
 

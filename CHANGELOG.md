@@ -16,6 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   registers no workflow. A block that calls `add_task` registers a workflow
   with those tasks only; a block that does not call it takes every task of
   its namespace, as before.
+- **Python: a `WorkflowBuilder` block in a registered constructor registers
+  once** (CLOACINA-T-1267). Before, a `with WorkflowBuilder(...)` block in the
+  constructor that `register_workflow_constructor(name, ...)` calls also
+  registered the workflow under the builder's ID, so it was registered under
+  two names. Now a block that ends while the constructor runs registers
+  nothing, and the workflow is registered under `name` only. Code that looked
+  the workflow up by the builder's ID after it registered it under another
+  name no longer finds it: look it up by `name`, or end the block outside the
+  constructor.
 - **An embedded Python `@cloaca.trigger` with `on=` is polled**
   (CLOACINA-T-1236). Before, only the package loader read the triggers the
   decorator recorded, so in an embedded application the trigger never

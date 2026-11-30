@@ -18,6 +18,35 @@ use super::task::{pop_workflow_context, push_workflow_context};
 use super::workflow_context::PyWorkflowContext;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use std::cell::Cell;
+
+thread_local! {
+    /// How many `register_workflow_constructor` calls run their constructor
+    /// on this thread now. A `with WorkflowBuilder` block that ends inside
+    /// one registers nothing: the call registers the workflow the
+    /// constructor returns, under the name it was given (CLOACINA-T-1267).
+    static CONSTRUCTORS_RUNNING: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Counts one running constructor while it lives.
+struct ConstructorRunning;
+
+impl ConstructorRunning {
+    fn enter() -> Self {
+        CONSTRUCTORS_RUNNING.with(|n| n.set(n.get() + 1));
+        ConstructorRunning
+    }
+}
+
+impl Drop for ConstructorRunning {
+    fn drop(&mut self) {
+        CONSTRUCTORS_RUNNING.with(|n| n.set(n.get().saturating_sub(1)));
+    }
+}
+
+fn constructor_running() -> bool {
+    CONSTRUCTORS_RUNNING.with(|n| n.get() > 0)
+}
 
 /// Python wrapper for WorkflowBuilder
 #[pyclass(name = "WorkflowBuilder")]
@@ -180,6 +209,9 @@ impl PyWorkflowBuilder {
     /// When the block raised, nothing is registered and the exception goes
     /// on (CLOACINA-T-1215). When the block called `add_task`, the workflow
     /// has those tasks only; otherwise it has every task of the namespace.
+    /// When the block ends inside a constructor that
+    /// `register_workflow_constructor` runs, nothing is registered here: that
+    /// call registers the workflow under its own name (CLOACINA-T-1267).
     pub fn __exit__(
         &mut self,
         _py: Python,
@@ -189,7 +221,7 @@ impl PyWorkflowBuilder {
     ) -> PyResult<bool> {
         pop_workflow_context();
 
-        if exc_type.is_some_and(|t| !t.is_none()) {
+        if exc_type.is_some_and(|t| !t.is_none()) || constructor_running() {
             return Ok(false);
         }
 
@@ -572,6 +604,72 @@ mod tests {
         });
     }
 
+    /// CLOACINA-T-1267: a block inside the constructor that
+    /// `register_workflow_constructor` calls leaves one registration, under
+    /// the name given; a block outside a constructor still registers under
+    /// its ID.
+    #[test]
+    fn test_block_in_a_registered_constructor_registers_once() {
+        Python::initialize();
+        Python::attach(|py| {
+            let rt = std::sync::Arc::new(cloacina::Runtime::empty());
+            let _scope = crate::runtime_scope::ScopedRuntime::new(rt.clone())
+                .expect("ScopedRuntime install");
+            let locals = pyo3::types::PyDict::new(py);
+            locals
+                .set_item("WorkflowBuilder", py.get_type::<PyWorkflowBuilder>())
+                .unwrap();
+            locals
+                .set_item(
+                    "task",
+                    pyo3::wrap_pyfunction!(crate::task::task_py, py).unwrap(),
+                )
+                .unwrap();
+            locals
+                .set_item(
+                    "register_workflow_constructor",
+                    pyo3::wrap_pyfunction!(py_register_workflow, py).unwrap(),
+                )
+                .unwrap();
+            py.run(
+                pyo3::ffi::c_str!(
+                    r#"
+def create_manual_workflow():
+    with WorkflowBuilder("manual_workflow") as builder:
+        @task(id="manual_task")
+        def manual_task(context):
+            return context
+
+        builder.add_task("manual_task")
+        return builder.build()
+
+register_workflow_constructor("manual_workflow_alias", create_manual_workflow)
+
+with WorkflowBuilder("plain_workflow") as builder:
+    @task(id="plain_task")
+    def plain_task(context):
+        return context
+"#
+                ),
+                Some(&locals),
+                None,
+            )
+            .unwrap();
+            assert!(
+                rt.get_workflow("manual_workflow_alias").is_some(),
+                "registered under the name given"
+            );
+            assert!(
+                rt.get_workflow("manual_workflow").is_none(),
+                "not registered a second time under the builder's ID"
+            );
+            assert!(
+                rt.get_workflow("plain_workflow").is_some(),
+                "a block outside a constructor registers under its ID"
+            );
+        });
+    }
+
     #[test]
     fn test_workflow_builder_build_empty_returns_error() {
         Python::initialize();
@@ -638,7 +736,11 @@ mod tests {
 #[pyfunction(name = "register_workflow_constructor")]
 pub fn py_register_workflow(name: String, constructor: Py<PyAny>) -> PyResult<()> {
     Python::attach(|py| {
-        let workflow_obj = constructor.call0(py).map_err(|e| {
+        let workflow_obj = {
+            let _running = ConstructorRunning::enter();
+            constructor.call0(py)
+        }
+        .map_err(|e| {
             PyValueError::new_err(format!("Failed to call workflow constructor: {}", e))
         })?;
 
