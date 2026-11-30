@@ -1125,10 +1125,15 @@ pub async fn run(
     // fails closed with a clear error.
     // CLOACINA-T-1080: the admin pool finds the global tables in
     // `cloacina_global` first, then `public`.
-    let admin_database =
-        cloacina::Database::new(&database_url, "cloacina", runner_config.db_pool_size())
-            .with_search_path_head(cloacina::database::GLOBAL_SCHEMA)
-            .context("admin pool search path")?;
+    // CLOACINA-T-1206: an unknown database URL is an error, not a panic.
+    let admin_database = cloacina::Database::try_new_with_schema(
+        &database_url,
+        "cloacina",
+        runner_config.db_pool_size(),
+        None,
+    )
+    .and_then(|db| db.with_search_path_head(cloacina::database::GLOBAL_SCHEMA))
+    .context("admin pool")?;
     // CLOACINA-T-1035: on a fresh install Postgres can come up after the
     // server. Wait for a connection, with backoff, before the migrations.
     // The HTTP listener binds later, so nothing answers `/ready` meanwhile.
@@ -1198,11 +1203,15 @@ pub async fn run(
     // user, with `SET ROLE "public$server"` at each checkout. The global
     // runner runs on it; the admin pool stays for the global tables.
     // Its size is the global runner's pool size, as before the split.
-    let public_database =
-        cloacina::Database::new(&database_url, "cloacina", runner_config.db_pool_size())
-            .with_search_path_head("public")
-            .and_then(|db| db.with_session_role(&cloacina::database::server_role_name("public")))
-            .context("public pool")?;
+    let public_database = cloacina::Database::try_new_with_schema(
+        &database_url,
+        "cloacina",
+        runner_config.db_pool_size(),
+        None,
+    )
+    .and_then(|db| db.with_search_path_head("public"))
+    .and_then(|db| db.with_session_role(&cloacina::database::server_role_name("public")))
+    .context("public pool")?;
     let public_secret_resolver = secrets::runner_secret_resolver("public", &public_database);
     let runner = DefaultRunner::with_database_secrets(
         public_database.clone(),

@@ -159,7 +159,9 @@ impl PyDatabaseAdmin {
             )
         };
 
-        let database = Database::new(&connection_string, database_name, 10);
+        // CLOACINA-T-1206: an error, not a panic.
+        let database = Database::try_new_with_schema(&connection_string, database_name, 10, None)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         let admin = DatabaseAdmin::new(database);
         Ok(Self { inner: admin })
     }

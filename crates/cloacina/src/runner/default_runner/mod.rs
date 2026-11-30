@@ -113,8 +113,13 @@ impl DefaultRunner {
         database_url: &str,
         config: DefaultRunnerConfig,
     ) -> Result<Self, WorkflowExecutionError> {
-        // Initialize database
-        let database = Database::new(database_url, "cloacina", config.db_pool_size());
+        // Initialize database. An unknown URL is an error, not a panic
+        // (CLOACINA-T-1206).
+        let database =
+            Database::try_new_with_schema(database_url, "cloacina", config.db_pool_size(), None)
+                .map_err(|e| WorkflowExecutionError::Configuration {
+                    message: e.to_string(),
+                })?;
 
         // Run migrations
         database

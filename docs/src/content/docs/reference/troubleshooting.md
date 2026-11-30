@@ -755,8 +755,10 @@ ImportError: /path/to/cloaca.so: undefined symbol: _Py_Dealloc
 **Symptom:**
 
 ```
-Unable to detect database backend from URL '...'. Expected postgres:// or postgresql:// (sqlite feature not enabled).
+Unknown database URL: the scheme is sqlite://; expected postgres:// or postgresql:// (this build has no sqlite backend)
 ```
+
+The message gives the scheme of the URL only. A URL of no backend, for example `mysql://`, gives the same error. Correct the URL first.
 
 **Cause:**
 
@@ -1284,7 +1286,7 @@ see the warning.
 | `missing input: source 'X' not found in cache` | [#12 Source not in cache](#12-a-source-is-not-in-the-cache) |
 | `Package already exists: X vY` | [#18 Package already exists](#18-package-already-exists) |
 | `Segmentation fault` when you import cloaca | [#19 SIGSEGV on import](#19-importerror-or-sigsegv-when-you-import-cloaca) |
-| `Unable to detect database backend from URL` | [#20 Backend features](#20-the-wheel-does-not-support-a-database-url) |
+| `Unknown database URL` | [#20 Backend features](#20-the-wheel-does-not-support-a-database-url) |
 | `schema "X" does not exist` | [#13 Tenant schema](#13-schema-does-not-exist) |
 | `a bin target must be available` | [#16 Library crates](#16-a-bin-target-must-be-available-for-cargo-run) |
 | Upload stays at `build_status = 'pending'` | [#28 No compiler](#28-package-uploads-stay-pending) |
