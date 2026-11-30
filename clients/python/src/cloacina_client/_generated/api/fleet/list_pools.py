@@ -70,8 +70,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | ListResponseAgentPoolInfo]:
-    """`GET /v1/tenants/{tenant_id}/pools` — the tenant's agent pools. Always
-    includes `default`. Tenant-scoped read.
+    """List the agent pools of a tenant
+
+     Always includes `default`.
 
     Args:
         tenant_id (str):
@@ -100,8 +101,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | ListResponseAgentPoolInfo | None:
-    """`GET /v1/tenants/{tenant_id}/pools` — the tenant's agent pools. Always
-    includes `default`. Tenant-scoped read.
+    """List the agent pools of a tenant
+
+     Always includes `default`.
 
     Args:
         tenant_id (str):
@@ -125,8 +127,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | ListResponseAgentPoolInfo]:
-    """`GET /v1/tenants/{tenant_id}/pools` — the tenant's agent pools. Always
-    includes `default`. Tenant-scoped read.
+    """List the agent pools of a tenant
+
+     Always includes `default`.
 
     Args:
         tenant_id (str):
@@ -153,8 +156,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | ListResponseAgentPoolInfo | None:
-    """`GET /v1/tenants/{tenant_id}/pools` — the tenant's agent pools. Always
-    includes `default`. Tenant-scoped read.
+    """List the agent pools of a tenant
+
+     Always includes `default`.
 
     Args:
         tenant_id (str):

@@ -75,31 +75,10 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | TenantRemovedResponse]:
-    """DELETE /tenants/:schema_name — remove a tenant via orchestrated teardown.
+    """Remove a tenant
 
-     CLOACI-T-0581, CLOACINA-T-1095: the steps, top-down:
-      1. Revoke every still-active API key for the tenant and delete its
-         WebSocket tickets (close the auth surface so new requests fail);
-         clear this server's key cache and send the revocation notice, on
-         which every other server clears its key cache.
-      2. Evict the tenant's `DefaultRunner` from `TenantRunnerCache`,
-         awaiting its graceful shutdown (drains in-flight executions,
-         stops scheduler loop, closes per-tenant DB pool).
-      3. Evict the tenant's `Database` from `TenantDatabaseCache`.
-      4. Holding the fleet lock (no fleet tick runs meanwhile): the actuator
-         removes the tenant's compiler (CLOACINA-T-1034) and its agents, then
-         the tenant's limit, desired count, pools and agent rows are deleted.
-         After this no fleet tick has a reason to start an agent for it.
-      5. `DatabaseAdmin::remove_tenant`: in one transaction, the tenant's
-         other rows in the admin schema, a `tenant.removed` audit row, the
-         schema and the user. The audit rows of the tenant stay.
-
-    Each step emits a structured audit event with duration. Per-step
-    failures bail out — but earlier steps stay committed, so a retry
-    picks up where the failure occurred. Each step is idempotent.
-
-    Closes SEC-14 (stale state after delete) and SEC-17 (unbounded
-    caches surviving delete).
+     Tears down the tenant step by step. Each step is idempotent: after a failure, call it again to
+    continue.
 
     Args:
         schema_name (str):
@@ -128,31 +107,10 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | TenantRemovedResponse | None:
-    """DELETE /tenants/:schema_name — remove a tenant via orchestrated teardown.
+    """Remove a tenant
 
-     CLOACI-T-0581, CLOACINA-T-1095: the steps, top-down:
-      1. Revoke every still-active API key for the tenant and delete its
-         WebSocket tickets (close the auth surface so new requests fail);
-         clear this server's key cache and send the revocation notice, on
-         which every other server clears its key cache.
-      2. Evict the tenant's `DefaultRunner` from `TenantRunnerCache`,
-         awaiting its graceful shutdown (drains in-flight executions,
-         stops scheduler loop, closes per-tenant DB pool).
-      3. Evict the tenant's `Database` from `TenantDatabaseCache`.
-      4. Holding the fleet lock (no fleet tick runs meanwhile): the actuator
-         removes the tenant's compiler (CLOACINA-T-1034) and its agents, then
-         the tenant's limit, desired count, pools and agent rows are deleted.
-         After this no fleet tick has a reason to start an agent for it.
-      5. `DatabaseAdmin::remove_tenant`: in one transaction, the tenant's
-         other rows in the admin schema, a `tenant.removed` audit row, the
-         schema and the user. The audit rows of the tenant stay.
-
-    Each step emits a structured audit event with duration. Per-step
-    failures bail out — but earlier steps stay committed, so a retry
-    picks up where the failure occurred. Each step is idempotent.
-
-    Closes SEC-14 (stale state after delete) and SEC-17 (unbounded
-    caches surviving delete).
+     Tears down the tenant step by step. Each step is idempotent: after a failure, call it again to
+    continue.
 
     Args:
         schema_name (str):
@@ -176,31 +134,10 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | TenantRemovedResponse]:
-    """DELETE /tenants/:schema_name — remove a tenant via orchestrated teardown.
+    """Remove a tenant
 
-     CLOACI-T-0581, CLOACINA-T-1095: the steps, top-down:
-      1. Revoke every still-active API key for the tenant and delete its
-         WebSocket tickets (close the auth surface so new requests fail);
-         clear this server's key cache and send the revocation notice, on
-         which every other server clears its key cache.
-      2. Evict the tenant's `DefaultRunner` from `TenantRunnerCache`,
-         awaiting its graceful shutdown (drains in-flight executions,
-         stops scheduler loop, closes per-tenant DB pool).
-      3. Evict the tenant's `Database` from `TenantDatabaseCache`.
-      4. Holding the fleet lock (no fleet tick runs meanwhile): the actuator
-         removes the tenant's compiler (CLOACINA-T-1034) and its agents, then
-         the tenant's limit, desired count, pools and agent rows are deleted.
-         After this no fleet tick has a reason to start an agent for it.
-      5. `DatabaseAdmin::remove_tenant`: in one transaction, the tenant's
-         other rows in the admin schema, a `tenant.removed` audit row, the
-         schema and the user. The audit rows of the tenant stay.
-
-    Each step emits a structured audit event with duration. Per-step
-    failures bail out — but earlier steps stay committed, so a retry
-    picks up where the failure occurred. Each step is idempotent.
-
-    Closes SEC-14 (stale state after delete) and SEC-17 (unbounded
-    caches surviving delete).
+     Tears down the tenant step by step. Each step is idempotent: after a failure, call it again to
+    continue.
 
     Args:
         schema_name (str):
@@ -227,31 +164,10 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | TenantRemovedResponse | None:
-    """DELETE /tenants/:schema_name — remove a tenant via orchestrated teardown.
+    """Remove a tenant
 
-     CLOACI-T-0581, CLOACINA-T-1095: the steps, top-down:
-      1. Revoke every still-active API key for the tenant and delete its
-         WebSocket tickets (close the auth surface so new requests fail);
-         clear this server's key cache and send the revocation notice, on
-         which every other server clears its key cache.
-      2. Evict the tenant's `DefaultRunner` from `TenantRunnerCache`,
-         awaiting its graceful shutdown (drains in-flight executions,
-         stops scheduler loop, closes per-tenant DB pool).
-      3. Evict the tenant's `Database` from `TenantDatabaseCache`.
-      4. Holding the fleet lock (no fleet tick runs meanwhile): the actuator
-         removes the tenant's compiler (CLOACINA-T-1034) and its agents, then
-         the tenant's limit, desired count, pools and agent rows are deleted.
-         After this no fleet tick has a reason to start an agent for it.
-      5. `DatabaseAdmin::remove_tenant`: in one transaction, the tenant's
-         other rows in the admin schema, a `tenant.removed` audit row, the
-         schema and the user. The audit rows of the tenant stay.
-
-    Each step emits a structured audit event with duration. Per-step
-    failures bail out — but earlier steps stay committed, so a retry
-    picks up where the failure occurred. Each step is idempotent.
-
-    Closes SEC-14 (stale state after delete) and SEC-17 (unbounded
-    caches surviving delete).
+     Tears down the tenant step by step. Each step is idempotent: after a failure, call it again to
+    continue.
 
     Args:
         schema_name (str):

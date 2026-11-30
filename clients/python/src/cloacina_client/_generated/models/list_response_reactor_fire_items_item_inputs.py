@@ -11,8 +11,8 @@ T = TypeVar("T", bound="ListResponseReactorFireItemsItemInputs")
 
 @_attrs_define
 class ListResponseReactorFireItemsItemInputs:
-    """Input boundary values that triggered this fire: source name → value
-    (CLOACI-T-0775). The graph's I/O history, so a fire reads as more than
+    """Input boundary values that triggered this fire: source name → value.
+    The graph's I/O history, so a fire reads as more than
     "ran in 0ms".
 
     """

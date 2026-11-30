@@ -58,6 +58,11 @@ def _parse_response(
 
         return response_409
 
+    if response.status_code == 500:
+        response_500 = ErrorBody.from_dict(response.json())
+
+        return response_500
+
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -80,8 +85,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | KeyRevokedResponse]:
-    """DELETE /auth/keys/:key_id — revoke an API key.
-    Requires admin role within tenant (or god mode).
+    """Revoke a key
+
+     The server keeps the last live platform admin key: make another one first.
 
     Args:
         key_id (str):
@@ -110,8 +116,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | KeyRevokedResponse | None:
-    """DELETE /auth/keys/:key_id — revoke an API key.
-    Requires admin role within tenant (or god mode).
+    """Revoke a key
+
+     The server keeps the last live platform admin key: make another one first.
 
     Args:
         key_id (str):
@@ -135,8 +142,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | KeyRevokedResponse]:
-    """DELETE /auth/keys/:key_id — revoke an API key.
-    Requires admin role within tenant (or god mode).
+    """Revoke a key
+
+     The server keeps the last live platform admin key: make another one first.
 
     Args:
         key_id (str):
@@ -163,8 +171,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | KeyRevokedResponse | None:
-    """DELETE /auth/keys/:key_id — revoke an API key.
-    Requires admin role within tenant (or god mode).
+    """Revoke a key
+
+     The server keeps the last live platform admin key: make another one first.
 
     Args:
         key_id (str):

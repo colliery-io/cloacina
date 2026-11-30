@@ -45,6 +45,11 @@ def _parse_response(
 
         return response_403
 
+    if response.status_code == 500:
+        response_500 = ErrorBody.from_dict(response.json())
+
+        return response_500
+
     if response.status_code == 503:
         response_503 = ErrorBody.from_dict(response.json())
 
@@ -72,7 +77,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | ListResponseSecretMetadataResponse]:
-    """`GET /v1/tenants/{tenant_id}/secrets` — list secret metadata. **No values.**
+    """List the secrets of a tenant
+
+     The name, the field names and the times of each secret. No values.
 
     Args:
         tenant_id (str):
@@ -101,7 +108,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | ListResponseSecretMetadataResponse | None:
-    """`GET /v1/tenants/{tenant_id}/secrets` — list secret metadata. **No values.**
+    """List the secrets of a tenant
+
+     The name, the field names and the times of each secret. No values.
 
     Args:
         tenant_id (str):
@@ -125,7 +134,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | ListResponseSecretMetadataResponse]:
-    """`GET /v1/tenants/{tenant_id}/secrets` — list secret metadata. **No values.**
+    """List the secrets of a tenant
+
+     The name, the field names and the times of each secret. No values.
 
     Args:
         tenant_id (str):
@@ -152,7 +163,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | ListResponseSecretMetadataResponse | None:
-    """`GET /v1/tenants/{tenant_id}/secrets` — list secret metadata. **No values.**
+    """List the secrets of a tenant
+
+     The name, the field names and the times of each secret. No values.
 
     Args:
         tenant_id (str):

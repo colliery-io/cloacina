@@ -86,7 +86,10 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | WorkflowDeletedResponse]:
-    """DELETE /tenants/:tenant_id/workflows/:name/:version — unregister workflow.
+    """Delete a version of a package
+
+     Removes the version from the registry. The server refuses while the compiler builds the version, or
+    while an execution that has not finished is pinned to it.
 
     Args:
         tenant_id (str):
@@ -121,7 +124,10 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | WorkflowDeletedResponse | None:
-    """DELETE /tenants/:tenant_id/workflows/:name/:version — unregister workflow.
+    """Delete a version of a package
+
+     Removes the version from the registry. The server refuses while the compiler builds the version, or
+    while an execution that has not finished is pinned to it.
 
     Args:
         tenant_id (str):
@@ -151,7 +157,10 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | WorkflowDeletedResponse]:
-    """DELETE /tenants/:tenant_id/workflows/:name/:version — unregister workflow.
+    """Delete a version of a package
+
+     Removes the version from the registry. The server refuses while the compiler builds the version, or
+    while an execution that has not finished is pinned to it.
 
     Args:
         tenant_id (str):
@@ -184,7 +193,10 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | WorkflowDeletedResponse | None:
-    """DELETE /tenants/:tenant_id/workflows/:name/:version — unregister workflow.
+    """Delete a version of a package
+
+     Removes the version from the registry. The server refuses while the compiler builds the version, or
+    while an execution that has not finished is pinned to it.
 
     Args:
         tenant_id (str):

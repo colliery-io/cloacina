@@ -13,12 +13,12 @@ T = TypeVar("T", bound="FireTriggerRequest")
 
 @_attrs_define
 class FireTriggerRequest:
-    """`POST /tenants/{tenant_id}/triggers/{name}/fire` request (CLOACI-T-0777).
+    """`POST /tenants/{tenant_id}/triggers/{name}/fire` request.
     Manually push an event to a trigger; it fans out to every subscribed workflow.
 
         Attributes:
             event (Any | Unset): Optional typed event merged into each fired workflow's context, validated
-                against the trigger's declared params (CLOACI-T-0777 P2). Omit to fire with
+                against the trigger's declared params. Omit to fire with
                 just the trigger metadata.
     """
 

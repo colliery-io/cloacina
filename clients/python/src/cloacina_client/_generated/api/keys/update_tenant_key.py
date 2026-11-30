@@ -64,6 +64,11 @@ def _parse_response(
 
         return response_404
 
+    if response.status_code == 500:
+        response_500 = ErrorBody.from_dict(response.json())
+
+        return response_500
+
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -88,17 +93,17 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: UpdateKeyRequest,
 ) -> Response[ErrorBody | KeyInfo]:
-    """PATCH /tenants/:tenant_id/keys/:key_id — set or clear the highest priority
-    a key of the tenant may set (CLOACINA-T-1123). Needs `keys.manage` in the
-    tenant. The new limit applies to the key's next request, on every replica,
-    and to the next run of each package and schedule the key set a priority
-    for.
+    """Set the highest priority a key may set
+
+     Sets or clears `max_priority` of a key of the tenant. The new limit applies to the next request of
+    the key, on every replica, and to the next run of each package and schedule that the key gave a
+    priority.
 
     Args:
         tenant_id (str):
         key_id (str):
-        body (UpdateKeyRequest): Request body for `PATCH /tenants/{tenant_id}/keys/{key_id}`
-            (CLOACINA-T-1123): the highest priority the key may set.
+        body (UpdateKeyRequest): Request body for `PATCH /tenants/{tenant_id}/keys/{key_id}`:
+            the highest priority the key may set.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -128,17 +133,17 @@ def sync(
     client: AuthenticatedClient,
     body: UpdateKeyRequest,
 ) -> ErrorBody | KeyInfo | None:
-    """PATCH /tenants/:tenant_id/keys/:key_id — set or clear the highest priority
-    a key of the tenant may set (CLOACINA-T-1123). Needs `keys.manage` in the
-    tenant. The new limit applies to the key's next request, on every replica,
-    and to the next run of each package and schedule the key set a priority
-    for.
+    """Set the highest priority a key may set
+
+     Sets or clears `max_priority` of a key of the tenant. The new limit applies to the next request of
+    the key, on every replica, and to the next run of each package and schedule that the key gave a
+    priority.
 
     Args:
         tenant_id (str):
         key_id (str):
-        body (UpdateKeyRequest): Request body for `PATCH /tenants/{tenant_id}/keys/{key_id}`
-            (CLOACINA-T-1123): the highest priority the key may set.
+        body (UpdateKeyRequest): Request body for `PATCH /tenants/{tenant_id}/keys/{key_id}`:
+            the highest priority the key may set.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -163,17 +168,17 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: UpdateKeyRequest,
 ) -> Response[ErrorBody | KeyInfo]:
-    """PATCH /tenants/:tenant_id/keys/:key_id — set or clear the highest priority
-    a key of the tenant may set (CLOACINA-T-1123). Needs `keys.manage` in the
-    tenant. The new limit applies to the key's next request, on every replica,
-    and to the next run of each package and schedule the key set a priority
-    for.
+    """Set the highest priority a key may set
+
+     Sets or clears `max_priority` of a key of the tenant. The new limit applies to the next request of
+    the key, on every replica, and to the next run of each package and schedule that the key gave a
+    priority.
 
     Args:
         tenant_id (str):
         key_id (str):
-        body (UpdateKeyRequest): Request body for `PATCH /tenants/{tenant_id}/keys/{key_id}`
-            (CLOACINA-T-1123): the highest priority the key may set.
+        body (UpdateKeyRequest): Request body for `PATCH /tenants/{tenant_id}/keys/{key_id}`:
+            the highest priority the key may set.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -201,17 +206,17 @@ async def asyncio(
     client: AuthenticatedClient,
     body: UpdateKeyRequest,
 ) -> ErrorBody | KeyInfo | None:
-    """PATCH /tenants/:tenant_id/keys/:key_id — set or clear the highest priority
-    a key of the tenant may set (CLOACINA-T-1123). Needs `keys.manage` in the
-    tenant. The new limit applies to the key's next request, on every replica,
-    and to the next run of each package and schedule the key set a priority
-    for.
+    """Set the highest priority a key may set
+
+     Sets or clears `max_priority` of a key of the tenant. The new limit applies to the next request of
+    the key, on every replica, and to the next run of each package and schedule that the key gave a
+    priority.
 
     Args:
         tenant_id (str):
         key_id (str):
-        body (UpdateKeyRequest): Request body for `PATCH /tenants/{tenant_id}/keys/{key_id}`
-            (CLOACINA-T-1123): the highest priority the key may set.
+        body (UpdateKeyRequest): Request body for `PATCH /tenants/{tenant_id}/keys/{key_id}`:
+            the highest priority the key may set.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

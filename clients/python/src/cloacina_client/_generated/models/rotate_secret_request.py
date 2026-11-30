@@ -15,9 +15,9 @@ T = TypeVar("T", bound="RotateSecretRequest")
 
 @_attrs_define
 class RotateSecretRequest:
-    """Request body for `PUT|POST /v1/tenants/{tenant_id}/secrets/{name}` — rotate.
+    """Request body to rotate a secret: `PUT /v1/tenants/{tenant_id}/secrets/{name}`.
 
-    Replaces the secret's field map in place (D-8/OQ-5: in-place, no versioning).
+    Replaces the field map of the secret in place. Secrets have no versions.
 
         Attributes:
             fields (RotateSecretRequestFields): The new `{field: value}` map. Values are write-only.

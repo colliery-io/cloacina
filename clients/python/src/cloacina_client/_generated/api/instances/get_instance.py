@@ -81,7 +81,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | WorkflowInstanceSummary]:
-    """GET /tenants/:tenant_id/workflows/:name/instances/:instance — one instance.
+    """Read an instance
+
+     One named instance of the workflow.
 
     Args:
         tenant_id (str):
@@ -116,7 +118,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | WorkflowInstanceSummary | None:
-    """GET /tenants/:tenant_id/workflows/:name/instances/:instance — one instance.
+    """Read an instance
+
+     One named instance of the workflow.
 
     Args:
         tenant_id (str):
@@ -146,7 +150,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | WorkflowInstanceSummary]:
-    """GET /tenants/:tenant_id/workflows/:name/instances/:instance — one instance.
+    """Read an instance
+
+     One named instance of the workflow.
 
     Args:
         tenant_id (str):
@@ -179,7 +185,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | WorkflowInstanceSummary | None:
-    """GET /tenants/:tenant_id/workflows/:name/instances/:instance — one instance.
+    """Read an instance
+
+     One named instance of the workflow.
 
     Args:
         tenant_id (str):

@@ -75,7 +75,10 @@ def sync_detailed(
     client: AuthenticatedClient | Client,
     body: LocalLoginRequest,
 ) -> Response[ErrorBody | LocalLoginResponse]:
-    """`POST /v1/auth/local/login` — verify a password, mint a short-TTL key.
+    """Log in with a password
+
+     Checks the username and password of a local account and mints a short-lived key for its tenant.
+    After too many failed attempts the route answers 429 with a `Retry-After` header.
 
     Args:
         body (LocalLoginRequest): A local-login attempt. `tenant` selects which tenant's account
@@ -106,7 +109,10 @@ def sync(
     client: AuthenticatedClient | Client,
     body: LocalLoginRequest,
 ) -> ErrorBody | LocalLoginResponse | None:
-    """`POST /v1/auth/local/login` — verify a password, mint a short-TTL key.
+    """Log in with a password
+
+     Checks the username and password of a local account and mints a short-lived key for its tenant.
+    After too many failed attempts the route answers 429 with a `Retry-After` header.
 
     Args:
         body (LocalLoginRequest): A local-login attempt. `tenant` selects which tenant's account
@@ -132,7 +138,10 @@ async def asyncio_detailed(
     client: AuthenticatedClient | Client,
     body: LocalLoginRequest,
 ) -> Response[ErrorBody | LocalLoginResponse]:
-    """`POST /v1/auth/local/login` — verify a password, mint a short-TTL key.
+    """Log in with a password
+
+     Checks the username and password of a local account and mints a short-lived key for its tenant.
+    After too many failed attempts the route answers 429 with a `Retry-After` header.
 
     Args:
         body (LocalLoginRequest): A local-login attempt. `tenant` selects which tenant's account
@@ -161,7 +170,10 @@ async def asyncio(
     client: AuthenticatedClient | Client,
     body: LocalLoginRequest,
 ) -> ErrorBody | LocalLoginResponse | None:
-    """`POST /v1/auth/local/login` — verify a password, mint a short-TTL key.
+    """Log in with a password
+
+     Checks the username and password of a local account and mints a short-lived key for its tenant.
+    After too many failed attempts the route answers 429 with a `Retry-After` header.
 
     Args:
         body (LocalLoginRequest): A local-login attempt. `tenant` selects which tenant's account

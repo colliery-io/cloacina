@@ -38,6 +38,16 @@ def _parse_response(
 
         return response_401
 
+    if response.status_code == 403:
+        response_403 = ErrorBody.from_dict(response.json())
+
+        return response_403
+
+    if response.status_code == 500:
+        response_500 = ErrorBody.from_dict(response.json())
+
+        return response_500
+
     if response.status_code == 501:
         response_501 = ErrorBody.from_dict(response.json())
 
@@ -64,7 +74,10 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | LocalLoginResponse]:
-    """`POST /v1/auth/refresh` — silently re-mint the caller's short-TTL key.
+    """Refresh a login key
+
+     Replaces the caller's login key with a new short-lived key of the same scope. Only a key that a
+    login minted can be refreshed, and only until the login session ends.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -87,7 +100,10 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | LocalLoginResponse | None:
-    """`POST /v1/auth/refresh` — silently re-mint the caller's short-TTL key.
+    """Refresh a login key
+
+     Replaces the caller's login key with a new short-lived key of the same scope. Only a key that a
+    login minted can be refreshed, and only until the login session ends.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -106,7 +122,10 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | LocalLoginResponse]:
-    """`POST /v1/auth/refresh` — silently re-mint the caller's short-TTL key.
+    """Refresh a login key
+
+     Replaces the caller's login key with a new short-lived key of the same scope. Only a key that a
+    login minted can be refreshed, and only until the login session ends.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -127,7 +146,10 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | LocalLoginResponse | None:
-    """`POST /v1/auth/refresh` — silently re-mint the caller's short-TTL key.
+    """Refresh a login key
+
+     Replaces the caller's login key with a new short-lived key of the same scope. Only a key that a
+    login minted can be refreshed, and only until the login session ends.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

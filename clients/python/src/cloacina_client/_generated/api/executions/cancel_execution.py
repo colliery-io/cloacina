@@ -83,15 +83,12 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[CancelExecutionResponse | ErrorBody]:
-    """POST /tenants/:tenant_id/executions/:id/cancel — cancel a run
-    (CLOACINA-T-1166).
+    """Cancel an execution
 
-     The run goes `Cancelled`, and each of its tasks that has not ended goes
-    `Cancelled`: a waiting task never starts. A task that runs on an agent:
-    the server stops its wait at once and tells the agent to stop the task;
-    what the agent reports after changes nothing. A task that runs in the
-    server's process runs to its end; its result changes nothing. A run that
-    has ended is left as it is: the answer has `cancelled: false`.
+     The execution and each task that has not ended go `Cancelled`; a waiting task never starts. An agent
+    running a task is told to stop it. A task running in the server process runs to its end, and its
+    result changes nothing. An execution that has ended is left as it is: the answer has `cancelled:
+    false`.
 
     Args:
         tenant_id (str):
@@ -123,15 +120,12 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> CancelExecutionResponse | ErrorBody | None:
-    """POST /tenants/:tenant_id/executions/:id/cancel — cancel a run
-    (CLOACINA-T-1166).
+    """Cancel an execution
 
-     The run goes `Cancelled`, and each of its tasks that has not ended goes
-    `Cancelled`: a waiting task never starts. A task that runs on an agent:
-    the server stops its wait at once and tells the agent to stop the task;
-    what the agent reports after changes nothing. A task that runs in the
-    server's process runs to its end; its result changes nothing. A run that
-    has ended is left as it is: the answer has `cancelled: false`.
+     The execution and each task that has not ended go `Cancelled`; a waiting task never starts. An agent
+    running a task is told to stop it. A task running in the server process runs to its end, and its
+    result changes nothing. An execution that has ended is left as it is: the answer has `cancelled:
+    false`.
 
     Args:
         tenant_id (str):
@@ -158,15 +152,12 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[CancelExecutionResponse | ErrorBody]:
-    """POST /tenants/:tenant_id/executions/:id/cancel — cancel a run
-    (CLOACINA-T-1166).
+    """Cancel an execution
 
-     The run goes `Cancelled`, and each of its tasks that has not ended goes
-    `Cancelled`: a waiting task never starts. A task that runs on an agent:
-    the server stops its wait at once and tells the agent to stop the task;
-    what the agent reports after changes nothing. A task that runs in the
-    server's process runs to its end; its result changes nothing. A run that
-    has ended is left as it is: the answer has `cancelled: false`.
+     The execution and each task that has not ended go `Cancelled`; a waiting task never starts. An agent
+    running a task is told to stop it. A task running in the server process runs to its end, and its
+    result changes nothing. An execution that has ended is left as it is: the answer has `cancelled:
+    false`.
 
     Args:
         tenant_id (str):
@@ -196,15 +187,12 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> CancelExecutionResponse | ErrorBody | None:
-    """POST /tenants/:tenant_id/executions/:id/cancel — cancel a run
-    (CLOACINA-T-1166).
+    """Cancel an execution
 
-     The run goes `Cancelled`, and each of its tasks that has not ended goes
-    `Cancelled`: a waiting task never starts. A task that runs on an agent:
-    the server stops its wait at once and tells the agent to stop the task;
-    what the agent reports after changes nothing. A task that runs in the
-    server's process runs to its end; its result changes nothing. A run that
-    has ended is left as it is: the answer has `cancelled: false`.
+     The execution and each task that has not ended go `Cancelled`; a waiting task never starts. An agent
+    running a task is told to stop it. A task running in the server process runs to its end, and its
+    result changes nothing. An execution that has ended is left as it is: the answer has `cancelled:
+    false`.
 
     Args:
         tenant_id (str):

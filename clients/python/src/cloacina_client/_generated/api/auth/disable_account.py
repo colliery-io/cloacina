@@ -40,6 +40,11 @@ def _parse_response(
 
         return response_400
 
+    if response.status_code == 401:
+        response_401 = ErrorBody.from_dict(response.json())
+
+        return response_401
+
     if response.status_code == 403:
         response_403 = ErrorBody.from_dict(response.json())
 
@@ -49,6 +54,11 @@ def _parse_response(
         response_404 = ErrorBody.from_dict(response.json())
 
         return response_404
+
+    if response.status_code == 500:
+        response_500 = ErrorBody.from_dict(response.json())
+
+        return response_500
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -73,9 +83,10 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[AccountActionResponse | ErrorBody]:
-    """`DELETE /v1/tenants/{tenant_id}/accounts/{account_id}` — disable an account.
-    Disable (not hard-delete) preserves history; already-minted keys lapse at
-    their TTL (deprovisioning latency bounded by the short TTL).
+    """Disable a local account
+
+     The account can no longer log in. It is not deleted, so its history stays. Keys it already holds
+    lapse at their expiry.
 
     Args:
         tenant_id (str):
@@ -107,9 +118,10 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> AccountActionResponse | ErrorBody | None:
-    """`DELETE /v1/tenants/{tenant_id}/accounts/{account_id}` — disable an account.
-    Disable (not hard-delete) preserves history; already-minted keys lapse at
-    their TTL (deprovisioning latency bounded by the short TTL).
+    """Disable a local account
+
+     The account can no longer log in. It is not deleted, so its history stays. Keys it already holds
+    lapse at their expiry.
 
     Args:
         tenant_id (str):
@@ -136,9 +148,10 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[AccountActionResponse | ErrorBody]:
-    """`DELETE /v1/tenants/{tenant_id}/accounts/{account_id}` — disable an account.
-    Disable (not hard-delete) preserves history; already-minted keys lapse at
-    their TTL (deprovisioning latency bounded by the short TTL).
+    """Disable a local account
+
+     The account can no longer log in. It is not deleted, so its history stays. Keys it already holds
+    lapse at their expiry.
 
     Args:
         tenant_id (str):
@@ -168,9 +181,10 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> AccountActionResponse | ErrorBody | None:
-    """`DELETE /v1/tenants/{tenant_id}/accounts/{account_id}` — disable an account.
-    Disable (not hard-delete) preserves history; already-minted keys lapse at
-    their TTL (deprovisioning latency bounded by the short TTL).
+    """Disable a local account
+
+     The account can no longer log in. It is not deleted, so its history stays. Keys it already holds
+    lapse at their expiry.
 
     Args:
         tenant_id (str):

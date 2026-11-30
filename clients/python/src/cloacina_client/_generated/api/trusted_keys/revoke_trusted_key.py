@@ -55,6 +55,11 @@ def _parse_response(
 
         return response_404
 
+    if response.status_code == 500:
+        response_500 = ErrorBody.from_dict(response.json())
+
+        return response_500
+
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -78,9 +83,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | TrustedKeyRevokedResponse]:
-    """`DELETE /v1/tenants/{tenant_id}/trusted-keys/{key_id}` — revoke a trusted
-    key of the tenant. The key of another tenant is not found, and is not
-    revoked.
+    """Revoke a trusted key
+
+     The key of another tenant is not found, and is not revoked.
 
     Args:
         tenant_id (str):
@@ -112,9 +117,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | TrustedKeyRevokedResponse | None:
-    """`DELETE /v1/tenants/{tenant_id}/trusted-keys/{key_id}` — revoke a trusted
-    key of the tenant. The key of another tenant is not found, and is not
-    revoked.
+    """Revoke a trusted key
+
+     The key of another tenant is not found, and is not revoked.
 
     Args:
         tenant_id (str):
@@ -141,9 +146,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | TrustedKeyRevokedResponse]:
-    """`DELETE /v1/tenants/{tenant_id}/trusted-keys/{key_id}` — revoke a trusted
-    key of the tenant. The key of another tenant is not found, and is not
-    revoked.
+    """Revoke a trusted key
+
+     The key of another tenant is not found, and is not revoked.
 
     Args:
         tenant_id (str):
@@ -173,9 +178,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | TrustedKeyRevokedResponse | None:
-    """`DELETE /v1/tenants/{tenant_id}/trusted-keys/{key_id}` — revoke a trusted
-    key of the tenant. The key of another tenant is not found, and is not
-    revoked.
+    """Revoke a trusted key
+
+     The key of another tenant is not found, and is not revoked.
 
     Args:
         tenant_id (str):

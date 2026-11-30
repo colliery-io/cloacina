@@ -11,7 +11,7 @@ T = TypeVar("T", bound="TaskWaitReason")
 
 @_attrs_define
 class TaskWaitReason:
-    """Why a task waits (CLOACINA-T-1148): a short code and the same in words.
+    """Why a task waits: a short code and the same in words.
 
     The codes are an open set: a client shows an unknown code with its
     message. The codes of this release: `plugin_interface`, `no_agent`,

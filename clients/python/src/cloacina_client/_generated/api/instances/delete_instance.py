@@ -81,11 +81,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[DeleteInstanceResponse | ErrorBody]:
-    """DELETE /tenants/:tenant_id/workflows/:name/instances/:instance — remove a
-    named instance.
+    """Delete an instance
 
-     Deletes the binding and its schedule. In-flight executions already started
-    by this instance are unaffected; only future fires are prevented.
+     Removes the instance and its schedule. Executions it started stay.
 
     Args:
         tenant_id (str):
@@ -120,11 +118,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> DeleteInstanceResponse | ErrorBody | None:
-    """DELETE /tenants/:tenant_id/workflows/:name/instances/:instance — remove a
-    named instance.
+    """Delete an instance
 
-     Deletes the binding and its schedule. In-flight executions already started
-    by this instance are unaffected; only future fires are prevented.
+     Removes the instance and its schedule. Executions it started stay.
 
     Args:
         tenant_id (str):
@@ -154,11 +150,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[DeleteInstanceResponse | ErrorBody]:
-    """DELETE /tenants/:tenant_id/workflows/:name/instances/:instance — remove a
-    named instance.
+    """Delete an instance
 
-     Deletes the binding and its schedule. In-flight executions already started
-    by this instance are unaffected; only future fires are prevented.
+     Removes the instance and its schedule. Executions it started stay.
 
     Args:
         tenant_id (str):
@@ -191,11 +185,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> DeleteInstanceResponse | ErrorBody | None:
-    """DELETE /tenants/:tenant_id/workflows/:name/instances/:instance — remove a
-    named instance.
+    """Delete an instance
 
-     Deletes the binding and its schedule. In-flight executions already started
-    by this instance are unaffected; only future fires are prevented.
+     Removes the instance and its schedule. Executions it started stay.
 
     Args:
         tenant_id (str):

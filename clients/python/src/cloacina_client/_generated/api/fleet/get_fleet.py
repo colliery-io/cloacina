@@ -1,20 +1,25 @@
 from http import HTTPStatus
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
 from ... import errors
 from ...client import AuthenticatedClient, Client
 from ...models.error_body import ErrorBody
-from ...models.ws_ticket_response import WsTicketResponse
+from ...models.fleet_scale_info import FleetScaleInfo
 from ...types import Response
 
 
-def _get_kwargs() -> dict[str, Any]:
+def _get_kwargs(
+    tenant_id: str,
+) -> dict[str, Any]:
 
     _kwargs: dict[str, Any] = {
-        "method": "post",
-        "url": "/v1/auth/ws-ticket",
+        "method": "get",
+        "url": "/v1/tenants/{tenant_id}/fleet".format(
+            tenant_id=quote(str(tenant_id), safe=""),
+        ),
     }
 
     return _kwargs
@@ -22,9 +27,9 @@ def _get_kwargs() -> dict[str, Any]:
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> ErrorBody | WsTicketResponse | None:
+) -> ErrorBody | FleetScaleInfo | None:
     if response.status_code == 200:
-        response_200 = WsTicketResponse.from_dict(response.json())
+        response_200 = FleetScaleInfo.from_dict(response.json())
 
         return response_200
 
@@ -32,6 +37,16 @@ def _parse_response(
         response_401 = ErrorBody.from_dict(response.json())
 
         return response_401
+
+    if response.status_code == 403:
+        response_403 = ErrorBody.from_dict(response.json())
+
+        return response_403
+
+    if response.status_code == 500:
+        response_500 = ErrorBody.from_dict(response.json())
+
+        return response_500
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -41,7 +56,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[ErrorBody | WsTicketResponse]:
+) -> Response[ErrorBody | FleetScaleInfo]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -51,23 +66,28 @@ def _build_response(
 
 
 def sync_detailed(
+    tenant_id: str,
     *,
     client: AuthenticatedClient,
-) -> Response[ErrorBody | WsTicketResponse]:
-    """POST /auth/ws-ticket — exchange a Bearer token for a single-use WebSocket ticket.
+) -> Response[ErrorBody | FleetScaleInfo]:
+    """Read the fleet size of a tenant
 
-     Returns a short-lived ticket that can be used as a query parameter for
-    WebSocket upgrade requests, avoiding long-lived API keys in URLs.
+     The desired count, the live count and the limit.
+
+    Args:
+        tenant_id (str):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[ErrorBody | WsTicketResponse]
+        Response[ErrorBody | FleetScaleInfo]
     """
 
-    kwargs = _get_kwargs()
+    kwargs = _get_kwargs(
+        tenant_id=tenant_id,
+    )
 
     response = client.get_httpx_client().request(
         **kwargs,
@@ -77,45 +97,54 @@ def sync_detailed(
 
 
 def sync(
+    tenant_id: str,
     *,
     client: AuthenticatedClient,
-) -> ErrorBody | WsTicketResponse | None:
-    """POST /auth/ws-ticket — exchange a Bearer token for a single-use WebSocket ticket.
+) -> ErrorBody | FleetScaleInfo | None:
+    """Read the fleet size of a tenant
 
-     Returns a short-lived ticket that can be used as a query parameter for
-    WebSocket upgrade requests, avoiding long-lived API keys in URLs.
+     The desired count, the live count and the limit.
+
+    Args:
+        tenant_id (str):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        ErrorBody | WsTicketResponse
+        ErrorBody | FleetScaleInfo
     """
 
     return sync_detailed(
+        tenant_id=tenant_id,
         client=client,
     ).parsed
 
 
 async def asyncio_detailed(
+    tenant_id: str,
     *,
     client: AuthenticatedClient,
-) -> Response[ErrorBody | WsTicketResponse]:
-    """POST /auth/ws-ticket — exchange a Bearer token for a single-use WebSocket ticket.
+) -> Response[ErrorBody | FleetScaleInfo]:
+    """Read the fleet size of a tenant
 
-     Returns a short-lived ticket that can be used as a query parameter for
-    WebSocket upgrade requests, avoiding long-lived API keys in URLs.
+     The desired count, the live count and the limit.
+
+    Args:
+        tenant_id (str):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[ErrorBody | WsTicketResponse]
+        Response[ErrorBody | FleetScaleInfo]
     """
 
-    kwargs = _get_kwargs()
+    kwargs = _get_kwargs(
+        tenant_id=tenant_id,
+    )
 
     response = await client.get_async_httpx_client().request(**kwargs)
 
@@ -123,24 +152,28 @@ async def asyncio_detailed(
 
 
 async def asyncio(
+    tenant_id: str,
     *,
     client: AuthenticatedClient,
-) -> ErrorBody | WsTicketResponse | None:
-    """POST /auth/ws-ticket — exchange a Bearer token for a single-use WebSocket ticket.
+) -> ErrorBody | FleetScaleInfo | None:
+    """Read the fleet size of a tenant
 
-     Returns a short-lived ticket that can be used as a query parameter for
-    WebSocket upgrade requests, avoiding long-lived API keys in URLs.
+     The desired count, the live count and the limit.
+
+    Args:
+        tenant_id (str):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        ErrorBody | WsTicketResponse
+        ErrorBody | FleetScaleInfo
     """
 
     return (
         await asyncio_detailed(
+            tenant_id=tenant_id,
             client=client,
         )
     ).parsed

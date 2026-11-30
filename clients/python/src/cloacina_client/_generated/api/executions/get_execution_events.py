@@ -78,7 +78,10 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | ExecutionEventsResponse]:
-    """GET /tenants/:tenant_id/executions/:id/events — execution event log.
+    """Read the event log of an execution
+
+     The events of the execution in order: each has a type, its data, the task it concerns and a sequence
+    number.
 
     Args:
         tenant_id (str):
@@ -110,7 +113,10 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | ExecutionEventsResponse | None:
-    """GET /tenants/:tenant_id/executions/:id/events — execution event log.
+    """Read the event log of an execution
+
+     The events of the execution in order: each has a type, its data, the task it concerns and a sequence
+    number.
 
     Args:
         tenant_id (str):
@@ -137,7 +143,10 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | ExecutionEventsResponse]:
-    """GET /tenants/:tenant_id/executions/:id/events — execution event log.
+    """Read the event log of an execution
+
+     The events of the execution in order: each has a type, its data, the task it concerns and a sequence
+    number.
 
     Args:
         tenant_id (str):
@@ -167,7 +176,10 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | ExecutionEventsResponse | None:
-    """GET /tenants/:tenant_id/executions/:id/events — execution event log.
+    """Read the event log of an execution
+
+     The events of the execution in order: each has a type, its data, the task it concerns and a sequence
+    number.
 
     Args:
         tenant_id (str):

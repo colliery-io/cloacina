@@ -82,12 +82,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | TenantListResponseWorkflowVersionSummary]:
-    """GET /tenants/:tenant_id/workflows/:name/versions — every stored version of
-    a package (CLOACINA-T-1018).
+    """List the versions of a package
 
-     Newest upload first. Includes the active version, versions that wait for a
-    build or whose build failed, and superseded versions. `name` is the package
-    name.
+     Every stored version, with its build status. One of them is active.
 
     Args:
         tenant_id (str):
@@ -119,12 +116,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | TenantListResponseWorkflowVersionSummary | None:
-    """GET /tenants/:tenant_id/workflows/:name/versions — every stored version of
-    a package (CLOACINA-T-1018).
+    """List the versions of a package
 
-     Newest upload first. Includes the active version, versions that wait for a
-    build or whose build failed, and superseded versions. `name` is the package
-    name.
+     Every stored version, with its build status. One of them is active.
 
     Args:
         tenant_id (str):
@@ -151,12 +145,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | TenantListResponseWorkflowVersionSummary]:
-    """GET /tenants/:tenant_id/workflows/:name/versions — every stored version of
-    a package (CLOACINA-T-1018).
+    """List the versions of a package
 
-     Newest upload first. Includes the active version, versions that wait for a
-    build or whose build failed, and superseded versions. `name` is the package
-    name.
+     Every stored version, with its build status. One of them is active.
 
     Args:
         tenant_id (str):
@@ -186,12 +177,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | TenantListResponseWorkflowVersionSummary | None:
-    """GET /tenants/:tenant_id/workflows/:name/versions — every stored version of
-    a package (CLOACINA-T-1018).
+    """List the versions of a package
 
-     Newest upload first. Includes the active version, versions that wait for a
-    build or whose build failed, and superseded versions. `name` is the package
-    name.
+     Every stored version, with its build status. One of them is active.
 
     Args:
         tenant_id (str):

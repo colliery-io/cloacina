@@ -45,7 +45,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient | Client,
 ) -> Response[Any]:
-    """GET /health — liveness check (no auth, no DB)
+    """Liveness
+
+     Answers 200 while the process runs. Reads no database.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -68,7 +70,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient | Client,
 ) -> Response[Any]:
-    """GET /health — liveness check (no auth, no DB)
+    """Liveness
+
+     Answers 200 while the process runs. Reads no database.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

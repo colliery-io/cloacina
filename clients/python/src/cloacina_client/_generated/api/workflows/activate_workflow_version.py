@@ -88,13 +88,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | WorkflowVersionActivatedResponse]:
-    """POST /tenants/:tenant_id/workflows/:name/versions/:version/activate — make
-    an earlier built version the active one (CLOACINA-T-1018).
+    """Make a version active
 
-     No rebuild: the stored build of that version is put back in service and the
-    version that was active is superseded. A version that waits for a build is
-    abandoned. Executions that already run stay on the version they started
-    with. Idempotent for the version that is already active.
+     Makes an earlier version with a successful build the active one.
 
     Args:
         tenant_id (str):
@@ -129,13 +125,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | WorkflowVersionActivatedResponse | None:
-    """POST /tenants/:tenant_id/workflows/:name/versions/:version/activate — make
-    an earlier built version the active one (CLOACINA-T-1018).
+    """Make a version active
 
-     No rebuild: the stored build of that version is put back in service and the
-    version that was active is superseded. A version that waits for a build is
-    abandoned. Executions that already run stay on the version they started
-    with. Idempotent for the version that is already active.
+     Makes an earlier version with a successful build the active one.
 
     Args:
         tenant_id (str):
@@ -165,13 +157,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | WorkflowVersionActivatedResponse]:
-    """POST /tenants/:tenant_id/workflows/:name/versions/:version/activate — make
-    an earlier built version the active one (CLOACINA-T-1018).
+    """Make a version active
 
-     No rebuild: the stored build of that version is put back in service and the
-    version that was active is superseded. A version that waits for a build is
-    abandoned. Executions that already run stay on the version they started
-    with. Idempotent for the version that is already active.
+     Makes an earlier version with a successful build the active one.
 
     Args:
         tenant_id (str):
@@ -204,13 +192,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | WorkflowVersionActivatedResponse | None:
-    """POST /tenants/:tenant_id/workflows/:name/versions/:version/activate — make
-    an earlier built version the active one (CLOACINA-T-1018).
+    """Make a version active
 
-     No rebuild: the stored build of that version is put back in service and the
-    version that was active is superseded. A version that waits for a build is
-    abandoned. Executions that already run stay on the version they started
-    with. Idempotent for the version that is already active.
+     Makes an earlier version with a successful build the active one.
 
     Args:
         tenant_id (str):

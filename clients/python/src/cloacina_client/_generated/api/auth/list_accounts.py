@@ -70,7 +70,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | ListResponseAccountInfo]:
-    """`GET /v1/tenants/{tenant_id}/accounts` — list a tenant's local accounts.
+    """List the local accounts of a tenant
+
+     The ID, username, role and status of each account. No password hashes.
 
     Args:
         tenant_id (str):
@@ -99,7 +101,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | ListResponseAccountInfo | None:
-    """`GET /v1/tenants/{tenant_id}/accounts` — list a tenant's local accounts.
+    """List the local accounts of a tenant
+
+     The ID, username, role and status of each account. No password hashes.
 
     Args:
         tenant_id (str):
@@ -123,7 +127,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | ListResponseAccountInfo]:
-    """`GET /v1/tenants/{tenant_id}/accounts` — list a tenant's local accounts.
+    """List the local accounts of a tenant
+
+     The ID, username, role and status of each account. No password hashes.
 
     Args:
         tenant_id (str):
@@ -150,7 +156,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | ListResponseAccountInfo | None:
-    """`GET /v1/tenants/{tenant_id}/accounts` — list a tenant's local accounts.
+    """List the local accounts of a tenant
+
+     The ID, username, role and status of each account. No password hashes.
 
     Args:
         tenant_id (str):

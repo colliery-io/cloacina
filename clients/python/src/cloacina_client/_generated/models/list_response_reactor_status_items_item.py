@@ -13,7 +13,7 @@ T = TypeVar("T", bound="ListResponseReactorStatusItemsItem")
 
 @_attrs_define
 class ListResponseReactorStatusItemsItem:
-    """One row in `GET /v1/health/reactors` (CLOACI-T-0742). Reactor-first view:
+    """One row in `GET /v1/health/reactors`. Reactor-first view:
     reactors are standalone (a graph binds to a reactor, not vice versa), so a
     reactor with no graph bound appears here but not in `GET /v1/health/graphs`.
 
@@ -24,7 +24,7 @@ class ListResponseReactorStatusItemsItem:
             name (str):
             paused (bool): Pause state of the reactor.
             bound_graphs (list[str] | Unset): Graphs bound to this reactor; empty when the reactor has no graph yet.
-            fires (int | Unset): Total fires since load (the reactor's live fire counter, WS-10).
+            fires (int | Unset): Total fires since load (the live fire counter of the reactor).
             input_strategy (None | str | Unset): Input strategy: `"latest"` | `"sequential"`.
             last_fired_at (None | str | Unset): RFC 3339 timestamp of the last fire; `null` if it hasn't fired yet.
             reaction_mode (None | str | Unset): Firing criteria: `"when_any"` | `"when_all"`.

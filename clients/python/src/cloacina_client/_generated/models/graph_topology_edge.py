@@ -13,7 +13,7 @@ T = TypeVar("T", bound="GraphTopologyEdge")
 
 @_attrs_define
 class GraphTopologyEdge:
-    """One directed edge in a computation graph (CLOACI-T-0673).
+    """One directed edge in a computation graph.
 
     Attributes:
         from_ (str):

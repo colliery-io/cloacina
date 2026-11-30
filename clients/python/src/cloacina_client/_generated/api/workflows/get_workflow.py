@@ -78,7 +78,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | WorkflowDetail]:
-    """GET /tenants/:tenant_id/workflows/:name — get workflow details.
+    """Read a workflow
+
+     The active version of the package: its tasks and their dependencies, and its build status.
 
     Args:
         tenant_id (str):
@@ -110,7 +112,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | WorkflowDetail | None:
-    """GET /tenants/:tenant_id/workflows/:name — get workflow details.
+    """Read a workflow
+
+     The active version of the package: its tasks and their dependencies, and its build status.
 
     Args:
         tenant_id (str):
@@ -137,7 +141,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | WorkflowDetail]:
-    """GET /tenants/:tenant_id/workflows/:name — get workflow details.
+    """Read a workflow
+
+     The active version of the package: its tasks and their dependencies, and its build status.
 
     Args:
         tenant_id (str):
@@ -167,7 +173,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | WorkflowDetail | None:
-    """GET /tenants/:tenant_id/workflows/:name — get workflow details.
+    """Read a workflow
+
+     The active version of the package: its tasks and their dependencies, and its build status.
 
     Args:
         tenant_id (str):
