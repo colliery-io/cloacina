@@ -124,6 +124,37 @@ class ServerRestartTest(unittest.TestCase):
         self.assertEqual(verdict.state, engine.BROKEN)
         self.assertIn("sent again across the restart", verdict.details[0])
 
+    def _recovered_with_marks(self, starts):
+        # A hold that waited for an agent while its claim was recovered
+        # (CLOACINA-T-1116, second standing run, 01:02): one attempt, one
+        # recovery, and the marks say how many times its body started.
+        data = healthy()
+        row = run(data, "team_b", "b1001")
+        row.update({"recoveries": 1, "attempts": 1, "tasks": 1, "run_once_tag": "hold-b1001"})
+        line = ('STANDING_MARK {"run_once_tag": "hold-b1001", "task": "hold", '
+                f'"workflow": "{row["workflow_name"]}"}}')
+        data["tenants"]["team_b"]["logs"]["marks"] = {
+            "rows": [{"pod": "cloacina-agent-b", "at": "2026-11-27T10:03:01Z", "text": line}] * starts,
+            "pods": ["cloacina-agent-b"]}
+        return data
+
+    def test_a_recovered_claim_whose_body_started_once_is_not_sent_again(self):
+        verdict = judge(self._recovered_with_marks(1), "failure.server_restart")
+        self.assertEqual(verdict.state, engine.HOLDS, f"{verdict.evidence} {verdict.details}")
+        self.assertTrue(any("sent again 1, bodies started 1" in d for d in verdict.details),
+                        verdict.details)
+
+    def test_a_recovered_claim_whose_body_started_twice_is_sent_again(self):
+        verdict = judge(self._recovered_with_marks(2), "failure.server_restart")
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("bodies started 2: a task was sent again across the restart",
+                      verdict.details[0])
+
+    def test_a_recovery_with_no_mark_read_is_sent_again(self):
+        data = self._recovered_with_marks(1)
+        data["tenants"]["team_b"]["logs"]["marks"] = {"error": "no kubeconfig was given"}
+        self.assertEqual(judge(data, "failure.server_restart").state, engine.BROKEN)
+
     def test_a_run_that_did_not_complete(self):
         data = healthy()
         run(data, "team_c", "c1000")["status"] = "Failed"
