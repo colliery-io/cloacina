@@ -14,20 +14,6 @@ You use two macros. `#[reactor]` declares when the graph fires.
 `#[computation_graph]` refers to that reactor by name, and connects async functions into a graph that you can call.
 In Python, you use `@cloaca.reactor`, `@cloaca.node` and `cloaca.ComputationGraphBuilder`.
 
-## What you learn
-
-- How to define boundary types (the data that moves between nodes)
-- The `#[reactor]` attribute macro, which declares the firing criteria
-- The `#[computation_graph]` attribute macro and its topology syntax, with `trigger = reactor("...")`
-- Entry nodes, processing nodes and terminal nodes
-- `InputCache`, `SourceName` and `serialize()`
-- How to call the generated `_compiled()` function and read the `GraphResult`
-
-## Prerequisites
-
-- You completed a Cloacina workflow tutorial, or you know Rust async
-- A Rust toolchain
-
 ## The complete example
 
 The full source is in [`examples/tutorials/computation-graphs/library/07-computation-graph`](https://github.com/colliery-io/cloacina/tree/main/examples/tutorials/computation-graphs/library/07-computation-graph).
@@ -57,7 +43,6 @@ The `InputCache` keeps values as serialized bytes, so each type needs serde.
 use cloacina::computation_graph::types::{serialize, GraphResult, InputCache, SourceName};
 use serde::{Deserialize, Serialize};
 
-/// Raw order book snapshot — our input data.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrderBookSnapshot {
     pub best_bid: f64,
@@ -65,14 +50,12 @@ pub struct OrderBookSnapshot {
     pub timestamp: u64,
 }
 
-/// Computed spread signal — intermediate result.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpreadSignal {
     pub spread: f64,
     pub mid_price: f64,
 }
 
-/// Final formatted output — terminal node result.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FormattedOutput {
     pub message: String,
@@ -80,9 +63,6 @@ pub struct FormattedOutput {
     pub spread_bps: f64,
 }
 ```
-
-Define one struct for each data boundary. `OrderBookSnapshot` comes into the graph from outside.
-`SpreadSignal` moves between nodes in the graph. `FormattedOutput` is the result of the graph.
 
 > **Python:** Python has no boundary types. Data moves between nodes as plain `dict` values, for example `{"best_bid": 100.50, "best_ask": 100.55}`. Thus Python has no step 1.
 
@@ -183,7 +163,6 @@ with cloaca.ComputationGraphBuilder(
 
     @cloaca.node
     def ingest(orderbook):
-        """Entry node: extract key fields from order book."""
         if orderbook is None:
             return {"spread": 0.0, "mid_price": 0.0}
         spread = orderbook["best_ask"] - orderbook["best_bid"]
@@ -192,7 +171,6 @@ with cloaca.ComputationGraphBuilder(
 
     @cloaca.node
     def compute_spread(input_data):
-        """Processing node: compute spread in basis points."""
         mid = input_data["mid_price"]
         if mid == 0:
             return input_data
@@ -201,7 +179,6 @@ with cloaca.ComputationGraphBuilder(
 
     @cloaca.node
     def format_output(input_data):
-        """Terminal node: format for display."""
         return {
             "message": f"Mid: {input_data['mid_price']:.2f}, Spread: {input_data['spread_bps']:.1f} bps",
             "mid_price": input_data["mid_price"],
@@ -211,15 +188,7 @@ with cloaca.ComputationGraphBuilder(
 </TabItem>
 </Tabs>
 
-**Topology breakdown:**
-
-| Syntax | Meaning |
-|---|---|
-| `#[reactor(criteria = when_any(orderbook), ...)]` | Declares a reactor that fires when the `orderbook` source has new data |
-| `trigger = reactor("pricing_pipeline_reactor")` | Connects this graph to the reactor above, by its name |
-| `ingest(orderbook)` | `ingest` is an entry node. It reads `orderbook` from the cache |
-| `-> compute_spread` | The output of `ingest` is the input of `compute_spread` |
-| `compute_spread -> format_output` | The output of `compute_spread` is the input of `format_output` |
+`ingest(orderbook)` makes `ingest` an entry node that reads `orderbook` from the cache. `a -> b` makes the output of `a` the input of `b`. The [Computation Graphs reference](../../../reference/computation-graphs/) gives the full topology syntax.
 
 **Node function signatures:**
 
@@ -251,7 +220,6 @@ In Python, you do not use a cache. Give a dict of `{source_name: value}` to `bui
 async fn main() {
     tracing_subscriber::fmt::init();
 
-    // Build an InputCache with our order book data
     let mut cache = InputCache::new();
     let orderbook = OrderBookSnapshot {
         best_bid: 100.50,
@@ -259,15 +227,11 @@ async fn main() {
         timestamp: 1234567890,
     };
 
-    // Serialize and insert under the source name "orderbook"
-    // — must match the accumulator name declared on the reactor
-    //   (#[reactor(accumulators = [orderbook], criteria = when_any(orderbook), ...)])
     cache.update(
         SourceName::new("orderbook"),
         serialize(&orderbook).expect("serialization should succeed"),
     );
 
-    // Call the compiled graph
     let result: GraphResult = pricing_pipeline_compiled(&cache).await;
 
     match result {
@@ -275,8 +239,6 @@ async fn main() {
             for output in &outputs {
                 if let Some(formatted) = output.downcast_ref::<FormattedOutput>() {
                     println!("Output: {}", formatted.message);
-                    println!("Mid price: {:.2}", formatted.mid_price);
-                    println!("Spread: {:.1} bps", formatted.spread_bps);
                 }
             }
         }
@@ -289,16 +251,8 @@ async fn main() {
 </TabItem>
 <TabItem label="Python">
 ```python
-# Input data — a dict matching the structure our entry node expects
-orderbook = {"best_bid": 100.50, "best_ask": 100.55}
-print(f"Input: {orderbook}\n")
-
-result = builder.execute({"orderbook": orderbook})
-
-print(f"Result: {result}")
-print(f"  Message: {result.get('message', 'N/A')}")
-print(f"  Mid price: {result.get('mid_price', 'N/A')}")
-print(f"  Spread: {result.get('spread_bps', 'N/A')} bps")
+result = builder.execute({"orderbook": {"best_bid": 100.50, "best_ask": 100.55}})
+print(result["message"])
 ```
 </TabItem>
 </Tabs>
@@ -310,42 +264,6 @@ print(f"  Spread: {result.get('spread_bps', 'N/A')} bps")
 - `GraphResult::Completed { outputs, .. }` holds a `Vec<Box<dyn Any + Send>>`. The `..` skips `outputs_json`, a JSON copy of the outputs for observability. Use `downcast_ref::<T>()` to get your type back.
 - `GraphResult::Error(e)` holds a `GraphError` that tells what went wrong.
 
-In Python, `execute()` takes a dict. Each key is a source name, and each value is the data for that source.
-It returns the output dict of the terminal node. There is no `GraphResult` and no downcast.
+The program prints `Mid: 100.52, Spread: 4.9 bps`.
 
----
-
-## Expected output
-
-```
-=== Tutorial 07: Your First Computation Graph ===
-
-Input: OrderBookSnapshot { best_bid: 100.5, best_ask: 100.55, timestamp: 1234567890 }
-
-Graph completed with 1 terminal output(s)
-  Output: Mid: 100.52, Spread: 4.9 bps
-  Mid price: 100.52
-  Spread: 4.9 bps
-
-=== Tutorial 07 Complete ===
-```
-
-The banner shows `07` because the example directory keeps its old number.
-
----
-
-## Summary
-
-You built and executed your first computation graph:
-
-- **`#[reactor]`** declares the firing criteria (`name`, `accumulators`, `criteria`).
-- **`#[computation_graph]`** declares the topology, connects to a reactor with `trigger = reactor("name")`, and generates the `_compiled` function.
-- **Entry nodes** get `Option<&T>` from the `InputCache`. Processing nodes get `&T` from their upstream node.
-- **`InputCache`** holds named, serialized data for the entry nodes.
-- **`GraphResult::Completed`** holds the boxed terminal outputs. Downcast them to your types.
-
-The next tutorials use the `_compiled` function. In the next tutorial, you connect it to an accumulator and a reactor. Then live events fire the graph.
-
-## What's next?
-
-- [Tutorial 11 — Accumulators](../11-accumulators/): connect the compiled graph to a reactor that live events fire
+Next: [Tutorial 11 — Accumulators](../11-accumulators/): connect the compiled graph to a reactor that live events fire.

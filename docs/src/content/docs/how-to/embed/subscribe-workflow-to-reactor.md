@@ -7,7 +7,7 @@ sidebar:
 
 This recipe starts a **workflow** each time a named **reactor** fires. The connection is a subscription that the runner keeps in the database. The subscription stays after a restart. The runner delivers each firing at least once. A CEL (Common Expression Language) predicate can filter the firings.
 
-Use a subscription when a reactor already correlates the upstream events, and the workflow must run when the reactor fires. Use it also when durability is important.
+Use a subscription when a reactor already correlates the upstream events, and the workflow must run when the reactor fires. Use it also when durability is important, or when more than one workflow, in different tenants, must act on the same firing.
 
 ## Background
 
@@ -18,7 +18,7 @@ A **reactor** publishes firings. It does not know its subscribers. Each subscrib
 | **In-process path** | `#[computation_graph(trigger = reactor("name"))]` | The subscriber is a computation graph, and you want the lowest latency. |
 | **Subscription in the database** (this recipe) | `runner.subscribe_workflow_to_reactor(...)` | The subscriber is a workflow, and you want durability. |
 
-The in-process path runs the graph inside the loop of the reactor. For the database path, the reactor writes one row to `reactor_firings` for each firing. A poll loop of the runner reads these rows and starts the subscribed workflows.
+The in-process path runs the graph inside the loop of the reactor. For the database path, the reactor writes one row to `reactor_firings` for each firing. The row holds the boundary cache that the graph used, encoded with bincode. A poll loop of the runner reads these rows and starts the subscribed workflows. Then it moves the watermark (`last_seen_fired_at`) of each subscription forward.
 
 A reactor writes rows to `reactor_firings` only if it has a database and a tenant. A reactor that `cloacina-server` hosts has both. A graph that you start with `EmbeddedGraph::spawn` has no database, and its reactor writes no rows.
 
@@ -26,11 +26,11 @@ A reactor writes rows to `reactor_firings` only if it has a database and a tenan
 
 ## Prerequisites
 
-- The name of a reactor, from a `#[reactor(...)]` declaration.
+- The name of a reactor, from a `#[reactor(...)]` declaration. [Tutorial 10](../../../tutorials/embed/10-computation-graph/) shows the reactor side.
 - A workflow to start on the firings of the reactor.
 - A `DefaultRunner` on the database that receives the firings of the reactor.
 
-`subscribe_workflow_to_reactor` does not check that the reactor or the workflow exists. If the name is wrong, the subscription never fires.
+`subscribe_workflow_to_reactor` does not check that the reactor or the workflow exists. If the name is wrong, the subscription never fires. You manage subscriptions only through the runner API. There is no `package.toml` section and no HTTP route for them.
 
 ## Steps
 
@@ -47,8 +47,6 @@ pub mod price_signal_processing {
     pub async fn process_signal(ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
         // Each source of the firing is a top-level context key.
         let quote = ctx.get("quote").cloned();
-        let reactor = ctx.get("reactor_name").cloned();
-        // ... do work ...
         Ok(())
     }
 }
@@ -60,7 +58,7 @@ The runner gives the workflow a context with these keys:
 |---|---|
 | one key for each source | The boundary of that source in the firing. If the bytes are JSON, the value is the JSON value. If not, the value is a hex string. |
 | `reactor_name` | The name of the reactor. |
-| `reactor_firing_id` | The ID of the firing. |
+| `reactor_firing_id` | The UUID of the firing. |
 | `reactor_fired_at` | The time of the firing, in RFC 3339 format. |
 
 ### 2. Subscribe the workflow
@@ -76,19 +74,19 @@ runner.subscribe_workflow_to_reactor(
 ).await?;
 ```
 
-In Python, use the same method. The predicate is the keyword argument `when`:
+In Python, the signature is `subscribe_workflow_to_reactor(reactor, workflow, tenant=None, *, when=None)`. It returns the subscription ID:
 
 ```python
 runner.subscribe_workflow_to_reactor("pricing_reactor", "price_signal_processing")
 ```
 
-The call is idempotent. A second call with the same reactor, workflow and tenant updates the subscription. The predicate of the later call replaces the earlier predicate.
+The call is idempotent on `(reactor, workflow, tenant)`. A second call updates the subscription: the predicate of the later call replaces the earlier predicate. The watermark does not change.
 
 To remove a subscription, call `unsubscribe_workflow_from_reactor(reactor, workflow, tenant)`. It returns `true` if it deleted a subscription.
 
 ### 3. (Optional) Add a CEL predicate
 
-To start the workflow only for some firings, give a CEL predicate:
+A reactor fires at the rate of its accumulators, so a workflow can get many more executions than it needs. To start the workflow only for some firings, give a [CEL](https://github.com/google/cel-spec) predicate. Cloacina uses [`cel-rust`](https://crates.io/crates/cel), a subset that is close to the spec. The runner evaluates the predicate before it writes an execution row, so use it in place of a filter in the first task.
 
 ```rust
 runner.subscribe_workflow_to_reactor(
@@ -102,27 +100,51 @@ runner.subscribe_workflow_to_reactor(
 ```python
 runner.subscribe_workflow_to_reactor(
     "pricing_reactor", "price_signal_processing",
-    when="payload.quote.price > 100",
+    when="payload.quote.price > 100 && payload.quote.region == 'us-east'",
 )
 ```
 
 The predicate can use these variables:
 
-- `payload`: a map with one key for each source of the firing.
+- `payload`: a map with one key for each source of the firing. The values are the boundary values, decoded from JSON. For a `quote` source, use `payload.quote.price`.
 - `reactor`: the name of the reactor, as a string.
 - `tenant`: the tenant of the subscription, as a string.
 
-The runner **validates the predicate when you subscribe**. If the CEL is not valid, or it uses a different variable (for example `tennant`), the call returns an error. The runner writes nothing to the database.
+More example predicates:
+
+```cel
+tenant == "prod" && reactor == "pricing_reactor"
+has(payload.user_id) && size(payload.actions) > 5
+payload.items.exists(i, i.price > 100)
+```
+
+The runner **validates the predicate when you subscribe**. If the CEL is not valid, or it uses a different variable (for example `tennant`), the call fails. The runner then writes nothing to the database. Rust returns an `InvalidPredicate` error and Python raises a `ValueError`. The predicate can use a comprehension variable, such as `i` above.
+
+The runner evaluates the compiled predicate on each firing. A predicate that walks a large nested payload adds cost on a reactor that fires often.
+
+#### Fail-closed evaluation
 
 The runner does not start the workflow if the predicate fails. This is fail-closed. But the runner does not discard the firing:
 
-- If the predicate returns `false`, the runner skips the firing and moves the watermark forward.
-- If the predicate **fails**, the runner **holds** the watermark and tries the firing again at the next poll. Each failure increments `cloacina_reactor_predicate_errors_total{reactor}`. The runner logs a warning with the subscription ID, the firing ID and the expression.
-- After 5 failures in sequence on the same firing, the runner **dead-letters** the firing. It marks the subscription as degraded and increments `cloacina_reactor_predicate_dead_letters_total{reactor}`. Then it moves the watermark forward, so one bad firing cannot stop the subscription.
+| Result | Dispatch | Watermark |
+|---|---|---|
+| `true` | yes | moves forward after the dispatch |
+| `false` | no | moves forward: the runner does not evaluate the firing again |
+| error, or a value that is not a bool | no | **held**: the runner tries the firing again at the next poll |
 
-A degraded subscription has `predicate_degraded` set. `last_predicate_error`, `last_predicate_error_at` and `predicate_error_firing_id` record the dropped firing. The next successful evaluation clears the degraded marker. The `last_predicate_error*` fields stay as history.
+Each error increments `cloacina_reactor_predicate_errors_total{reactor}`, and the runner logs a warning with the subscription ID, the firing ID and the expression. After 5 errors in sequence on one firing, the runner moves it to the **dead letters**. It marks the subscription as degraded, increments `cloacina_reactor_predicate_dead_letters_total{reactor}` and logs an error. Then it moves the watermark forward, so one bad firing cannot stop the subscription.
 
-These fields are on the `reactor_trigger_subscriptions` row. `list_reactor_subscriptions` returns them. The example `examples/features/computation-graphs/filtered-reactor` shows a complete filtered subscription.
+A degraded subscription has `predicate_degraded` set. `predicate_error_count`, `last_predicate_error`, `last_predicate_error_at` and `predicate_error_firing_id` record the dropped firing. The next successful evaluation clears the degraded marker. The `last_predicate_error*` fields stay as history. These fields are on the `reactor_trigger_subscriptions` row, and `list_reactor_subscriptions` returns them.
+
+To prevent the error path, guard the predicate so that it always returns a bool:
+
+```cel
+has(payload.value) && payload.value > 100
+```
+
+`has()` returns a bool and never gives an error. A guarded predicate gives `false` (skip and move forward), not an error. Use a guard when a missing field means "not of interest". Do not use a guard when a missing field means that an upstream part has failed.
+
+The example `examples/features/computation-graphs/filtered-reactor` shows a complete filtered subscription. Run it with `angreal demos features filtered-reactor`.
 
 ### 4. Make sure that the subscription exists
 
@@ -141,44 +163,46 @@ Make the reactor fire. Send a boundary event to its accumulator. Or, on `cloacin
 
 Then look at the executions of the workflow. Each firing starts one execution. With a CEL predicate, only the firings that pass the predicate start an execution.
 
-## Fixed values
+## Delivery: at least once
 
-The runner uses these values for the subscription poll loop:
+The runner moves the watermark forward *after* a successful dispatch. If the runner crashes between the dispatch and the watermark move, the next poll delivers the same firing again. **Workflows must be idempotent.** A dispatch error stops the drain for that subscription only, and the runner tries the firing again on the next poll.
 
-| Value | Setting | Notes |
+Use `reactor_firing_id` as an idempotency key, with a unique constraint or an upsert downstream:
+
+```rust
+let firing_id = ctx
+    .get("reactor_firing_id")
+    .and_then(|v| v.as_str())
+    .ok_or_else(|| TaskError::ValidationFailed {
+        message: "context missing reactor_firing_id".to_string(),
+    })?
+    .to_string();
+upsert_alert(&firing_id, ctx).await?; // a second delivery changes nothing
+```
+
+:::caution
+The retention of `reactor_firings` (7 days) is the limit of the at-least-once delivery. If a subscription stops or falls behind for longer, the prune deletes the older firings, and the subscription never receives them. Watch `cloacina_reactor_firings_pruned_total` for sudden increases. To start a stale subscription again, unsubscribe and then subscribe again. A second subscribe call alone keeps the watermark. Cloacina has no replay of old firings.
+:::
+
+## Settings
+
+| Setting | Default | Notes |
 |---|---|---|
-| Poll interval | `trigger_base_poll_interval` of `DefaultRunnerConfig`, default 1 s | A shorter interval gives a lower latency and more load on the database. |
-| Batch limit | 100 | The maximum number of firings for each subscription in one poll. You cannot change it on `DefaultRunnerConfig`. |
-| Prune interval | 1 hour | The interval at which the runner deletes old `reactor_firings` rows. You cannot change it on `DefaultRunnerConfig`. |
-| Retention | 7 days | The runner deletes `reactor_firings` rows that are older than this. You cannot change it on `DefaultRunnerConfig`. |
+| `reactor_poll_interval` | 1 s | The interval of the scan of all subscriptions. `DefaultRunner` sets it from `trigger_base_poll_interval` of `DefaultRunnerConfig`. A shorter interval gives a lower latency and more load on the database. |
+| `reactor_poll_batch_limit` | 100 | The maximum number of firings for each subscription in one poll. |
+| `reactor_firings_prune_interval` | 1 hour | The interval at which the runner deletes old `reactor_firings` rows. |
+| `reactor_firings_retention` | 7 days | The prune deletes rows that are older than this. |
 
-The [Configuration Reference](../../../reference/configuration/) gives all the settings of the runner.
+All four settings are fields of `SchedulerConfig`. `DefaultRunner` uses the fixed defaults for the last three: you cannot change them on `DefaultRunnerConfig`. The [Configuration Reference](../../../reference/configuration/) gives all the settings of the runner.
 
 ## Metrics
 
-Two counters show the subscription throughput. The [Metrics Catalog](../../../reference/metrics-catalog/) gives all the metrics.
-
 - `cloacina_reactor_firings_total{graph, reactor}`: the firings that a reactor writes to the database.
 - `cloacina_reactor_firings_pruned_total`: the firings that the prune loop deletes.
+- `cloacina_workflows_total{status, reason, workflow, tenant}`: one increment for each execution of the workflow.
 
-Each execution of the workflow also increments `cloacina_workflows_total{status, reason, workflow, tenant}`.
-
-## When to use this or the Trigger trait
-
-| You want | Use |
-|---|---|
-| A workflow that starts on a reactor firing, durable after a restart | This recipe (`subscribe_workflow_to_reactor`) |
-| A computation graph that starts on a reactor firing, in the process, with the lowest latency | `#[computation_graph(trigger = reactor("name"))]` (see [Tutorial 10](../../../tutorials/embed/10-computation-graph/)) |
-| A workflow that starts on a custom poll, event or file watch | Implement the [Trigger trait](../../../tutorials/embed/07-event-triggers/). This uses no reactor. |
-
-## What this how-to does not cover
-
-- **How to write a reactor.** This recipe uses a reactor that exists. [Tutorial 10 — Your First Computation Graph](../../../tutorials/embed/10-computation-graph/) shows the reactor side.
-- **Replay of old firings.** The runner reads only the firings after the watermark. Cloacina has no replay function.
+The [Metrics Catalog](../../../reference/metrics-catalog/) gives all the metrics.
 
 ## See also
 
-- [Subscription fan-out](../../../explanation/engine/subscription-fan-out/): the design.
-- [Filter reactor firings with CEL](../../computation-graphs/filter-reactor-firings-with-cel/): a recipe for the predicate.
-- [Reactor-triggered workflows](../../computation-graphs/reactor-triggered-workflows/): the how-to from the graph side, with the two paths.
-- [Tutorial 07 — Event Triggers](../../../tutorials/embed/07-event-triggers/): the in-process `Trigger` alternative.
+- [Tutorial 07: Event Triggers](../../../tutorials/embed/07-event-triggers/): the `Trigger` trait, for a workflow that starts on a custom poll, event or file watch.

@@ -46,8 +46,6 @@ pub mod pass_data {
 import cloaca
 
 with cloaca.WorkflowBuilder("pass_data") as builder:
-    builder.description("Pass data downstream")
-
     @cloaca.task()
     def produce(context):
         context.set("numbers", [1, 2, 3])
@@ -64,11 +62,58 @@ with cloaca.WorkflowBuilder("pass_data") as builder:
 
 ## Step 2 — Run the workflow and read the result
 
-Run the workflow with a runner, as in [tutorial 01](../01-first-workflow/).
-The `dependencies` list makes `consume` run after `produce`. Thus the value is in the
-context when `consume` reads it. The runner gives the last context in `result.final_context`.
+Run the workflow as in [tutorial 01](../01-first-workflow/). The `dependencies` list makes
+`consume` run after `produce`, so the value is in the context when `consume` reads it.
+The runner gives the last context in `result.final_context`.
 
-## Next
+## Step 3 — Run independent tasks in parallel
 
-- **[03 — Dependencies & parallelism](../03-dependencies/)**
-- Reference: [Context](../../../explanation/primitives/workflows/context/)
+The `dependencies` lists give the edges of a DAG (directed acyclic graph). Tasks that do
+not depend on each other run **in parallel**. In this diamond, `fetch` runs first. Then
+`transform_a` and `transform_b` run at the same time. `combine` waits for the two tasks.
+
+<Tabs>
+<TabItem label="Rust">
+```rust
+#[workflow(name = "diamond", description = "Fan out then fan in")]
+pub mod diamond {
+    use super::*;
+
+    #[task]
+    pub async fn fetch(_ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> { Ok(()) }
+
+    #[task(dependencies = ["fetch"])]
+    pub async fn transform_a(_ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> { Ok(()) }
+
+    #[task(dependencies = ["fetch"])]
+    pub async fn transform_b(_ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> { Ok(()) }
+
+    #[task(dependencies = ["transform_a", "transform_b"])]
+    pub async fn combine(_ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> { Ok(()) }
+}
+```
+</TabItem>
+<TabItem label="Python">
+```python
+with cloaca.WorkflowBuilder("diamond") as builder:
+    @cloaca.task()
+    def fetch(context): return context
+
+    @cloaca.task(dependencies=["fetch"])
+    def transform_a(context): return context
+
+    @cloaca.task(dependencies=["fetch"])
+    def transform_b(context): return context
+
+    @cloaca.task(dependencies=["transform_a", "transform_b"])
+    def combine(context): return context
+```
+</TabItem>
+</Tabs>
+
+Cloacina validates the DAG when it builds the workflow. It rejects a cycle and a dependency
+on a task that does not exist. In Rust, the `#[workflow]` macro also stops the compile
+if a task depends on a task that does not exist.
+
+Next: **[04 — Error handling & retries](../04-error-handling/)**. See also
+[Trigger Rules](../../../explanation/engine/trigger-rules/).
