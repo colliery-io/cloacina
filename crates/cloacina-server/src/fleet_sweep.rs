@@ -305,7 +305,11 @@ mod tests {
         let counted = |text: &str| -> Option<String> {
             text.lines()
                 .find(|l| l.starts_with(CLOSED_SOCKETS_COUNTER))
-                .map(|l| l.trim_start_matches(CLOSED_SOCKETS_COUNTER).trim().to_string())
+                .map(|l| {
+                    l.trim_start_matches(CLOSED_SOCKETS_COUNTER)
+                        .trim()
+                        .to_string()
+                })
         };
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
