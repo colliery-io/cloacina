@@ -105,6 +105,13 @@ def parse_mark(text):
     return value if isinstance(value, dict) else None
 
 
+def short_task(name):
+    """A task's own name. The server stores the full name of a packaged task
+    (`team_a::standing-extract-py::standing_extract::load`); a mark names the
+    task as its body knows it (`load`)."""
+    return str(name or "").rsplit("::", 1)[-1]
+
+
 def run_key(record):
     """What names a run, from a mark or a task row: the tag of a run by hand,
     or the schedule and the fire time. None when there is neither."""
@@ -188,7 +195,7 @@ def ended_tasks(snapshot, tenant, only=None):
         ended = parse_time(row.get("completed_at"))
         if ended is None or now - ended < SETTLE_SECONDS:
             continue
-        key = (run_key(row), row.get("workflow_name"), row.get("task_name"))
+        key = (run_key(row), row.get("workflow_name"), short_task(row.get("task_name")))
         found.append(Count(tenant, row, marks.get(key, [])))
     return found
 
@@ -243,7 +250,7 @@ def register(registry):
         for tenant in _shared.workload_tenants(snapshot):
             for count in ended_tasks(snapshot, tenant,
                                      lambda row: row.get("workflow_name") == LONG_WORKFLOW
-                                     and row.get("task_name") == LONG_TASK):
+                                     and short_task(row.get("task_name")) == LONG_TASK):
                 counts.append(count)
                 held = count.row.get("held_seconds")
                 if count.row.get("status") != "Completed":
@@ -268,7 +275,7 @@ def register(registry):
         for tenant in _shared.workload_tenants(snapshot):
             for count in ended_tasks(snapshot, tenant,
                                      lambda row: FIRST_TASKS.get(row.get("workflow_name"))
-                                     == row.get("task_name")):
+                                     == short_task(row.get("task_name"))):
                 if count.waited():
                     counts.append(count)
         return judge_counts(snapshot, counts, "task that waited for an agent")

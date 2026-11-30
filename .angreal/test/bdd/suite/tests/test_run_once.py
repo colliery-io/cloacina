@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 
 from suite import engine, promises, rules, sources, workload
+from suite.rules import run_once as run_once_rules
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BDD = os.path.dirname(os.path.dirname(HERE))
@@ -208,6 +209,26 @@ class RuleTest(unittest.TestCase):
             {"task_execution_id": "7a500000-0000-4000-8000-00000000a003",
              "created_at": "2026-11-27T12:05:01"})
         self.assertEqual(judge(data)[OTHER].state, engine.HOLDS)
+
+    def test_a_packaged_task_is_matched_to_its_marks_by_its_own_name(self):
+        # The server stores the full name of a packaged task; the marks carry
+        # the name the body knows (CLOACINA-T-1116, second standing run).
+        data = healthy()
+        for tenant in data["tenants"].values():
+            for row in tenant["db"]["run_once_tasks"]["rows"]:
+                package = row["workflow_name"].replace("_", "-") + "-py"
+                row["task_name"] = f"team_a::{package}::{row['workflow_name']}::{row['task_name']}"
+        verdicts = judge(data)
+        self.assertEqual(verdicts[LONG].state, engine.HOLDS, verdicts[LONG].evidence)
+        self.assertIn("1 long tasks each ran one time", verdicts[LONG].evidence)
+        self.assertEqual(verdicts[WAITED].state, engine.HOLDS, verdicts[WAITED].evidence)
+        self.assertEqual(verdicts[OTHER].state, engine.HOLDS, verdicts[OTHER].evidence)
+
+    def test_short_task_keeps_a_plain_name(self):
+        short = run_once_rules.short_task
+        self.assertEqual(short("team_a::standing-extract-py::standing_extract::load"), "load")
+        self.assertEqual(short("archive"), "archive")
+        self.assertEqual(short(None), "")
 
     def test_the_rule_reads_the_counter_and_no_log_line(self):
         # The tenant wall reads the server log `tenant_wall_acks`
