@@ -484,6 +484,15 @@ Either way the accumulators, the input cache and the reactor's state stay on
 the server, and a firing carries no secrets. Its time limit is
 `--fleet-task-timeout-s`.
 
+A firing gets the result wait of a task: its time limit plus 30 seconds,
+then the cancel. If the agent still holds the packet after the cancel, the
+server waits on for the report, up to 15 minutes more, as for a task (see
+[Time limits and retries](#time-limits-and-retries)). A firing the agent
+finished while the server or its database was away is then reported late,
+and that report is the firing's result. The reactor waits for its firing
+meanwhile, so during an outage it fires again only after that wait. Each
+such wait is counted in `cloacina_fleet_graph_late_report_waits_total`.
+
 ### Which waiting task gets the room that frees
 
 The waiting tasks of a tenant are dispatched in [priority](../../priority/)

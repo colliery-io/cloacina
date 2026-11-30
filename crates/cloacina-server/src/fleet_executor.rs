@@ -1913,100 +1913,137 @@ impl TaskExecutor for FleetExecutor {
 }
 
 impl FleetExecutor {
-    /// The wait for a report past the result wait, while the agent still
-    /// holds the packet (CLOACINA-T-1251).
-    ///
-    /// The caller has sent the cancel before this wait. A task still running
-    /// on the agent also holds its packet, so the cancel must not wait for
-    /// the packet to be let go: the agent stops the task on the cancel,
-    /// reports nothing, and acks the row, which ends this wait. A packet the
-    /// agent still holds then is a finished result it could not deliver: the
-    /// server or its database was away, and the agent tries again (a cancel
-    /// does not stop the delivery of a result). The agent holds the packet
-    /// while its outbox row is not acked and its heartbeat renews the row's
-    /// lease (CLOACINA-A-0016). The wait goes on while that holds, up to
-    /// [`LATE_REPORT_WINDOW`]. A report that comes is the report of this
-    /// dispatch: the same wait, the same claim (CLOACINA-A-0017), and its
-    /// result is the task's.
-    ///
-    /// A read of the row that fails counts as "holds": with the database away
-    /// the end of the task could not be written anyway. A lease counts as
-    /// lost only after [`LATE_REPORT_LEASE_FRESH`] of reads that the database
-    /// answered. An acked row gets one more step, for a report that is on its
-    /// way from another replica. Returns `None` when the wait ends with no
-    /// report.
+    /// The late wait of a task dispatch ([`wait_on_held_packet`]), counted in
+    /// `cloacina_fleet_late_report_waits_total`.
     async fn wait_on_held_packet(
         &self,
         task_id: UniversalUuid,
         packet_row_id: Option<i64>,
         rx: &mut tokio::sync::oneshot::Receiver<AgentResultRequest>,
     ) -> Option<Result<AgentResultRequest, tokio::sync::oneshot::error::RecvError>> {
-        let row_id = packet_row_id?;
-        let ends = Instant::now() + LATE_REPORT_WINDOW;
-        let mut stale_since: Option<Instant> = None;
-        let mut told = false;
-        loop {
-            let now = Instant::now();
-            if now >= ends {
-                warn!(
-                    task_id = %task_id,
-                    window_s = LATE_REPORT_WINDOW.as_secs(),
-                    "fleet: no report in the late window either"
-                );
-                return None;
-            }
-            let (holds, last_step) = match self.outbox_dal.delivery_outbox().get(row_id).await {
-                // Never pushed: the agent never had it.
-                Ok(Some(row)) if row.acked_at.is_none() && row.delivered_at.is_none() => {
-                    (false, false)
-                }
-                Ok(Some(row)) if row.acked_at.is_none() => {
-                    let fresh = row.delivered_at.is_some_and(|at| {
-                        (chrono::Utc::now() - at.0)
-                            .to_std()
-                            .map_or(true, |age| age < LATE_REPORT_LEASE_FRESH)
-                    });
-                    if fresh {
-                        stale_since = None;
-                        (true, false)
-                    } else {
-                        let since = *stale_since.get_or_insert(now);
-                        (now.duration_since(since) < LATE_REPORT_LEASE_FRESH, false)
-                    }
-                }
-                Ok(Some(_)) => (true, true),
-                Ok(None) => (false, false),
-                Err(e) => {
-                    debug!(
-                        task_id = %task_id,
-                        error = %e,
-                        "fleet: could not read the packet's outbox row; waiting on for the report"
-                    );
+        wait_on_held_packet(
+            &self.outbox_dal,
+            task_id,
+            packet_row_id,
+            rx,
+            LateWaitOf::Task,
+        )
+        .await
+    }
+}
+
+/// What a late wait is for ([`wait_on_held_packet`]): each has its counter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LateWaitOf {
+    /// A task dispatch: `cloacina_fleet_late_report_waits_total`.
+    Task,
+    /// A graph firing (CLOACINA-T-1258):
+    /// `cloacina_fleet_graph_late_report_waits_total`.
+    GraphFiring,
+}
+
+/// The wait for a report past the result wait, while the agent still
+/// holds the packet (CLOACINA-T-1251). Used for tasks and for graph
+/// firings (CLOACINA-T-1258); `of` picks the counter of these waits.
+///
+/// The caller has sent the cancel before this wait. A task still running
+/// on the agent also holds its packet, so the cancel must not wait for
+/// the packet to be let go: the agent stops the task on the cancel,
+/// reports nothing, and acks the row, which ends this wait. A packet the
+/// agent still holds then is a finished result it could not deliver: the
+/// server or its database was away, and the agent tries again (a cancel
+/// does not stop the delivery of a result). The agent holds the packet
+/// while its outbox row is not acked and its heartbeat renews the row's
+/// lease (CLOACINA-A-0016). The wait goes on while that holds, up to
+/// [`LATE_REPORT_WINDOW`]. A report that comes is the report of this
+/// dispatch: the same wait, the same claim (CLOACINA-A-0017), and its
+/// result is the task's.
+///
+/// A read of the row that fails counts as "holds": with the database away
+/// the end of the task could not be written anyway. A lease counts as
+/// lost only after [`LATE_REPORT_LEASE_FRESH`] of reads that the database
+/// answered. An acked row gets one more step, for a report that is on its
+/// way from another replica. Returns `None` when the wait ends with no
+/// report.
+pub(crate) async fn wait_on_held_packet(
+    outbox_dal: &cloacina::dal::DAL,
+    task_id: UniversalUuid,
+    packet_row_id: Option<i64>,
+    rx: &mut tokio::sync::oneshot::Receiver<AgentResultRequest>,
+    of: LateWaitOf,
+) -> Option<Result<AgentResultRequest, tokio::sync::oneshot::error::RecvError>> {
+    let row_id = packet_row_id?;
+    let ends = Instant::now() + LATE_REPORT_WINDOW;
+    let mut stale_since: Option<Instant> = None;
+    let mut told = false;
+    loop {
+        let now = Instant::now();
+        if now >= ends {
+            warn!(
+                task_id = %task_id,
+                window_s = LATE_REPORT_WINDOW.as_secs(),
+                "fleet: no report in the late window either"
+            );
+            return None;
+        }
+        let (holds, last_step) = match outbox_dal.delivery_outbox().get(row_id).await {
+            // Never pushed: the agent never had it.
+            Ok(Some(row)) if row.acked_at.is_none() && row.delivered_at.is_none() => (false, false),
+            Ok(Some(row)) if row.acked_at.is_none() => {
+                let fresh = row.delivered_at.is_some_and(|at| {
+                    (chrono::Utc::now() - at.0)
+                        .to_std()
+                        .map_or(true, |age| age < LATE_REPORT_LEASE_FRESH)
+                });
+                if fresh {
+                    stale_since = None;
                     (true, false)
+                } else {
+                    let since = *stale_since.get_or_insert(now);
+                    (now.duration_since(since) < LATE_REPORT_LEASE_FRESH, false)
                 }
-            };
-            if !holds {
-                return None;
             }
-            if !told && !last_step {
-                told = true;
-                metrics::counter!("cloacina_fleet_late_report_waits_total").increment(1);
-                info!(
+            Ok(Some(_)) => (true, true),
+            Ok(None) => (false, false),
+            Err(e) => {
+                debug!(
                     task_id = %task_id,
-                    "fleet: the result wait ended, but the agent still holds the packet; \
-                     waiting on for its report"
+                    error = %e,
+                    "fleet: could not read the packet's outbox row; waiting on for the report"
                 );
+                (true, false)
             }
-            let step = LATE_REPORT_POLL.min(ends.saturating_duration_since(now));
-            if let Ok(got) = tokio::time::timeout(step, &mut *rx).await {
-                return Some(got);
+        };
+        if !holds {
+            return None;
+        }
+        if !told && !last_step {
+            told = true;
+            match of {
+                LateWaitOf::Task => {
+                    metrics::counter!("cloacina_fleet_late_report_waits_total").increment(1)
+                }
+                LateWaitOf::GraphFiring => {
+                    metrics::counter!("cloacina_fleet_graph_late_report_waits_total").increment(1)
+                }
             }
-            if last_step {
-                return None;
-            }
+            info!(
+                task_id = %task_id,
+                "fleet: the result wait ended, but the agent still holds the packet; \
+                 waiting on for its report"
+            );
+        }
+        let step = LATE_REPORT_POLL.min(ends.saturating_duration_since(now));
+        if let Ok(got) = tokio::time::timeout(step, &mut *rx).await {
+            return Some(got);
+        }
+        if last_step {
+            return None;
         }
     }
+}
 
+impl FleetExecutor {
     /// Take over the fleet dispatches of this executor's schema whose server
     /// replica stopped (CLOACINA-T-1084).
     ///
