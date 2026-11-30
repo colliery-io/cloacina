@@ -116,6 +116,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the call without `enabled_only` does. It now also lists an enabled trigger
   that is paused. To read more than 100, page with `offset`.
 
+- **Python `WorkflowBuilder` `with` block: an exception registers nothing,
+  and `add_task` sets the tasks** (CLOACINA-T-1215). Before, the block
+  registered a workflow also when its body raised, and it took every task of
+  its namespace, whatever `add_task` was given. Now a block that raises
+  registers no workflow. A block that calls `add_task` registers a workflow
+  with those tasks only; a block that does not call it takes every task of
+  its namespace, as before.
+- **An embedded Python `@cloaca.trigger` with `on=` is polled**
+  (CLOACINA-T-1236). Before, only the package loader read the triggers the
+  decorator recorded, so in an embedded application the trigger never
+  polled. Now `cloaca.DefaultRunner(...)`, `with_config` and `with_schema`
+  put each recorded trigger into the runner's runtime and write a trigger
+  schedule for each one with `on=` and no `cron=`; a schedule that exists
+  keeps its enabled state. A trigger declared after the runner is created is
+  not polled by that runner. An application that declared such a trigger
+  now sees it poll and fire.
+
 - **The runner and `RetryPolicy` have one rule for retry conditions and one
   list of transient words** (CLOACINA-T-1220).
   - Under `retry_condition = "transient"`, the runner now also retries a

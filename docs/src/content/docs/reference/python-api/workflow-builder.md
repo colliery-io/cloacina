@@ -150,8 +150,10 @@ with cloaca.WorkflowBuilder("etl_workflow") as builder:
 - **String**: the `id` of a `@cloaca.task` function in the namespace of the `WorkflowBuilder`.
 - **Function**: a `@cloaca.task` function. The `WorkflowBuilder` uses the name of the function as the task ID.
 
-At the end of a `with` block, the `WorkflowBuilder` adds all tasks of its namespace.
-Thus you need `add_task` only for `build()`.
+`add_task` sets the tasks of the workflow, for `build()` and for the `with`
+block. If the block calls `add_task`, the workflow that the block registers
+has only the tasks given to `add_task`. If the block does not call it, the
+workflow has all tasks of the namespace.
 
 ## Building Workflows
 
@@ -197,12 +199,13 @@ with cloaca.WorkflowBuilder("my_workflow") as builder:
 
 At the end of the block, the `WorkflowBuilder` does these steps:
 
-1. It adds all tasks of its namespace to the workflow.
+1. It adds the tasks given to `add_task` to the workflow. If the block did not call `add_task`, it adds all tasks of its namespace.
 2. It keeps the description, the tags and the priority that you set in the block.
 3. It checks the workflow. If the check fails, it raises `ValueError`.
 4. It registers the workflow under its workflow ID.
 
-The `WorkflowBuilder` does these steps also if the block raises an exception.
+If the block raises an exception, the `WorkflowBuilder` registers no workflow,
+and the exception goes on.
 
 **Example:**
 ```python

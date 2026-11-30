@@ -153,9 +153,13 @@ In Rust, bind the trigger to its workflow with
 `scheduler.register_trigger(trigger, "file_processing")`. Use the same workflow name as in `on`.
 This call writes the schedule to the database. Then the scheduler polls the trigger and dispatches the workflow.
 
-In Python, `@cloaca.trigger` records the trigger when Python imports the module.
-The runner polls a recorded trigger when it loads the trigger from a package. See
-[14 — Packaged Triggers](../14-packaged-triggers/). The runner methods below manage the trigger schedules.
+In Python, `@cloaca.trigger` records the trigger when Python runs the decorator.
+When you create the `DefaultRunner`, it takes each recorded trigger that has `on=`
+and writes its trigger schedule. Then the scheduler polls the trigger and dispatches the workflow.
+Declare the triggers before you create the runner: the runner does not see a trigger
+declared after it. If the schedule exists, the runner keeps its enabled or disabled state.
+For triggers in a package, see [14 — Packaged Triggers](../14-packaged-triggers/).
+The runner methods below manage the trigger schedules.
 
 <Tabs>
 <TabItem label="Rust">
@@ -201,9 +205,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 </TabItem>
 <TabItem label="Python">
 ```python
+import time
+
 import cloaca
 
+# The workflow of Step 1 and the trigger of Step 2 are declared above.
 runner = cloaca.DefaultRunner("sqlite://triggers.db")
+
+# The runner polls file_watcher every 5 seconds. Let it run for 30 seconds.
+time.sleep(30)
 
 # List the registered trigger schedules
 for schedule in runner.list_trigger_schedules():
@@ -224,7 +234,9 @@ runner.shutdown()
 
 In the Rust example, the runner polls `file_watcher` every 2 seconds. On the fifth poll,
 the trigger fires `file_processing` with the new filename in the context.
-Then `validate_file` and `process_file` run.
+Then `validate_file` and `process_file` run. In the Python example, the runner
+polls `file_watcher` every 5 seconds, and the trigger fires `file_processing`
+when its random number is 5.
 
 In Python, `list_trigger_schedules`, `set_trigger_enabled` and `get_trigger_execution_history`
 show and control the trigger schedules.
