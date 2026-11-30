@@ -7480,6 +7480,107 @@ mod tests {
         teardown_fetch_tenants(t).await;
     }
 
+    /// The `x-build-target-triple` header of an artifact fetch, and its status.
+    async fn artifact_target_header(
+        state: &AppState,
+        token: &str,
+        digest: &str,
+    ) -> (StatusCode, Option<String>) {
+        let response = build_router(state.clone())
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri(format!("/v1/agent/artifact/{}", digest))
+                    .header("Authorization", format!("Bearer {}", token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("request failed");
+        let target = response
+            .headers()
+            .get("x-build-target-triple")
+            .map(|v| v.to_str().expect("ascii header").to_string());
+        (response.status(), target)
+    }
+
+    /// CLOACINA-T-1254: the `x-build-target-triple` header of
+    /// `GET /v1/agent/artifact/{digest}` names the target of the build it
+    /// serves: for the primary build the target its metadata document records
+    /// (CLOACINA-T-1201), for a per-target build the target of that build.
+    /// Both targets differ from the server's.
+    #[tokio::test]
+    #[serial]
+    async fn agent_artifact_header_names_the_builds_target() {
+        let t = setup_fetch_tenants().await;
+        let host = cloacina::fleet::host_target_triple();
+        let (primary_target, other_target) = if host == "riscv64-linux" {
+            ("s390x-linux", "powerpc64-linux")
+        } else {
+            ("riscv64-linux", "s390x-linux")
+        };
+        let db_a = t
+            .state
+            .tenant_databases
+            .resolve(&t.schema_a, &t.state.database)
+            .await
+            .expect("resolve tenant A");
+
+        // A build written before T-1201 records no target: the server's.
+        let (status, target) = artifact_target_header(&t.state, &t.key_a, &t.pkg_a.digest).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(target.as_deref(), Some(host.as_str()));
+
+        // The primary build of another target.
+        let document = serde_json::json!({ "target_triple": primary_target }).to_string();
+        let sql = format!(
+            "UPDATE workflow_packages SET metadata_document = '{doc}' \
+             WHERE content_hash = '{digest}';",
+            doc = document,
+            digest = t.pkg_a.digest,
+        );
+        db_a.get_postgres_connection()
+            .await
+            .expect("connection")
+            .interact(move |conn| {
+                use diesel::connection::SimpleConnection;
+                conn.batch_execute(&sql)
+            })
+            .await
+            .expect("interact")
+            .expect("set the metadata document");
+        let (status, target) = artifact_target_header(&t.state, &t.key_a, &t.pkg_a.digest).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            target.as_deref(),
+            Some(primary_target),
+            "the header names the primary build's target, not the server's"
+        );
+
+        // A per-target build of a third target.
+        let per_target_digest = format!("{}-{}", t.pkg_a.digest, other_target);
+        cloacina::dal::DAL::new(db_a.clone())
+            .workflow_packages()
+            .upsert_artifact(
+                &t.pkg_a.package_name,
+                "1.0.0",
+                None,
+                other_target,
+                &per_target_digest,
+                b"per-target-library".to_vec(),
+            )
+            .await
+            .expect("seed per-target artifact");
+        let (status, target) = artifact_target_header(&t.state, &t.key_a, &per_target_digest).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            target.as_deref(),
+            Some(other_target),
+            "the header names the per-target build's target"
+        );
+
+        teardown_fetch_tenants(t).await;
+    }
+
     /// CLOACI-T-0581: re-running `remove_tenant` on the same tenant is
     /// idempotent. First call drops the schema; second call sees no
     /// runner/DB to evict and `DROP SCHEMA IF EXISTS` is a no-op.

@@ -35,7 +35,7 @@ use cloacina::fleet::{
     AGENT_PROTOCOL_VERSION, AgentHeartbeatRequest, AgentHeartbeatResponse,
     AgentKeyReplenishRequest, AgentKeyReplenishResponse, AgentOutcome, AgentRegisterRequest,
     AgentRegisterResponse, AgentResultRequest, AgentResultResponse, AgentUndecodableRequest,
-    AgentUndecodableResponse, EphemeralKeyEntry, MIN_AGENT_PROTOCOL_VERSION, host_target_triple,
+    AgentUndecodableResponse, EphemeralKeyEntry, MIN_AGENT_PROTOCOL_VERSION,
 };
 use cloacina::security::ownership::{AgentOwner, Principal, Refusal};
 use tracing::{debug, info, warn};
@@ -614,13 +614,13 @@ pub async fn fetch_artifact(
     Path(digest): Path<String>,
 ) -> Result<Response, ApiError> {
     let dal = cloacina::dal::DAL::new(caller_package_db(&state, &auth).await?);
-    let bytes = dal
+    let build = dal
         .workflow_packages()
-        .get_compiled_data_by_content_hash(&digest)
+        .get_build_by_content_hash(&digest)
         .await
         .map_err(|e| ApiError::internal_logged("artifact lookup failed", &e))?;
 
-    let Some(bytes) = bytes else {
+    let Some(build) = build else {
         return Err(ApiError::not_found(
             "artifact_not_found",
             format!("no successfully-compiled artifact with digest {}", digest),
@@ -629,12 +629,17 @@ pub async fn fetch_artifact(
 
     // Long-cacheable: content-addressed, so the bytes for a given digest
     // never change. Agents typically cache locally by digest as well.
-    let resp = Response::builder()
+    let mut builder = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/octet-stream")
-        .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
-        .header("x-build-target-triple", host_target_triple())
-        .body(Body::from(bytes))
+        .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable");
+    // CLOACINA-T-1254: the target of the build served, not the server's.
+    // No library, no header.
+    if let Some(target) = build.target_triple {
+        builder = builder.header("x-build-target-triple", target);
+    }
+    let resp = builder
+        .body(Body::from(build.data))
         .map_err(|e| ApiError::internal_logged("build artifact response", &e))?;
     Ok(resp)
 }
@@ -906,6 +911,7 @@ fn log_reported_result(req: &AgentResultRequest) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cloacina::fleet::host_target_triple;
 
     #[test]
     fn host_target_triple_is_arch_os_format() {

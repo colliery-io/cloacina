@@ -341,6 +341,22 @@ impl<'a> WorkflowPackagesDAL<'a> {
         &self,
         content_hash: &str,
     ) -> Result<Option<Vec<u8>>, RegistryError> {
+        Ok(self
+            .get_build_by_content_hash(content_hash)
+            .await?
+            .map(|build| build.data))
+    }
+
+    /// The build whose digest is `content_hash`, with the target it is for
+    /// (CLOACINA-T-1254): a successful primary build, or else a per-target
+    /// artifact (CLOACI-T-0780). The target of a primary build is the one its
+    /// metadata document records, read as dispatch reads it (CLOACINA-T-1201),
+    /// or this process's own target for a document that records none. Empty
+    /// bytes (a Python package: no library) have no target.
+    pub async fn get_build_by_content_hash(
+        &self,
+        content_hash: &str,
+    ) -> Result<Option<BuildByDigest>, RegistryError> {
         let content_hash_owned = content_hash.to_string();
         let result: Option<UnifiedWorkflowPackage> =
             crate::interact_on_backend!(self.dal, |conn| {
@@ -351,13 +367,44 @@ impl<'a> WorkflowPackagesDAL<'a> {
                     .optional()
             })
             .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
-        let primary = result.and_then(|r| r.compiled_data.map(|b| b.into_inner()));
-        if primary.is_some() {
-            return Ok(primary);
+        if let Some(row) = result {
+            if let Some(data) = row.compiled_data.map(|b| b.into_inner()) {
+                let target_triple = if data.is_empty() {
+                    None
+                } else {
+                    Some(
+                        row.metadata_document
+                            .as_deref()
+                            .and_then(target_triple_of_document)
+                            .unwrap_or_else(crate::fleet::protocol::host_target_triple),
+                    )
+                };
+                return Ok(Some(BuildByDigest {
+                    data,
+                    target_triple,
+                }));
+            }
         }
         // CLOACI-T-0780: the digest may name a per-target artifact (multi-arch),
         // not the primary build — fall back to package_artifacts.
-        self.get_artifact_data_by_content_hash(content_hash).await
+        use crate::database::schema::unified::package_artifacts;
+        let ch = content_hash.to_string();
+        let artifact: Option<(crate::database::universal_types::UniversalBinary, String)> =
+            crate::interact_on_backend!(self.dal, |conn| {
+                package_artifacts::table
+                    .filter(package_artifacts::content_hash.eq(ch))
+                    .select((
+                        package_artifacts::compiled_data,
+                        package_artifacts::target_triple,
+                    ))
+                    .first::<(crate::database::universal_types::UniversalBinary, String)>(conn)
+                    .optional()
+            })
+            .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+        Ok(artifact.map(|(data, target_triple)| BuildByDigest {
+            data: data.into_inner(),
+            target_triple: Some(target_triple),
+        }))
     }
 
     /// CLOACI-T-0780 (multi-arch): the content-hash of the per-target artifact for
@@ -1531,6 +1578,15 @@ impl DispatchPackage {
     }
 }
 
+/// A build served by its digest (CLOACINA-T-1254).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildByDigest {
+    /// The library bytes (empty for a package with no library).
+    pub data: Vec<u8>,
+    /// The `<arch>-<os>` target the library is for. `None`: no library.
+    pub target_triple: Option<String>,
+}
+
 /// CLOACINA-T-1201: the `target_triple` of a stored metadata document: the
 /// target of the library it describes. `None` when the text is not a JSON
 /// object, or the document records no target.
@@ -2227,6 +2283,71 @@ mod tests {
         assert_eq!(target_triple_of_document(r#"{"target_triple":""}"#), None);
         assert_eq!(target_triple_of_document("{}"), None);
         assert_eq!(target_triple_of_document("not json"), None);
+    }
+
+    /// CLOACINA-T-1254: a build read by digest carries its target: the
+    /// document's for the primary build (the server's when it records none),
+    /// the artifact's for a per-target build, none for empty bytes.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_build_by_digest_carries_its_target() {
+        let dal = unique_dal().await;
+        let wp = dal.workflow_packages();
+        let id = store_built(&dal, "targets", "1.0.0", "digest-primary", vec![7]).await;
+
+        let build = wp
+            .get_build_by_content_hash("digest-primary")
+            .await
+            .unwrap()
+            .expect("the primary build");
+        assert_eq!(build.data, vec![7]);
+        assert_eq!(
+            build.target_triple,
+            Some(crate::fleet::protocol::host_target_triple())
+        );
+
+        let pid = UniversalUuid(id);
+        let document = serde_json::json!({ "target_triple": "riscv64-linux" }).to_string();
+        crate::interact_on_backend!(dal, |conn| {
+            diesel::update(workflow_packages::table.filter(workflow_packages::id.eq(pid)))
+                .set(workflow_packages::metadata_document.eq(Some(document)))
+                .execute(conn)
+        })
+        .unwrap();
+        let build = wp
+            .get_build_by_content_hash("digest-primary")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(build.target_triple.as_deref(), Some("riscv64-linux"));
+
+        wp.upsert_artifact(
+            "targets",
+            "1.0.0",
+            None,
+            "s390x-linux",
+            "digest-s390x",
+            vec![8],
+        )
+        .await
+        .unwrap();
+        let build = wp
+            .get_build_by_content_hash("digest-s390x")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(build.data, vec![8]);
+        assert_eq!(build.target_triple.as_deref(), Some("s390x-linux"));
+
+        store_built(&dal, "python", "1.0.0", "digest-empty", vec![]).await;
+        let build = wp
+            .get_build_by_content_hash("digest-empty")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(build.target_triple, None);
+
+        assert_eq!(wp.get_build_by_content_hash("unknown").await.unwrap(), None);
     }
 
     /// A stored metadata document whose reactor has the given accumulators.
