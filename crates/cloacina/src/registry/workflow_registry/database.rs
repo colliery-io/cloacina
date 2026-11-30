@@ -1698,6 +1698,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         merged.architecture = extracted.architecture;
         merged.symbols = extracted.symbols;
         merged.workflow_triggers = extracted.workflow_triggers;
+        merged.workflow_reactor_subscriptions = extracted.workflow_reactor_subscriptions;
         // CLOACI-I-0128: persist the declared input params from the cdylib's
         // input-interface entrypoint.
         merged.declared_params = extracted.declared_params;
@@ -2846,6 +2847,7 @@ mod tests {
             architecture: "x86_64".to_string(),
             symbols: vec![],
             workflow_triggers: vec![],
+            workflow_reactor_subscriptions: vec![],
             declared_params: vec![],
             declared_surfaces: vec![],
             task_docs: Default::default(),
@@ -4322,6 +4324,7 @@ mod tests {
                 graph_data_json: None,
                 tasks: vec![task(0, "extract", &[]), task(1, "load", &["extract"])],
                 triggers: vec!["nightly".to_string()],
+                reactor_subscriptions: Vec::new(),
             },
             declared_params: vec![cloacina_api_types::InputSlot::secret("warehouse")],
             declared_surfaces: Vec::new(),

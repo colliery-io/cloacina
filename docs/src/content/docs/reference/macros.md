@@ -361,7 +361,7 @@ An attribute that is not in this table is a compile error.
 | `description` | string literal | no | -- | A description of the workflow. |
 | `tenant` | string literal | no | `"public"` | The tenant of the workflow. |
 | `author` | string literal | no | -- | The author of the workflow. |
-| `triggers` | list of string literals | no | -- | The names of the triggers that this workflow subscribes to. At load, the reconciler binds each named trigger to this workflow. |
+| `triggers` | list of string literals and `reactor(..)` entries | no | -- | A string names a trigger that this workflow subscribes to. At load, the reconciler binds each named trigger to this workflow. `reactor("name", when = "<CEL>")` subscribes the workflow to a reactor. See [Reactor subscriptions](#reactor-subscriptions). |
 | `priority` | integer, 0 to 10 | no | `5` | The priority of the workflow. 0 is the highest and 10 is the lowest. The server dispatches the waiting tasks of a workflow with a higher priority first. Each task of an execution gets this priority, unless the task sets its own. A value outside 0 to 10 is a compile error. See [Priority](../../explanation/priority/). |
 | `params` | param list | no | -- | The typed inputs of an execution. See [Declared params](#declared-params). |
 | `secrets` | name list | no | -- | `secrets( name1, name2, ... )`: the required encrypted inputs. Bind each one at execute time with `{"$secret": "secret-name"}`. A name given two times is a compile error. A name that is also a param name is a compile error. |
@@ -393,6 +393,36 @@ mod etl_pipeline { /* … */ }
 In Python, use `@cloaca.workflow_params(source_id=str, batch_size=(int, 500))`
 on the entry task of the workflow. See
 [Declare workflow inputs](../../how-to/embed/declare-workflow-inputs/).
+
+### Reactor subscriptions
+
+`reactor("name")` or `reactor("name", when = "<CEL>")` in `triggers` subscribes
+the workflow to a reactor. Each firing of the reactor starts the workflow, when
+the CEL condition `when` holds. The condition can use `payload`, `reactor` and
+`tenant`.
+
+```rust
+#[workflow(
+    name = "incident_response",
+    triggers = ["nightly", reactor("pricing", when = "payload.quote.price > 100")],
+)]
+mod incident_response { /* … */ }
+```
+
+- The macro checks the form only: an empty name, an empty `when`, an unknown
+  argument or a reactor listed two times is a compile error.
+- The package carries the list in its metadata (`reactor_subscriptions` of
+  `PackageTasksMetadata`, `workflow_reactor_subscriptions` of the metadata
+  document).
+- When the package loads, the registry reconciler checks each condition and
+  writes one subscription row for each reactor, in the tenant of the package.
+  A condition that is not valid fails the load. When you remove the package,
+  the reconciler deletes the rows.
+- In embedded use the list has no effect: call
+  `subscribe_workflow_to_reactor`.
+
+See
+[Subscribe a workflow to a reactor](../../how-to/embed/subscribe-workflow-to-reactor/#in-a-package).
 
 ### Delivery Modes
 

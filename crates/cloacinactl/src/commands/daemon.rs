@@ -264,8 +264,13 @@ pub async fn run(
         ..ReconcilerConfig::default()
     };
 
+    // CLOACINA-T-1224: the reactor subscriptions packaged workflows declare
+    // go to the daemon's database.
     let reconciler = RegistryReconciler::new(registry, reconciler_config, shutdown_rx)
-        .context("Failed to create RegistryReconciler")?;
+        .context("Failed to create RegistryReconciler")?
+        .with_subscription_registrar(Arc::new(
+            cloacina::runner::DalReactorSubscriptionRegistrar::new(runner.database().clone()),
+        ));
 
     // 8. Perform initial reconciliation
     info!("Running initial reconciliation...");

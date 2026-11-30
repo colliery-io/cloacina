@@ -367,6 +367,7 @@ async fn test_metadata_document_is_stored_and_read_back() {
                 workflow_priority: None,
             }],
             triggers: Vec::new(),
+            reactor_subscriptions: Vec::new(),
         },
         declared_params: Vec::new(),
         declared_surfaces: Vec::new(),

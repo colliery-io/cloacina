@@ -92,6 +92,47 @@ The call is idempotent. A second call with the same reactor, workflow and tenant
 
 To remove a subscription, call `unsubscribe_workflow_from_reactor(reactor, workflow, tenant)`. It returns `true` if it deleted a subscription.
 
+#### In a package
+
+A packaged workflow can declare its subscriptions. This is the way to subscribe a workflow on `cloacina-server`, which has no route for it. List the reactor in the `triggers` of the workflow:
+
+```rust
+#[workflow(
+    name = "price_signal_processing",
+    triggers = [reactor("pricing_reactor", when = "payload.quote.price > 100")],
+)]
+pub mod price_signal_processing {
+    // ...
+}
+```
+
+`when` is optional. Without it, each firing starts the workflow. The `triggers` list can also name triggers, as strings: `triggers = ["nightly", reactor("pricing_reactor")]`.
+
+In a Python package, call `cloaca.workflow` at the top level of the entry module. Give the name of the reactor to `cloaca.reactor` as its one positional argument:
+
+```python
+import cloaca
+
+@cloaca.task(id="process_signal")
+def process_signal(context):
+    return context
+
+cloaca.workflow(triggers=[
+    cloaca.reactor("pricing_reactor", when="payload.quote.price > 100"),
+])
+```
+
+With a positional name, `cloaca.reactor` gives a subscription. With keyword arguments only, `@cloaca.reactor(name=..., accumulators=[...])` declares a reactor, as before. The `triggers` list of `cloaca.workflow` takes subscriptions only: a Python trigger names its workflow with `@cloaca.trigger(on=...)`. A reactor that the module lists twice fails the load. A module that declares subscriptions and has no `@cloaca.task` fails the load.
+
+The registry reconciler of the server (or of `cloacinactl daemon`) writes the subscriptions when it loads the package, in the tenant of the package:
+
+- At each load it makes the subscriptions of the workflow the declared set, in one transaction. It checks each `when` as `subscribe_workflow_to_reactor` does. A condition that is not valid fails the load, and the error names the workflow and the reactor.
+- A new subscription starts at the load: firings from before the load do not start the workflow. A subscription that a new version of the package declares again keeps its watermark.
+- When you remove the package, the reconciler deletes its subscriptions. A new version of the package that the same pass loads keeps them.
+- The `source` of the row is `package`. A subscription made with `subscribe_workflow_to_reactor` has the `source` `api`. The reconciler never changes or deletes an `api` row, and an `api` call on a `package` row makes it an `api` row.
+
+A declaration has an effect only when a reconciler loads the workflow from a package. In embedded use, call `subscribe_workflow_to_reactor`.
+
 ### 3. (Optional) Add a CEL predicate
 
 To start the workflow only for some firings, give a CEL predicate:

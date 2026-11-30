@@ -3802,6 +3802,7 @@ fn synthetic_package_metadata(
         architecture: host_target_triple(),
         symbols: vec![],
         workflow_triggers: vec![],
+        workflow_reactor_subscriptions: vec![],
         // Agent synthesizes this for dynamic dispatch; no declared input
         // interface here (CLOACI-I-0128).
         declared_params: vec![],

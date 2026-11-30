@@ -96,6 +96,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   version, and each `#[workflow]` fingerprint, changes one time with this
   release. See the upgrade note of CLOACINA-T-1211.
 
+- **Reactor subscription fields on the package metadata types**
+  (CLOACINA-T-1224). `PackageTasksMetadata` has a new last field
+  `reactor_subscriptions`, `WorkflowDescriptorEntry` a field
+  `reactor_subscriptions`, and the host `PackageMetadata` a field
+  `workflow_reactor_subscriptions`; code that builds them with a struct
+  literal adds the field. `ReactorSubscription` (the row of
+  `list_reactor_subscriptions`) has a new field `source`. The new field of
+  `PackageTasksMetadata` rides plugin interface version 8: a Rust package built
+  from an earlier commit of version 8 must be built again.
+
 - **The runner and `RetryPolicy` have one rule for retry conditions and one
   list of transient words** (CLOACINA-T-1220).
   - Under `retry_condition = "transient"`, the runner now also retries a
@@ -546,6 +556,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one tenant's schema** (CLOACINA-T-1223). It opens the schema with the
   tenant's server role, as the server does. Before, the command cleaned the
   default schema only. New: `cloacina::database::open_tenant_database`.
+
+- **A packaged workflow declares its reactor subscriptions** (CLOACINA-T-1224).
+  `#[workflow(triggers = [reactor("pricing", when = "payload.price > 100")])]`
+  subscribes the workflow to a reactor; `when` is optional. The registry
+  reconciler of the server and of `cloacinactl daemon` writes the
+  subscriptions at each load, in the tenant of the package and in one
+  transaction, and deletes them when the package is removed. A condition that
+  fails the check of `subscribe_workflow_to_reactor` fails the load. A new
+  subscription starts at the load; one that a new version declares again keeps
+  its watermark. Migration 108 adds `source` (`package` or `api`) to
+  `reactor_trigger_subscriptions`: the reconciler never changes or deletes an
+  `api` row, and `subscribe_workflow_to_reactor` makes its row an `api` row.
+  A Python package declares them at the top level of its entry module with
+  `cloaca.workflow(triggers=[cloaca.reactor("pricing", when="...")])`:
+  `cloaca.reactor` with the reactor name as its one positional argument gives
+  a subscription; the keyword form `@cloaca.reactor(name=..., accumulators=[...])`
+  still declares a reactor.
 
 - **A task reads its attempt number** (CLOACINA-T-1174). The executor writes
   the attempt of the task that runs into its input context under the reserved

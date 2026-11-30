@@ -356,7 +356,9 @@ fn workflow_trigger_names(src: &str) -> HashSet<String> {
     let mut set = HashSet::new();
     for (args, _) in attr_invocations(src, "workflow") {
         if let Some(list) = array_value(&args, "triggers") {
-            for s in quoted_strings(&list) {
+            // CLOACINA-T-1224: a `reactor("name", when = "...")` entry names
+            // a reactor, not a trigger.
+            for s in quoted_strings(&without_reactor_entries(&list)) {
                 set.insert(s);
             }
         }
@@ -450,6 +452,36 @@ fn array_value(args: &str, key: &str) -> Option<String> {
     let lb = after[eq..].find('[')? + eq;
     let rb = after[lb..].find(']')? + lb;
     Some(after[lb + 1..rb].to_string())
+}
+
+/// `list` with each `reactor(...)` entry taken out (CLOACINA-T-1224). An
+/// entry with no closing parenthesis takes the rest of the list.
+fn without_reactor_entries(list: &str) -> String {
+    let mut out = String::new();
+    let mut rest = list;
+    while let Some(start) = rest.find("reactor(") {
+        out.push_str(&rest[..start]);
+        let mut depth = 0usize;
+        let mut in_string = false;
+        let mut end = rest.len();
+        for (i, c) in rest[start..].char_indices() {
+            match c {
+                '"' => in_string = !in_string,
+                '(' if !in_string => depth += 1,
+                ')' if !in_string => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = start + i + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// All double-quoted string literals in `s`.
@@ -658,6 +690,27 @@ mod tests {
         let err = lint_footguns(tmp.path(), PackageLanguage::Rust, &meta("rust", None, None))
             .unwrap_err();
         assert!(format!("{err:?}").contains("nightly"));
+    }
+
+    /// CLOACINA-T-1224: a `reactor("..")` entry is not a trigger name, even
+    /// when a cron trigger has the same name.
+    #[test]
+    fn lint_reads_a_reactor_entry_as_no_trigger_name() {
+        let tmp = TempDir::new().unwrap();
+        write_rust(
+            tmp.path(),
+            "[package]",
+            "#[trigger(on = \"wf\", cron = \"0 0 * * * *\")]\npub async fn nightly() {}\n\n\
+             #[workflow(name = \"wf\", triggers = [reactor(\"nightly\", when = \"payload.x > 1\")])]\n\
+             pub mod wf {}",
+        );
+        lint_footguns(tmp.path(), PackageLanguage::Rust, &meta("rust", None, None)).unwrap();
+        assert_eq!(
+            quoted_strings(&without_reactor_entries(
+                "\"a\", reactor(\"b\", when = \"f(x) > 1\"), \"c\""
+            )),
+            vec!["a", "c"]
+        );
     }
 
     #[test]

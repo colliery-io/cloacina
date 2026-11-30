@@ -60,7 +60,11 @@ For each task, it registers a `DynamicLibraryTask` constructor in the host
 
 `PackageTasksMetadata` has these fields: `workflow_name`, `package_name`,
 `package_description`, `package_author`, `workflow_fingerprint`,
-`graph_data_json`, `tasks` and `triggers`.
+`graph_data_json`, `tasks`, `triggers` and `reactor_subscriptions`.
+`reactor_subscriptions` is the list of reactors the workflow subscribes to,
+each a `ReactorSubscriptionDecl` with `reactor` (`String`) and `when`
+(`Option<String>`, a CEL condition). The reconciler writes one subscription
+row for each at load.
 
 The wire format is positional. Each `TaskMetadataEntry` has these fields,
 in this order:

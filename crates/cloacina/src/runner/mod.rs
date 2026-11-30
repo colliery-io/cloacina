@@ -22,6 +22,8 @@
 
 pub mod default_runner;
 
-pub use default_runner::{DefaultRunner, DefaultRunnerConfig, DefaultRunnerConfigBuilder};
+pub use default_runner::{
+    DalReactorSubscriptionRegistrar, DefaultRunner, DefaultRunnerConfig, DefaultRunnerConfigBuilder,
+};
 
 pub use default_runner::DefaultRunnerBuilder;

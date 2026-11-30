@@ -101,6 +101,16 @@ let subs = runner
 `(reactor, workflow, tenant)`. A second call updates the row: the predicate of
 the later call replaces the earlier one. The watermark does not change.
 
+### In a package
+
+A packaged Rust workflow declares its subscriptions in its `triggers`:
+`#[workflow(name = "incident_response", triggers = [reactor("pricing_reactor", when = "...")])]`.
+A packaged Python workflow declares them at the top level of its entry module:
+`cloaca.workflow(triggers=[cloaca.reactor("pricing_reactor", when="...")])`.
+The registry reconciler writes them when it loads the package and deletes them
+when you remove the package. See
+[Subscribe a workflow to a reactor](../../embed/subscribe-workflow-to-reactor/#in-a-package).
+
 ## Filter firings with CEL
 
 A reactor usually fires much more often than you want to dispatch a workflow.
