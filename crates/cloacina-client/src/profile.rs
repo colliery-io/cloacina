@@ -51,6 +51,9 @@ struct CloacinactlConfig {
 struct Profile {
     server: String,
     api_key: String,
+    /// The tenant of the profile (CLOACINA-T-1243). Not set: `public`.
+    #[serde(default)]
+    tenant: Option<String>,
 }
 
 pub(crate) fn builder_from_profile(
@@ -87,7 +90,11 @@ pub(crate) fn builder_from_profile(
         ))
     })?;
 
-    Ok(ClientBuilder::new(&p.server).api_key(resolve_api_key_scheme(&p.api_key)?))
+    let builder = ClientBuilder::new(&p.server).api_key(resolve_api_key_scheme(&p.api_key)?);
+    Ok(match &p.tenant {
+        Some(tenant) => builder.tenant(tenant),
+        None => builder,
+    })
 }
 
 /// Resolve an api-key value that may carry a scheme prefix —
@@ -176,5 +183,28 @@ api_key = "clk_test"
         let builder = builder_from_profile(Some(dir.path()), None).unwrap();
         let client = builder.build().unwrap();
         assert_eq!(client.server(), "http://localhost:8080");
+        assert_eq!(client.tenant_segment(), "public");
+    }
+
+    /// CLOACINA-T-1243: the tenant of the profile is the tenant of the
+    /// client.
+    #[test]
+    fn profile_tenant_is_the_client_tenant() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            r#"
+[profiles.acme]
+server = "http://localhost:8080"
+api_key = "clk_test"
+tenant = "acme"
+"#,
+        )
+        .unwrap();
+        let client = builder_from_profile(Some(dir.path()), Some("acme"))
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(client.tenant_segment(), "acme");
     }
 }

@@ -70,10 +70,16 @@ impl ClientContext {
 
         let api_key = resolve_api_key_scheme(&api_key_raw)?;
 
+        // CLOACINA-T-1243: `--tenant` wins over the tenant of the profile.
+        let tenant = opts
+            .tenant
+            .clone()
+            .or_else(|| profile.and_then(|p| p.tenant.clone()));
+
         Ok(Self {
             server,
             api_key,
-            tenant: opts.tenant.clone(),
+            tenant,
             output: opts.effective_output(),
             no_color: opts.no_color,
         })
@@ -128,6 +134,7 @@ mod tests {
             Profile {
                 server: "http://from-profile".into(),
                 api_key: "profile-key".into(),
+                tenant: None,
             },
         );
         let o = opts(|o| {
@@ -150,6 +157,7 @@ mod tests {
             Profile {
                 server: "http://a".into(),
                 api_key: "k-a".into(),
+                tenant: None,
             },
         );
         config.profiles.insert(
@@ -157,11 +165,46 @@ mod tests {
             Profile {
                 server: "http://b".into(),
                 api_key: "k-b".into(),
+                tenant: None,
             },
         );
         let o = opts(|o| o.profile = Some("b".into()));
         let ctx = ClientContext::resolve(&o, &config).unwrap();
         assert_eq!(ctx.server, "http://b");
+    }
+
+    /// A config whose default profile `p1` holds the tenant `acme`.
+    fn config_with_tenant_profile() -> CloacinaConfig {
+        let mut config = CloacinaConfig {
+            default_profile: Some("p1".into()),
+            ..Default::default()
+        };
+        config.profiles.insert(
+            "p1".into(),
+            Profile {
+                server: "http://from-profile".into(),
+                api_key: "profile-key".into(),
+                tenant: Some("acme".into()),
+            },
+        );
+        config
+    }
+
+    /// CLOACINA-T-1243: without `--tenant`, the tenant of the profile is
+    /// used, so every tenant command gets it.
+    #[test]
+    fn profile_tenant_is_used_without_the_flag() {
+        let ctx = ClientContext::resolve(&opts(|_| {}), &config_with_tenant_profile()).unwrap();
+        assert_eq!(ctx.tenant.as_deref(), Some("acme"));
+        assert_eq!(ctx.tenant_segment(), "acme");
+    }
+
+    /// CLOACINA-T-1243: `--tenant` wins over the tenant of the profile.
+    #[test]
+    fn tenant_flag_wins_over_profile_tenant() {
+        let o = opts(|o| o.tenant = Some("globex".into()));
+        let ctx = ClientContext::resolve(&o, &config_with_tenant_profile()).unwrap();
+        assert_eq!(ctx.tenant.as_deref(), Some("globex"));
     }
 
     #[test]

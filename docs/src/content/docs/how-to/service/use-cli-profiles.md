@@ -21,17 +21,18 @@ rotate keys.
 
 A profile is a `[profiles.<name>]` block in `~/.cloacina/config.toml`. If you
 set `--home` (or `CLOACINA_HOME`), the file is `<home>/config.toml`. Each
-block has two necessary fields: a server URL and an API key. A profile has no
-tenant. The top-level `default_profile = "<name>"` selects the profile when
-the command line has no `--profile`.
+block has two necessary fields: a server URL and an API key. A third field,
+`tenant`, is optional. The top-level `default_profile = "<name>"` selects the
+profile when the command line has no `--profile`.
 
-The CLI finds the server and the key in this order (the highest precedence
-first):
+The CLI finds the server, the key and the tenant in this order (the highest
+precedence first):
 
-1. The `--server` and `--api-key` flags on the command line.
+1. The `--server`, `--api-key` and `--tenant` flags on the command line.
 2. The profile of `--profile <name>`.
 3. The profile of `default_profile`.
-4. If none of these gives a value, the command stops with an error.
+4. If none of these gives a server or a key, the command stops with an error.
+   If none of these gives a tenant, the tenant is `public`.
 
 The API key of a profile can use these schemes. See
 [API Key Schemes](../../../reference/cli/#api-key-schemes).
@@ -96,8 +97,8 @@ cloacinactl config profile set local http://127.0.0.1:8080 \
 cloacinactl config profile list
 ```
 
-The list shows each profile name, its server URL and its key. A `*` marks the
-default profile. The list shows `env:` and `file:` values as they are. For a
+The list shows each profile name, its server URL, its tenant (`-` for none)
+and its key. A `*` marks the default profile. The list shows `env:` and `file:` values as they are. For a
 raw key, it shows only the first 4 and the last 4 characters.
 
 ### 4. Change the default profile
@@ -184,18 +185,37 @@ The config file contains only `env:CLOACINA_API_KEY`, not the key. On a hosted
 runner, the config file (in the `$HOME` of the runner) goes away with the
 runner at the end of the job.
 
-### Select the tenant with one profile
+### Store the tenant in the profile
 
-The profile gives the server URL and the key. The `--tenant` flag of each
-command gives the tenant. Without `--tenant`, the command uses `public`:
+A tenant admin works in one tenant. Add `--tenant` to `profile set`, and the
+profile holds the tenant:
 
 ```sh
-cloacinactl --profile prod --tenant tenant_acme workflow list
-cloacinactl --profile prod --tenant tenant_globex execution list
+cloacinactl config profile set acme https://api.example.com \
+  --api-key env:CLOACINA_ACME_KEY \
+  --tenant tenant_acme \
+  --default
 ```
 
-A profile cannot hold a tenant. If you always give the same `--tenant` to one
-server, make a shell alias.
+The profile block then has `tenant = "tenant_acme"`. Each command that acts
+on a tenant uses it, also `key create`, `key list` and `key revoke`:
+
+```sh
+cloacinactl workflow list
+cloacinactl key list
+```
+
+To use a different tenant for one command, give `--tenant`. It replaces the
+tenant of the profile:
+
+```sh
+cloacinactl --tenant tenant_globex execution list
+```
+
+A profile without a tenant uses `public`, unless the command has `--tenant`.
+Keep the profile of a platform admin key without a tenant. With a tenant,
+`key create`, `key list` and `key revoke` call the routes of that tenant, not
+the global routes.
 
 ## Not in this procedure
 

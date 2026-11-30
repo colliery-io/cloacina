@@ -72,7 +72,9 @@ pub struct GlobalOpts {
     #[arg(long, global = true)]
     pub api_key: Option<String>,
 
-    /// Tenant to target (required for admin keys on tenant-scoped commands).
+    /// Tenant of the commands that act on a tenant. Replaces the tenant of
+    /// the profile; without both, `public`. With `config profile set`, the
+    /// tenant to store in the profile.
     #[arg(long, global = true)]
     pub tenant: Option<String>,
 
@@ -209,7 +211,8 @@ enum ConfigCommands {
 
 #[derive(Subcommand)]
 enum ProfileCommands {
-    /// Upsert a profile by name.
+    /// Upsert a profile by name. The global `--tenant` stores a tenant in
+    /// the profile.
     Set {
         /// Profile name.
         name: String,
@@ -328,6 +331,9 @@ async fn run() -> std::result::Result<(), CliError> {
                     &name,
                     &server,
                     &api_key,
+                    // CLOACINA-T-1243: the global `--tenant`, so the
+                    // subcommand defines no second `--tenant`.
+                    cli.globals.tenant.as_deref(),
                     default,
                 ),
                 ProfileCommands::List => commands::config::run_profile_list(&config_path),
@@ -375,6 +381,31 @@ async fn run() -> std::result::Result<(), CliError> {
         }
     })
     .map_err(CliError::from)
+}
+
+#[cfg(test)]
+mod profile_set_tests {
+    use super::*;
+
+    /// CLOACINA-T-1243: `config profile set ... --tenant <T>` parses, and
+    /// the tenant is in the global options that `run` passes on.
+    #[test]
+    fn profile_set_takes_tenant() {
+        let cli = Cli::try_parse_from([
+            "cloacinactl",
+            "config",
+            "profile",
+            "set",
+            "acme",
+            "http://192.0.2.10:8080",
+            "--api-key",
+            "env:ACME_KEY",
+            "--tenant",
+            "acme",
+        ])
+        .unwrap();
+        assert_eq!(cli.globals.tenant.as_deref(), Some("acme"));
+    }
 }
 
 #[cfg(test)]

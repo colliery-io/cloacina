@@ -123,22 +123,33 @@ default_profile = "acme-prod"
 [profiles.acme-prod]
 server = "https://cloacina.example.com"
 api_key = "env:ACME_PROD_KEY"
+tenant = "acme"
 
 [profiles.globex-prod]
 server = "https://cloacina.example.com"
 api_key = "file:/etc/cloacina/globex-prod.key"
+tenant = "globex"
 
 [profiles.admin]
 server = "https://cloacina.example.com"
 api_key = "env:CLOACINA_ADMIN_KEY"
 ```
 
-A profile has a server and an API key only. It has no tenant. Thus give
-`--tenant` to each tenant command. Without `--tenant`, the command uses the
-tenant `public`.
+To write a tenant profile with the CLI, add `--tenant`:
 
 ```bash
-cloacinactl --profile globex-prod --tenant globex workflow run nightly-etl
+cloacinactl config profile set acme-prod https://cloacina.example.com \
+  --api-key env:ACME_PROD_KEY --tenant acme
+```
+
+Each tenant command uses the tenant of the profile. `--tenant` on a command
+replaces it. A profile with no tenant, such as `admin`, uses `public` unless
+the command has `--tenant`. Keep the platform admin profile without a tenant:
+with a tenant, `key create`, `key list` and `key revoke` call the routes of
+that tenant, not the global routes.
+
+```bash
+cloacinactl --profile globex-prod workflow run nightly-etl
 
 # Or override the profile for one command:
 cloacinactl --server https://cloacina.example.com \
@@ -147,8 +158,8 @@ cloacinactl --server https://cloacina.example.com \
             workflow list
 ```
 
-The order of precedence is: the `--server` and `--api-key` flags, then the
-profile of `--profile`, then `default_profile`. See
+The order of precedence is: the `--server`, `--api-key` and `--tenant` flags,
+then the profile of `--profile`, then `default_profile`. See
 [CLI Reference](../../../reference/cli/#global-flags).
 
 ## Step 5: Upload Packages for Each Tenant
