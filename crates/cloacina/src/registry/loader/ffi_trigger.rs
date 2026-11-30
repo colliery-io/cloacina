@@ -74,6 +74,9 @@ impl FfiTriggerImpl {
             .into_iter()
             .next()
             .ok_or_else(|| format!("the library {} exposes no plugin", path.display()))?;
+        // CLOACINA-T-1209: no trigger call into a library of another interface.
+        crate::registry::plugin_interface::check_plugin_interface(plugin.info.interface_version)
+            .map_err(|e| format!("open the library {}: {e}", path.display()))?;
         let handle = Arc::new(fidius_host::PluginHandle::from_loaded(plugin));
         Ok(Self::new(
             handle,

@@ -45,13 +45,16 @@ pub fn interface_mismatch(built_for: u32, loads: u32) -> String {
 /// Refuse a library whose descriptor names another plugin interface version
 /// than this build's [`PLUGIN_INTERFACE_VERSION`].
 pub fn check_plugin_interface(library_interface: u32) -> Result<(), String> {
-    if library_interface == PLUGIN_INTERFACE_VERSION {
+    check_plugin_interface_against(library_interface, PLUGIN_INTERFACE_VERSION)
+}
+
+/// Refuse a library whose descriptor names another plugin interface version
+/// than `loads`.
+pub fn check_plugin_interface_against(library_interface: u32, loads: u32) -> Result<(), String> {
+    if library_interface == loads {
         Ok(())
     } else {
-        Err(interface_mismatch(
-            library_interface,
-            PLUGIN_INTERFACE_VERSION,
-        ))
+        Err(interface_mismatch(library_interface, loads))
     }
 }
 

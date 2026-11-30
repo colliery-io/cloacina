@@ -87,6 +87,8 @@ impl LoadedGraphPlugin {
             .into_iter()
             .next()
             .ok_or_else(|| "No plugins in library".to_string())?;
+        // CLOACINA-T-1209: no graph call into a library of another interface.
+        crate::registry::plugin_interface::check_plugin_interface(plugin.info.interface_version)?;
 
         let handle = fidius_host::PluginHandle::from_loaded(plugin);
 

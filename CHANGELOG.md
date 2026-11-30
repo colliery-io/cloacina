@@ -507,6 +507,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Every read of a Rust package library checks its plugin interface
+  version** (CLOACINA-T-1209). Before, only the task reads did: the graph,
+  trigger-less graph, reactor, trigger and constructor reads, a graph run and
+  the custom and poll trigger loads called into a library of another
+  interface. Now each refuses it with `plugin interface mismatch`, as the task
+  reads do.
+
 - **A package version superseded before it was built ends `skipped`**
   (CLOACINA-T-1173). Before, it stayed `pending` for ever: the compiler does
   not build a superseded row. Now a newer publish or an activation sets a

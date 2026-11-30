@@ -89,6 +89,8 @@ fn load_plugin_handle_from_bytes(library_data: &[u8]) -> Result<fidius_host::Plu
         .into_iter()
         .next()
         .ok_or_else(|| "library exposes no fidius plugins".to_string())?;
+    // CLOACINA-T-1209: no trigger call into a library of another interface.
+    crate::registry::plugin_interface::check_plugin_interface(plugin.info.interface_version)?;
     let handle = fidius_host::PluginHandle::from_loaded(plugin);
     // Leak the temp_dir so the file path stays valid for the lifetime
     // of the dlopen handle. The OS reclaims on process exit; for the
