@@ -232,7 +232,8 @@ enum ProfileCommands {
 
 #[derive(Subcommand)]
 enum AdminCommands {
-    /// Clean up old execution events from the database
+    /// Clean up old execution events from the database. With `--tenant`,
+    /// the events of that tenant's schema.
     CleanupEvents {
         #[arg(long, env = "DATABASE_URL")]
         database_url: Option<String>,
@@ -369,7 +370,14 @@ async fn run() -> std::result::Result<(), CliError> {
                         database_url.as_deref(),
                         &config_path,
                     )?;
-                    commands::cleanup_events::run(&db_url, &older_than, dry_run).await
+                    // CLOACINA-T-1223: the global `--tenant` names the schema.
+                    commands::cleanup_events::run(
+                        &db_url,
+                        &older_than,
+                        dry_run,
+                        cli.globals.tenant.as_deref(),
+                    )
+                    .await
                 }
             }
         }

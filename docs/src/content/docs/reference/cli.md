@@ -1004,13 +1004,20 @@ the profile to use when there is no `--profile`. See
 
 ## `admin`
 
-### `admin cleanup-events [--database-url <URL>] [--older-than <DUR>] [--dry-run]`
+### `admin cleanup-events [--database-url <URL>] [--older-than <DUR>] [--dry-run] [--tenant <NAME>]`
 
 Deletes execution event records older than the given age. The duration
 combines `d`, `h`, `m` and `s` (for example `90d`, `7d12h`, `1d2h30m45s`), in
 any case. It must be more than zero. The default is `90d`.
 
 `--dry-run` reports what the command would delete, and deletes nothing.
+
+`--tenant <NAME>` (the global flag) cleans the events of that tenant's schema
+only. The command opens the schema as the server does: with the tenant's
+server role (`<NAME>$server`), so it reaches no other schema. It needs
+PostgreSQL and the admin database URL. With no `--tenant`, or with
+`--tenant public`, the command cleans the default schema. To clean each
+tenant, run the command once for each tenant.
 
 ## `completions`
 

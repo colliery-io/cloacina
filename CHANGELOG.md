@@ -437,6 +437,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`cloacinactl admin cleanup-events --tenant <name>` cleans the events of
+  one tenant's schema** (CLOACINA-T-1223). It opens the schema with the
+  tenant's server role, as the server does. Before, the command cleaned the
+  default schema only. New: `cloacina::database::open_tenant_database`.
+
 - **A task reads its attempt number** (CLOACINA-T-1174). The executor writes
   the attempt of the task that runs into its input context under the reserved
   key `task_attempt`: 1 for the first run, 2 for the first retry. It does so in

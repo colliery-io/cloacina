@@ -651,6 +651,22 @@ mod postgres_impl {
         suffixed_role_name(schema_name, "server")
     }
 
+    /// The pool of a tenant's schema, opened as the server opens it
+    /// (CLOACINA-T-1223): the admin URL, the search path of the tenant's
+    /// schema, and `SET ROLE "<tenant>$server"` at each checkout
+    /// (CLOACINA-T-1080), so a query reaches only the tenant's tables.
+    ///
+    /// The tenant name is checked as a schema name. The pool does not migrate
+    /// the schema.
+    pub fn open_tenant_database(
+        database_url: &str,
+        tenant: &str,
+        max_size: u32,
+    ) -> Result<Database, crate::database::connection::DatabaseError> {
+        Database::try_new_with_schema(database_url, "cloacina", max_size, Some(tenant))?
+            .with_session_role(&server_role_name(tenant))
+    }
+
     /// `<schema>$<suffix>`, or, past 63 bytes, the start of the name,
     /// `$<suffix>$` and 16 hex digits of the SHA-256 of the name, 63 bytes in
     /// all (the start is 40 characters for `build`, 39 for `server`).

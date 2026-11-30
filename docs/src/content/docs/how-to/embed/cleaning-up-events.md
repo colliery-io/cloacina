@@ -74,6 +74,22 @@ If no events are older than the cutoff, the message is:
 No execution events found older than 2026-01-02 14:30:00.123456 UTC
 ```
 
+### Clean the events of one tenant
+
+On a PostgreSQL database with tenant schemas, add `--tenant` with the name of
+the tenant. The command then cleans the events of that schema only:
+
+```bash
+cloacinactl admin cleanup-events \
+  --database-url postgresql://cloacina:cloacina@localhost:5432/cloacina \
+  --tenant acme \
+  --older-than 90d \
+  --dry-run
+```
+
+Without `--tenant`, the command cleans the default schema (`public`). Run the
+command once for each tenant that you clean.
+
 ## Duration format
 
 The `--older-than` flag accepts a duration with these units:
