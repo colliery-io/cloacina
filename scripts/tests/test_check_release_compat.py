@@ -133,6 +133,14 @@ class MetricsTests(FixtureCase):
         self.assertNotIn("cloacina_commented_out_total", text)
         self.assertNotIn("cloacina_test_only_total", text)
 
+    def test_a_metric_with_no_describe_fails(self):
+        # No HELP line: `promtool check metrics` fails its lint with exit code 3.
+        text = "\n".join(changes(gate.check_code_against_catalog(self.head)))
+        self.assertIn("`cloacina_unlisted_total` is in the code (crates/demo/src/lib.rs:21) "
+                      "with no describe_counter!", text)
+        undescribed = [line for line in text.splitlines() if "with no describe" in line]
+        self.assertEqual(len(undescribed), 1, undescribed)
+
     def test_a_catalog_row_with_no_code_fails(self):
         self.write_head("crates/demo/src/lib.rs", "pub fn nothing() {}\n")
         text = "\n".join(changes(gate.check_code_against_catalog(self.head)))

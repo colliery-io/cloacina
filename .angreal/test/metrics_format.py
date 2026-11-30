@@ -31,9 +31,16 @@ def metrics_format():
     """
     import shutil
     import signal
+    import sys
     import time
     import urllib.error
     import urllib.request
+
+    # The task's lines reach the CI log only when flushed: angreal exits
+    # without flushing Python's buffer, and a failure then showed no
+    # promtool output at all.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)
 
     promtool = shutil.which("promtool")
     if not promtool:

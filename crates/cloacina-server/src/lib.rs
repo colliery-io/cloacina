@@ -758,6 +758,12 @@ pub async fn run(
          not paused cron schedules, by tenant; 0 when no schedule is due. \
          Set every second by the cron scheduler."
     );
+    metrics::describe_gauge!(
+        "cloacina_scheduler_runs_failing_readiness",
+        "Active workflow executions whose task readiness update failed on \
+         the last scheduler pass, by tenant (CLOACINA-T-1253). Such a run \
+         does not move on; the other runs of the pass do. Set on every pass."
+    );
     metrics::describe_counter!(
         "cloacina_scheduler_claim_attempts_total",
         "Total task claim attempts by the executor. outcome is `claimed` (claim succeeded), \
@@ -936,6 +942,58 @@ pub async fn run(
          result wait ended with no report (CLOACINA-T-1028). The agent kills \
          the task's worker process. Each one is an attempt that an agent did \
          not report in the task's time limit plus 30 seconds."
+    );
+    metrics::describe_counter!(
+        "cloacina_fleet_late_report_waits_total",
+        "Result waits that went on past the task's time limit plus 30 \
+         seconds because the agent still held the packet: a finished result \
+         it could not deliver yet, for example while the database was away \
+         (CLOACINA-T-1251). The wait goes on for up to 15 minutes."
+    );
+    metrics::describe_counter!(
+        "cloacina_fleet_undecodable_packets_total",
+        "Work packets that their agent could not decode and reported with \
+         POST /v1/agent/undecodable, by kind (CLOACINA-T-1058). Any value \
+         above zero means a server and an agent of different versions."
+    );
+    metrics::describe_counter!(
+        "cloacina_fleet_refused_undecodable_total",
+        "POST /v1/agent/undecodable calls that named a delivery row not \
+         addressed to the calling agent in its tenant (CLOACINA-T-1058). \
+         Nothing changes."
+    );
+    metrics::describe_counter!(
+        "cloacina_priority_held_total",
+        "Runs that started at a lower priority than the one asked for, \
+         because who asked may not set that priority, by tenant \
+         (CLOACINA-T-1045)."
+    );
+    metrics::describe_counter!(
+        "cloacina_reactor_predicate_errors_total",
+        "Reactor subscription predicates that failed to evaluate, by \
+         reactor. The subscription tries the firing again on the next tick."
+    );
+    metrics::describe_counter!(
+        "cloacina_reactor_predicate_dead_letters_total",
+        "Reactor firings given up after their subscription's predicate \
+         failed 5 times in a row, by reactor. Each one started no workflow."
+    );
+    metrics::describe_counter!(
+        "cloacina_scheduler_tasks_abandoned_total",
+        "Tasks the stale-claim sweeper marked Failed with an ABANDONED: \
+         error, because their claim went stale after the last recovery the \
+         cap allows."
+    );
+    metrics::describe_counter!(
+        "cloacina_python_import_interrupted_total",
+        "Python package imports that hung and were interrupted: the load \
+         failed and the interpreter stayed usable."
+    );
+    metrics::describe_gauge!(
+        "cloacina_python_runtime_wedged",
+        "1 when the embedded Python interpreter of the process is wedged (an \
+         import that could not be interrupted holds it), else 0. While it is \
+         1, restart the process."
     );
     metrics::describe_counter!(
         "cloacina_fleet_worker_starts_total",
