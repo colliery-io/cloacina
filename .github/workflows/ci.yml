@@ -43,6 +43,7 @@ jobs:
       examples: ${{ steps.filter.outputs.examples }}
       charts: ${{ steps.filter.outputs.charts }}
       api: ${{ steps.filter.outputs.api }}
+      flags: ${{ steps.filter.outputs.flags }}
       ui: ${{ steps.filter.outputs.ui }}
       scripts: ${{ steps.filter.outputs.scripts }}
       compiler: ${{ steps.filter.outputs.compiler }}
@@ -101,6 +102,17 @@ jobs:
               - 'docs/public/openapi.json'
               - 'clients/typescript/**'
               - 'Cargo.*'
+            # The flag reference (`angreal docs flags --check` in spec-check):
+            # the four binaries, the emitter and the generator.
+            flags:
+              - 'crates/cloacina-server/**'
+              - 'crates/cloacinactl/**'
+              - 'crates/cloacina-agent/**'
+              - 'crates/cloacina-compiler/**'
+              - 'crates/cloacina/src/flag_reference.rs'
+              - 'docs/flags/**'
+              - 'scripts/flag_reference.py'
+              - 'scripts/check_release_compat.py'
             # UI ship-readiness gate (CLOACI-I-0117 / T-0661): the SPA, the
             # SDK it consumes, or the spec the types derive from.
             ui:
@@ -287,6 +299,7 @@ jobs:
     needs: changes
     if: |
       needs.changes.outputs.api == 'true' ||
+      needs.changes.outputs.flags == 'true' ||
       needs.changes.outputs.workflows == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -315,6 +328,11 @@ jobs:
       # are generated from the server's authorization table.
       - name: Authorization table docs check
         run: angreal docs authz-table-check
+
+      # The flag reference pages and docs/flags/*.json are generated from the
+      # clap commands of the four binaries (emit-flags).
+      - name: Flag reference docs check
+        run: angreal docs flags --check
 
       # Generated-SDK drift (T-0645 / NFR-001): the committed TS types must
       # match a fresh generation from the committed spec.

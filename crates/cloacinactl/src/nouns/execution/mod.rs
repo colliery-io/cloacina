@@ -41,7 +41,6 @@ enum ExecutionVerb {
         #[arg(long)]
         status: Option<String>,
         /// Maximum number of rows to return (server-side cap: 1000).
-        /// CLOACI-T-0596 / API-10.
         #[arg(long, default_value = "50")]
         limit: u32,
         /// Offset into the result set for pagination.
@@ -50,9 +49,9 @@ enum ExecutionVerb {
     },
     /// Current state of a single execution.
     Status { id: String },
-    /// Cancel a run (CLOACINA-T-1166). Its waiting tasks never start; its
-    /// tasks on agents are told to stop. A run that has ended is left as it
-    /// is, and the answer says so (`cancelled: false`).
+    /// Cancel a run. Its waiting tasks never start; its tasks on agents are
+    /// told to stop. A run that has ended is left as it is, and the answer says
+    /// so (`cancelled: false`).
     Cancel { id: String },
     /// Event trail for an execution.
     Events {
@@ -64,10 +63,9 @@ enum ExecutionVerb {
         #[arg(long)]
         since: Option<String>,
     },
-    /// The end of what each attempt of a task wrote on stdout and stderr
-    /// (CLOACINA-T-1091). Kept for tasks that ran in an agent's worker
-    /// process. In the table format the text is printed as it is, under one
-    /// header line per attempt.
+    /// The end of what each attempt of a task wrote on stdout and stderr. Kept
+    /// for tasks that ran in an agent's worker process. In the table format the
+    /// text is printed as it is, under one header line per attempt.
     Output {
         /// The execution.
         id: String,

@@ -23,13 +23,13 @@ The base is the last `v*` tag that the head can reach (`git describe --tags --ab
 | Metrics | `docs/src/content/docs/reference/metrics-catalog.md` | a metric removed or renamed; a label removed; a kind changed | |
 | Version constants | `plugin_interface(version = …)`, `AGENT_PROTOCOL_VERSION`, `DELIVERY_PROTOCOL_VERSION`, `PACKAGE_DESCRIPTION_VERSION`, the `*_INTERFACE_VERSION` constants of `crates/cloacina-constructor-contract` | a number changed | |
 | Migrations | `crates/cloacina/src/database/migrations/{postgres,sqlite}/` | a folder added (an upgrade note) | |
-| Server flags | `crates/cloacina-server/src/main.rs` and the server code | a flag removed or renamed; its environment variable removed or renamed; an environment variable the code no longer names | a default changed |
+| Server flags | `docs/flags/cloacina-server.json` (the output of `cloacina-server emit-flags`) and the server code. For a release that has no such file, the gate reads `crates/cloacina-server/src/main.rs` and compares a default only when the code writes it as a literal | a flag removed or renamed; its environment variable removed or renamed; an environment variable the code no longer names | a default changed |
 
 Some checks read the head only. They fail, and you cannot mark them:
 
 - A metric name or label in the code that is not in the metrics catalog, or a catalog row that no code registers or records. The code is every `.rs` file under `crates/`, except the `tests` and `benches` folders, the `tests.rs` files, and each file from its first `#[cfg(test)]` module on. A metric name must be a string literal or a `const` of the same file.
 - A released migration folder that is removed, renamed, or has a changed `up.sql`.
-- A [server flags page](../../reference/server-flags/) that is different from the server command. To write the page again, run `python3 scripts/check_release_compat.py flags --write`. To check it only, use `flags --check`.
+- A flag page ([server](../../reference/server-flags/), [cloacinactl](../../reference/cloacinactl-flags/), [agent](../../reference/agent-flags/), [compiler](../../reference/compiler-flags/)) that is different from its file in `docs/flags/`. To write the pages again from those files, run `python3 scripts/check_release_compat.py flags --write`. To check them only, use `flags --check`. After a change to a command, run `angreal docs flags`: it builds the four binaries, writes `docs/flags/` again, then the pages. CI runs `angreal docs flags --check`, which compares the files with the code.
 - A changelog with no `## [Unreleased]` section.
 
 ## Mark an intended break

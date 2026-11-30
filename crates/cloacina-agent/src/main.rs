@@ -92,7 +92,7 @@ fn keys_to_mint(requested: usize) -> usize {
 #[derive(Parser, Debug)]
 #[command(
     name = "cloacina-agent",
-    about = "DB-less execution agent for the Cloacina fleet (CLOACI-I-0114).",
+    about = "DB-less execution agent for the Cloacina fleet.",
     version
 )]
 struct Args {
@@ -100,14 +100,14 @@ struct Args {
     #[arg(long, env = "CLOACINA_SERVER")]
     server: String,
     /// A PEM file of CA certificates to trust for an `https://` server, in
-    /// addition to the system roots: for a mesh or gateway whose certificate
-    /// a private CA signs (CLOACINA-T-1069). A file that cannot be read or
-    /// holds no certificate stops the agent at start.
+    /// addition to the system roots: for a mesh or gateway whose certificate a
+    /// private CA signs. A file that cannot be read or holds no certificate
+    /// stops the agent at start.
     #[arg(long, env = "CLOACINA_AGENT_CA_FILE")]
     ca_file: Option<std::path::PathBuf>,
     /// API key used for both REST and the WS ticket mint. Give it here, in
     /// `CLOACINA_API_KEY`, or in a file with `--api-key-file`. The agent takes
-    /// the variable out of its environment at start (CLOACINA-T-1033).
+    /// the variable out of its environment at start.
     #[arg(long, env = API_KEY_ENV, default_value = "", hide_default_value = true)]
     api_key: String,
     /// File that holds the API key (surrounding whitespace is ignored). Use it
@@ -115,16 +115,15 @@ struct Args {
     #[arg(long, env = "CLOACINA_API_KEY_FILE")]
     api_key_file: Option<std::path::PathBuf>,
     /// Optional caller-chosen agent id; server assigns one if omitted. The
-    /// Kubernetes actuator sets it to the pod's name (CLOACINA-T-1145).
+    /// Kubernetes actuator sets it to the pod's name.
     #[arg(long, env = "CLOACINA_AGENT_ID")]
     agent_id: Option<String>,
     /// Max concurrent work packets this agent will accept.
     #[arg(long, env = "CLOACINA_AGENT_MAX_CONCURRENCY", default_value_t = 4)]
     max_concurrency: u32,
-    /// On SIGTERM, how long the agent lets the work it runs finish before
-    /// it hands the rest back to the server and exits (CLOACINA-T-1029). It
-    /// takes no new work from the signal on. Keep it under the pod's
-    /// termination grace period.
+    /// On SIGTERM, how long the agent lets the work it runs finish before it
+    /// hands the rest back to the server and exits. It takes no new work from
+    /// the signal on. Keep it under the pod's termination grace period.
     #[arg(long, env = "CLOACINA_AGENT_DRAIN_SECONDS", default_value_t = drain::DEFAULT_DRAIN_SECONDS)]
     drain_seconds: u64,
     /// Free-form capability tags advertised at registration.
@@ -151,8 +150,7 @@ struct Args {
     #[arg(long, env = "CLOACINA_AGENT_MEMORY")]
     memory: Option<String>,
     /// The agent's own share of its memory, a Kubernetes quantity, or `0`.
-    /// Taken off `--memory` before the rest is offered to tasks
-    /// (CLOACINA-T-1028).
+    /// Taken off `--memory` before the rest is offered to tasks.
     #[arg(
         long,
         env = "CLOACINA_AGENT_RESERVED_MEMORY",
@@ -168,10 +166,10 @@ struct Args {
         default_value_t = worker::DEFAULT_ADDRESS_SPACE_FACTOR
     )]
     task_address_space_factor: u64,
-    /// The most idle warm workers the agent keeps (CLOACINA-T-1126): worker
-    /// processes that keep a package version loaded for the next job of the
-    /// same package version, tenant and memory limit. Default: the value of
-    /// `--max-concurrency`. `0`: none; each job gets a new worker.
+    /// The most idle warm workers the agent keeps: worker processes that keep a
+    /// package version loaded for the next job of the same package version,
+    /// tenant and memory limit. Default: the value of `--max-concurrency`. `0`:
+    /// none; each job gets a new worker.
     #[arg(long, env = "CLOACINA_AGENT_WARM_WORKERS")]
     warm_workers: Option<usize>,
     /// Seconds a warm worker may stay idle before the agent ends it.
@@ -198,10 +196,10 @@ struct Args {
         default_value_t = worker::DEFAULT_WARM_MAX_MEMORY_PERCENT
     )]
     warm_worker_max_memory_percent: u64,
-    /// Replace the exact values of a task's own secrets by `***` in the
-    /// output the agent logs and sends with the result (CLOACINA-T-1091).
-    /// Only exact values: an encoded, cut or joined value, a secret the task
-    /// fetched itself, and context values are not found. Default `true`.
+    /// Replace the exact values of a task's own secrets by `***` in the output
+    /// the agent logs and sends with the result. Only exact values: an encoded,
+    /// cut or joined value, a secret the task fetched itself, and context
+    /// values are not found. Default `true`.
     #[arg(
         long,
         env = "CLOACINA_AGENT_TASK_OUTPUT_MASKING",
@@ -210,7 +208,8 @@ struct Args {
     )]
     task_output_masking: bool,
     /// Override the host target triple the agent advertises (rarely needed —
-    /// useful for testing the OQ-6 fail-closed path on a homogeneous host).
+    /// useful for testing the fail-closed target-triple check on a homogeneous
+    /// host).
     #[arg(long)]
     target_triple_override: Option<String>,
     /// Directory used to cache fetched artifacts by digest. Defaults to
@@ -218,10 +217,10 @@ struct Args {
     /// packets to skip the REST fetch on cache hit.
     #[arg(long, env = "CLOACINA_AGENT_CACHE_DIR")]
     cache_dir: Option<std::path::PathBuf>,
-    /// The largest size, in bytes, that a package archive may unpack to.
-    /// The agent refuses to
-    /// load a package or a provider archive that unpacks to more. Default: 524288000 (500 MiB). The limits of 10,000 entries and
-    /// of 10 times the archive size stay. CLOACINA-T-1048.
+    /// The largest size, in bytes, that a package archive may unpack to. The
+    /// agent refuses to load a package or a provider archive that unpacks to
+    /// more. Default: 524288000 (500 MiB). The limits of 10,000 entries and of
+    /// 10 times the archive size stay.
     #[arg(
         long,
         env = "CLOACINA_MAX_UNPACKED_BYTES",
@@ -230,7 +229,7 @@ struct Args {
     max_unpacked_bytes: u64,
     /// Format of the agent's log lines on stdout: `text`, or `json` (one JSON
     /// object per line, for a log stack). In `json`, a line written while a
-    /// task runs has the task's ids under `span` (CLOACINA-T-1024).
+    /// task runs has the task's ids under `span`.
     #[arg(long, env = "CLOACINA_AGENT_LOG_FORMAT", default_value_t)]
     log_format: cloacina::task_logs::LogFormat,
 }
@@ -302,6 +301,17 @@ fn main() -> Result<()> {
     #[cfg(unix)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(worker::WORKER_ARG)) {
         worker::worker_main();
+    }
+
+    // `cloacina-agent emit-flags`: print the flag reference as JSON and exit.
+    // Checked before the arguments are parsed: it needs no server URL. `angreal
+    // docs flags` writes the reference pages of the docs from it.
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(cloacina::flag_reference::EMIT_FLAGS))
+    {
+        use clap::CommandFactory as _;
+        cloacina::flag_reference::print_flag_reference(&Args::command());
+        return Ok(());
     }
 
     // First: the agent's workers run as the agent's user, so the agent turns
