@@ -105,9 +105,10 @@ the later call replaces the earlier one. The watermark does not change.
 
 A packaged Rust workflow declares its subscriptions in its `triggers`:
 `#[workflow(name = "incident_response", triggers = [reactor("pricing_reactor", when = "...")])]`.
+A packaged Python workflow declares them at the top level of its entry module:
+`cloaca.workflow(triggers=[cloaca.reactor("pricing_reactor", when="...")])`.
 The registry reconciler writes them when it loads the package and deletes them
-when you remove the package. A Python package has no form for this declaration
-yet. See
+when you remove the package. See
 [Subscribe a workflow to a reactor](../../embed/subscribe-workflow-to-reactor/#in-a-package).
 
 ## Filter firings with CEL

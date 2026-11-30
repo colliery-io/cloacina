@@ -108,7 +108,21 @@ pub mod price_signal_processing {
 
 `when` is optional. Without it, each firing starts the workflow. The `triggers` list can also name triggers, as strings: `triggers = ["nightly", reactor("pricing_reactor")]`.
 
-A Python package has no form for this declaration yet.
+In a Python package, call `cloaca.workflow` at the top level of the entry module. Give the name of the reactor to `cloaca.reactor` as its one positional argument:
+
+```python
+import cloaca
+
+@cloaca.task(id="process_signal")
+def process_signal(context):
+    return context
+
+cloaca.workflow(triggers=[
+    cloaca.reactor("pricing_reactor", when="payload.quote.price > 100"),
+])
+```
+
+With a positional name, `cloaca.reactor` gives a subscription. With keyword arguments only, `@cloaca.reactor(name=..., accumulators=[...])` declares a reactor, as before. The `triggers` list of `cloaca.workflow` takes subscriptions only: a Python trigger names its workflow with `@cloaca.trigger(on=...)`. A reactor that the module lists twice fails the load. A module that declares subscriptions and has no `@cloaca.task` fails the load.
 
 The registry reconciler of the server (or of `cloacinactl daemon`) writes the subscriptions when it loads the package, in the tenant of the package:
 

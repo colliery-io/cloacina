@@ -32,6 +32,11 @@
 //!
 //! The class is then referenced by the (forthcoming) `reactor=ReactorClass`
 //! kwarg on `ComputationGraphBuilder` and by `@cloaca.task(invokes=...)`.
+//!
+//! With the reactor name as its one positional argument,
+//! `cloaca.reactor("risk_signals", when="...")` is a subscription of a
+//! packaged workflow to the reactor instead, for
+//! `cloaca.workflow(triggers=[...])` (CLOACINA-T-1224).
 
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -47,14 +52,116 @@ use crate::runtime_scope::current_runtime;
 // reconciler can call it directly without crossing the FFI boundary.
 pub use cloacina::computation_graph::packaging_bridge::dispatch_runtime_reactors_into_scheduler;
 
+/// A subscription of a packaged workflow to a reactor (CLOACINA-T-1224):
+/// `cloaca.reactor("pricing", when="payload.price > 100")`, listed in
+/// `cloaca.workflow(triggers=[...])`. Each fire of the reactor starts the
+/// workflow when the CEL condition `when` holds (no condition: every fire).
+#[pyclass(name = "ReactorSubscription", frozen, from_py_object)]
+#[derive(Clone)]
+pub struct PyReactorSubscription {
+    pub(crate) decl: cloacina_workflow_plugin::ReactorSubscriptionDecl,
+}
+
+#[pymethods]
+impl PyReactorSubscription {
+    /// The name of the reactor.
+    #[getter]
+    fn reactor(&self) -> String {
+        self.decl.reactor.clone()
+    }
+
+    /// The CEL condition, or `None`.
+    #[getter]
+    fn when(&self) -> Option<String> {
+        self.decl.when.clone()
+    }
+
+    fn __repr__(&self) -> String {
+        match &self.decl.when {
+            Some(when) => format!("reactor({:?}, when={:?})", self.decl.reactor, when),
+            None => format!("reactor({:?})", self.decl.reactor),
+        }
+    }
+}
+
+/// `cloaca.reactor` has two forms (CLOACINA-T-1224):
+///
+/// - `cloaca.reactor("pricing", when="...")`, with the name as the one
+///   positional argument, gives a [`PyReactorSubscription`] for
+///   `cloaca.workflow(triggers=[...])`. `when` is optional.
+/// - `@cloaca.reactor(name=..., accumulators=[...], mode="when_any"|"when_all")`,
+///   keywords only, gives the class decorator of [`reactor_decorator`].
+#[pyfunction]
+#[pyo3(name = "reactor", signature = (*args, name = None, accumulators = None, mode = None, when = None))]
+pub fn reactor(
+    py: Python<'_>,
+    args: &Bound<'_, PyTuple>,
+    name: Option<String>,
+    accumulators: Option<Vec<String>>,
+    mode: Option<String>,
+    when: Option<String>,
+) -> PyResult<Py<PyAny>> {
+    match args.len() {
+        0 => {
+            if when.is_some() {
+                return Err(PyTypeError::new_err(
+                    "cloaca.reactor: 'when' belongs to a subscription: cloaca.reactor(\"name\", when=\"...\")",
+                ));
+            }
+            let name = name.ok_or_else(|| {
+                PyTypeError::new_err(
+                    "cloaca.reactor needs a reactor name: cloaca.reactor(\"name\") for a \
+                     subscription, or @cloaca.reactor(name=..., accumulators=[...]) for a reactor",
+                )
+            })?;
+            let accumulators = accumulators.ok_or_else(|| {
+                PyTypeError::new_err("@cloaca.reactor: 'accumulators' is required")
+            })?;
+            reactor_decorator(
+                py,
+                name,
+                accumulators,
+                mode.unwrap_or_else(|| "when_any".to_string()),
+            )
+        }
+        1 => {
+            if name.is_some() || accumulators.is_some() || mode.is_some() {
+                return Err(PyTypeError::new_err(
+                    "cloaca.reactor(\"name\") is a subscription and takes only 'when'; \
+                     declare a reactor with @cloaca.reactor(name=..., accumulators=[...])",
+                ));
+            }
+            let reactor = args.get_item(0)?.extract::<String>().map_err(|_| {
+                PyTypeError::new_err("cloaca.reactor: the reactor name must be a string")
+            })?;
+            if reactor.trim().is_empty() {
+                return Err(PyValueError::new_err(
+                    "cloaca.reactor: the reactor name cannot be empty",
+                ));
+            }
+            if when.as_deref().is_some_and(|w| w.trim().is_empty()) {
+                return Err(PyValueError::new_err(format!(
+                    "cloaca.reactor(\"{reactor}\"): 'when' cannot be empty; leave it out to start \
+                     the workflow on every fire"
+                )));
+            }
+            let subscription = PyReactorSubscription {
+                decl: cloacina_workflow_plugin::ReactorSubscriptionDecl { reactor, when },
+            };
+            Ok(Py::new(py, subscription)?.into_any())
+        }
+        _ => Err(PyTypeError::new_err(
+            "cloaca.reactor takes one positional argument, the reactor name",
+        )),
+    }
+}
+
 /// `@cloaca.reactor(name=..., accumulators=[...], mode="when_any"|"when_all")`.
 ///
 /// Returns a decorator that, when applied to a class, validates the inputs,
 /// sets `NAME`/`ACCUMULATORS`/`REACTION_MODE` on the class, and registers a
 /// `ReactorRegistration` into the active scoped Runtime.
-#[pyfunction]
-#[pyo3(name = "reactor", signature = (*, name, accumulators, mode = "when_any".to_string()))]
-pub fn reactor(
+fn reactor_decorator(
     py: Python<'_>,
     name: String,
     accumulators: Vec<String>,
@@ -291,6 +398,72 @@ mod tests {
             kwargs.set_item("mode", "when_sometimes").unwrap();
             let err = cloaca_reactor.call((), Some(&kwargs)).unwrap_err();
             assert!(err.to_string().contains("unknown mode"));
+        });
+    }
+
+    /// CLOACINA-T-1224: a positional name gives a subscription; it
+    /// registers no reactor.
+    #[test]
+    fn reactor_with_a_positional_name_gives_a_subscription() {
+        Python::initialize();
+        Python::attach(|py| {
+            let rt = Arc::new(cloacina::Runtime::empty());
+            let _scope = ScopedRuntime::new(rt.clone()).unwrap();
+            let cloaca_reactor = wrap_pyfunction!(reactor, py).unwrap();
+
+            let kwargs = pyo3::types::PyDict::new(py);
+            kwargs.set_item("when", "payload.price > 100").unwrap();
+            let sub = cloaca_reactor
+                .call(("pricing",), Some(&kwargs))
+                .unwrap()
+                .cast_into::<PyReactorSubscription>()
+                .unwrap();
+            assert_eq!(sub.get().decl.reactor, "pricing");
+            assert_eq!(sub.get().decl.when.as_deref(), Some("payload.price > 100"));
+            assert_eq!(
+                sub.repr().unwrap().to_string(),
+                "reactor(\"pricing\", when=\"payload.price > 100\")"
+            );
+
+            let plain = cloaca_reactor
+                .call1(("pricing",))
+                .unwrap()
+                .cast_into::<PyReactorSubscription>()
+                .unwrap();
+            assert!(plain.get().decl.when.is_none());
+            assert!(rt.reactor_names().is_empty());
+        });
+    }
+
+    /// CLOACINA-T-1224: the two forms do not mix.
+    #[test]
+    fn reactor_forms_do_not_mix() {
+        Python::initialize();
+        Python::attach(|py| {
+            let rt = Arc::new(cloacina::Runtime::empty());
+            let _scope = ScopedRuntime::new(rt).unwrap();
+            let cloaca_reactor = wrap_pyfunction!(reactor, py).unwrap();
+
+            let with_accs = pyo3::types::PyDict::new(py);
+            with_accs.set_item("accumulators", vec!["a"]).unwrap();
+            let err = cloaca_reactor
+                .call(("pricing",), Some(&with_accs))
+                .unwrap_err();
+            assert!(err.is_instance_of::<PyTypeError>(py), "{err}");
+
+            let keyword_when = pyo3::types::PyDict::new(py);
+            keyword_when.set_item("name", "rx").unwrap();
+            keyword_when.set_item("accumulators", vec!["a"]).unwrap();
+            keyword_when.set_item("when", "true").unwrap();
+            let err = cloaca_reactor.call((), Some(&keyword_when)).unwrap_err();
+            assert!(err.is_instance_of::<PyTypeError>(py), "{err}");
+
+            assert!(cloaca_reactor.call0().is_err());
+            assert!(cloaca_reactor.call1(("a", "b")).is_err());
+            assert!(cloaca_reactor.call1(("",)).is_err());
+            let empty_when = pyo3::types::PyDict::new(py);
+            empty_when.set_item("when", " ").unwrap();
+            assert!(cloaca_reactor.call(("rx",), Some(&empty_when)).is_err());
         });
     }
 

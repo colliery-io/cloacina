@@ -632,3 +632,121 @@ pub fn boundary_schema(
 ) -> PyBoundarySchemaDecorator {
     PyBoundarySchemaDecorator
 }
+
+/// The reactor subscriptions that `cloaca.workflow(triggers=[...])` calls
+/// declared since the loader last drained the list (CLOACINA-T-1224).
+static WORKFLOW_REACTOR_SUBSCRIPTIONS: parking_lot::Mutex<
+    Vec<cloacina_workflow_plugin::ReactorSubscriptionDecl>,
+> = parking_lot::Mutex::new(Vec::new());
+
+/// Take the reactor subscriptions declared since the last call. The Python
+/// loader calls it before the import of a package (to drop leftovers) and
+/// after it. A reactor named twice is an error that names it.
+pub fn drain_workflow_reactor_subscriptions()
+-> Result<Vec<cloacina_workflow_plugin::ReactorSubscriptionDecl>, String> {
+    let declared = std::mem::take(&mut *WORKFLOW_REACTOR_SUBSCRIPTIONS.lock());
+    let mut seen = std::collections::HashSet::new();
+    for decl in &declared {
+        if !seen.insert(decl.reactor.as_str()) {
+            return Err(format!(
+                "cloaca.workflow: reactor '{}' is listed more than once in the module's triggers",
+                decl.reactor
+            ));
+        }
+    }
+    Ok(declared)
+}
+
+/// `cloaca.workflow(triggers=[cloaca.reactor("pricing", when="...")])`, at
+/// module level in a packaged workflow: the reactors the package's workflow
+/// subscribes to (CLOACINA-T-1224), the Python form of Rust's
+/// `#[workflow(triggers = [reactor("pricing", when = "...")])]`.
+///
+/// The loader takes the list after the import and puts it on the workflow;
+/// the reconciler writes a subscription row for each reactor when it loads
+/// the package. The CEL condition is checked then, not here. A Python
+/// trigger names its workflow itself (`@cloaca.trigger(on=...)`), so the list
+/// takes subscriptions only.
+#[pyfunction]
+#[pyo3(name = "workflow", signature = (*, triggers))]
+pub fn workflow_declaration(triggers: Vec<Bound<'_, PyAny>>) -> PyResult<()> {
+    let mut declared = Vec::with_capacity(triggers.len());
+    for entry in &triggers {
+        let subscription = entry
+            .cast::<crate::reactor::PyReactorSubscription>()
+            .map_err(|_| {
+                pyo3::exceptions::PyTypeError::new_err(
+                    "cloaca.workflow(triggers=[...]) takes subscriptions, \
+                     cloaca.reactor(\"name\", when=\"...\"); a Python trigger names its \
+                     workflow with @cloaca.trigger(on=...)",
+                )
+            })?;
+        let decl = subscription.get().decl.clone();
+        if declared
+            .iter()
+            .any(|d: &cloacina_workflow_plugin::ReactorSubscriptionDecl| d.reactor == decl.reactor)
+        {
+            return Err(PyValueError::new_err(format!(
+                "cloaca.workflow: reactor '{}' is listed more than once",
+                decl.reactor
+            )));
+        }
+        declared.push(decl);
+    }
+    WORKFLOW_REACTOR_SUBSCRIPTIONS.lock().extend(declared);
+    Ok(())
+}
+
+#[cfg(test)]
+mod declaration_tests {
+    use super::*;
+
+    /// CLOACINA-T-1224: `cloaca.workflow(triggers=[...])` keeps the
+    /// subscriptions until the drain; a reactor twice is refused.
+    #[test]
+    #[serial_test::serial(python_import)]
+    fn workflow_declaration_keeps_subscriptions_until_drained() {
+        Python::initialize();
+        Python::attach(|py| {
+            drain_workflow_reactor_subscriptions().unwrap();
+            let reactor = wrap_pyfunction!(crate::reactor::reactor, py).unwrap();
+            let workflow = wrap_pyfunction!(workflow_declaration, py).unwrap();
+            let kwargs = pyo3::types::PyDict::new(py);
+            kwargs.set_item("when", "payload.price > 100").unwrap();
+            let pricing = reactor.call(("pricing",), Some(&kwargs)).unwrap();
+            let orders = reactor.call1(("orders",)).unwrap();
+
+            let triggers = pyo3::types::PyDict::new(py);
+            triggers
+                .set_item("triggers", vec![pricing.clone(), orders])
+                .unwrap();
+            workflow.call((), Some(&triggers)).unwrap();
+            let drained = drain_workflow_reactor_subscriptions().unwrap();
+            assert_eq!(drained.len(), 2);
+            assert_eq!(drained[0].reactor, "pricing");
+            assert_eq!(drained[0].when.as_deref(), Some("payload.price > 100"));
+            assert_eq!(drained[1].reactor, "orders");
+            assert!(drained[1].when.is_none());
+            assert!(drain_workflow_reactor_subscriptions().unwrap().is_empty());
+
+            // A reactor twice in one call, and a string, are refused.
+            let twice = pyo3::types::PyDict::new(py);
+            twice
+                .set_item("triggers", vec![pricing.clone(), pricing.clone()])
+                .unwrap();
+            assert!(workflow.call((), Some(&twice)).is_err());
+            let names = pyo3::types::PyDict::new(py);
+            names.set_item("triggers", vec!["nightly"]).unwrap();
+            let err = workflow.call((), Some(&names)).unwrap_err();
+            assert!(err.is_instance_of::<pyo3::exceptions::PyTypeError>(py));
+
+            // Twice over two calls: the drain refuses it.
+            let once = pyo3::types::PyDict::new(py);
+            once.set_item("triggers", vec![pricing.clone()]).unwrap();
+            workflow.call((), Some(&once)).unwrap();
+            workflow.call((), Some(&once)).unwrap();
+            assert!(drain_workflow_reactor_subscriptions().is_err());
+            assert!(drain_workflow_reactor_subscriptions().unwrap().is_empty());
+        });
+    }
+}

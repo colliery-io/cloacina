@@ -457,6 +457,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its watermark. Migration 108 adds `source` (`package` or `api`) to
   `reactor_trigger_subscriptions`: the reconciler never changes or deletes an
   `api` row, and `subscribe_workflow_to_reactor` makes its row an `api` row.
+  A Python package declares them at the top level of its entry module with
+  `cloaca.workflow(triggers=[cloaca.reactor("pricing", when="...")])`:
+  `cloaca.reactor` with the reactor name as its one positional argument gives
+  a subscription; the keyword form `@cloaca.reactor(name=..., accumulators=[...])`
+  still declares a reactor.
 - **A task reads its attempt number** (CLOACINA-T-1174). The executor writes
   the attempt of the task that runs into its input context under the reserved
   key `task_attempt`: 1 for the first run, 2 for the first retry. It does so in
