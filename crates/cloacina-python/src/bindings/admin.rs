@@ -32,7 +32,9 @@ pub struct PyTenantConfig {
 
 #[pymethods]
 impl PyTenantConfig {
+    /// `password=None` (the default) lets `create_tenant` generate one.
     #[new]
+    #[pyo3(signature = (schema_name, username, password = None))]
     pub fn new(schema_name: String, username: String, password: Option<String>) -> Self {
         Self {
             inner: TenantConfig {
@@ -229,6 +231,18 @@ mod tests {
     fn test_tenant_config_default_password() {
         let config = PyTenantConfig::new("schema".to_string(), "user".to_string(), None);
         assert_eq!(config.password(), "");
+    }
+
+    /// CLOACINA-T-1219: Python can build a `TenantConfig` without a password.
+    #[test]
+    fn test_tenant_config_password_defaults_from_python() {
+        Python::initialize();
+        Python::attach(|py| {
+            let class = py.get_type::<PyTenantConfig>();
+            let config = class.call1(("schema", "user")).unwrap();
+            let password: String = config.getattr("password").unwrap().extract().unwrap();
+            assert_eq!(password, "");
+        });
     }
 
     #[test]

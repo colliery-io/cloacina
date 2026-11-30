@@ -187,8 +187,8 @@ schedule_id = runner.register_cron_workflow(
 )
 
 # List the enabled schedules (list[dict]).
-# Give all three arguments: enabled_only, limit, offset. None is accepted.
-schedules = runner.list_cron_schedules(True, None, None)
+# The arguments enabled_only, limit and offset are optional.
+schedules = runner.list_cron_schedules(enabled_only=True)
 
 # Enable, disable, update, delete
 runner.set_cron_schedule_enabled(schedule_id, False)
@@ -201,7 +201,7 @@ runner.delete_cron_schedule(schedule_id)
 Each schedule dict has these keys: `id`, `workflow_name`, `cron_expression`,
 `timezone`, `enabled`, `catchup_policy`, `max_active_runs`, `next_run_at`,
 `last_run_at`, `created_at`, `updated_at`.
-To read the execution history, call `get_cron_execution_history(schedule_id, limit, offset)`.
+To read the execution history, call `get_cron_execution_history(schedule_id, limit=None, offset=None)`.
 To read the statistics, call `get_cron_execution_stats(since)` with an RFC 3339 time.
 The [DefaultRunner](../runner/) reference gives all the cron, trigger and reactor subscription methods.
 
@@ -223,7 +223,6 @@ import cloaca
 config = cloaca.TenantConfig(
     schema_name="tenant_acme",
     username="acme_user",
-    password=None,
 )
 
 # Explicit password
@@ -238,7 +237,7 @@ config = cloaca.TenantConfig(
 |-----------|------|---------|
 | `schema_name` | str | The PostgreSQL schema of the tenant |
 | `username` | str | The database role that `create_tenant` makes for the tenant |
-| `password` | str or None | The password of the tenant. You must give this argument. `None` or `""` tells `create_tenant` to generate a password |
+| `password` | str or None | The password of the tenant. The default is `None`. `None` or `""` tells `create_tenant` to generate a password |
 
 You can read the properties `schema_name`, `username` and `password`, but you cannot change them.
 
