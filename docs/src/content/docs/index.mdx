@@ -7,32 +7,16 @@ import { LinkButton } from '@astrojs/starlight/components';
 
 **One workflow orchestration engine, two ways to run it.** Cloacina runs durable workflows that a database keeps, with retries and recovery. It also runs computation graphs in your process, from events. It is for **Rust** and **Python**. It needs only a database: Postgres or SQLite. It needs no broker, no queue and no coordinator.
 
-Select the way that agrees with how it must live in your system. The two ways have the same support.
-
 ## Embed the library
 
-Add `cloacina` (Rust) or `cloaca` (Python) as a dependency. The engine then runs **in your application**, against a database that you already operate. You do not start a separate service. This is a permanent way to run Cloacina in production.
+Add `cloacina` (Rust 1.99 or later) or `cloaca` (Python) as a dependency. The engine then runs **in your application**, against a database that you already operate. This is a permanent way to run Cloacina in production.
 
-<LinkButton href="embed/">Embed the library →</LinkButton>
-
+<LinkButton href="tutorials/embed/">Embed the library →</LinkButton>
 
 ## Run the service
 
-Operate `cloacina-server` as a **multi-tenant server**. It has an HTTP and WebSocket API, a web UI, one database schema for each tenant, and horizontal scale. You send workflows to it as `.cloacina` packages.
+Operate `cloacina-server` as a **multi-tenant server**, with an HTTP and WebSocket API and a web UI. You send workflows to it as `.cloacina` packages.
 
-<LinkButton href="service/">Run the service →</LinkButton>
+<LinkButton href="tutorials/service/">Run the service →</LinkButton>
 
-
-## New here?
-
-- **[What is Cloacina?](explanation/what-is-cloacina/)**: the engine, the two ways, and the embedded-first principle.
-- **[Is Cloacina for you?](explanation/what-is-cloacina/#where-cloacina-fits)**: where it fits, where it does not fit, and which way to select.
-- **[Engine & Primitives](engine/)**: the core objects (workflows, computation graphs and more), described one time for the two languages.
-- **[Reference](reference/)**: the APIs, the CLI, HTTP and WebSocket, and the configuration.
-
-## The two primitives
-
-- **[Workflows](explanation/primitives/workflows/workflow/)**: durable directed acyclic graphs (DAGs) that a database keeps. The scheduler schedules each task. Use them for work that must continue after a restart and recover from a failure.
-- **[Computation Graphs](explanation/primitives/computation-graphs/computation-graph/)**: DAGs that run in your process, from events. The unit is the full traversal. Use them for fast processing of a stream.
-
-You can use the two together, and each runs in the two ways.
+New here? Read [What is Cloacina?](explanation/what-is-cloacina/) and [Installing cloacinactl](how-to/install/).

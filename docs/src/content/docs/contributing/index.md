@@ -11,7 +11,7 @@ This section tells you how to contribute to Cloacina.
 
 ## Before you start
 
-If your change is more than a small fix, open a GitHub issue first. Tell the maintainers what you plan to do. They can then give feedback before you write code, and two people do not do the same work.
+If your change is more than a small fix, open a GitHub issue first, and tell the maintainers what you plan to do.
 
 ## Development tools
 
@@ -25,12 +25,10 @@ To see all the tasks, run `angreal tree`.
 
 ## Make your change
 
-1. Fork the repository.
-2. Make a branch for your change.
-3. Make your change.
-4. Write or update the tests. A `cloacina-server` test that makes a tenant, a build role or a server role on Postgres holds a `Cleanup` (`crates/cloacina-server/src/tests/role_cleanup.rs`) and gives it each name. Postgres roles belong to the whole cluster: when you drop a scratch database, its roles stay. The guard drops them at the end of the test, also when the test fails. To run the server's lib tests on a scratch database, build them with `CLOACINA_SERVER_TEST_DATABASE_URL` set to its URL.
-5. Make sure that all the tests pass.
-6. Update the documentation.
+1. Make a branch for your change.
+2. Write or update the tests. A `cloacina-server` test that makes Postgres roles must drop them with a `Cleanup` (`crates/cloacina-server/src/tests/role_cleanup.rs`).
+3. Make sure that all the tests pass.
+4. Update the documentation.
 
 Follow the code style and the patterns that the code has now. Write comments and API documentation for the code that you add.
 

@@ -46,7 +46,22 @@ The record. A line is written to the disturbance record before each action
 (an open window) and a line with the same id after it (its end and the time
 by which the system must be well again). The checker takes the last line of
 an id. A second file, the run's log, holds every check, command, refusal and
-skip, with its time and target.
+skip, with its time and target. A line of the record holds `id`, `kind`,
+`target` and `start` (necessary); a line with no `end` is a window still
+open; after `settle_until` the window excuses nothing. The other fields
+(`tenant`, `pod`, `mode`, `outcome`) are for the rules of a chapter. If a
+`kill_agent` finds no agent with work in flight in `AGENT_WAIT_SECONDS`, it
+is skipped, and the log says why.
+
+Stop and recovery. `--disturb-stop` writes a stop file that the runner reads
+between steps; the runner ends the disturbance in hand, scales Postgres back
+or the server back to its replica count, closes the record and exits. Ctrl-C
+does the same. A runner that starts closes and restores each window an
+earlier runner left open. A lock file keeps one disturbance at a time across
+processes (the schedule and a scenario); another one is a skip with a line
+in the log. If Postgres or the server does not come back, the record shows
+`"recovered": false`, the schedule stops, and the runner prints the command
+that brings it back by hand.
 
 Standard library only; no angreal. Nothing here acts until a `Runner` method
 is called with a real `Kube`.
