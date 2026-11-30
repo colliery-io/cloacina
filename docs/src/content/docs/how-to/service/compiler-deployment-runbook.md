@@ -146,7 +146,7 @@ The `compiler.*` values:
 | `compiler.resources` | requests `500m`/`1Gi`, limits `2`/`4Gi` | Requests and limits of the compiler container. |
 | `compiler.securityContext` | no privilege escalation, read-only root filesystem, all capabilities dropped | The hardening of the compiler container. |
 
-The root filesystem of the compiler pod is read-only. The pod writes to three
+The compiler pod has a read-only root filesystem. The pod writes to three
 `emptyDir` volumes: `/workspace/target` (the cargo target folder), `/tmp`
 (the `uv` cache, by default) and `/home/cloacina`. The chart sets
 `CLOACINA_HOME=/home/cloacina/.cloacina`, so the compiler's logs and the

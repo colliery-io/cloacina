@@ -87,9 +87,10 @@ CLOACINA_OIDC_MAP="group:acme-oncall=acme:write:2;group:acme-eng=acme:write"
 
 The server does not start if one of these conditions is true:
 
-- A rule has a bad format: no `=`, a match type that is not `group`, `domain`
-  or `sub`, a match with no name, or no `<tenant>:<role>` after the `=`. The
-  error quotes the rule.
+- A rule has no `=`, or no `<tenant>:<role>` after the `=`. The error quotes
+  the rule.
+- A rule has a match type that is not `group`, `domain` or `sub`, or a match
+  with no name. The error quotes the rule.
 - A third field is not a whole number from 0 to 10.
 - A rule has a role that is not `read`, `write` or `admin`.
 
