@@ -20,7 +20,13 @@ A **reactor** publishes firings. It does not know its subscribers. Each subscrib
 
 The in-process path runs the graph inside the loop of the reactor. For the database path, the reactor writes one row to `reactor_firings` for each firing. A poll loop of the runner reads these rows and starts the subscribed workflows.
 
-A reactor writes rows to `reactor_firings` only if it has a database and a tenant. A reactor that `cloacina-server` hosts has both. A graph that you start with `EmbeddedGraph::spawn` has no database, and its reactor writes no rows.
+A reactor writes rows to `reactor_firings` only if it has a database and a tenant:
+
+- A reactor that `cloacina-server` hosts has both.
+- A reactor in a `ComputationGraphScheduler` that you give to `runner.set_graph_scheduler(...)` has both. The runner gives the scheduler its database and its tenant (`public` by default). A reactor with no tenant writes its firings under the tenant of the runner. Call `set_graph_scheduler` before you load the reactors.
+- A graph that you start with `EmbeddedGraph::spawn` has no database, and its reactor writes no rows.
+
+When the runner gives the scheduler its database, the reactors and accumulators of the scheduler also keep their state in that database. A scheduler that you made with `ComputationGraphScheduler::with_dal` keeps its own database.
 
 [Subscription fan-out](../../../explanation/engine/subscription-fan-out/) gives the design: why the database, what at-least-once means, and how the two paths work together.
 
@@ -28,7 +34,7 @@ A reactor writes rows to `reactor_firings` only if it has a database and a tenan
 
 - The name of a reactor, from a `#[reactor(...)]` declaration.
 - A workflow to start on the firings of the reactor.
-- A `DefaultRunner` on the database that receives the firings of the reactor.
+- A `DefaultRunner` on the database that receives the firings of the reactor. In embedded use, the reactor runs in the `ComputationGraphScheduler` that you gave to `runner.set_graph_scheduler(...)`.
 
 `subscribe_workflow_to_reactor` does not check that the reactor or the workflow exists. If the name is wrong, the subscription never fires.
 
@@ -134,7 +140,7 @@ The list has one entry for each subscription of the tenant. `last_seen_fired_at`
 
 ### 5. Test the path from end to end
 
-Make the reactor fire. Send a boundary event to its accumulator. Or, on `cloacina-server`, fire the reactor by hand:
+Make the reactor fire. Send a boundary event to its accumulator. In embedded use, you can also send `ManualCommand::ForceFire` to the reactor through the `EndpointRegistry` of the scheduler. On `cloacina-server`, fire the reactor by hand:
 
 - `POST /v1/health/reactors/{name}/fire`
 - Or send `{"command":"force_fire"}` on the WebSocket `/v1/ws/reactor/{name}`

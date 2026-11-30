@@ -304,10 +304,19 @@ impl DefaultRunner {
     /// This also starts the scheduler's supervision loop (CLOACINA-T-1227): a
     /// crashed reactor or accumulator restarts with backoff. The scheduler
     /// owns the loop; `shutdown_all` on the scheduler stops it.
+    ///
+    /// A scheduler with no DAL gets this runner's database and tenant
+    /// (CLOACINA-T-1224). Its reactors then write their firings, and a
+    /// workflow subscribed with `subscribe_workflow_to_reactor` runs when the
+    /// reactor fires. A scheduler that has a DAL keeps it.
     pub async fn set_graph_scheduler(
         &self,
         scheduler: Arc<crate::computation_graph::scheduler::ComputationGraphScheduler>,
     ) {
+        scheduler.adopt_runner_store(
+            crate::dal::DAL::new(self.database.clone()),
+            self.config.tenant_id(),
+        );
         scheduler.ensure_supervision(crate::computation_graph::scheduler::SUPERVISION_INTERVAL);
         let slot = self.service_manager.read().await.graph_scheduler.clone();
         *slot.write().await = Some(scheduler);

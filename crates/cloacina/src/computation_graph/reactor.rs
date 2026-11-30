@@ -458,6 +458,10 @@ pub struct Reactor {
     /// `reactor_firings.tenant_id` row key (CLOACI-I-0100 / T-0599).
     /// `None` for cross-tenant or embedded reactors.
     tenant_id: Option<String>,
+    /// The `reactor_firings.tenant_id` of a reactor with no tenant
+    /// (CLOACINA-T-1224): the runner's tenant in embedded use. Used for the
+    /// firing rows only; the fire event still carries `tenant_id`.
+    firing_tenant: Option<String>,
     /// Health state reporter. None when health tracking not needed.
     health: Option<watch::Sender<ReactorHealth>>,
     /// Accumulator health receivers for startup gating and degraded mode detection.
@@ -502,6 +506,7 @@ impl Reactor {
             graph_name: String::new(),
             dal: None,
             tenant_id: None,
+            firing_tenant: None,
             health: None,
             accumulator_health_rxs: Vec::new(),
             batch_flush_senders: Vec::new(),
@@ -554,6 +559,13 @@ impl Reactor {
     /// Set the tenant scope for reactor firings (CLOACI-I-0100 / T-0599).
     pub fn with_tenant_id(mut self, tenant_id: Option<String>) -> Self {
         self.tenant_id = tenant_id;
+        self
+    }
+
+    /// Set the tenant of the `reactor_firings` rows when the reactor has no
+    /// tenant (CLOACINA-T-1224).
+    pub fn with_firing_tenant(mut self, tenant: Option<String>) -> Self {
+        self.firing_tenant = tenant;
         self
     }
 
@@ -900,6 +912,7 @@ impl Reactor {
         let criteria = self.criteria.clone();
         let dal_exec = self.dal.clone();
         let tenant_id_exec = self.tenant_id.clone();
+        let firing_tenant_exec = self.tenant_id.clone().or(self.firing_tenant.clone());
         let graph_name_exec = self.graph_name.clone();
         let batch_flush = self.batch_flush_senders.clone();
         // Shared with the ReactorHandle so the scheduler/API can report live
@@ -949,7 +962,7 @@ impl Reactor {
                                 dirty_exec.write().await.clear_all();
                                 let fire_started = std::time::Instant::now();
                                 write_reactor_firing(
-                                    &dal_exec, &tenant_id_exec, &graph_name_exec, &snapshot,
+                                    &dal_exec, &firing_tenant_exec, &graph_name_exec, &snapshot,
                                 ).await;
                                 // CLOACI-T-0775: capture the triggering inputs before
                                 // the snapshot is moved into the graph call.
@@ -1023,7 +1036,7 @@ impl Reactor {
                                         let snapshot = cache_exec.read().await.snapshot();
                                         let fire_started = std::time::Instant::now();
                                         write_reactor_firing(
-                                            &dal_exec, &tenant_id_exec, &graph_name_exec, &snapshot,
+                                            &dal_exec, &firing_tenant_exec, &graph_name_exec, &snapshot,
                                         ).await;
                                         // CLOACI-T-0775: capture inputs before the move.
                                         let fire_inputs = capture_fire_inputs(&snapshot);
@@ -1108,8 +1121,10 @@ impl Reactor {
 /// in-process CG dispatch (the supervisor's persist-failure watchdog
 /// catches sustained DAL trouble via `persist_reactor_state`).
 ///
-/// Skipped silently when no DAL is wired (embedded mode) or no tenant
-/// is set (cross-tenant / test reactors).
+/// Skipped silently when no DAL is wired or no tenant is set (test
+/// reactors). Under a `DefaultRunner`, the scheduler has the runner's DAL
+/// and an untenanted reactor writes under the runner's tenant
+/// (CLOACINA-T-1224).
 async fn write_reactor_firing(
     dal: &Option<crate::dal::unified::DAL>,
     tenant_id: &Option<String>,

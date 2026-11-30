@@ -530,6 +530,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An embedded reactor's firing starts its subscribed workflows**
+  (CLOACINA-T-1224). `DefaultRunner::set_graph_scheduler` now gives a
+  scheduler that has no database the runner's database and tenant
+  (`ComputationGraphScheduler::adopt_runner_store`). Its reactors write
+  `reactor_firings` rows, a reactor with no tenant under the runner's tenant,
+  so a workflow subscribed with `subscribe_workflow_to_reactor` runs. Before,
+  such a reactor wrote no rows and the subscription never fired. The
+  reactors and accumulators of that scheduler now also keep their state in
+  the runner's database. A scheduler made `with_dal` is not changed.
 - **The contexts of a task's dependencies merge in the declared order of the
   dependencies, and a `context_value` trigger rule reads the same merge**
   (CLOACINA-T-1196, CLOACINA-T-1197). Before, the task got the contexts in

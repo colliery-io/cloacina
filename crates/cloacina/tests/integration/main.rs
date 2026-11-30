@@ -52,6 +52,9 @@ pub mod runner_configurable_registry_tests;
 // It opens a SQLite database; the Postgres lane builds without `sqlite`.
 #[cfg(feature = "sqlite")]
 pub mod runner_graph_supervision;
+// It opens a SQLite database; the Postgres lane builds without `sqlite`.
+#[cfg(feature = "sqlite")]
+pub mod runner_reactor_subscription;
 pub mod scheduler;
 pub mod signing;
 // It opens a SQLite database; the Postgres lane builds without `sqlite`.
