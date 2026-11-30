@@ -642,8 +642,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hours, until the replica that held its socket restarted. Each replica's
   sweeper tick now closes the socket of an agent that has no roster row, so
   the agent registers again. New gauge
-  `cloacina_fleet_agent_sockets_unregistered`, and one warn log per socket
-  closed.
+  `cloacina_fleet_agent_sockets_unregistered`, new counter
+  `cloacina_fleet_agent_sockets_closed_total` (CLOACINA-T-1245), and one warn
+  log per socket closed.
 - **A running execution keeps its pinned version's edges, retry policy, time
   limit and placement after an upload** (CLOACINA-T-1146). The scheduler
   decides when a task is ready from the edges of the version the execution is

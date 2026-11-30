@@ -241,7 +241,9 @@ row, and writes one warn log line per socket with the agent id. The agent's
 session ends with its socket; the agent registers again under the same id,
 connects again and gets work. The gauge
 `cloacina_fleet_agent_sockets_unregistered` counts the sockets the last tick
-of a replica closed. A tick that cannot read the roster closes nothing.
+of a replica closed, and the counter `cloacina_fleet_agent_sockets_closed_total`
+counts every socket the replica's sweep closed. A tick that cannot read the
+roster closes nothing.
 `/ready` does not count these agents: a server replica stays ready while an
 agent is out of the roster.
 
@@ -692,7 +694,8 @@ The server's `/metrics` carry the fleet: `cloacina_fleet_agents_evicted_total`
 (agents declared dead), `cloacina_fleet_work_reassigned_total` (work moved
 off them), `cloacina_fleet_agent_sockets_unregistered` (per replica, the
 agent sockets that the last sweeper tick closed because their agent had no
-roster row), `cloacina_delivery_outbox_open` (packets not yet acked), the
+roster row), `cloacina_fleet_agent_sockets_closed_total` (per replica, all
+the sockets the sweeper closed), `cloacina_delivery_outbox_open` (packets not yet acked), the
 waiting-task gauges by pool, and the pool gauges. Agents expose no HTTP
 endpoint: watch their logs and the server's metrics. See the
 [Metrics Catalog](../../../reference/metrics-catalog/).
