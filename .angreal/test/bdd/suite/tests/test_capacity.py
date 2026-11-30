@@ -283,6 +283,53 @@ class OthersOnTimeTest(unittest.TestCase):
         self.assertEqual(judge(data)["capacity.others_on_time"].state, engine.HOLDS)
 
 
+def postgres_away(data, start, end, settle_until):
+    data["disturbances"] = [{"id": "d-pg", "kind": "postgres_away", "target": "postgres",
+                             "start": start, "end": end, "settle_until": settle_until}]
+
+
+class DisturbedTest(unittest.TestCase):
+    """Work inside a disturbance window is judged by the Failure rules, not
+    here (CLOACINA-T-1116, second standing run: a burst of holds at 02:00 and
+    Postgres away from 02:02)."""
+
+    def test_a_hold_that_failed_next_to_postgres_away_is_not_counted(self):
+        data = healthy()
+        hold(data, 1)["run_status"] = "Failed"
+        hold(data, 1)["status"] = "Failed"
+        postgres_away(data, "2026-11-27T11:20:00Z", "2026-11-27T11:21:00Z", "2026-11-27T11:23:00Z")
+        verdict = judge(data)["capacity.held_work_runs"]
+        self.assertNotEqual(verdict.state, engine.BROKEN, verdict.evidence)
+        self.assertIn("next to a disturbance not counted", verdict.evidence)
+
+    def test_a_failure_inside_postgres_away_is_not_counted(self):
+        data = healthy()
+        tenant_rows(data, "team_a", "capacity_failures").append(
+            {"workflow": "standing_hold", "task": "hold", "kind": "task",
+             "at": "2026-11-27T11:21:00", "error": "Task execution timeout"})
+        postgres_away(data, "2026-11-27T11:20:30Z", "2026-11-27T11:20:50Z", "2026-11-27T11:21:10Z")
+        verdict = judge(data)["capacity.no_failure_while_full"]
+        self.assertEqual(verdict.state, engine.HOLDS, verdict.evidence)
+        self.assertIn("1 failures next to a disturbance not counted", verdict.evidence)
+
+    def test_a_failure_after_the_window_still_counts(self):
+        data = healthy()
+        tenant_rows(data, "team_a", "capacity_failures").append(
+            {"workflow": "standing_hold", "task": "hold", "kind": "task",
+             "at": "2026-11-27T11:24:00", "error": "no agent could take the task"})
+        postgres_away(data, "2026-11-27T11:20:30Z", "2026-11-27T11:20:50Z", "2026-11-27T11:21:10Z")
+        self.assertEqual(judge(data)["capacity.no_failure_while_full"].state, engine.BROKEN)
+
+    def test_a_late_fire_inside_postgres_away_is_not_counted(self):
+        data = healthy()
+        tenant_rows(data, "team_b", "capacity_scheduled_runs")[0]["first_task_started"] = \
+            "2026-11-27T11:33:00"
+        postgres_away(data, "2026-11-27T11:24:00Z", "2026-11-27T11:30:00Z", "2026-11-27T11:31:00Z")
+        verdict = judge(data)["capacity.others_on_time"]
+        self.assertNotEqual(verdict.state, engine.BROKEN, verdict.evidence)
+        self.assertIn("next to a disturbance not counted", verdict.evidence)
+
+
 class PriorityTest(unittest.TestCase):
     def test_a_worse_hold_that_started_while_a_better_one_waited(self):
         data = healthy()
