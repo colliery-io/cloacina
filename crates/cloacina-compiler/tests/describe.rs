@@ -309,6 +309,73 @@ async fn rust_document_equals_the_in_process_read() {
     assert!(small.placement().is_default());
 }
 
+/// CLOACINA-T-1209: each read of a library refuses one of another plugin
+/// interface version with the error of the task read, the graph reads too. A
+/// loader set to another version stands for a library of another version.
+#[tokio::test]
+#[serial]
+async fn every_library_read_refuses_another_plugin_interface() {
+    use cloacina::fleet::PLUGIN_INTERFACE_VERSION;
+    use cloacina::registry::error::LoaderError;
+    use cloacina::registry::plugin_interface::interface_mismatch;
+
+    let library = fixture_library("mixed-rust");
+    let other = PLUGIN_INTERFACE_VERSION + 1;
+    let expected = interface_mismatch(PLUGIN_INTERFACE_VERSION, other);
+    let refused = |what: &str, result: Result<(), LoaderError>| match result {
+        Err(LoaderError::LibraryLoad { error, .. }) => {
+            assert_eq!(error, expected, "{what}");
+        }
+        Err(e) => panic!("{what}: another error than the mismatch: {e}"),
+        Ok(()) => panic!("{what}: a library of another interface was read"),
+    };
+    let loader = || {
+        PackageLoader::new()
+            .unwrap()
+            .loading_plugin_interface(other)
+    };
+
+    refused(
+        "extract_metadata",
+        loader().extract_metadata(&library).await.map(drop),
+    );
+    refused(
+        "extract_graph_metadata",
+        loader().extract_graph_metadata(&library).await.map(drop),
+    );
+    refused(
+        "extract_triggerless_graph_metadata",
+        loader()
+            .extract_triggerless_graph_metadata(&library)
+            .await
+            .map(drop),
+    );
+    refused(
+        "extract_reactor_metadata",
+        loader().extract_reactor_metadata(&library).await.map(drop),
+    );
+    refused(
+        "extract_trigger_metadata",
+        loader().extract_trigger_metadata(&library).await.map(drop),
+    );
+    refused(
+        "extract_constructor_metadata",
+        loader()
+            .extract_constructor_metadata(&library)
+            .await
+            .map(drop),
+    );
+
+    // The same library is read by a loader of its own version.
+    let own = PackageLoader::new().unwrap();
+    assert!(
+        own.extract_graph_metadata(&library)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
 /// For Python packages: each field of the child's document equals what the
 /// reconciler reads today, after it imported the package in its own process.
 #[test]

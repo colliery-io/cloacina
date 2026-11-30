@@ -46,11 +46,23 @@ pub fn check_loaded_interface(
     plugin: &fidius_host::loader::LoadedPlugin,
     library_path: &Path,
 ) -> Result<(), LoaderError> {
-    crate::registry::plugin_interface::check_plugin_interface(plugin.info.interface_version)
-        .map_err(|error| LoaderError::LibraryLoad {
-            path: library_path.to_string_lossy().to_string(),
-            error,
-        })
+    check_loaded_interface_against(plugin, library_path, crate::fleet::PLUGIN_INTERFACE_VERSION)
+}
+
+/// [`check_loaded_interface`] against the interface version `loads`.
+fn check_loaded_interface_against(
+    plugin: &fidius_host::loader::LoadedPlugin,
+    library_path: &Path,
+    loads: u32,
+) -> Result<(), LoaderError> {
+    crate::registry::plugin_interface::check_plugin_interface_against(
+        plugin.info.interface_version,
+        loads,
+    )
+    .map_err(|error| LoaderError::LibraryLoad {
+        path: library_path.to_string_lossy().to_string(),
+        error,
+    })
 }
 
 /// Metadata extracted from a workflow package.
@@ -273,19 +285,14 @@ pub struct PackageLoader {
     temp_dir: TempDir,
     /// Shared cache — prevents dlclose of loaded libraries.
     handle_cache: PluginHandleCache,
+    /// The plugin interface version this loader opens (CLOACINA-T-1209).
+    plugin_interface: u32,
 }
 
 impl PackageLoader {
     /// Create a new package loader with a temporary directory for safe operations.
     pub fn new() -> Result<Self, LoaderError> {
-        let temp_dir = TempDir::new().map_err(|e| LoaderError::TempDirectory {
-            error: e.to_string(),
-        })?;
-
-        Ok(Self {
-            temp_dir,
-            handle_cache: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-        })
+        Self::with_handle_cache(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())))
     }
 
     /// Create a package loader with a shared handle cache.
@@ -297,7 +304,37 @@ impl PackageLoader {
         Ok(Self {
             temp_dir,
             handle_cache: cache,
+            plugin_interface: crate::fleet::PLUGIN_INTERFACE_VERSION,
         })
+    }
+
+    /// Set the plugin interface version the loader opens. The default is this
+    /// build's [`crate::fleet::PLUGIN_INTERFACE_VERSION`]: a loader set to
+    /// another version refuses every library of this build, as this build
+    /// refuses a library of another version. Tests use it (CLOACINA-T-1209).
+    pub fn loading_plugin_interface(mut self, version: u32) -> Self {
+        self.plugin_interface = version;
+        self
+    }
+
+    /// The first plugin of an opened library, refused when its interface
+    /// version is not the one this loader opens (CLOACINA-T-1085,
+    /// CLOACINA-T-1209): no call goes into a library of another interface.
+    fn checked_plugin(
+        &self,
+        loaded: fidius_host::loader::LoadedLibrary,
+        library_path: &Path,
+    ) -> Result<fidius_host::loader::LoadedPlugin, LoaderError> {
+        let plugin =
+            loaded
+                .plugins
+                .into_iter()
+                .next()
+                .ok_or_else(|| LoaderError::MetadataExtraction {
+                    reason: "Plugin library contains no plugins".to_string(),
+                })?;
+        check_loaded_interface_against(&plugin, library_path, self.plugin_interface)?;
+        Ok(plugin)
     }
 
     /// Get the shared handle cache (for passing to TaskRegistrar).
@@ -395,16 +432,7 @@ impl PackageLoader {
         // binding is per loaded library.
         bind_engine_host(&loaded, library_path);
 
-        let plugin =
-            loaded
-                .plugins
-                .into_iter()
-                .next()
-                .ok_or_else(|| LoaderError::MetadataExtraction {
-                    reason: "Plugin library contains no plugins".to_string(),
-                })?;
-        // CLOACINA-T-1085: no call into a library of another interface.
-        check_loaded_interface(&plugin, library_path)?;
+        let plugin = self.checked_plugin(loaded, library_path)?;
 
         let handle = fidius_host::PluginHandle::from_loaded(plugin);
 
@@ -573,14 +601,9 @@ impl PackageLoader {
             },
         )?;
 
-        let plugin =
-            loaded
-                .plugins
-                .into_iter()
-                .next()
-                .ok_or_else(|| LoaderError::MetadataExtraction {
-                    reason: "Plugin library contains no plugins".to_string(),
-                })?;
+        // CLOACINA-T-1209: the graph read checks the interface as the task
+        // read does.
+        let plugin = self.checked_plugin(loaded, &temp_path)?;
 
         let handle = fidius_host::PluginHandle::from_loaded(plugin);
 
@@ -635,14 +658,7 @@ impl PackageLoader {
             },
         )?;
 
-        let plugin =
-            loaded
-                .plugins
-                .into_iter()
-                .next()
-                .ok_or_else(|| LoaderError::MetadataExtraction {
-                    reason: "Plugin library contains no plugins".to_string(),
-                })?;
+        let plugin = self.checked_plugin(loaded, &temp_path)?;
 
         let handle = fidius_host::PluginHandle::from_loaded(plugin);
 
@@ -689,14 +705,7 @@ impl PackageLoader {
             },
         )?;
 
-        let plugin =
-            loaded
-                .plugins
-                .into_iter()
-                .next()
-                .ok_or_else(|| LoaderError::MetadataExtraction {
-                    reason: "Plugin library contains no plugins".to_string(),
-                })?;
+        let plugin = self.checked_plugin(loaded, &temp_path)?;
 
         let handle = fidius_host::PluginHandle::from_loaded(plugin);
 
@@ -740,14 +749,7 @@ impl PackageLoader {
             },
         )?;
 
-        let plugin =
-            loaded
-                .plugins
-                .into_iter()
-                .next()
-                .ok_or_else(|| LoaderError::MetadataExtraction {
-                    reason: "Plugin library contains no plugins".to_string(),
-                })?;
+        let plugin = self.checked_plugin(loaded, &temp_path)?;
 
         let handle = fidius_host::PluginHandle::from_loaded(plugin);
 
@@ -794,14 +796,7 @@ impl PackageLoader {
             },
         )?;
 
-        let plugin =
-            loaded
-                .plugins
-                .into_iter()
-                .next()
-                .ok_or_else(|| LoaderError::MetadataExtraction {
-                    reason: "Plugin library contains no plugins".to_string(),
-                })?;
+        let plugin = self.checked_plugin(loaded, &temp_path)?;
 
         let handle = fidius_host::PluginHandle::from_loaded(plugin);
 
