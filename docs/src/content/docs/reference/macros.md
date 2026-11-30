@@ -522,6 +522,8 @@ A workflow task can run a trigger-less computation graph with the
 
 Each `#[task]` function has a code fingerprint. The fingerprint is a 16-character hexadecimal hash that the macro calculates at compile time. It shows when the code of a task changes.
 
+The hash is SHA-256, and the fingerprint is the first 8 bytes of the digest. The input is text: the line `cloacina-task-fingerprint-v1`, then each part as `<tag> <byte length>`, a new line, the part's token text and a new line. The parts come in the order of the list below, with the tags `param`, `return`, `body` and `async` (`true` or `false`). The hash does not depend on the Rust release.
+
 ### What Is Hashed
 
 The fingerprint includes:

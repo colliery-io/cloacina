@@ -17,8 +17,6 @@
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use syn::{
     Expr, FnArg, GenericArgument, Ident, ItemFn, LitStr, Pat, PathArguments, Result as SynResult,
     ReturnType, Token, Type,
@@ -309,8 +307,15 @@ impl Parse for TaskAttributes {
 
 /// Calculate code fingerprint from function
 ///
-/// Generates a unique hash based on the function's signature and body.
-/// This is used for detecting changes in task implementations.
+/// Generates a hash of the function's signature and body, used to detect
+/// changes in task implementations.
+///
+/// CLOACINA-T-1211: the hash is SHA-256, not `DefaultHasher`, whose algorithm
+/// can change between Rust releases. The input is defined text: the line
+/// `cloacina-task-fingerprint-v1`, then each part as `<tag> <byte length>\n
+/// <bytes>\n`, in this order: each typed parameter (`param`), the return type
+/// (`return`), the body (`body`) and the async mark (`async`, `true` or
+/// `false`). Each part is the token text that `quote` gives.
 ///
 /// # Arguments
 ///
@@ -318,30 +323,41 @@ impl Parse for TaskAttributes {
 ///
 /// # Returns
 ///
-/// A hexadecimal string representing the function's fingerprint
+/// The first 8 bytes of the SHA-256 digest, as 16 hexadecimal characters
 pub fn calculate_function_fingerprint(func: &ItemFn) -> String {
-    let mut hasher = DefaultHasher::new();
+    use sha2::{Digest, Sha256};
 
-    // Hash function signature (excluding name)
-    func.sig.inputs.iter().for_each(|input| {
+    fn part(hasher: &mut Sha256, tag: &str, text: &str) {
+        hasher.update(format!("{tag} {}\n", text.len()).as_bytes());
+        hasher.update(text.as_bytes());
+        hasher.update(b"\n");
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"cloacina-task-fingerprint-v1\n");
+
+    // Signature, without the function name
+    for input in &func.sig.inputs {
         if let syn::FnArg::Typed(pat_type) = input {
-            quote::quote!(#pat_type).to_string().hash(&mut hasher);
+            part(&mut hasher, "param", &quote!(#pat_type).to_string());
         }
-    });
+    }
 
-    // Hash return type
-    quote::quote!(#(&func.sig.output))
-        .to_string()
-        .hash(&mut hasher);
+    let output = &func.sig.output;
+    part(&mut hasher, "return", &quote!(#output).to_string());
 
-    // Hash function body (this is the key part for detecting changes)
-    let body_tokens = quote::quote!(#(&func.block)).to_string();
-    body_tokens.hash(&mut hasher);
+    let block = &func.block;
+    part(&mut hasher, "body", &quote!(#block).to_string());
 
-    // Include async info
-    func.sig.asyncness.is_some().hash(&mut hasher);
+    let is_async = if func.sig.asyncness.is_some() {
+        "true"
+    } else {
+        "false"
+    };
+    part(&mut hasher, "async", is_async);
 
-    format!("{:016x}", hasher.finish())
+    let digest = hasher.finalize();
+    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Generate retry policy creation code based on task attributes
@@ -1430,6 +1446,33 @@ mod tests {
                 "fnplacement(&self)->::cloacina_workflow::TaskPlacement{::cloacina_workflow::TaskPlacement{pool:Some(\"large\".to_string()),cpu:Some(\"4\".to_string()),memory:Some(\"32Gi\".to_string()),inline:true,priority:Some(2u8),workflow_priority:None,}}"
             ),
             "generated code: {code}"
+        );
+    }
+
+    // CLOACINA-T-1211: the fingerprint is the first 8 bytes of SHA-256 of a
+    // defined input, so a new toolchain gives the same value. The pinned value
+    // is `shasum -a 256` of this input:
+    //   "cloacina-task-fingerprint-v1\nparam 7\nx : i32\nreturn 6\n-> i32\n\
+    //    body 9\n{ x + 1 }\nasync 4\ntrue\n"
+    #[test]
+    fn the_fingerprint_of_a_fixed_task_is_pinned() {
+        let func: ItemFn =
+            syn::parse_str("async fn add(x: i32) -> i32 { x + 1 }").expect("fn parses");
+        assert_eq!(calculate_function_fingerprint(&func), "418ace07e60378c3");
+    }
+
+    #[test]
+    fn the_fingerprint_ignores_the_function_name() {
+        let a: ItemFn = syn::parse_str("fn a(x: i32) -> i32 { x + 1 }").expect("fn parses");
+        let b: ItemFn = syn::parse_str("fn b(x: i32) -> i32 { x + 1 }").expect("fn parses");
+        let c: ItemFn = syn::parse_str("fn c(x: i32) -> i32 { x + 2 }").expect("fn parses");
+        assert_eq!(
+            calculate_function_fingerprint(&a),
+            calculate_function_fingerprint(&b)
+        );
+        assert_ne!(
+            calculate_function_fingerprint(&a),
+            calculate_function_fingerprint(&c)
         );
     }
 
