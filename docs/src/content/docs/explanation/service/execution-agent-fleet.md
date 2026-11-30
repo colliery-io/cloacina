@@ -37,9 +37,13 @@ On the server:
 1. **Claim.** The fleet executor claims the task with the same atomic claim
    as the in-process executor (see [Horizontal Scaling](../horizontal-scaling/#claims)),
    so one replica owns it.
-2. **Pin the version.** The first task of an execution pins the package
-   version that is active then; every later task of the execution uses that
-   version, also when another version becomes active. If the pinned version
+2. **Pin the version.** An execution is pinned when it starts, to the
+   loaded package version whose workflow made its task rows; the pin is
+   written in the transaction that writes those rows. An execution started
+   before this rule, or one whose loaded version was deleted as it started,
+   has no pin: its first dispatch pins the version that is active then.
+   Every task of the execution uses the pinned version, also when another
+   version becomes active. If the pinned version
    is deleted, the task fails. The pin covers the artifact that an agent
    runs, the dependencies of the task (step 4), and the retry policy, time
    limit and placement of the task. These come from the metadata document

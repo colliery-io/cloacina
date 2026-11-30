@@ -1133,10 +1133,10 @@ shows a value that it does not know as it is. An older server left some
 superseded rows `pending`. The upgrade changes these rows to `skipped`. Their
 reason does not name the newer version.
 
-An execution runs all its tasks on the version that it started with. With the
-agent fleet, the dispatch of the first task pins the active version for the
-execution. The later tasks get the same artifact, also after a newer version
-becomes active. See [Execution Agent Fleet](../../explanation/service/execution-agent-fleet/)
+An execution runs all its tasks on the version that it started with. When an
+execution starts, the server pins it to the loaded version whose workflow made
+its task rows. With the agent fleet, each task gets that version's artifact,
+also after a newer version becomes active. See [Execution Agent Fleet](../../explanation/service/execution-agent-fleet/)
 for the limits of this rule.
 
 #### GET /v1/tenants/{tenant_id}/workflows/{name}/versions

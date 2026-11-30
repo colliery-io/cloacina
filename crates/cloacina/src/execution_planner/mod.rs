@@ -134,8 +134,12 @@ use uuid::Uuid;
 
 use crate::Runtime;
 use crate::dal::DAL;
-use crate::dal::unified::models::{NewUnifiedTaskExecution, NewUnifiedWorkflowExecution};
-use crate::database::schema::unified::{task_executions, workflow_executions};
+use crate::dal::unified::models::{
+    NewUnifiedTaskExecution, NewUnifiedWorkflowExecution, WorkflowExecutionPackagePin,
+};
+use crate::database::schema::unified::{
+    task_executions, workflow_execution_package_pins, workflow_executions,
+};
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use crate::dispatcher::Dispatcher;
 use crate::error::ValidationError;
@@ -170,6 +174,37 @@ struct ResolvedPriority {
     declared_limit: Option<u8>,
     /// The record whose last given value this run sets: kind, target, setter.
     tracked: Option<(&'static str, String, crate::dal::unified::PrioritySetter)>,
+}
+
+/// The version pins of a new execution (CLOACINA-T-1192): one per package
+/// that a task of the workflow was loaded from, with the version the runtime
+/// records for it (CLOACINA-T-1137). The task rows are made from that
+/// version's workflow, so the execution is pinned to it when it starts, not
+/// at its first dispatch. A task loaded from no package (macros, embedded
+/// use) adds no pin.
+fn start_pins(
+    runtime: &Runtime,
+    task_ids: &[TaskNamespace],
+    workflow_execution_id: UniversalUuid,
+    now: UniversalTimestamp,
+) -> Vec<WorkflowExecutionPackagePin> {
+    let mut pins: Vec<WorkflowExecutionPackagePin> = Vec::new();
+    for task_id in task_ids {
+        let Some(loaded) = runtime.task_version(task_id) else {
+            continue;
+        };
+        if pins.iter().any(|p| p.package_name == task_id.package_name) {
+            continue;
+        }
+        pins.push(WorkflowExecutionPackagePin {
+            workflow_execution_id,
+            package_name: task_id.package_name.clone(),
+            package_id: UniversalUuid(loaded.package_id),
+            version: loaded.version,
+            created_at: now,
+        });
+    }
+    pins
 }
 
 /// The main Task Scheduler that manages workflow execution and task readiness.
@@ -443,6 +478,14 @@ impl TaskScheduler {
             None => return Err(ValidationError::WorkflowNotFound(workflow_name.to_string())),
         };
 
+        // CLOACINA-T-1192: the task rows are made from this workflow. The
+        // version pin of each package its tasks were loaded from is read
+        // now, next to the workflow, and written with the rows.
+        let task_ids = workflow.topological_sort()?;
+        let workflow_execution_id = UniversalUuid::new_v4();
+        let now = UniversalTimestamp::now();
+        let pins = start_pins(&self.runtime, &task_ids, workflow_execution_id, now);
+
         let current_version = workflow.metadata().version.clone();
         let last_version = self
             .dal
@@ -475,7 +518,6 @@ impl TaskScheduler {
         let workflow_priority = resolved.grant;
 
         // Build all task data BEFORE the transaction
-        let task_ids = workflow.topological_sort()?;
         let mut task_data: Vec<PlannedTaskRow> = Vec::with_capacity(task_ids.len());
 
         for task_id in &task_ids {
@@ -512,14 +554,12 @@ impl TaskScheduler {
         }
 
         // Prepare workflow execution data
-        let workflow_execution_id = UniversalUuid::new_v4();
-        let now = UniversalTimestamp::now();
         let wf_name = workflow_name.to_string();
         let wf_version = current_version.clone();
 
         // Create workflow execution AND tasks in a single atomic transaction
         // This prevents the race condition where the scheduler sees a workflow execution before tasks exist
-        crate::dispatch_backend!(
+        let unpinned = crate::dispatch_backend!(
             self.dal.backend(),
             self.create_workflow_execution_postgres(
                 workflow_execution_id,
@@ -529,6 +569,7 @@ impl TaskScheduler {
                 stored_context,
                 task_data,
                 workflow_priority,
+                pins,
             )
             .await?,
             self.create_workflow_execution_sqlite(
@@ -539,9 +580,18 @@ impl TaskScheduler {
                 stored_context,
                 task_data,
                 workflow_priority,
+                pins,
             )
             .await?
         );
+        for (package, version) in unpinned {
+            warn!(
+                workflow = %workflow_name,
+                execution = %workflow_execution_id,
+                "version {version} of package `{package}` is loaded but was deleted: \
+                 the execution is not pinned when it starts, its first dispatch pins it"
+            );
+        }
 
         if workflow_priority.is_held() {
             metrics::counter!(
@@ -688,7 +738,8 @@ impl TaskScheduler {
         stored_context: Option<UniversalUuid>,
         task_data: Vec<PlannedTaskRow>,
         workflow_priority: cloacina_api_types::PriorityGrant,
-    ) -> Result<(), ValidationError> {
+        pins: Vec<WorkflowExecutionPackagePin>,
+    ) -> Result<Vec<(String, String)>, ValidationError> {
         let conn = self
             .dal
             .database()
@@ -696,55 +747,85 @@ impl TaskScheduler {
             .await
             .map_err(|e| ValidationError::ConnectionPool(e.to_string()))?;
 
-        conn.interact(move |conn| {
-            conn.transaction(|conn| {
-                // Insert workflow execution
-                diesel::insert_into(workflow_executions::table)
-                    .values(&NewUnifiedWorkflowExecution {
-                        id: workflow_execution_id,
-                        workflow_name,
-                        workflow_version,
-                        status: "Pending".to_string(),
-                        context_id: stored_context,
-                        started_at: now,
-                        created_at: now,
-                        updated_at: now,
-                        priority_asked: Some(i32::from(workflow_priority.asked)),
-                        priority: Some(i32::from(workflow_priority.given)),
-                    })
-                    .execute(conn)?;
-
-                // Insert all tasks
-                for task in task_data {
-                    diesel::insert_into(task_executions::table)
-                        .values(&NewUnifiedTaskExecution {
-                            id: UniversalUuid::new_v4(),
-                            workflow_execution_id,
-                            task_name: task.task_name,
-                            status: "NotStarted".to_string(),
-                            attempt: 1,
-                            max_attempts: task.max_attempts,
-                            trigger_rules: task.trigger_rules,
-                            task_configuration: task.task_config,
-                            pool: task.pool,
-                            cpu_request_millis: task.cpu_request_millis,
-                            memory_request_bytes: task.memory_request_bytes,
+        let unpinned = conn
+            .interact(move |conn| {
+                conn.transaction(|conn| {
+                    // Insert workflow execution
+                    diesel::insert_into(workflow_executions::table)
+                        .values(&NewUnifiedWorkflowExecution {
+                            id: workflow_execution_id,
+                            workflow_name,
+                            workflow_version,
+                            status: "Pending".to_string(),
+                            context_id: stored_context,
+                            started_at: now,
                             created_at: now,
                             updated_at: now,
-                            workflow_priority: Some(i32::from(workflow_priority.given)),
-                            task_priority: Some(task.task_priority),
-                            task_priority_asked: task.task_priority_asked,
+                            priority_asked: Some(i32::from(workflow_priority.asked)),
+                            priority: Some(i32::from(workflow_priority.given)),
                         })
                         .execute(conn)?;
-                }
 
-                Ok::<_, diesel::result::Error>(())
+                    // Insert all tasks
+                    for task in task_data {
+                        diesel::insert_into(task_executions::table)
+                            .values(&NewUnifiedTaskExecution {
+                                id: UniversalUuid::new_v4(),
+                                workflow_execution_id,
+                                task_name: task.task_name,
+                                status: "NotStarted".to_string(),
+                                attempt: 1,
+                                max_attempts: task.max_attempts,
+                                trigger_rules: task.trigger_rules,
+                                task_configuration: task.task_config,
+                                pool: task.pool,
+                                cpu_request_millis: task.cpu_request_millis,
+                                memory_request_bytes: task.memory_request_bytes,
+                                created_at: now,
+                                updated_at: now,
+                                workflow_priority: Some(i32::from(workflow_priority.given)),
+                                task_priority: Some(task.task_priority),
+                                task_priority_asked: task.task_priority_asked,
+                            })
+                            .execute(conn)?;
+                    }
+
+                    // CLOACINA-T-1192: the version pins, with a share lock on
+                    // each pinned version's row (CLOACINA-T-1130), so a delete
+                    // of that version cannot pass its in-use check unseen. A
+                    // version row that is gone writes no pin.
+                    #[derive(diesel::QueryableByName)]
+                    struct Found {
+                        #[diesel(sql_type = diesel::sql_types::BigInt)]
+                        n: i64,
+                    }
+                    let mut unpinned = Vec::new();
+                    for pin in pins {
+                        let present = diesel::sql_query(
+                            "SELECT COUNT(*) AS n FROM (SELECT id FROM workflow_packages \
+                         WHERE package_name = $1 AND version = $2 FOR SHARE) AS locked",
+                        )
+                        .bind::<diesel::sql_types::Text, _>(&pin.package_name)
+                        .bind::<diesel::sql_types::Text, _>(&pin.version)
+                        .get_result::<Found>(conn)?
+                        .n > 0;
+                        if !present {
+                            unpinned.push((pin.package_name, pin.version));
+                            continue;
+                        }
+                        diesel::insert_into(workflow_execution_package_pins::table)
+                            .values(&pin)
+                            .on_conflict_do_nothing()
+                            .execute(conn)?;
+                    }
+
+                    Ok::<_, diesel::result::Error>(unpinned)
+                })
             })
-        })
-        .await
-        .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
+            .await
+            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
 
-        Ok(())
+        Ok(unpinned)
     }
 
     /// Creates workflow execution and tasks in SQLite.
@@ -758,7 +839,8 @@ impl TaskScheduler {
         stored_context: Option<UniversalUuid>,
         task_data: Vec<PlannedTaskRow>,
         workflow_priority: cloacina_api_types::PriorityGrant,
-    ) -> Result<(), ValidationError> {
+        pins: Vec<WorkflowExecutionPackagePin>,
+    ) -> Result<Vec<(String, String)>, ValidationError> {
         let conn = self
             .dal
             .database()
@@ -808,13 +890,22 @@ impl TaskScheduler {
                         .execute(conn)?;
                 }
 
+                // CLOACINA-T-1192: the version pins. SQLite has one writer
+                // at a time, so a delete cannot run inside this transaction.
+                for pin in pins {
+                    diesel::insert_into(workflow_execution_package_pins::table)
+                        .values(&pin)
+                        .on_conflict_do_nothing()
+                        .execute(conn)?;
+                }
+
                 Ok::<_, diesel::result::Error>(())
             })
         })
         .await
         .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
 
-        Ok(())
+        Ok(Vec::new())
     }
 
     /// Runs the main scheduling loop that continuously processes active workflow executions.
@@ -908,6 +999,194 @@ impl TaskScheduler {
 
 #[cfg(all(test, feature = "sqlite"))]
 mod priority_tests;
+
+#[cfg(all(test, feature = "sqlite"))]
+mod start_pin_tests {
+    //! CLOACINA-T-1192: an execution is pinned to the package version whose
+    //! workflow made its task rows, when it starts, not at its first
+    //! dispatch.
+
+    use super::*;
+    use crate::{Task, TaskError};
+
+    const PACKAGE: &str = "start_pin_pkg";
+    const WORKFLOW: &str = "start_pin_wf";
+
+    fn ns(task: &str) -> TaskNamespace {
+        TaskNamespace::new("public", PACKAGE, WORKFLOW, task)
+    }
+
+    struct Stub {
+        id: String,
+    }
+
+    #[async_trait::async_trait]
+    impl Task for Stub {
+        async fn execute(
+            &self,
+            context: Context<serde_json::Value>,
+        ) -> Result<Context<serde_json::Value>, TaskError> {
+            Ok(context)
+        }
+        fn id(&self) -> &str {
+            &self.id
+        }
+        fn dependencies(&self) -> &[TaskNamespace] {
+            &[]
+        }
+    }
+
+    async fn database() -> Database {
+        let url = format!(
+            "file:start_pin_{}?mode=memory&cache=shared",
+            uuid::Uuid::new_v4()
+        );
+        let database = Database::new(&url, "", 5);
+        database.run_migrations().await.expect("migrations");
+        database
+    }
+
+    /// A built row of the package at `version`; the rows made before it are
+    /// superseded, so it is the active version (an upload whose build ended).
+    async fn built_row(dal: &DAL, version: &str) -> uuid::Uuid {
+        use crate::database::schema::unified::workflow_packages;
+        use crate::database::universal_types::UniversalBool;
+        crate::interact_on_backend!(dal, |conn| {
+            diesel::update(workflow_packages::table)
+                .set(workflow_packages::superseded.eq(UniversalBool(true)))
+                .execute(conn)
+        })
+        .unwrap();
+        let metadata = serde_json::from_value(serde_json::json!({
+            "package_name": PACKAGE,
+            "workflow_name": WORKFLOW,
+            "version": version,
+            "description": null,
+            "author": null,
+            "tasks": [],
+            "graph_data": null,
+            "architecture": "any",
+            "symbols": [],
+        }))
+        .unwrap();
+        let id = dal
+            .workflow_packages()
+            .store_package_metadata(
+                &uuid::Uuid::new_v4().to_string(),
+                &metadata,
+                crate::models::workflow_packages::StorageType::Database,
+                None,
+            )
+            .await
+            .unwrap();
+        let pid = UniversalUuid(id);
+        crate::interact_on_backend!(dal, |conn| {
+            diesel::update(workflow_packages::table.find(pid))
+                .set(workflow_packages::build_status.eq("success"))
+                .execute(conn)
+        })
+        .unwrap();
+        id
+    }
+
+    /// A runtime with the workflow `extract`, `load`; with `loaded_from`,
+    /// each task is recorded as loaded from that row, as the reconciler does.
+    fn runtime(loaded_from: Option<(uuid::Uuid, &str)>) -> Arc<Runtime> {
+        let runtime = Arc::new(Runtime::empty());
+        let mut workflow = Workflow::new(WORKFLOW);
+        workflow.set_package(PACKAGE);
+        for id in ["extract", "load"] {
+            workflow
+                .add_task(Arc::new(Stub { id: id.to_string() }))
+                .unwrap();
+            if let Some((package_id, version)) = loaded_from {
+                runtime.set_task_version(
+                    ns(id),
+                    crate::runtime::LoadedTaskVersion {
+                        package_id,
+                        version: version.to_string(),
+                    },
+                );
+            }
+        }
+        runtime.register_workflow(WORKFLOW.to_string(), move || workflow.clone());
+        runtime
+    }
+
+    /// An execution starts on version 1.0.0; 2.0.0 is uploaded and becomes
+    /// active before the first dispatch. The first dispatch runs 1.0.0, the
+    /// version whose workflow made the task rows.
+    #[tokio::test]
+    async fn an_upload_between_the_start_and_the_first_dispatch_does_not_move_the_pin() {
+        let database = database().await;
+        let dal = DAL::new(database.clone());
+        let v1 = built_row(&dal, "1.0.0").await;
+        let scheduler =
+            TaskScheduler::with_poll_interval_sync(database.clone(), Duration::from_millis(100))
+                .with_runtime(runtime(Some((v1, "1.0.0"))));
+        let execution = UniversalUuid(
+            scheduler
+                .schedule_workflow_execution(WORKFLOW, Context::new())
+                .await
+                .expect("schedule"),
+        );
+
+        let pin_at_start = dal
+            .workflow_packages()
+            .get_execution_pin(execution, PACKAGE)
+            .await
+            .unwrap()
+            .map(|p| (p.package_id.0, p.version));
+
+        let v2 = built_row(&dal, "2.0.0").await;
+        assert_ne!(v1, v2);
+        let first = dal
+            .workflow_packages()
+            .resolve_dispatch_for_execution(execution, PACKAGE, None)
+            .await
+            .unwrap()
+            .expect("a version to dispatch");
+        assert_eq!(
+            (first.package_id, first.version.as_str()),
+            (v1, "1.0.0"),
+            "the first dispatch runs the version that made the task rows"
+        );
+        assert_eq!(
+            pin_at_start,
+            Some((v1, "1.0.0".to_string())),
+            "the execution is pinned when it starts"
+        );
+    }
+
+    /// A workflow loaded from no package (embedded use) gets no pin.
+    #[tokio::test]
+    async fn an_execution_of_an_embedded_workflow_gets_no_pin() {
+        let database = database().await;
+        let dal = DAL::new(database.clone());
+        let scheduler =
+            TaskScheduler::with_poll_interval_sync(database.clone(), Duration::from_millis(100))
+                .with_runtime(runtime(None));
+        let execution = UniversalUuid(
+            scheduler
+                .schedule_workflow_execution(WORKFLOW, Context::new())
+                .await
+                .expect("schedule"),
+        );
+        let rows = dal
+            .task_execution()
+            .get_all_tasks_for_workflow(execution)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(
+            dal.workflow_packages()
+                .get_execution_pin(execution, PACKAGE)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+}
 
 #[cfg(all(test, feature = "sqlite"))]
 mod placement_row_tests {
