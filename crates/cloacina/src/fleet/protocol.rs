@@ -87,6 +87,19 @@ pub const AGENT_RECIPIENT_PREFIX: &str = "agent:";
 /// agent if no operator override is configured.
 pub const DEFAULT_HEARTBEAT_INTERVAL_SECONDS: u32 = 15;
 
+/// How long the server waits for a task's report past the task's time limit
+/// (CLOACINA-T-1014). The agent's clock starts after it took the packet and
+/// loaded the package, and its report needs a moment to arrive.
+pub const RESULT_WAIT_GRACE_SECONDS: u64 = 30;
+
+/// How much longer the server waits for a report past the time limit and the
+/// grace while the agent still holds the packet (CLOACINA-T-1251). Past the
+/// limit the agent has stopped the task, so a packet it still holds is a
+/// finished result that it cannot deliver yet: the server or its database is
+/// away. The agent keeps the result and tries again until this window ends
+/// too.
+pub const LATE_REPORT_WINDOW_SECONDS: u64 = 900;
+
 /// Best-effort host target triple. v1 simplification: `<arch>-<os>` derived
 /// from `std::env::consts` — doesn't distinguish glibc vs musl, etc. Both
 /// the server (when stamping `ArtifactRef::build_target_triple`) and the

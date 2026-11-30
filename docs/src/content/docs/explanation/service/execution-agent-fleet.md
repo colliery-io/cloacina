@@ -91,8 +91,12 @@ On the agent:
 8. **Run and report.** It runs the task in a
    [worker process](#worker-processes-and-limits), holds it to its time and
    memory limits, and posts the result. A post that fails for a passing
-   reason is sent again with a backoff, up to 12 times. The agent acks the
-   packet only after the result is delivered or given up, so an open outbox
+   reason (no connection, a time limit, `5xx`, `408`, `429`) is sent again
+   with a backoff of 1 s, doubled up to 15 s, until the server's wait for the
+   result is over: the time limit, plus 30 seconds, plus the late window of
+   15 minutes (see [Time limits and retries](#time-limits-and-retries)). The
+   result keeps the task's slot while it is sent. The agent acks the packet
+   only after the result is delivered or the wait is over, so an open outbox
    row means work in flight.
 
 The server hands the result to the same result handler the in-process
@@ -250,6 +254,15 @@ agent is out of the roster.
   limit the agent kills the worker and every process the task started, and
   reports a timeout. The server waits for the limit plus 30 seconds, then
   gives up and sends the agent a cancel.
+- **A result the agent still holds is waited for.** At the end of that wait,
+  if the agent still holds the packet (its outbox row is not acked and the
+  agent's heartbeat renewed the row in the last 60 seconds), the task has
+  ended on the agent and its result is on its way: the server or its
+  database was away. The server waits on, up to 15 minutes more, and takes
+  the report of that dispatch as if it had come in time. A read of the row
+  that fails (the database is away) counts as "holds". Each such wait is
+  counted in `cloacina_fleet_late_report_waits_total`. A packet that was
+  never pushed, is acked, or whose renewals stop ends the wait as before.
 - **The retry policy is the task's own**, as in process. A failure arrives
   as `agent failure (<class>): <the task's error>`, so a retry condition
   reads what the task wrote.
