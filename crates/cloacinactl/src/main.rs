@@ -312,7 +312,7 @@ async fn run() -> std::result::Result<(), CliError> {
         Commands::Instance(cmd) => return cmd.run(&cli.globals).await,
         Commands::Backfill(cmd) => return cmd.run(&cli.globals).await,
         Commands::Trigger(cmd) => return cmd.run(&cli.globals).await,
-        Commands::Status => nouns::top_level_status(&cli.globals).await,
+        Commands::Status => return nouns::top_level_status(&cli.globals).await,
 
         Commands::Config { command } => match command {
             ConfigCommands::Get { key } => commands::config::run_get(&config_path, &key),
