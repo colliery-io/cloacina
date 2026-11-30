@@ -1031,10 +1031,12 @@ The file is `~/.cloacina/config.toml` (or `<home>/config.toml` with
 **refuses unknown fields** (`deny_unknown_fields`).
 
 :::caution
-`cloacinactl` ignores the **full** file when it has a parse error, and uses
-the defaults. One unknown key is a parse error. The command logs a warning,
-but most client commands do not start logging, so you do not see it. A typo
-in the config then shows as "no server configured", not as a parse error.
+A parse error stops each `cloacinactl` command that reads the file. One
+unknown key is a parse error. The command writes the file, the key and the
+line to stderr and exits with code 1. `config set` and
+`config profile set|use|delete` do not change a file that they cannot read.
+Fix the file by hand, then run the command again. A running daemon that gets
+`SIGHUP` with a bad file logs the error and keeps its settings.
 :::
 
 ```toml

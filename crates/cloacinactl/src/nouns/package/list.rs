@@ -35,7 +35,7 @@ pub enum Only {
 }
 
 pub async fn run(globals: &GlobalOpts, filter: Option<&str>, only: Only) -> Result<(), CliError> {
-    let config = CloacinaConfig::load(&globals.home.join("config.toml"));
+    let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
     let ctx = ClientContext::resolve(globals, &config).map_err(CliError::Other)?;
     let output = ctx.output;
     let client = CliClient::new(ctx)?;

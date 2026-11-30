@@ -320,9 +320,9 @@ let tenant_runner = DefaultRunnerBuilder::new()
 
 :::caution
 With no file, `cloacinactl` uses the defaults and gives no message. A file
-with a parse error gives a warning in the log, and `cloacinactl` ignores the
-**full** file and uses the defaults. One unknown key is a parse error: the
-schema is `deny_unknown_fields`.
+with a parse error stops the command. The error names the file, the key and
+the line. One unknown key is a parse error: the schema is
+`deny_unknown_fields`.
 :::
 
 ### Mapping to DefaultRunnerConfig

@@ -21,7 +21,7 @@ use crate::commands::config::CloacinaConfig;
 use crate::{GlobalOpts, OutputFormat};
 
 pub async fn run(globals: &GlobalOpts) -> Result<()> {
-    let config = CloacinaConfig::load(&globals.home.join("config.toml"));
+    let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
     let base = compiler_base_url(&config.compiler.local_addr);
     let url = format!("{}/v1/status", base);
 
