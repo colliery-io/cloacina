@@ -364,7 +364,7 @@ else its cgroup limit, less the reserve). With neither, there is no limit.
 |---|---|
 | Memory of one task | Every 250 ms the agent reads the memory of each worker and the processes it started (on Linux `RssAnon` + `RssShmem`), and kills the worker over its limit. The task fails with `task exceeded its memory limit of <limit>`; other tasks go on. |
 | Memory of the agent | Above 80% of the agent's memory it ends its largest idle warm worker; above 95% an idle one if any, else its largest worker (`the agent ran out of memory`). |
-| The kernel's OOM kill | Each worker sets `oom_score_adj` to 1000, so the kernel picks a worker, not the agent. |
+| The kernel's OOM kill | Each worker sets `oom_score_adj` to 1000, so the kernel picks a worker, not the agent, where the kubelet kills one process (see below). |
 | Time | The worker is killed at the task's [time limit](#time-limits-and-retries). |
 | A cancel | The agent kills the worker and reports nothing. |
 | Address space, files, processes, CPU time | `setrlimit` on the worker (Linux), as a backstop. |
@@ -378,9 +378,12 @@ up.
 - **CPU.** Tasks of one agent share its CPU; a busy task slows its
   neighbours. Workers run at `nice` 5, so the agent's heartbeat keeps going.
 - **Memory between two reads.** A task that grows faster than 250 ms can
-  reach the pod's limit first. With cgroup v2 the kernel may then kill the
-  whole container, the agent too, unless the kubelet sets
-  `singleProcessOOMKill: true`.
+  reach the pod's limit first. With cgroup v2 on Kubernetes 1.28 or later
+  the kubelet's default is a group kill: the kernel kills every process of
+  the container, the agent too. A kubelet with `singleProcessOOMKill: true`
+  (Kubernetes 1.32 or later) kills one process, a worker by its OOM score:
+  the task fails with `the agent ran out of memory: the kernel killed the
+  task's worker`, and the agent goes on.
 - **Mapped files** are not counted; memory shared after a `fork` is counted
   for each process.
 - **A cgroup per worker.** A restricted pod has a read-only cgroup
