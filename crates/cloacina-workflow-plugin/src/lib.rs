@@ -128,43 +128,34 @@ pub use fidius_core::package::{PackageHeader, PackageManifest};
 // Re-export the plugin registry macro
 pub use fidius::fidius_plugin_registry;
 
-/// Unified plugin shell macro for I-0102.
-///
-/// Single-line invocation at the crate root of any packaged Rust cdylib:
-///
-/// ```rust,ignore
-/// cloacina::package!();
-/// ```
-///
-/// Emits, gated on `#[cfg(feature = "packaged")]`:
-///
-/// 1. A `pub mod _ffi` containing a `CloacinaPackagePlugin` unit struct.
-/// 2. A `#[plugin_impl]` block exporting the version-2 `CloacinaPlugin`
-///    trait. Six methods: `get_task_metadata`, `execute_task`,
-///    `get_graph_metadata`, `execute_graph`, `get_reactor_metadata`,
-///    `get_trigger_metadata`. The reactor body walks
-///    `inventory::iter::<ReactorEntry>` and projects each entry to a
-///    `ReactorPackageMetadata` value. The other bodies are stubs at this
-///    iteration of T-A — they ship empty/NotImplemented and will be
-///    fleshed out as the remaining inventory entry types relocate to leaf
-///    crates reachable from packaged cdylibs.
-/// 3. A `mod __cloacina_package_marker { pub struct Once; }` guard. A
-///    second invocation in the same crate fails to compile (duplicate
-///    module name).
-/// 4. A `fidius_plugin_registry!()` invocation to export the plugin.
-///
-/// **Coexistence:** in T-A the per-macro `_ffi` emission from
-/// `#[computation_graph]` and `#[workflow]` is unchanged. A crate that
-/// adds `cloacina::package!();` AND has `#[computation_graph]` /
-/// `#[workflow]` would emit two `fidius_plugin_registry!()` calls →
-/// linker conflict. T-C strips the per-macro emission so the shell
-/// becomes the only path.
 /// CLOACI-T-0737: `package!()` expansion routes computation-graph types
 /// through this re-export via `$crate::`, so package authors don't need a
 /// direct `cloacina-computation-graph` dependency for the shell.
 #[doc(hidden)]
 pub use cloacina_computation_graph as __cg;
 
+/// The plugin shell of a packaged Rust crate.
+///
+/// Call it once, at the crate root of a packaged cdylib:
+///
+/// ```rust,ignore
+/// cloacina::package!();
+/// ```
+///
+/// With the feature `packaged`, it emits:
+///
+/// 1. `pub mod _ffi` with the unit struct `CloacinaPackagePlugin`.
+/// 2. A `#[plugin_impl]` block that exports the `CloacinaPlugin` trait
+///    (interface version 8). Its methods give the metadata of the tasks,
+///    graphs, reactors, triggers, input interfaces and constructors of the
+///    crate, and run the tasks, the graphs and the trigger polls. They read
+///    the inventory entries that the cloacina macros register.
+/// 3. The module `__cloacina_package_marker`. A second call in the same
+///    crate does not compile (the module name is defined twice).
+/// 4. `fidius_plugin_registry!()`, which exports the plugin.
+///
+/// `#[workflow]` and `#[computation_graph]` emit no plugin of their own, so
+/// this shell is the only plugin of the crate.
 #[macro_export]
 macro_rules! package {
     () => {

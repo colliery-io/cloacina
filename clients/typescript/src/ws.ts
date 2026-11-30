@@ -290,8 +290,9 @@ export async function* followExecutionEvents(
 
 /**
  * Stream operational-metrics snapshots (server / compiler / fleet / reconciler)
- * pushed by the server (CLOACI-T-0718). Admin-scoped: the `ops_metrics:global`
- * recipient is tenant `None`, which only an admin key matches. Each yielded
+ * pushed by the server (CLOACI-T-0718). The key needs the permission
+ * `ops.read`. A tenant key gets the snapshot of its tenant; an admin key with
+ * no tenant gets the snapshot of all tenants. Each yielded
  * value is an `OpsMetricsEvent` JSON snapshot — the latest wins, so a consumer
  * just renders whatever arrived most recently.
  */

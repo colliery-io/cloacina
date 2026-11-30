@@ -365,8 +365,8 @@ pub fn log_compiler_build_started(
 }
 
 /// Log a compiler build finished event. Emitted exactly once per build
-/// claim on every outcome path (`success`, `failed`, `timeout_killed`,
-/// `internal_error`). CLOACI-T-0576.
+/// claim on every outcome path (`success`, `failed`, `timeout_killed`).
+/// CLOACI-T-0576.
 ///
 /// `exit_status` is `Some(code)` only when cargo exited via `exit()`;
 /// `exit_signal` is `Some(name)` only when cargo was signal-terminated.

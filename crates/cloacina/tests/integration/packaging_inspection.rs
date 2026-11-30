@@ -141,10 +141,8 @@ async fn test_package_inspection_error_handling() {
 
 #[test]
 fn test_packaging_constants_integration() {
-    use cloacina::packaging::types::{CLOACINA_VERSION, MANIFEST_FILENAME};
+    use cloacina::packaging::types::CLOACINA_VERSION;
 
-    // Verify constants are what we expect for packaging/inspection
-    assert_eq!(MANIFEST_FILENAME, "manifest.json");
     assert!(!CLOACINA_VERSION.is_empty());
 
     // Verify version format

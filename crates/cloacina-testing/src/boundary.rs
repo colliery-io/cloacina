@@ -17,7 +17,7 @@
 //! Boundary emission utilities for testing continuous tasks.
 //!
 //! This module provides [`BoundaryEmitter`] for simulating detector output
-//! in tests. Available when the `continuous` feature is enabled.
+//! in tests. It needs no feature flag.
 //!
 //! **Note**: The continuous scheduling types (`ComputationBoundary`, `DataConnection`)
 //! are not yet available in `cloacina`. This module uses local placeholder types

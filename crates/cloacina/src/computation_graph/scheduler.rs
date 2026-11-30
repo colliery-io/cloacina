@@ -1475,6 +1475,11 @@ impl ComputationGraphScheduler {
         Ok(reactor_key)
     }
 
+    /// The advice at the end of the refusal of [`Self::unload_reactor`] when
+    /// subscribers are bound. The package unload gives its own advice and
+    /// drops this one (CLOACINA-T-1242).
+    pub(crate) const UNBIND_ADVICE: &'static str = "; unbind them first";
+
     /// Tear down a reactor and its accumulators. Rejects if the reactor has
     /// any bound subscribers — operators must unbind subscribers first. This
     /// is the lifecycle guard that makes "reactors as independent units"
@@ -1505,10 +1510,11 @@ impl ComputationGraphScheduler {
         };
         if !subscriber_names.is_empty() {
             return Err(format!(
-                "reactor '{}' has {} bound subscriber(s): {:?}; unbind them first",
+                "reactor '{}' has {} bound subscriber(s): {:?}{}",
                 reactor_name,
                 subscriber_names.len(),
-                subscriber_names
+                subscriber_names,
+                Self::UNBIND_ADVICE
             ));
         }
 

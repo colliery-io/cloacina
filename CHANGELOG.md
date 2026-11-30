@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **Unused items and a wrong metric label are gone** (CLOACINA-T-1242).
+  The `reason` label `invalid_signature` of
+  `cloacina_ws_auth_failures_total` is now `invalid_key`: it counts an
+  invalid bearer API key, not a signature. The counter
+  `cloacina_reactor_deduped_events_total` is removed: no code recorded it.
+  `cloacina::packaging::types::MANIFEST_FILENAME` and
+  `RegistryError::MissingManifest` are removed: no code used them. Change
+  dashboards and alerts that use the old label.
+
 - **The runner and `RetryPolicy` have one rule for retry conditions and one
   list of transient words** (CLOACINA-T-1220).
   - Under `retry_condition = "transient"`, the runner now also retries a
@@ -529,6 +538,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--agent-id`.
 
 ### Fixed
+
+- **Help texts, doc comments and one message say what the code does**
+  (CLOACINA-T-1242). `execution events --follow` says WebSocket, not SSE. The
+  compiler `--database-url` help names `DATABASE_URL` only. The package
+  unload error gives one piece of advice ("unload subscribers first"), not
+  two. Doc comments of `ensure_server_role`, the WebSocket handlers,
+  `package!`, `#[reactor]`, `#[computation_graph]`, `#[state_accumulator]`,
+  `cloacina-testing` and the TypeScript `followOpsMetrics` are correct. The
+  describe text of `cloacina_scheduler_claim_attempts_total` lists the
+  outcome `error`.
 
 - **The contexts of a task's dependencies merge in the declared order of the
   dependencies, and a `context_value` trigger rule reads the same merge**

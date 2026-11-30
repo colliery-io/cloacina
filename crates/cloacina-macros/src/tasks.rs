@@ -33,6 +33,7 @@ use crate::registry::{TaskInfo, get_registry};
 ///
 /// * `id` - Unique identifier for the task (required)
 /// * `dependencies` - List of task IDs this task depends on
+///
 /// The retry attributes that a task does not set take the values of
 /// `RetryPolicy::default()` (CLOACINA-T-1234).
 ///

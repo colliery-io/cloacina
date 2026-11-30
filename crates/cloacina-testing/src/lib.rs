@@ -24,11 +24,10 @@
 //!
 //! ## Quick Start
 //!
-//! Add to your `Cargo.toml`:
+//! Add it as a dev-dependency, with the same version as `cloacina`:
 //!
-//! ```toml
-//! [dev-dependencies]
-//! cloacina-testing = { version = "0.3" }
+//! ```sh
+//! cargo add --dev cloacina-testing
 //! ```
 //!
 //! Write a test:
@@ -51,8 +50,9 @@
 //! }
 //! ```
 //!
-//! ## Feature Flags
-//!
+//! The crate has no feature flags. [`BoundaryEmitter`] and
+//! [`MockDataConnection`] are always available.
+
 pub mod assertions;
 pub mod result;
 pub mod runner;

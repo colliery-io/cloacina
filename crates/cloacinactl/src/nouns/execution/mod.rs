@@ -57,7 +57,7 @@ enum ExecutionVerb {
     /// Event trail for an execution.
     Events {
         id: String,
-        /// Follow live events (SSE) until Ctrl-C.
+        /// Follow live events over a WebSocket until Ctrl-C.
         #[arg(long)]
         follow: bool,
         /// Only events since this duration ago (e.g. "5m").

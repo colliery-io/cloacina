@@ -210,7 +210,7 @@ The server counts each refused upgrade in the `cloacina_ws_auth_failures_total` 
 
 | `reason` label | Response | Cause |
 |---|---|---|
-| `invalid_signature` | `401 unauthorized` (or `401 key_expired`) | The bearer API key is not valid. |
+| `invalid_key` | `401 unauthorized` (or `401 key_expired`) | The bearer API key is not valid. |
 | `ticket_expired` | `401 unauthorized` | The ticket of `?token=` is used, expired or not known. |
 | `not_authorized` | `401 unauthorized` | The request has no bearer key and no ticket. |
 | `not_authorized` | `403` | The role of the key does not hold the permission of the route. |
