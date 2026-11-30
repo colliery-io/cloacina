@@ -772,7 +772,7 @@ let reactor = Reactor::new(graph_fn, criteria, strategy, boundary_rx, manual_rx,
 | `with_health(watch::Sender<ReactorHealth>)` | Turns on health reports. |
 | `with_accumulator_health(Vec<(String, watch::Receiver<AccumulatorHealth>)>)` | Turns on startup gating and the detection of degraded mode. |
 | `with_batch_flush_senders(Vec<mpsc::Sender<()>>)` | Sends a flush signal to the batch accumulators after each run. |
-| `with_evaluator(Arc<dyn ReactorFireDecider>)` | Replaces the `WhenAny` / `WhenAll` rule with a firing hook, for example a WASM reactor constructor. |
+| `with_evaluator(Arc<dyn ReactorFireDecider>)` | Replaces the `WhenAny` / `WhenAll` rule with a firing hook, for example a WASM reactor constructor, under both input strategies. Under `Sequential` the hook decides after each queued boundary. |
 | `with_graph_executor(Arc<dyn GraphExecutor>)` | Sets where the firings run. The default is in process. |
 
 ### Running the Reactor
@@ -804,7 +804,7 @@ A paused reactor does not run the graph. It continues to accept boundaries.
 | Strategy | Behavior |
 |----------|----------|
 | `InputStrategy::Latest` | One slot for each source. Each update replaces the slot. The graph always runs with the newest data. |
-| `InputStrategy::Sequential` | The reactor keeps the boundaries in order and applies them to the cache one at a time. The graph runs after each boundary that meets the reaction criteria: with `WhenAny`, one time for each queued boundary. |
+| `InputStrategy::Sequential` | The reactor keeps the boundaries in order and applies them to the cache one at a time. The graph runs after each boundary that meets the reaction criteria (or for which the evaluator says to fire): with `WhenAny`, one time for each queued boundary. |
 
 ### ReactionCriteria
 

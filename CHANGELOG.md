@@ -1000,6 +1000,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Latest`. `when_any` still runs once per boundary. Under `when_all`, a
   boundary that a later one of the same source replaces before the run gets
   no run of its own. A manual force fire still runs each queued boundary.
+- **Under `Sequential`, a reactor's evaluator decides too** (CLOACINA-T-1257).
+  Before, the evaluator (a WASM reactor constructor's `evaluate`, or
+  `with_evaluator`) was called on the `Latest` path only, and the `Sequential`
+  drain read the built-in criteria. Now it is called after each queued
+  boundary, with the cache that holds it, and the graph runs when it says to
+  fire.
 
 ### Upgrade notes
 
