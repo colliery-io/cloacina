@@ -161,4 +161,4 @@ Common validation errors:
 - **[Task Decorator](../task/)**: define the tasks of a workflow
 - **[DefaultRunner](../runner/)**: run workflows
 - **[Context](../context/)**: the data that tasks share
-- **Tutorials**: for full examples (ETL, parallel fan-in, error handling), see the [embedded tutorials](../../../tutorials/embed/), in particular [Dependencies](../../../tutorials/embed/03-dependencies/) and [Error Handling](../../../tutorials/embed/04-error-handling/).
+- **Tutorials**: for full examples (ETL, parallel fan-in, error handling), see the [embedded tutorials](../../../tutorials/embed/), in particular [Dependencies](../../../tutorials/embed/02-context/) and [Error Handling](../../../tutorials/embed/04-error-handling/).

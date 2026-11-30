@@ -33,7 +33,7 @@ tenant's name is checked before it goes into SQL
 - **Embedded**, `DefaultRunner::with_schema` scopes a runner to a schema;
   the host application decides which runner serves which caller. Cloacina
   scopes the data; it does no authentication. See
-  [Configure PostgreSQL Schema-Based Multi-Tenancy](../../../how-to/service/multi-tenant-setup/).
+  [Configure PostgreSQL Schema-Based Multi-Tenancy](../../../how-to/embed/multi-tenant-setup/).
 - **On the server**, the server enforces the boundary: each API key belongs
   to one tenant, each request is checked against it, and each tenant has its
   own runner, compiler and agents (below).

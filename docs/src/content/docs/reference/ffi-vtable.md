@@ -131,7 +131,7 @@ This method returns the metadata of the primary reactor-bound computation
 graph of the package. The slot comes from the older model with one reactor
 for each graph. Now, `#[reactor(...)]` declares a reactor on its own, and
 a graph binds to it with `trigger = reactor("name")`. Refer to
-[Reactor Lifecycle](../../explanation/engine/reactor-lifecycle/).
+[Reactor Lifecycle](../../explanation/service/reconciler-pipeline/).
 
 `GraphPackageMetadata` has these fields:
 

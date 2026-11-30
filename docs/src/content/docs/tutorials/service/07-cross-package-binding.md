@@ -261,5 +261,5 @@ The reconciler does **not** unload the subscribers for you. It shows the refusal
 
 - [Safely Unload a Package](../../../how-to/service/safely-unload-a-package/):
   the full unload order, and recovery after a partial unload.
-- [Reactor Lifecycle](../../../explanation/engine/reactor-lifecycle/):
+- [Reactor Lifecycle](../../../explanation/service/reconciler-pipeline/):
   how a reactor stops in the scheduler and in the Runtime.

@@ -57,7 +57,7 @@ firing. If the result is `true`, the server dispatches an execution. If the
 result is `false`, the subscription moves past the firing. If the evaluation
 fails, the server dispatches nothing and tries the firing again on the next
 tick. After 5 failures in a row, the subscription moves past the firing. See
-[Filter Reactor Firings with CEL](../../how-to/computation-graphs/filter-reactor-firings-with-cel/).
+[Filter Reactor Firings with CEL](../../how-to/embed/subscribe-workflow-to-reactor/).
 
 ### Claim
 
@@ -201,7 +201,7 @@ release builds. See [Packages and the FFI Boundary](../../explanation/engine/pac
 
 A subscription of a workflow to a reactor, with a CEL predicate. Only a
 firing for which the predicate is `true` dispatches an execution. See
-[Filter Reactor Firings with CEL](../../how-to/computation-graphs/filter-reactor-firings-with-cel/)
+[Filter Reactor Firings with CEL](../../how-to/embed/subscribe-workflow-to-reactor/)
 and [Subscription Fan-out](../../explanation/engine/subscription-fan-out/).
 
 ### GraphResult
@@ -300,7 +300,7 @@ the reactor, stops its accumulators and removes its endpoint keys
 (`ComputationGraphScheduler::unload_reactor`). Then the runtime removes the
 reactor constructor (`Runtime::unregister_reactor`). If a graph of another
 package still subscribes to the reactor, the unload fails: unload the
-subscriber first. See [Reactor Lifecycle](../../explanation/engine/reactor-lifecycle/).
+subscriber first. See [Reactor Lifecycle](../../explanation/service/reconciler-pipeline/).
 
 ### Reconciler
 

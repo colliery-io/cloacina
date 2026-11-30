@@ -9,8 +9,8 @@ A reactor can start workflows as well as computation graphs. This page explains
 why that path goes through the database and what it guarantees. For the steps,
 the table columns and the poll loop, see
 [Subscribe a workflow to a reactor](../../../how-to/embed/subscribe-workflow-to-reactor/),
-[Triggering workflows from reactor firings](../../../how-to/computation-graphs/reactor-triggered-workflows/)
-and [Filter reactor firings with CEL](../../../how-to/computation-graphs/filter-reactor-firings-with-cel/).
+[Triggering workflows from reactor firings](../../../how-to/embed/subscribe-workflow-to-reactor/)
+and [Filter reactor firings with CEL](../../../how-to/embed/subscribe-workflow-to-reactor/).
 
 This is not trigger-name fan-out, where several workflows name one
 [trigger](../../primitives/scheduling/trigger/#fan-out) and run when it fires,

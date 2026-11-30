@@ -93,4 +93,4 @@ alerts.
 
 ## See also
 
-- [Performance Tuning](../../../how-to/service/performance-tuning/)
+- [Performance Tuning](../../../how-to/embed/running-embedded-in-production/)

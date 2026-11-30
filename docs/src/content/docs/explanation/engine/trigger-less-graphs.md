@@ -10,7 +10,7 @@ reactor, no accumulators and no input cache. A workflow task calls it with
 `invokes = computation_graph("name")` and the task context as input; the graph
 runs to completion and writes the output of each terminal node into the context
 under that node's name. For the declaration, see
-[Computation graph in a workflow task](../../../how-to/computation-graphs/computation-graph-in-workflow/).
+[Computation graph in a workflow task](../../../how-to/embed/invoke-computation-graph-from-workflow/).
 
 Use one when the work has the shape of a graph (parallel nodes, routing,
 terminal outputs) but a workflow decides when it runs. Use a graph bound to a

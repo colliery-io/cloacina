@@ -14,7 +14,7 @@ also cover the metrics, the client SDKs, the glossary and troubleshooting.
 configuration value. To learn a concept, read the explanation pages.
 
 **Prerequisites:** none. For the concepts behind a symbol, start from
-**[Start Here](../start/)** or **[Engine & Primitives](../engine/)**.
+**[Start Here](../)** or **[Engine & Primitives](../explanation/engine/)**.
 
 - [CLI Reference](cli/)
 - [HTTP API Reference](http-api/)

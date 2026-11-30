@@ -13,10 +13,10 @@ coordinator.
 
 ## One engine, two ways to run it
 
-- **[Embed the library](../../embed/).** Add `cloacina` (Rust) or `cloaca`
+- **[Embed the library](../../tutorials/embed/).** Add `cloacina` (Rust) or `cloaca`
   (Python) to your application and run workflows in its process, against a
   database you already run.
-- **[Run the service](../../service/).** Run `cloacina-server` for many
+- **[Run the service](../../tutorials/service/).** Run `cloacina-server` for many
   tenants, with an HTTP and WebSocket API, a web UI and horizontal scale. You
   ship workflows to it as `.cloacina` packages; `cloacina-compiler` builds
   them and `cloacina-agent` runs their tasks.
@@ -77,9 +77,9 @@ service for several teams.
 
 | You want to | Start with | Database |
 |---|---|---|
-| Run workflows inside one Rust or Python application | [Embed the library](../../embed/) | SQLite or PostgreSQL |
+| Run workflows inside one Rust or Python application | [Embed the library](../../tutorials/embed/) | SQLite or PostgreSQL |
 | Run packages on one machine, for one user | `cloacinactl daemon` ([Running the Daemon](../../how-to/embed/running-the-daemon/)) | SQLite |
-| Serve several tenants with an API and a UI | [Run the service](../../service/) | PostgreSQL |
+| Serve several tenants with an API and a UI | [Run the service](../../tutorials/service/) | PostgreSQL |
 
 A `.cloacina` package runs on the daemon and on the server, and both use the
 same primitives.

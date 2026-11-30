@@ -9,7 +9,7 @@ How you cut work into tasks, how the tasks depend on each other and how much
 data the context carries decide a workflow's throughput more than any
 setting. Pool sizes and concurrency limits matter only once the design
 exposes its parallelism and keeps its context small. The settings are in
-[Performance Optimization](../../../how-to/embed/performance-optimization/).
+[Performance Optimization](../../../how-to/embed/running-embedded-in-production/).
 
 ## Task size
 
@@ -64,5 +64,5 @@ To measure, run the benchmark programs in `examples/performance/` (`simple`,
 
 ## See also
 
-- [Performance Optimization](../../../how-to/embed/performance-optimization/): pool sizes and `DefaultRunnerConfig`.
+- [Performance Optimization](../../../how-to/embed/running-embedded-in-production/): pool sizes and `DefaultRunnerConfig`.
 - [Computation Graph Performance](../../engine/architecture/): measured latency and throughput of graphs.

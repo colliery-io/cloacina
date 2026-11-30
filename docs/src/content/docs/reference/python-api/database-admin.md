@@ -260,6 +260,6 @@ except RuntimeError as e:
 ## See Also
 
 - [Multi-Tenancy Guide](../../../explanation/service/multi-tenancy/)
-- [Multi-Tenant Setup](../../../how-to/service/multi-tenant-setup/)
+- [Multi-Tenant Setup](../../../how-to/embed/multi-tenant-setup/)
 - [Rust Database Admin API](../../database-admin/)
 - [Tutorial: Multi-Tenancy](../../../tutorials/embed/06-multi-tenancy/)

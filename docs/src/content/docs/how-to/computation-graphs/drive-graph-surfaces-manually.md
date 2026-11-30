@@ -106,4 +106,4 @@ The server writes an audit log event for each manual fire and each inject. A rea
 
 ## Related
 
-- [Reactor](../../../explanation/primitives/computation-graphs/reactor/) · [Accumulator](../../../explanation/primitives/computation-graphs/accumulator/) · [Boundary event](../../../explanation/primitives/computation-graphs/boundary/)
+- [Reactor](../../../explanation/primitives/computation-graphs/reactor/) · [Accumulator](../../../explanation/primitives/computation-graphs/accumulator/) · [Boundary event](../../../explanation/primitives/computation-graphs/accumulator/)

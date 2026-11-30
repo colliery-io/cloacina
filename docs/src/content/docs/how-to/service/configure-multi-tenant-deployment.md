@@ -326,4 +326,4 @@ cloacinactl --profile admin --tenant globex workflow list
 - [Multi-Tenancy Architecture](../../../explanation/service/multi-tenancy/): the design of schema isolation.
 - [HTTP API Reference](../../../reference/http-api/): the tenant and key endpoints, and the full list of operational caveats.
 - [Production Deployment](../production-deployment/): Transport Layer Security (TLS) termination and the reverse proxy.
-- [Multi-Tenant Setup](../multi-tenant-setup/): multi-tenancy in embedded mode with `DefaultRunner::with_schema`.
+- [Multi-Tenant Setup](../../embed/multi-tenant-setup/): multi-tenancy in embedded mode with `DefaultRunner::with_schema`.

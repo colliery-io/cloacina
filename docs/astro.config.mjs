@@ -33,15 +33,6 @@ export default defineConfig({
 			plugins: [starlightAurora({ hyper: true })],
 			sidebar: [
 				{
-					label: 'Start Here',
-					items: [
-						{ slug: 'start' },
-						{ slug: 'embed' },
-						{ slug: 'service' },
-						{ slug: 'engine' },
-					],
-				},
-				{
 					label: 'Tutorials',
 					items: [group('tutorials/embed', 'Embed the Library'), group('tutorials/service', 'Run the Service')],
 				},

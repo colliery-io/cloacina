@@ -9,7 +9,7 @@ Cloacina runs on PostgreSQL or SQLite. The database is the engine's only
 coordination point: task state, claims, schedules and contexts live there.
 The connection URL selects the backend when the program starts, and the
 same code serves both; the URL forms and settings are in
-[Configure a Database Connection URL](../../../how-to/embed/backend-selection/).
+[Configure a Database Connection URL](../../../how-to/embed/running-embedded-in-production/).
 
 The `cloacina` crate builds both backends by default (features `postgres`
 and `sqlite`). In a build with one of them, a URL of the other panics when

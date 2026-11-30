@@ -67,8 +67,8 @@ MARK_OF = {"Rust package": LOAD_MARK, "Python package": IMPORT_MARK}
 ORCHESTRATOR_PROCESSES = ("cloacina-server", "cloacina-compiler")
 TERMINAL = ("Completed", "Failed", "Cancelled")
 
-# The tables of a tenant's build role (security-model.md, "What a tenant's
-# build can reach").
+# The tables of a tenant's build role (running-the-compiler.md, "The build role
+# of a tenant").
 BUILD_TABLES = ("workflow_packages", "workflow_registry", "package_providers", "package_artifacts")
 
 # Library paths of the server image itself. A mapped library outside them is
