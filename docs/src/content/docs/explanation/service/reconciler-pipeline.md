@@ -91,6 +91,17 @@ existed before the load (a reload of a version) keeps its `next_run_at` and
 `last_run_at`. One package's load never changes what another package
 registered.
 
+A computation graph that does not load fails the package load, and the
+version is refused: its build status becomes `failed` with the reason in
+`build_error`, which `cloacinactl package versions` and the API show, as
+for a failed build. The version stays out of service. This covers a reactor
+that does not start, a graph library that cannot be read or opened, a
+package that declares more than one reactor-bound graph, a graph the graph
+scheduler does not take (for example a graph name already loaded, or a
+reactor of another package with another input strategy), a trigger-less
+graph that cannot be read or registered, and a Python graph that its import
+does not register. The reactors the refused load started are stopped.
+
 The reconciler records what each load registered (task namespaces, workflow
 name, trigger names, schedule ids, reactor names, graph names), so unload
 undoes exactly that, also when the package file is gone or replaced.
