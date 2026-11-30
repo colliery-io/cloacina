@@ -159,10 +159,47 @@ impl From<cloacina_workflow::ContextError> for ContextError {
             cloacina_workflow::ContextError::KeyNotFound(k) => ContextError::KeyNotFound(k),
             cloacina_workflow::ContextError::TypeMismatch(k) => ContextError::TypeMismatch(k),
             cloacina_workflow::ContextError::KeyExists(k) => ContextError::KeyExists(k),
-            cloacina_workflow::ContextError::Database(msg) => ContextError::ConnectionPool(msg),
+            // CLOACINA-T-1241: a database error stays a database error. The
+            // workflow crate has only the text; a diesel error of kind
+            // `Unknown` carries it, and its display is the text.
+            cloacina_workflow::ContextError::Database(msg) => {
+                ContextError::Database(diesel::result::Error::DatabaseError(
+                    diesel::result::DatabaseErrorKind::Unknown,
+                    Box::new(msg),
+                ))
+            }
             cloacina_workflow::ContextError::ConnectionPool(msg) => {
                 ContextError::ConnectionPool(msg)
             }
+            cloacina_workflow::ContextError::InvalidScope(msg) => ContextError::InvalidScope(msg),
+        }
+    }
+}
+
+impl From<ContextError> for cloacina_workflow::ContextError {
+    /// Each variant to its own variant (CLOACINA-T-1241).
+    fn from(error: ContextError) -> Self {
+        match error {
+            ContextError::Serialization(e) => cloacina_workflow::ContextError::Serialization(e),
+            ContextError::KeyNotFound(k) => cloacina_workflow::ContextError::KeyNotFound(k),
+            ContextError::TypeMismatch(k) => cloacina_workflow::ContextError::TypeMismatch(k),
+            ContextError::KeyExists(k) => cloacina_workflow::ContextError::KeyExists(k),
+            ContextError::Database(e) => cloacina_workflow::ContextError::Database(e.to_string()),
+            ContextError::ConnectionPool(msg) => {
+                cloacina_workflow::ContextError::ConnectionPool(msg)
+            }
+            ContextError::InvalidScope(msg) => cloacina_workflow::ContextError::InvalidScope(msg),
+        }
+    }
+}
+
+impl ContextError {
+    /// The [`TaskError`] of this error in task `task_id` (CLOACINA-T-1241).
+    /// The caller names the task; there is no conversion with no task id.
+    pub fn into_task_error(self, task_id: impl Into<String>) -> TaskError {
+        TaskError::ContextError {
+            task_id: task_id.into(),
+            error: self.into(),
         }
     }
 }
@@ -393,28 +430,96 @@ pub enum SubgraphError {
     UnsupportedOperation(String),
 }
 
-// Conversion implementations
-impl From<ContextError> for TaskError {
-    fn from(error: ContextError) -> Self {
-        // Convert to cloacina_workflow::ContextError first
-        let workflow_error = match error {
-            ContextError::Serialization(e) => cloacina_workflow::ContextError::Serialization(e),
-            ContextError::KeyNotFound(k) => cloacina_workflow::ContextError::KeyNotFound(k),
-            ContextError::TypeMismatch(k) => cloacina_workflow::ContextError::TypeMismatch(k),
-            ContextError::KeyExists(k) => cloacina_workflow::ContextError::KeyExists(k),
-            ContextError::Database(e) => {
-                cloacina_workflow::ContextError::Database(format!("{}", e))
-            }
-            ContextError::ConnectionPool(msg) => {
-                cloacina_workflow::ContextError::ConnectionPool(msg)
-            }
-            ContextError::InvalidScope(msg) => {
-                cloacina_workflow::ContextError::Database(format!("Invalid scope: {}", msg))
-            }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cloacina_workflow::ContextError as WfError;
+
+    fn json_error() -> serde_json::Error {
+        serde_json::from_str::<serde_json::Value>("{").unwrap_err()
+    }
+
+    /// CLOACINA-T-1241: each variant of the workflow crate to its own variant.
+    #[test]
+    fn each_workflow_variant_maps_to_its_own_variant() {
+        assert!(matches!(
+            ContextError::from(WfError::Serialization(json_error())),
+            ContextError::Serialization(_)
+        ));
+        assert!(matches!(
+            ContextError::from(WfError::KeyNotFound("k".into())),
+            ContextError::KeyNotFound(k) if k == "k"
+        ));
+        assert!(matches!(
+            ContextError::from(WfError::TypeMismatch("k".into())),
+            ContextError::TypeMismatch(k) if k == "k"
+        ));
+        assert!(matches!(
+            ContextError::from(WfError::KeyExists("k".into())),
+            ContextError::KeyExists(k) if k == "k"
+        ));
+        let db = ContextError::from(WfError::Database("gone".into()));
+        assert!(matches!(db, ContextError::Database(_)), "{db:?}");
+        assert_eq!(db.to_string(), "Database error: gone");
+        assert!(matches!(
+            ContextError::from(WfError::ConnectionPool("busy".into())),
+            ContextError::ConnectionPool(m) if m == "busy"
+        ));
+        assert!(matches!(
+            ContextError::from(WfError::InvalidScope("no execution".into())),
+            ContextError::InvalidScope(m) if m == "no execution"
+        ));
+    }
+
+    /// CLOACINA-T-1241: each variant to its own variant of the workflow crate.
+    #[test]
+    fn each_variant_maps_to_its_own_workflow_variant() {
+        assert!(matches!(
+            WfError::from(ContextError::Serialization(json_error())),
+            WfError::Serialization(_)
+        ));
+        assert!(matches!(
+            WfError::from(ContextError::KeyNotFound("k".into())),
+            WfError::KeyNotFound(k) if k == "k"
+        ));
+        assert!(matches!(
+            WfError::from(ContextError::TypeMismatch("k".into())),
+            WfError::TypeMismatch(k) if k == "k"
+        ));
+        assert!(matches!(
+            WfError::from(ContextError::KeyExists("k".into())),
+            WfError::KeyExists(k) if k == "k"
+        ));
+        assert!(matches!(
+            WfError::from(ContextError::Database(diesel::result::Error::NotFound)),
+            WfError::Database(m) if m == diesel::result::Error::NotFound.to_string()
+        ));
+        assert!(matches!(
+            WfError::from(ContextError::ConnectionPool("busy".into())),
+            WfError::ConnectionPool(m) if m == "busy"
+        ));
+        assert!(matches!(
+            WfError::from(ContextError::InvalidScope("no execution".into())),
+            WfError::InvalidScope(m) if m == "no execution"
+        ));
+    }
+
+    /// CLOACINA-T-1241: a database error goes there and back with its text.
+    #[test]
+    fn a_database_error_keeps_its_text_both_ways() {
+        let there = ContextError::from(WfError::Database("gone".into()));
+        assert!(matches!(WfError::from(there), WfError::Database(m) if m == "gone"));
+    }
+
+    /// CLOACINA-T-1241: a task error has the task id of the caller and the
+    /// kind of the context error.
+    #[test]
+    fn a_task_error_has_the_task_id_of_the_caller() {
+        let err = ContextError::InvalidScope("no execution".into()).into_task_error("load_data");
+        let TaskError::ContextError { task_id, error } = err else {
+            panic!("not a context error: {err:?}");
         };
-        TaskError::ContextError {
-            task_id: "unknown".to_string(),
-            error: workflow_error,
-        }
+        assert_eq!(task_id, "load_data");
+        assert!(matches!(error, WfError::InvalidScope(m) if m == "no execution"));
     }
 }

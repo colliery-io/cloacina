@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **A context error keeps its kind and its task ID** (CLOACINA-T-1241).
+  - `cloacina_workflow::ContextError` has a new variant `InvalidScope(String)`.
+    A `match` on it with no wildcard arm needs the arm.
+  - `From<cloacina::ContextError> for TaskError` is removed. Use
+    `ContextError::into_task_error(task_id)`. Before, the conversion set the
+    task ID to `"unknown"` and made a scope error a database error.
+  - A `Database` error of `cloacina_workflow::ContextError` now becomes
+    `cloacina::ContextError::Database`. Before, it became `ConnectionPool`.
+  - New: `From<cloacina::ContextError> for cloacina_workflow::ContextError`,
+    each variant to the variant of the same name.
+
 - **The runner and `RetryPolicy` have one rule for retry conditions and one
   list of transient words** (CLOACINA-T-1220).
   - Under `retry_condition = "transient"`, the runner now also retries a

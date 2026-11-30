@@ -30,7 +30,7 @@ Errors of context operations: insert, read and serialize the key-value data of t
 | `ConnectionPool` | `String` | The context cannot get a connection from the database pool. |
 | `InvalidScope` | `String` | The execution scope is not valid for this context operation. |
 
-The `cloacina_workflow` crate has its own `ContextError`, which tasks use. It has the variants `Serialization`, `KeyNotFound`, `TypeMismatch`, `KeyExists`, `Database(String)` and `ConnectionPool(String)`.
+The `cloacina_workflow` crate has its own `ContextError`, which tasks use. It has the variants `Serialization`, `KeyNotFound`, `TypeMismatch`, `KeyExists`, `Database(String)`, `ConnectionPool(String)` and `InvalidScope(String)`.
 
 **Common causes:**
 
@@ -274,8 +274,8 @@ These `From` implementations convert one error to another:
 | `diesel::result::Error` | `ValidationError::Database` |
 | `diesel::result::Error` | `ExecutorError::Database` |
 | `diesel::result::Error` | `TriggerError::Database` |
-| `cloacina_workflow::ContextError` | `ContextError` (a `Database` error becomes `ConnectionPool`) |
-| `ContextError` | `TaskError::ContextError` (with `task_id` `"unknown"`) |
+| `cloacina_workflow::ContextError` | `ContextError` (each variant to the variant of the same name) |
+| `ContextError` | `cloacina_workflow::ContextError` (each variant to the variant of the same name) |
 | `ContextError` | `ValidationError::Context` |
 | `ContextError` | `ExecutorError::Context` |
 | `ContextError` | `TriggerError::ContextError` |
@@ -290,6 +290,8 @@ These `From` implementations convert one error to another:
 | `PoolError` (deadpool) | `ValidationError::ConnectionPool` |
 | `PoolError` (deadpool) | `ExecutorError::ConnectionPool` |
 | `PoolError` (deadpool) | `TriggerError::ConnectionPool` |
+
+A `ContextError` has no `From` conversion to `TaskError`. `ContextError::into_task_error(task_id)` makes a `TaskError::ContextError` with the task ID that the caller gives.
 
 ## See Also
 
