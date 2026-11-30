@@ -40,6 +40,7 @@ use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::executions::validate_declared_params;
+use crate::routes::json_body::ApiJson;
 
 const DEFAULT_TRIGGERS_LIMIT: i64 = 100;
 const MAX_TRIGGERS_LIMIT: i64 = 1000;
@@ -404,7 +405,7 @@ pub async fn fire_trigger(
     State(state): State<AppState>,
     Extension(_auth): Extension<AuthenticatedKey>,
     Path((tenant_id, name)): Path<(String, String)>,
-    Json(body): Json<FireTriggerRequest>,
+    ApiJson(body): ApiJson<FireTriggerRequest>,
 ) -> impl IntoResponse {
     let tenant_db = match state
         .tenant_databases

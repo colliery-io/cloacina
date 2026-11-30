@@ -565,6 +565,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (CLOACINA-T-1203). Before, the server probe ended the process with exit
   code 2, so the compiler part never printed. Now each part runs, and the
   command exits 2 at the end when the server or the compiler is not healthy.
+- **Each route that reads a JSON body answers a body it cannot read in the
+  `ApiError` envelope** (CLOACINA-T-1240). Before, most routes sent the
+  plain-text answer of the web framework. Now bad JSON, a value of the wrong
+  type, a missing field and no JSON content type get `400 invalid_request`
+  (before: `400`, `422` or `415`), and a body over the limit gets
+  `413 body_too_large`. The OpenAPI spec lists the 400 and the 413 on each
+  such route.
 - **The contexts of a task's dependencies merge in the declared order of the
   dependencies, and a `context_value` trigger rule reads the same merge**
   (CLOACINA-T-1196, CLOACINA-T-1197). Before, the task got the contexts in

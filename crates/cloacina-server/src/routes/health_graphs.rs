@@ -48,6 +48,7 @@ use crate::AppState;
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::executions::{validate_declared_params, validate_value_against_schema};
+use crate::routes::json_body::ApiJson;
 
 /// Build a `KeyContext` from the `AuthenticatedKey` for policy
 /// authorization checks. CLOACI-T-0579.
@@ -518,7 +519,7 @@ pub async fn fire_reactor(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
     Path(name): Path<String>,
-    Json(req): Json<FireReactorRequest>,
+    ApiJson(req): ApiJson<FireReactorRequest>,
 ) -> impl IntoResponse {
     let ctx = key_context(&auth);
 
@@ -785,7 +786,7 @@ pub async fn inject_accumulator(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
     Path(name): Path<String>,
-    Json(req): Json<InjectAccumulatorRequest>,
+    ApiJson(req): ApiJson<InjectAccumulatorRequest>,
 ) -> impl IntoResponse {
     let ctx = key_context(&auth);
 
