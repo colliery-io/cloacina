@@ -851,6 +851,180 @@ jobs:
           api "${API}/v1/tenants/public/executions/${execution}" | jq .
           [ "${status}" = Completed ]
 
+      # CLOACINA-T-1147: pool autoscaling (CLOACINA-T-1029, CLOACINA-T-1145)
+      # on the Kubernetes actuator. The sizes of the task text (2 Gi tasks on
+      # 8 Gi agents, max 3) are scaled down with the same ratio: 256Mi tasks
+      # on agents of 1Gi, which offer 1Gi less their 128Mi share, so three
+      # tasks fit on one. The fixture runs one task, then ten that wait for
+      # it. Expected time: about 4 to 5 minutes.
+      - name: A pool scales from zero, to its max in one tick, and back
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          # The autoscaler on, with a 5 s tick, 20 s idle time and a 10 s
+          # cooldown; the step above ran with it off. The server rolls.
+          server_pods=$(kubectl get pods -n cloacina-e2e -o name \
+            -l app.kubernetes.io/name=cloacina-server,app.kubernetes.io/instance=cloacina)
+          kubectl set env deployment/cloacina-cloacina-server -n cloacina-e2e \
+            CLOACINA_AUTOSCALE=true CLOACINA_AUTOSCALE_INTERVAL_S=5 \
+            CLOACINA_AUTOSCALE_IDLE_S=20 CLOACINA_AUTOSCALE_COOLDOWN_S=10
+          kubectl rollout status deployment/cloacina-cloacina-server \
+            -n cloacina-e2e --timeout=5m
+          # shellcheck disable=SC2086 # one name per word
+          kubectl wait --for=delete ${server_pods} -n cloacina-e2e --timeout=2m || true
+
+          kubectl port-forward svc/cloacina-cloacina-server 18081:8080 \
+            -n cloacina-e2e > /tmp/helm-e2e/port-forward-burst.log 2>&1 &
+          forward=$!
+          sampler=""
+          trap 'kill ${sampler} ${forward} 2>/dev/null || true' EXIT
+          API=http://127.0.0.1:18081
+          api() {
+            curl -sS -H "Authorization: Bearer $(cat /tmp/helm-e2e/bootstrap-key)" "$@"
+          }
+          for _ in $(seq 1 30); do
+            curl -sf "${API}/ready" > /dev/null && break
+            sleep 2
+          done
+          curl -sf "${API}/ready" > /dev/null
+
+          # The pool: min 0, max 3, agents of 1Gi with four slots.
+          code=$(api -X PUT -H 'Content-Type: application/json' \
+            -o /tmp/helm-e2e/pool-burst.json -w '%{http_code}' \
+            -d '{"cpu_request": "100m", "cpu_limit": "1", "memory_request": "256Mi",
+                 "memory_limit": "1Gi", "max_concurrency": 4,
+                 "min_agents": 0, "max_agents": 3}' \
+            "${API}/v1/tenants/public/pools/burst")
+          echo "pool burst: HTTP ${code}: $(cat /tmp/helm-e2e/pool-burst.json)"
+          case "${code}" in 2??) ;; *) exit 1 ;; esac
+
+          target/debug/cloacinactl package pack --home /tmp/helm-e2e/home \
+            examples/fixtures/helm-e2e-burst-py \
+            --out /tmp/helm-e2e/packages/helm-e2e-burst-py.cloacina
+          code=$(api -o /tmp/helm-e2e/upload-burst.json -w '%{http_code}' \
+            -F "file=@/tmp/helm-e2e/packages/helm-e2e-burst-py.cloacina;type=application/octet-stream" \
+            "${API}/v1/tenants/public/workflows")
+          echo "upload helm-e2e-burst-py: HTTP ${code}"
+          case "${code}" in 2??) ;; *) cat /tmp/helm-e2e/upload-burst.json; exit 1 ;; esac
+          status=""
+          for _ in $(seq 1 60); do
+            status=$(api "${API}/v1/tenants/public/workflows/helm-e2e-burst-py/versions" \
+              | jq -r '.items[0].build_status // ""' || true)
+            case "${status}" in success|failed) break ;; esac
+            sleep 5
+          done
+          echo "build of helm-e2e-burst-py: ${status}"
+          [ "${status}" = success ]
+
+          # The pool has no agent before the run.
+          pool=$(api "${API}/v1/tenants/public/pools/burst")
+          echo "pool before the run: $(jq -c '{desired_agents, live_agents}' <<<"${pool}")"
+          [ "$(jq '.desired_agents' <<<"${pool}")" = 0 ]
+          [ "$(jq '.live_agents' <<<"${pool}")" = 0 ]
+
+          # One line a second: time, desired agents, live agents.
+          samples=/tmp/helm-e2e/burst-samples.txt
+          : > "${samples}"
+          (
+            while true; do
+              line=$(api "${API}/v1/tenants/public/pools/burst" \
+                | jq -r '"\(.desired_agents) \(.live_agents)"' 2>/dev/null || echo "? ?")
+              echo "$(date +%s) ${line}" >> "${samples}"
+              sleep 1
+            done
+          ) &
+          sampler=$!
+
+          code=""
+          for _ in $(seq 1 30); do
+            code=$(api -X POST -H 'Content-Type: application/json' -d '{"context": {}}' \
+              -o /tmp/helm-e2e/execute-burst.json -w '%{http_code}' \
+              "${API}/v1/tenants/public/workflows/helm_e2e_burst_py/execute" || true)
+            case "${code}" in 2??) break ;; esac
+            sleep 5
+          done
+          echo "execute: HTTP ${code}: $(cat /tmp/helm-e2e/execute-burst.json)"
+          case "${code}" in 2??) ;; *) exit 1 ;; esac
+          execution=$(jq -r '.execution_id' /tmp/helm-e2e/execute-burst.json)
+          status=""
+          for _ in $(seq 1 72); do
+            status=$(api "${API}/v1/tenants/public/executions/${execution}" \
+              | jq -r '.status' || true)
+            case "${status}" in Completed|Failed|Cancelled) break ;; esac
+            sleep 5
+          done
+          echo "execution status: ${status}"
+          [ "${status}" = Completed ]
+
+          # Back to the min: no agent desired and none live.
+          back=no
+          for _ in $(seq 1 48); do
+            if [ "$(tail -n 1 "${samples}" | cut -d' ' -f2-)" = "0 0" ]; then
+              back=yes
+              break
+            fi
+            sleep 5
+          done
+          kill "${sampler}" 2>/dev/null || true
+          sampler=""
+          desired=$(awk '$2 != "?" {print $2}' "${samples}" | uniq | tr '\n' ' ')
+          echo "desired agents, in order: ${desired}"
+          echo "last samples (time desired live):"
+          tail -n 5 "${samples}"
+          if [ "${back}" != yes ]; then
+            echo "the pool is not back at 0 desired and 0 live agents" >&2
+            exit 1
+          fi
+          # From zero to one for the first task, then from one to three in
+          # one write: no count of 2 on the way up.
+          case "${desired}" in
+            "0 1 3 "*) ;;
+            *) echo "expected the desired count to go 0, 1, 3" >&2; exit 1 ;;
+          esac
+
+          # Every task completed on its first attempt.
+          api "${API}/v1/tenants/public/executions/${execution}/tasks" \
+            > /tmp/helm-e2e/burst-tasks.json
+          jq -r '.tasks[] | "\(.task_name) \(.status) attempt \(.attempt)"' \
+            /tmp/helm-e2e/burst-tasks.json
+          [ "$(jq '.tasks | length' /tmp/helm-e2e/burst-tasks.json)" = 11 ]
+          [ "$(jq '[.tasks[] | select(.status != "Completed" or .attempt != 1
+                    or (.attempt_errors | length) > 0)] | length' \
+                /tmp/helm-e2e/burst-tasks.json)" = 0 ]
+
+          # No agent with work in flight was removed: no task ran on a pod
+          # after the kubelet stopped that pod.
+          runs=/tmp/helm-e2e/burst-runs.txt
+          : > "${runs}"
+          for task in $(jq -r '.tasks[].id' /tmp/helm-e2e/burst-tasks.json); do
+            api "${API}/v1/tenants/public/executions/${execution}/tasks/${task}/output" \
+              | jq -r '.attempts[].output' \
+              | grep -o 'helm-e2e-burst task=[^ ]* host=[^ ]* start=[0-9.]* end=[0-9.]*' \
+              >> "${runs}" || true
+          done
+          cat "${runs}"
+          [ "$(wc -l < "${runs}")" -eq 11 ]
+          kubectl get events -n cloacina-tenant-public --field-selector reason=Killing -o json \
+            | jq -r '.items[]
+                | "\(.involvedObject.name) \((.lastTimestamp // .eventTime // .firstTimestamp)
+                    | sub("\\.[0-9]+"; "") | fromdateiso8601)"' \
+            > /tmp/helm-e2e/burst-kills.txt
+          echo "agent pods stopped (pod, time):"
+          cat /tmp/helm-e2e/burst-kills.txt
+          [ -s /tmp/helm-e2e/burst-kills.txt ] || exit 0
+          awk '
+            NR == FNR { killed[$1] = $2; next }
+            {
+              host = $3; sub("host=", "", host)
+              end = $5; sub("end=", "", end)
+              if ((host in killed) && end + 0 > killed[host] + 1) {
+                print "a task ran on " host " after it was stopped: " $0
+                bad = 1
+              }
+            }
+            END { exit bad }
+          ' /tmp/helm-e2e/burst-kills.txt "${runs}"
+
       - name: Diagnostics on failure
         if: failure()
         run: |

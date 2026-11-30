@@ -1,0 +1,16 @@
+# Fixture of the helm e2e lane (CLOACINA-T-1147): pool autoscaling. One task,
+# then ten tasks that wait for it, all in the pool `burst` with 256Mi each. An
+# agent of that pool with 1Gi has room for three at once.
+[package]
+name = "helm-e2e-burst-py"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "helm_e2e_burst_py"
+language = "python"
+description = "helm e2e fixture: one task, then ten, in the pool burst"
+author = "helm-e2e"
+entry_module = "helm_e2e_burst_py.tasks"
