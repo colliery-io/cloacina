@@ -172,7 +172,17 @@ pub fn passthrough_accumulator_impl(
             type Output = #output_type;
 
             fn process(&mut self, event: Vec<u8>) -> Option<Self::Output> {
-                let parsed: #event_type = cloacina::serde_json::from_slice(&event).ok()?;
+                // CLOACINA-T-1210: an event that is not the event type is
+                // logged and counted, not dropped with no sign.
+                let parsed: #event_type = match cloacina::serde_json::from_slice(&event) {
+                    Ok(parsed) => parsed,
+                    Err(e) => {
+                        cloacina::computation_graph::accumulator::record_dropped_event(
+                            #name_str, "passthrough", &e,
+                        );
+                        return None;
+                    }
+                };
                 Some(#fn_name(parsed))
             }
 
@@ -251,7 +261,16 @@ pub fn stream_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Re
                 type Output = #output_type;
 
                 fn process(&mut self, event: Vec<u8>) -> Option<Self::Output> {
-                    let parsed: #event_type = cloacina::serde_json::from_slice(&event).ok()?;
+                    // CLOACINA-T-1210: logged and counted when dropped.
+                    let parsed: #event_type = match cloacina::serde_json::from_slice(&event) {
+                        Ok(parsed) => parsed,
+                        Err(e) => {
+                            cloacina::computation_graph::accumulator::record_dropped_event(
+                                #name_str, "stream", &e,
+                            );
+                            return None;
+                        }
+                    };
                     Some(#fn_name(parsed, &mut self.state))
                 }
 
@@ -325,7 +344,16 @@ pub fn stream_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Re
                 type Output = #output_type;
 
                 fn process(&mut self, event: Vec<u8>) -> Option<Self::Output> {
-                    let parsed: #event_type = cloacina::serde_json::from_slice(&event).ok()?;
+                    // CLOACINA-T-1210: logged and counted when dropped.
+                    let parsed: #event_type = match cloacina::serde_json::from_slice(&event) {
+                        Ok(parsed) => parsed,
+                        Err(e) => {
+                            cloacina::computation_graph::accumulator::record_dropped_event(
+                                #name_str, "stream", &e,
+                            );
+                            return None;
+                        }
+                    };
                     Some(#fn_name(parsed))
                 }
             }
@@ -550,9 +578,19 @@ pub fn batch_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Res
             type Output = #inner_output_type;
 
             fn process_batch(&mut self, events: Vec<Vec<u8>>) -> Option<Self::Output> {
+                // CLOACINA-T-1210: each event that is not the event type is
+                // logged and counted; the batch keeps the others.
                 let parsed: Vec<#inner_event_type> = events
                     .iter()
-                    .filter_map(|raw| cloacina::serde_json::from_slice(raw).ok())
+                    .filter_map(|raw| match cloacina::serde_json::from_slice(raw) {
+                        Ok(parsed) => Some(parsed),
+                        Err(e) => {
+                            cloacina::computation_graph::accumulator::record_dropped_event(
+                                #name_str, "batch", &e,
+                            );
+                            None
+                        }
+                    })
                     .collect();
                 #fn_name(parsed)
             }
