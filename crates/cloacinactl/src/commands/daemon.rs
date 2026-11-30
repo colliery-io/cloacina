@@ -140,6 +140,22 @@ pub(crate) fn runner_config(
         .context("Invalid runner configuration")
 }
 
+/// Why the daemon refuses a package that declares a computation graph or a
+/// reactor (CLOACINA-T-1229): it has no graph scheduler.
+pub(crate) const NO_GRAPH_SUPPORT: &str = "cloacinactl daemon has no computation graph support \
+     (run graph packages on cloacina-server)";
+
+/// The reconciler settings of the daemon: its interval, and no computation
+/// graphs (CLOACINA-T-1229).
+pub(crate) fn reconciler_config(poll_interval_ms: u64) -> ReconcilerConfig {
+    ReconcilerConfig {
+        reconcile_interval: Duration::from_millis(poll_interval_ms),
+        enable_startup_reconciliation: false, // The daemon runs the first pass itself.
+        no_computation_graphs: Some(NO_GRAPH_SUPPORT.to_string()),
+        ..ReconcilerConfig::default()
+    }
+}
+
 /// Handle a reconciliation result: log changes/failures and register triggers.
 pub(crate) async fn handle_reconcile(
     runner: &DefaultRunner,
@@ -313,14 +329,9 @@ pub async fn run(
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
 
     // 7. Create RegistryReconciler (we drive it manually, not via its built-in loop)
-    let reconciler_config = ReconcilerConfig {
-        reconcile_interval: Duration::from_millis(poll_interval_ms),
-        enable_startup_reconciliation: false, // We do it ourselves below
-        ..ReconcilerConfig::default()
-    };
-
-    let reconciler = RegistryReconciler::new(registry, reconciler_config, shutdown_rx)
-        .context("Failed to create RegistryReconciler")?;
+    let reconciler =
+        RegistryReconciler::new(registry, reconciler_config(poll_interval_ms), shutdown_rx)
+            .context("Failed to create RegistryReconciler")?;
 
     // 8. Perform initial reconciliation
     info!("Running initial reconciliation...");
@@ -764,6 +775,53 @@ mod tests {
         assert_eq!(
             log_filter(false, None, &defaults).unwrap().to_string(),
             "info"
+        );
+    }
+
+    // CLOACINA-T-1229: the daemon refuses a graph package, with the reason
+    // that it has no graph support.
+    #[tokio::test]
+    async fn the_daemon_refuses_a_graph_package_with_the_no_graph_message() {
+        let watch_dir = tempfile::TempDir::new().unwrap();
+        let src = tempfile::TempDir::new().unwrap();
+        let pkg = src.path().join("pygraph");
+        std::fs::create_dir_all(pkg.join("workflow/pygraph")).unwrap();
+        // The manifest of `cloacinactl package new --kind graph`, as
+        // `package pack` resolves it.
+        std::fs::write(
+            pkg.join("package.toml"),
+            "[package]\nname = \"pygraph\"\nversion = \"0.1.0\"\n\
+             interface = \"cloacina-workflow-plugin\"\ninterface_version = 1\n\
+             extension = \"cloacina\"\n\n[metadata]\nlanguage = \"python\"\n\
+             graph_name = \"pygraph\"\nentry_module = \"pygraph.graph\"\n",
+        )
+        .unwrap();
+        std::fs::write(pkg.join("workflow/pygraph/__init__.py"), "").unwrap();
+        std::fs::write(pkg.join("workflow/pygraph/graph.py"), "import cloaca\n").unwrap();
+        fidius_core::package::pack_package(&pkg, Some(&watch_dir.path().join("pygraph.cloacina")))
+            .unwrap();
+
+        let registry = Arc::new(FilesystemWorkflowRegistry::new(vec![
+            watch_dir.path().to_path_buf(),
+        ]));
+        let (_tx, rx) = watch::channel(false);
+        let reconciler = RegistryReconciler::new(registry, reconciler_config(500), rx).unwrap();
+        let result = reconciler.reconcile().await.unwrap();
+
+        assert_eq!(
+            result.packages_failed.len(),
+            1,
+            "{:?}",
+            result.packages_failed
+        );
+        let message = &result.packages_failed[0].1;
+        assert!(
+            message.contains("declares the computation graph 'pygraph'"),
+            "{message}"
+        );
+        assert!(
+            message.contains("cloacinactl daemon has no computation graph support"),
+            "{message}"
         );
     }
 

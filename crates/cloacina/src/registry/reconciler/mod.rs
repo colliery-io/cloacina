@@ -93,6 +93,13 @@ pub struct ReconcilerConfig {
     /// imports its Python module in this process. `cloacina-server` sets
     /// [`PackageLoadMode::MetadataOnly`] unless it runs with single trust.
     pub package_load_mode: PackageLoadMode,
+
+    /// This host runs no computation graphs (CLOACINA-T-1229). `None`, the
+    /// default, loads a graph package; with no graph scheduler its graph and
+    /// reactors are skipped with a warning (CLOACINA-T-1153). `Some(reason)`
+    /// refuses a package that declares a computation graph or a reactor,
+    /// with the reason in the message. `cloacinactl daemon` sets it.
+    pub no_computation_graphs: Option<String>,
 }
 
 impl ReconcilerConfig {
@@ -141,6 +148,7 @@ impl Default for ReconcilerConfig {
             verification_org_id: None,
             signature_trust_database: None,
             package_load_mode: PackageLoadMode::InProcess,
+            no_computation_graphs: None,
         }
     }
 }
@@ -385,6 +393,13 @@ pub struct RegistryReconciler {
     /// CLOACINA-T-1119: the revoke marker of the last pass whose check of
     /// the loaded packages ran to its end. `None` before the first one.
     revoke_marker: tokio::sync::Mutex<Option<crate::registry::traits::SignerRevokeMarker>>,
+
+    /// The package versions refused by a setting of this host, such as
+    /// [`ReconcilerConfig::no_computation_graphs`] (CLOACINA-T-1229). Such a
+    /// version cannot load here, so it is not tried again on each pass and
+    /// its refusal is logged once. An id leaves the set when its package
+    /// leaves the registry.
+    pub(super) host_refused: tokio::sync::RwLock<HashSet<WorkflowPackageId>>,
 }
 
 /// The codes of a check after a revoke that refuse a loaded package
@@ -425,6 +440,7 @@ impl RegistryReconciler {
             poll_dispatcher: crate::trigger::empty_poll_dispatcher_slot(),
             loaded_signatures: tokio::sync::RwLock::new(HashMap::new()),
             revoke_marker: tokio::sync::Mutex::new(None),
+            host_refused: tokio::sync::RwLock::new(HashSet::new()),
         })
     }
 
@@ -608,8 +624,17 @@ impl RegistryReconciler {
         // before publishers — this complements the per-package reverse
         // step pipeline (workflows → CGs → reactors → triggers → tasks)
         // by also reversing across packages.
+        // CLOACINA-T-1229: a version this host refused is not tried again.
+        // A package that left the registry is forgotten, so a new copy of it
+        // is tried once more.
+        let host_refused = {
+            let mut refused = self.host_refused.write().await;
+            refused.retain(|id| db_package_ids.contains(id));
+            refused.clone()
+        };
         let mut packages_to_load: Vec<_> = db_package_ids
             .difference(&loaded_package_ids)
+            .filter(|id| !host_refused.contains(id))
             .cloned()
             .collect();
         packages_to_load.sort_by_key(|id| {
@@ -1142,6 +1167,7 @@ mod tests {
             verification_org_id: None,
             signature_trust_database: None,
             package_load_mode: PackageLoadMode::MetadataOnly,
+            no_computation_graphs: None,
         };
 
         // CLOACINA-T-1062: the tenant's org is asked first, then the server

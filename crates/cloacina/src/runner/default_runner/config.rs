@@ -289,6 +289,9 @@ impl DefaultRunnerConfig {
             signature_trust_database: self.signature_trust_database.clone(),
             // CLOACINA-T-1075: in process unless the server says otherwise.
             package_load_mode: self.package_load_mode,
+            // CLOACINA-T-1229: a runner loads graph packages; with no graph
+            // scheduler their graphs are skipped with a warning.
+            no_computation_graphs: None,
         }
     }
 

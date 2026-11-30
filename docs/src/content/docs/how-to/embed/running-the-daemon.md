@@ -64,6 +64,16 @@ Package my-workflow v1.0.0: registered cron schedule for workflow 'cleanup' (tri
 
 To remove a workflow, delete its `.cloacina` file from the watched directory. The daemon unloads it at the next reconciliation.
 
+### Graph Packages Are Refused
+
+The daemon has no computation graph support. It refuses a package that declares a computation graph (`graph_name` in `package.toml`) or a reactor, before any code of the package runs. The log shows the reason one time for each package version:
+
+```
+package my-graph v0.1.0 is refused: it declares the computation graph 'my_graph', and cloacinactl daemon has no computation graph support (run graph packages on cloacina-server)
+```
+
+The daemon does not try a refused version again. To try again, remove the file from the watched directory, then add it again. Run graph packages on `cloacina-server`.
+
 ## Daemon Commands
 
 | Command | Behavior |
@@ -213,7 +223,8 @@ Configuration reload complete.
    grep -i "failed" ~/.cloacina/logs/cloacina.$(date +%F).log | tail -20
    ```
 3. If the package is for a different platform, or the archive is corrupt, the log shows `Package <id> failed: <error>`.
-4. Make sure that the daemon can read the package file and the watched directory.
+4. If the log says `is refused`, the package declares a computation graph or a reactor. See [Graph Packages Are Refused](#graph-packages-are-refused).
+5. Make sure that the daemon can read the package file and the watched directory.
 
 ### Cron Schedule Does Not Fire
 

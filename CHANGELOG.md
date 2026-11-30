@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **`ReconcilerConfig` has a new public field `no_computation_graphs`**
+  (CLOACINA-T-1229). Code that builds the struct with every field named
+  needs it; `..ReconcilerConfig::default()` covers it.
 - **The runner and `RetryPolicy` have one rule for retry conditions and one
   list of transient words** (CLOACINA-T-1220).
   - Under `retry_condition = "transient"`, the runner now also retries a
@@ -497,6 +500,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`cloacinactl daemon` refuses a package that declares a computation graph
+  or a reactor** (CLOACINA-T-1229). The daemon has no graph scheduler. Before,
+  such a package could load in part and its graph never ran. The log names
+  the graph or reactor and says the daemon has no computation graph support,
+  one time for each package version. `ReconcilerConfig` has a new field
+  `no_computation_graphs`; `None`, the default, keeps the server and embedded
+  behaviour.
 - **`cloacina-compiler --home` reads `CLOACINA_HOME`** (CLOACINA-T-1088). The
   flag wins over the variable. The images set the variable, so a compiler in
   the published image keeps its logs and build scratch in
