@@ -190,10 +190,9 @@ impl AgentRegistry {
             .fleet_agents()
             .list_live(self.liveness_timeout)
             .await
+            && let Ok(mut c) = self.cache.write()
         {
-            if let Ok(mut c) = self.cache.write() {
-                *c = live;
-            }
+            *c = live;
         }
     }
 

@@ -440,15 +440,13 @@ pub async fn fire_trigger(
     // pause/resume already use — they never had this bug.)
     {
         let dal = cloacina::dal::unified::DAL::new(tenant_db.clone());
-        if let Ok(schedules) = dal.schedule().list(None, false, 1000, 0).await {
-            if let Some(primary) = schedules
+        if let Ok(schedules) = dal.schedule().list(None, false, 1000, 0).await
+            && let Some(primary) = schedules
                 .into_iter()
                 .find(|s| s.trigger_name.as_deref() == Some(&name))
-            {
-                if !subscribers.contains(&primary.workflow_name) {
-                    subscribers.push(primary.workflow_name);
-                }
-            }
+            && !subscribers.contains(&primary.workflow_name)
+        {
+            subscribers.push(primary.workflow_name);
         }
     }
 
@@ -467,21 +465,19 @@ pub async fn fire_trigger(
     // CLOACI-T-0777 P2: validate the pushed event against the trigger's effective
     // pass-through schema — the union of its subscribers' declared params. An
     // untyped trigger (no subscriber declares params) accepts a free-form event.
-    if body.event.is_some() {
-        if let Some(r) = &registry {
-            let slots = trigger_declared_slots(r, &subscribers).await;
-            if !slots.is_empty() {
-                let errors = validate_declared_params(
-                    &slots,
-                    body.event.as_ref().and_then(|v| v.as_object()),
-                );
-                if !errors.is_empty() {
-                    return ApiError::bad_request(
-                        "trigger_event_invalid",
-                        format!("invalid trigger event: {}", errors.join("; ")),
-                    )
-                    .into_response();
-                }
+    if body.event.is_some()
+        && let Some(r) = &registry
+    {
+        let slots = trigger_declared_slots(r, &subscribers).await;
+        if !slots.is_empty() {
+            let errors =
+                validate_declared_params(&slots, body.event.as_ref().and_then(|v| v.as_object()));
+            if !errors.is_empty() {
+                return ApiError::bad_request(
+                    "trigger_event_invalid",
+                    format!("invalid trigger event: {}", errors.join("; ")),
+                )
+                .into_response();
             }
         }
     }

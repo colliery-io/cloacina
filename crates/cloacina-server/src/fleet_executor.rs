@@ -332,10 +332,6 @@ fn artifact_fetch_gave_up_message(
     )
 }
 
-/// Baseline advertised capacity so an empty fleet still reports a value the
-/// dispatcher can throttle against.
-const MIN_ADVERTISED_CAPACITY: usize = 0;
-
 /// How often the executor refreshes its task claim while waiting for the agent
 /// to report. Must stay well under the stale-claim sweeper threshold (60s) so a
 /// long-running fleet task isn't reclaimed mid-flight and re-dispatched.
@@ -1864,15 +1860,14 @@ impl TaskExecutor for FleetExecutor {
         if let Some(h) = heartbeat {
             h.abort();
         }
-        if claimed {
-            if let Err(e) = self
+        if claimed
+            && let Err(e) = self
                 .dal
                 .task_execution()
                 .release_runner_claim(task_execution_id)
                 .await
-            {
-                warn!(task_id = %task_execution_id, error = %e, "fleet: release claim failed");
-            }
+        {
+            warn!(task_id = %task_execution_id, error = %e, "fleet: release claim failed");
         }
         result
     }
@@ -1900,7 +1895,7 @@ impl TaskExecutor for FleetExecutor {
         let total_in_flight: u32 = snap.iter().map(|a| a.in_flight).sum();
         ExecutorMetrics {
             active_tasks: total_in_flight as usize,
-            max_concurrent: (total_max as usize).max(MIN_ADVERTISED_CAPACITY),
+            max_concurrent: total_max as usize,
             total_executed: 0,
             total_failed: 0,
             avg_duration_ms: 0,

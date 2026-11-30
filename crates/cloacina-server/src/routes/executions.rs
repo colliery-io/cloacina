@@ -105,18 +105,18 @@ pub async fn execute_workflow(
     // (names only — the resolved value never enters the durable context), so
     // a direct `workflow run` can bind declared secrets exactly like a
     // scheduled instance does. Reserved scheduler keys are protected too.
-    if let Some(ctx_value) = body.context {
-        if ctx_value.as_object().is_some() {
-            let params_json = ctx_value.to_string();
-            if let Err(e) =
-                cloacina::workflow_instance::merge_instance_params(&mut context, &params_json)
-            {
-                return ApiError::bad_request(
-                    "workflow_input_invalid",
-                    format!("invalid execution context: {}", e),
-                )
-                .into_response();
-            }
+    if let Some(ctx_value) = body.context
+        && ctx_value.as_object().is_some()
+    {
+        let params_json = ctx_value.to_string();
+        if let Err(e) =
+            cloacina::workflow_instance::merge_instance_params(&mut context, &params_json)
+        {
+            return ApiError::bad_request(
+                "workflow_input_invalid",
+                format!("invalid execution context: {}", e),
+            )
+            .into_response();
         }
     }
 
@@ -284,8 +284,7 @@ pub async fn execute_workflow(
                 .tenant_databases
                 .resolve(&tenant_id, &state.database)
                 .await
-            {
-                if let Err(e) = cloacina::dal::DAL::new(db)
+                && let Err(e) = cloacina::dal::DAL::new(db)
                     .workflow_execution()
                     .set_trigger_origin(
                         cloacina::database::universal_types::UniversalUuid::from(
@@ -294,12 +293,11 @@ pub async fn execute_workflow(
                         "manual",
                     )
                     .await
-                {
-                    warn!(
-                        "failed to mark execution {} as manual: {}",
-                        execution.execution_id, e
-                    );
-                }
+            {
+                warn!(
+                    "failed to mark execution {} as manual: {}",
+                    execution.execution_id, e
+                );
             }
             (
                 StatusCode::ACCEPTED,
@@ -975,15 +973,15 @@ pub(crate) fn validate_declared_params(
                     }
                     continue;
                 }
-                if let Some(expected) = p.schema.get("type").and_then(|t| t.as_str()) {
-                    if !json_value_matches_type(v, expected) {
-                        errors.push(format!(
-                            "param '{}' expects type '{}', got {}",
-                            p.name,
-                            expected,
-                            json_type_name(v)
-                        ));
-                    }
+                if let Some(expected) = p.schema.get("type").and_then(|t| t.as_str())
+                    && !json_value_matches_type(v, expected)
+                {
+                    errors.push(format!(
+                        "param '{}' expects type '{}', got {}",
+                        p.name,
+                        expected,
+                        json_type_name(v)
+                    ));
                 }
             }
         }
@@ -1058,14 +1056,14 @@ pub(crate) fn validate_value_against_schema(
     value: &serde_json::Value,
     schema: &serde_json::Value,
 ) -> Option<String> {
-    if let Some(expected) = schema.get("type").and_then(|t| t.as_str()) {
-        if !json_value_matches_type(value, expected) {
-            return Some(format!(
-                "expects type '{}', got {}",
-                expected,
-                json_type_name(value)
-            ));
-        }
+    if let Some(expected) = schema.get("type").and_then(|t| t.as_str())
+        && !json_value_matches_type(value, expected)
+    {
+        return Some(format!(
+            "expects type '{}', got {}",
+            expected,
+            json_type_name(value)
+        ));
     }
     None
 }

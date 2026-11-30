@@ -469,14 +469,13 @@ impl WsTicketStore {
         store.retain(|_, v| v.expires_at > now);
 
         // If still at capacity, drop the oldest entry
-        if store.len() >= self.max_capacity {
-            if let Some(oldest_key) = store
+        if store.len() >= self.max_capacity
+            && let Some(oldest_key) = store
                 .iter()
                 .min_by_key(|(_, v)| v.expires_at)
                 .map(|(k, _)| k.clone())
-            {
-                store.remove(&oldest_key);
-            }
+        {
+            store.remove(&oldest_key);
         }
 
         store.insert(ticket.clone(), entry);
@@ -508,10 +507,10 @@ impl WsTicketStore {
         }
 
         let mut store = self.tickets.lock().await;
-        if let Some(entry) = store.remove(ticket) {
-            if entry.expires_at > Instant::now() {
-                return Some(entry.auth);
-            }
+        if let Some(entry) = store.remove(ticket)
+            && entry.expires_at > Instant::now()
+        {
+            return Some(entry.auth);
         }
         None
     }

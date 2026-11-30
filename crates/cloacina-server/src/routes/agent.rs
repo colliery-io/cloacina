@@ -173,13 +173,13 @@ pub async fn register_agent(
     // shared table, held to AGENT_KEY_POOL_MAX keys.
     let mut pool_entries = req.ephemeral_key_pool.clone();
     pool_entries.truncate(AGENT_KEY_POOL_MAX);
-    if pool_entries.is_empty() {
-        if let Some(pk) = req.ephemeral_public_key.clone() {
-            pool_entries.push(EphemeralKeyEntry {
-                key_id: format!("legacy-{}", agent_id),
-                public_key_b64: pk,
-            });
-        }
+    if pool_entries.is_empty()
+        && let Some(pk) = req.ephemeral_public_key.clone()
+    {
+        pool_entries.push(EphemeralKeyEntry {
+            key_id: format!("legacy-{}", agent_id),
+            public_key_b64: pk,
+        });
     }
     let pool_size = pool_entries.len();
 

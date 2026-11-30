@@ -184,8 +184,8 @@ struct Cli {
     single_trust: bool,
 
     /// Heartbeat interval (seconds) the server advertises to fleet agents and
-    /// uses as its liveness sweep cadence. Lower = faster dead-agent detection
-    /// + in-flight reclaim, at the cost of more heartbeat traffic. Default 15.
+    /// uses as its liveness sweep cadence. Lower = faster dead-agent detection +
+    /// in-flight reclaim, at the cost of more heartbeat traffic. Default 15.
     /// CLOACI-T-0639.
     #[arg(
         long,
