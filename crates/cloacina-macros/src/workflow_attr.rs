@@ -56,6 +56,8 @@ pub struct UnifiedWorkflowAttributes {
     /// reconciler binds each named trigger → this workflow at load time
     /// (replaces the manifest-side `[[triggers]]` table that T-E removes).
     pub triggers: Vec<String>,
+    /// CLOACINA-T-1224: `reactor("name", when = "...")` entries of `triggers`.
+    pub reactor_subscriptions: Vec<ReactorSubscriptionAttr>,
     /// CLOACINA-T-1045: `priority = N`, 0 (the highest) to 10. `None` is the
     /// default priority, 5.
     pub priority: Option<u8>,
@@ -69,6 +71,14 @@ pub struct UnifiedWorkflowAttributes {
     /// the manifest/FFI metadata carries which secrets the workflow requires. A
     /// secret is bound per-instance via a `{"$secret": "name"}` reference.
     pub secrets: Vec<String>,
+}
+
+/// One `reactor("name", when = "...")` entry of a workflow's `triggers`
+/// (CLOACINA-T-1224).
+pub struct ReactorSubscriptionAttr {
+    pub reactor: String,
+    pub when: Option<String>,
+    pub span: Span,
 }
 
 /// One declared workflow parameter (CLOACI-I-0128). `default = None` means the
@@ -268,6 +278,7 @@ impl Parse for UnifiedWorkflowAttributes {
         let mut description = None;
         let mut author = None;
         let mut triggers: Vec<String> = Vec::new();
+        let mut reactor_subscriptions: Vec<ReactorSubscriptionAttr> = Vec::new();
         let mut priority: Option<u8> = None;
         let mut params: Vec<WorkflowParam> = Vec::new();
         let mut secrets: Vec<String> = Vec::new();
@@ -369,12 +380,31 @@ impl Parse for UnifiedWorkflowAttributes {
                     author = Some(lit.value());
                 }
                 "triggers" => {
-                    // Array of string literals: triggers = ["t1", "t2"]
+                    // triggers = ["t1", reactor("pricing", when = "...")]:
+                    // a string names a trigger; `reactor(..)` subscribes the
+                    // workflow to a reactor (CLOACINA-T-1224).
                     let content;
                     syn::bracketed!(content in input);
                     while !content.is_empty() {
-                        let lit: LitStr = content.parse()?;
-                        triggers.push(lit.value());
+                        if content.peek(LitStr) {
+                            let lit: LitStr = content.parse()?;
+                            triggers.push(lit.value());
+                        } else {
+                            let sub = parse_reactor_subscription(&content)?;
+                            if reactor_subscriptions
+                                .iter()
+                                .any(|s: &ReactorSubscriptionAttr| s.reactor == sub.reactor)
+                            {
+                                return Err(syn::Error::new(
+                                    sub.span,
+                                    format!(
+                                        "reactor '{}' is listed more than once in triggers",
+                                        sub.reactor
+                                    ),
+                                ));
+                            }
+                            reactor_subscriptions.push(sub);
+                        }
                         if !content.is_empty() {
                             content.parse::<Token![,]>()?;
                         }
@@ -422,11 +452,69 @@ impl Parse for UnifiedWorkflowAttributes {
             description,
             author,
             triggers,
+            reactor_subscriptions,
             priority,
             params,
             secrets,
         })
     }
+}
+
+/// Parse `reactor("name")` or `reactor("name", when = "<CEL>")` in a
+/// workflow's `triggers` list (CLOACINA-T-1224). The CEL condition is checked
+/// when the package loads, not here.
+fn parse_reactor_subscription(input: ParseStream) -> SynResult<ReactorSubscriptionAttr> {
+    let kind: Ident = input.parse()?;
+    if kind != "reactor" {
+        return Err(syn::Error::new(
+            kind.span(),
+            format!(
+                "unknown entry '{kind}' in triggers. An entry is a trigger name (\"nightly\") \
+                 or reactor(\"name\", when = \"<CEL>\")"
+            ),
+        ));
+    }
+    let args;
+    syn::parenthesized!(args in input);
+    let name: LitStr = args.parse()?;
+    let reactor = name.value();
+    if reactor.trim().is_empty() {
+        return Err(syn::Error::new(name.span(), "reactor name cannot be empty"));
+    }
+    let mut when = None;
+    if !args.is_empty() {
+        args.parse::<Token![,]>()?;
+    }
+    while !args.is_empty() {
+        let key: Ident = args.parse()?;
+        args.parse::<Token![=]>()?;
+        match key.to_string().as_str() {
+            "when" => {
+                let lit: LitStr = args.parse()?;
+                if lit.value().trim().is_empty() {
+                    return Err(syn::Error::new(
+                        lit.span(),
+                        "`when` cannot be empty; leave it out to start the workflow on every fire",
+                    ));
+                }
+                when = Some(lit.value());
+            }
+            other => {
+                return Err(syn::Error::new(
+                    key.span(),
+                    format!("unknown reactor(..) argument '{other}'. Valid: when"),
+                ));
+            }
+        }
+        if !args.is_empty() {
+            args.parse::<Token![,]>()?;
+        }
+    }
+    Ok(ReactorSubscriptionAttr {
+        reactor,
+        when,
+        span: name.span(),
+    })
 }
 
 /// Entry point for the `#[workflow]` attribute macro.
@@ -628,6 +716,32 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
     // packaged cdylibs depend on `cloacina-workflow-plugin` directly.
     let triggers_vec: Vec<String> = attrs.triggers.clone();
 
+    // CLOACINA-T-1224: the `reactor(..)` entries, as a fn the shell calls.
+    let make_reactor_subscriptions_fn = |prefix: TokenStream2| -> TokenStream2 {
+        let entries: Vec<TokenStream2> = attrs
+            .reactor_subscriptions
+            .iter()
+            .map(|s| {
+                let reactor = &s.reactor;
+                let when = match &s.when {
+                    Some(w) => quote! { ::core::option::Option::Some(#w.to_string()) },
+                    None => quote! { ::core::option::Option::None },
+                };
+                quote! {
+                    #prefix::ReactorSubscriptionDecl {
+                        reactor: #reactor.to_string(),
+                        when: #when,
+                    }
+                }
+            })
+            .collect();
+        quote! { || ::std::vec![ #(#entries),* ] }
+    };
+    let reactor_subscriptions_embedded =
+        make_reactor_subscriptions_fn(quote! { ::cloacina::cloacina_workflow_plugin });
+    let reactor_subscriptions_packaged =
+        make_reactor_subscriptions_fn(quote! { ::cloacina_workflow_plugin });
+
     // CLOACI-I-0128 / T-0756: build the `params` descriptor fn for the
     // WorkflowDescriptorEntry. Emitted once per crate-path context — embedded
     // resolves through `cloacina`'s re-export, packaged through
@@ -689,6 +803,7 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
                 triggers: || vec![#(#triggers_vec.to_string()),*],
                 params: #params_fn_embedded,
                 priority: #priority_option,
+                reactor_subscriptions: #reactor_subscriptions_embedded,
             }
         }
 
@@ -703,6 +818,7 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
                 triggers: || vec![#(#triggers_vec.to_string()),*],
                 params: #params_fn_packaged,
                 priority: #priority_option,
+                reactor_subscriptions: #reactor_subscriptions_packaged,
             }
         }
     };
@@ -1424,6 +1540,7 @@ fn generate_packaged_registration(
                         #(#metadata_entries),*
                     ],
                     triggers: vec![#(#triggers_lits.to_string()),*],
+                    reactor_subscriptions: Vec::new(),
                 })
             }
 
@@ -1529,6 +1646,53 @@ mod priority_tests {
                 r#"name = "orders", priority = "high""#,
                 "priority must be an integer",
             ),
+        ] {
+            let err = syn::parse_str::<UnifiedWorkflowAttributes>(text)
+                .err()
+                .unwrap_or_else(|| panic!("`{text}` should be refused"));
+            assert!(err.to_string().contains(needle), "`{text}`: {err}");
+        }
+    }
+
+    // CLOACINA-T-1224: `reactor("name", when = "...")` in `triggers`.
+    #[test]
+    fn reactor_entries_of_triggers_are_parsed_and_bad_ones_refused() {
+        let attrs: UnifiedWorkflowAttributes = syn::parse_str(
+            r#"name = "alerts", triggers = ["nightly", reactor("pricing", when = "payload.price > 100"), reactor("orders")]"#,
+        )
+        .expect("attributes parse");
+        assert_eq!(attrs.triggers, vec!["nightly"]);
+        let subs: Vec<(String, Option<String>)> = attrs
+            .reactor_subscriptions
+            .iter()
+            .map(|s| (s.reactor.clone(), s.when.clone()))
+            .collect();
+        assert_eq!(
+            subs,
+            vec![
+                (
+                    "pricing".to_string(),
+                    Some("payload.price > 100".to_string())
+                ),
+                ("orders".to_string(), None),
+            ]
+        );
+
+        for (text, needle) in [
+            (
+                r#"name = "a", triggers = [reactor("p"), reactor("p")]"#,
+                "more than once",
+            ),
+            (r#"name = "a", triggers = [reactor("")]"#, "cannot be empty"),
+            (
+                r#"name = "a", triggers = [reactor("p", when = "")]"#,
+                "`when` cannot be empty",
+            ),
+            (
+                r#"name = "a", triggers = [reactor("p", filter = "x")]"#,
+                "unknown reactor(..) argument",
+            ),
+            (r#"name = "a", triggers = [graph("p")]"#, "unknown entry"),
         ] {
             let err = syn::parse_str::<UnifiedWorkflowAttributes>(text)
                 .err()

@@ -141,6 +141,11 @@ pub struct Workflow {
     tasks: HashMap<TaskNamespace, Arc<dyn Task>>,
     dependency_graph: DependencyGraph,
     metadata: WorkflowMetadata,
+    /// The reactors the workflow subscribes to (CLOACINA-T-1224). The
+    /// reconciler and the compiler's describe read them from the workflow a
+    /// Python package's import registers; the reconciler writes their rows
+    /// when it loads the package. Not part of the version.
+    reactor_subscriptions: Vec<cloacina_workflow_plugin::ReactorSubscriptionDecl>,
 }
 
 impl std::fmt::Debug for Workflow {
@@ -181,7 +186,23 @@ impl Workflow {
             tasks: HashMap::new(),
             dependency_graph: DependencyGraph::new(),
             metadata: WorkflowMetadata::default(),
+            reactor_subscriptions: Vec::new(),
         }
+    }
+
+    /// The reactors the workflow subscribes to (CLOACINA-T-1224).
+    pub fn reactor_subscriptions(&self) -> &[cloacina_workflow_plugin::ReactorSubscriptionDecl] {
+        &self.reactor_subscriptions
+    }
+
+    /// Set the reactors the workflow subscribes to (CLOACINA-T-1224). They
+    /// take effect when the workflow is loaded from a package: the reconciler
+    /// writes a subscription row for each.
+    pub fn set_reactor_subscriptions(
+        &mut self,
+        subscriptions: Vec<cloacina_workflow_plugin::ReactorSubscriptionDecl>,
+    ) {
+        self.reactor_subscriptions = subscriptions;
     }
 
     /// Create a Workflow builder for programmatic construction

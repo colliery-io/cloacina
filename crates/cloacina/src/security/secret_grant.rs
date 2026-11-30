@@ -436,6 +436,7 @@ mod declared_tests {
             architecture: "x86_64".to_string(),
             symbols: vec![],
             workflow_triggers: vec![],
+            workflow_reactor_subscriptions: vec![],
             declared_params: vec![],
             declared_surfaces: vec![],
             task_docs: Default::default(),

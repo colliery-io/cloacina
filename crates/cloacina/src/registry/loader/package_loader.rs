@@ -85,6 +85,11 @@ pub struct PackageMetadata {
     /// each named trigger to the workflow at load time.
     #[serde(default)]
     pub workflow_triggers: Vec<String>,
+    /// CLOACINA-T-1224: the reactors the workflow subscribes to, from
+    /// `#[workflow(triggers = [reactor("name", when = "...")])]`. The
+    /// reconciler writes their subscription rows at load.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workflow_reactor_subscriptions: Vec<cloacina_workflow_plugin::ReactorSubscriptionDecl>,
     /// CLOACI-I-0128 / T-0756: declared workflow params (named, JSON-Schema-typed
     /// input slots) from `#[workflow(params(...))]`, read via the input-interface
     /// FFI entrypoint at extraction time. Empty for packages that declare none or
@@ -535,6 +540,7 @@ impl PackageLoader {
             architecture,
             symbols: vec!["fidius_get_registry".to_string()],
             workflow_triggers: meta.triggers,
+            workflow_reactor_subscriptions: meta.reactor_subscriptions,
             // Populated by the caller via the input-interface entrypoint
             // (extract_metadata_from_so); empty here.
             declared_params: Vec::new(),

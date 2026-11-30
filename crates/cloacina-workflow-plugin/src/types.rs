@@ -171,6 +171,26 @@ pub struct PackageTasksMetadata {
     /// each named trigger → this workflow at load time. (T-A)
     #[serde(default)]
     pub triggers: Vec<String>,
+    /// CLOACINA-T-1224: the reactors this workflow subscribes to, from
+    /// `#[workflow(triggers = [reactor("name", when = "...")])]`. The
+    /// reconciler writes a subscription row for each at load and removes the
+    /// rows at unload. Last field: the wire format is positional, so it
+    /// rides plugin interface version 8.
+    #[serde(default)]
+    pub reactor_subscriptions: Vec<ReactorSubscriptionDecl>,
+}
+
+/// One reactor a workflow subscribes to (CLOACINA-T-1224): each fire of the
+/// reactor starts the workflow, when the CEL condition `when` holds (no
+/// condition: every fire).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReactorSubscriptionDecl {
+    /// The reactor name.
+    pub reactor: String,
+    /// The CEL condition, with the variables `payload`, `reactor` and
+    /// `tenant`. Checked when the package loads.
+    #[serde(default)]
+    pub when: Option<String>,
 }
 
 /// Request to execute a task within a workflow package.
@@ -733,12 +753,32 @@ mod tests {
                 workflow_priority: None,
             }],
             triggers: Vec::new(),
+            reactor_subscriptions: vec![ReactorSubscriptionDecl {
+                reactor: "pricing".to_string(),
+                when: Some("payload.price > 100".to_string()),
+            }],
         };
 
         let json = serde_json::to_string(&metadata).unwrap();
         let roundtrip: PackageTasksMetadata = serde_json::from_str(&json).unwrap();
         assert_eq!(roundtrip.workflow_name, "analytics_pipeline");
         assert_eq!(roundtrip.tasks.len(), 1);
+        assert_eq!(
+            roundtrip.reactor_subscriptions,
+            metadata.reactor_subscriptions
+        );
+    }
+
+    /// CLOACINA-T-1224: metadata written before reactor subscriptions reads
+    /// as none.
+    #[test]
+    fn package_tasks_metadata_without_reactor_subscriptions_reads_as_none() {
+        let json = r#"{"workflow_name":"wf","package_name":"pkg","package_description":null,
+            "package_author":null,"workflow_fingerprint":null,"graph_data_json":null,
+            "tasks":[],"triggers":["nightly"]}"#;
+        let metadata: PackageTasksMetadata = serde_json::from_str(json).unwrap();
+        assert_eq!(metadata.triggers, vec!["nightly"]);
+        assert!(metadata.reactor_subscriptions.is_empty());
     }
 
     #[test]

@@ -66,9 +66,9 @@ pub use types::{
     AccumulatorDeclarationEntry, CloacinaMetadata, ConstructorPackageMetadata,
     GraphExecutionRequest, GraphExecutionResult, GraphPackageMetadata, InputInterfaceDescriptor,
     InputInterfaceEntry, PackageTasksMetadata, ProviderDep, ReactorPackageMetadata,
-    TaskExecutionRequest, TaskExecutionResult, TaskMetadataEntry, TriggerInvokeRequest,
-    TriggerInvokeResult, TriggerPackageMetadata, TriggerlessGraphInvokeRequest,
-    TriggerlessGraphInvokeResult, TriggerlessGraphMetadataEntry,
+    ReactorSubscriptionDecl, TaskExecutionRequest, TaskExecutionResult, TaskMetadataEntry,
+    TriggerInvokeRequest, TriggerInvokeResult, TriggerPackageMetadata,
+    TriggerlessGraphInvokeRequest, TriggerlessGraphInvokeResult, TriggerlessGraphMetadataEntry,
 };
 
 // Re-export fidius crates so generated code can reference them
@@ -255,6 +255,10 @@ macro_rules! package {
                     let descriptor = $crate::inventory::iter::<$crate::WorkflowDescriptorEntry>
                         .into_iter()
                         .next();
+                    // CLOACINA-T-1224: the reactors the workflow subscribes to.
+                    let reactor_subscriptions = descriptor
+                        .map(|d| (d.reactor_subscriptions)())
+                        .unwrap_or_default();
                     let (description, author, fingerprint, graph_data_json, triggers) =
                         match descriptor {
                             Some(d) => (
@@ -291,6 +295,7 @@ macro_rules! package {
                         graph_data_json,
                         tasks,
                         triggers,
+                        reactor_subscriptions,
                     })
                 }
 

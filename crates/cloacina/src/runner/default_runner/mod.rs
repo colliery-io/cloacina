@@ -35,6 +35,7 @@ mod workflow_executor_impl;
 mod workflow_result;
 
 pub use config::{DefaultRunnerBuilder, DefaultRunnerConfig, DefaultRunnerConfigBuilder};
+pub use reactor_subscriptions_api::DalReactorSubscriptionRegistrar;
 
 use std::sync::Arc;
 use tokio::sync::RwLock;

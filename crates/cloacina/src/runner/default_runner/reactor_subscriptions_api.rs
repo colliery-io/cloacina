@@ -123,7 +123,9 @@ impl DefaultRunner {
             })
     }
 
-    /// List enabled reactor subscriptions for a tenant.
+    /// List enabled reactor subscriptions for a tenant. A row's `source` says
+    /// who made it: `package` (a workflow's declaration, written by the
+    /// reconciler) or `api` (this API).
     pub async fn list_reactor_subscriptions(
         &self,
         tenant: Option<&str>,
@@ -139,5 +141,48 @@ impl DefaultRunner {
                     tenant, e
                 ),
             })
+    }
+}
+
+/// The reconciler's writer of declared reactor subscriptions
+/// (CLOACINA-T-1224), on the runner's database. `DefaultRunner` wires it into
+/// its registry reconciler.
+pub struct DalReactorSubscriptionRegistrar {
+    database: crate::database::Database,
+}
+
+impl DalReactorSubscriptionRegistrar {
+    pub fn new(database: crate::database::Database) -> Self {
+        Self { database }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::registry::reconciler::ReactorSubscriptionRegistrar for DalReactorSubscriptionRegistrar {
+    async fn replace_package_subscriptions(
+        &self,
+        workflow: &str,
+        tenant: &str,
+        declared: &[cloacina_workflow_plugin::ReactorSubscriptionDecl],
+    ) -> Result<(), String> {
+        DAL::new(self.database.clone())
+            .reactor_subscriptions()
+            .replace_package_subscriptions(workflow, tenant, declared)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    async fn remove_package_subscriptions(
+        &self,
+        workflow: &str,
+        tenant: &str,
+    ) -> Result<(), String> {
+        DAL::new(self.database.clone())
+            .reactor_subscriptions()
+            .remove_package_subscriptions(workflow, tenant)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 }

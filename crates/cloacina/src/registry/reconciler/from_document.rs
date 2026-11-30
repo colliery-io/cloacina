@@ -446,6 +446,26 @@ impl RegistryReconciler {
             graph_name,
         );
 
+        // CLOACINA-T-1224: the reactor subscriptions the workflow declares,
+        // last, as for the in-process load.
+        if let Err(e) = self
+            .step_write_reactor_subscriptions(
+                metadata,
+                workflow_name.as_deref(),
+                &document.workflow_reactor_subscriptions,
+            )
+            .await
+        {
+            for name in &trigger_names {
+                runtime.unregister_trigger(name);
+            }
+            if let Some(workflow_name) = workflow_name.as_deref() {
+                runtime.unregister_workflow(workflow_name);
+            }
+            unregister(&runtime);
+            return Err(e);
+        }
+
         let state = PackageState {
             metadata: metadata.clone(),
             task_namespaces,
@@ -1718,5 +1738,196 @@ mod tests {
         load(&reconciler, &meta, "python").await.expect("loads");
         let loaded = reconciler.loaded_packages.read().await;
         assert_eq!(loaded.get(&meta.id).unwrap().task_namespaces.len(), 2);
+    }
+
+    /// A passthrough accumulator for the live reactor of the subscription
+    /// test.
+    #[cfg(feature = "sqlite")]
+    struct PassthroughFactory;
+
+    #[cfg(feature = "sqlite")]
+    impl crate::computation_graph::scheduler::AccumulatorFactory for PassthroughFactory {
+        fn spawn(
+            &self,
+            name: String,
+            boundary_tx: tokio::sync::mpsc::Sender<(
+                crate::computation_graph::types::SourceName,
+                Vec<u8>,
+            )>,
+            shutdown_rx: tokio::sync::watch::Receiver<bool>,
+            config: crate::computation_graph::scheduler::AccumulatorSpawnConfig,
+        ) -> (
+            tokio::sync::mpsc::Sender<Vec<u8>>,
+            tokio::task::JoinHandle<()>,
+        ) {
+            use crate::computation_graph::accumulator::{
+                AccumulatorContext, AccumulatorRuntimeConfig, BoundarySender, accumulator_runtime,
+            };
+            struct Passthrough;
+            #[async_trait]
+            impl crate::computation_graph::Accumulator for Passthrough {
+                type Output = Vec<u8>;
+                fn process(&mut self, event: Vec<u8>) -> Option<Vec<u8>> {
+                    Some(event)
+                }
+            }
+            let (socket_tx, socket_rx) = tokio::sync::mpsc::channel(8);
+            let ctx = AccumulatorContext {
+                output: BoundarySender::new(
+                    boundary_tx,
+                    crate::computation_graph::types::SourceName::new(&name),
+                ),
+                name,
+                shutdown: shutdown_rx,
+                checkpoint: None,
+                health: config.health_tx,
+            };
+            let handle = tokio::spawn(accumulator_runtime(
+                Passthrough,
+                ctx,
+                socket_rx,
+                AccumulatorRuntimeConfig::default(),
+            ));
+            (socket_tx, handle)
+        }
+    }
+
+    /// CLOACINA-T-1224: a packaged workflow that declares
+    /// `triggers = [reactor("pricing")]` gets its subscription row at load,
+    /// a live reactor's fire starts it, and the unload pass removes the row.
+    /// A row made through the API (for another workflow) stays.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_declared_reactor_subscription_is_written_at_load_fires_and_goes_at_unload() {
+        use crate::computation_graph::reactor::{InputStrategy, ManualCommand, ReactionCriteria};
+        use crate::computation_graph::registry::{EndpointRegistry, EndpointScope};
+        use crate::computation_graph::scheduler::{
+            AccumulatorDeclaration, ComputationGraphScheduler,
+        };
+        use crate::runner::{DalReactorSubscriptionRegistrar, DefaultRunner};
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let url = format!("sqlite://{}", dir.path().join("t1224.db").display());
+        let registry = Arc::new(DocumentRegistry::default());
+        let reconciler = reconciler("public", registry.clone(), Arc::default());
+        let runtime = reconciler.runtime.clone().expect("runtime");
+        let runner = DefaultRunner::builder()
+            .database_url(&url)
+            .runtime_arc(runtime)
+            .build()
+            .await
+            .expect("runner");
+        let reconciler = reconciler.with_subscription_registrar(Arc::new(
+            DalReactorSubscriptionRegistrar::new(runner.database().clone()),
+        ));
+
+        let endpoints = EndpointRegistry::new();
+        let scheduler = Arc::new(ComputationGraphScheduler::new(endpoints.clone()));
+        runner.set_graph_scheduler(scheduler.clone()).await;
+        scheduler
+            .load_reactor(
+                "pricing".to_string(),
+                vec![AccumulatorDeclaration {
+                    name: "quote".to_string(),
+                    factory: Arc::new(PassthroughFactory),
+                }],
+                ReactionCriteria::WhenAny,
+                InputStrategy::Latest,
+                None,
+                vec![],
+                None,
+            )
+            .await
+            .expect("load reactor");
+
+        // An operator's subscription of another workflow to the reactor.
+        runner
+            .subscribe_workflow_to_reactor("pricing", "other_wf", None, None)
+            .await
+            .expect("api subscribe");
+
+        let meta = metadata("pkg");
+        let mut doc = document("rust", vec![task("count", &[])]);
+        doc.workflow_reactor_subscriptions =
+            vec![cloacina_workflow_plugin::ReactorSubscriptionDecl {
+                reactor: "pricing".to_string(),
+                when: None,
+            }];
+        *registry.stored.lock().unwrap() = Some(stored(doc));
+        let loaded = load(&reconciler, &meta, "rust").await;
+
+        async fn rows(runner: &DefaultRunner) -> Vec<(String, String, String)> {
+            let mut rows: Vec<(String, String, String)> = runner
+                .list_reactor_subscriptions(None)
+                .await
+                .expect("list")
+                .into_iter()
+                .map(|r| (r.reactor_name, r.workflow_name, r.source))
+                .collect();
+            rows.sort();
+            rows
+        }
+        let after_load = rows(&runner).await;
+
+        endpoints
+            .send_to_reactor("pricing", EndpointScope::of(None), ManualCommand::ForceFire)
+            .await
+            .expect("force fire");
+        let dal = crate::dal::DAL::new(runner.database().clone());
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let mut started = 0usize;
+        while std::time::Instant::now() < deadline {
+            started = dal
+                .workflow_execution()
+                .list_recent(50)
+                .await
+                .expect("executions")
+                .iter()
+                .filter(|e| e.workflow_name == "wf")
+                .count();
+            if started > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        // The package is gone from the registry: the pass unloads it.
+        let pass = reconciler.reconcile().await;
+        let after_unload = rows(&runner).await;
+
+        scheduler.shutdown_all().await;
+        runner.shutdown().await.expect("runner shutdown");
+
+        loaded.expect("loads");
+        assert_eq!(
+            after_load,
+            vec![
+                (
+                    "pricing".to_string(),
+                    "other_wf".to_string(),
+                    "api".to_string()
+                ),
+                (
+                    "pricing".to_string(),
+                    "wf".to_string(),
+                    "package".to_string()
+                ),
+            ],
+            "the load writes the declared subscription as a package row"
+        );
+        assert!(
+            started >= 1,
+            "a fire of the reactor starts the subscribed workflow"
+        );
+        assert_eq!(pass.expect("pass").packages_unloaded, vec![meta.id]);
+        assert_eq!(
+            after_unload,
+            vec![(
+                "pricing".to_string(),
+                "other_wf".to_string(),
+                "api".to_string()
+            )],
+            "the unload removes the package row and keeps the API row"
+        );
     }
 }

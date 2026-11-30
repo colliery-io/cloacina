@@ -83,7 +83,17 @@ pub struct ReactorSubscription {
     /// was exceeded and the watermark was force-advanced past it). Cleared
     /// by the next successful predicate evaluation.
     pub predicate_degraded: UniversalBool,
+    /// CLOACINA-T-1224 — who made the row: [`SOURCE_PACKAGE`] (the
+    /// reconciler, from a workflow's declaration) or [`SOURCE_API`]
+    /// (`subscribe`). An unload removes only package rows.
+    pub source: String,
 }
+
+/// CLOACINA-T-1224 — `source` of a row the reconciler writes from a
+/// workflow's `triggers = [reactor(..)]` declaration.
+pub const SOURCE_PACKAGE: &str = "package";
+/// CLOACINA-T-1224 — `source` of a row made through `subscribe`.
+pub const SOURCE_API: &str = "api";
 
 /// CLOACI-T-0922 — the complete set of variables the reactor predicate
 /// evaluator binds into the CEL context. Kept here (next to the
@@ -412,6 +422,7 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
                         reactor_trigger_subscriptions::created_at.eq(now),
                         reactor_trigger_subscriptions::updated_at.eq(now),
                         reactor_trigger_subscriptions::predicate_expression.eq(&predicate),
+                        reactor_trigger_subscriptions::source.eq(SOURCE_API),
                     ))
                     .on_conflict((
                         reactor_trigger_subscriptions::reactor_name,
@@ -423,6 +434,9 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
                         reactor_trigger_subscriptions::updated_at.eq(now),
                         reactor_trigger_subscriptions::predicate_expression
                             .eq(&predicate_for_update),
+                        // CLOACINA-T-1224: the API takes the row over; an
+                        // unload of the package no longer removes it.
+                        reactor_trigger_subscriptions::source.eq(SOURCE_API),
                     ))
                     .get_result::<ReactorSubscription>(conn)
             })
@@ -464,6 +478,7 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
                         reactor_trigger_subscriptions::created_at.eq(now),
                         reactor_trigger_subscriptions::updated_at.eq(now),
                         reactor_trigger_subscriptions::predicate_expression.eq(&predicate),
+                        reactor_trigger_subscriptions::source.eq(SOURCE_API),
                     ))
                     .execute(conn);
                 match insert_result {
@@ -485,6 +500,7 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
                         .set((
                             reactor_trigger_subscriptions::updated_at.eq(now),
                             reactor_trigger_subscriptions::predicate_expression.eq(&predicate),
+                            reactor_trigger_subscriptions::source.eq(SOURCE_API),
                         ))
                         .execute(conn)?;
                         reactor_trigger_subscriptions::table
@@ -683,6 +699,144 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
         Ok(n > 0)
     }
 
+    /// CLOACINA-T-1224 — make the package rows of `workflow` in `tenant` the
+    /// set `declared`, in one transaction. The reconciler calls this at each
+    /// load of a package whose workflow declares reactor subscriptions (and
+    /// with an empty set for one that declares none).
+    ///
+    /// Each condition is checked first, as `subscribe` checks it; one that
+    /// fails writes nothing. Then: a package row of the workflow whose
+    /// reactor is not declared is removed; a declared reactor with a package
+    /// row gets the declared condition and keeps its watermark (a new version
+    /// of the package does not start the workflow again for old firings); a
+    /// declared reactor with no row gets a new package row, whose watermark is
+    /// now, so firings from before the load do not start the workflow. A row
+    /// made through `subscribe` for the same reactor and workflow is kept as
+    /// it is.
+    ///
+    /// Returns the number of rows the set holds after the call.
+    pub async fn replace_package_subscriptions(
+        &self,
+        workflow: &str,
+        tenant: &str,
+        declared: &[cloacina_workflow_plugin::ReactorSubscriptionDecl],
+    ) -> Result<usize, ValidationError> {
+        for decl in declared {
+            if let Some(expr) = decl.when.as_deref() {
+                let checked = compile_predicate(expr)
+                    .map(|_| ())
+                    .and_then(|()| lint_predicate_variables(expr));
+                if let Err(e) = checked {
+                    return Err(ValidationError::InvalidPredicate(format!(
+                        "workflow '{}', reactor '{}': {}",
+                        workflow, decl.reactor, e
+                    )));
+                }
+            }
+        }
+        let workflow = workflow.to_string();
+        let tenant = tenant.to_string();
+        let declared = declared.to_vec();
+        let now = UniversalTimestamp::now();
+        let declared_names: Vec<String> = declared.iter().map(|d| d.reactor.clone()).collect();
+        let written = crate::interact_on_backend!(self.dal, |conn| {
+            conn.transaction::<usize, diesel::result::Error, _>(|conn| {
+                // A write first: on SQLite the transaction then takes the
+                // write lock at its start (with the busy wait), not on an
+                // upgrade from a read, which fails at once when another
+                // connection writes.
+                diesel::delete(
+                    reactor_trigger_subscriptions::table
+                        .filter(reactor_trigger_subscriptions::workflow_name.eq(&workflow))
+                        .filter(reactor_trigger_subscriptions::tenant_id.eq(&tenant))
+                        .filter(reactor_trigger_subscriptions::source.eq(SOURCE_PACKAGE))
+                        .filter(
+                            reactor_trigger_subscriptions::reactor_name.ne_all(&declared_names),
+                        ),
+                )
+                .execute(conn)?;
+                let existing: Vec<(String, String)> = reactor_trigger_subscriptions::table
+                    .filter(reactor_trigger_subscriptions::workflow_name.eq(&workflow))
+                    .filter(reactor_trigger_subscriptions::tenant_id.eq(&tenant))
+                    .select((
+                        reactor_trigger_subscriptions::reactor_name,
+                        reactor_trigger_subscriptions::source,
+                    ))
+                    .load(conn)?;
+                let mut held = 0usize;
+                for decl in &declared {
+                    match existing.iter().find(|(r, _)| r == &decl.reactor) {
+                        Some((_, source)) if source == SOURCE_PACKAGE => {
+                            diesel::update(
+                                reactor_trigger_subscriptions::table
+                                    .filter(
+                                        reactor_trigger_subscriptions::reactor_name
+                                            .eq(&decl.reactor),
+                                    )
+                                    .filter(
+                                        reactor_trigger_subscriptions::workflow_name.eq(&workflow),
+                                    )
+                                    .filter(reactor_trigger_subscriptions::tenant_id.eq(&tenant)),
+                            )
+                            .set((
+                                reactor_trigger_subscriptions::predicate_expression.eq(&decl.when),
+                                reactor_trigger_subscriptions::enabled
+                                    .eq(UniversalBool::from(true)),
+                                reactor_trigger_subscriptions::updated_at.eq(now),
+                            ))
+                            .execute(conn)?;
+                            held += 1;
+                        }
+                        // A row made through `subscribe`: the operator's.
+                        Some(_) => {}
+                        None => {
+                            diesel::insert_into(reactor_trigger_subscriptions::table)
+                                .values((
+                                    reactor_trigger_subscriptions::id.eq(UniversalUuid::new_v4()),
+                                    reactor_trigger_subscriptions::reactor_name.eq(&decl.reactor),
+                                    reactor_trigger_subscriptions::workflow_name.eq(&workflow),
+                                    reactor_trigger_subscriptions::tenant_id.eq(&tenant),
+                                    reactor_trigger_subscriptions::enabled
+                                        .eq(UniversalBool::from(true)),
+                                    reactor_trigger_subscriptions::last_seen_fired_at.eq(Some(now)),
+                                    reactor_trigger_subscriptions::created_at.eq(now),
+                                    reactor_trigger_subscriptions::updated_at.eq(now),
+                                    reactor_trigger_subscriptions::predicate_expression
+                                        .eq(&decl.when),
+                                    reactor_trigger_subscriptions::source.eq(SOURCE_PACKAGE),
+                                ))
+                                .execute(conn)?;
+                            held += 1;
+                        }
+                    }
+                }
+                Ok(held)
+            })
+        })?;
+        Ok(written)
+    }
+
+    /// CLOACINA-T-1224 — remove the package rows of `workflow` in `tenant`.
+    /// Rows made through `subscribe` stay. Returns the number removed.
+    pub async fn remove_package_subscriptions(
+        &self,
+        workflow: &str,
+        tenant: &str,
+    ) -> Result<usize, ValidationError> {
+        let workflow = workflow.to_string();
+        let tenant = tenant.to_string();
+        let n = crate::interact_on_backend!(self.dal, |conn| {
+            diesel::delete(
+                reactor_trigger_subscriptions::table
+                    .filter(reactor_trigger_subscriptions::workflow_name.eq(workflow))
+                    .filter(reactor_trigger_subscriptions::tenant_id.eq(tenant))
+                    .filter(reactor_trigger_subscriptions::source.eq(SOURCE_PACKAGE)),
+            )
+            .execute(conn)
+        })?;
+        Ok(n)
+    }
+
     /// List all enabled subscriptions across every tenant. Used by the
     /// unified scheduler's reactor poll tick (CLOACI-I-0100 / T-0599).
     pub async fn list_all_enabled(&self) -> Result<Vec<ReactorSubscription>, ValidationError> {
@@ -816,6 +970,134 @@ mod tests {
     #[test]
     fn lint_allowed_set_matches_the_documented_variables() {
         assert_eq!(PREDICATE_VARIABLES, ["payload", "reactor", "tenant"]);
+    }
+
+    /// CLOACINA-T-1224 — the replace of a workflow's package rows: one set
+    /// per load, the watermark of a kept row stays, a row made through the
+    /// API is never touched, and a bad condition writes nothing.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn replace_package_subscriptions_keeps_the_watermark_and_the_api_rows() {
+        use cloacina_workflow_plugin::ReactorSubscriptionDecl;
+        let url = format!(
+            "file:t1224_replace_{}?mode=memory&cache=shared",
+            uuid::Uuid::new_v4()
+        );
+        let db = crate::database::Database::new(&url, "", 5);
+        db.run_migrations().await.expect("migrations");
+        let dal = DAL::new(db);
+        let subs = dal.reactor_subscriptions();
+        let decl = |reactor: &str, when: Option<&str>| ReactorSubscriptionDecl {
+            reactor: reactor.to_string(),
+            when: when.map(str::to_string),
+        };
+        let rows = || async {
+            let mut rows: Vec<(String, Option<String>, String)> = dal
+                .reactor_subscriptions()
+                .list_subscriptions("acme")
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.workflow_name == "wf")
+                .map(|r| (r.reactor_name, r.predicate_expression, r.source))
+                .collect();
+            rows.sort();
+            rows
+        };
+
+        // The operator subscribed the workflow to `orders` by the API.
+        subs.subscribe("orders", "wf", "acme", Some("payload.n > 1"))
+            .await
+            .unwrap();
+
+        // Version 1 declares `pricing` and `orders`.
+        let held = subs
+            .replace_package_subscriptions(
+                "wf",
+                "acme",
+                &[
+                    decl("pricing", Some("payload.price > 100")),
+                    decl("orders", None),
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(held, 1, "the API row of `orders` is not taken over");
+        assert_eq!(
+            rows().await,
+            vec![
+                (
+                    "orders".to_string(),
+                    Some("payload.n > 1".to_string()),
+                    SOURCE_API.to_string()
+                ),
+                (
+                    "pricing".to_string(),
+                    Some("payload.price > 100".to_string()),
+                    SOURCE_PACKAGE.to_string()
+                ),
+            ]
+        );
+        let pricing = subs
+            .list_subscriptions("acme")
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|r| r.reactor_name == "pricing")
+            .unwrap();
+        assert!(
+            pricing.last_seen_fired_at.is_some(),
+            "a new package row starts at the load, not at old firings"
+        );
+        let mark = UniversalTimestamp::now();
+        let mark_at = mark.0;
+        subs.advance_watermark(pricing.id.0, mark).await.unwrap();
+
+        // Version 2 changes the condition: same row, same watermark.
+        subs.replace_package_subscriptions(
+            "wf",
+            "acme",
+            &[decl("pricing", Some("payload.price > 200"))],
+        )
+        .await
+        .unwrap();
+        let after = subs.get_subscription(pricing.id.0).await.unwrap().unwrap();
+        assert_eq!(
+            after.predicate_expression.as_deref(),
+            Some("payload.price > 200")
+        );
+        assert_eq!(after.last_seen_fired_at.map(|t| t.0), Some(mark_at));
+
+        // A bad condition writes nothing.
+        let err = subs
+            .replace_package_subscriptions("wf", "acme", &[decl("audit", Some("tennant == 'x'"))])
+            .await
+            .expect_err("unknown variable");
+        assert!(err.to_string().contains("tennant"), "{err}");
+        assert_eq!(rows().await.len(), 2);
+
+        // Version 3 declares none; the unload removes package rows only.
+        subs.replace_package_subscriptions("wf", "acme", &[])
+            .await
+            .unwrap();
+        assert_eq!(
+            rows().await,
+            vec![(
+                "orders".to_string(),
+                Some("payload.n > 1".to_string()),
+                SOURCE_API.to_string()
+            )]
+        );
+        subs.replace_package_subscriptions("wf", "acme", &[decl("pricing", None)])
+            .await
+            .unwrap();
+        assert_eq!(
+            subs.remove_package_subscriptions("wf", "acme")
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(rows().await.len(), 1, "the API row stays");
     }
 
     #[test]
