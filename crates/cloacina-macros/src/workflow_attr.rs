@@ -26,8 +26,7 @@
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
-use std::collections::{HashMap, HashSet, hash_map::DefaultHasher};
-use std::hash::{Hash, Hasher};
+use std::collections::{HashMap, HashSet};
 use syn::{
     Expr, Ident, ItemMod, LitStr, Result as SynResult, Token,
     parse::{Parse, ParseStream},
@@ -568,14 +567,11 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
     }
 
     // Generate fingerprint
-    let mut hasher = DefaultHasher::new();
-    workflow_name.hash(&mut hasher);
-    if let Some((_, items)) = mod_content {
-        for item in items {
-            quote!(#item).to_string().hash(&mut hasher);
-        }
-    }
-    let fingerprint = format!("{:016x}", hasher.finish());
+    let items: &[syn::Item] = match mod_content {
+        Some((_, items)) => items,
+        None => &[],
+    };
+    let fingerprint = calculate_workflow_fingerprint(workflow_name, items);
 
     // Build graph data
     let graph_data_json =
@@ -1506,6 +1502,64 @@ fn generate_packaged_registration(
         }
 
         cloacina_workflow_plugin::fidius_plugin_registry!();
+    }
+}
+
+/// The fingerprint of a `#[workflow]` module: its name and its items.
+///
+/// CLOACINA-T-1260: SHA-256, not `DefaultHasher`, whose algorithm can change
+/// between Rust releases. The input has the encoding of the task fingerprint
+/// (CLOACINA-T-1211): the line `cloacina-workflow-fingerprint-v1`, then each
+/// part as `<tag> <byte length>\n<bytes>\n`: the workflow name (`name`), then
+/// each module item in order (`item`), as the token text that `quote` gives.
+/// The result is the first 8 bytes of the digest, as 16 hexadecimal
+/// characters.
+pub fn calculate_workflow_fingerprint(workflow_name: &str, items: &[syn::Item]) -> String {
+    use sha2::{Digest, Sha256};
+
+    fn part(hasher: &mut Sha256, tag: &str, text: &str) {
+        hasher.update(format!("{tag} {}\n", text.len()).as_bytes());
+        hasher.update(text.as_bytes());
+        hasher.update(b"\n");
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"cloacina-workflow-fingerprint-v1\n");
+    part(&mut hasher, "name", workflow_name);
+    for item in items {
+        part(&mut hasher, "item", &quote!(#item).to_string());
+    }
+    let digest = hasher.finalize();
+    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod fingerprint_tests {
+    use super::calculate_workflow_fingerprint;
+
+    // CLOACINA-T-1260: the fingerprint is the first 8 bytes of SHA-256 of a
+    // defined input. The pinned value is `shasum -a 256` of this input:
+    //   "cloacina-workflow-fingerprint-v1\nname 6\npinned\n\
+    //    item 18\nconst A : u8 = 1 ;\n"
+    #[test]
+    fn the_fingerprint_of_a_fixed_workflow_module_is_pinned() {
+        let item: syn::Item = syn::parse_str("const A: u8 = 1;").expect("item parses");
+        assert_eq!(
+            calculate_workflow_fingerprint("pinned", &[item]),
+            "7542635d4857ed1e"
+        );
+    }
+
+    #[test]
+    fn the_fingerprint_changes_with_the_name_and_the_items() {
+        let a: syn::Item = syn::parse_str("const A: u8 = 1;").expect("item parses");
+        let b: syn::Item = syn::parse_str("const A: u8 = 2;").expect("item parses");
+        let base = calculate_workflow_fingerprint("w", std::slice::from_ref(&a));
+        assert_ne!(
+            base,
+            calculate_workflow_fingerprint("v", std::slice::from_ref(&a))
+        );
+        assert_ne!(base, calculate_workflow_fingerprint("w", &[b]));
     }
 }
 
