@@ -105,8 +105,7 @@ fn strip_py_comments(src: &str) -> String {
                 break;
             }
         }
-        if quote.is_some() {
-            let q = quote.unwrap();
+        if let Some(q) = quote {
             out.push_str(q);
             i += q.len();
             continue;
