@@ -20,7 +20,9 @@
 This example demonstrates the complete workflow lifecycle using the new DAL system:
 1. Build a .cloacina package
 2. Register it using WorkflowRegistryDAL with database storage
-3. Execute it using DefaultRunner
+3. Compile it with cargo and record the build (the step a compiler service
+   does on a server)
+4. Execute it using DefaultRunner
 
 ## Features Demonstrated
 
@@ -32,8 +34,8 @@ This example demonstrates the complete workflow lifecycle using the new DAL syst
 ## Usage
 
 ```bash
-cd examples/registry-execution-demo
-cargo run --features sqlite  # or --features postgres
+cd examples/features/workflows/registry-execution
+cargo run
 ```
 */
 
@@ -97,24 +99,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut registry_dal = dal.workflow_registry(storage);
 
-    match registry_dal.register_workflow_package(package_data).await {
+    let package_id = match registry_dal.register_workflow_package(package_data).await {
         Ok(package_id) => {
             println!("✅ Package registered with DAL ID: {}", package_id);
+            package_id
         }
         Err(RegistryError::PackageExists {
             package_name,
             version,
         }) => {
-            println!(
-                "⚠️  Package already exists: {} v{} - continuing with existing package",
-                package_name, version
-            );
-            // For demo purposes, we'll continue with the existing package
-            // In production, you might want to check versions or handle differently
+            // The database is new on each run, so this does not happen here.
+            return Err(format!("package {} v{} already exists", package_name, version).into());
         }
         Err(e) => return Err(e.into()),
     };
     println!();
+
+    // Step 3b: Compile the package (CLOACINA-T-1237). An uploaded package is
+    // stored with build status `pending`; the registry lists it, and the
+    // reconciler loads it, only once its build has succeeded. On a server the
+    // compiler service builds it. Here the example builds the library itself
+    // with cargo and records the build on the same registry.
+    println!("🔨 Compiling the package (cargo build)...");
+    let library = compile_package()?;
+    registry_dal
+        .claim_next_build()
+        .await?
+        .ok_or("no pending build to claim")?;
+    registry_dal.mark_build_success(package_id, library).await?;
+    println!("✅ Build recorded: the package is ready to load\n");
 
     // Step 4: List available workflows using DAL
     println!("🔍 Available workflows:");
@@ -140,12 +153,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 metadata.package_name, metadata.version
             );
         } else {
-            println!("❌ Failed to load workflow");
-            return Ok(());
+            return Err("❌ Failed to load workflow".into());
         }
     } else {
-        println!("❌ No packages found in registry");
-        return Ok(());
+        return Err("❌ No packages found in registry".into());
     }
 
     // Step 6: Set up DefaultRunner with shared database
@@ -228,10 +239,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // Step 10: Let the scheduled executions run for a demo period
-    println!("🕐 Running scheduled executions for 2 minutes (you can monitor the logs)...");
-    println!("   Press Ctrl+C to shutdown gracefully before the 2 minutes are up");
+    println!("🕐 Running scheduled executions for 20 seconds (you can monitor the logs)...");
+    println!("   Press Ctrl+C to shutdown gracefully before the 20 seconds are up");
 
-    let runtime_duration = Duration::from_secs(20); // 2 minutes demo
+    let runtime_duration = Duration::from_secs(20);
 
     // Sleep for demo duration or until interrupted
     tokio::select! {
@@ -284,6 +295,55 @@ async fn build_package() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     cloacina::packaging::package_workflow(project_path, output_path.clone())?;
 
     Ok(tokio::fs::read(output_path).await?)
+}
+
+/// Build the library of `simple-packaged` with cargo and return its bytes.
+///
+/// `simple-packaged` names its cloacina dependencies by crates.io version, as
+/// a real package does. The build patches them to the crates of this
+/// workspace, as the compiler's `--dev-workspace` does, so the library and
+/// this program use the same cloacina.
+fn compile_package() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let workspace_root = find_workspace_root()?;
+    let project_path = workspace_root.join("examples/features/workflows/simple-packaged");
+    let target_dir = project_path.join("target");
+
+    let mut cargo = std::process::Command::new("cargo");
+    cargo
+        .arg("build")
+        .arg("--lib")
+        .arg("--manifest-path")
+        .arg(project_path.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(&target_dir);
+    for entry in std::fs::read_dir(workspace_root.join("crates"))? {
+        let crate_dir = entry?.path();
+        if !crate_dir.join("Cargo.toml").exists() {
+            continue;
+        }
+        let Some(name) = crate_dir.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        cargo.arg("--config").arg(format!(
+            "patch.crates-io.{}.path={:?}",
+            name,
+            crate_dir.display().to_string()
+        ));
+    }
+    let status = cargo.status()?;
+    if !status.success() {
+        return Err(format!("cargo build of simple-packaged failed: {}", status).into());
+    }
+
+    let extension = if cfg!(target_os = "macos") {
+        "dylib"
+    } else {
+        "so"
+    };
+    let library = target_dir
+        .join("debug")
+        .join(format!("libsimple_packaged_demo.{}", extension));
+    Ok(std::fs::read(&library).map_err(|e| format!("cannot read {}: {}", library.display(), e))?)
 }
 
 fn find_workspace_root() -> Result<PathBuf, Box<dyn std::error::Error>> {
