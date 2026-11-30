@@ -5113,11 +5113,16 @@ mod tests {
     /// A stand-in server for whole sessions. It takes a register (and
     /// records its body), gives a socket ticket, holds the delivery socket
     /// open until the agent closes it, and answers the first `lost_beats`
-    /// heartbeats with the server's 404 for an unknown agent, then 200.
+    /// heartbeats with the server's 404 for an unknown agent, then 200. A
+    /// 404 is sent only while a delivery socket is open.
     struct SessionServer {
         url: String,
         registers: Arc<std::sync::Mutex<Vec<String>>>,
         heartbeats: Arc<AtomicU32>,
+        /// Delivery socket requests (a GET) the server read.
+        socket_requests: Arc<AtomicU32>,
+        /// Delivery sockets whose handshake finished.
+        sockets_opened: Arc<AtomicU32>,
         sockets_closed: Arc<AtomicU32>,
     }
 
@@ -5133,12 +5138,19 @@ mod tests {
             heartbeats.clone(),
             sockets_closed.clone(),
         );
+        let socket_requests = Arc::new(AtomicU32::new(0));
+        let sockets_opened = Arc::new(AtomicU32::new(0));
+        let (gets, opened) = (socket_requests.clone(), sockets_opened.clone());
+        // CLOACINA-T-1264: the count of open sockets, for the heartbeats
+        // that wait for one.
+        let open_now = Arc::new(tokio::sync::watch::Sender::new(0u32));
         tokio::spawn(async move {
             loop {
                 let Ok((mut sock, _)) = listener.accept().await else {
                     break;
                 };
                 let (regs, beats, closed) = (regs.clone(), beats.clone(), closed.clone());
+                let (gets, opened, open_now) = (gets.clone(), opened.clone(), open_now.clone());
                 tokio::spawn(async move {
                     // The delivery socket is the one GET.
                     let mut first = [0u8; 4];
@@ -5150,11 +5162,15 @@ mod tests {
                         }
                     }
                     if &first == b"GET " {
+                        gets.fetch_add(1, Ordering::SeqCst);
                         let Ok(mut ws) = tokio_tungstenite::accept_async(sock).await else {
                             return;
                         };
+                        opened.fetch_add(1, Ordering::SeqCst);
+                        open_now.send_modify(|n| *n += 1);
                         while let Some(Ok(_)) = ws.next().await {}
                         closed.fetch_add(1, Ordering::SeqCst);
+                        open_now.send_modify(|n| *n -= 1);
                         return;
                     }
                     let request = read_request(&mut sock).await;
@@ -5175,6 +5191,12 @@ mod tests {
                         "/v1/auth/ws-ticket" => (200, r#"{"ticket":"t"}"#.to_string()),
                         "/v1/agent/heartbeat" => {
                             if beats.fetch_add(1, Ordering::SeqCst) < lost_beats {
+                                // The case under test: the server loses a
+                                // session whose delivery socket is open. The
+                                // agent's first heartbeat goes out before it
+                                // opens its socket, so the answer waits for
+                                // the socket (CLOACINA-T-1264).
+                                let _ = open_now.subscribe().wait_for(|n| *n > 0).await;
                                 (
                                     404,
                                     r#"{"error":"agent not registered: agent-1176 (re-register)","code":"agent_not_registered"}"#
@@ -5214,6 +5236,8 @@ mod tests {
             url,
             registers,
             heartbeats,
+            socket_requests,
+            sockets_opened,
             sockets_closed,
         }
     }
@@ -5334,7 +5358,9 @@ mod tests {
         assert_eq!(
             server.sockets_closed.load(Ordering::SeqCst),
             1,
-            "the socket of the lost session is closed"
+            "the socket of the lost session is closed (socket requests {}, opened {})",
+            server.socket_requests.load(Ordering::SeqCst),
+            server.sockets_opened.load(Ordering::SeqCst),
         );
 
         // The next session: a new register under the same id; its heartbeat
