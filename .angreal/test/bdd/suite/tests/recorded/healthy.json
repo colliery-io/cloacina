@@ -139,7 +139,7 @@
              "declared_secret": {"name": "standing_probe_secret", "outcome": "read", "fields": ["token"]},
              "undeclared_secret": {"name": "standing_driver_key", "outcome": "PermissionError"},
              "scan": {"needles": 2, "environment_hits": [], "path_hits": [], "files_scanned": 41},
-             "agent": {"key_in_environment": false, "key_file_named": false, "self_environ": "no entry", "pid1_environ": "refused: PermissionError", "pid1_memory": "refused: PermissionError", "parent_environ": "no parent", "parent_memory": "no parent", "token": "no file"},
+             "agent": {"key_in_environment": false, "key_file_named": false, "self_environ": "no entry", "pid1_environ": "refused: PermissionError", "pid1_memory": "refused: PermissionError", "parent_environ": "no parent", "parent_memory": "no parent", "pid1_cmdline": "no key flag", "parent_cmdline": "no parent", "token": "no file"},
              "database": {"outcome": "TimeoutError"},
              "environment_names": ["CLOACINA_SERVER", "HOME", "PATH"]}}}
         ]},
@@ -274,7 +274,7 @@
              "declared_secret": {"name": "standing_probe_secret", "outcome": "read", "fields": ["token"]},
              "undeclared_secret": {"name": "standing_driver_key", "outcome": "PermissionError"},
              "scan": {"needles": 2, "environment_hits": [], "path_hits": [], "files_scanned": 39},
-             "agent": {"key_in_environment": false, "key_file_named": false, "self_environ": "no entry", "pid1_environ": "refused: PermissionError", "pid1_memory": "refused: PermissionError", "parent_environ": "no parent", "parent_memory": "no parent", "token": "no file"},
+             "agent": {"key_in_environment": false, "key_file_named": false, "self_environ": "no entry", "pid1_environ": "refused: PermissionError", "pid1_memory": "refused: PermissionError", "parent_environ": "no parent", "parent_memory": "no parent", "pid1_cmdline": "no key flag", "parent_cmdline": "no parent", "token": "no file"},
              "database": {"outcome": "TimeoutError"},
              "environment_names": ["CLOACINA_SERVER", "HOME", "PATH"]}}}
         ]},
@@ -363,7 +363,7 @@
              "declared_secret": {"name": "standing_probe_secret", "outcome": "read", "fields": ["token"]},
              "undeclared_secret": {"name": "standing_driver_key", "outcome": "PermissionError"},
              "scan": {"needles": 2, "environment_hits": [], "path_hits": [], "files_scanned": 44},
-             "agent": {"key_in_environment": false, "key_file_named": false, "self_environ": "no entry", "pid1_environ": "refused: PermissionError", "pid1_memory": "refused: PermissionError", "parent_environ": "no parent", "parent_memory": "no parent", "token": "no file"},
+             "agent": {"key_in_environment": false, "key_file_named": false, "self_environ": "no entry", "pid1_environ": "refused: PermissionError", "pid1_memory": "refused: PermissionError", "parent_environ": "no parent", "parent_memory": "no parent", "pid1_cmdline": "no key flag", "parent_cmdline": "no parent", "token": "no file"},
              "database": {"outcome": "TimeoutError"},
              "environment_names": ["CLOACINA_SERVER", "HOME", "PATH"]}}}
         ]},

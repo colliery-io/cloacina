@@ -2433,6 +2433,11 @@ mod tests {
                 .iter()
                 .all(|v| v.get("secret").is_none())
         );
+        // CLOACINA-T-1256: nothing on the agent's command line, which a task
+        // can read in `/proc/<pid>/cmdline`. The key is only in the env.
+        let container = &pod["containers"][0];
+        assert!(container.get("command").is_none(), "{container}");
+        assert!(container.get("args").is_none(), "{container}");
 
         // Pod securityContext (restricted admission).
         let psc = &pod["securityContext"];
