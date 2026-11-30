@@ -30,8 +30,8 @@ import math
 import re
 
 from .. import workload
-from ..engine import broken, format_time, holds, parse_time, unknown
-from . import _shared
+from ..engine import Missing, broken, format_time, holds, parse_time, unknown
+from . import _shared, run_once
 
 CHAPTER = "failure"
 
@@ -49,8 +49,12 @@ RUNS_SQL = (
     "SELECT we.id, we.workflow_name, we.status, we.started_at, we.completed_at, "
     "count(te.id) AS tasks, coalesce(max(te.attempt), 0) AS max_attempt, "
     "coalesce(sum(te.recovery_attempts), 0) AS recoveries, "
+    "coalesce(sum(te.attempt), 0) AS attempts, "
     "coalesce(c.value::jsonb -> 'standing_archive_done' ->> 'host', "
-    "c.value::jsonb -> 'standing_hold_done' ->> 'host') AS finished_on "
+    "c.value::jsonb -> 'standing_hold_done' ->> 'host') AS finished_on, "
+    "c.value::jsonb ->> 'schedule_id' AS schedule_id, "
+    "c.value::jsonb ->> 'scheduled_time' AS scheduled_time, "
+    f"c.value::jsonb ->> '{workload.RUN_TAG_KEY}' AS run_once_tag "
     "FROM {schema}.workflow_executions we "
     "LEFT JOIN {schema}.task_executions te ON te.workflow_execution_id = we.id "
     "LEFT JOIN {schema}.contexts c ON c.id = we.context_id "
@@ -122,15 +126,54 @@ def judged_windows(snapshot, kind, now):
     return closed, settling
 
 
-def describe(run):
+def describe(run, starts=None):
     ended = format_time(run["end_epoch"]) or "not ended"
+    started = starts_of(run, starts)
+    bodies = f", bodies started {started}" if started is not None else ""
     return (f"{run['tenant']} {run.get('workflow_name')} {_short(run.get('id'))}: "
             f"{run.get('status')} ({ended}), tasks {run.get('tasks')}, "
-            f"attempt {run.get('max_attempt')}, sent again {run.get('recoveries')}")
+            f"attempt {run.get('max_attempt')}, sent again {run.get('recoveries')}{bodies}")
 
 
-def sent_again(run):
-    return int(run.get("recoveries") or 0) > 0
+def body_starts(snapshot, tenant):
+    """(run key, workflow) -> how many times a task body of that run started,
+    from the marks the checker keeps (`run_once`). None when the marks are
+    not read."""
+    try:
+        lines = snapshot.logs(tenant, "marks")
+    except Missing:
+        return None
+    found = {}
+    for line in lines:
+        mark = run_once.parse_mark(line.get("text"))
+        key = run_once.run_key(mark) if mark else None
+        if key is not None:
+            found[(key, mark.get("workflow"))] = found.get((key, mark.get("workflow")), 0) + 1
+    return found
+
+
+def starts_of(run, starts):
+    """How many times the bodies of a run's tasks started, or None when that
+    is not known (no marks read, or the run names neither a schedule nor a
+    tag)."""
+    key = run_once.run_key(run)
+    if starts is None or key is None:
+        return None
+    return starts.get((key, run.get("workflow_name")), 0)
+
+
+def sent_again(run, starts=None):
+    """True when a task of the run was sent again. The server counts each
+    stale-claim recovery (`recovery_attempts`), also of a task that was not
+    on an agent yet; the marks say whether a body started more times than
+    the attempts. A recovery is a fault when the marks show a second start,
+    or when the marks are not known."""
+    if int(run.get("recoveries") or 0) <= 0:
+        return False
+    started = starts_of(run, starts)
+    if started is None or not started:
+        return True
+    return started > int(run.get("attempts") or run.get("tasks") or 0)
 
 
 def _verdict(kind, closed, settling, judged, faults, details):
@@ -233,6 +276,7 @@ def register(registry):
     _shared.need_clock(registry)
     registry.need_db("failure_runs", RUNS_SQL)
     registry.need_db("failure_fires", FIRES_SQL)
+    registry.need_logs("marks", "agents", workload.MARK.strip())
 
     @registry.rule("failure.agent_death", "failure.agent_dies", CHAPTER, tolerates=("kill_agent",),
                    about="each run of a held or long job that was active when an agent pod of its "
@@ -272,17 +316,19 @@ def register(registry):
         faults, details, judged = [], [], 0
         tenants = _shared.workload_tenants(snapshot)
         runs = {tenant: runs_of(snapshot, tenant) for tenant in tenants} if closed else {}
+        starts = {tenant: body_starts(snapshot, tenant) for tenant in tenants} if closed else {}
         for window in closed:
             replicas = window.extra.get("replicas")
             label = f"{window.label()} ({window.extra.get('mode')}, {replicas} replicas)"
             for tenant in tenants:
                 for run in active_at(runs[tenant], window.start, SERVER_JOBS):
                     judged += 1
-                    details.append(f"{label}: {describe(run)}")
+                    details.append(f"{label}: {describe(run, starts[tenant])}")
                     if run.get("status") != "Completed":
-                        faults.append(f"{describe(run)}: not Completed after the window")
-                    elif sent_again(run):
-                        faults.append(f"{describe(run)}: a task was sent again across the restart")
+                        faults.append(f"{describe(run, starts[tenant])}: not Completed after the window")
+                    elif sent_again(run, starts[tenant]):
+                        faults.append(f"{describe(run, starts[tenant])}: a task was sent again "
+                                      "across the restart")
         return _verdict("restart_server", closed, settling, judged, faults, details)
 
     @registry.rule("failure.postgres_fire_times", "failure.postgres_away", CHAPTER,
@@ -325,25 +371,26 @@ def register(registry):
         faults, details, judged = [], [], 0
         tenants = _shared.workload_tenants(snapshot)
         runs = {tenant: runs_of(snapshot, tenant) for tenant in tenants} if closed else {}
+        starts = {tenant: body_starts(snapshot, tenant) for tenant in tenants} if closed else {}
         for window in closed:
             for tenant in tenants:
                 for run in active_at(runs[tenant], window.start):
                     judged += 1
-                    details.append(f"{window.label()}: {describe(run)}")
-                    fault = postgres_run_fault(run)
+                    details.append(f"{window.label()}: {describe(run, starts[tenant])}")
+                    fault = postgres_run_fault(run, starts[tenant])
                     if fault:
                         faults.append(fault)
         return _verdict("postgres_away", closed, settling, judged, faults, details)
 
 
-def postgres_run_fault(run):
+def postgres_run_fault(run, starts=None):
     """What is wrong with a run that was active when Postgres went away, once
     its window has closed. None when it ended as the chapter holds."""
     status = run.get("status")
     if status not in TERMINAL:
-        return f"{describe(run)}: has not ended after the window"
+        return f"{describe(run, starts)}: has not ended after the window"
     if status != "Completed" and run.get("workflow_name") not in FAILS_ON_PURPOSE:
-        return f"{describe(run)}: ended {status}"
-    if sent_again(run):
-        return f"{describe(run)}: a task was sent again"
+        return f"{describe(run, starts)}: ended {status}"
+    if sent_again(run, starts):
+        return f"{describe(run, starts)}: a task was sent again"
     return None

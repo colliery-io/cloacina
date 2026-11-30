@@ -9,6 +9,10 @@ priority order, and every task in flight is on an agent that fits it. A task
 that waits because a max holds back a scale-up says so, and a placed task
 does not (CLOACINA-T-1169).
 
+A hold, a failure or a fire time that falls in a window of an agent kill, a
+server restart or Postgres away (with its settle time) is not counted here:
+the rules of the Failure row judge the work of those windows.
+
 When a tenant is full is read from the rows, not from the driver's record:
 a tenant is full while one of its holds waits for an agent (created, and not
 started for more than `WAIT_SECONDS`).
@@ -46,6 +50,10 @@ DEFAULT_POOL = "default"
 # An error with this text is a planned failure of the workload
 # (`standing-flaky-py`), not a failure for lack of room.
 PLANNED_FAILURE = "planned failure"
+# The disturbances that break work on purpose. A hold, a failure or a fire
+# time inside one of their windows (with its settle time) says nothing about
+# capacity: the rules of the Failure row judge it.
+DISTURBANCES = ("kill_agent", "restart_server", "postgres_away")
 
 # Each hold task of the last three hours, with its run and its priority.
 HOLD_TASKS_SQL = (
@@ -206,6 +214,15 @@ def _inside(stamp, windows):
     return stamp is not None and any(start <= stamp <= end for start, end in windows)
 
 
+def disturbed(snapshot, begin, end):
+    """True when a disturbance window of DISTURBANCES overlaps [begin, end]."""
+    if begin is None:
+        return False
+    end = begin if end is None else end
+    return any(window.overlaps(begin, end)
+               for kind in DISTURBANCES for window in snapshot.windows(kind))
+
+
 def aged(priority, waiting_since, at):
     """The priority of waiting work at time `at`: one step better for each
     AGING_SECONDS it has waited, never better than 0."""
@@ -270,10 +287,14 @@ def register(registry):
         wrong = []
         judged = 0
         waited = 0
+        spared = 0
         for tenant in _shared.workload_tenants(snapshot):
             for row in snapshot.db(tenant, "capacity_hold_tasks"):
                 made = parse_time(row.get("created_at"))
                 if made is None or now - made < SETTLE_SECONDS:
+                    continue
+                if disturbed(snapshot, made, parse_time(row.get("completed_at")) or now):
+                    spared += 1
                     continue
                 judged += 1
                 started = parse_time(row.get("started_at"))
@@ -286,14 +307,16 @@ def register(registry):
                 elif (_int(row.get("attempt")) or 0) > 1 or (_int(row.get("attempt_errors")) or 0):
                     wrong.append(f"{name} took {row.get('attempt')} attempts "
                                  f"({row.get('attempt_errors')} failed)")
+        note = (f" ({spared} holds next to a disturbance not counted)" if spared else "")
         if wrong:
-            return broken(f"{len(wrong)} of {judged} holds did not run once to the end", wrong)
+            return broken(f"{len(wrong)} of {judged} holds did not run once to the end{note}", wrong)
         if not judged:
-            return unknown("no hold is old enough to judge yet")
+            return unknown(f"no hold is old enough to judge yet{note}")
         if not waited:
             return unknown(f"{judged} holds completed, but none waited for an agent: "
-                           "no tenant was full in the window")
-        return holds(f"{judged} holds completed once each; {waited} of them waited for an agent first")
+                           f"no tenant was full in the window{note}")
+        return holds(f"{judged} holds completed once each; {waited} of them waited for an agent "
+                     f"first{note}")
 
     @registry.rule("capacity.no_failure_while_full", "capacity.waits", CHAPTER,
                    tolerates=("kill_agent", "restart_server", "postgres_away"),
@@ -303,21 +326,26 @@ def register(registry):
         windows = windows_of(snapshot)
         wrong = []
         count = 0
+        spared = 0
         for tenant, spans in windows.items():
             count += len(spans)
             for row in snapshot.db(tenant, "capacity_failures"):
                 if PLANNED_FAILURE in str(row.get("error") or ""):
                     continue
                 at = parse_time(row.get("at"))
+                if _inside(at, spans) and disturbed(snapshot, at, at):
+                    spared += 1
+                    continue
                 if _inside(at, spans):
                     wrong.append(f"{tenant}: {row.get('kind')} of {row.get('workflow')}/"
                                  f"{row.get('task')} failed at {format_time(at)}, while the tenant "
                                  f"was full: {str(row.get('error') or '')[:200]}")
+        note = (f" ({spared} failures next to a disturbance not counted)" if spared else "")
         if wrong:
-            return broken(f"{len(wrong)} failures while a tenant was full", wrong)
+            return broken(f"{len(wrong)} failures while a tenant was full{note}", wrong)
         if not count:
             return unknown("no tenant was full in the window")
-        return holds(f"{count} times a tenant was full; no task failed in them")
+        return holds(f"{count} times a tenant was full; no task failed in them{note}")
 
     @registry.rule("capacity.others_on_time", "capacity.waits", CHAPTER,
                    tolerates=("kill_agent", "restart_server", "postgres_away"),
@@ -328,12 +356,16 @@ def register(registry):
         windows = windows_of(snapshot)
         late = []
         judged = 0
+        spared = 0
         for tenant in windows:
             others = [span for other, spans in windows.items() if other != tenant for span in spans]
             own = windows[tenant]
             for row in snapshot.db(tenant, "capacity_scheduled_runs"):
                 fired = parse_time(row.get("scheduled_time"))
                 if not _inside(fired, others) or _inside(fired, own):
+                    continue
+                if disturbed(snapshot, fired, fired + ON_TIME_SECONDS):
+                    spared += 1
                     continue
                 first = parse_time(row.get("first_task_started"))
                 if first is None and now - fired <= ON_TIME_SECONDS:
@@ -345,12 +377,14 @@ def register(registry):
                 elif first - fired > ON_TIME_SECONDS:
                     late.append(f"{tenant}/{row.get('workflow')}: the fire of {format_time(fired)} "
                                 f"started its first task {int(first - fired)} s late")
+        note = (f" ({spared} fire times next to a disturbance not counted)" if spared else "")
         if late:
             return broken(f"{len(late)} of {judged} runs of other tenants were late while one "
-                          "tenant was full", late)
+                          f"tenant was full{note}", late)
         if not judged:
-            return unknown("no run of another tenant fired while a tenant was full")
-        return holds(f"{judged} runs of other tenants started on time while a tenant was full")
+            return unknown(f"no run of another tenant fired while a tenant was full{note}")
+        return holds(f"{judged} runs of other tenants started on time while a tenant was "
+                     f"full{note}")
 
     @registry.rule("capacity.priority_order", "capacity.waits", CHAPTER,
                    tolerates=("kill_agent", "restart_server", "postgres_away"),

@@ -196,6 +196,26 @@ class WallRunTest(unittest.TestCase):
         with self.assertRaises(engine.Missing):
             engine.Snapshot(data).wall()
 
+    def test_the_server_output_is_read_after_the_wall(self):
+        # The refusal lines of this pass's acks are read in this pass: a busy
+        # server's log can rotate before the next one (CLOACINA-T-1116).
+        order = []
+
+        class Wall:
+            def collect(self, database):
+                order.append("wall")
+                return {"calls": [], "acks_sent": []}
+
+        class Reader:
+            def read(self, place, tenant, name, marker):
+                order.append(f"logs {place}")
+                return {"rows": [], "pods": []}
+
+        sources.collect(rules.load(), _NoApi(), None, {"team_a": "k"}, now=5.0,
+                        wall=Wall(), logs=Reader())
+        self.assertIn("logs server", order)
+        self.assertLess(order.index("wall"), order.index("logs server"), order)
+
 
 class _NoApi:
     def get(self, path, key):
