@@ -258,12 +258,14 @@ agent is out of the roster.
   limit the agent kills the worker and every process the task started, and
   reports a timeout. The server waits for the limit plus 30 seconds, then
   gives up and sends the agent a cancel.
-- **A result the agent still holds is waited for.** At the end of that wait,
-  if the agent still holds the packet (its outbox row is not acked and the
-  agent's heartbeat renewed the row in the last 60 seconds), the task has
-  ended on the agent and its result is on its way: the server or its
-  database was away. The server waits on, up to 15 minutes more, and takes
-  the report of that dispatch as if it had come in time. A read of the row
+- **A result the agent still holds is waited for.** After the cancel, if the
+  agent still holds the packet (its outbox row is not acked and the agent's
+  heartbeat renewed the row in the last 60 seconds), the server waits on, up
+  to 15 minutes more. A task still running stops on the cancel, and the
+  agent acks its packet with no report. A result the agent finished but
+  could not deliver (the server or its database was away) is still
+  delivered, and the server takes that report of the dispatch as if it had
+  come in time: the task gets its result. A read of the row
   that fails (the database is away) counts as "holds". Each such wait is
   counted in `cloacina_fleet_late_report_waits_total`. A packet that was
   never pushed, is acked, or whose renewals stop ends the wait as before.

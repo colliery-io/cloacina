@@ -93,11 +93,11 @@ pub const DEFAULT_HEARTBEAT_INTERVAL_SECONDS: u32 = 15;
 pub const RESULT_WAIT_GRACE_SECONDS: u64 = 30;
 
 /// How much longer the server waits for a report past the time limit and the
-/// grace while the agent still holds the packet (CLOACINA-T-1251). Past the
-/// limit the agent has stopped the task, so a packet it still holds is a
-/// finished result that it cannot deliver yet: the server or its database is
-/// away. The agent keeps the result and tries again until this window ends
-/// too.
+/// grace while the agent still holds the packet (CLOACINA-T-1251). At the end
+/// of the grace the server sends the cancel, which stops a task still
+/// running, so a packet the agent still holds is a finished result that it
+/// cannot deliver yet: the server or its database is away. The agent keeps
+/// the result and tries again until this window ends too.
 pub const LATE_REPORT_WINDOW_SECONDS: u64 = 900;
 
 /// Best-effort host target triple. v1 simplification: `<arch>-<os>` derived
