@@ -7,10 +7,22 @@ sidebar:
 
 This guide shows how to start and configure the Cloacina daemon. The daemon is a small local scheduler with a SQLite database. It watches directories for `.cloacina` packages, and it runs the cron schedules and the triggers of those packages.
 
+## Which Packages the Daemon Runs
+
+The daemon runs **Python workflow packages**. It refuses the other packages with one message for each package version:
+
+| Package | What the daemon does |
+|---------|----------------------|
+| Python workflow (`cloacinactl package new --lang python`, also `--kind cron`) | Loads it and runs its workflow. |
+| Rust package | Refuses it. The daemon does not build Rust packages, and a package in a watch directory holds only source. Run Rust packages on `cloacina-server`. |
+| Package that declares a computation graph or a reactor (`--kind graph`) | Refuses it. The daemon has no computation graph support. Run graph packages on `cloacina-server`. |
+
+The daemon runs Python packages only when `cloacinactl` is built with the `python` feature. The feature is on by default, so `cargo install cloacinactl` and a build from source have it. It links the Python library (libpython) into `cloacinactl`. The `cloacinactl` release tarball that `install.sh` installs is built without the feature: its daemon refuses Python packages too.
+
 ## Prerequisites
 
-- The `cloacinactl` binary, on your `PATH`
-- One or more `.cloacina` workflow packages. [Tutorial 03 - Packaged Workflows](../../../tutorials/service/03-packaged-workflows/) shows how to build a package.
+- The `cloacinactl` binary with the `python` feature, on your `PATH`. Install it with `cargo install cloacinactl`. The host needs the Python library that the build linked.
+- One or more `.cloacina` Python workflow packages. `cloacinactl package new` and `cloacinactl package pack` make one.
 
 ## Start the Daemon
 
@@ -50,10 +62,7 @@ Copy the `.cloacina` package files into a watched directory:
 cp my-workflow.cloacina ~/.cloacina/packages/
 ```
 
-The daemon sees the new file through a filesystem event. The registry reconciler loads the package. Then the reconciler registers each cron schedule and trigger that the package declares **in code**:
-
-- In Rust: `#[trigger(cron = "...", on = "...")]` or `#[trigger(poll_interval = "...", on = "...")]`
-- In Python: `@cloaca.trigger(...)`
+The daemon sees the new file through a filesystem event. The registry reconciler loads the package. Then the reconciler registers each cron schedule and trigger that the package declares **in code**, with `@cloaca.trigger(...)`.
 
 Schedules are not in `package.toml`. The manifest has a closed schema, and the loader rejects a `[[triggers]]` section. The log shows the load:
 
@@ -64,15 +73,16 @@ Package my-workflow v1.0.0: registered cron schedule for workflow 'cleanup' (tri
 
 To remove a workflow, delete its `.cloacina` file from the watched directory. The daemon unloads it at the next reconciliation.
 
-### Graph Packages Are Refused
+### Refused Packages
 
-The daemon has no computation graph support. It refuses a package that declares a computation graph (`graph_name` in `package.toml`) or a reactor, before any code of the package runs. The log shows the reason one time for each package version:
+The daemon refuses a Rust package, a package that declares a computation graph (`graph_name` in `package.toml`) or a reactor, and, in a build without the `python` feature, a Python package. It refuses the package before any code of the package runs. The log shows the reason one time for each package version:
 
 ```
 package my-graph v0.1.0 is refused: it declares the computation graph 'my_graph', and cloacinactl daemon has no computation graph support (run graph packages on cloacina-server)
+package my-rust v0.1.0 is refused: it is a Rust package, and cloacinactl daemon runs only Python packages: it does not build Rust packages (run Rust packages on cloacina-server)
 ```
 
-The daemon does not try a refused version again. To try again, remove the file from the watched directory, then add it again. Run graph packages on `cloacina-server`.
+The daemon does not try a refused version again. To try again, remove the file from the watched directory, then add it again.
 
 ## Daemon Commands
 
@@ -223,19 +233,19 @@ Configuration reload complete.
    grep -i "failed" ~/.cloacina/logs/cloacina.$(date +%F).log | tail -20
    ```
 3. If the package is for a different platform, or the archive is corrupt, the log shows `Package <id> failed: <error>`.
-4. If the log says `is refused`, the package declares a computation graph or a reactor. See [Graph Packages Are Refused](#graph-packages-are-refused).
+4. If the log says `is refused`, the daemon does not run this kind of package. See [Refused Packages](#refused-packages).
 5. Make sure that the daemon can read the package file and the watched directory.
 
 ### Cron Schedule Does Not Fire
 
-1. Look for `registered cron schedule` in the log. The cron schedules come from `#[trigger(cron = "...")]` or `@cloaca.trigger(cron=..., on=...)` in the package code. If the package code has no cron trigger, the reconciler registers no schedule. `cloacinactl package new --kind cron` makes a package with a cron trigger, in Rust or Python. The `python-cron` example is a complete Python package.
+1. Look for `registered cron schedule` in the log. The cron schedules come from `@cloaca.trigger(cron=..., on=...)` in the package code. If the package code has no cron trigger, the reconciler registers no schedule. `cloacinactl package new --kind cron` makes a Python package with a cron trigger. The `python-cron` example is a complete Python package.
 2. If the daemon was stopped for some time, make sure that `cron_max_catchup` is not too low. If it is not set, the runner default of 100 catch-up executions applies.
 3. Make sure that the cron expression is correct. It has 5 fields (minute, hour, day of month, month, day of week). A 6-field expression has a seconds field first.
 4. After a restart, the cron recovery runs after `cron_recovery_interval_s` seconds (default 300).
 
 ### Trigger Does Not Poll
 
-1. You declare a poll trigger in the package code with `#[trigger(poll_interval = "...", on = "...")]` or `@cloaca.trigger(poll_interval=..., on=...)`. Look for `registered poll-trigger schedule for workflow '...'` in the log. A trigger with a `cron` attribute becomes a cron schedule. It does not poll.
+1. You declare a poll trigger in the package code with `@cloaca.trigger(poll_interval=..., on=...)`. Look for `registered poll-trigger schedule for workflow '...'` in the log. A trigger with a `cron` attribute becomes a cron schedule. It does not poll.
 2. Look for warnings with the trigger name in the log. If a schedule registration fails, the reconciler logs a warning with the package name and the error.
 3. Change `trigger_poll_interval_ms` if the default of 1000 ms is too fast or too slow.
 

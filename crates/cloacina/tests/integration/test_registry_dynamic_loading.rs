@@ -161,6 +161,8 @@ fn test_reconciler_config() {
         signature_trust_database: None,
         package_load_mode: cloacina::registry::PackageLoadMode::InProcess,
         no_computation_graphs: None,
+        no_rust_packages: None,
+        no_python_packages: None,
     };
 
     assert_eq!(custom_config.reconcile_interval.as_secs(), 60);

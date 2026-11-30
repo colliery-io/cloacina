@@ -298,6 +298,17 @@ impl DefaultRunner {
         self.cron_change.notify_one();
     }
 
+    /// A cron registrar on this runner's database (CLOACINA-T-1230), for a
+    /// registry reconciler that the host makes itself, as `cloacinactl
+    /// daemon` does: the cron and poll triggers of a loaded package become
+    /// schedules of this runner, and its cron scheduler is woken for them.
+    pub fn cron_registrar(&self) -> Arc<dyn crate::registry::CronWorkflowRegistrar> {
+        Arc::new(cron_api::DalCronRegistrar::new(
+            self.database.clone(),
+            self.cron_change.clone(),
+        ))
+    }
+
     /// Set the graph scheduler for computation graph package routing.
     /// Must be called before `start_services()` so the reconciler can route CG packages.
     ///

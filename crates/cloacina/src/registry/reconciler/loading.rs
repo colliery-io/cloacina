@@ -409,6 +409,23 @@ impl RegistryReconciler {
                     .await);
             }
         }
+        // CLOACINA-T-1230: a host that runs no packages of this language.
+        let language_refusal = match cloacina_manifest.metadata.language.as_str() {
+            "rust" => self
+                .config
+                .no_rust_packages
+                .as_deref()
+                .map(|r| ("is a Rust package", r)),
+            "python" => self
+                .config
+                .no_python_packages
+                .as_deref()
+                .map(|r| ("is a Python package", r)),
+            _ => None,
+        };
+        if let Some((what, reason)) = language_refusal {
+            return Err(self.refuse_for_host(&metadata, what, reason).await);
+        }
 
         // T-E / I-0102: deprecation warnings removed; `[[triggers]]` and
         // `package_type` are now hard-errored at deserialization via
@@ -1113,6 +1130,11 @@ impl RegistryReconciler {
         let Some(runtime) = &self.runtime else {
             return;
         };
+        // CLOACINA-T-1230: with no package row, no version is recorded, and
+        // an execution runs the loaded tasks unpinned.
+        if !self.registry.keeps_package_rows() {
+            return;
+        }
         for ns in &state.task_namespaces {
             runtime.set_task_version(
                 ns.clone(),
@@ -3359,6 +3381,54 @@ mod tests {
                 "{:?}",
                 again.packages_failed
             );
+        }
+
+        /// CLOACINA-T-1230: a host that runs no Rust packages refuses one
+        /// with the reason, before it looks for a library, and once.
+        #[tokio::test]
+        async fn a_rust_package_is_refused_with_the_reason_and_not_tried_again() {
+            let dir = tempfile::TempDir::new().unwrap();
+            let src = tempfile::TempDir::new().unwrap();
+            let pkg = src.path().join("rswf");
+            std::fs::create_dir_all(pkg.join("src")).unwrap();
+            std::fs::write(
+                pkg.join("package.toml"),
+                "[package]\nname = \"rswf\"\nversion = \"0.1.0\"\n\
+                 interface = \"cloacina-workflow-plugin\"\ninterface_version = 1\n\
+                 extension = \"cloacina\"\n\n[metadata]\nlanguage = \"rust\"\n\
+                 workflow_name = \"rswf\"\n",
+            )
+            .unwrap();
+            std::fs::write(pkg.join("src/lib.rs"), "// stub").unwrap();
+            fidius_core::package::pack_package(&pkg, Some(&dir.path().join("rswf.cloacina")))
+                .unwrap();
+            let registry = Arc::new(FilesystemWorkflowRegistry::new(vec![
+                dir.path().to_path_buf(),
+            ]));
+            let config = ReconcilerConfig {
+                no_rust_packages: Some("this host builds no Rust".to_string()),
+                ..ReconcilerConfig::default()
+            };
+            let (_tx, rx) = tokio::sync::watch::channel(false);
+            let reconciler = RegistryReconciler::new(registry, config, rx).unwrap();
+
+            let first = reconciler.reconcile().await.expect("reconcile");
+            assert_eq!(
+                first.packages_failed.len(),
+                1,
+                "{:?}",
+                first.packages_failed
+            );
+            let message = &first.packages_failed[0].1;
+            assert!(
+                message.contains(
+                    "package rswf v0.1.0 is refused: it is a Rust package, and this host \
+                     builds no Rust"
+                ),
+                "{message}"
+            );
+            let second = reconciler.reconcile().await.expect("reconcile");
+            assert!(second.packages_failed.is_empty());
         }
 
         /// The server and embedded rule (CLOACINA-T-1153) stays: with the

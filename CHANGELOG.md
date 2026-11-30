@@ -9,9 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
-- **`ReconcilerConfig` has a new public field `no_computation_graphs`**
-  (CLOACINA-T-1229). Code that builds the struct with every field named
-  needs it; `..ReconcilerConfig::default()` covers it.
+- **`ReconcilerConfig` has new public fields `no_computation_graphs`,
+  `no_rust_packages` and `no_python_packages`** (CLOACINA-T-1229,
+  CLOACINA-T-1230). Code that builds the struct with every field named
+  needs them; `..ReconcilerConfig::default()` covers them.
 - **The runner and `RetryPolicy` have one rule for retry conditions and one
   list of transient words** (CLOACINA-T-1220).
   - Under `retry_condition = "transient"`, the runner now also retries a
@@ -507,6 +508,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one time for each package version. `ReconcilerConfig` has a new field
   `no_computation_graphs`; `None`, the default, keeps the server and embedded
   behaviour.
+- **`cloacinactl daemon` runs Python workflow packages and refuses Rust
+  packages** (CLOACINA-T-1230). Before, the daemon loaded no package: a
+  Python package failed with "no PythonRuntime is attached", a Rust package
+  with "has no compiled_data", on each pass. `cloacinactl` has a new cargo
+  feature `python`, on by default, that links the Python runtime (libpython);
+  a build without it refuses Python packages with a message that names the
+  feature. The release tarball is built without it. The daemon now writes the
+  cron and poll triggers of a loaded package as schedules of its runner
+  (`DefaultRunner::cron_registrar`). A Rust package is refused with one
+  message: the daemon does not build Rust packages. A package of the
+  filesystem registry records no task version, so its executions are not
+  pinned (`WorkflowRegistry::keeps_package_rows`).
 - **`cloacina-compiler --home` reads `CLOACINA_HOME`** (CLOACINA-T-1088). The
   flag wins over the variable. The images set the variable, so a compiler in
   the published image keeps its logs and build scratch in

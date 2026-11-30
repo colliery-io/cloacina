@@ -10,6 +10,12 @@ sidebar:
 the daemon as a subcommand (`cloacinactl daemon`), so a single install
 gives you both.
 
+The release tarball is built without the `python` feature, so it does
+not need a Python library, and its daemon runs no packages. The daemon
+runs Python workflow packages in a build with the feature, which is on by
+default: `cargo install cloacinactl`. See
+[Running the Daemon](../embed/running-the-daemon/).
+
 The installer below installs **only the CLI**. Embedding the engine in
 your own application needs no installer at all — it's a dependency:
 see [Rust users](#rust-users-embedding-the-library) and

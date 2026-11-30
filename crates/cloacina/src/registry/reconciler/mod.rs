@@ -100,6 +100,17 @@ pub struct ReconcilerConfig {
     /// refuses a package that declares a computation graph or a reactor,
     /// with the reason in the message. `cloacinactl daemon` sets it.
     pub no_computation_graphs: Option<String>,
+
+    /// This host runs no Rust packages (CLOACINA-T-1230). `Some(reason)`
+    /// refuses a package whose manifest says `language = "rust"`, with the
+    /// reason in the message, before any library is looked for.
+    /// `cloacinactl daemon` sets it: it does not build Rust packages.
+    pub no_rust_packages: Option<String>,
+
+    /// This host runs no Python packages (CLOACINA-T-1230). `Some(reason)`
+    /// refuses a package whose manifest says `language = "python"`.
+    /// `cloacinactl daemon` sets it when it is built without Python.
+    pub no_python_packages: Option<String>,
 }
 
 impl ReconcilerConfig {
@@ -149,6 +160,8 @@ impl Default for ReconcilerConfig {
             signature_trust_database: None,
             package_load_mode: PackageLoadMode::InProcess,
             no_computation_graphs: None,
+            no_rust_packages: None,
+            no_python_packages: None,
         }
     }
 }
@@ -1168,6 +1181,8 @@ mod tests {
             signature_trust_database: None,
             package_load_mode: PackageLoadMode::MetadataOnly,
             no_computation_graphs: None,
+            no_rust_packages: None,
+            no_python_packages: None,
         };
 
         // CLOACINA-T-1062: the tenant's org is asked first, then the server

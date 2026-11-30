@@ -115,6 +115,11 @@ The daemon is a small local scheduler. It does these things:
 - It runs the reconciler.
 - It registers the cron and custom-poll trigger schedules.
 
+It runs Python workflow packages, in a build with the `python` feature (on
+by default; the release tarball is built without it). It refuses Rust
+packages and packages that declare a computation graph or a reactor. See
+[Running the Daemon](../../how-to/embed/running-the-daemon/).
+
 Its state is in `~/.cloacina/cloacina.db` (SQLite, WAL mode). The daemon has
 no HTTP API. It has a Unix-domain health socket at `~/.cloacina/daemon.sock`.
 

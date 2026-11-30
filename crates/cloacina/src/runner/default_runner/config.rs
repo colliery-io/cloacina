@@ -292,6 +292,8 @@ impl DefaultRunnerConfig {
             // CLOACINA-T-1229: a runner loads graph packages; with no graph
             // scheduler their graphs are skipped with a warning.
             no_computation_graphs: None,
+            no_rust_packages: None,
+            no_python_packages: None,
         }
     }
 
