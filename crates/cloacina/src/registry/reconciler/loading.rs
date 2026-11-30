@@ -20,7 +20,7 @@ use tracing::{debug, error, info, warn};
 
 use super::{PackageState, RegistryReconciler};
 use crate::Runtime;
-use crate::registry::error::RegistryError;
+use crate::registry::error::{LoaderError, RegistryError};
 use crate::registry::types::{WorkflowMetadata, WorkflowPackageId};
 use crate::task::TaskNamespace;
 use std::sync::Arc;
@@ -101,22 +101,24 @@ fn load_plugin_handle_from_bytes(library_data: &[u8]) -> Result<fidius_host::Plu
     Ok(handle)
 }
 
-/// The error of a graph load that found its reactor loaded with another
-/// contract (CLOACINA-T-1135): such a graph would not run, so the package
-/// load fails with this reason. `Ok` for any other error of the graph load,
-/// which the caller logs as before.
-fn different_contract(package: &str, graph: &str, error: &str) -> Result<(), RegistryError> {
-    if !error.contains("different contract") {
-        return Ok(());
+/// The reason a computation graph did not load into the scheduler
+/// (CLOACINA-T-1153). Each such error fails the package load. A graph whose
+/// reactor runs with another contract (CLOACINA-T-1135) gets the fix too.
+fn graph_load_reason(graph: &str, error: &str) -> String {
+    if error.contains("different contract") {
+        format!(
+            "computation graph '{graph}' cannot bind to its reactor: {error}. A reactor of \
+             another package keeps its own input strategy; give the graph the same \
+             `input_strategy` in package.toml"
+        )
+    } else {
+        format!("computation graph '{graph}' cannot be loaded: {error}")
     }
-    Err(RegistryError::RegistrationFailed {
-        message: format!(
-            "package '{}': computation graph '{}' cannot bind to its reactor: {}. A reactor \
-             of another package keeps its own input strategy; give the graph the same \
-             `input_strategy` in package.toml",
-            package, graph, error
-        ),
-    })
+}
+
+/// The names of the reactors of a package view.
+fn reactor_names_of(view: &PackageLoadView) -> Vec<String> {
+    view.reactors.iter().map(|r| r.name.clone()).collect()
 }
 
 impl RegistryReconciler {
@@ -506,19 +508,27 @@ impl RegistryReconciler {
             // A wrong-arch cdylib dies here (dlopen). Name which artifact was
             // tried so the failure is diagnosable (CLOACI-T-0905), instead of a
             // bare loader error that reads like corruption.
-            let view = self.build_view_rust(&library_data).await.map_err(|e| {
-                RegistryError::RegistrationFailed {
-                    message: format!(
-                        "loading {} v{} from {} failed: {} (host triple '{}'; if this is a \
-                         wrong-arch cdylib, ensure the per-target compiler covers this arch)",
-                        metadata.package_name,
-                        metadata.version,
-                        artifact_provenance,
-                        e,
-                        host_triple
-                    ),
+            let view = match self.build_view_rust(&library_data).await {
+                Ok(view) => view,
+                // CLOACINA-T-1153: the library opened and answered with an
+                // error: the package is refused with the reason.
+                Err(RegistryError::Loader(LoaderError::MetadataExtraction { reason })) => {
+                    return Err(self.refuse_graph_load(&metadata, &[], &reason).await);
                 }
-            })?;
+                Err(e) => {
+                    return Err(RegistryError::RegistrationFailed {
+                        message: format!(
+                            "loading {} v{} from {} failed: {} (host triple '{}'; if this is a \
+                             wrong-arch cdylib, ensure the per-target compiler covers this arch)",
+                            metadata.package_name,
+                            metadata.version,
+                            artifact_provenance,
+                            e,
+                            host_triple
+                        ),
+                    });
+                }
+            };
             rust_reactor_names = view.reactors.iter().map(|r| r.name.clone()).collect();
 
             // Step 0 (CLOACI-T-0907): stage the package's BUNDLED constructor
@@ -563,7 +573,7 @@ impl RegistryReconciler {
             // workflow→graph dispatch can resolve graph names if it
             // wants to. Order is unchanged for legacy fixtures since
             // their workflows don't reference graphs.
-            let rust_graph_name = self
+            let rust_graph_name = match self
                 .step_load_reactor_bound_cgs(
                     &metadata,
                     &view,
@@ -571,7 +581,20 @@ impl RegistryReconciler {
                     Some(&library_data),
                     provider_root.as_deref(),
                 )
-                .await?;
+                .await
+            {
+                Ok(name) => name,
+                Err(e) => {
+                    // CLOACINA-T-1153: a refused package leaves no
+                    // trigger-less graph of step 4 behind.
+                    if let Some(runtime) = &self.runtime {
+                        for name in &triggerless_graph_names {
+                            runtime.unregister_triggerless_graph(name);
+                        }
+                    }
+                    return Err(e);
+                }
+            };
             // Step 5b: packaged `constructor!` nodes (CLOACI-T-0832/T-0836).
             // Resolve each declared constructor node against the package's
             // BUNDLED providers and register it into the runtime registry,
@@ -970,26 +993,50 @@ impl RegistryReconciler {
                         }
                     }
 
-                    if let Some(decl) = maybe_decl {
+                    // CLOACINA-T-1153: each error of the graph load fails the
+                    // package load, and the version is refused with the reason.
+                    let cg_reactors = reactor_names_of(&cg_view);
+                    let Some(decl) = maybe_decl else {
+                        return Err(self
+                            .refuse_graph_load(
+                                &metadata,
+                                &cg_reactors,
+                                &format!(
+                                    "the import of '{em}' registered no computation graph \
+                                     named '{gn}'"
+                                ),
+                            )
+                            .await);
+                    };
+                    let loaded = {
                         let scheduler_guard = self.graph_scheduler.read().await;
-                        if let Some(ref scheduler) = *scheduler_guard {
-                            if let Err(e) = scheduler
+                        match *scheduler_guard {
+                            Some(ref scheduler) => scheduler
                                 .load_graph_in(decl, cg_provider_root.as_deref())
                                 .await
-                            {
-                                // CLOACINA-T-1135: a graph whose reactor
-                                // runs with another contract fails the load.
-                                different_contract(&metadata.package_name, &gn, &e)?;
-                                warn!(
-                                    "Failed to load Python CG '{}' into ComputationGraphScheduler: {}",
-                                    gn, e
-                                );
-                            } else {
-                                info!(
-                                    "Python computation graph '{}' loaded into ComputationGraphScheduler",
-                                    gn
-                                );
-                            }
+                                .map(|()| true),
+                            None => Ok(false),
+                        }
+                    };
+                    match loaded {
+                        Ok(true) => info!(
+                            "Python computation graph '{}' loaded into ComputationGraphScheduler",
+                            gn
+                        ),
+                        Ok(false) => warn!(
+                            "Python computation graph '{}' detected but no \
+                             ComputationGraphScheduler configured",
+                            gn
+                        ),
+                        Err(e) => {
+                            cloacina_runtime.unregister_computation_graph(&gn);
+                            return Err(self
+                                .refuse_graph_load(
+                                    &metadata,
+                                    &cg_reactors,
+                                    &graph_load_reason(&gn, &e),
+                                )
+                                .await);
                         }
                     }
 
@@ -999,11 +1046,19 @@ impl RegistryReconciler {
                     );
                     Some(graph_name.clone())
                 } else {
-                    warn!("Python computation graph package missing graph_name or entry_module");
-                    None
+                    return Err(self
+                        .refuse_graph_load(
+                            &metadata,
+                            &[],
+                            "its package.toml names a Python computation graph and no \
+                             `entry_module`",
+                        )
+                        .await);
                 }
             } else {
-                debug!("Unsupported language for computation graph");
+                // A Rust package whose `graph_name` names a trigger-less
+                // graph: step 4 loaded it, and it has no reactor-bound graph.
+                debug!("No reactor-bound computation graph in a Rust package");
                 None
             }
         } else {
@@ -1803,18 +1858,19 @@ impl RegistryReconciler {
             .map_err(RegistryError::Loader)
             .unwrap_or_default();
 
+        // CLOACINA-T-1153: a library that cannot give its reactors or its
+        // graph fails the load; it is not loaded without them.
         let reactors = self
             .package_loader
             .extract_reactor_metadata(library_data)
             .await
-            .map_err(RegistryError::Loader)
-            .unwrap_or_default();
+            .map_err(RegistryError::Loader)?;
 
         let graph = self
             .package_loader
             .extract_graph_metadata(library_data)
             .await
-            .unwrap_or_default();
+            .map_err(RegistryError::Loader)?;
 
         Ok(PackageLoadView {
             triggers,
@@ -2200,17 +2256,17 @@ impl RegistryReconciler {
         if view.reactors.is_empty() {
             return Ok(());
         }
-        let scheduler_guard = self.graph_scheduler.read().await;
-        let Some(scheduler) = scheduler_guard.as_ref() else {
-            warn!(
-                "Package {} v{}: {} reactor(s) declared but no ComputationGraphScheduler is configured",
-                metadata.package_name,
-                metadata.version,
-                view.reactors.len()
-            );
-            return Ok(());
-        };
-        if let Err(e) =
+        let dispatched = {
+            let scheduler_guard = self.graph_scheduler.read().await;
+            let Some(scheduler) = scheduler_guard.as_ref() else {
+                warn!(
+                    "Package {} v{}: {} reactor(s) declared but no ComputationGraphScheduler is configured",
+                    metadata.package_name,
+                    metadata.version,
+                    view.reactors.len()
+                );
+                return Ok(());
+            };
             crate::computation_graph::packaging_bridge::dispatch_package_reactors_into_scheduler_with_polls(
                 &view.reactors,
                 scheduler,
@@ -2221,11 +2277,16 @@ impl RegistryReconciler {
                 polls,
             )
             .await
-        {
-            warn!(
-                "Failed to dispatch package-declared reactors from {}: {}",
-                metadata.package_name, e
-            );
+        };
+        // CLOACINA-T-1153: a reactor that cannot load fails the package load.
+        if let Err(e) = dispatched {
+            return Err(self
+                .refuse_graph_load(
+                    metadata,
+                    &reactor_names_of(view),
+                    &format!("its reactors cannot be loaded: {e}"),
+                )
+                .await);
         }
         Ok(())
     }
@@ -2245,7 +2306,7 @@ impl RegistryReconciler {
     pub(super) async fn step_load_triggerless_cgs(
         &self,
         metadata: &WorkflowMetadata,
-        _view: &PackageLoadView,
+        view: &PackageLoadView,
         library_data: Option<&[u8]>,
     ) -> Result<Vec<String>, RegistryError> {
         let Some(bytes) = library_data else {
@@ -2255,6 +2316,9 @@ impl RegistryReconciler {
             return Ok(Vec::new());
         };
 
+        // CLOACINA-T-1153: an error of the read or of the open of the library
+        // fails the package load. A library that does not implement the call
+        // has no trigger-less graph.
         let triggerless_meta = match self
             .package_loader
             .extract_triggerless_graph_metadata(bytes)
@@ -2262,11 +2326,13 @@ impl RegistryReconciler {
         {
             Ok(v) => v,
             Err(e) => {
-                debug!(
-                    "Package {} v{}: extract_triggerless_graph_metadata returned no entries ({})",
-                    metadata.package_name, metadata.version, e
-                );
-                Vec::new()
+                return Err(self
+                    .refuse_graph_load(
+                        metadata,
+                        &reactor_names_of(view),
+                        &format!("its trigger-less computation graphs cannot be read: {e}"),
+                    )
+                    .await);
             }
         };
         if triggerless_meta.is_empty() {
@@ -2280,13 +2346,16 @@ impl RegistryReconciler {
             match load_plugin_handle_from_bytes(bytes) {
                 Ok(h) => Some(Arc::new(h)),
                 Err(e) => {
-                    warn!(
-                        "Package {} v{}: failed to open cdylib for FFI trigger-less CG \
-                         registration ({}); these graphs will fall back to inventory \
-                         lookup only",
-                        metadata.package_name, metadata.version, e
-                    );
-                    None
+                    return Err(self
+                        .refuse_graph_load(
+                            metadata,
+                            &reactor_names_of(view),
+                            &format!(
+                                "the library of its trigger-less computation graphs cannot be \
+                                 opened: {e}"
+                            ),
+                        )
+                        .await);
                 }
             }
         } else {
@@ -2297,17 +2366,35 @@ impl RegistryReconciler {
         // this package may own, reject one a different package holds.
         let owner = crate::tenant_scope::TenantOwner::package(&metadata.package_name);
         let mut registered = Vec::new();
+        let mut newly_registered: Vec<String> = Vec::new();
         for entry in triggerless_meta {
-            let free = runtime
-                .may_claim_triggerless_graph(&owner, &entry.name)
-                .map_err(|e| RegistryError::RegistrationFailed {
-                    message: e.to_string(),
-                })?;
+            let free = match runtime.may_claim_triggerless_graph(&owner, &entry.name) {
+                Ok(free) => free,
+                Err(e) => {
+                    for name in &newly_registered {
+                        runtime.unregister_triggerless_graph(name);
+                    }
+                    return Err(self
+                        .refuse_graph_load(
+                            metadata,
+                            &reactor_names_of(view),
+                            &format!(
+                                "its trigger-less computation graph '{}' cannot be \
+                                 registered: {e}",
+                                entry.name
+                            ),
+                        )
+                        .await);
+                }
+            };
             if !free {
                 registered.push(entry.name.clone());
                 continue;
             }
             let Some(handle) = plugin_handle.as_ref() else {
+                // The library was not opened because every graph of this name
+                // is already in the runtime (linked into the host): the name
+                // resolves there.
                 warn!(
                     "Package {} v{}: trigger-less graph '{}' declared in metadata but \
                      no PluginHandle available for FFI dispatch",
@@ -2323,21 +2410,34 @@ impl RegistryReconciler {
                 );
             let name_for_ctor = entry.name.clone();
             let terminal_names = entry.terminal_node_names.clone();
-            runtime
-                .try_register_triggerless_graph(&owner, entry.name.clone(), move || {
+            if let Err(e) =
+                runtime.try_register_triggerless_graph(&owner, entry.name.clone(), move || {
                     cloacina_workflow_plugin::TriggerlessGraphRegistration {
                         name: name_for_ctor.clone(),
                         graph_fn: graph_fn.clone(),
                         terminal_node_names: terminal_names.clone(),
                     }
                 })
-                .map_err(|e| RegistryError::RegistrationFailed {
-                    message: e.to_string(),
-                })?;
+            {
+                for name in &newly_registered {
+                    runtime.unregister_triggerless_graph(name);
+                }
+                return Err(self
+                    .refuse_graph_load(
+                        metadata,
+                        &reactor_names_of(view),
+                        &format!(
+                            "its trigger-less computation graph '{}' cannot be registered: {e}",
+                            entry.name
+                        ),
+                    )
+                    .await);
+            }
             info!(
                 "Package {} v{}: registered FFI trigger-less graph '{}' (terminals={:?})",
                 metadata.package_name, metadata.version, entry.name, entry.terminal_node_names,
             );
+            newly_registered.push(entry.name.clone());
             registered.push(entry.name);
         }
         Ok(registered)
@@ -2476,12 +2576,22 @@ impl RegistryReconciler {
         }
 
         let mut decl = match library_data {
+            // CLOACINA-T-1153: a graph library that cannot be opened fails the
+            // load, in place of a graph that fails each firing.
             Some(library_data) => {
-                crate::computation_graph::packaging_bridge::build_declaration_from_ffi_in(
+                match crate::computation_graph::packaging_bridge::try_build_declaration_from_ffi_in(
                     &graph_meta,
-                    library_data.to_vec(),
+                    library_data,
                     provider_root,
-                )
+                ) {
+                    Ok(decl) => decl,
+                    Err(reason) => {
+                        drop(scheduler_guard);
+                        return Err(self
+                            .refuse_graph_load(metadata, &reactor_names_of(view), &reason)
+                            .await);
+                    }
+                }
             }
             None => crate::computation_graph::packaging_bridge::build_declaration_without_code(
                 &graph_meta,
@@ -2526,26 +2636,24 @@ impl RegistryReconciler {
         }
 
         if let Err(e) = scheduler.load_graph_in(decl, provider_root).await {
-            // CLOACINA-T-1135: a graph whose reactor runs with another
-            // contract fails the load, and is not left in the runtime.
-            if let Err(refused) =
-                different_contract(&metadata.package_name, &graph_meta.graph_name, &e)
-            {
-                if let Some(runtime) = &self.runtime {
-                    runtime.unregister_computation_graph(&graph_meta.graph_name);
-                }
-                return Err(refused);
+            // CLOACINA-T-1135, CLOACINA-T-1153: a graph that does not load
+            // fails the package load, and is not left in the runtime.
+            drop(scheduler_guard);
+            if let Some(runtime) = &self.runtime {
+                runtime.unregister_computation_graph(&graph_meta.graph_name);
             }
-            warn!(
-                "Failed to load computation graph '{}' for package {}: {}",
-                graph_meta.graph_name, metadata.package_name, e
-            );
-        } else {
-            info!(
-                "Computation graph '{}' loaded into ComputationGraphScheduler",
-                graph_meta.graph_name
-            );
+            return Err(self
+                .refuse_graph_load(
+                    metadata,
+                    &reactor_names_of(view),
+                    &graph_load_reason(&graph_meta.graph_name, &e),
+                )
+                .await);
         }
+        info!(
+            "Computation graph '{}' loaded into ComputationGraphScheduler",
+            graph_meta.graph_name
+        );
 
         Ok(Some(graph_meta.graph_name))
     }
@@ -2868,6 +2976,78 @@ impl RegistryReconciler {
         Err(RegistryError::ValidationError { reason: message })
     }
 
+    /// Refuse a package whose computation graph does not load
+    /// (CLOACINA-T-1153): the load fails, and the version row gets build
+    /// status `failed` with the reason, which the versions list shows, as for
+    /// a failed build. The version stays out of service.
+    ///
+    /// Each of `reactors` that the scheduler runs and no loaded package of
+    /// this reconciler holds is unloaded: the refused load put it there, and
+    /// it would run with no graph.
+    pub(super) async fn refuse_graph_load(
+        &self,
+        metadata: &WorkflowMetadata,
+        reactors: &[String],
+        reason: &str,
+    ) -> RegistryError {
+        self.unload_reactors_of_refused_load(metadata, reactors)
+            .await;
+        let message = format!(
+            "package {} v{} is refused: {}",
+            metadata.package_name, metadata.version, reason
+        );
+        warn!("{}", message);
+        match self.registry.refuse_package(metadata.id, &message).await {
+            Ok(true) => {}
+            Ok(false) => debug!(
+                "refused package {} v{}: this registry records no build status",
+                metadata.package_name, metadata.version
+            ),
+            Err(e) => warn!(
+                "could not record the refusal of package {} v{}: {}",
+                metadata.package_name, metadata.version, e
+            ),
+        }
+        RegistryError::ValidationError { reason: message }
+    }
+
+    /// Unload each of `reactors` that no loaded package holds (see
+    /// [`Self::refuse_graph_load`]).
+    async fn unload_reactors_of_refused_load(
+        &self,
+        metadata: &WorkflowMetadata,
+        reactors: &[String],
+    ) {
+        if reactors.is_empty() {
+            return;
+        }
+        let held: std::collections::HashSet<String> = self
+            .loaded_packages
+            .read()
+            .await
+            .values()
+            .flat_map(|state| state.reactor_names.iter().cloned())
+            .collect();
+        let scheduler_guard = self.graph_scheduler.read().await;
+        let Some(scheduler) = scheduler_guard.as_ref() else {
+            return;
+        };
+        for name in reactors.iter().filter(|name| !held.contains(*name)) {
+            match scheduler.unload_reactor(name, self.tenant_scope()).await {
+                Ok(()) => {
+                    if let Some(runtime) = &self.runtime {
+                        runtime.unregister_reactor(name);
+                    }
+                }
+                Err(e) if e.contains("not loaded") => {}
+                Err(e) => warn!(
+                    "Package {} v{} is refused; its reactor '{}' could not be unloaded: {}",
+                    metadata.package_name, metadata.version, name, e
+                ),
+            }
+        }
+    }
+
     pub(super) async fn step_load_workflows(
         &self,
         metadata: &WorkflowMetadata,
@@ -2961,8 +3141,8 @@ mod tests {
 
         /// A registry that records each refusal.
         #[derive(Default)]
-        struct RefusalRecorder {
-            refused: Mutex<Vec<(WorkflowPackageId, String)>>,
+        pub(super) struct RefusalRecorder {
+            pub(super) refused: Mutex<Vec<(WorkflowPackageId, String)>>,
         }
 
         #[async_trait]
@@ -3999,8 +4179,9 @@ mod tests {
         // the scheduler, the validation must skip because the publisher
         // appears in view.reactors. The downstream `load_graph` call
         // will spin its own reactor instance via the bundled-form path.
+        // No library: an empty one fails the load (CLOACINA-T-1153).
         let result = reconciler
-            .step_load_reactor_bound_cgs(&metadata, &view, &manifest, Some(&b""[..]), None)
+            .step_load_reactor_bound_cgs(&metadata, &view, &manifest, None, None)
             .await;
         assert!(
             result.is_ok(),
@@ -4657,7 +4838,7 @@ mod tests {
         };
 
         reconciler
-            .step_load_reactor_bound_cgs(&metadata, &view, &manifest, Some(&b""[..]), None)
+            .step_load_reactor_bound_cgs(&metadata, &view, &manifest, None, None)
             .await
             .expect("bundled-form graph load should succeed");
 
@@ -4723,7 +4904,7 @@ mod tests {
             .await
             .expect("the reactor loads");
         reconciler
-            .step_load_reactor_bound_cgs(&metadata, &view, &manifest, Some(&b""[..]), None)
+            .step_load_reactor_bound_cgs(&metadata, &view, &manifest, None, None)
             .await
             .expect("the graph loads on its own reactor");
 
@@ -4761,7 +4942,7 @@ mod tests {
         };
 
         let err = reconciler
-            .step_load_reactor_bound_cgs(&metadata, &view, &manifest, Some(&b""[..]), None)
+            .step_load_reactor_bound_cgs(&metadata, &view, &manifest, None, None)
             .await
             .expect_err("a different contract fails the load");
         let msg = err.to_string();
@@ -4778,6 +4959,224 @@ mod tests {
         );
         assert!(scheduler.list_graphs().await.is_empty());
         scheduler.shutdown_all().await;
+    }
+
+    // -----------------------------------------------------------------------
+    // CLOACINA-T-1153: each computation graph load error fails the package
+    // load; the version is refused with the reason on its row.
+    // -----------------------------------------------------------------------
+    mod graph_load_refusal {
+        use super::placement_check::RefusalRecorder;
+        use super::*;
+        use cloacina_workflow_plugin::{
+            GraphPackageMetadata, ReactorPackageMetadata, types::AccumulatorDeclarationEntry,
+        };
+
+        fn refusing_reconciler(
+            scheduler: Arc<ComputationGraphScheduler>,
+        ) -> (RegistryReconciler, Arc<RefusalRecorder>) {
+            let registry = Arc::new(RefusalRecorder::default());
+            let (_tx, rx) = tokio::sync::watch::channel(false);
+            let reconciler =
+                RegistryReconciler::new(registry.clone(), ReconcilerConfig::default(), rx)
+                    .expect("create reconciler")
+                    .with_runtime(Arc::new(Runtime::empty()))
+                    .with_graph_scheduler(scheduler);
+            (reconciler, registry)
+        }
+
+        fn passthrough(name: &str) -> AccumulatorDeclarationEntry {
+            AccumulatorDeclarationEntry {
+                name: name.to_string(),
+                accumulator_type: "passthrough".to_string(),
+                config: Default::default(),
+            }
+        }
+
+        /// A package of the reactor `rx` (of `alpha`) and a graph bound to it.
+        fn graph_view(graph: &str) -> PackageLoadView {
+            PackageLoadView {
+                triggers: vec![],
+                reactors: vec![ReactorPackageMetadata {
+                    name: "rx".to_string(),
+                    package_name: "test-pkg".to_string(),
+                    reaction_mode: "when_any".to_string(),
+                    accumulators: vec![passthrough("alpha")],
+                }],
+                graph: Some(GraphPackageMetadata {
+                    graph_name: graph.to_string(),
+                    package_name: "test-pkg".to_string(),
+                    reaction_mode: "when_any".to_string(),
+                    input_strategy: "latest".to_string(),
+                    accumulators: vec![passthrough("alpha")],
+                    trigger_reactor: Some("rx".to_string()),
+                    graph_data_json: None,
+                }),
+            }
+        }
+
+        /// The one refusal recorded: its package and its reason.
+        fn refusal(registry: &RefusalRecorder) -> (WorkflowPackageId, String) {
+            let refused = registry.refused.lock().unwrap();
+            assert_eq!(refused.len(), 1, "{refused:?}");
+            refused[0].clone()
+        }
+
+        /// A graph library that cannot be opened refuses the package. Before,
+        /// the graph loaded and failed each firing. The reactor of the
+        /// refused package is unloaded.
+        #[tokio::test]
+        #[serial]
+        async fn a_graph_library_that_does_not_open_refuses_the_package() {
+            let scheduler = Arc::new(ComputationGraphScheduler::new(EndpointRegistry::new()));
+            let (reconciler, registry) = refusing_reconciler(scheduler.clone());
+            let metadata = make_test_metadata();
+            let view = graph_view("broken_graph");
+            let manifest = make_cloacina_metadata();
+
+            reconciler
+                .step_load_reactors(&metadata, &view, &manifest, None)
+                .await
+                .expect("the reactor loads");
+            let err = reconciler
+                .step_load_reactor_bound_cgs(
+                    &metadata,
+                    &view,
+                    &manifest,
+                    Some(&b"not a library"[..]),
+                    None,
+                )
+                .await
+                .expect_err("a graph library that does not open fails the load");
+            let message = err.to_string();
+            assert!(
+                message.contains("package test-pkg v1.0.0 is refused"),
+                "{message}"
+            );
+            assert!(
+                message.contains("computation graph 'broken_graph' cannot be opened"),
+                "{message}"
+            );
+
+            let (id, reason) = refusal(&registry);
+            assert_eq!(id, metadata.id);
+            assert!(reason.contains("'broken_graph'"), "{reason}");
+            assert!(scheduler.list_graphs().await.is_empty());
+            assert!(
+                scheduler.list_reactors().await.is_empty(),
+                "the refused package's reactor is unloaded"
+            );
+            assert!(
+                runtime_of(&reconciler)
+                    .get_computation_graph("broken_graph")
+                    .is_none()
+            );
+            scheduler.shutdown_all().await;
+        }
+
+        /// The scheduler refuses the graph (here: a graph of that name is
+        /// loaded already). Before, the package loaded without its graph.
+        #[tokio::test]
+        #[serial]
+        async fn a_graph_the_scheduler_refuses_refuses_the_package() {
+            let scheduler = Arc::new(ComputationGraphScheduler::new(EndpointRegistry::new()));
+            let (first, _) = refusing_reconciler(scheduler.clone());
+            let manifest = make_cloacina_metadata();
+            let mut view = graph_view("taken_graph");
+            view.reactors.clear();
+            view.graph.as_mut().unwrap().trigger_reactor = None;
+            first
+                .step_load_reactor_bound_cgs(&make_test_metadata(), &view, &manifest, None, None)
+                .await
+                .expect("the first graph loads");
+
+            let (reconciler, registry) = refusing_reconciler(scheduler.clone());
+            let metadata = WorkflowMetadata {
+                id: Uuid::new_v4(),
+                package_name: "second-pkg".to_string(),
+                ..make_test_metadata()
+            };
+            let err = reconciler
+                .step_load_reactor_bound_cgs(&metadata, &view, &manifest, None, None)
+                .await
+                .expect_err("a graph the scheduler refuses fails the load");
+            let message = err.to_string();
+            assert!(
+                message.contains("package second-pkg v1.0.0 is refused"),
+                "{message}"
+            );
+            assert!(
+                message.contains("computation graph 'taken_graph' cannot be loaded"),
+                "{message}"
+            );
+            assert!(message.contains("already loaded"), "{message}");
+            assert_eq!(refusal(&registry).0, metadata.id);
+            assert!(
+                runtime_of(&reconciler)
+                    .get_computation_graph("taken_graph")
+                    .is_none()
+            );
+            scheduler.shutdown_all().await;
+        }
+
+        /// A reactor that cannot load (here: one of that name runs with other
+        /// accumulators) refuses the package. Before, it was a warning.
+        #[tokio::test]
+        #[serial]
+        async fn a_reactor_that_does_not_load_refuses_the_package() {
+            let scheduler = Arc::new(ComputationGraphScheduler::new(EndpointRegistry::new()));
+            load_publishing_reactor_into_scheduler(&scheduler, "rx", &["beta"]).await;
+            let (reconciler, registry) = refusing_reconciler(scheduler.clone());
+            let metadata = make_test_metadata();
+
+            let err = reconciler
+                .step_load_reactors(&metadata, &graph_view("g"), &make_cloacina_metadata(), None)
+                .await
+                .expect_err("a reactor that does not load fails the load");
+            let message = err.to_string();
+            assert!(
+                message.contains("package test-pkg v1.0.0 is refused"),
+                "{message}"
+            );
+            assert!(
+                message.contains("its reactors cannot be loaded"),
+                "{message}"
+            );
+            assert!(message.contains("'rx'"), "{message}");
+            assert_eq!(refusal(&registry).0, metadata.id);
+            scheduler.shutdown_all().await;
+        }
+
+        /// A library whose trigger-less graphs cannot be read refuses the
+        /// package. Before, it read as "no trigger-less graph".
+        #[tokio::test]
+        #[serial]
+        async fn trigger_less_graphs_that_cannot_be_read_refuse_the_package() {
+            let scheduler = Arc::new(ComputationGraphScheduler::new(EndpointRegistry::new()));
+            let (reconciler, registry) = refusing_reconciler(scheduler.clone());
+            let metadata = make_test_metadata();
+            let view = PackageLoadView {
+                triggers: vec![],
+                reactors: vec![],
+                graph: None,
+            };
+
+            let err = reconciler
+                .step_load_triggerless_cgs(&metadata, &view, Some(&b"not a library"[..]))
+                .await
+                .expect_err("an unreadable library fails the load");
+            let message = err.to_string();
+            assert!(
+                message.contains("package test-pkg v1.0.0 is refused"),
+                "{message}"
+            );
+            assert!(
+                message.contains("trigger-less computation graphs cannot be read"),
+                "{message}"
+            );
+            assert_eq!(refusal(&registry).0, metadata.id);
+            scheduler.shutdown_all().await;
+        }
     }
 
     // -----------------------------------------------------------------------

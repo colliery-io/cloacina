@@ -752,6 +752,10 @@ these values:
 
 The `BUILD` column shows the build status from the server. `--output json`
 prints the raw rows. The `build_error` of a `skipped` row gives the reason.
+A row with a `build_error` has a `reason:` line under it: the error of a
+failed build, or the reason the server refused the version at load (for
+example a computation graph that does not load). A refused version has build
+status `failed` and stays out of service.
 
 ### `package activate <NAME> <VERSION>`
 

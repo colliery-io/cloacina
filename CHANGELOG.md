@@ -49,6 +49,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     comma. `retry_condition` and `retry_patterns` on one task are a compile
     error.
 
+- **Every computation graph load error fails the package load**
+  (CLOACINA-T-1153). Before, only a graph whose shared reactor ran with
+  another input strategy did; any other graph error was a warning, and the
+  package loaded without its graph. Now the version is refused: its build
+  status becomes `failed` with the reason in `build_error`, and it stays out
+  of service. `cloacinactl package versions` shows the reason under the row.
+  The errors: a reactor that does not start, a graph or trigger-less graph
+  library that cannot be read or opened, a library that declares more than
+  one reactor-bound graph (it was read as no graph), a graph the graph
+  scheduler does not take, a trigger-less graph that cannot be registered,
+  and a Python graph that its import does not register or whose
+  `entry_module` is not set. The reactors the refused load started are
+  stopped.
+
 - **The runner and `RetryPolicy` have one rule for retry conditions and one
   list of transient words** (CLOACINA-T-1220).
   - Under `retry_condition = "transient"`, the runner now also retries a

@@ -37,6 +37,34 @@ pub fn get_library_extension() -> &'static str {
     }
 }
 
+/// The plugin error code of `get_graph_metadata` for a package with no graph.
+const NO_GRAPH_CODE: &str = "NOT_SUPPORTED";
+
+/// The answer of a library's `get_graph_metadata` call (CLOACINA-T-1153).
+///
+/// `None` when the package has no graph: the call is not implemented, or the
+/// library answers `NOT_SUPPORTED`. Any other failure is an error that names
+/// it, for example a package that declares two graphs: the load fails, and
+/// the package is not loaded without its graph.
+pub fn graph_metadata_of(
+    answer: Result<cloacina_workflow_plugin::GraphPackageMetadata, fidius_host::CallError>,
+) -> Result<Option<cloacina_workflow_plugin::GraphPackageMetadata>, LoaderError> {
+    match answer {
+        Ok(meta) => Ok(Some(meta)),
+        Err(fidius_host::CallError::NotImplemented { .. }) => Ok(None),
+        Err(fidius_host::CallError::Plugin(e)) if e.code == NO_GRAPH_CODE => Ok(None),
+        Err(fidius_host::CallError::Plugin(e)) => Err(LoaderError::MetadataExtraction {
+            reason: format!(
+                "the library cannot give its computation graph: {} ({})",
+                e.message, e.code
+            ),
+        }),
+        Err(e) => Err(LoaderError::MetadataExtraction {
+            reason: format!("the library cannot give its computation graph: {e}"),
+        }),
+    }
+}
+
 /// Refuse a workflow library whose descriptor names another plugin interface
 /// version than this build loads (CLOACINA-T-1085). fidius checks its own ABI
 /// at load, not the interface: the workflow loaders call this before the
@@ -607,17 +635,12 @@ impl PackageLoader {
 
         let handle = fidius_host::PluginHandle::from_loaded(plugin);
 
-        let result = match handle.call_method::<(), cloacina_workflow_plugin::GraphPackageMetadata>(
-            cloacina_workflow_plugin::METHOD_GET_GRAPH_METADATA,
-            &(),
-        ) {
-            Ok(meta) => Ok(Some(meta)),
-            Err(e) => {
-                // Plugin doesn't support graph metadata — that's OK for workflow-only packages
-                tracing::debug!("get_graph_metadata not supported by plugin: {}", e);
-                Ok(None)
-            }
-        };
+        let result = graph_metadata_of(
+            handle.call_method::<(), cloacina_workflow_plugin::GraphPackageMetadata>(
+                cloacina_workflow_plugin::METHOD_GET_GRAPH_METADATA,
+                &(),
+            ),
+        );
 
         // Keep handle alive to prevent dlclose
         if let Ok(mut cache) = self.handle_cache.lock() {
@@ -837,7 +860,7 @@ impl PackageLoader {
     /// runs in the compiler's describe child and nowhere else.
     ///
     /// A method the library does not implement gives an empty list, as in the
-    /// load path. A graph call that fails means "no graph", as in
+    /// load path. A graph call that answers "no graph" means no graph, as in
     /// [`Self::extract_graph_metadata`]. Any other failed call is an error.
     ///
     /// The library is never closed: the caller is a process that ends after
@@ -906,12 +929,12 @@ impl PackageLoader {
             }
         }
 
-        let graph = handle
-            .call_method::<(), cloacina_workflow_plugin::GraphPackageMetadata>(
+        let graph = graph_metadata_of(
+            handle.call_method::<(), cloacina_workflow_plugin::GraphPackageMetadata>(
                 cloacina_workflow_plugin::METHOD_GET_GRAPH_METADATA,
                 &(),
-            )
-            .ok();
+            ),
+        )?;
 
         let extraction = |reason: String| LoaderError::MetadataExtraction { reason };
         let reactors = call_get_reactor_metadata(&handle).map_err(extraction)?;
@@ -1003,6 +1026,53 @@ impl Default for PackageLoader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plugin_error(code: &str, message: &str) -> fidius_host::CallError {
+        fidius_host::CallError::Plugin(fidius_core::PluginError {
+            code: code.to_string(),
+            message: message.to_string(),
+            details: None,
+        })
+    }
+
+    /// CLOACINA-T-1153: "no graph" is `None`; any other failure of the graph
+    /// call is an error, so a package of two graphs is not loaded without
+    /// them.
+    #[test]
+    fn a_failed_graph_call_is_an_error_unless_the_package_has_no_graph() {
+        assert!(
+            graph_metadata_of(Err(plugin_error(
+                "NOT_SUPPORTED",
+                "Package declares no computation graph"
+            )))
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            graph_metadata_of(Err(fidius_host::CallError::NotImplemented { bit: 2 }))
+                .unwrap()
+                .is_none()
+        );
+
+        let err = graph_metadata_of(Err(plugin_error(
+            "MULTIPLE_GRAPHS",
+            "Package declares 2 computation graphs",
+        )))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("Package declares 2 computation graphs"),
+            "{err}"
+        );
+        assert!(err.contains("MULTIPLE_GRAPHS"), "{err}");
+
+        let err = graph_metadata_of(Err(fidius_host::CallError::Deserialization(
+            "bad bytes".to_string(),
+        )))
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("bad bytes"), "{err}");
+    }
 
     /// Helper to create invalid binary data
     fn create_invalid_binary_data() -> Vec<u8> {

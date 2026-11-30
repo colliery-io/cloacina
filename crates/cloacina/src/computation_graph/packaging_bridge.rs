@@ -228,6 +228,31 @@ pub fn build_declaration_from_ffi_in(
     declaration_with_graph_fn(graph_meta, graph_fn, provider_root)
 }
 
+/// [`build_declaration_from_ffi_in`] that fails when the graph library cannot
+/// be opened (CLOACINA-T-1153): the package load fails with the reason, in
+/// place of a graph that fails each firing.
+pub fn try_build_declaration_from_ffi_in(
+    graph_meta: &GraphPackageMetadata,
+    library_data: &[u8],
+    provider_root: Option<&std::path::Path>,
+) -> Result<ComputationGraphDeclaration, String> {
+    let plugin = Arc::new(LoadedGraphPlugin::load(library_data).map_err(|e| {
+        format!(
+            "the library of computation graph '{}' cannot be opened: {}",
+            graph_meta.graph_name, e
+        )
+    })?);
+    let graph_fn: CompiledGraphFn = Arc::new(move |cache: InputCache| {
+        let plugin = plugin.clone();
+        Box::pin(async move { execute_graph_via_ffi(&plugin, &cache).await })
+    });
+    Ok(declaration_with_graph_fn(
+        graph_meta,
+        graph_fn,
+        provider_root,
+    ))
+}
+
 /// A `ComputationGraphDeclaration` from a package's metadata document, with no
 /// code behind its graph (CLOACINA-T-1075). Nothing is opened: the graph
 /// function fails each firing it is asked to run with `reason`. A server that
