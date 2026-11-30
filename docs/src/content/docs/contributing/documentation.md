@@ -118,12 +118,12 @@ cargo run -p cloacina-server --bin cloacina-server -- emit-openapi > docs/public
 
 The committed specification is the public API contract. The CI workflow (`.github/workflows/ci.yml`) runs `angreal docs spec-check`. This task emits the specification again and compares it with `docs/public/openapi.json`. If you change a server route or a type of `cloacina-api-types`, emit the specification again and commit it. Otherwise the check fails. The check sees only the routes that have utoipa annotations, so annotate each new route.
 
-### 3. The security model tables
+### 3. The authorization tables
 
-The route and role tables of `explanation/service/security-model.md` come from the authorization table of the server (`crates/cloacina-server/src/routes/authz.rs`). CI runs `angreal docs authz-table-check`, which fails when the page and the table are different. To write the tables again, run:
+The route and role tables of `reference/authorization.md` come from the authorization table of the server (`crates/cloacina-server/src/routes/authz.rs`). CI runs `angreal docs authz-table-check`, which fails when the page and the table are different. To write the tables again, run:
 
 ```bash
-CLOACINA_UPDATE_AUTHZ_DOC=1 cargo test -p cloacina-server --lib the_security_model_page
+CLOACINA_UPDATE_AUTHZ_DOC=1 cargo test -p cloacina-server --lib the_authorization_reference_page
 ```
 
 ## Links to the API reference
@@ -173,6 +173,6 @@ One more contributor reviews each change to the docs.
 | `angreal docs clean` | Deletes `docs/dist` and the Astro cache (`docs/.astro`). |
 | `angreal docs ste` | Runs the STE check against the baseline. Takes `--report <page>` and `--update`. |
 | `angreal docs spec-check` | Compares `docs/public/openapi.json` with a new `emit-openapi` output. |
-| `angreal docs authz-table-check` | Compares the tables of the security model page with the authorization table. |
+| `angreal docs authz-table-check` | Compares the tables of the authorization reference page with the authorization table. |
 
 `serve` and `build` need Node 22 or later. If `docs/node_modules` does not exist, they run `npm ci` first.
