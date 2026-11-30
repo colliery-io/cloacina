@@ -331,7 +331,7 @@ pub async fn entry_node(
 }
 ```
 
-The `Option` is `None` when the source has no data in the cache. It is also `None` when the cached bytes do not deserialize to `T`. An entry node has no incoming edges from other nodes.
+The `Option` is `None` when the source has no data in the cache. When the cached bytes do not deserialize to `T`, the traversal ends with `GraphError::Deserialization`, which names the input, and no node runs. An entry node has no incoming edges from other nodes.
 
 ### Interior Node Signature
 
