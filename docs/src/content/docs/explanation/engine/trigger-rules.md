@@ -47,6 +47,14 @@ trigger_rules = all(
 )
 ```
 
+A task status condition names a task of the same workflow, by its short name
+(`"fetch"`) or by its full name (`tenant::package::workflow::task`). A short
+name is the task of that name in the workflow of the task the rule gates. A full
+name of the same package and workflow is that task in the tenant the workflow
+runs in, so a packaged workflow keeps its rules on each tenant that loads it. A
+rule that names a task the workflow does not have is refused when the workflow
+is built or its package is loaded.
+
 ## When a rule is evaluated
 
 On each pass, the scheduler loop takes each pending task of an execution:

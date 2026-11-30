@@ -21,6 +21,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::task::TaskNamespace;
+
 /// Trigger rule definitions for conditional task execution.
 ///
 /// Trigger rules determine when a task should be executed based on various conditions.
@@ -153,6 +155,64 @@ pub enum TriggerCondition {
         operator: ValueOperator,
         value: serde_json::Value,
     },
+}
+
+impl TriggerRule {
+    /// The conditions of the rule; none for `Always`.
+    pub fn conditions(&self) -> &[TriggerCondition] {
+        match self {
+            TriggerRule::Always => &[],
+            TriggerRule::All { conditions }
+            | TriggerRule::Any { conditions }
+            | TriggerRule::None { conditions } => conditions,
+        }
+    }
+}
+
+impl TriggerCondition {
+    /// The task a `TaskSuccess`, `TaskFailed` or `TaskSkipped` condition
+    /// names, as written; `None` for `ContextValue`.
+    pub fn task_name(&self) -> Option<&str> {
+        match self {
+            TriggerCondition::TaskSuccess { task_name }
+            | TriggerCondition::TaskFailed { task_name }
+            | TriggerCondition::TaskSkipped { task_name } => Some(task_name),
+            TriggerCondition::ContextValue { .. } => None,
+        }
+    }
+
+    /// The task that `name`, in a condition of the rule of `gated`, names
+    /// (CLOACINA-T-1246).
+    ///
+    /// - A short name (`"plan"`) is the task of that name in the workflow of
+    ///   `gated`.
+    /// - A full name of the same package and workflow as `gated` is that task
+    ///   under the tenant of `gated`. The `#[workflow]` macro writes its build
+    ///   tenant into the rules of a package, and a server loads the package
+    ///   under the tenant of a team.
+    /// - Another full name is read as given.
+    ///
+    /// `None`: the name is neither a short name nor a full name.
+    pub fn resolve_task(gated: &TaskNamespace, name: &str) -> Option<TaskNamespace> {
+        if !name.contains("::") {
+            return Some(TaskNamespace::new(
+                &gated.tenant_id,
+                &gated.package_name,
+                &gated.workflow_id,
+                name,
+            ));
+        }
+        let named = TaskNamespace::from_string(name).ok()?;
+        if named.package_name == gated.package_name && named.workflow_id == gated.workflow_id {
+            return Some(TaskNamespace::new(
+                &gated.tenant_id,
+                &gated.package_name,
+                &gated.workflow_id,
+                &named.task_id,
+            ));
+        }
+        Some(named)
+    }
 }
 
 /// Operators for evaluating context values in trigger conditions.

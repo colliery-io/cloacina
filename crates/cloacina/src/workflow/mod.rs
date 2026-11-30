@@ -465,6 +465,30 @@ impl Workflow {
             }
         }
 
+        // CLOACINA-T-1246: each task a trigger rule names is a task of the
+        // workflow, or the task it gates would wait for ever.
+        for (task_namespace, task) in &self.tasks {
+            let Ok(rule) = serde_json::from_value::<crate::execution_planner::TriggerRule>(
+                task.trigger_rules(),
+            ) else {
+                continue;
+            };
+            for condition in rule.conditions() {
+                let Some(named) = condition.task_name() else {
+                    continue;
+                };
+                let known =
+                    crate::execution_planner::TriggerCondition::resolve_task(task_namespace, named)
+                        .is_some_and(|resolved| self.tasks.contains_key(&resolved));
+                if !known {
+                    return Err(ValidationError::UnknownTriggerRuleTask {
+                        task: task_namespace.to_string(),
+                        named: named.to_string(),
+                    });
+                }
+            }
+        }
+
         // Check for cycles
         if self.dependency_graph.has_cycles() {
             let cycle = self
@@ -1657,5 +1681,91 @@ mod tests {
 
         let result = workflow.subgraph(&[&ns_missing]);
         assert!(matches!(result, Err(SubgraphError::TaskNotFound(_))));
+    }
+
+    /// CLOACINA-T-1246: a task with the trigger rule `rule`.
+    struct RuleTask {
+        id: String,
+        rule: serde_json::Value,
+    }
+
+    #[async_trait]
+    impl Task for RuleTask {
+        async fn execute(
+            &self,
+            context: Context<serde_json::Value>,
+        ) -> Result<Context<serde_json::Value>, TaskError> {
+            Ok(context)
+        }
+        fn id(&self) -> &str {
+            &self.id
+        }
+        fn dependencies(&self) -> &[TaskNamespace] {
+            &[]
+        }
+        fn trigger_rules(&self) -> serde_json::Value {
+            self.rule.clone()
+        }
+    }
+
+    /// A packaged workflow of tenant `team_a`: `plan`, and `act` with a rule
+    /// of `condition` naming `named`.
+    fn rule_workflow(condition: &str, named: &str) -> Workflow {
+        let mut workflow = Workflow::new("driver_wf");
+        workflow.set_tenant("team_a");
+        workflow.set_package("driver-pkg");
+        workflow
+            .add_task(Arc::new(RuleTask {
+                id: "plan".into(),
+                rule: serde_json::json!({"type": "Always"}),
+            }))
+            .unwrap();
+        workflow
+            .add_task(Arc::new(RuleTask {
+                id: "act".into(),
+                rule: serde_json::json!({
+                    "type": "Any",
+                    "conditions": [
+                        {"type": "ContextValue", "key": "go", "operator": "Exists", "value": true},
+                        {"type": condition, "task_name": named},
+                    ],
+                }),
+            }))
+            .unwrap();
+        workflow
+    }
+
+    #[test]
+    fn a_rule_that_names_a_task_of_the_workflow_is_valid() {
+        for condition in ["TaskSuccess", "TaskFailed", "TaskSkipped"] {
+            for named in [
+                "plan",
+                "team_a::driver-pkg::driver_wf::plan",
+                "public::driver-pkg::driver_wf::plan",
+            ] {
+                let result = rule_workflow(condition, named).validate();
+                assert!(result.is_ok(), "{condition}({named}): {result:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rule_that_names_a_task_the_workflow_does_not_have_is_refused() {
+        for condition in ["TaskSuccess", "TaskFailed", "TaskSkipped"] {
+            for named in [
+                "plna",
+                "team_a::driver-pkg::other_wf::plan",
+                "driver_wf::plan",
+            ] {
+                let result = rule_workflow(condition, named).validate();
+                match result {
+                    Err(ValidationError::UnknownTriggerRuleTask { task, named: got }) => {
+                        assert_eq!(task, "team_a::driver-pkg::driver_wf::act");
+                        assert_eq!(got, named);
+                    }
+                    other => panic!("{condition}({named}): {other:?}"),
+                }
+            }
+        }
     }
 }
