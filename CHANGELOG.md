@@ -507,6 +507,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`cloacinactl key list` and `key revoke` use `--tenant`** (CLOACINA-T-1199).
+  With `--tenant`, they call `GET /v1/tenants/{tenant}/keys` and
+  `DELETE /v1/tenants/{tenant}/keys/{id}`, so a tenant admin manages the keys
+  of its tenant. Before, they always called the platform route
+  `/v1/auth/keys`, which answers a tenant admin `403`. Without `--tenant`,
+  nothing changes.
+
 - **A package version superseded before it was built ends `skipped`**
   (CLOACINA-T-1173). Before, it stayed `pending` for ever: the compiler does
   not build a superseded row. Now a newer publish or an activation sets a
