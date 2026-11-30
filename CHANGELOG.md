@@ -140,6 +140,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an accumulator makes its subscribers' next load refused. A subscriber whose
   publisher is not loaded yet still fails and is tried again.
 
+- **A Python graph node with more than one upstream node gets their outputs
+  in the declared order** (CLOACINA-T-1217). Before, the order came from a
+  `HashMap` and could change between builds. Now the arguments are the
+  node's `inputs` in their order, then the outputs of the upstream nodes in
+  the order those nodes are declared in the `graph` dict (for one routing
+  node, the order of its `routes`). A node whose parameters were written for
+  another order must follow the declared one.
+- **`ComputationGraphBuilder` refuses an unknown `next` or `routes` target**
+  (CLOACINA-T-1213). It raises `ValueError` that names the target when it
+  parses the `graph` dict. Before, the typo failed at run time, or the route
+  went nowhere.
+- **A packaged Python graph takes the accumulator kinds of its decorators**
+  (CLOACINA-T-1218). `@cloaca.stream_accumulator` takes `provider=` and
+  `constructor=`. With no `[[metadata.accumulators]]` entry for an
+  accumulator, the graph now uses the kind and the configuration its
+  decorator gave, where before it made a passthrough. A
+  `@cloaca.state_accumulator` of such a graph is now a state accumulator. A
+  manifest entry still wins.
+
 - **The runner and `RetryPolicy` have one rule for retry conditions and one
   list of transient words** (CLOACINA-T-1220).
   - Under `retry_condition = "transient"`, the runner now also retries a
