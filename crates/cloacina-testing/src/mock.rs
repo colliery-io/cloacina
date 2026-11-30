@@ -17,12 +17,10 @@
 //! Mock data connection for testing continuous tasks.
 //!
 //! This module provides [`MockDataConnection`] for testing tasks that
-//! interact with external data sources. Available when the `continuous`
-//! feature is enabled.
+//! interact with external data sources. It is always available.
 //!
-//! **Note**: The `DataConnection` trait is not yet available in `cloacina`.
-//! This module provides a standalone mock that will implement the real trait
-//! once CLOACI-I-0023 lands.
+//! The mock stands alone: `cloacina` has no `DataConnection` trait for it
+//! to implement.
 
 use serde_json::Value;
 use std::any::Any;

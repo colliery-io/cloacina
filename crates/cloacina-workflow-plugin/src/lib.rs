@@ -29,8 +29,41 @@
 //! # For host integration
 //!
 //! Use `fidius-host` to load plugins and call methods through `PluginHandle`.
-//! Validate loaded plugins against `CloacinaPlugin_INTERFACE_HASH` to detect
-//! ABI drift at load time.
+//! The host calls each method of [`CloacinaPlugin`] by its position index:
+//!
+//! | Index | Method | Optional since |
+//! |---|---|---|
+//! | 0 | `get_task_metadata` | always present |
+//! | 1 | `execute_task` | always present |
+//! | 2 | `get_graph_metadata` | always present |
+//! | 3 | `execute_graph` | always present |
+//! | 4 | `get_reactor_metadata` | version 2 |
+//! | 5 | `get_trigger_metadata` | version 2 |
+//! | 6 | `invoke_trigger_poll` | version 2 |
+//! | 7 | `get_triggerless_graph_metadata` | version 2 |
+//! | 8 | `invoke_triggerless_graph` | version 2 |
+//! | 9 | `get_input_interface` | version 3 |
+//! | 10 | `get_constructor_metadata` | version 4 |
+//!
+//! The `METHOD_*` constants hold these indices. The host treats
+//! `CallError::NotImplemented` from an optional method as "declares none".
+//!
+//! # ABI and versions
+//!
+//! The fidius crates own the ABI: the descriptor layout, the magic bytes
+//! `FIDIUS\0\0`, the FNV-1a interface hash of the trait shape, and the
+//! wire format, bincode. The wire format is positional.
+//!
+//! The interface version is 8. The workflow loaders do not check the
+//! interface hash. They read the interface version from the library
+//! descriptor and refuse a library of another version, with an error that
+//! starts with `plugin interface mismatch` and names both versions.
+//!
+//! - Do not delete or reorder a method: that breaks each built package.
+//! - To add a method, in one edit: increase the version, mark the new
+//!   method `#[optional(since = N)]`, and add its `METHOD_*` constant.
+//! - A new field in a wire struct changes its layout. It goes at the end,
+//!   and it needs a new version unless no release shipped the current one.
 
 // The `#[fidius::plugin_interface]` macro on `CloacinaPlugin` emits a
 // `#[cfg(host)]` gate and produces methods whose arity exceeds clippy's
