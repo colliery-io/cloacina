@@ -59,7 +59,8 @@ An attribute that is not in this table is a compile error.
 | `retry_backoff` | string literal | no | `"exponential"` | The backoff strategy between retries. See [Backoff Strategies](#backoff-strategies). |
 | `retry_delay_ms` | integer | no | `1000` | The initial delay between retries, in milliseconds. |
 | `retry_max_delay_ms` | integer | no | `60000` | The maximum delay between retries, in milliseconds. The retry defaults are those of `RetryPolicy::default()`. |
-| `retry_condition` | string literal | no | `"all"` | The errors that cause a retry. See [Retry Conditions](#retry-conditions). |
+| `retry_condition` | string literal | no | `"all"` | The errors that cause a retry: `"never"`, `"all"` or `"transient"`. See [Retry Conditions](#retry-conditions). |
+| `retry_patterns` | array of string literals | no | -- | Retry only when the error message contains one of these strings. Not with `retry_condition`. See [Retry Conditions](#retry-conditions). |
 | `retry_jitter` | boolean | no | `true` | If `true`, each retry delay changes by a random factor from 0.75 to 1.25. |
 | `timeout_seconds` | integer (> 0) | no | -- | The time limit of the task, in seconds. It replaces the limit of the executor for this task. In process, that is `task_timeout`. On a [fleet of agents](../../explanation/service/execution-agent-fleet/#time-limits-and-retries), that is the server default (`--fleet-task-timeout-s`), and the server maximum caps the value. An attempt that runs past the limit fails as a timeout. `0` is a compile error. |
 | `pool` | string literal | no | `"default"` | The [agent pool](../../explanation/service/execution-agent-fleet/#agent-pools) of the task on a fleet. A task with a pool runs only on an agent of that pool. A task with no pool runs only on the pool `default`. The name rule: lowercase letters, digits and `-`, a letter or digit at each end, 40 characters at most. See [Pool and requests](#pool-and-requests). |
@@ -174,8 +175,8 @@ See [worker processes and limits](../../explanation/service/execution-agent-flee
 
 `retry_max_delay_ms` caps the delay of each strategy.
 
-The macro treats any other `retry_backoff` string as `"exponential"`. A
-typo such as `"expnential"` is not a compile error.
+Any other `retry_backoff` string is a compile error. The error lists the
+three values.
 
 ### Retry Conditions
 
@@ -184,11 +185,15 @@ typo such as `"expnential"` is not a compile error.
 | `"never"` | The task does not retry. |
 | `"all"` | The task retries on all errors. |
 | `"transient"` | The task retries only on transient errors. |
-| `"pattern1,pattern2"` | The task retries only when the error message matches one of the patterns. |
 
-The macro reads any other string as a list of error patterns, separated
-by commas. A typo such as `"trnsient"` becomes a pattern that matches
-nothing. It is not a compile error.
+Any other `retry_condition` string is a compile error. The error lists the
+three values and names `retry_patterns`.
+
+`retry_patterns = ["rate limit", "5xx"]` gives a list of error patterns.
+The task retries only when the error message contains one of them. The
+match is not case-sensitive. The list must have one or more strings.
+`retry_condition` and `retry_patterns` on the same task are a compile
+error.
 
 ### Trigger Rules
 
