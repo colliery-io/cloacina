@@ -339,7 +339,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CLOACINA_AGENT_DRAIN_SECONDS` (default 25 s), then hands the rest back:
   those tasks are Ready again with the same attempt. Before, a stopped agent
   dropped its work, which ran again after the stale-claim sweep. With
-  `CLOACINA_AGENT_DRAIN_S` set on the server, the Kubernetes actuator gives
+  `CLOACINA_AGENT_DRAIN_SECONDS` set on the server (the agent's name too,
+  CLOACINA-T-1202; a setup built from main that sets `CLOACINA_AGENT_DRAIN_S`
+  on the server must change it to this name), the Kubernetes actuator gives
   its agents that drain time and sets the pods'
   `terminationGracePeriodSeconds` to it plus 15 s; setting it rolls the agent
   pods once.

@@ -306,8 +306,8 @@ fleet:
   graphFirings: inline
 
   # Kubernetes actuator: how long (seconds) a managed agent drains on SIGTERM
-  # (CLOACINA_AGENT_DRAIN_S, CLOACINA-T-1029). Each agent gets it as
-  # CLOACINA_AGENT_DRAIN_SECONDS, and the agent pods' grace period is this
+  # (CLOACINA_AGENT_DRAIN_SECONDS, CLOACINA-T-1029). The server and each
+  # agent get it under that name, and the agent pods' grace period is this
   # plus 15. Empty: not set; the agent's default (25 s) and the Kubernetes
   # default grace period (30 s). Setting it rolls the agent pods once.
   agentDrainSeconds: ""
