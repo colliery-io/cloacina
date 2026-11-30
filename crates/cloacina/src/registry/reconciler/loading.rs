@@ -966,53 +966,14 @@ impl RegistryReconciler {
                     .await?;
                     // CLOACINA-T-1153: each error of the graph load fails the
                     // package load, and the version is refused with the reason.
+                    //
+                    // A Python subscriber's accumulator list is checked by the
+                    // scheduler, not here: the import registers no graph in the
+                    // Runtime, so the view has none, and `load_graph_in` runs the
+                    // reactor contract check against the running upstream
+                    // reactor. A list that differs fails it, and the version is
+                    // refused below (CLOACINA-T-1270).
                     let cg_reactors = reactor_names_of(&cg_view);
-                    let mut outside_contract = None;
-                    if let Some(graph_meta) = cg_view.graph.as_ref() {
-                        if let Some(upstream_reactor_name) = graph_meta.trigger_reactor.as_deref() {
-                            let publisher_in_same_package = cg_view
-                                .reactors
-                                .iter()
-                                .any(|r| r.name == upstream_reactor_name);
-                            if !publisher_in_same_package {
-                                let scheduler_guard = self.graph_scheduler.read().await;
-                                if let Some(ref scheduler) = *scheduler_guard {
-                                    if let Some(upstream_acc_names) = scheduler
-                                        .reactor_accumulator_names(
-                                            upstream_reactor_name,
-                                            self.tenant_scope(),
-                                        )
-                                        .await
-                                    {
-                                        let upstream_set: std::collections::HashSet<&str> =
-                                            upstream_acc_names.iter().map(|s| s.as_str()).collect();
-                                        let missing: Vec<String> = graph_meta
-                                            .accumulators
-                                            .iter()
-                                            .filter(|a| !upstream_set.contains(a.name.as_str()))
-                                            .map(|a| a.name.clone())
-                                            .collect();
-                                        if !missing.is_empty() {
-                                            outside_contract = Some(outside_contract_reason(
-                                                &graph_meta.graph_name,
-                                                upstream_reactor_name,
-                                                &missing,
-                                                &upstream_acc_names,
-                                            ));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // CLOACINA-T-1262: an accumulator outside the upstream
-                    // reactor's contract refuses the version.
-                    if let Some(reason) = outside_contract {
-                        cloacina_runtime.unregister_computation_graph(&gn);
-                        return Err(self
-                            .refuse_graph_load(&metadata, &cg_reactors, &reason)
-                            .await);
-                    }
                     let Some(decl) = maybe_decl else {
                         return Err(self
                             .refuse_graph_load(

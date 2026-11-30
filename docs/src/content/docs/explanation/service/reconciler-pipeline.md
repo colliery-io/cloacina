@@ -109,6 +109,9 @@ that reactor's contract, the accumulators it declares:
   version, with a reason that names the accumulator and the reactor. A
   publisher whose new version changes its contract makes the next load of
   each subscriber that names a removed accumulator refused, too.
+- In a Python package, the graph's accumulator list must equal the
+  reactor's, in order: the reactor contract check of the scheduler refuses
+  the version on any difference, with a reason that names both lists.
 - In a Rust package, a publisher that is not loaded yet fails the load, and
   the version is not refused: the reconciler tries it again on its next
   pass, and it loads once the publishing package is loaded.
