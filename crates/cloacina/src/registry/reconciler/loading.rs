@@ -2515,6 +2515,22 @@ impl RegistryReconciler {
         if let Some(strategy) = &manifest.input_strategy {
             graph_meta.input_strategy = strategy.clone();
         }
+        // CLOACINA-T-1235: an unknown accumulator type refuses the package,
+        // in place of a passthrough accumulator.
+        for acc in &graph_meta.accumulators {
+            if let Err(reason) = crate::computation_graph::packaging_bridge::check_accumulator_type(
+                &acc.name,
+                &acc.accumulator_type,
+            ) {
+                return Err(self
+                    .refuse_graph_load(
+                        metadata,
+                        &reactor_names_of(view),
+                        &format!("computation graph '{}': {reason}", graph_meta.graph_name),
+                    )
+                    .await);
+            }
+        }
 
         let scheduler_guard = self.graph_scheduler.read().await;
         let Some(scheduler) = scheduler_guard.as_ref() else {
@@ -5144,6 +5160,68 @@ mod tests {
             );
             assert!(message.contains("'rx'"), "{message}");
             assert_eq!(refusal(&registry).0, metadata.id);
+            scheduler.shutdown_all().await;
+        }
+
+        /// CLOACINA-T-1235: a reactor accumulator of an unknown type refuses
+        /// the package, and the error lists the types. Before, a passthrough
+        /// accumulator ran in its place.
+        #[tokio::test]
+        #[serial]
+        async fn an_unknown_accumulator_type_of_a_reactor_refuses_the_package() {
+            let scheduler = Arc::new(ComputationGraphScheduler::new(EndpointRegistry::new()));
+            let (reconciler, registry) = refusing_reconciler(scheduler.clone());
+            let metadata = make_test_metadata();
+            let mut view = graph_view("g");
+            view.reactors[0].accumulators[0].accumulator_type = "steam".to_string();
+
+            let err = reconciler
+                .step_load_reactors(&metadata, &view, &make_cloacina_metadata(), None)
+                .await
+                .expect_err("an unknown accumulator type fails the load");
+            let message = err.to_string();
+            assert!(message.contains("accumulator 'alpha'"), "{message}");
+            assert!(message.contains("'steam'"), "{message}");
+            assert!(
+                message.contains("passthrough, stream, state, batch, polling"),
+                "{message}"
+            );
+            assert_eq!(refusal(&registry).0, metadata.id);
+            assert!(scheduler.list_reactors().await.is_empty());
+            scheduler.shutdown_all().await;
+        }
+
+        /// CLOACINA-T-1235: the same for an accumulator of the graph.
+        #[tokio::test]
+        #[serial]
+        async fn an_unknown_accumulator_type_of_a_graph_refuses_the_package() {
+            let scheduler = Arc::new(ComputationGraphScheduler::new(EndpointRegistry::new()));
+            let (reconciler, registry) = refusing_reconciler(scheduler.clone());
+            let metadata = make_test_metadata();
+            let mut view = graph_view("steam_graph");
+            view.reactors.clear();
+            let graph = view.graph.as_mut().unwrap();
+            graph.trigger_reactor = None;
+            graph.accumulators[0].accumulator_type = "steam".to_string();
+
+            let err = reconciler
+                .step_load_reactor_bound_cgs(
+                    &metadata,
+                    &view,
+                    &make_cloacina_metadata(),
+                    None,
+                    None,
+                )
+                .await
+                .expect_err("an unknown accumulator type fails the load");
+            let message = err.to_string();
+            assert!(message.contains("'steam'"), "{message}");
+            assert!(
+                message.contains("passthrough, stream, state, batch, polling"),
+                "{message}"
+            );
+            assert_eq!(refusal(&registry).0, metadata.id);
+            assert!(scheduler.list_graphs().await.is_empty());
             scheduler.shutdown_all().await;
         }
 

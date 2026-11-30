@@ -1224,6 +1224,23 @@ pub fn dispatch_polling_accumulators(
     }
 }
 
+/// The accumulator types a package can declare (CLOACINA-T-1235).
+pub const ACCUMULATOR_TYPES: &[&str] = &["passthrough", "stream", "state", "batch", "polling"];
+
+/// Refuse an accumulator type that is not one of [`ACCUMULATOR_TYPES`]
+/// (CLOACINA-T-1235). The error names the accumulator and lists the types.
+pub fn check_accumulator_type(accumulator: &str, accumulator_type: &str) -> Result<(), String> {
+    if ACCUMULATOR_TYPES.contains(&accumulator_type) {
+        Ok(())
+    } else {
+        Err(format!(
+            "accumulator '{accumulator}' has the type '{accumulator_type}', which is not an \
+             accumulator type; the types are {}",
+            ACCUMULATOR_TYPES.join(", ")
+        ))
+    }
+}
+
 /// `provider_root` (CLOACI-T-0925) is the tree a provider-backed `stream`
 /// accumulator resolves in — the directory the reconciler staged for the package
 /// that declared it. `None` = no staged tree known (embedded, tests, or a Python
@@ -1348,13 +1365,16 @@ pub async fn dispatch_runtime_reactors_into_scheduler_in(
                         None => ("passthrough".to_string(), Default::default()),
                     },
                 };
+                // CLOACINA-T-1235: an unknown type fails the dispatch.
+                check_accumulator_type(acc_name, &acc_type)
+                    .map_err(|e| format!("reactor '{name}': {e}"))?;
                 let factory = accumulator_factory_for(&acc_type, &acc_config, provider_root);
-                AccumulatorDeclaration {
+                Ok(AccumulatorDeclaration {
                     name: acc_name.clone(),
                     factory,
-                }
+                })
             })
-            .collect();
+            .collect::<Result<_, String>>()?;
 
         let criteria = registration.reaction_mode.into();
         let strategy = InputStrategy::Latest;
@@ -1456,6 +1476,18 @@ pub async fn dispatch_package_reactors_into_scheduler_with_polls(
 
     let mut dispatched = Vec::new();
     for meta in reactor_metadata {
+        // CLOACINA-T-1235: an unknown accumulator type fails the dispatch,
+        // in place of a passthrough accumulator.
+        for acc in &meta.accumulators {
+            let acc_type = accumulator_overrides
+                .iter()
+                .find(|cfg| cfg.name == acc.name)
+                .map_or(acc.accumulator_type.as_str(), |cfg| {
+                    cfg.accumulator_type.as_str()
+                });
+            check_accumulator_type(&acc.name, acc_type)
+                .map_err(|e| format!("reactor '{}': {e}", meta.name))?;
+        }
         let accumulators: Vec<AccumulatorDeclaration> = meta
             .accumulators
             .iter()
