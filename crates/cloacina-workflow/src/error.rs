@@ -58,6 +58,10 @@ pub enum ContextError {
     /// Connection pool exhausted or unavailable
     #[error("Connection pool error: {0}")]
     ConnectionPool(String),
+
+    /// The context has no valid execution scope (CLOACINA-T-1241)
+    #[error("Invalid execution scope: {0}")]
+    InvalidScope(String),
 }
 
 /// Errors that can occur during task execution.
