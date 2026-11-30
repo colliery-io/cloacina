@@ -2748,8 +2748,6 @@ struct ReportPolicy {
     backoff_min: Duration,
     /// The longest wait between two tries.
     backoff_max: Duration,
-    /// The most POSTs for one report.
-    max_attempts: u32,
     /// The agent keeps trying at least this long after the first failure,
     /// also when the server's wait should be over by then. A late report
     /// costs nothing (the server drops it), and the server may wait longer
@@ -2763,7 +2761,6 @@ impl Default for ReportPolicy {
             attempt_timeout: Duration::from_secs(15),
             backoff_min: Duration::from_secs(1),
             backoff_max: Duration::from_secs(15),
-            max_attempts: 12,
             min_window: Duration::from_secs(30),
         }
     }
@@ -2776,17 +2773,22 @@ enum ReportDelivery {
     Delivered,
     /// The server refused it for good (a 4xx). Not sent again.
     Rejected,
-    /// Every try failed and the retries are used up.
+    /// Every try failed until the server's wait for the report was over.
     GaveUp,
 }
 
-/// When the server most likely stops waiting for the report of a packet: the
-/// packet's own time limit after the agent got it. The server waits a fixed
-/// time from the dispatch, and the packet's `timeout_seconds` is that time or
-/// less. This is the agent's estimate; [`ReportPolicy::min_window`] is the
-/// floor under it.
+/// When the server stops waiting for the report of a packet: the packet's
+/// own time limit after the agent got it, plus the server's grace, plus the
+/// late window in which the server waits on for a packet the agent still
+/// holds (CLOACINA-T-1251). The server counts from the dispatch, a moment
+/// before the agent got the packet, so this is at or a little past the
+/// server's end; a report past it is dropped and costs nothing.
+/// [`ReportPolicy::min_window`] is the floor under it.
 fn server_wait_end(received_at: Instant, timeout_seconds: u32) -> Instant {
-    received_at + Duration::from_secs(u64::from(timeout_seconds))
+    received_at
+        + Duration::from_secs(u64::from(timeout_seconds))
+        + Duration::from_secs(cloacina::fleet::RESULT_WAIT_GRACE_SECONDS)
+        + Duration::from_secs(cloacina::fleet::LATE_REPORT_WINDOW_SECONDS)
 }
 
 /// POST a report until the server takes it (CLOACINA-T-1015).
@@ -2796,18 +2798,24 @@ fn server_wait_end(received_at: Instant, timeout_seconds: u32) -> Instant {
 /// and the task ran again after the server's result wait.
 ///
 /// Now a failure that can pass (network error, time limit, 5xx, 408, 429) is
-/// tried again with a doubling backoff. The tries stop at
-/// [`ReportPolicy::max_attempts`], or when the next try would start after
+/// tried again with a doubling backoff, up to [`ReportPolicy::backoff_max`]
+/// between two tries. There is no fixed count of tries (CLOACINA-T-1251: 12
+/// tries, about 2 min 20 s, lost every result of a database outage of 11
+/// minutes). The tries stop when the next one would start after
 /// `server_gives_up_at` (and after the minimum window): past that point the
-/// server has run its own retry and a report changes nothing. A 4xx that
-/// rejects the report itself is not tried again.
+/// server has ended its wait and a report changes nothing. A 4xx that
+/// rejects the report itself is not tried again. The result is held in the
+/// task's slot while it is tried, so an agent holds at most its
+/// `max_concurrency` results.
 ///
 /// The caller acks the packet after this returns, whatever the result. With
-/// the retries used up the ack is still right: the server's result wait ends,
-/// and its retry policy decides the next run. An unacked row would be pushed
+/// the tries over the ack is still right: the server's result wait has
+/// ended, and its retry policy decides the next run. An unacked row would be pushed
 /// to this agent again and run again for a dispatch the server gave up on, on
 /// top of the server's own retry. While the tries go on the push id is still
-/// in work, so the heartbeat keeps its lease and a re-push is ignored.
+/// in work, so the heartbeat keeps its lease and a re-push is ignored; the
+/// lease also tells the server that the agent still holds a result, and the
+/// server waits on for it.
 async fn report_outcome<R: PacketReport>(
     http: &reqwest::Client,
     server: &str,
@@ -2856,13 +2864,12 @@ async fn report_with_policy<R: PacketReport>(
         };
         let now = Instant::now();
         let stop_at = *stop_at.get_or_insert(server_gives_up_at.max(now + policy.min_window));
-        if attempt >= policy.max_attempts || now + delay > stop_at {
+        if now + delay > stop_at {
             error!(
                 report = %subject,
                 attempts = attempt,
                 error = %error,
-                "result not delivered and the retries are used up; \
-                 the server runs the task again after its result wait"
+                "result not delivered; the server's wait for it is over"
             );
             return ReportDelivery::GaveUp;
         }
@@ -4043,7 +4050,6 @@ mod tests {
             attempt_timeout: Duration::from_secs(5),
             backoff_min: Duration::from_millis(5),
             backoff_max: Duration::from_millis(20),
-            max_attempts: 5,
             min_window: Duration::from_secs(5),
         }
     }
@@ -4077,14 +4083,18 @@ mod tests {
             &format!("http://{addr}"),
             "key",
             &a_report(),
-            Instant::now() + Duration::from_secs(60),
+            Instant::now(),
             &ReportPolicy {
-                max_attempts: 3,
+                min_window: Duration::from_millis(100),
                 ..fast_policy()
             },
         )
         .await;
-        assert_eq!(got, ReportDelivery::GaveUp, "3 tries, then it gives up");
+        assert_eq!(
+            got,
+            ReportDelivery::GaveUp,
+            "tried for the window, then it gives up"
+        );
     }
 
     #[tokio::test]
@@ -4107,20 +4117,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn result_post_stops_at_the_attempt_limit() {
+    async fn result_post_stops_at_the_end_of_the_servers_wait() {
         let (server, hits) = result_server(vec![503]).await;
         let http = reqwest::Client::new();
+        let started = Instant::now();
         let got = report_with_policy(
             &http,
             &server,
             "key",
             &a_report(),
-            Instant::now() + Duration::from_secs(60),
-            &fast_policy(),
+            Instant::now() + Duration::from_millis(300),
+            &ReportPolicy {
+                min_window: Duration::from_millis(10),
+                ..fast_policy()
+            },
         )
         .await;
         assert_eq!(got, ReportDelivery::GaveUp);
-        assert_eq!(hits.load(Ordering::SeqCst), 5);
+        assert!(hits.load(Ordering::SeqCst) > 5, "tried all along the wait");
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[tokio::test]
@@ -4161,6 +4176,33 @@ mod tests {
         .await;
         assert_eq!(got, ReportDelivery::Delivered);
         assert_eq!(hits.load(Ordering::SeqCst), 3);
+    }
+
+    /// CLOACINA-T-1251: a server that refuses results for longer than any
+    /// fixed count of tries (a database outage of minutes) gets the result
+    /// once it takes it again, while its wait for the packet goes on.
+    #[tokio::test]
+    async fn result_is_kept_until_the_servers_wait_is_over_not_for_a_count_of_tries() {
+        let mut answers = vec![503u16; 30];
+        answers.push(200);
+        let (server, hits) = result_server(answers).await;
+        let http = reqwest::Client::new();
+        let got = report_with_policy(
+            &http,
+            &server,
+            "key",
+            &a_report(),
+            Instant::now() + Duration::from_secs(60),
+            &ReportPolicy {
+                attempt_timeout: Duration::from_secs(5),
+                backoff_min: Duration::from_millis(2),
+                backoff_max: Duration::from_millis(5),
+                min_window: Duration::from_secs(5),
+            },
+        )
+        .await;
+        assert_eq!(got, ReportDelivery::Delivered);
+        assert_eq!(hits.load(Ordering::SeqCst), 31);
     }
 
     #[tokio::test]
@@ -4502,17 +4544,18 @@ mod tests {
     }
 
     #[test]
-    fn default_report_policy_is_bounded() {
+    fn default_report_policy_is_bounded_by_the_servers_wait() {
         let p = ReportPolicy::default();
         // The waits between the tries: 1, 2, 4, 8, then 15 s each.
-        let mut delay = p.backoff_min;
-        let mut total = Duration::ZERO;
-        for _ in 1..p.max_attempts {
-            total += delay;
-            delay = (delay * 2).min(p.backoff_max);
-        }
-        assert_eq!(total, Duration::from_secs(120));
-        assert!(server_wait_end(Instant::now(), 300) > Instant::now() + Duration::from_secs(299));
+        assert_eq!(p.backoff_min, Duration::from_secs(1));
+        assert_eq!(p.backoff_max, Duration::from_secs(15));
+        // CLOACINA-T-1251: the tries go on for the server's whole wait: the
+        // limit, the grace and the late window (900 + 30 + 900 s here).
+        let now = Instant::now();
+        assert_eq!(
+            server_wait_end(now, 900),
+            now + Duration::from_secs(900 + 30 + 900)
+        );
     }
 
     #[test]
