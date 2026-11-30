@@ -7,52 +7,32 @@ sidebar:
 
 A [secret](../../../explanation/service/secrets/) is an encrypted set of named
 fields. A workflow refers to a secret **by name** and does not carry its value.
-This guide shows three things:
-
-1. Declare the secrets that a workflow needs.
-2. Read the values of a secret in a task.
-3. Bind a stored secret to an instance or an execution.
-
-To create, rotate or delete the secrets, see
-[Manage Secrets](../../service/manage-secrets/).
+This guide shows how to declare the secrets of a workflow, read them in a task,
+and bind a stored secret to an instance or an execution. To create, rotate or
+delete the secrets, see [Manage Secrets](../../service/manage-secrets/).
 
 ## Declare required secrets
 
 Declare the secrets of a workflow next to its params. The package manifest
 holds each declared secret as an encrypted, required input slot. The runtime
-thus knows which secrets a workflow expects. The values do not go in the
-params: the runtime delivers them through a separate channel.
+delivers the values through a separate channel, not in the params.
 
-On `cloacina-server`, a task reads only the secrets that its package declares.
-The server refuses a name that the package does not declare with
-`secret not granted`, also when the tenant holds a stored secret of that name.
-A package that declares no secret reads no secret.
+On `cloacina-server`, a task reads only the secrets that its package declares,
+also when the tenant holds a stored secret of another name. A package that
+declares no secret reads no secret.
 
 **Rust**: add a `secrets(...)` list to `#[workflow(...)]`.
 
 ```rust
-use cloacina_workflow::{Context, TaskError, task, workflow};
-
 #[workflow(
     name = "reach_out",
     params(region: String = "us-east-1".to_string()),
     secrets(db_prod, stripe_key)
 )]
-pub mod reach_out {
-    use super::*;
-
-    #[task(id = "call_api", dependencies = [])]
-    pub async fn call_api(context: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
-        // Read the secrets here (see below).
-        Ok(())
-    }
-}
+pub mod reach_out { /* tasks */ }
 ```
 
-The macro gives a compile error in these cases:
-
-- A secret name is the same as a declared param name.
-- A secret name occurs two times in the list.
+The macro gives a compile error if a secret name is the same as a param name, or occurs two times in the list.
 
 **Python**: put `@cloaca.workflow_secrets(...)` above a `@cloaca.task`
 function in the packaged source of the workflow. Use the same position as for
@@ -81,36 +61,15 @@ The Rust accessors return `SecretAccessError`. `TaskError` has no conversion
 from it, so map the error yourself:
 
 ```rust
-// The full secret: a { field: value } map.
-let db = context.secret("db_prod").await.map_err(|e| TaskError::Unknown {
+let map_err = |e: cloacina_workflow::SecretAccessError| TaskError::Unknown {
     task_id: "call_api".to_string(),
     message: format!("secret resolution failed: {e}"),
-})?;
-let host = &db["host"];
-
-// One field.
-let password = context
-    .secret_field("db_prod", "password")
-    .await
-    .map_err(|e| TaskError::Unknown {
-        task_id: "call_api".to_string(),
-        message: format!("secret resolution failed: {e}"),
-    })?;
+};
+let db = context.secret("db_prod").await.map_err(map_err)?;          // { field: value }
+let password = context.secret_field("db_prod", "password").await.map_err(map_err)?;
 ```
 
-**Python**: the `cloaca` `Context` has the same two accessors. They call the
-same resolver as Rust, and they also follow `$secret` references:
-
-```python
-@cloaca.task(id="call_api")
-def call_api(context):
-    # The full secret: a { field: value } dict.
-    db = context.secret("db_prod")
-    host = db["host"]
-
-    # One field.
-    password = context.secret_field("db_prod", "password")
-```
+**Python**: the `cloaca` `Context` has the same two accessors, `context.secret("db_prod")` (a dict) and `context.secret_field("db_prod", "password")`. They call the same resolver as Rust, and they also follow `$secret` references.
 
 The accessors return an error in these cases:
 
@@ -125,11 +84,7 @@ The accessors return an error in these cases:
 On `cloacina-server`, a task can read a secret for each name that its package
 declares. If the execution binds a stored secret to the name, the task reads
 that secret. If the execution binds none, the task reads the stored secret of
-that name. Each other name is not granted:
-
-```text
-secret not granted: b_secret: package `orders` does not declare it; a task reads only the secrets its package declares (`secrets(...)` in `#[workflow]`, `@cloaca.workflow_secrets(...)` in Python)
-```
+that name. For each other name, the task gets `secret not granted`.
 
 On the agent fleet, the server refuses to dispatch a task if its context binds
 an undeclared secret. The agent refuses each name that the work packet does not
@@ -149,7 +104,7 @@ if let Some(resolver) = SecretStoreResolver::from_env(store, org_id)? {
 ```
 
 `SecretStoreResolver::from_env` returns `Ok(None)` when `CLOACINA_SECRET_KEK`
-is not set. It returns an error when the value is not a 32-byte key in base64
+has no value. It returns an error when the value is not a 32-byte key in base64
 or hex.
 
 On the service path, the server attaches the resolver. It attaches it directly
@@ -177,16 +132,11 @@ The task then reads the secret by its declared binding name:
 
 ```rust
 // Reads the secret `s3_prod` through the local binding `dst_credentials`.
-let creds = context.secret("dst_credentials").await.map_err(|e| TaskError::Unknown {
-    task_id: "copy".to_string(),
-    message: format!("secret resolution failed: {e}"),
-})?;
+let creds = context.secret("dst_credentials").await.map_err(map_err)?;
 ```
 
 Each task of the execution gets the bindings of the first context of the
-execution. The output of a task does not change them. A task that runs after
-a failed task also has them. A task that runs after a task that returned a
-new context also has them.
+execution, whatever the tasks before it returned or did.
 
 A `$secret` value must be exactly `{"$secret": "<name>"}`: one key with a
 string value that is not empty. The runtime refuses each other form as a
@@ -200,25 +150,10 @@ declares a secret runs only when the context holds a reference for it.
 { "context": { "dst_credentials": { "$secret": "s3_prod" } } }
 ```
 
-If the context has no reference for a declared secret, the server returns
-`400` `workflow_input_invalid`. The message names the secret and shows the
-reference to add:
+The execute route and the instance route both check the references, and make no execution and no instance on an error:
 
-```text
-invalid execution context: secret 'dst_credentials' is declared by the workflow but not bound: add a reference for it, {"dst_credentials": {"$secret": "<name of a stored secret>"}}
-```
-
-The server returns the same message when you create an instance without the
-reference.
-
-If a reference names a binding that the package does not declare, the server
-returns `400` `secret_not_declared`. The execute route and the instance route
-both do this check. The server makes no execution and no instance. The message
-names the binding and the package, and shows how to declare it:
-
-```text
-secret binding `lake`: package `orders` v1.2.0 does not declare it; a run binds only the secrets its package declares (`secrets(lake)` in `#[workflow]`, `@cloaca.workflow_secrets("lake")` in Python)
-```
+- If the context has no reference for a declared secret, the server returns `400` `workflow_input_invalid`. The message names the secret and shows the reference to add, for example `invalid execution context: secret 'dst_credentials' is declared by the workflow but not bound: add a reference for it, {"dst_credentials": {"$secret": "<name of a stored secret>"}}`.
+- If a reference names a binding that the package does not declare, the server returns `400` `secret_not_declared`. The message names the binding and the package, and shows how to declare it.
 
 The routes read the declaration from the stored metadata document of the active
 version of the package. A package with no stored document, or with no built
