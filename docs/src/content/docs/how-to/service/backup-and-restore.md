@@ -51,8 +51,13 @@ up and restore one tenant alone. The examples use the tenant `acme`.
    psql -h "$PGHOST" -d cloacina -f acme.sql
    ```
 
-See [Multi-Tenancy](../../../explanation/service/multi-tenancy/) for how
-schemas map to tenants.
+The schema holds the tables of the tenant: its packages, executions and
+secrets. It does not hold the rows of the tenant in the global schema
+`cloacina_global`: its API keys, local accounts, signing and trusted keys,
+audit rows and agents. A restore of one schema does not bring these rows
+back. To keep them, back up the full database. See
+[Multi-Tenancy](../../../explanation/service/multi-tenancy/) for how schemas
+map to tenants.
 
 ## SQLite
 
@@ -82,6 +87,6 @@ backup of `sqlite3`, which is safe while the process runs.
 
 ## See also
 
-- [Multi-Tenant Recovery](../multi-tenant-recovery/): recover interrupted work after a failure.
+- [Recover a tenant](../configure-multi-tenant-deployment/#recover-a-tenant): recover interrupted work after a failure.
 - [Production Deployment](../production-deployment/): where backups fit in the production checklist.
 - [Database Backends](../../../explanation/service/database-backends/): PostgreSQL and SQLite compared.

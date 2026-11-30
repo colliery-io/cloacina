@@ -100,7 +100,7 @@ The CLI asks for a confirmation. To skip it in automation, add `--force`.
 
 ## From the web UI
 
-The [embedded web UI](../embedded-ui/) has a **Secrets** page with the same
+The [embedded web UI](../deploy-the-web-ui/) has a **Secrets** page with the same
 operations. You can create a named secret with field rows, rotate a secret and
 delete a secret. Only an admin can use these operations.
 

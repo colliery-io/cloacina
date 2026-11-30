@@ -147,7 +147,7 @@ Example body:
 | `started_at`, `finished_at` | RFC 3339, UTC. |
 | `error` | The reason that the execution records, cut to 500 characters. |
 | `failed_task_count`, `failed_tasks` | The tasks with the status `Failed`: name, attempt, max attempts and the last error text (cut to 500 characters). The list has 20 tasks at most. The count is the full number. |
-| `links` | The execution in the API and in the web UI. The `*_url` fields are `null` when `--public-base-url` is not set. The UI link works when the server serves the [embedded UI](../embedded-ui/). |
+| `links` | The execution in the API and in the web UI. The `*_url` fields are `null` when `--public-base-url` is not set. The UI link works when the server serves the [embedded UI](../deploy-the-web-ui/). |
 
 The payload contains no context data and no secret. The error text of a task
 is the text that the task returned. Do not put credentials in error messages.
