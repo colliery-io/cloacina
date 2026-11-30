@@ -678,15 +678,19 @@ fn generate_compiled_function(
         exec_stmts.push(stmt);
     }
 
+    // CLOACINA-T-1263: each output carries the name of the terminal that
+    // gave it, so a routing graph's output is not matched to a name by its
+    // position.
     let graph_result_completed = if is_cloacina_crate {
-        quote! { crate::computation_graph::GraphResult::completed_with_json(__terminal_results, __terminal_results_json) }
+        quote! { crate::computation_graph::GraphResult::completed_with_names(__terminal_results, __terminal_results_json, __terminal_result_names) }
     } else {
-        quote! { cloacina_computation_graph::GraphResult::completed_with_json(__terminal_results, __terminal_results_json) }
+        quote! { cloacina_computation_graph::GraphResult::completed_with_names(__terminal_results, __terminal_results_json, __terminal_result_names) }
     };
 
     Ok(quote! {
         let mut __terminal_results: Vec<Box<dyn std::any::Any + Send>> = Vec::new();
         let mut __terminal_results_json: Vec<#sj::Value> = Vec::new();
+        let mut __terminal_result_names: Vec<String> = Vec::new();
         #cache_reads
         #(#exec_stmts)*
         #graph_result_completed
@@ -785,9 +789,10 @@ fn generate_node_execution(
         // terminal site so workflow tasks can route outputs back into the
         // context via a cheap downcast-to-Value (rather than relying on the
         // executor knowing every concrete terminal type).
+        let node_name_str = node.name.to_string();
         let terminal_push = if is_triggerless {
-            let node_name_str = node.name.to_string();
             quote! {
+                __terminal_result_names.push(#node_name_str.to_string());
                 let __serialized: #sj::Value =
                     #sj::to_value(&#result_var).unwrap_or_else(|e| {
                         panic!(
@@ -808,6 +813,7 @@ fn generate_node_execution(
             // if the terminal isn't Serialize — JSON capture is observability,
             // not a routed result.
             quote! {
+                __terminal_result_names.push(#node_name_str.to_string());
                 let __serialized: #sj::Value =
                     #sj::to_value(&#result_var).unwrap_or(#sj::Value::Null);
                 __terminal_results_json.push(__serialized);

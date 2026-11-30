@@ -198,7 +198,7 @@ pub async fn my_graph_compiled(
 ) -> GraphResult
 ```
 
-This function runs all nodes in topological order. It returns the terminal outputs in `GraphResult::Completed { outputs, outputs_json }`. `outputs` holds the typed values. `outputs_json` holds a JSON copy of each value. If a terminal value does not serialize, its JSON copy is `null`.
+This function runs all nodes in topological order. It returns the terminal outputs in `GraphResult::Completed { outputs, outputs_json, terminal_names }`. `outputs` holds the typed values. `outputs_json` holds a JSON copy of each value. If a terminal value does not serialize, its JSON copy is `null`. `terminal_names` holds the name of the terminal node of each output, in the same order. A routing graph runs the terminal nodes of one branch only, so it gives fewer outputs than it has terminal nodes.
 
 ### Generated Registration
 
@@ -466,9 +466,10 @@ let s: &str = name.as_str();
 use cloacina::computation_graph::types::GraphResult;
 
 match result {
-    GraphResult::Completed { outputs, outputs_json } => {
+    GraphResult::Completed { outputs, outputs_json, terminal_names } => {
         // outputs: Vec<Box<dyn Any + Send>>
         // outputs_json: Vec<serde_json::Value>
+        // terminal_names: Vec<String>, the terminal node of each output
         for output in &outputs {
             if let Some(val) = output.downcast_ref::<MyOutputType>() {
                 // use val

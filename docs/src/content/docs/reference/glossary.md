@@ -206,9 +206,9 @@ and [Subscription Fan-out](../../explanation/engine/subscription-fan-out/).
 
 ### GraphResult
 
-The result of one traversal. `Completed { outputs, outputs_json }` holds the
-outputs of the terminal nodes. `Error(GraphError)` tells that the graph
-failed.
+The result of one traversal. `Completed { outputs, outputs_json, terminal_names }`
+holds the outputs of the terminal nodes that ran and the name of each one.
+`Error(GraphError)` tells that the graph failed.
 
 ### Helm chart
 

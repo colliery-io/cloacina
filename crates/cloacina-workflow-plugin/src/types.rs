@@ -375,9 +375,8 @@ pub struct TriggerlessGraphInvokeRequest {
 
 /// Result of a cross-FFI trigger-less graph invocation. Mirrors
 /// `GraphResult::Completed { outputs }` / `GraphResult::Error(...)` in
-/// a wire-format-friendly shape: terminal outputs ride as a serialized
-/// `Vec<serde_json::Value>` ordered to match the metadata's
-/// `terminal_node_names`. The host's `FfiTriggerlessGraph` reconstructs
+/// a wire-format-friendly shape: terminal outputs ride as a JSON string
+/// (see `terminal_outputs_json`). The host's `FfiTriggerlessGraph` reconstructs
 /// `GraphResult` from this. (T-0553 follow-up — Trigger-less CG FFI bridge)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TriggerlessGraphInvokeResult {
@@ -385,9 +384,12 @@ pub struct TriggerlessGraphInvokeResult {
     /// `false` if it returned `Error(_)`. When `error` is set, this
     /// field is meaningless.
     pub success: bool,
-    /// Serialized `Vec<serde_json::Value>` of terminal outputs, indexed
-    /// by `terminal_node_names`. `None` for graphs that don't return
-    /// any terminal output values (the typical packaged shape).
+    /// Serialized terminal outputs: a JSON object keyed by the name of
+    /// the terminal node that gave each output, with no entry for a
+    /// terminal that did not run (CLOACINA-T-1263); or, when the graph
+    /// run gives no names, a JSON array indexed by `terminal_node_names`.
+    /// `None` for graphs that don't return any terminal output values
+    /// (the typical packaged shape).
     pub terminal_outputs_json: Option<String>,
     /// When the cdylib's graph_fn returned `Error(_)` or the named
     /// graph wasn't found in inventory, this carries a description.
