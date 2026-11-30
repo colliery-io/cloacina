@@ -5495,9 +5495,13 @@ mod tests {
 
     /// The most distinct label sets a metric may have in the guard, with the
     /// labels of [`CARDINALITY_IGNORED_LABELS`] left out.
+    /// `cloacina_component_health` has five `state` label sets for each graph
+    /// and component that a test loads, and the tests share one recorder: the
+    /// graphs of CLOACINA-T-1247's test put it over 64 in a full run.
     fn cardinality_ceiling(metric: &str) -> usize {
         match metric {
             "cloacina_api_request_duration_seconds" | "cloacina_api_requests_total" => 256,
+            "cloacina_component_health" => 128,
             _ => 64,
         }
     }
