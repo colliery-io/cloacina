@@ -1,0 +1,343 @@
+<!-- Written by helm-docs from README.md.gotmpl and values.yaml: edit those, then run `angreal helm docs`. -->
+# cloacina-server Helm chart
+
+Official Helm chart for the [Cloacina](https://cloacina.dev) HTTP API
+server. Pairs with the `ghcr.io/colliery-io/cloacina-server` image.
+
+CLOACI-I-0111 / T-0605.
+
+## Install
+
+### From the OCI registry
+
+```sh
+helm install cloacina \
+  oci://ghcr.io/colliery-io/charts/cloacina-server \
+  --version 0.1.0 \
+  --set database.url=postgres://user:pass@host:5432/cloacina \
+  --set fleet.actuator=kubernetes
+```
+
+### From a local clone
+
+```sh
+helm install cloacina ./charts/cloacina-server \
+  --set database.url=postgres://user:pass@host:5432/cloacina \
+  --set fleet.actuator=kubernetes
+```
+
+### With bundled Postgres (demo / dev only)
+
+```sh
+helm dependency update ./charts/cloacina-server
+helm install cloacina ./charts/cloacina-server \
+  --set postgresql.enabled=true \
+  --set postgresql.auth.password=$(openssl rand -hex 16) \
+  --set fleet.actuator=kubernetes
+```
+
+The chart fails fast if you don't configure exactly one of:
+- `database.url`
+- `databaseUrlSecretRef.name`
+- `postgresql.enabled=true`
+
+It also fails unless the install says where tenant tasks run (CLOACINA-T-1075):
+- `fleet.actuator=kubernetes`: the server makes each tenant's agents;
+- `fleet.externalAgents=true`: you run the agents, for example with the
+  `cloacina-agent` chart;
+- `server.singleTrust=true`: tenant code runs in the server process.
+
+## Where tenant tasks run
+
+By default the server runs no tenant code in its own process. It loads each
+package from the metadata document its compiler stored, opens no tenant
+library and imports no tenant Python module, and sends every task to an agent
+of the tenant. A task waits until such an agent can take it. A poll trigger's
+polls also run on an agent of the tenant; a tenant with a poll trigger keeps
+one agent. A package that uses a native provider or Python reactive code does
+not load; its `build_error` names what it uses.
+
+`server.singleTrust=true` (`--single-trust`) is for a server whose every
+tenant is trusted as much as the server. The server then loads packages and
+runs tasks in its own process, where each tenant's code reaches the database,
+the secrets key and the other tenants' data. The server logs a warning at
+start.
+
+## Values
+
+Each value of [`values.yaml`](./values.yaml), with its default.
+
+{{ template "chart.valuesTable" . }}
+
+## Probes
+
+The liveness and startup probes hit `/health` and the readiness probe hits
+`/ready`, over HTTP. `startupProbe`
+gives the server up to 5 minutes (60 × 5s) to come up — useful when the
+DB migration takes a while on first install.
+
+Disable any probe with `--set <probe>=null`.
+
+## Security
+
+The image runs as uid `10001` with `readOnlyRootFilesystem: true`.
+Writable paths (`/home/cloacina`, `/tmp`) are backed by `emptyDir`
+volumes. All Linux capabilities are dropped.
+
+If you run with PodSecurity admission `restricted`, the defaults pass
+without further changes.
+
+## Network policies and TLS
+
+The server listens on plain HTTP. TLS between clients, agents and the
+server ends in the cluster: a service mesh with mTLS, or a gateway or
+ingress in front of the server. An install with neither sends API keys in
+clear text inside the cluster. See the
+[Transport Security](https://cloacina.dev/platform/how-to-guides/transport-security)
+page.
+
+The chart's NetworkPolicies are closed by default (CLOACINA-T-1069). They
+need a CNI that enforces NetworkPolicy; on a CNI that does not, they
+change nothing. Traffic from a pod's own node (the kubelet probes) is
+allowed whatever the policy.
+
+| Port | Open to by default | Value to open it |
+|---|---|---|
+| Server API, 8080 | the server pods; with `fleet.actuator=kubernetes`, the agent pods of the tenant namespaces | `server.networkPolicy.from` |
+| Server metrics, 9090 | nobody | `metrics.networkPolicy.from` |
+| Chart compiler, 9000 (`/health`, `/v1/status`) | nobody | `compiler.networkPolicy.from` |
+| Bundled Postgres, 5432 | the server pods, the chart's compiler, the tenant compilers | `postgresql.networkPolicy.from` |
+
+Each `from` is a list of NetworkPolicy peers. The ingress controller or
+gateway goes in `server.networkPolicy.from`, with agents you run yourself
+(`fleet.externalAgents`, the `cloacina-agent` chart):
+
+```yaml
+server:
+  networkPolicy:
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress-nginx
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: cloacina-agents
+```
+
+`server.networkPolicy.enabled=false` opens the API port (and the
+compiler's port) to every source; `postgresql.networkPolicy.enabled=false`
+opens bundled Postgres.
+
+Bundled Postgres gets a generated password when `postgresql.auth.password`
+is empty (the default). The chart keeps it in the Secret
+`<release>-postgresql` (key `POSTGRES_PASSWORD`) and reads it back on each
+`helm upgrade`; the server and the compiler take it from that Secret. A
+password you set is used as it is; it goes into a URL, so use letters and
+digits.
+
+## Observability
+
+`/metrics` has no authentication, and its labels hold tenant names,
+workflow names and other names that tenants choose. By default the chart
+keeps it off the API port:
+
+- the server starts with `--metrics-bind 0.0.0.0:9090`; `:8080/metrics`
+  answers 404;
+- the ClusterIP Service `<fullname>-metrics` exposes port 9090;
+- the NetworkPolicy of the server pods opens the metrics port only to the
+  peers in `metrics.networkPolicy.from`. The list is empty by default:
+  nobody reaches the metrics port until you name your Prometheus. It
+  needs a CNI that enforces NetworkPolicy.
+
+To scrape:
+
+```yaml
+metrics:
+  networkPolicy:
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: monitoring
+serviceMonitor:
+  enabled: true          # scrapes the Service <fullname>-metrics every 30s
+```
+
+With `compiler.enabled=true` the compiler pods get the same:
+`--metrics-bind`, the Service `<fullname>-compiler-metrics`, a
+`ServiceMonitor` `<fullname>-compiler` and a NetworkPolicy.
+
+`metrics.enabled=false` puts `/metrics` back on the API port, where
+every client that can reach the API can read it, tenant agents included.
+No metrics Service is rendered then.
+
+## Retention, time limits and alerts
+
+The chart sets these server settings as environment variables on the
+server Deployment. Each default is the server's own, so an install with
+no values behaves as the binary does.
+
+```yaml
+retention:
+  runHistoryDays: 30        # 0 (the default) keeps run history for ever
+  outboxAckedSeconds: 3600  # 0 (the default) keeps acked rows for ever
+  intervalSeconds: 300
+
+fleetTaskTimeLimits:
+  defaultSeconds: 300       # a task with no limit of its own; a graph firing
+  maxSeconds: 86400
+
+alertWebhook:
+  url: https://alerts.example.com/hook
+  events: [failed]
+  publicBaseUrl: https://cloacina.example.com
+  secretRef:                # the signing secret, from an existing Secret
+    name: cloacina-alerts
+    key: secret
+```
+
+The retention and time limit variables are always rendered. The alert
+variables are rendered only when a URL is set, by `alertWebhook.url` or
+by `alertWebhook.urlSecretRef`.
+
+The signing secret has no plain value in the chart. Create the Secret and
+name it in `alertWebhook.secretRef`:
+
+```sh
+kubectl create secret generic cloacina-alerts \
+  --from-literal=secret="$(openssl rand -hex 32)"
+```
+
+A webhook URL that holds a token belongs in a Secret too. Put it under a
+key of a Secret and set `alertWebhook.urlSecretRef.name` and `.key` in
+place of `alertWebhook.url`.
+
+`server.extraEnv` is rendered after these variables. An entry there with
+the same name takes the place of the chart's value.
+
+## Upgrades
+
+```sh
+helm upgrade cloacina oci://ghcr.io/colliery-io/charts/cloacina-server \
+  --version 0.2.0 \
+  --reuse-values
+```
+
+The deployment uses a `RollingUpdate` strategy with `maxSurge=1` /
+`maxUnavailable=0`, so the old pod stays serving until the new one is
+ready.
+
+### Upgrade note: the bootstrap key and `apiKeySecretRef`
+
+The bootstrap now runs at a start with no live platform admin key, even
+when tenant keys exist (CLOACINA-T-1065). Rotate the bootstrap key with
+`cloacinactl key create <name> --platform-admin`, revoke the old key, then
+drop `apiKeySecretRef` and its Secret, or put a new value in it. A value
+that was used before cannot be used again: a bootstrap with it fails the
+start.
+
+### Upgrade note: the API port and bundled Postgres are closed
+
+`server.networkPolicy.enabled` and `postgresql.networkPolicy.enabled` are
+new and `true` (CLOACINA-T-1069). After an upgrade with the old values, on
+a CNI that enforces NetworkPolicy:
+
+- The API port admits only the server pods and, with
+  `fleet.actuator=kubernetes`, the managed agents. List every other client
+  in `server.networkPolicy.from` before the upgrade: the ingress
+  controller or gateway (the UI and `cloacinactl` from outside the cluster
+  come through it), agents you run yourself, and tools in the cluster.
+  `kubectl port-forward` still works.
+- The chart's compiler port (9000) admits nobody; list a reader of
+  `/v1/status` in `compiler.networkPolicy.from`.
+- Bundled Postgres admits only the server and the compilers; list other
+  clients (a backup job) in `postgresql.networkPolicy.from`.
+- Bundled Postgres keeps its password: the chart reads it from the Secret
+  `<release>-postgresql`, `cloacina` included on an install that kept the
+  old default. To change it, `ALTER ROLE` in the database, then set
+  `postgresql.auth.password` to the new value.
+- With `fleet.actuator=kubernetes` and `fleet.networkPolicy.enabled`, the
+  server does not start when it cannot write the agent NetworkPolicy: its
+  log names the missing RBAC or variable.
+- To keep the old behaviour, set `server.networkPolicy.enabled=false` and
+  `postgresql.networkPolicy.enabled=false`.
+
+### Upgrade note: `/metrics` moves off the API port
+
+`metrics.enabled` and `metrics.networkPolicy.enabled` are now `true` by
+default (CLOACINA-T-1032). After an upgrade with default values:
+
+- `:8080/metrics` answers 404. Scrape `<fullname>-metrics:9090/metrics`.
+- With `serviceMonitor.enabled=true` the `ServiceMonitor` moves to the
+  metrics Service by itself. A scrape config written by hand must change
+  its target.
+- The NetworkPolicy admits nobody to port 9090 until
+  `metrics.networkPolicy.from` lists the Prometheus pods.
+- The NetworkPolicy also refuses ingress to the server pods on every
+  port other than 8080 and the metrics port.
+- The server image must have `--metrics-bind`: a release after 0.12.0.
+  With an older image, set `metrics.enabled=false`.
+- To keep the old behaviour, set `metrics.enabled=false`.
+
+### Upgrade note: tenant tasks need agents, or single trust
+
+Before `server.singleTrust` a default install ran every tenant's tasks in the
+server process. After an upgrade with the old values:
+
+- The chart fails at render until `fleet.actuator=kubernetes`,
+  `fleet.externalAgents=true` or `server.singleTrust=true` is set.
+- To keep running tasks in the server, set `server.singleTrust=true`.
+- Without single trust, the server loads a package only once its compiler
+  has stored the package's metadata document; upgrade the compiler with the
+  server. A package with a native provider or Python reactive code is refused
+  at its first load (`build_status` `failed`), and stays refused if the
+  setting is turned on later: set `server.singleTrust=true` before the
+  upgrade to keep such packages in service.
+- A package with a poll trigger loads, and its polls run on the tenant's
+  agents. A package that a server of the release before refused for its poll
+  trigger stays refused: upload a new version of it.
+- `CLOACINA_DEFAULT_EXECUTOR=default` in `server.extraEnv` stops the server
+  at start without `server.singleTrust=true`.
+
+### Upgrade note: a task reads only the secrets its package declares
+
+Before this release a task could read every secret of its tenant
+(CLOACINA-T-1081). After the upgrade:
+
+- A task reads, for each secret name its package declares (`secrets(...)` in
+  `#[workflow]`, `@cloaca.workflow_secrets(...)`), the stored secret the run
+  binds to it. Any other name answers `secret not granted`, on agents and in
+  the server process, with or without single trust.
+- A package that reads a secret it does not declare stops working until a new
+  version declares it. A package built before `secrets(...)` declares none
+  and reads no secret.
+- A package with no metadata document reads no secret. The compiler describes
+  older packages after the upgrade.
+- Each refusal by the server writes an audit row with the action
+  `secret.refused`, the secret name and the package: list them with
+  `GET /v1/tenants/{tenant}/audit?action=secret.refused` to find the
+  packages to change.
+
+### Upgrade note: stored secrets are bound to their tenant and name
+
+Each stored secret is now bound to its tenant and its name, and each tenant's
+data key to its tenant (CLOACINA-T-1071). The first server of this release
+rewrites every stored secret once at start, under the migration lock. No step
+is needed. With `replicaCount` above 1, or during the roll with the default
+`maxSurge: 1`, a pod of the old version fails secret reads and writes of a
+rewritten tenant until it stops; scale the old pods to zero first to avoid
+that window. A rollback to the previous release cannot read the rewritten
+secrets: restore the pre-upgrade database backup.
+
+## Uninstall
+
+```sh
+helm uninstall cloacina
+```
+
+If `postgresql.enabled=true`, the bundled Postgres PVC is preserved by
+default — delete it manually if you no longer need the data.
+
+## See also
+
+- [Deploying to Kubernetes](https://cloacina.dev/platform/how-to-guides/deploying-to-kubernetes)
+- [Production Deployment](https://cloacina.dev/platform/how-to-guides/production-deployment)
