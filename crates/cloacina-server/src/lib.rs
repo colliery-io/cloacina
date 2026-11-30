@@ -3026,6 +3026,10 @@ async fn database_reachable(database: &Database) -> bool {
         }
         #[cfg(feature = "sqlite")]
         cloacina::database::BackendType::Sqlite => database.get_sqlite_connection().await.is_ok(),
+        // A workspace build can turn on `cloacina/sqlite` while this crate's
+        // `sqlite` feature is off; the server does not run on that backend then.
+        #[allow(unreachable_patterns)]
+        _ => false,
     }
 }
 
