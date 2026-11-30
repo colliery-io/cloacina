@@ -2,6 +2,7 @@ import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import mermaid from 'astro-mermaid';
 import starlightAurora from 'starlight-aurora';
+import starlightOpenAPI, { createOpenAPISidebarGroup } from 'starlight-openapi';
 import apiSidebar from './src/content/docs/reference/api/_sidebar.mjs';
 import hugoRedirects from './src/integrations/hugo-redirects.mjs';
 import redirects from './src/redirects.json' with { type: 'json' };
@@ -15,6 +16,14 @@ const base = process.env.DOCS_BASE || '/';
 // The plissken API pages; plissken writes their overview, reference/api/index.md.
 // The group sits in the Reference list at the place of the old api.md page.
 const api = { ...apiSidebar, label: 'API Reference', collapsed: true, order: 35 };
+
+// The HTTP API specification: starlight-openapi renders public/openapi.json,
+// the document `cloacina-server emit-openapi` writes, one page per operation.
+// Its group sits in the Reference list after the HTTP API Reference page.
+const httpApiSpec = createOpenAPISidebarGroup();
+const reference = entries('reference', { 'reference/api': api }).flatMap((item) =>
+	item.slug === 'reference/http-api' ? [item, httpApiSpec] : [item],
+);
 
 export default defineConfig({
 	site,
@@ -30,7 +39,16 @@ export default defineConfig({
 			title: 'Cloacina',
 			description: 'One workflow orchestration engine, two ways to run it — embed it as a library or operate it as a service. For Rust and Python.',
 			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/colliery-io/cloacina' }],
-			plugins: [starlightAurora({ hyper: true })],
+			plugins: [
+				starlightAurora({ hyper: true }),
+				starlightOpenAPI([
+					{
+						base: 'reference/http-api-spec',
+						schema: './public/openapi.json',
+						sidebar: { label: 'HTTP API Specification', collapsed: true, group: httpApiSpec, operations: { badges: true } },
+					},
+				]),
+			],
 			sidebar: [
 				{
 					label: 'Tutorials',
@@ -47,7 +65,7 @@ export default defineConfig({
 						group('how-to/constructors', 'Constructors & Providers'),
 					],
 				},
-				{ label: 'Reference', items: [{ slug: 'reference', label: 'Overview' }, ...entries('reference', { 'reference/api': api })] },
+				{ label: 'Reference', items: [{ slug: 'reference', label: 'Overview' }, ...reference] },
 				{
 					label: 'Explanation',
 					items: [

@@ -5,6 +5,8 @@ sidebar:
   order: 6
 ---
 
+The [HTTP API specification](../http-api-spec/) gives each route with its parameters, its bodies and its error codes. The server generates it.
+
 The server (`cloacina-server`, started with `cloacinactl server start`) has a
 REST API. Use it to manage API keys, tenants, workflows, executions and
 triggers, and to read the health of computation graphs.
