@@ -5143,6 +5143,7 @@ mod tests {
                     package_name: "test-pkg".to_string(),
                     reaction_mode: "when_any".to_string(),
                     accumulators: vec![passthrough("alpha")],
+                    criteria_accumulators: vec![],
                 }],
                 graph: Some(GraphPackageMetadata {
                     graph_name: graph.to_string(),
