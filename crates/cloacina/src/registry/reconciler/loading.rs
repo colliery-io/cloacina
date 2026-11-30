@@ -5279,6 +5279,122 @@ mod tests {
             );
             scheduler.shutdown_all().await;
         }
+
+        /// CLOACINA-T-1269: a Python graph package loaded before the package
+        /// that publishes its reactor. The steps are those of the Python
+        /// branch of the load after the import: a Python graph binds to a
+        /// reactor through a `@cloaca.reactor` class of its own module, so the
+        /// import registers that reactor in the runtime and no graph (the
+        /// executor goes to the Python crate's own registry); the branch then
+        /// loads the view's reactors and hands the graph declaration to the
+        /// scheduler. The subscriber is not refused, and the publisher loads
+        /// after it.
+        #[tokio::test]
+        #[serial]
+        async fn a_python_subscriber_before_its_publisher_is_not_refused() {
+            use crate::computation_graph::packaging_bridge::PassthroughAccumulatorFactory;
+            use crate::computation_graph::scheduler::{
+                ComputationGraphDeclaration, ReactorDeclaration,
+            };
+            let scheduler = Arc::new(ComputationGraphScheduler::new(EndpointRegistry::new()));
+            let (reconciler, registry) = refusing_reconciler(scheduler.clone());
+            let manifest = make_cloacina_metadata();
+            let subscriber = WorkflowMetadata {
+                package_name: "py-subscriber".to_string(),
+                ..make_test_metadata()
+            };
+
+            // The import: `@cloaca.reactor(name="late_rx", accumulators=["alpha"])`.
+            let (pre_r, pre_t, pre_g) = reconciler.snapshot_runtime_registries();
+            runtime_of(&reconciler).register_reactor("late_rx".to_string(), || {
+                cloacina_computation_graph::ReactorRegistration {
+                    name: "late_rx".to_string(),
+                    accumulator_names: vec!["alpha".to_string()],
+                    accumulator_specs: vec![],
+                    reaction_mode: cloacina_computation_graph::ReactionMode::WhenAny,
+                    constructor: None,
+                }
+            });
+            let cg_view =
+                reconciler.build_view_python("py-subscriber", &pre_r, &pre_t, &pre_g, &[]);
+            assert!(
+                cg_view.graph.is_none(),
+                "a Python import registers no graph"
+            );
+
+            let reactors = reconciler
+                .step_load_reactors_with(
+                    &subscriber,
+                    &cg_view,
+                    &manifest,
+                    None,
+                    Some(("late_rx", InputStrategy::Latest)),
+                    None,
+                )
+                .await;
+            let graph_fn: cloacina_computation_graph::CompiledGraphFn = Arc::new(|_cache| {
+                Box::pin(async { crate::computation_graph::GraphResult::completed(vec![]) })
+            });
+            let decl = ComputationGraphDeclaration {
+                name: "py_graph".to_string(),
+                accumulators: vec![AccumulatorDeclaration {
+                    name: "alpha".to_string(),
+                    factory: Arc::new(PassthroughAccumulatorFactory),
+                }],
+                reactor: ReactorDeclaration {
+                    criteria: ReactionCriteria::WhenAny,
+                    strategy: InputStrategy::Latest,
+                    graph_fn,
+                    constructor: None,
+                },
+                tenant_id: Some(reconciler.config.default_tenant_id.clone()),
+                reactor_name: Some("late_rx".to_string()),
+                topology: None,
+            };
+            let graph = scheduler.load_graph_in(decl, None).await;
+            println!("subscriber: reactors {reactors:?}, graph {graph:?}");
+            assert!(
+                registry.refused.lock().unwrap().is_empty(),
+                "the subscriber is not refused: {:?}",
+                registry.refused.lock().unwrap()
+            );
+
+            // The publisher, a Rust package of the same reactor and contract.
+            let publisher = WorkflowMetadata {
+                id: uuid::Uuid::new_v4(),
+                package_name: "rust-publisher".to_string(),
+                ..make_test_metadata()
+            };
+            let mut view = graph_view("publisher_graph");
+            view.reactors[0].name = "late_rx".to_string();
+            view.reactors[0].package_name = "rust-publisher".to_string();
+            if let Some(graph) = view.graph.as_mut() {
+                graph.trigger_reactor = Some("late_rx".to_string());
+                graph.package_name = "rust-publisher".to_string();
+            }
+            let publisher_reactors = reconciler
+                .step_load_reactors(&publisher, &view, &manifest, None)
+                .await;
+            let publisher_graph = reconciler
+                .step_load_reactor_bound_cgs(&publisher, &view, &manifest, None, None)
+                .await;
+            println!("publisher: reactors {publisher_reactors:?}, graph {publisher_graph:?}");
+            assert!(
+                registry.refused.lock().unwrap().is_empty(),
+                "nothing is refused: {:?}",
+                registry.refused.lock().unwrap()
+            );
+            reactors.expect("the subscriber's reactors load");
+            graph.expect("the subscriber's graph loads");
+            publisher_reactors.expect("the publisher's reactors load");
+            publisher_graph.expect("the publisher's graph loads");
+            let graphs = scheduler.list_graphs().await;
+            assert!(
+                graphs.iter().any(|g| g.name == "py_graph"),
+                "the subscriber runs"
+            );
+            scheduler.shutdown_all().await;
+        }
     }
 
     // -----------------------------------------------------------------------
