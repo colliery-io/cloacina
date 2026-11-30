@@ -1143,10 +1143,10 @@ fn collect_source_files(
             collect_source_files(root, &path, out)?;
         } else if file_type.is_file() {
             // Skip oversized files without reading them into memory.
-            if let Ok(meta) = entry.metadata() {
-                if meta.len() > MAX_SOURCE_FILE_BYTES {
-                    continue;
-                }
+            if let Ok(meta) = entry.metadata()
+                && meta.len() > MAX_SOURCE_FILE_BYTES
+            {
+                continue;
             }
             // Only surface valid UTF-8; binary files are skipped.
             let Ok(bytes) = std::fs::read(&path) else {

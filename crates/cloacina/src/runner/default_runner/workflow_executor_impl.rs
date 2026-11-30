@@ -76,12 +76,12 @@ impl WorkflowExecutor for DefaultRunner {
 
         loop {
             // Check timeout
-            if let Some(timeout) = self.config.workflow_timeout() {
-                if start_time.elapsed() > timeout {
-                    return Err(WorkflowExecutionError::Timeout {
-                        timeout_seconds: timeout.as_secs(),
-                    });
-                }
+            if let Some(timeout) = self.config.workflow_timeout()
+                && start_time.elapsed() > timeout
+            {
+                return Err(WorkflowExecutionError::Timeout {
+                    timeout_seconds: timeout.as_secs(),
+                });
             }
 
             // Check status — retried on transient DB contention so a single

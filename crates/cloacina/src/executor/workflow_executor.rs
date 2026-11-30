@@ -246,12 +246,12 @@ impl WorkflowExecution {
 
         loop {
             // Check timeout
-            if let Some(timeout_duration) = timeout {
-                if start_time.elapsed() > timeout_duration {
-                    return Err(WorkflowExecutionError::Timeout {
-                        timeout_seconds: timeout_duration.as_secs(),
-                    });
-                }
+            if let Some(timeout_duration) = timeout
+                && start_time.elapsed() > timeout_duration
+            {
+                return Err(WorkflowExecutionError::Timeout {
+                    timeout_seconds: timeout_duration.as_secs(),
+                });
             }
 
             // Check status

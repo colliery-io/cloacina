@@ -100,10 +100,10 @@ impl DependencyLoader {
             // Check cache first (read lock)
             {
                 let cache = self.loaded_contexts.read().await;
-                if let Some(context_data) = cache.get(&dep_task_name) {
-                    if let Some(value) = context_data.get(key) {
-                        return Ok(Some(value.clone())); // Found! (overwrite strategy)
-                    }
+                if let Some(context_data) = cache.get(&dep_task_name)
+                    && let Some(value) = context_data.get(key)
+                {
+                    return Ok(Some(value.clone())); // Found! (overwrite strategy)
                 }
             }
 
@@ -118,10 +118,10 @@ impl DependencyLoader {
                 }
 
                 // Check the newly loaded context
-                if let Some(context_data) = cache.get(&dep_task_name) {
-                    if let Some(value) = context_data.get(key) {
-                        return Ok(Some(value.clone())); // Found! (overwrite strategy)
-                    }
+                if let Some(context_data) = cache.get(&dep_task_name)
+                    && let Some(value) = context_data.get(key)
+                {
+                    return Ok(Some(value.clone())); // Found! (overwrite strategy)
                 }
             }
         }

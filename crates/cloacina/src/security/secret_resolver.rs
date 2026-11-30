@@ -198,15 +198,15 @@ impl SecretStoreResolver {
     /// Parse a KEK from a base64 (standard) or hex string; requires 32 bytes.
     pub fn parse_kek(raw: &str) -> Result<Vec<u8>, SecretResolverConfigError> {
         let raw = raw.trim();
-        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(raw) {
-            if bytes.len() == 32 {
-                return Ok(bytes);
-            }
+        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(raw)
+            && bytes.len() == 32
+        {
+            return Ok(bytes);
         }
-        if let Ok(bytes) = hex::decode(raw) {
-            if bytes.len() == 32 {
-                return Ok(bytes);
-            }
+        if let Ok(bytes) = hex::decode(raw)
+            && bytes.len() == 32
+        {
+            return Ok(bytes);
         }
         Err(SecretResolverConfigError::InvalidKek(KEK_ENV_VAR))
     }

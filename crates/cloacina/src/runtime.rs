@@ -146,16 +146,16 @@ impl<V> ScopedRegistry<V> {
     ) -> Result<(), RuntimeRegistrationError> {
         let key = scope.own_key(&name);
         let mut guard = self.entries.write();
-        if let Some(existing) = guard.get(&key) {
-            if !existing.owner.may_replace(&owner) {
-                return Err(RuntimeRegistrationError::OwnershipConflict {
-                    kind: self.kind,
-                    name,
-                    tenant: key.tenant_label().to_string(),
-                    existing: existing.owner.label(),
-                    incoming: owner.label(),
-                });
-            }
+        if let Some(existing) = guard.get(&key)
+            && !existing.owner.may_replace(&owner)
+        {
+            return Err(RuntimeRegistrationError::OwnershipConflict {
+                kind: self.kind,
+                name,
+                tenant: key.tenant_label().to_string(),
+                existing: existing.owner.label(),
+                incoming: owner.label(),
+            });
         }
         guard.insert(key, ScopedEntry { owner, value });
         Ok(())

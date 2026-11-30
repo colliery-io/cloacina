@@ -193,12 +193,12 @@ pub fn init_test_logging() {
 /// );
 /// ```
 pub fn mask_db_url(url: &str) -> String {
-    if let Some(at_pos) = url.find('@') {
-        if let Some(colon_pos) = url[..at_pos].rfind(':') {
-            let prefix = &url[..colon_pos + 1];
-            let suffix = &url[at_pos..];
-            return format!("{}****{}", prefix, suffix);
-        }
+    if let Some(at_pos) = url.find('@')
+        && let Some(colon_pos) = url[..at_pos].rfind(':')
+    {
+        let prefix = &url[..colon_pos + 1];
+        let suffix = &url[at_pos..];
+        return format!("{}****{}", prefix, suffix);
     }
     url.to_string()
 }

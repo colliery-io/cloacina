@@ -777,18 +777,17 @@ impl RegistryReconciler {
                     .iter()
                     .map(|n| (n.id.clone(), n.dependencies.clone()))
                     .collect();
-                if !py_task_graph.is_empty() {
-                    if let Err(e) = self
+                if !py_task_graph.is_empty()
+                    && let Err(e) = self
                         .registry
                         .persist_task_graph(metadata.id, py_task_graph)
                         .await
-                    {
-                        warn!(
-                            package = %metadata.package_name,
-                            error = %e,
-                            "failed to persist Python task graph metadata"
-                        );
-                    }
+                {
+                    warn!(
+                        package = %metadata.package_name,
+                        error = %e,
+                        "failed to persist Python task graph metadata"
+                    );
                 }
 
                 // CLOACINA-T-1224: the reactor subscriptions on the workflow
@@ -978,39 +977,38 @@ impl RegistryReconciler {
                     // package load, and the version is refused with the reason.
                     let cg_reactors = reactor_names_of(&cg_view);
                     let mut outside_contract = None;
-                    if let Some(graph_meta) = cg_view.graph.as_ref() {
-                        if let Some(upstream_reactor_name) = graph_meta.trigger_reactor.as_deref() {
-                            let publisher_in_same_package = cg_view
-                                .reactors
-                                .iter()
-                                .any(|r| r.name == upstream_reactor_name);
-                            if !publisher_in_same_package {
-                                let scheduler_guard = self.graph_scheduler.read().await;
-                                if let Some(ref scheduler) = *scheduler_guard {
-                                    if let Some(upstream_acc_names) = scheduler
-                                        .reactor_accumulator_names(
-                                            upstream_reactor_name,
-                                            self.tenant_scope(),
-                                        )
-                                        .await
-                                    {
-                                        let upstream_set: std::collections::HashSet<&str> =
-                                            upstream_acc_names.iter().map(|s| s.as_str()).collect();
-                                        let missing: Vec<String> = graph_meta
-                                            .accumulators
-                                            .iter()
-                                            .filter(|a| !upstream_set.contains(a.name.as_str()))
-                                            .map(|a| a.name.clone())
-                                            .collect();
-                                        if !missing.is_empty() {
-                                            outside_contract = Some(outside_contract_reason(
-                                                &graph_meta.graph_name,
-                                                upstream_reactor_name,
-                                                &missing,
-                                                &upstream_acc_names,
-                                            ));
-                                        }
-                                    }
+                    if let Some(graph_meta) = cg_view.graph.as_ref()
+                        && let Some(upstream_reactor_name) = graph_meta.trigger_reactor.as_deref()
+                    {
+                        let publisher_in_same_package = cg_view
+                            .reactors
+                            .iter()
+                            .any(|r| r.name == upstream_reactor_name);
+                        if !publisher_in_same_package {
+                            let scheduler_guard = self.graph_scheduler.read().await;
+                            if let Some(ref scheduler) = *scheduler_guard
+                                && let Some(upstream_acc_names) = scheduler
+                                    .reactor_accumulator_names(
+                                        upstream_reactor_name,
+                                        self.tenant_scope(),
+                                    )
+                                    .await
+                            {
+                                let upstream_set: std::collections::HashSet<&str> =
+                                    upstream_acc_names.iter().map(|s| s.as_str()).collect();
+                                let missing: Vec<String> = graph_meta
+                                    .accumulators
+                                    .iter()
+                                    .filter(|a| !upstream_set.contains(a.name.as_str()))
+                                    .map(|a| a.name.clone())
+                                    .collect();
+                                if !missing.is_empty() {
+                                    outside_contract = Some(outside_contract_reason(
+                                        &graph_meta.graph_name,
+                                        upstream_reactor_name,
+                                        &missing,
+                                        &upstream_acc_names,
+                                    ));
                                 }
                             }
                         }
@@ -1108,10 +1106,10 @@ impl RegistryReconciler {
         // no-op for the typical packaged-cdylib case.
         // Python packages register through the thread-local scope and
         // don't need this re-seed.
-        if let Some(runtime) = &self.runtime {
-            if cloacina_manifest.metadata.language == "rust" {
-                runtime.seed_from_inventory();
-            }
+        if let Some(runtime) = &self.runtime
+            && cloacina_manifest.metadata.language == "rust"
+        {
+            runtime.seed_from_inventory();
         }
 
         // T-0554 Phase 2: track reactors this package owns. Rust path
@@ -1211,10 +1209,10 @@ impl RegistryReconciler {
         // --- Step 1 (reverse): workflows ---
         // Drop the workflow registration so future executions can't kick
         // off new runs of this package's workflow.
-        if let Some(runtime) = &self.runtime {
-            if let Some(workflow_name) = &package_state.workflow_name {
-                runtime.unregister_workflow(workflow_name);
-            }
+        if let Some(runtime) = &self.runtime
+            && let Some(workflow_name) = &package_state.workflow_name
+        {
+            runtime.unregister_workflow(workflow_name);
         }
         // CLOACINA-T-1224: its package reactor subscriptions go at the end of
         // the pass, unless a package loaded in the pass holds the workflow.
@@ -1246,13 +1244,12 @@ impl RegistryReconciler {
                 runtime.unregister_computation_graph(graph_name);
             }
             let scheduler_guard = self.graph_scheduler.read().await;
-            if let Some(ref scheduler) = *scheduler_guard {
-                if let Err(e) = scheduler
+            if let Some(ref scheduler) = *scheduler_guard
+                && let Err(e) = scheduler
                     .unload_graph(graph_name, self.tenant_scope())
                     .await
-                {
-                    warn!("Failed to unload computation graph '{}': {}", graph_name, e);
-                }
+            {
+                warn!("Failed to unload computation graph '{}': {}", graph_name, e);
             }
         }
 

@@ -2251,24 +2251,24 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         use crate::database::universal_types::{UniversalBool, UniversalUuid};
 
         let dal = self.dal();
-        let rows: Vec<(UniversalUuid, String, String, Option<i32>, Option<String>)> =
-            crate::interact_on_backend!(dal, |conn| {
-                use diesel::prelude::*;
-                workflow_packages::table
-                    .filter(workflow_packages::build_status.eq("success"))
-                    .filter(workflow_packages::superseded.eq(UniversalBool(false)))
-                    .filter(workflow_packages::needs_new_build.is_not_null())
-                    .order(workflow_packages::package_name.asc())
-                    .select((
-                        workflow_packages::id,
-                        workflow_packages::package_name,
-                        workflow_packages::version,
-                        workflow_packages::plugin_interface_version,
-                        workflow_packages::needs_new_build,
-                    ))
-                    .load(conn)
-            })
-            .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+        type Row = (UniversalUuid, String, String, Option<i32>, Option<String>);
+        let rows: Vec<Row> = crate::interact_on_backend!(dal, |conn| {
+            use diesel::prelude::*;
+            workflow_packages::table
+                .filter(workflow_packages::build_status.eq("success"))
+                .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                .filter(workflow_packages::needs_new_build.is_not_null())
+                .order(workflow_packages::package_name.asc())
+                .select((
+                    workflow_packages::id,
+                    workflow_packages::package_name,
+                    workflow_packages::version,
+                    workflow_packages::plugin_interface_version,
+                    workflow_packages::needs_new_build,
+                ))
+                .load(conn)
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
         Ok(rows
             .into_iter()
             .map(
@@ -3011,7 +3011,7 @@ mod tests {
         // clobbered docs with None).
         registry
             .persist_task_graph_db(
-                pkg_id.into(),
+                pkg_id,
                 vec![
                     ("prepare".to_string(), vec![]),
                     ("undocumented".to_string(), vec!["prepare".to_string()]),
@@ -3083,7 +3083,7 @@ mod tests {
             .await
             .unwrap();
         registry
-            .persist_task_graph_db(pkg_id.into(), vec![("prepare".to_string(), vec![])])
+            .persist_task_graph_db(pkg_id, vec![("prepare".to_string(), vec![])])
             .await
             .unwrap();
 

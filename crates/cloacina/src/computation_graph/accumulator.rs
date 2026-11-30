@@ -723,12 +723,11 @@ pub async fn polling_accumulator_runtime<P: PollingAccumulator>(
                     } else {
                         persist_boundary(&ctx, &output).await;
                         // Checkpoint the last successful poll output
-                        if let Some(ref handle) = ctx.checkpoint {
-                            if let Err(e) = handle.save(&output).await {
+                        if let Some(ref handle) = ctx.checkpoint
+                            && let Err(e) = handle.save(&output).await {
                                 tracing::warn!(name = %ctx.name, "polling checkpoint save failed: {}", e);
                                 record_accumulator_persist_failure(&ctx, "checkpoint");
                             }
-                        }
                     }
                     record_accumulator_event(&ctx, "polling", emit_started);
                 }
@@ -856,12 +855,11 @@ pub async fn batch_accumulator_runtime<B: BatchAccumulator>(
                 // Persist buffer snapshot for crash resilience
                 persist_batch_buffer(&ctx, &buffer).await;
                 // Check size threshold
-                if let Some(max) = config.max_buffer_size {
-                    if buffer.len() >= max {
+                if let Some(max) = config.max_buffer_size
+                    && buffer.len() >= max {
                         flush_batch(&mut acc, &mut buffer, &ctx).await;
                         set_accumulator_buffer_depth(&ctx, 0.0);
                     }
-                }
             }
             Some(()) = flush_rx.recv() => {
                 flush_batch(&mut acc, &mut buffer, &ctx).await;
@@ -891,11 +889,11 @@ pub async fn batch_accumulator_runtime<B: BatchAccumulator>(
 
 /// Persist batch buffer snapshot to DAL for crash resilience (best-effort).
 async fn persist_batch_buffer(ctx: &AccumulatorContext, buffer: &[Vec<u8>]) {
-    if let Some(ref handle) = ctx.checkpoint {
-        if let Err(e) = handle.save(&buffer.to_vec()).await {
-            tracing::warn!(name = %ctx.name, "batch buffer checkpoint failed: {}", e);
-            record_accumulator_persist_failure(ctx, "batch_buffer");
-        }
+    if let Some(ref handle) = ctx.checkpoint
+        && let Err(e) = handle.save(&buffer.to_vec()).await
+    {
+        tracing::warn!(name = %ctx.name, "batch buffer checkpoint failed: {}", e);
+        record_accumulator_persist_failure(ctx, "batch_buffer");
     }
 }
 
@@ -1927,15 +1925,16 @@ mod tests {
     // decode boundaries as `Vec<serde_json::Value>` to mirror the
     // `serde_json::Value` instantiation used by `StateAccumulatorFactory`.
 
-    /// Build a minimal socket-driven AccumulatorContext (no DAL/checkpoint, no
-    /// health) mirroring the embedded/test wiring used by the other runtime tests.
-    fn make_state_ctx(
-        name: &str,
-    ) -> (
+    /// The context, the boundary receiver and the shutdown sender.
+    type StateCtx = (
         AccumulatorContext,
         mpsc::Receiver<(SourceName, Vec<u8>)>,
         watch::Sender<bool>,
-    ) {
+    );
+
+    /// Build a minimal socket-driven AccumulatorContext (no DAL/checkpoint, no
+    /// health) mirroring the embedded/test wiring used by the other runtime tests.
+    fn make_state_ctx(name: &str) -> StateCtx {
         let (boundary_tx, boundary_rx) = mpsc::channel(32);
         let (shutdown_tx, shutdown_rx) = shutdown_signal();
         let ctx = AccumulatorContext {

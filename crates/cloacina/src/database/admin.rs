@@ -1290,18 +1290,14 @@ mod postgres_impl {
                 .await
                 .map_err(|e| AdminError::Pool(e.to_string()))?;
             conn.interact(|conn| {
-                let result =
-                    conn.transaction::<usize, AdminError, _>(|conn: &mut diesel::PgConnection| {
-                        run_sql(
-                            conn,
-                            &format!("SET LOCAL search_path TO public, {GLOBAL_SCHEMA}"),
-                        )?;
-                        crate::database::migration_lock::run_pending_postgres_migrations_locked(
-                            conn,
-                        )
+                conn.transaction::<usize, AdminError, _>(|conn: &mut diesel::PgConnection| {
+                    run_sql(
+                        conn,
+                        &format!("SET LOCAL search_path TO public, {GLOBAL_SCHEMA}"),
+                    )?;
+                    crate::database::migration_lock::run_pending_postgres_migrations_locked(conn)
                         .map_err(|message| AdminError::SqlExecution { message })
-                    });
-                result
+                })
             })
             .await
             .map_err(|e| AdminError::SqlExecution {
