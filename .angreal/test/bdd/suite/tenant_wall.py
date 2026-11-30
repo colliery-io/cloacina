@@ -1,7 +1,11 @@
 """The tenant wall: the checker's own calls across tenants (CLOACINA-T-1113).
 
 On every pass the checker tries each tenant's keys on each other tenant's
-routes and expects a refusal. Each refusal has a control: the same call with
+routes and expects a refusal. The tenant routes are `TENANT_CHECKS`: the read
+and admin keys on the packages, package source, executions, secrets, keys and
+runs of the other tenants. The agent routes are `plan_agent_calls`: an agent
+key on the heartbeat, result, register and delivery stream of a live agent
+of each other tenant. Each refusal has a control: the same call with
 the target tenant's own key, which must get past the wall. A refusal with no
 control could be a broken route, not a wall.
 

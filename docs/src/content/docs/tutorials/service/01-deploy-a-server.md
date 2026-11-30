@@ -9,14 +9,6 @@ In this tutorial, you start a `cloacina-server` and a `cloacina-compiler` on one
 You get the bootstrap admin API key, create a tenant, upload a packaged workflow and run an execution.
 Then you examine the execution through the HTTP API, the metrics and the logs.
 
-## What you learn
-
-- How to start `cloacina-server` on a new PostgreSQL database.
-- How the server makes the bootstrap admin API key, where it writes the key, and why you get the key only one time.
-- How to provision a tenant and an API key for the tenant.
-- How to upload a `.cloacina` package and start an execution.
-- How to examine the execution through the HTTP API, Prometheus metrics and structured logs.
-
 ## Prerequisites
 
 - The `cloacinactl`, `cloacina-server` and `cloacina-compiler` binaries on your `PATH`.
@@ -25,13 +17,7 @@ Then you examine the execution through the HTTP API, the metrics and the logs.
   The `cloacina-server` binary of a release supports only PostgreSQL.
 - `curl` and `jq`, for HTTP calls and to read JSON fields.
 
-You do **not** need a `.cloacina` package. In step 7, you make one with `cloacinactl package new`.
-
-## Time estimate
-
-15–20 minutes.
-
----
+You do **not** need a `.cloacina` package. In step 8, you make one with `cloacinactl package new`.
 
 ## Step 1: Prepare the database
 
@@ -67,22 +53,6 @@ Without single trust, the server runs no tenant code. It sends each task to the 
 you must run agents for each tenant. See
 [Deploy an Execution-Agent Fleet](../../../how-to/service/deploy-an-execution-agent-fleet/).
 
-The output is similar to this:
-
-```text
-Starting API server
-  Bind:     127.0.0.1:8080
-  Database: postgres://cloacina:***@localhost/cloacina
-  Home:     /home/you/.cloacina
-Server running without TLS -- use a TLS-terminating reverse proxy (nginx, Caddy, Envoy) in production
-...
-API server is running on http://127.0.0.1:8080
-  GET  /health     — liveness check
-  GET  /ready      — readiness check
-  GET  /metrics    — Prometheus metrics
-  ...
-```
-
 The server runs in the foreground. Open a second terminal for the next steps.
 
 ## Step 3: Start the compiler
@@ -111,8 +81,8 @@ echo "Admin key captured: ${ADMIN_KEY:0:8}..."
 > **Production note:** in a real deployment, put this key in your secret manager immediately.
 > Then delete the file, or make sure that only the operator can read it.
 > On the next start, the server finds the live admin API key and makes no new key.
-> If you lose all platform admin API keys, revoke them in the database and start the server again.
-> The server then makes a new bootstrap key.
+> To rotate the key, or to recover when you lose all platform admin API keys, see
+> [Rotate the bootstrap key](../../../how-to/service/configure-multi-tenant-deployment/#5-rotate-the-bootstrap-key).
 
 Make sure that the server is up:
 
@@ -134,19 +104,7 @@ cloacinactl tenant create acme \
     --api-key "$ADMIN_KEY"
 ```
 
-The response does **not** contain the password of the database user:
-
-```json
-{"name": "acme", "username": "acme", "description": null}
-```
-
-List the tenants to make sure that `acme` exists:
-
-```bash
-cloacinactl tenant list \
-    --server http://127.0.0.1:8080 \
-    --api-key "$ADMIN_KEY"
-```
+The response does **not** contain the password of the database user. To make sure that `acme` exists, run `cloacinactl tenant list` with the same flags.
 
 ## Step 6: Create an API key for the tenant
 
@@ -164,13 +122,8 @@ echo "Acme key captured: ${ACME_KEY:0:8}..."
 ```
 
 > The response shows the plaintext `key` **only one time**. Keep it now, or make a new key later.
-> A key list shows the metadata (`id`, `name`, role), but never the plaintext. The `id` UUID is
-> *not* the key.
->
-> `cloacinactl key create acme-tutorial --role write --tenant acme` makes the same key through
-> the same endpoint. Without `--tenant`, `key create` uses the endpoint `POST /v1/auth/keys`.
-> That endpoint makes keys for the built-in tenant `public`.
-> The role is `read`, `write`, `admin` or `agent`. The default role of `key create` is `read`.
+> The `id` UUID of a key list is *not* the key.
+> For `cloacinactl key create` and the roles, see [Manage API Keys](../../../how-to/service/manage-api-keys/).
 
 ## Step 7: Configure a profile
 
@@ -200,9 +153,8 @@ cloacinactl package pack hello-world
 # hello-world-0.1.0.cloacina
 ```
 
-`package pack` writes the archive in the current directory, and prints its path.
-The scaffold has a workflow with two tasks, `hello_world` (`hello` → `goodbye`).
-The tasks use bare `@cloaca.task` decorators, which is the usual shape of a packaged workflow.
+`package pack` writes the archive in the current directory.
+The scaffold has a workflow `hello_world` with two tasks, `hello` and `goodbye`.
 
 Upload the archive:
 
@@ -280,9 +232,7 @@ tail -n 20 "$(ls -t ~/.cloacina/logs/cloacina-server.*.log | head -n 1)" | jq .
 
 Find the lines with your `request_id` and with the `execution_id` of the workflow.
 The server sets the `x-request-id` response header on each request.
-Use these IDs to connect an API call to the work that the server did for it, and to its failures.
-
-For more about observability, see [Observe Execution State](../../../how-to/embed/observe-execution-state/).
+Use these IDs to connect an API call to the work that the server did for it.
 
 ## Step 12: Tear down
 
@@ -304,32 +254,10 @@ cloacinactl config profile delete acme-prod
 Run the package and tenant commands before you stop the server.
 If you do not delete the package, it stays in the registry for the next start.
 
-## What you built
-
-You now have:
-
-- A `cloacina-server` and a `cloacina-compiler` on PostgreSQL.
-- A bootstrap admin API key, in your shell or in your secret manager.
-- A tenant `acme` with its own API key.
-- A `cloacinactl` profile that uses the tenant API key.
-- A packaged workflow that the server loaded and executed one time.
-- Views of the execution through the HTTP API, Prometheus metrics and structured logs.
-
 ## Where to go next
-
-> **Do you want to add the web UI?** By default, the server **rejects browser requests from a different origin**.
-> Before you connect the web UI to this server, allow the origin of the UI.
-> With `cloacinactl server start`, add `--cors-allowed-origins https://ui.example.com`, or set the
-> environment variable `CLOACINA_CORS_ALLOWED_ORIGINS=https://ui.example.com` before the start.
-> The value is the URL that users open to load the UI. See
-> [Deploy the Web UI](../../../how-to/service/deploy-the-web-ui/).
 
 - **Next: [02 — The Web UI](../02-the-web-ui/)**: operate and observe a server from the browser.
 - [Configure a Multi-Tenant Deployment](../../../how-to/service/configure-multi-tenant-deployment/):
   multi-tenancy for production, and its operational limits.
 - [Production Deployment](../../../how-to/service/production-deployment/):
   TLS termination, a reverse proxy and external secret management.
-- [Observe Execution State](../../../how-to/embed/observe-execution-state/):
-  send metrics to Prometheus, and traces to OpenTelemetry.
-- [The reconciler](../../../explanation/service/reconciler-pipeline/):
-  what the reconciler did when it loaded the package.
