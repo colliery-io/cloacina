@@ -863,8 +863,9 @@ async fn run_event_loop(
 /// runner does: each recorded trigger goes into the runner's runtime. Then
 /// each runtime trigger with a workflow (`on=`) and no cron expression gets a
 /// trigger schedule, which the scheduler polls. A schedule that exists keeps
-/// its `enabled` flag. A trigger declared after the runner is built is not
-/// seen by this runner.
+/// its `enabled` flag. Each one with a cron expression gets a cron schedule
+/// for its workflow (CLOACINA-T-1268). A trigger declared after the runner is
+/// built is not seen by this runner.
 async fn register_embedded_python_triggers(
     runner: &cloacina::DefaultRunner,
 ) -> Result<(), cloacina::executor::WorkflowExecutionError> {
@@ -886,7 +887,11 @@ async fn register_embedded_python_triggers(
         let Some(trigger) = runtime.get_trigger(&name) else {
             continue;
         };
-        if trigger.cron_expression().is_some() || trigger.workflow_name().is_empty() {
+        if trigger.workflow_name().is_empty() {
+            continue;
+        }
+        if let Some(cron) = trigger.cron_expression() {
+            register_embedded_cron_trigger(runner, &name, trigger.as_ref(), &cron).await;
             continue;
         }
         let mut schedule =
@@ -912,6 +917,48 @@ async fn register_embedded_python_triggers(
         info!("Registered embedded Python trigger schedule: {}", name);
     }
     Ok(())
+}
+
+/// Register the cron schedule of an embedded cron trigger through the
+/// runner's declared-cron upsert, as the package loader does for a packaged
+/// one (CLOACINA-T-1268): one schedule per workflow, expression and timezone,
+/// so a runner started again keeps the schedule it made. A trigger that cannot
+/// be registered (cron scheduling off, a wrong value) is logged and skipped.
+async fn register_embedded_cron_trigger(
+    runner: &cloacina::DefaultRunner,
+    name: &str,
+    trigger: &dyn cloacina::Trigger,
+    cron: &str,
+) {
+    let workflow = trigger.workflow_name();
+    let timezone = trigger.cron_timezone().unwrap_or_else(|| "UTC".to_string());
+    let options = match cloacina::models::schedule::CronScheduleOptions::from_declared(
+        trigger.cron_catchup_policy().as_deref(),
+        trigger.cron_max_active_runs(),
+    ) {
+        Ok(options) => options,
+        Err(e) => {
+            warn!(
+                "Embedded cron trigger '{}' for workflow '{}' is not registered: {}",
+                name, workflow, e
+            );
+            return;
+        }
+    };
+    match runner
+        .register_cron_workflow_with_options(workflow, cron, &timezone, &options)
+        .await
+    {
+        Ok(id) => info!(
+            "Registered embedded Python cron trigger '{}' for workflow '{}' \
+             (cron='{}', timezone='{}', id={})",
+            name, workflow, cron, timezone, id
+        ),
+        Err(e) => warn!(
+            "Embedded cron trigger '{}' for workflow '{}' is not registered: {}",
+            name, workflow, e
+        ),
+    }
 }
 
 /// Build a runner, then register the embedded Python triggers (CLOACINA-T-1236).
@@ -1801,6 +1848,131 @@ mod tests {
             assert!(fired, "the trigger fired no execution");
             runner.shutdown(py).unwrap();
         });
+    }
+
+    /// CLOACINA-T-1268: an embedded `@cloaca.trigger(cron=..., on=...)`
+    /// declared before the runner makes one cron schedule for its workflow,
+    /// with what it declares; a runner started again on the same database
+    /// makes no second one; a cron trigger declared after the runner is
+    /// created makes none.
+    #[test]
+    #[serial]
+    fn test_embedded_python_cron_trigger_makes_one_cron_schedule() {
+        use pyo3::ffi::c_str;
+
+        Python::initialize();
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}/embedded_cron.db", dir.path().display());
+        let rt = std::sync::Arc::new(cloacina::Runtime::empty());
+        let _scope =
+            crate::runtime_scope::ScopedRuntime::new(rt.clone()).expect("ScopedRuntime install");
+
+        let declare_cron = |py: Python, name: &str, cron: &str| {
+            let globals = pyo3::types::PyDict::new(py);
+            py.run(
+                c_str!("def cron_fn():\n    return True\n"),
+                Some(&globals),
+                None,
+            )
+            .unwrap();
+            let func = globals.get_item("cron_fn").unwrap().unwrap();
+            crate::trigger::trigger(
+                Some(name.to_string()),
+                Some("cron_wf".to_string()),
+                None,
+                Some(cron.to_string()),
+                None,
+                false,
+                Some("run_all".to_string()),
+                Some(2),
+            )
+            .unwrap()
+            .__call__(py, func.unbind())
+            .unwrap();
+        };
+        let cron_rows = |runner: &PyDefaultRunner| {
+            Python::attach(|py| {
+                runner
+                    .list_cron_schedules(None, None, None, py)
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| {
+                        let row = row.bind(py);
+                        let get = |key: &str| row.get_item(key).unwrap().to_string();
+                        (
+                            get("workflow_name"),
+                            get("cron_expression"),
+                            get("timezone"),
+                            get("catchup_policy"),
+                            get("max_active_runs"),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let expected = vec![(
+            "cron_wf".to_string(),
+            "0 * * * *".to_string(),
+            "UTC".to_string(),
+            "run_all".to_string(),
+            "2".to_string(),
+        )];
+
+        let runner = Python::attach(|py| {
+            crate::trigger::drain_python_triggers();
+            let builder = Py::new(
+                py,
+                crate::workflow::PyWorkflowBuilder::new("cron_wf", None, None, None),
+            )
+            .unwrap();
+            let bound = builder.bind(py);
+            bound.call_method0("__enter__").unwrap();
+            let decorator = crate::task::task(
+                py,
+                Some("cron_task".to_string()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+            )
+            .unwrap();
+            let func = py.eval(c_str!("lambda ctx: ctx"), None, None).unwrap();
+            decorator.__call__(py, func.into()).unwrap();
+            bound
+                .call_method1("__exit__", (py.None(), py.None(), py.None()))
+                .unwrap();
+
+            declare_cron(py, "hourly_cron", "0 * * * *");
+            PyDefaultRunner::new(py, &url).expect("Failed to create runner")
+        });
+        assert_eq!(cron_rows(&runner), expected, "one cron schedule");
+
+        // Declared after the runner is created: not seen by that runner.
+        Python::attach(|py| declare_cron(py, "late_cron", "30 * * * *"));
+        assert_eq!(cron_rows(&runner), expected, "a late trigger makes none");
+        Python::attach(|py| {
+            crate::trigger::drain_python_triggers();
+            runner.shutdown(py).unwrap();
+        });
+
+        // The runner started again on the same database.
+        let runner = Python::attach(|py| PyDefaultRunner::new(py, &url).unwrap());
+        assert_eq!(cron_rows(&runner), expected, "no second schedule");
+        Python::attach(|py| runner.shutdown(py).unwrap());
     }
 
     #[test]

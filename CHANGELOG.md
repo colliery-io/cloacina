@@ -25,6 +25,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keeps its enabled state. A trigger declared after the runner is created is
   not polled by that runner. An application that declared such a trigger
   now sees it poll and fire.
+- **An embedded Python `@cloaca.trigger(cron=..., on=...)` makes its cron
+  schedule** (CLOACINA-T-1268). Before, the Python `DefaultRunner` made no
+  schedule for a cron trigger, so it never fired. Now the runner registers
+  one cron schedule for the `on` workflow, with the trigger's `timezone`,
+  `catchup` and `max_active_runs`, as the package loader does. A runner
+  started again on the same database keeps that schedule and makes no second
+  one. A cron trigger declared after the runner is created makes no schedule
+  for that runner. A cron trigger the runner cannot register (cron
+  scheduling off, a wrong expression) is logged and the runner starts.
 - **The runner and `RetryPolicy` have one rule for retry conditions and one
   list of transient words** (CLOACINA-T-1220).
   - Under `retry_condition = "transient"`, the runner now also retries a
