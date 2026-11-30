@@ -1,42 +1,56 @@
 ---
 # Default values for cloacina-server.
 # CLOACI-I-0111 / T-0605.
+#
+# A comment that starts with `# --` describes the key below it; helm-docs
+# writes the values table of README.md from these comments
+# (`angreal helm docs`).
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Image
-# ---------------------------------------------------------------------------
+# ===========================================================================
 image:
+  # -- Image to pull.
   repository: ghcr.io/colliery-io/cloacina-server
-  # Defaults to .Chart.AppVersion when empty so a `helm install` without
-  # --set image.tag pins to the chart's stated app version.
+  # -- Image tag. Empty: the chart's appVersion, so a `helm install` without
+  # `--set image.tag` pins to the chart's stated app version. Set it to pin a
+  # server release.
+  # @default -- the chart's appVersion
   tag: ""
+  # -- Image pull policy.
   pullPolicy: IfNotPresent
 
+# -- Image pull secrets of the pods.
 imagePullSecrets: []
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Replicas + scheduling
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# -- Pod replicas. The server is safe to run with more than one; see
+# "High availability" in values.yaml.
 replicaCount: 1
 
-# Strategy. RollingUpdate is the right default — server is HTTP-stateless
-# (state lives in Postgres), connections drain naturally.
+# -- Update strategy. RollingUpdate is the right default: the server is
+# HTTP-stateless (state lives in Postgres) and connections drain naturally;
+# the old pod serves until the new one is ready.
 updateStrategy:
   type: RollingUpdate
   rollingUpdate:
     maxSurge: 1
     maxUnavailable: 0
 
+# -- Node selector of the server pods.
 nodeSelector: {}
+# -- Tolerations of the server pods.
 tolerations: []
-# Pod affinity/anti-affinity. Leave empty ({}) to get the chart's DEFAULT soft
-# pod-anti-affinity (CLOACI-T-0819): a preferred (whenUnsatisfiable-equivalent)
-# spread of server replicas across hostnames, so replicaCount>1 lands on
-# different nodes when possible without ever blocking scheduling. Set any value
-# here to fully override the default.
+# -- Pod affinity and anti-affinity. Empty (`{}`): the chart's default soft
+# pod anti-affinity (CLOACI-T-0819), a preferred spread of server replicas
+# across hostnames, so `replicaCount` above 1 lands on different nodes when
+# possible without ever blocking scheduling. Any value here fully overrides
+# the default.
 affinity: {}
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # High availability (CLOACI-T-0819)
 #
 # The server is safe to run with replicaCount>1:
@@ -52,23 +66,26 @@ affinity: {}
 #     upgrade (CLOACINA-T-1084).
 # Tasks on the fleet must still be safe to run twice: a dispatch with no
 # report to come runs again.
-# A PodDisruptionBudget keeps a minimum available during voluntary disruptions
-# (node drains, rolling updates).
 #
 # NOTE: there is deliberately NO HorizontalPodAutoscaler. The control-plane
 # autoscaler is the scaling mechanism: it scales each tenant's agent pools on
 # the waiting work that does not fit (CLOACINA-T-1029), a signal that an HPA's
 # CPU/memory metrics cannot see.
-# ---------------------------------------------------------------------------
+# ===========================================================================
 podDisruptionBudget:
-  # Rendered only when enabled AND replicaCount > 1 (a PDB over a single replica
-  # would block all voluntary disruption of that pod).
+  # -- A PodDisruptionBudget keeps a minimum available during voluntary
+  # disruptions (node drains, rolling updates). Rendered only when enabled
+  # and `replicaCount` is above 1: a PDB over a single replica would block
+  # all voluntary disruption of that pod.
   enabled: true
+  # -- Pods the PodDisruptionBudget keeps available.
   minAvailable: 1
 
-# ---------------------------------------------------------------------------
-# Resources — modest defaults; bump for production load.
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# Resources
+# ===========================================================================
+# -- Requests and limits of the server container. Modest defaults; raise
+# them for production load.
 resources:
   requests:
     cpu: 100m
@@ -77,27 +94,28 @@ resources:
     cpu: 1000m
     memory: 1Gi
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Database
 #
-# Two paths:
-#   1. database.url  — bring-your-own-Postgres. Recommended for prod.
-#                       Set databaseUrlSecretRef instead if the URL contains
-#                       credentials you don't want in values.
-#   2. postgresql.enabled=true — install Bitnami's postgresql subchart in-cluster.
-#                       Convenient for demos and dev clusters.
-# ---------------------------------------------------------------------------
+# Configure exactly one of:
+#   1. database.url (or databaseUrlSecretRef): bring your own Postgres.
+#      Recommended for production.
+#   2. postgresql.enabled=true: the bundled Postgres subchart in the cluster.
+#      For demos and dev clusters.
+# ===========================================================================
 database:
-  # Plaintext URL. Mutually exclusive with databaseUrlSecretRef.
+  # -- Plaintext Postgres URL. Mutually exclusive with
+  # `databaseUrlSecretRef`; use the Secret if the URL holds credentials you
+  # don't want in values.
   url: ""
 
 databaseUrlSecretRef:
-  # Name of an existing Secret holding the DATABASE_URL value.
+  # -- Name of an existing Secret holding the `DATABASE_URL` value.
   name: ""
-  # Key inside that Secret.
+  # -- Key inside that Secret.
   key: DATABASE_URL
 
-# Embedded Postgres subchart (CLOACI-T-0610). Disabled by default —
+# Embedded Postgres subchart (CLOACI-T-0610). Disabled by default:
 # operators bring their own managed Postgres in production. Enabled
 # instances run a single Deployment + Service + PVC around the
 # official docker.io/library/postgres image.
@@ -106,224 +124,238 @@ databaseUrlSecretRef:
 # subchart; full surface lives at
 # `charts/cloacina-server/charts/postgresql/values.yaml`.
 postgresql:
+  # -- Install the bundled Postgres in the cluster (demo and dev only).
   enabled: false
   image:
+    # -- Image of the bundled Postgres.
     repository: postgres
+    # -- Tag of the bundled Postgres image.
     tag: "17"
   auth:
+    # -- Database user of the bundled Postgres.
     username: cloacina
-    # Empty: the chart generates a password at install and keeps it in the
-    # Secret <release>-postgresql (key POSTGRES_PASSWORD); an upgrade reads it
-    # back from that Secret (CLOACINA-T-1069). A value here is used as it is.
-    # Postgres takes the password at its first start only: to change it later,
-    # change it in the database too (ALTER ROLE).
+    # -- Bundled Postgres password. Empty: the chart generates one at install
+    # and keeps it in the Secret `<release>-postgresql` (key
+    # `POSTGRES_PASSWORD`); an upgrade reads it back from that Secret
+    # (CLOACINA-T-1069). A value here is used as it is. Postgres takes the
+    # password at its first start only: to change it later, change it in the
+    # database too (`ALTER ROLE`).
     password: ""
+    # -- Database name of the bundled Postgres.
     database: cloacina
-  # Ingress to bundled Postgres (CLOACINA-T-1069): port 5432 is open only to
-  # the server pods, the chart's compiler, the tenant compilers (with
-  # fleet.actuator=kubernetes and fleet.compiler.enabled) and the peers in
-  # `from` (empty by default). enabled=false leaves it open to every source.
   networkPolicy:
+    # -- Ingress to bundled Postgres (CLOACINA-T-1069): port 5432 is open only
+    # to the server pods, the chart's compiler, the tenant compilers (with
+    # `fleet.actuator=kubernetes` and `fleet.compiler.enabled`) and the peers
+    # in `from`. `false` leaves it open to every source.
     enabled: true
+    # -- More NetworkPolicy peers allowed to reach bundled Postgres (a backup
+    # job, for example).
     from: []
   persistence:
+    # -- Keep the bundled Postgres data on a PersistentVolumeClaim.
     enabled: true
+    # -- Size of the claim.
     size: 10Gi
+    # -- Storage class of the claim; empty: the cluster's default class.
     storageClassName: ""
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # API key bootstrap
-#
-# On first start cloacina-server makes a platform admin API key and writes
-# it to /home/cloacina/.cloacina/bootstrap-key in the pod. It is not logged.
-# The home is an emptyDir, so the file is lost when the pod restarts: read
-# it at once, or pin a known value. To pin one, store it in a Secret and
-# reference it here — the chart wires it as CLOACINA_BOOTSTRAP_KEY. After
-# the first start, make a second platform admin key, revoke this one, and
-# drop the Secret (a revoked value cannot be used again).
-# ---------------------------------------------------------------------------
+# ===========================================================================
 apiKeySecretRef:
+  # -- Secret holding a known value for the bootstrap key
+  # (`CLOACINA_BOOTSTRAP_KEY`). Empty: on first start cloacina-server makes a
+  # platform admin API key and writes it to
+  # `/home/cloacina/.cloacina/bootstrap-key` in the pod; it is not logged. The
+  # home is an emptyDir, so the file is lost when the pod restarts: read it at
+  # once, or pin a known value here. After the first start, make a second
+  # platform admin key, revoke this one, and drop the Secret (a revoked value
+  # cannot be used again).
   name: ""
+  # -- Key inside that Secret.
   key: bootstrap-key
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Server CLI knobs
-# ---------------------------------------------------------------------------
+# ===========================================================================
 server:
+  # -- Address the API listens on.
   bind: "0.0.0.0:8080"
-  # When true, `cloacina-server` rejects a package that is unsigned, or signed
-  # by a key that neither its tenant nor the server-wide org trusts.
+  # -- When true, `cloacina-server` rejects a package that is unsigned, or
+  # signed by a key that neither its tenant nor the server-wide org trusts.
   requireSignatures: false
-  # Server-wide trusted org UUID (optional). A key in it is trusted for every
-  # tenant; with none, each tenant trusts only its own keys.
+  # -- Server-wide trusted org UUID (optional). A key in it is trusted for
+  # every tenant; with none, each tenant trusts only its own keys.
   verificationOrgId: ""
-  # Single trust (CLOACINA-T-1075): every tenant is trusted as much as the
-  # server. When true the server loads each package in its own process (opens
-  # its library, imports its Python module) and runs tasks there; tenant code
-  # can then reach the database, the secrets key and every other tenant's
-  # data. When false (the default) the server opens no tenant code: it loads
-  # each package from the metadata its compiler stored and sends every task to
-  # the agent fleet, so the install needs `fleet.actuator=kubernetes` or
-  # `fleet.externalAgents=true`. --single-trust.
+  # -- Single trust (`--single-trust`, CLOACINA-T-1075): every tenant is
+  # trusted as much as the server. When true the server loads each package in
+  # its own process (opens its library, imports its Python module) and runs
+  # tasks there; tenant code can then reach the database, the secrets key and
+  # every other tenant's data. When false the server opens no tenant code: it
+  # loads each package from the metadata its compiler stored and sends every
+  # task to the agent fleet, so the install needs `fleet.actuator=kubernetes`
+  # or `fleet.externalAgents=true`.
   singleTrust: false
-  # Format of the server's log lines on stderr: text or json (one JSON object
-  # per line, for a log stack). --log-format (CLOACINA-T-1024).
+  # -- Format of the server's log lines on stderr: `text` or `json` (one JSON
+  # object per line, for a log stack). `--log-format` (CLOACINA-T-1024).
   logFormat: text
-  # Template of the URL of a task's logs in your log stack. The placeholders
-  # {tenant}, {execution_id}, {task} and {attempt} are filled in for each
-  # task, and the UI shows the result as a link on the task. Must start with
-  # http:// or https://. Empty = no link. Example:
+  # Example:
   #   https://logs.example.com/search?tenant={tenant}&run={execution_id}&task={task}&attempt={attempt}
-  # --task-log-url-template (CLOACINA-T-1024).
+  # -- Template of the URL of a task's logs in your log stack
+  # (`--task-log-url-template`, CLOACINA-T-1024). The placeholders `{tenant}`,
+  # `{execution_id}`, `{task}` and `{attempt}` are filled in for each task,
+  # and the UI shows the result as a link on the task. Must start with
+  # `http://` or `https://`. Empty: no link.
   taskLogUrlTemplate: ""
-  # Warning limit on per-tenant DefaultRunner instances; none is stopped at it.
+  # -- Warning limit on per-tenant runners; none is stopped at the limit.
   tenantRunnerCacheSize: 256
-  # Drain timeout (seconds) for in-flight workflows during tenant deletion.
+  # -- Drain timeout (seconds) for in-flight workflows during tenant deletion.
   tenantDeletionDrainTimeoutSeconds: 30
-  # Seconds the server waits at start for the database to accept a
+  # -- Seconds the server waits at start for the database to accept a
   # connection, with retries; after it the server exits with an error and the
-  # pod restarts. 0 = one try, no wait. CLOACINA_DATABASE_WAIT_TIMEOUT_S
+  # pod restarts. `0`: one try, no wait. `CLOACINA_DATABASE_WAIT_TIMEOUT_S`
   # (CLOACINA-T-1035).
   databaseWaitTimeoutSeconds: 60
-  # Extra environment vars merged into the container's env list.
   # Example:
   #   extraEnv:
   #     - name: RUST_LOG
   #       value: info,cloacina=debug
+  # -- Extra environment variables merged into the container's env list.
+  # Rendered after the chart's own variables: an entry with the same name
+  # takes the place of the chart's value.
   extraEnv: []
-  # Ingress to the API port (8080) of the server pods (CLOACINA-T-1069). It
-  # needs a CNI that enforces NetworkPolicy; on a CNI that does not, it
-  # changes nothing. With it on, the API port is open only to:
-  #   - the server pods (a reactor inject forwarded between replicas);
-  #   - with fleet.actuator=kubernetes, the agent pods of the tenant
-  #     namespaces (label cloacina.managed=true);
-  #   - the peers in `from`.
-  # `from` is a list of NetworkPolicy peers, empty by default. Every other
-  # client of the API goes there: the ingress controller or gateway (the UI
-  # and cloacinactl from outside the cluster come through it), agents you run
-  # yourself (fleet.externalAgents, the cloacina-agent chart), and tools in
-  # the cluster. Example, for an ingress controller in the namespace
-  # `ingress-nginx`:
-  #   from:
-  #     - namespaceSelector:
-  #         matchLabels:
-  #           kubernetes.io/metadata.name: ingress-nginx
-  # enabled=false leaves the API port open to every source.
   networkPolicy:
+    # -- Ingress to the API port (8080) of the server pods (CLOACINA-T-1069).
+    # It needs a CNI that enforces NetworkPolicy; on a CNI that does not, it
+    # changes nothing. With it on, the API port is open only to the server
+    # pods (a reactor inject forwarded between replicas), with
+    # `fleet.actuator=kubernetes` the agent pods of the tenant namespaces
+    # (label `cloacina.managed=true`), and the peers in `from`. `false` leaves
+    # the API port open to every source.
     enabled: true
+    # Example, for an ingress controller in the namespace `ingress-nginx`:
+    #   from:
+    #     - namespaceSelector:
+    #         matchLabels:
+    #           kubernetes.io/metadata.name: ingress-nginx
+    # -- NetworkPolicy peers allowed to reach the API port. Every other client
+    # of the API goes here: the ingress controller or gateway (the UI and
+    # cloacinactl from outside the cluster come through it), agents you run
+    # yourself (`fleet.externalAgents`, the cloacina-agent chart), and tools in
+    # the cluster.
     from: []
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Task context size limits (CLOACINA-T-1047)
 #
 # The size is the number of bytes of a context as JSON text. The limits apply
 # to the context a task returns and to the input context built for a task,
 # for every tenant of the server. 0 turns a limit off.
-# ---------------------------------------------------------------------------
+# ===========================================================================
 context:
-  # Above this size a context is logged as a warning and counted in
-  # cloacina_context_size_warnings_total (CLOACINA_CONTEXT_WARN_BYTES).
-  # Default 1 MiB.
+  # -- Size in bytes above which a task context is logged as a warning and
+  # counted in `cloacina_context_size_warnings_total`
+  # (`CLOACINA_CONTEXT_WARN_BYTES`). Default 1 MiB; `0`: off.
   warnBytes: 1048576
-  # Above this size the task fails and is not retried
-  # (CLOACINA_CONTEXT_MAX_BYTES). Default 16 MiB.
+  # -- Largest size in bytes of a task context; a task with a larger one fails
+  # and is not retried (`CLOACINA_CONTEXT_MAX_BYTES`). Default 16 MiB; `0`:
+  # off.
   maxBytes: 16777216
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Package size limits (CLOACINA-T-1048, CLOACINA-T-1106)
 #
 # The defaults are the server's own. A Python package carries its vendored
 # dependencies, one folder per platform: a heavy set can need more.
-# ---------------------------------------------------------------------------
+# ===========================================================================
 packages:
-  # The largest package archive, in bytes, that an upload accepts; a larger
-  # upload gets status 413 (CLOACINA_MAX_PACKAGE_BYTES). Default 100 MiB.
+  # -- The largest package archive, in bytes, that an upload accepts; a larger
+  # upload gets status 413 (`CLOACINA_MAX_PACKAGE_BYTES`). Default 100 MiB.
   maxPackageBytes: 104857600
-  # The largest size, in bytes, that a package archive may unpack to
-  # (CLOACINA_MAX_UNPACKED_BYTES). Default 500 MiB. Set on the server and on
+  # -- The largest size, in bytes, that a package archive may unpack to
+  # (`CLOACINA_MAX_UNPACKED_BYTES`). Default 500 MiB. Set on the server and on
   # the chart's compiler; the server passes it on to the agents its fleet
   # actuator starts. Agents installed apart from this chart need the same
   # value.
   maxUnpackedBytes: 524288000
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Fleet actuator (CLOACI-I-0127 / T-0814)
 #
 # The server sends every tenant task to an agent of the tenant (CLOACINA-T-1075),
 # unless `server.singleTrust` is true. An install must say where the agents
 # come from: the chart fails at render when `actuator` is `none`,
 # `externalAgents` is false and `server.singleTrust` is false.
-#
-# `actuator` selects the substrate. With `none` no ServiceAccount, no RBAC and
-# no actuator env are rendered.
-#
-#   none        — actuation off (default).
-#   kubernetes  — scale a per-tenant `cloacina-agent` Deployment in the
-#                 tenant's OWN namespace (REQ-007). Renders the least-privilege
-#                 RBAC below (REQ-006) and binds it to the server pod. The
-#                 RBAC is a ClusterRole: it creates namespaces, Secrets,
-#                 Deployments, ServiceAccounts and NetworkPolicies.
-#
-# The Docker actuator (CLOACINA_FLEET_ACTUATOR=docker) is not offered through
-# this chart. It is for one user on one machine (a laptop, development), not
-# for several teams on one server: every tenant's containers share one Docker
-# host and one network, with no namespaces, no network policies and no
-# hardened pods.
-# ---------------------------------------------------------------------------
+# ===========================================================================
 fleet:
+  # -- Substrate of the fleet actuator (`CLOACINA_FLEET_ACTUATOR`). `none`:
+  # actuation off; no ServiceAccount, no RBAC and no actuator env are
+  # rendered. `kubernetes`: the server scales a per-tenant `cloacina-agent`
+  # Deployment in the tenant's own namespace, and the chart renders the
+  # least-privilege RBAC and binds it to the server pod; the RBAC is a
+  # ClusterRole that creates namespaces, Secrets, Deployments, ServiceAccounts
+  # and NetworkPolicies. The chart does not offer `docker`: the Docker actuator
+  # is for one user on one machine, not for several teams on one server, since
+  # every tenant's containers share one Docker host and one network, with no
+  # namespaces, no network policies and no hardened pods.
   actuator: none
 
-  # true: you run the agents yourself, for example with the cloacina-agent
-  # chart, each with an `agent` key of its tenant. With `actuator: none` the
-  # server makes no agent; work waits until an agent of the tenant registers.
+  # -- `true`: you run the agents yourself, for example with the
+  # cloacina-agent chart, each with an `agent` key of its tenant. With
+  # `actuator: none` the server makes no agent; work waits until an agent of
+  # the tenant registers.
   externalAgents: false
 
-  # Agent image the actuator runs for each tenant (CLOACINA_AGENT_IMAGE).
+  # -- Agent image the actuator runs for each tenant (`CLOACINA_AGENT_IMAGE`).
   agentImage: ghcr.io/colliery-io/cloacina-agent:latest
 
-  # Server URL injected into spawned agents as CLOACINA_SERVER
-  # (CLOACINA_AGENT_SERVER_URL). Empty → the release's in-cluster Service FQDN
-  # (http://<fullname>.<namespace>.svc.cluster.local:<port>). The FQDN is required
-  # because agents run in per-tenant namespaces (cloacina-tenant-<t>), from which
-  # the short Service name does not resolve.
+  # -- Server URL injected into spawned agents as `CLOACINA_SERVER`
+  # (`CLOACINA_AGENT_SERVER_URL`). Empty: the release's in-cluster Service
+  # FQDN (`http://<fullname>.<namespace>.svc.cluster.local:<port>`). The FQDN
+  # is required because agents run in per-tenant namespaces
+  # (`cloacina-tenant-<t>`), from which the short Service name does not
+  # resolve.
   agentServerUrl: ""
 
-  # Format of the log lines of the agents the actuator starts: `text` or
-  # `json` (CLOACINA_AGENT_LOG_FORMAT). The server sets the same variable on
+  # -- Format of the log lines of the agents the actuator starts: `text` or
+  # `json` (`CLOACINA_AGENT_LOG_FORMAT`). The server sets the same variable on
   # each agent pod. `text` renders nothing and leaves the agent pods as they
   # are; a change to `json` rolls them. Another value stops the server at
   # start. The server's own format is `server.logFormat`.
   agentLogFormat: text
 
-  # Where an execution agent runs a computation-graph firing
-  # (CLOACINA_FLEET_GRAPH_FIRINGS, CLOACINA-T-1125). Applies with every
-  # actuator, hand-started agents too.
-  #   inline - in the agent process (the default): no worker start per
-  #            firing, and no memory limit, kill or cancel
-  #   worker - in a worker process, with the limits, time limit and cancel
-  #            of a task; each firing pays a process start and a package load
-  # Any other value stops the server at start.
+  # -- Where an execution agent runs a computation-graph firing
+  # (`CLOACINA_FLEET_GRAPH_FIRINGS`, CLOACINA-T-1125); applies with every
+  # actuator, hand-started agents too. `inline`: in the agent process, with
+  # no worker start per firing, and no memory limit, kill or cancel.
+  # `worker`: in a worker process, with the limits, time limit and cancel of a
+  # task; each firing pays a process start and a package load. Any other value
+  # stops the server at start.
   graphFirings: inline
 
-  # Kubernetes actuator: how long (seconds) a managed agent drains on SIGTERM
-  # (CLOACINA_AGENT_DRAIN_SECONDS, CLOACINA-T-1029). The server and each
-  # agent get it under that name, and the agent pods' grace period is this
-  # plus 15. Empty: not set; the agent's default (25 s) and the Kubernetes
-  # default grace period (30 s). Setting it rolls the agent pods once.
+  # -- Kubernetes actuator: how long (seconds) a managed agent drains on
+  # SIGTERM (`CLOACINA_AGENT_DRAIN_SECONDS`, CLOACINA-T-1029). The server and
+  # each agent get it under that name, and the agent pods' grace period is
+  # this plus 15. Empty: not set; the agent's default (25 s) and the
+  # Kubernetes default grace period (30 s). Setting it rolls the agent pods
+  # once.
   agentDrainSeconds: ""
 
   # ServiceAccount the server runs as when the actuator is enabled. The chart
-  # creates it (and the RBAC below) only when actuator=kubernetes.
+  # creates it (and the RBAC) only when actuator=kubernetes.
   serviceAccount:
-    # Name override; empty → "<fullname>-fleet".
+    # -- Name of the ServiceAccount the server runs as with
+    # `actuator=kubernetes`. Empty: `<fullname>-fleet`.
     name: ""
+    # -- Annotations of that ServiceAccount.
     annotations: {}
 
-  # Resource requests + limits for each actuator-created cloacina-agent pod
-  # (CLOACI-T-0819), rendered as CLOACINA_AGENT_* env on the server and applied
-  # by the actuator. Tuned to the agent's real footprint: it embeds a CPython
-  # interpreter (PyO3) and unpacks a workflow/+vendor/ tree, so the memory limit
-  # is generous to avoid OOM-killing a Python-packaged workflow.
+  # -- Resource requests and limits of each actuator-created cloacina-agent
+  # pod (CLOACI-T-0819), rendered as `CLOACINA_AGENT_*` env on the server and
+  # applied by the actuator. Tuned to the agent's real footprint: it embeds a
+  # CPython interpreter (PyO3) and unpacks a workflow/+vendor/ tree, so the
+  # memory limit is generous to avoid OOM-killing a Python-packaged workflow.
   agentResources:
     requests:
       cpu: 250m
@@ -332,15 +364,15 @@ fleet:
       cpu: "1"
       memory: 1Gi
 
-  # Per-tenant agent NetworkPolicy (CLOACI-T-0819, REQ-007 defense-in-depth).
-  # When enabled, the actuator installs a NetworkPolicy in each tenant namespace:
-  # default-deny ingress, egress allowed ONLY to cluster DNS + the cloacina-server.
-  # This is defense-in-depth — the server-side ABAC (NFR-004) remains the real
-  # tenant-isolation boundary; the policy never weakens a server-side check.
-  # Defaults ON when actuator=kubernetes; set enabled=false to disable.
   networkPolicy:
+    # -- Per-tenant agent NetworkPolicy (CLOACI-T-0819). The actuator installs
+    # a NetworkPolicy in each tenant namespace: default-deny ingress, egress
+    # allowed only to cluster DNS and the cloacina-server. This is
+    # defense-in-depth: the server-side checks remain the real
+    # tenant-isolation boundary. Used with `actuator=kubernetes`.
     enabled: true
-    # Namespace the cluster DNS service runs in (DNS egress is allowed there).
+    # -- Namespace the cluster DNS service runs in (DNS egress is allowed
+    # there).
     dnsNamespace: kube-system
 
   # A compiler per tenant (CLOACINA-T-1034). Used only with
@@ -351,45 +383,53 @@ fleet:
   # the queue has been empty for `cooldownSeconds`. A tenant that never
   # publishes a package gets none. Each compiler connects with its tenant's
   # build role, with a password the server sets at each start
-  # (CLOACINA-T-1063). With this on, the chart's own compiler (`compiler.*`
-  # below) is not rendered.
+  # (CLOACINA-T-1063).
   compiler:
+    # -- A compiler per tenant, in the tenant's namespace (CLOACINA-T-1034);
+    # used only with `actuator=kubernetes`. With this on, the chart's own
+    # compiler (`compiler.*`) is not rendered.
     enabled: true
     image:
-      # Empty: the image of the chart's own compiler (`compiler.image`).
+      # -- Image of the tenant compilers. Empty: the image of the chart's own
+      # compiler (`compiler.image`).
       repository: ""
+      # -- Tag of the tenant compiler image. Empty: the tag of the chart's own
+      # compiler (`compiler.image.tag`).
       tag: ""
-    # The whole cargo flag list of a build (the compiler's
+    # -- The whole cargo flag list of a build (the compiler's
     # `--cargo-flags-replace`). The default builds online, as the chart's own
     # compiler does. An empty list keeps the compiler's own default,
     # `build --release --lib --frozen --offline`, which needs `vendorDir`.
     cargoFlags:
       - build
       - --lib
-    # `--vendor-dir`: a cargo home inside the compiler image that holds every
-    # crate a build may use. For an install with no route to a registry.
+    # -- `--vendor-dir`: a cargo home inside the compiler image that holds
+    # every crate a build may use. For an install with no route to a registry.
     vendorDir: ""
-    # `--dev-workspace`: a cloacina workspace inside the image. Development only.
+    # -- `--dev-workspace`: a cloacina workspace inside the image. Development
+    # only.
     devWorkspace: ""
-    # `--cargo-target-dir`. A hardened pod with cacheClaim off mounts an
+    # -- `--cargo-target-dir`. A hardened pod with `cacheClaim` off mounts an
     # emptyDir here; with the claim the target directory is
-    # /var/cloacina/cache/target, on the claim.
+    # `/var/cloacina/cache/target`, on the claim.
     targetDir: /workspace/target
-    # `--build-timeout-s`. 0: the compiler's default (600).
+    # -- `--build-timeout-s`. `0`: the compiler's default (600).
     buildTimeoutSeconds: 0
+    # -- Milliseconds between polls of the build queue.
     pollIntervalMs: 1000
-    # How long a tenant's build queue must be empty before its compiler is
-    # scaled to 0.
+    # -- How long (seconds) a tenant's build queue must be empty before its
+    # compiler is scaled to 0.
     cooldownSeconds: 300
-    # Size limit of each of the two cache volumes (cargo home, target
-    # directory), when cacheClaim is off. They are emptyDirs then: a compiler
-    # that starts has empty caches.
+    # -- Size limit of each of the two cache volumes (cargo home, target
+    # directory), when `cacheClaim` is off. They are emptyDirs then: a
+    # compiler that starts has empty caches.
     cacheSize: 8Gi
-    # Pod hardening: not root (uid 10001), read-only root filesystem, no
-    # capabilities, the writable paths on emptyDir volumes. false runs the
+    # -- Pod hardening: not root (uid 10001), read-only root filesystem, no
+    # capabilities, the writable paths on emptyDir volumes. `false` runs the
     # image as it is built, with its own filesystem: for a development image
     # that carries its caches.
     hardened: true
+    # -- Requests and limits of a tenant compiler pod.
     resources:
       requests:
         cpu: 500m
@@ -397,227 +437,253 @@ fleet:
       limits:
         cpu: "2"
         memory: 4Gi
-    # The database URL the tenant compilers connect with, from a Secret in the
-    # release namespace. Empty: the server's own DATABASE_URL (with
-    # postgresql.enabled, the bundled database by its full Service name). The
-    # server copies the URL into a Secret `cloacina-compiler-db` in each
-    # tenant namespace that has a compiler. The host of the URL must resolve
-    # from the tenant namespaces: a short Service name does not.
     databaseUrlSecretRef:
+      # -- Secret in the release namespace that holds the database URL the
+      # tenant compilers connect with. Empty: the server's own `DATABASE_URL`
+      # (with `postgresql.enabled`, the bundled database by its full Service
+      # name). The server copies the URL into a Secret `cloacina-compiler-db`
+      # in each tenant namespace that has a compiler. The host of the URL must
+      # resolve from the tenant namespaces: a short Service name does not.
       name: ""
+      # -- Key inside that Secret.
       key: database-url
-    # Egress of the compiler pods (their NetworkPolicy; written when
-    # fleet.networkPolicy.enabled). DNS and the database port are always
-    # allowed. `egress` says where crates come from:
-    #   internet - TCP 443 to every public IPv4 address; private and
-    #              link-local ranges are left out (the default)
-    #   all      - every destination and port
-    #   none     - nothing more (builds from vendorDir, or from egressCidrs)
+    # -- Egress of the compiler pods (their NetworkPolicy; written when
+    # `fleet.networkPolicy.enabled`). DNS and the database port are always
+    # allowed; this says where crates come from. `internet`: TCP 443 to every
+    # public IPv4 address, private and link-local ranges left out. `all`:
+    # every destination and port. `none`: nothing more (builds from
+    # `vendorDir`, or from `egressCidrs`).
     egress: internet
-    # More destinations, every port: a registry mirror, a git host, a proxy.
+    # -- More egress destinations, every port: a registry mirror, a git host,
+    # a proxy.
     egressCidrs: []
-    # CIDRs of the database. Empty: the database port of the URL is allowed
+    # -- CIDRs of the database. Empty: the database port of the URL is allowed
     # to every destination.
     databaseCidrs: []
-    # Size limit of the home emptyDir of a hardened compiler pod. The build
-    # folder is there, with the Python vendoring folders of a build: about
-    # 0.75 GiB at the peak of a build of a heavy set (286 MiB unpacked) for
-    # two platforms.
+    # -- Size limit of the home emptyDir of a hardened compiler pod
+    # (`CLOACINA_TENANT_COMPILER_HOME_SIZE`). The build folder is there, with
+    # the Python vendoring folders of a build: about 0.75 GiB at the peak of a
+    # build of a heavy set (286 MiB unpacked) for two platforms.
     homeSize: 4Gi
     # A PersistentVolumeClaim per tenant compiler (CLOACINA-T-1117), in the
     # tenant's namespace: it holds the cargo home, the target directory and
     # the uv cache, so a compiler that starts from 0 replicas finds the caches
-    # of its last run. Made at the first start; kept when the compiler is
-    # scaled to 0; deleted with the tenant. Hardened pods only. A claim that
-    # exists is not changed: a new size or class applies to a new claim.
-    # enabled=false puts the three caches back on emptyDirs (cacheSize,
-    # python.cacheSize).
+    # of its last run.
     cacheClaim:
+      # -- A PersistentVolumeClaim `cloacina-compiler-cache` per tenant
+      # compiler (CLOACINA-T-1117) for its cargo home, target directory and uv
+      # cache (`CLOACINA_TENANT_COMPILER_CACHE_CLAIM`). Made at the first
+      # start; kept when the compiler is scaled to 0; deleted with the tenant.
+      # Hardened pods only. A claim that exists is not changed: a new size or
+      # class applies to a new claim. `false` puts the three caches back on
+      # emptyDirs (`cacheSize`, `python.cacheSize`).
       enabled: true
-      # The sum of the emptyDir limits it replaces: 8Gi cargo home, 8Gi target
-      # directory, 4Gi uv cache. Nothing prunes the claim: the target
-      # directory grows with the builds.
+      # -- Requested size of the claim
+      # (`CLOACINA_TENANT_COMPILER_CACHE_CLAIM_SIZE`): the sum of the emptyDir
+      # limits it replaces, 8Gi cargo home, 8Gi target directory, 4Gi uv
+      # cache. Nothing prunes the claim: the target directory grows with the
+      # builds.
       size: 20Gi
-      # Empty: no storageClassName, the cluster's default storage class.
+      # -- Storage class of the claim
+      # (`CLOACINA_TENANT_COMPILER_CACHE_CLAIM_STORAGE_CLASS`). Empty: no
+      # storageClassName, the cluster's default storage class.
       storageClass: ""
     # Python packages (CLOACINA-T-1117): the settings of the tenant
-    # compilers, as `compiler.python.*` are those of the chart's own compiler.
-    # The image (`image`, or `compiler.image`) must hold uv and python3; the
-    # image of docker/Dockerfile.compiler does. With cacheClaim the uv cache
-    # is kept between starts; without it each start from 0 replicas
-    # downloads every wheel again.
+    # compilers, as `compiler.python.*` are those of the chart's own compiler
+    # (`CLOACINA_TENANT_COMPILER_PYTHON_*`). The image (`image`, or
+    # `compiler.image`) must hold uv and python3; the image of
+    # docker/Dockerfile.compiler does. With cacheClaim the uv cache is kept
+    # between starts; without it each start from 0 replicas downloads every
+    # wheel again.
     python:
-      # Platforms to vendor for, as <arch>-<os>. Empty: the compiler's
-      # default, aarch64-linux and x86_64-linux.
+      # -- Platforms to vendor for, as `<arch>-<os>`. Empty: the compiler's
+      # default, `aarch64-linux` and `x86_64-linux`.
       platforms: []
-      # The Python the wheels are for (major.minor). Empty: 3.11.
+      # -- The Python the wheels are for (major.minor). Empty: 3.11.
       version: ""
-      # The package index. Empty: PyPI. The server puts it in the Secret
-      # cloacina-compiler-db of each tenant namespace, never in the pod spec.
-      # An index inside the cluster has a private address: add its CIDR to
-      # egressCidrs. For a URL with a password use indexUrlSecretRef.
+      # -- The package index. Empty: PyPI. The server puts it in the Secret
+      # `cloacina-compiler-db` of each tenant namespace, never in the pod
+      # spec. An index inside the cluster has a private address: add its CIDR
+      # to `egressCidrs`. For a URL with a password use `indexUrlSecretRef`.
       indexUrl: ""
-      # An existing Secret in the release namespace that holds the index
-      # URL; used in place of indexUrl.
       indexUrlSecretRef:
+        # -- An existing Secret in the release namespace that holds the index
+        # URL; used in place of `indexUrl`.
         name: ""
+        # -- Key inside that Secret.
         key: index-url
-      # A folder of wheel files in the image: one more place to find wheels,
-      # next to the index. With offline=true it is the only source.
+      # -- A folder of wheel files in the image: one more place to find
+      # wheels, next to the index. With `offline=true` it is the only source.
       wheelDir: ""
-      # No network for Python builds. With hardened=true it needs wheelDir
-      # (the uv cache is empty at each start), and egress=none fits it.
+      # -- No network for Python builds. With `hardened=true` it needs
+      # `wheelDir` (the uv cache is empty at each start), and `egress=none`
+      # fits it.
       offline: false
-      # The cache folder of uv. Empty: in a hardened pod /var/cloacina/cache/uv
-      # on the cache claim, or its own emptyDir at /var/cloacina/uv-cache with
-      # the claim off; else uv's default. Another folder must be writable: in
-      # a hardened pod only the volumes are.
+      # -- The cache folder of uv. Empty: in a hardened pod
+      # `/var/cloacina/cache/uv` on the cache claim, or its own emptyDir at
+      # `/var/cloacina/uv-cache` with the claim off; else uv's default. Another
+      # folder must be writable: in a hardened pod only the volumes are.
       uvCacheDir: ""
-      # Size limit of the uv cache emptyDir of a hardened pod, when cacheClaim
-      # is off. With the claim the cache is a folder of the claim.
+      # -- Size limit of the uv cache emptyDir of a hardened pod, when
+      # `cacheClaim` is off. With the claim the cache is a folder of the
+      # claim.
       cacheSize: 4Gi
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Service
-# ---------------------------------------------------------------------------
+# ===========================================================================
 service:
+  # -- Service type.
   type: ClusterIP
+  # -- Service port of the API.
   port: 8080
+  # -- Annotations of the Service.
   annotations: {}
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Reactor affinity (CLOACI-T-0851 / ADR CLOACI-A-0012 Amendment 3)
-# ---------------------------------------------------------------------------
+#
 # Under per-reactor leadership exactly ONE replica runs a given reactor. An
 # event injected on any other replica must reach the owner. Steering the
 # request to the owner keeps injection on the hot path; relaying it through the
 # durable outbox instead would put steady-state stream ingest on Postgres.
 #
-# Enabling this makes each replica advertise its POD IP when it claims a
-# reactor. (Pod IP rather than a per-pod DNS name: Kubernetes only creates
-# per-pod A records when a pod sets both `hostname` and `subdomain`, which
-# Deployment replicas cannot do distinctly — and a stale IP self-corrects
-# because the address is republished on every claim.)
-#
-# Only meaningful with replicaCount > 1. A single-replica deployment always owns
-# every reactor locally, so there is nothing to steer and leaving this off costs
-# nothing.
+# Pod IP rather than a per-pod DNS name: Kubernetes only creates per-pod A
+# records when a pod sets both `hostname` and `subdomain`, which Deployment
+# replicas cannot do distinctly; a stale IP self-corrects because the address
+# is republished on every claim.
+# ===========================================================================
 reactorAffinity:
-  # Inject CLOACINA_ADVERTISED_ADDRESS (http://<podIP>:<service.port>).
+  # -- Each replica advertises its pod IP when it claims a reactor
+  # (`CLOACINA_ADVERTISED_ADDRESS`, `http://<podIP>:<service.port>`), so an
+  # event injected on another replica is steered to the owner. Only
+  # meaningful with `replicaCount` above 1: a single replica owns every
+  # reactor, and leaving this off costs nothing.
   enabled: false
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Retention job (CLOACINA-T-1023)
 #
 # A background job on the server deletes old rows from the database. The
 # defaults are the server's own.
-# ---------------------------------------------------------------------------
+# ===========================================================================
 retention:
-  # Days to keep a finished run (Completed, Failed or Cancelled), counted from
-  # when it finished. 0 keeps run history for ever: set a period to turn the
-  # deletes on. Runs that are not finished are never deleted.
-  # CLOACINA_RUN_HISTORY_RETENTION_DAYS.
+  # -- Days to keep a finished run (Completed, Failed or Cancelled), counted
+  # from when it finished. `0` keeps run history for ever: set a period to
+  # turn the deletes on. Runs that are not finished are never deleted.
+  # `CLOACINA_RUN_HISTORY_RETENTION_DAYS`.
   runHistoryDays: 0
-  # Seconds to keep a delivery_outbox row after it was acked. 0 keeps the rows
-  # for ever: set a period to turn the deletes on.
-  # CLOACINA_OUTBOX_ACKED_RETENTION_S.
+  # -- Seconds to keep a `delivery_outbox` row after it was acked. `0` keeps
+  # the rows for ever: set a period to turn the deletes on.
+  # `CLOACINA_OUTBOX_ACKED_RETENTION_S`.
   outboxAckedSeconds: 0
-  # Days to keep the stored output of a task attempt (CLOACINA-T-1091),
-  # whether runHistoryDays is set or not. 0 keeps it for ever.
-  # CLOACINA_TASK_OUTPUT_RETENTION_DAYS.
+  # -- Days to keep the stored output of a task attempt (CLOACINA-T-1091),
+  # whether `runHistoryDays` is set or not. `0` keeps it for ever.
+  # `CLOACINA_TASK_OUTPUT_RETENTION_DAYS`.
   taskOutputDays: 30
-  # Seconds between passes of the job. CLOACINA_RETENTION_INTERVAL_S.
+  # -- Seconds between passes of the retention job.
+  # `CLOACINA_RETENTION_INTERVAL_S`.
   intervalSeconds: 300
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Task output (CLOACINA-T-1091)
-#
-# The end of what each fleet task attempt writes on stdout and stderr, kept
-# with its result. The default is the server's own.
-# ---------------------------------------------------------------------------
+# ===========================================================================
 taskOutput:
-  # Bytes kept per attempt; longer output is cut at its start. 0 keeps none.
-  # CLOACINA_TASK_OUTPUT_MAX_BYTES.
+  # -- Bytes of the end of what each fleet task attempt writes on stdout and
+  # stderr that are kept with its result; longer output is cut at its start.
+  # `0` keeps none. `CLOACINA_TASK_OUTPUT_MAX_BYTES`.
   maxBytes: 262144
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Time limits of fleet tasks (CLOACINA-T-1014)
 #
 # Apply to tasks that run on execution agents, and to graph firings sent to
 # an agent. The defaults are the server's own. The server does not start when
 # defaultSeconds is above maxSeconds or either is 0.
-# ---------------------------------------------------------------------------
+# ===========================================================================
 fleetTaskTimeLimits:
-  # Time limit (seconds) of a task that sets none of its own, and of a graph
-  # firing. CLOACINA_FLEET_TASK_TIMEOUT_S.
+  # -- Time limit (seconds) of a fleet task that sets none of its own, and of
+  # a graph firing on the fleet. `CLOACINA_FLEET_TASK_TIMEOUT_S`.
   defaultSeconds: 300
-  # Longest time limit (seconds) a task can get; a task that asks for more
-  # gets this value. CLOACINA_FLEET_TASK_TIMEOUT_MAX_S.
+  # -- Longest time limit (seconds) a fleet task can get; a task that asks
+  # for more gets this value. `CLOACINA_FLEET_TASK_TIMEOUT_MAX_S`.
   maxSeconds: 86400
-  # How long (seconds) a task waits, per attempt, while agents cannot fetch
-  # its package artifact; then the attempt fails. 0: the first failed fetch
-  # fails the attempt. CLOACINA_FLEET_ARTIFACT_FETCH_WAIT_S.
+  # -- How long (seconds) a fleet task waits, per attempt, while agents cannot
+  # fetch its package artifact; then the attempt fails. `0`: the first failed
+  # fetch fails the attempt. `CLOACINA_FLEET_ARTIFACT_FETCH_WAIT_S`.
   artifactFetchWaitSeconds: 300
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Alert webhook (CLOACINA-T-1024)
 #
 # The server sends a JSON POST to a URL when a run ends. Off until a URL is
 # set, by `url` or by `urlSecretRef`. The other values are rendered only when
 # a URL is set.
-# ---------------------------------------------------------------------------
+# ===========================================================================
 alertWebhook:
-  # Plaintext URL (CLOACINA_ALERT_WEBHOOK_URL), for example
-  # https://alerts.example.com/hook. A URL that holds a token belongs in a
-  # Secret: use urlSecretRef.
+  # -- URL that gets a JSON `POST` when a run ends
+  # (`CLOACINA_ALERT_WEBHOOK_URL`), for example
+  # `https://alerts.example.com/hook`. Empty: off. A URL that holds a token
+  # belongs in a Secret: use `urlSecretRef`.
   url: ""
-  # Name and key of an existing Secret that holds the URL. Used in place of
-  # `url` when name is set.
   urlSecretRef:
+    # -- Name of an existing Secret that holds the URL. Used in place of `url`
+    # when set.
     name: ""
+    # -- Key inside that Secret.
     key: url
-  # Run outcomes that send an alert: failed, completed, cancelled, or all.
-  # CLOACINA_ALERT_WEBHOOK_EVENTS.
+  # -- Run outcomes that send an alert: `failed`, `completed`, `cancelled`, or
+  # `all`. `CLOACINA_ALERT_WEBHOOK_EVENTS`.
   events:
     - failed
-  # Seconds allowed for one request. CLOACINA_ALERT_WEBHOOK_TIMEOUT_S.
+  # -- Seconds allowed for one request. `CLOACINA_ALERT_WEBHOOK_TIMEOUT_S`.
   timeoutSeconds: 10
-  # The most sends of one alert before it is dropped.
-  # CLOACINA_ALERT_WEBHOOK_MAX_ATTEMPTS.
+  # -- The most sends of one alert before it is dropped.
+  # `CLOACINA_ALERT_WEBHOOK_MAX_ATTEMPTS`.
   maxAttempts: 8
-  # Public URL of this server, for example https://cloacina.example.com. Used
-  # for the absolute links in an alert; empty = the alert holds paths only.
-  # CLOACINA_PUBLIC_BASE_URL.
+  # -- Public URL of this server, for example `https://cloacina.example.com`.
+  # Used for the absolute links in an alert; empty: the alert holds paths
+  # only. `CLOACINA_PUBLIC_BASE_URL`.
   publicBaseUrl: ""
-  # Name and key of an existing Secret that holds the signing secret
-  # (CLOACINA_ALERT_WEBHOOK_SECRET). When name is set, each request carries
-  # the header X-Cloacina-Signature. The chart takes the secret only from a
-  # Secret, never as a plain value.
   secretRef:
+    # -- Name of an existing Secret that holds the signing secret
+    # (`CLOACINA_ALERT_WEBHOOK_SECRET`). When set, each request carries the
+    # header `X-Cloacina-Signature`. The chart takes the secret only from a
+    # Secret, never as a plain value.
     name: ""
+    # -- Key inside that Secret.
     key: secret
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Ingress
-# ---------------------------------------------------------------------------
+# ===========================================================================
 ingress:
+  # -- Provision an Ingress.
   enabled: false
+  # -- Ingress class name.
   className: ""
+  # -- Annotations of the Ingress.
   annotations: {}
+  # -- Hosts and paths of the Ingress.
   hosts:
     - host: cloacina.example.com
       paths:
         - path: /
           pathType: Prefix
+  # Example:
+  #   tls:
+  #     - secretName: cloacina-tls
+  #       hosts:
+  #         - cloacina.example.com
+  # -- TLS entries of the Ingress.
   tls: []
-  # - secretName: cloacina-tls
-  #   hosts:
-  #     - cloacina.example.com
 
-# ---------------------------------------------------------------------------
-# Probes — kubelet hits /health (liveness, startup) and /ready (readiness).
-# Server registers both at the root, not under /v1/.
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# Probes. The kubelet hits /health (liveness, startup) and /ready
+# (readiness). The server registers both at the root, not under /v1/.
+# Disable any probe with `--set <probe>=null`.
+# ===========================================================================
+# -- Liveness probe: HTTP `/health`.
 livenessProbe:
   httpGet:
     path: /health
@@ -627,6 +693,7 @@ livenessProbe:
   timeoutSeconds: 5
   failureThreshold: 5
 
+# -- Readiness probe: HTTP `/ready`.
 readinessProbe:
   httpGet:
     path: /ready
@@ -636,6 +703,8 @@ readinessProbe:
   timeoutSeconds: 3
   failureThreshold: 3
 
+# -- Startup probe: HTTP `/health`; gives the server up to 5 minutes
+# (60 × 5s) to come up, for a long database migration on first install.
 startupProbe:
   httpGet:
     path: /health
@@ -643,18 +712,20 @@ startupProbe:
   periodSeconds: 5
   failureThreshold: 60
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Pod / container security
-#
-# The image runs as uid/gid 10001 by default; reflect that here so any
-# admission controller (PodSecurity, Kyverno) is happy.
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# -- Pod security context. The image runs as uid/gid 10001 by default; this
+# reflects that, so any admission controller (PodSecurity, Kyverno) is happy.
 podSecurityContext:
   fsGroup: 10001
   runAsNonRoot: true
   runAsUser: 10001
   runAsGroup: 10001
 
+# -- Container security context: no privilege escalation, read-only root
+# filesystem (the writable paths `/home/cloacina` and `/tmp` are emptyDir
+# volumes), all capabilities dropped.
 securityContext:
   allowPrivilegeEscalation: false
   readOnlyRootFilesystem: true
@@ -662,45 +733,49 @@ securityContext:
     drop:
       - ALL
 
-# A small writable volume for /home/cloacina (cloacina-server writes
-# nothing critical there but readOnlyRootFilesystem still requires
-# emptyDirs for any tmp use).
+# -- Annotations of the server pods.
 podAnnotations: {}
+# -- Labels of the server pods.
 podLabels: {}
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Compiler (CLOACI-I-0111)
-#
-# The chart's own cloacina-compiler builds the packages of the `public`
-# schema, with the database URL the chart is given (the single-trust
-# install). It is rendered only when the fleet compilers are off
-# (`fleet.actuator` is not kubernetes, or `fleet.compiler.enabled` is false);
-# with them on, the server runs `public`'s compiler like every tenant's
-# (CLOACINA-T-1063).
-# ---------------------------------------------------------------------------
+# ===========================================================================
 compiler:
+  # -- The chart's own cloacina-compiler, which builds the packages of the
+  # `public` schema with the database URL the chart is given (the
+  # single-trust install). Rendered only when the fleet compilers are off
+  # (`fleet.actuator` is not kubernetes, or `fleet.compiler.enabled` is
+  # false); with them on, the server runs `public`'s compiler like every
+  # tenant's (CLOACINA-T-1063).
   enabled: false
+  # -- Compiler pod replicas.
   replicaCount: 1
   image:
-    # Defaults to the server repo with `-compiler` swapped in, tag = AppVersion.
+    # -- Compiler image. Empty: the server repository with `-compiler`
+    # swapped in.
     repository: ""
+    # -- Compiler image tag. Empty: the chart's appVersion.
     tag: ""
+  # -- Address the compiler listens on (`/health`, `/v1/status`).
   bind: "0.0.0.0:9000"
-  # Ingress to the bind port (/health, /v1/status) of the compiler pods
-  # (CLOACINA-T-1069), with server.networkPolicy.enabled: open only to the
-  # peers in this list, nobody by default. The kubelet probes come from the
-  # node and are not blocked.
   networkPolicy:
+    # -- NetworkPolicy peers allowed to reach the compiler's bind port
+    # (`/health`, `/v1/status`), with `server.networkPolicy.enabled`
+    # (CLOACINA-T-1069). Empty: nobody. The kubelet probes come from the node
+    # and are not blocked.
     from: []
+  # -- Milliseconds between polls of the build queue.
   pollIntervalMs: 1000
-  # Extra CLI args, e.g. ["--cargo-flags-replace=build", "--cargo-flags-replace=--lib"]
-  # (full override of the default cargo flag list, dropping --frozen/--offline
-  # for online in-cluster builds) or ["--tenant-schema", "acme"] for a
-  # per-tenant build-isolation compiler. `--cargo-flag=<flag>` APPENDS to the
+  # -- Extra CLI args. The default is a full override of the default cargo
+  # flag list (`--cargo-flags-replace`), dropping `--frozen`/`--offline` for
+  # online in-cluster builds. `["--tenant-schema", "acme"]` makes a
+  # per-tenant build-isolation compiler. `--cargo-flag=<flag>` appends to the
   # defaults instead.
   extraArgs:
     - "--cargo-flags-replace=build"
     - "--cargo-flags-replace=--lib"
+  # -- Extra environment variables of the compiler container.
   extraEnv: []
   # Python packages (CLOACINA-T-1073). A package that is published with a
   # requirements.lock and no vendor/ folder gets its dependencies from the
@@ -708,35 +783,36 @@ compiler:
   # and the compiler stores one set per platform. The compiler image must hold
   # uv. A package that ships vendor/ is used as it is.
   python:
-    # The platforms to vendor for, as <arch>-<os>. Empty: the compiler's
-    # default, the two platforms of the official agent image (aarch64-linux
-    # and x86_64-linux). A server or an agent on a platform that is not listed
-    # cannot load a package the compiler vendored.
+    # -- The platforms to vendor for, as `<arch>-<os>`. Empty: the compiler's
+    # default, the two platforms of the official agent image (`aarch64-linux`
+    # and `x86_64-linux`). A server or an agent on a platform that is not
+    # listed cannot load a package the compiler vendored.
     platforms: []
-    # The Python the wheels are for (major.minor). Empty: the compiler's
+    # -- The Python the wheels are for (major.minor). Empty: the compiler's
     # default, 3.11, the Python of the official server and agent images.
     version: ""
-    # The package index that wheels are downloaded from. Empty: PyPI. For a
+    # -- The package index that wheels are downloaded from. Empty: PyPI. For a
     # URL with a password, leave this empty and set
-    # CLOACINA_COMPILER_PYTHON_INDEX_URL from a Secret through
-    # compiler.extraEnv.
+    # `CLOACINA_COMPILER_PYTHON_INDEX_URL` from a Secret through
+    # `compiler.extraEnv`.
     indexUrl: ""
-    # A folder of wheel files in the compiler image: one more place to find
-    # wheels, next to the index. With offline=true it is the only source.
+    # -- A folder of wheel files in the compiler image: one more place to find
+    # wheels, next to the index. With `offline=true` it is the only source.
     wheelDir: ""
-    # No network for Python builds: every wheel must be in wheelDir (or, with
-    # no wheelDir, in the uv cache). A build that needs another wheel fails
-    # and names it.
+    # -- No network for Python builds: every wheel must be in `wheelDir` (or,
+    # with no `wheelDir`, in the uv cache). A build that needs another wheel
+    # fails and names it.
     offline: false
-    # The cache folder of uv. The root filesystem of the pod is read-only, so
-    # the default is on the /tmp emptyDir. For offline builds from a cache
-    # that is baked into the image, name that folder and make the image's
-    # folder writable by the compiler's user.
+    # -- The cache folder of uv. The root filesystem of the pod is read-only,
+    # so the default is on the `/tmp` emptyDir. For offline builds from a
+    # cache that is baked into the image, name that folder and make the
+    # image's folder writable by the compiler's user.
     uvCacheDir: /tmp/uv-cache
-  # emptyDir size limit for the shared cargo target cache, and for the cargo
-  # home (CARGO_HOME, the crates cargo fetches; CLOACINA-T-1249). Each is its
-  # own emptyDir, so the pod can use up to twice this.
+  # -- emptyDir size limit for the shared cargo target cache, and for the
+  # cargo home (`CARGO_HOME`, the crates cargo fetches; CLOACINA-T-1249). Each
+  # is its own emptyDir, so the pod can use up to twice this.
   buildCacheSize: 8Gi
+  # -- Requests and limits of the compiler container.
   resources:
     requests:
       cpu: 500m
@@ -744,7 +820,8 @@ compiler:
     limits:
       cpu: "2"
       memory: 4Gi
-  # Mirrors the server container hardening.
+  # -- Security context of the compiler container; mirrors the server
+  # container hardening.
   securityContext:
     allowPrivilegeEscalation: false
     readOnlyRootFilesystem: true
@@ -752,61 +829,63 @@ compiler:
       drop:
         - ALL
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # Metrics listener (CLOACINA-T-1025, CLOACINA-T-1032)
 #
 # /metrics has no authentication, and its labels hold tenant names, workflow
 # names and other names that tenants choose. The chart keeps it off the API
-# port: the server starts a second listener for /metrics on metrics.port (its
-# --metrics-bind), and the API port (8080) answers 404 for /metrics.
-#
-# With metrics.enabled=true the chart adds a container port `metrics` and a
-# ClusterIP Service "<fullname>-metrics", and the ServiceMonitor (when enabled)
-# scrapes that Service. With compiler.enabled=true the compiler pods get the
-# same: --metrics-bind on metrics.port, a container port `cmp-metrics`, a
-# ClusterIP Service "<fullname>-compiler-metrics" and a ServiceMonitor.
-#
-# metrics.enabled=false puts /metrics back on the API port (and on the
-# compiler's bind port), where every client that can reach the API can read
-# it. No metrics Service is rendered then.
-# ---------------------------------------------------------------------------
+# port: the server starts a second listener for /metrics on metrics.port
+# (its flag `--metrics-bind`), and the API port (8080) answers 404 for
+# /metrics.
+# ===========================================================================
 metrics:
+  # -- Serve `/metrics` on its own port (`--metrics-bind`), with a container
+  # port `metrics` and a ClusterIP Service `<fullname>-metrics` that the
+  # ServiceMonitor (when enabled) scrapes; the API port answers 404 for it.
+  # With `compiler.enabled=true` the compiler pods get the same: a container
+  # port `cmp-metrics`, a Service `<fullname>-compiler-metrics` and a
+  # ServiceMonitor. `false` puts `/metrics` back on the API port (and on the
+  # compiler's bind port), where every client that can reach the API can read
+  # it; no metrics Service is rendered then.
   enabled: true
+  # -- Port of the metrics listener.
   port: 9090
 
-  # The metrics port in the NetworkPolicy of the server pods (and of the
-  # compiler pods, when the compiler is enabled). Used with
-  # metrics.enabled=true. It needs a CNI that enforces NetworkPolicy; on a CNI
-  # that does not, it changes nothing.
-  #   - the metrics port is open only to the peers in `from`;
-  #   - the API port and the compiler's bind port follow
-  #     server.networkPolicy and compiler.networkPolicy;
-  #   - every other ingress to those pods is refused.
-  # enabled=false leaves the metrics port open to every source.
-  # `from` is a list of NetworkPolicy peers. The default, an empty list, admits
-  # nobody to the metrics port: name your Prometheus here. Example, for a
-  # Prometheus in the namespace `monitoring`:
-  #   from:
-  #     - namespaceSelector:
-  #         matchLabels:
-  #           kubernetes.io/metadata.name: monitoring
-  #       podSelector:
-  #         matchLabels:
-  #           app.kubernetes.io/name: prometheus
   networkPolicy:
+    # -- The metrics port in the NetworkPolicy of the server pods (and of the
+    # compiler pods, when the compiler is enabled), with
+    # `metrics.enabled=true`. It needs a CNI that enforces NetworkPolicy; on a
+    # CNI that does not, it changes nothing. The metrics port is open only to
+    # the peers in `from`; the API port and the compiler's bind port follow
+    # `server.networkPolicy` and `compiler.networkPolicy`; every other ingress
+    # to those pods is refused. `false` leaves the metrics port open to every
+    # source.
     enabled: true
+    # Example, for a Prometheus in the namespace `monitoring`:
+    #   from:
+    #     - namespaceSelector:
+    #         matchLabels:
+    #           kubernetes.io/metadata.name: monitoring
+    #       podSelector:
+    #         matchLabels:
+    #           app.kubernetes.io/name: prometheus
+    # -- NetworkPolicy peers allowed to reach the metrics port. The default,
+    # an empty list, admits nobody: name your Prometheus here.
     from: []
 
-# ---------------------------------------------------------------------------
+# ===========================================================================
 # ServiceMonitor (Prometheus operator)
-#
-# Scrapes /metrics on the metrics Service (and on the compiler's metrics
-# Service, when the compiler is enabled). With metrics.enabled=false it scrapes
-# the API Service. The Prometheus pods must be among the peers in
-# metrics.networkPolicy.from.
-# ---------------------------------------------------------------------------
+# ===========================================================================
 serviceMonitor:
+  # -- Emit a Prometheus operator `ServiceMonitor`. It scrapes `/metrics` on
+  # the metrics Service (and on the compiler's metrics Service, when the
+  # compiler is enabled); with `metrics.enabled=false` it scrapes the API
+  # Service. The Prometheus pods must be among the peers in
+  # `metrics.networkPolicy.from`.
   enabled: false
+  # -- Scrape interval.
   interval: 30s
+  # -- Scrape timeout.
   scrapeTimeout: 10s
+  # -- Extra labels of the ServiceMonitor.
   labels: {}
