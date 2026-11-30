@@ -91,7 +91,7 @@ cascade of unloads across packages would hide a configuration mistake.
 
 ## Restart is not unload
 
-On the server, the supervisor of the graph scheduler restarts a reactor that
+The supervisor of the graph scheduler restarts a reactor that
 crashed (see [Supervision](../architecture/#supervision)). A restart keeps the
 running entry (its subscribers, endpoint keys and accumulator handles) and
 replaces only the parts that failed. It does not go through unload and load.

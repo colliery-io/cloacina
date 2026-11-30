@@ -184,8 +184,10 @@ also move the reactor to `Degraded`.
 
 ### Supervision
 
-The server checks the graph scheduler every 5 seconds and restarts what has
-stopped:
+The graph scheduler checks its graphs every 5 seconds and restarts what has
+stopped. The loop starts when the scheduler is set on a `DefaultRunner`
+(`set_graph_scheduler`), so it runs on the server and in an embedded
+application with a runner; `shutdown_all` stops it.
 
 - An accumulator that panicked or exited is restarted in place. The reactor and
   the other accumulators go on.
@@ -196,7 +198,7 @@ stopped:
 A restart waits with an exponential backoff from 1 second up to 60 seconds.
 After 5 failures in a row the component is marked failed and not restarted.
 Sixty seconds of healthy running resets the count. Restarts are written to the
-DAL. The embedded wrapper and the runner do not run this check.
+DAL. The embedded wrapper (`EmbeddedGraph`) does not run this check.
 
 ### Operator commands
 
