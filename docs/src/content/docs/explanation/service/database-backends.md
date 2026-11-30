@@ -7,29 +7,13 @@ sidebar:
 
 Cloacina runs on PostgreSQL or SQLite. The database is the engine's only
 coordination point: task state, claims, schedules and contexts live there.
-
-## Chosen by the URL
-
-The backend is read from the connection URL when the program starts:
-
-```rust
-let runner = DefaultRunner::new("postgres://user:pass@localhost:5432/mydb").await?;
-let runner = DefaultRunner::new("sqlite://myapp.db").await?;
-let runner = DefaultRunner::new("sqlite://:memory:").await?; // tests
-```
-
-`postgres://` and `postgresql://` select PostgreSQL; `sqlite://`, a file path
-or `:memory:` select SQLite. The same binary and the same code serve both.
+The connection URL selects the backend when the program starts, and the
+same code serves both; the URL forms and settings are in
+[Configure a Database Connection URL](../../../how-to/embed/backend-selection/).
 
 The `cloacina` crate builds both backends by default (features `postgres`
-and `sqlite`). A build with one of them leaves out the other's driver:
-
-```toml
-cloacina = { version = "0.12", default-features = false, features = ["postgres", "macros"] }
-```
-
-In such a build a URL of the other backend panics when the database is
-opened. `cloacina-server` is built with PostgreSQL only by default.
+and `sqlite`). In a build with one of them, a URL of the other panics when
+the database is opened. `cloacina-server` is built with PostgreSQL only.
 
 ## What needs PostgreSQL
 
@@ -48,30 +32,13 @@ Why several runners need PostgreSQL: runners coordinate only through the
 database, with atomic claims and heartbeats (see
 [Horizontal Scaling](../horizontal-scaling/)). SQLite is a file on one host
 with one writer at a time, so it cannot be the shared point for processes on
-several hosts, and its single writer becomes the bottleneck first.
-
-## SQLite settings
-
-Cloacina sets SQLite up itself, on every connection
-(`crates/cloacina/src/database/connection/mod.rs`):
-
-- `PRAGMA journal_mode=WAL`: readers go on while a write runs.
-- `PRAGMA busy_timeout=30000`: a writer waits up to 30 seconds for the lock
-  instead of failing at once.
-- A pool of 4 connections. `:memory:` is backed by a temporary file, so
-  every connection of the pool sees the same database.
-
-Query parameters in a `sqlite://` URL are not read: Cloacina logs a warning
-and drops them. The path after `sqlite://` is the file name.
+several hosts, and its single writer becomes the bottleneck first. Its pool
+is fixed at 4 connections, with WAL and a 30-second busy timeout.
 
 ## Moving between backends
 
-Cloacina has no tool to move data from one backend to the other. Start the
-new backend empty, and move the data your application needs through your own
-code.
+Cloacina has no tool to move data from one backend to the other.
 
 ## See also
 
 - [Multi-Tenancy](../multi-tenancy/): schemas and per-tenant users.
-- [Workflow Performance and Design Trade-offs](../../embed/performance/): what the single SQLite writer means for throughput.
-- [DatabaseAdmin API Reference](../../../reference/database-admin/)
