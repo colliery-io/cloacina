@@ -143,7 +143,7 @@ Errors of task registration in the global registry.
 
 **Common causes:**
 
-- `DuplicateTaskId`: The same binary has two `#[task]` macros with the same `id`. Each task ID must be unique in the binary.
+- `DuplicateTaskId`: A task is registered twice under the same namespace (tenant, package, workflow and task ID). Two workflows may each have a task with the same `id`; inside one `#[workflow]` module a duplicate `id` is a compile error.
 
 ## WorkflowError
 

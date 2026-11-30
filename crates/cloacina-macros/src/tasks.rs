@@ -25,7 +25,7 @@ use syn::{
     parse::{Parse, ParseStream},
 };
 
-use crate::registry::{TaskInfo, get_registry};
+use crate::registry::{TaskInfo, with_registry};
 
 /// Attributes for the task macro that define task behavior and configuration
 ///
@@ -1239,41 +1239,18 @@ pub fn task(args: TokenStream, input: TokenStream) -> TokenStream {
         attrs
     };
 
-    // PHASE 1: Register task in compile-time registry and validate
-    // Use a timeout to avoid hanging if there are mutex issues
-    let file_path = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| "unknown".to_string());
+    // Record the task in the compile-time registry, where `#[workflow]` looks
+    // for a dependency outside its own module. A task ID is unique per
+    // workflow, and `#[workflow]` checks that in its module; there is no
+    // check across the crate here (CLOACINA-T-1208).
+    with_registry(|registry| {
+        registry.register_task(TaskInfo {
+            id: attrs.id.clone(),
+            dependencies: attrs.dependencies.clone(),
+        })
+    });
 
-    // Note: We no longer need to check if we're in a workflow package context
-    // since validation is deferred for all tasks
-
-    let task_info = TaskInfo {
-        id: attrs.id.clone(),
-        dependencies: attrs.dependencies.clone(),
-        file_path: file_path.clone(),
-    };
-
-    // PHASE 2: Register task and check for duplicate IDs
-    let registration_result = {
-        // Try to acquire the lock with a timeout approach
-        match get_registry().try_lock() {
-            Ok(mut registry) => {
-                // Register this task - duplicate ID detection happens here
-                registry.register_task(task_info)
-            }
-            Err(_) => {
-                // If we can't acquire the lock, skip registration to avoid hanging
-                // This can happen during parallel compilation
-                Ok(())
-            }
-        }
-    };
-
-    // Emit compile error if registration failed (e.g., duplicate task ID)
-    if let Err(e) = registration_result {
-        return e.to_compile_error().into();
-    }
-
-    // PHASE 3: Generate the task implementation
+    // Generate the task implementation
     generate_task_impl(attrs, input_fn).into()
 }
 
