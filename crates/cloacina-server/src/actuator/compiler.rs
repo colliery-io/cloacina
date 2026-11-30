@@ -3266,27 +3266,53 @@ mod tests {
         assert!(s.python.offline);
     }
 
-    /// CLOACINA-T-1117: the compiler image of the repository holds `uv` and a
-    /// Python interpreter, which the compiler needs to vendor.
+    /// CLOACINA-T-1117: the compiler images of the repository hold `uv` and a
+    /// Python interpreter, which the compiler needs to vendor. CLOACINA-T-1188:
+    /// both images, the one the release publishes
+    /// (`deploy/docker/compiler.Dockerfile`) and the dev and e2e one
+    /// (`docker/Dockerfile.compiler`), with one uv version.
     #[test]
     fn the_compiler_image_holds_uv_and_python() {
-        let dockerfile = include_str!("../../../../docker/Dockerfile.compiler");
-        let lines: Vec<&str> = dockerfile.lines().map(str::trim).collect();
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.starts_with("COPY --from=uv /uv /usr/local/bin/uv")),
-            "docker/Dockerfile.compiler does not copy uv"
-        );
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.starts_with("FROM ghcr.io/astral-sh/uv:")),
-            "docker/Dockerfile.compiler has no uv stage"
-        );
-        assert!(
-            lines.contains(&"python3 \\"),
-            "docker/Dockerfile.compiler does not install python3"
+        let images = [
+            (
+                "deploy/docker/compiler.Dockerfile",
+                include_str!("../../../../deploy/docker/compiler.Dockerfile"),
+            ),
+            (
+                "docker/Dockerfile.compiler",
+                include_str!("../../../../docker/Dockerfile.compiler"),
+            ),
+        ];
+        let mut uv_versions = Vec::new();
+        for (path, dockerfile) in images {
+            let lines: Vec<&str> = dockerfile.lines().map(str::trim).collect();
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.starts_with("COPY --from=uv /uv /usr/local/bin/uv")),
+                "{path} does not copy uv"
+            );
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.starts_with("FROM ghcr.io/astral-sh/uv:")),
+                "{path} has no uv stage"
+            );
+            assert!(
+                lines.contains(&"python3 \\"),
+                "{path} does not install python3"
+            );
+            uv_versions.push(
+                lines
+                    .iter()
+                    .find_map(|l| l.strip_prefix("ARG UV_VERSION="))
+                    .unwrap_or_else(|| panic!("{path} has no ARG UV_VERSION"))
+                    .to_string(),
+            );
+        }
+        assert_eq!(
+            uv_versions[0], uv_versions[1],
+            "the two compiler images have one uv version"
         );
     }
 

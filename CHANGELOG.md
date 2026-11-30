@@ -546,6 +546,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the old version. Now the pin is written with the task rows, from the
   loaded version whose workflow made them. Executions with no pin (started
   before the upgrade) are still pinned at their first dispatch.
+- **The release compiler image has `uv`, and the chart's compiler writes to
+  its volumes** (CLOACINA-T-1188). `ghcr.io/colliery-io/cloacina-compiler`
+  now copies `uv` (0.9.21, as `docker/Dockerfile.compiler`), so a Python
+  package with a lock file and no `vendor/` builds. The chart's compiler pod
+  sets `CLOACINA_HOME=/home/cloacina/.cloacina` on its home volume (the image's
+  `/var/lib/cloacina` is on the read-only root filesystem) and passes
+  `--cargo-target-dir /workspace/target`, the volume of
+  `compiler.buildCacheSize`. The chart sets `--cargo-target-dir`: remove it
+  from `compiler.extraArgs`.
 - **A package version superseded before it was built ends `skipped`**
   (CLOACINA-T-1173). Before, it stayed `pending` for ever: the compiler does
   not build a superseded row. Now a newer publish or an activation sets a

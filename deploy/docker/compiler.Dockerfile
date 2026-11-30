@@ -14,6 +14,12 @@
 # Run:    docker run -e DATABASE_URL=postgres://... cloacina-compiler
 
 ARG RUST_VERSION=1.99.0
+# CLOACINA-T-1188: the compiler vendors the dependencies of a Python package
+# with uv (CLOACINA-T-1073). The same version as docker/Dockerfile.compiler;
+# a test of cloacina-server checks that the two agree.
+ARG UV_VERSION=0.9.21
+
+FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 
 # ---------------------------------------------------------------------------
 # Stage 1: Build
@@ -61,6 +67,10 @@ RUN apt-get update \
         python3 \
         python3-dev \
     && rm -rf /var/lib/apt/lists/*
+
+# uv installs the wheels that a Python package's lock file names. It needs
+# the python3 above and runs no code of a wheel.
+COPY --from=uv /uv /usr/local/bin/uv
 
 # CLOACI-T-0836: constructor providers are built to WASM components at package
 # build time (`cargo build --target wasm32-wasip2`).
