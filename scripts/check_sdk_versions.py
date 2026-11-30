@@ -16,8 +16,9 @@
 """SDK version lockstep check (CLOACI-I-0113 / REQ-008).
 
 SDK vX.Y.Z is built, tested, and published against server vX.Y.Z — no
-independent SDK cadence. This asserts every SDK package version (and the
-committed OpenAPI document) matches the workspace version. Run by
+independent SDK cadence. This asserts every SDK package version, the UI
+packages and the UI crate (`ui/Cargo.toml`), and the committed OpenAPI
+document match the workspace version. Run by
 `angreal test sdk-contract` and the release verify-version job.
 """
 
@@ -60,7 +61,14 @@ def main() -> int:
         if pkg.get("version") != expected:
             failures.append(f"{rel}: {pkg.get('version', 'missing')}")
 
-    py = (ROOT / "clients/python/pyproject.toml").read_text()
+    # The Leptos UI crate is outside the workspace, so it has its own
+    # `[package] version` (CLOACINA-T-1244).
+    ui_crate = (ROOT / "ui/Cargo.toml").read_text()
+    m = re.search(r'^\[package\][^\[]*?^version\s*=\s*"([^"]+)"', ui_crate, re.MULTILINE | re.DOTALL)
+    if not m or m.group(1) != expected:
+        failures.append(f"ui/Cargo.toml: {m.group(1) if m else 'missing'}")
+
+    py =(ROOT / "clients/python/pyproject.toml").read_text()
     m = re.search(r'^version\s*=\s*"([^"]+)"', py, re.MULTILINE)
     if not m or m.group(1) != expected:
         failures.append(
