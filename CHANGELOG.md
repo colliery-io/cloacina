@@ -439,6 +439,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ValidationError::UnknownTriggerRuleTask`, so the workflow does not build and
   its package does not load. Before, the task the rule gates waited for ever.
   Code that matches on `ValidationError` exhaustively needs an arm for it.
+- **`ReactorRegistration` and `ReactorPackageMetadata` have a new field
+  `criteria_accumulators`** (CLOACINA-T-1189): the accumulators the reactor's
+  criteria read, empty for all. Code that builds either struct needs it. The
+  field rides plugin interface version 8, at the end of
+  `ReactorPackageMetadata`.
 
 ### Added
 
@@ -655,6 +660,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same workflow, and a full name of the same package and workflow as that task
   in the tenant the workflow runs in. This holds for `task_success`,
   `task_failed` and `task_skipped`, and for executions already waiting.
+- **`#[reactor(criteria = when_all(a))]` reads only `a`** (CLOACINA-T-1189).
+  Before, the macro checked the list and dropped it, so the reactor waited for
+  every accumulator. Now the registration keeps the list, in an embedded and
+  in a packaged build, and the reactor's criteria read only the accumulators
+  it names. A new value of another accumulator updates the cache and does not
+  fire.
 
 ### Upgrade notes
 

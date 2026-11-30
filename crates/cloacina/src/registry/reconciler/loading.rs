@@ -3274,6 +3274,7 @@ mod tests {
                 accumulator_names: vec!["src_a".to_string(), "src_b".to_string()],
                 accumulator_specs: vec![],
                 reaction_mode: cloacina_computation_graph::ReactionMode::WhenAny,
+                criteria_accumulators: vec![],
                 constructor: None,
             }
         });
@@ -3305,6 +3306,7 @@ mod tests {
                 accumulator_names: vec!["x".to_string()],
                 accumulator_specs: vec![],
                 reaction_mode: cloacina_computation_graph::ReactionMode::WhenAny,
+                criteria_accumulators: vec![],
                 constructor: None,
             }
         });
@@ -3330,6 +3332,7 @@ mod tests {
                 accumulator_names: vec!["topic_a".to_string()],
                 accumulator_specs: vec![],
                 reaction_mode: cloacina_computation_graph::ReactionMode::WhenAll,
+                criteria_accumulators: vec![],
                 constructor: None,
             }
         });
@@ -3379,6 +3382,7 @@ mod tests {
                     },
                 ],
                 reaction_mode: cloacina_computation_graph::ReactionMode::WhenAny,
+                criteria_accumulators: vec![],
                 constructor: None,
             }
         });
@@ -3963,6 +3967,7 @@ mod tests {
                 package_name: "self-publisher".to_string(),
                 reaction_mode: "when_any".to_string(),
                 accumulators: vec![],
+                criteria_accumulators: vec![],
             }],
             graph: Some(GraphPackageMetadata {
                 graph_name: "self_graph".to_string(),
@@ -4205,6 +4210,7 @@ mod tests {
                 accumulator_names: vec!["alpha".to_string()],
                 accumulator_specs: vec![],
                 reaction_mode: cloacina_computation_graph::ReactionMode::WhenAny,
+                criteria_accumulators: vec![],
                 constructor: None,
             }
         });
@@ -4679,6 +4685,7 @@ mod tests {
                 package_name: "own-rx".to_string(),
                 reaction_mode: "when_any".to_string(),
                 accumulators: vec![accumulator.clone()],
+                criteria_accumulators: vec![],
             }],
             graph: Some(GraphPackageMetadata {
                 graph_name: "own_graph".to_string(),

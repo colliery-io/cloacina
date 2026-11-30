@@ -2593,6 +2593,7 @@ async fn test_cloaci_t_0538_split_form_scheduler_end_to_end() {
         accumulator_names: vec!["alpha".to_string()],
         accumulator_specs: vec![],
         reaction_mode: ComputationReactionMode::WhenAny,
+        criteria_accumulators: vec![],
         constructor: None,
     };
 
@@ -2689,6 +2690,7 @@ async fn test_cloaci_t_0538_split_missing_accumulator_fails() {
         accumulator_names: vec!["alpha".to_string()],
         accumulator_specs: vec![],
         reaction_mode: ComputationReactionMode::WhenAny,
+        criteria_accumulators: vec![],
         constructor: None,
     };
 
@@ -2754,6 +2756,7 @@ async fn test_cloaci_t_0544_two_graphs_share_one_reactor_via_split_form() {
         accumulator_names: vec!["alpha".to_string()],
         accumulator_specs: vec![],
         reaction_mode: ComputationReactionMode::WhenAny,
+        criteria_accumulators: vec![],
         constructor: None,
     };
 
@@ -2863,6 +2866,7 @@ async fn test_cloaci_t_0544_contract_mismatch_rejected() {
         accumulator_names: vec!["alpha".to_string()],
         accumulator_specs: vec![],
         reaction_mode: ComputationReactionMode::WhenAny,
+        criteria_accumulators: vec![],
         constructor: None,
     };
     scheduler
@@ -2885,6 +2889,7 @@ async fn test_cloaci_t_0544_contract_mismatch_rejected() {
         accumulator_names: vec!["alpha".to_string()],
         accumulator_specs: vec![],
         reaction_mode: ComputationReactionMode::WhenAll,
+        criteria_accumulators: vec![],
         constructor: None,
     };
     let err = scheduler
@@ -2981,6 +2986,7 @@ async fn test_cloaci_t_0544_dispatch_is_concurrent() {
         accumulator_names: vec!["alpha".to_string()],
         accumulator_specs: vec![],
         reaction_mode: ComputationReactionMode::WhenAny,
+        criteria_accumulators: vec![],
         constructor: None,
     };
     let accs = || {
@@ -3232,6 +3238,7 @@ async fn test_cloaci_t_0544_unbind_keeps_reactor_running() {
         accumulator_names: vec!["alpha".to_string()],
         accumulator_specs: vec![],
         reaction_mode: ComputationReactionMode::WhenAny,
+        criteria_accumulators: vec![],
         constructor: None,
     };
     let accs = || {
@@ -3315,6 +3322,7 @@ async fn test_cloaci_t_0544_unload_reactor_rejects_with_subscribers() {
         accumulator_names: vec!["alpha".to_string()],
         accumulator_specs: vec![],
         reaction_mode: ComputationReactionMode::WhenAny,
+        criteria_accumulators: vec![],
         constructor: None,
     };
     let accs = || {
@@ -3382,6 +3390,7 @@ async fn test_cloaci_t_0538_runtime_reactor_registry_shape() {
             accumulator_names: vec!["alpha".to_string()],
             accumulator_specs: vec![],
             reaction_mode: cloacina::ComputationReactionMode::WhenAny,
+            criteria_accumulators: vec![],
             constructor: None,
         }
     });
@@ -3773,6 +3782,113 @@ async fn test_cloaci_t_0921_same_tenant_duplicate_accumulator_rejected() {
 
     scheduler
         .unload_reactor("t0921_first_rx", TenantScope::tenant("acme"))
+        .await
+        .unwrap();
+}
+
+// CLOACINA-T-1189: `criteria = when_all(t1189_alpha)` on a reactor of two
+// accumulators fires when `t1189_alpha` is new, and not on `t1189_beta`.
+#[cloacina_macros::reactor(
+    name = "t1189_subset_reactor",
+    accumulators = [t1189_alpha, t1189_beta],
+    criteria = when_all(t1189_alpha),
+)]
+pub struct T1189SubsetReactor;
+
+#[tokio::test]
+async fn test_t1189_when_all_of_one_accumulator_fires_on_that_accumulator() {
+    use cloacina::computation_graph::packaging_bridge::dispatch_runtime_reactors_into_scheduler;
+    use cloacina::computation_graph::registry::{EndpointRegistry, EndpointScope};
+    use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
+    use cloacina::tenant_scope::TenantScope;
+    use cloacina_computation_graph::CompiledGraphFn;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    // The registration the macro emitted, alone in a runtime.
+    let registration = cloacina::Runtime::new()
+        .get_reactor("t1189_subset_reactor")
+        .expect("the #[reactor] macro registers the reactor");
+    let runtime = cloacina::Runtime::empty();
+    runtime.register_reactor("t1189_subset_reactor".to_string(), move || {
+        registration.clone()
+    });
+
+    let registry = EndpointRegistry::new();
+    let scheduler = ComputationGraphScheduler::new(registry.clone());
+    dispatch_runtime_reactors_into_scheduler(&runtime, &scheduler, &[], None)
+        .await
+        .expect("the reactor loads");
+
+    let fires = Arc::new(AtomicU32::new(0));
+    let fires_inner = fires.clone();
+    let graph_fn: CompiledGraphFn = Arc::new(move |_cache: InputCache| {
+        let fc = fires_inner.clone();
+        Box::pin(async move {
+            fc.fetch_add(1, Ordering::SeqCst);
+            GraphResult::completed(vec![])
+        })
+    });
+    scheduler
+        .bind_graph_to_reactor(
+            "t1189_graph".to_string(),
+            "t1189_subset_reactor".to_string(),
+            TenantScope::untenanted(),
+            graph_fn,
+        )
+        .await
+        .unwrap();
+
+    let send = |name: &'static str| {
+        let registry = registry.clone();
+        async move {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let sent = registry
+                    .send_to_accumulator(
+                        name,
+                        EndpointScope::untenanted(),
+                        serde_json::to_vec(&AlphaData { value: 1.0 }).unwrap(),
+                    )
+                    .await;
+                if sent.is_ok() || std::time::Instant::now() > deadline {
+                    return sent;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
+    };
+    let wait_for = |want: u32| {
+        let fires = fires.clone();
+        async move {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while std::time::Instant::now() < deadline && fires.load(Ordering::SeqCst) < want {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            fires.load(Ordering::SeqCst)
+        }
+    };
+
+    send("t1189_alpha").await.unwrap();
+    assert_eq!(
+        wait_for(1).await,
+        1,
+        "when_all(t1189_alpha) fires once t1189_alpha has a new value"
+    );
+
+    send("t1189_beta").await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(
+        fires.load(Ordering::SeqCst),
+        1,
+        "t1189_beta is not in the criteria: a new value of it alone does not fire"
+    );
+
+    scheduler
+        .unbind_graph_from_reactor("t1189_graph", TenantScope::untenanted())
+        .await
+        .unwrap();
+    scheduler
+        .unload_reactor("t1189_subset_reactor", TenantScope::untenanted())
         .await
         .unwrap();
 }

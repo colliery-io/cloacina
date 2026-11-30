@@ -109,12 +109,16 @@ pub enum InputStrategy {
 #[derive(Debug, Clone)]
 pub struct DirtyFlags {
     pub(crate) flags: HashMap<SourceName, bool>,
+    /// Seeded with a source list: only those sources are tracked
+    /// (CLOACINA-T-1189).
+    tracked: bool,
 }
 
 impl DirtyFlags {
     pub fn new() -> Self {
         Self {
             flags: HashMap::new(),
+            tracked: false,
         }
     }
 
@@ -122,15 +126,23 @@ impl DirtyFlags {
     ///
     /// Required for `WhenAll` — ensures `all_set()` returns false until
     /// every expected source has emitted, not just the sources seen so far.
+    /// CLOACINA-T-1189: only these sources are tracked; `set` ignores another
+    /// source, so a source the criteria do not name never decides a fire.
     pub fn with_sources(sources: &[SourceName]) -> Self {
         let mut flags = HashMap::new();
         for source in sources {
             flags.insert(source.clone(), false);
         }
-        Self { flags }
+        Self {
+            flags,
+            tracked: true,
+        }
     }
 
     pub fn set(&mut self, source: SourceName, dirty: bool) {
+        if self.tracked && !self.flags.contains_key(&source) {
+            return;
+        }
         self.flags.insert(source, dirty);
     }
 
@@ -450,6 +462,9 @@ pub struct Reactor {
     paused: Arc<AtomicBool>,
     /// Expected source names (used to seed DirtyFlags for WhenAll).
     expected_sources: Vec<SourceName>,
+    /// The sources the criteria read (CLOACINA-T-1189). Empty: every
+    /// expected source.
+    criteria_sources: Vec<SourceName>,
     /// Graph name (for DAL persistence keying).
     graph_name: String,
     /// DAL handle for cache persistence. None in embedded mode.
@@ -499,6 +514,7 @@ impl Reactor {
             cache: Arc::new(RwLock::new(InputCache::new())),
             paused: Arc::new(AtomicBool::new(false)),
             expected_sources: Vec::new(),
+            criteria_sources: Vec::new(),
             graph_name: String::new(),
             dal: None,
             tenant_id: None,
@@ -569,6 +585,16 @@ impl Reactor {
     /// before firing, not just the sources seen so far.
     pub fn with_expected_sources(mut self, sources: Vec<SourceName>) -> Self {
         self.expected_sources = sources;
+        self
+    }
+
+    /// Set the sources the criteria read (CLOACINA-T-1189).
+    ///
+    /// `WhenAll` fires when each of them has a new value and `WhenAny` when
+    /// one of them has; a new value of another source updates the cache and
+    /// does not fire. Empty (the default): every expected source.
+    pub fn with_criteria_sources(mut self, sources: Vec<SourceName>) -> Self {
+        self.criteria_sources = sources;
         self
     }
 
@@ -673,17 +699,23 @@ impl Reactor {
         }
 
         let dirty = {
-            let mut flags = if self.expected_sources.is_empty() {
+            // CLOACINA-T-1189: the flags track the sources the criteria read.
+            let tracked_sources = if self.criteria_sources.is_empty() {
+                &self.expected_sources
+            } else {
+                &self.criteria_sources
+            };
+            let mut flags = if tracked_sources.is_empty() {
                 DirtyFlags::new()
             } else {
-                DirtyFlags::with_sources(&self.expected_sources)
+                DirtyFlags::with_sources(tracked_sources)
             };
             if let Some(restored) = restored_dirty {
                 // Overlay restored flags. When an expected-source list exists,
                 // only overlay sources still expected — a stale flag for a
                 // de-scoped source must not poison `all_set()`.
                 for (source, set) in restored {
-                    if self.expected_sources.is_empty() || flags.flags.contains_key(&source) {
+                    if tracked_sources.is_empty() || flags.flags.contains_key(&source) {
                         flags.set(source, set);
                     }
                 }
@@ -1376,6 +1408,16 @@ mod tests {
         let flags = DirtyFlags::new();
         // Empty flags: all_set should be false (no sources registered)
         assert!(!flags.all_set());
+    }
+
+    /// CLOACINA-T-1189: seeded flags track only their sources.
+    #[test]
+    fn test_dirty_flags_seeded_ignore_other_sources() {
+        let mut flags = DirtyFlags::with_sources(&[SourceName::new("alpha")]);
+        flags.set(SourceName::new("beta"), true);
+        assert!(!flags.any_set(), "beta is not tracked");
+        flags.set(SourceName::new("alpha"), true);
+        assert!(flags.all_set());
     }
 
     #[tokio::test]

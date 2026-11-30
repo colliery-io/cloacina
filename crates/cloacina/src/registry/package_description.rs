@@ -643,6 +643,7 @@ pub fn python_load_view(
             package_name: package_name.to_string(),
             reaction_mode,
             accumulators,
+            criteria_accumulators: reg.criteria_accumulators.clone(),
         });
     }
 
