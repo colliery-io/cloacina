@@ -894,7 +894,11 @@ what, when, in which tenant.
 same body and roles. A platform admin key or an `admin` key of the tenant
 can call it. Without `--tenant`, `key create` calls the **global**
 `/v1/auth/keys` route. Only platform admin keys can use it, and it makes a
-key of `public`. `key list` and `key revoke` always use the global route.
+key of `public`. With `--tenant <TENANT>`, `key list` calls
+`GET /v1/tenants/<tenant>/keys` and `key revoke <ID>` calls
+`DELETE /v1/tenants/<tenant>/keys/<id>`: an `admin` key of the tenant or a
+platform admin key can call them. Without `--tenant`, they use the global
+routes, which only platform admin keys can use.
 
 ## `trigger`
 

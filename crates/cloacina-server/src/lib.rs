@@ -3458,6 +3458,9 @@ mod tests {
     /// caller's tenant (CLOACINA-T-1247).
     mod surface_tenant;
 
+    /// A tenant admin lists and revokes the keys of its tenant (CLOACINA-T-1199).
+    mod tenant_key_self_service;
+
     /// The database of these tests. `CLOACINA_SERVER_TEST_DATABASE_URL` at
     /// build time points them at another database, for example a scratch
     /// database made for one run.

@@ -84,6 +84,18 @@ mod tests {
     /// A server that answers one request with a created key and gives back
     /// the request line and body.
     fn one_request_server() -> (String, std::thread::JoinHandle<(String, String)>) {
+        one_request_server_answering(
+            "201 Created",
+            r#"{"id":"00000000-0000-0000-0000-000000000001","key":"clk_test","name":"acme-ci","permissions":"write"}"#,
+        )
+    }
+
+    /// A server that answers one request with `status` and the JSON
+    /// `answer`, and gives back the request line and body.
+    fn one_request_server_answering(
+        status: &'static str,
+        answer: &'static str,
+    ) -> (String, std::thread::JoinHandle<(String, String)>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let handle = std::thread::spawn(move || {
@@ -106,11 +118,10 @@ mod tests {
             }
             let mut body = vec![0u8; length];
             reader.read_exact(&mut body).unwrap();
-            let answer = r#"{"id":"00000000-0000-0000-0000-000000000001","key":"clk_test","name":"acme-ci","permissions":"write"}"#;
             let mut stream = stream;
             write!(
                 stream,
-                "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 answer.len(),
                 answer
             )
@@ -257,5 +268,48 @@ mod tests {
             body,
             serde_json::json!({ "name": "ci-bot", "role": "read" })
         );
+    }
+
+    /// The request line of `args` run against a server that answers `status`
+    /// and `answer`.
+    async fn request_line_of(
+        args: &[&str],
+        tenant: Option<&str>,
+        status: &'static str,
+        answer: &'static str,
+    ) -> String {
+        let (url, server) = one_request_server_answering(status, answer);
+        let cli = Cli::try_parse_from(args).unwrap();
+        cli.key.run(&globals(&url, tenant)).await.unwrap();
+        server.join().unwrap().0
+    }
+
+    const EMPTY_LIST: &str = r#"{"items":[],"total":0}"#;
+    const REVOKED: &str = r#"{"status":"revoked"}"#;
+
+    /// CLOACINA-T-1199: with `--tenant`, `key list` and `key revoke` use the
+    /// tenant's key routes, which a tenant admin may call.
+    #[tokio::test]
+    async fn key_list_and_revoke_with_tenant_use_the_tenant_routes() {
+        let line = request_line_of(&["key", "list"], Some("acme"), "200 OK", EMPTY_LIST).await;
+        assert_eq!(line, "GET /v1/tenants/acme/keys HTTP/1.1");
+        let line = request_line_of(
+            &["key", "revoke", "k1", "--force"],
+            Some("acme"),
+            "200 OK",
+            REVOKED,
+        )
+        .await;
+        assert_eq!(line, "DELETE /v1/tenants/acme/keys/k1 HTTP/1.1");
+    }
+
+    /// Without `--tenant`, `key list` and `key revoke` are as before.
+    #[tokio::test]
+    async fn key_list_and_revoke_without_tenant_use_the_global_routes() {
+        let line = request_line_of(&["key", "list"], None, "200 OK", EMPTY_LIST).await;
+        assert_eq!(line, "GET /v1/auth/keys HTTP/1.1");
+        let line =
+            request_line_of(&["key", "revoke", "k1", "--force"], None, "200 OK", REVOKED).await;
+        assert_eq!(line, "DELETE /v1/auth/keys/k1 HTTP/1.1");
     }
 }

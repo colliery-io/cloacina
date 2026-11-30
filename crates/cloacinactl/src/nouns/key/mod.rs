@@ -77,7 +77,13 @@ enum KeyVerb {
         #[arg(long, conflicts_with = "max_priority")]
         clear: bool,
     },
+    /// List API keys. With `--tenant <name>`, the keys of that tenant
+    /// (`GET /v1/tenants/{name}/keys`); without it, every key
+    /// (`GET /v1/auth/keys`, a platform admin route).
     List,
+    /// Revoke an API key. With `--tenant <name>`, a key of that tenant
+    /// (`DELETE /v1/tenants/{name}/keys/{id}`); without it,
+    /// `DELETE /v1/auth/keys/{id}`, a platform admin route.
     Revoke {
         id: String,
         #[arg(long)]
@@ -103,6 +109,15 @@ impl KeyVerb {
         } else {
             serde_json::json!({ "name": name, "role": KeyVerb::role_str(role) })
         }
+    }
+}
+
+/// The key routes of `key list` and `key revoke`: the tenant's routes with
+/// `--tenant <name>`, else the platform routes (CLOACINA-T-1199).
+fn keys_path(tenant: Option<&str>) -> String {
+    match tenant {
+        Some(tenant) => tenant_key::tenant_keys_path(tenant),
+        None => "/v1/auth/keys".to_string(),
     }
 }
 
@@ -210,7 +225,10 @@ impl KeyCmd {
                 }
             }
             KeyVerb::List => {
-                let body: serde_json::Value = client.get("/v1/auth/keys").await?;
+                // CLOACINA-T-1199: `--tenant <name>` lists the keys of that
+                // tenant, a route a tenant admin may call.
+                let path = keys_path(tenant.as_deref());
+                let body: serde_json::Value = client.get(&path).await?;
                 // T-0594 unified `{items,total}` envelope — render::list reads
                 // `items` (the old `.get("keys").unwrap_or(body)` swallow is gone).
                 render::list(&body, output)
@@ -219,7 +237,9 @@ impl KeyCmd {
                 if !force {
                     crate::shared::client::confirm_destructive(&format!("revoke key {id}"))?;
                 }
-                client.delete(&format!("/v1/auth/keys/{id}")).await?;
+                client
+                    .delete(&format!("{}/{id}", keys_path(tenant.as_deref())))
+                    .await?;
                 println!("revoked {id}");
                 Ok(())
             }
