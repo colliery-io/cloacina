@@ -164,7 +164,7 @@ RUST_LOG=cloacina=debug,info cloacinactl daemon start
 cloacinactl daemon start --verbose
 ```
 
-If `RUST_LOG` is not set, the log level is `info`. `--verbose` sets the level to `debug` and ignores `RUST_LOG`.
+If `RUST_LOG` is not set, the log level is `daemon.log_level` of `config.toml` (default `info`). `--verbose` sets the level to `debug` and ignores `RUST_LOG` and `daemon.log_level`.
 
 ### Read the Log File
 
