@@ -134,8 +134,8 @@ cloacinactl daemon start [--watch-dir <DIR>]... [--poll-interval <MS>]
 **Behavior:**
 
 1. The daemon makes `~/.cloacina/packages/` and `~/.cloacina/logs/` if they do not exist.
-2. It reads `~/.cloacina/config.toml`, if the file exists.
-3. It logs to stderr (text) and to `~/.cloacina/logs/cloacina.<date>.log` (JSON, a new file each day). The log level is `debug` with `-v`/`--verbose`, else `RUST_LOG`, else `daemon.log_level`.
+2. It logs to stderr (text) and to `~/.cloacina/logs/cloacina.<date>.log` (JSON, a new file each day).
+3. It reads `~/.cloacina/config.toml`, if the file exists, and sets the log level: `debug` with `-v`/`--verbose`, else `RUST_LOG`, else `daemon.log_level`.
 4. It opens or makes `~/.cloacina/cloacina.db` (SQLite, WAL mode).
 5. It merges the watch folders (default, flags, config).
 6. It starts a `DefaultRunner` (cron and trigger schedulers, intervals from the flags and the config).

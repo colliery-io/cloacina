@@ -179,7 +179,7 @@ pub async fn run(
     verbose: bool,
     log_retention_days: u64,
 ) -> Result<()> {
-    // 1. Initialize home directory
+    // 1. Initialize home directory and logging
     std::fs::create_dir_all(&home)
         .with_context(|| format!("Failed to create daemon home: {}", home.display()))?;
 
@@ -187,23 +187,15 @@ pub async fn run(
     std::fs::create_dir_all(&logs_dir)
         .with_context(|| format!("Failed to create logs dir: {}", logs_dir.display()))?;
 
-    let packages_dir = home.join("packages");
-    std::fs::create_dir_all(&packages_dir)
-        .with_context(|| format!("Failed to create packages dir: {}", packages_dir.display()))?;
-
-    // 2. Load config file (if exists) — needed for runner and watcher settings
-    let config_path = home.join("config.toml");
-    let config = CloacinaConfig::load(&config_path);
-    let daemon_cfg = &config.daemon;
-
-    // CLOACINA-T-1204: logging starts after the config, so that
-    // `daemon.log_level` applies. `--verbose`, then `RUST_LOG`, win over it.
-    let filter = log_filter(
+    // Set up dual logging: JSON to file + human-readable to stderr.
+    // CLOACINA-T-1204: the filter is replaced once config.toml is read, so
+    // that `daemon.log_level` applies.
+    let rust_log = std::env::var("RUST_LOG").ok();
+    let (filter, filter_handle) = tracing_subscriber::reload::Layer::new(log_filter(
         verbose,
-        std::env::var("RUST_LOG").ok().as_deref(),
-        daemon_cfg,
-    )?;
-    let poll_interval_ms = resolve_poll_interval_ms(poll_interval_flag, daemon_cfg);
+        rust_log.as_deref(),
+        &DaemonSection::default(),
+    )?);
 
     // Daily-rotated file appender with optional retention via
     // `max_log_files`. `log_retention_days == 0` disables pruning per
@@ -231,6 +223,22 @@ pub async fn run(
 
     info!("Daemon home: {}", home.display());
     info!("Logging to: {}", logs_dir.display());
+
+    let packages_dir = home.join("packages");
+    std::fs::create_dir_all(&packages_dir)
+        .with_context(|| format!("Failed to create packages dir: {}", packages_dir.display()))?;
+
+    // 2. Load config file (if exists) — needed for runner and watcher settings
+    let config_path = home.join("config.toml");
+    let config = CloacinaConfig::load(&config_path);
+    let daemon_cfg = &config.daemon;
+
+    // CLOACINA-T-1204: the `[daemon]` keys of config.toml apply; the flags
+    // and `RUST_LOG` win over them.
+    filter_handle
+        .reload(log_filter(verbose, rust_log.as_deref(), daemon_cfg)?)
+        .context("Failed to set the log level")?;
+    let poll_interval_ms = resolve_poll_interval_ms(poll_interval_flag, daemon_cfg);
 
     // Collect all watch directories (default + CLI + config)
     let all_watch_dirs =
