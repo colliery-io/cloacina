@@ -516,6 +516,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rule (the server's target) until it is built again. The poll dispatcher
   also stamps a per-target build with the agent's target.
 
+- **The `x-build-target-triple` header of `GET /v1/agent/artifact/{digest}`
+  names the build's target** (CLOACINA-T-1254). It named the server's own
+  target. Now it is the target the metadata document records for the
+  primary build (the server's target for a build that records none), or the
+  target of a per-target build. A package with no library gets no header.
+  The agent does not read the header.
+
 - **A package version superseded before it was built ends `skipped`**
   (CLOACINA-T-1173). Before, it stayed `pending` for ever: the compiler does
   not build a superseded row. Now a newer publish or an activation sets a
