@@ -276,7 +276,7 @@ The macro generates these items:
 4. On the struct: `new()`, `with_dependencies()`, and the static methods `dependency_task_ids()` and `code_fingerprint()`.
 5. On the struct: the methods `create_retry_policy(&self)` and `trigger_rules(&self)`.
 
-The `#[task]` macro keeps a list of the task IDs of one crate build. If a second `#[task]` in the same build has the same ID, the macro gives a compile error.
+A task ID is unique in its workflow. Two workflows in one crate may each have a task with the same ID. The `#[workflow]` macro checks the IDs of its module (see [Compile-Time Validation](#compile-time-validation)).
 
 ### Task documentation (`what:` / `why:`)
 
@@ -402,6 +402,7 @@ The `#[workflow]` macro generates different code for each build mode:
 
 The workflow macro does these checks at compile time:
 
+- **Duplicate task IDs**: Two `#[task]` functions of the module with the same ID (an explicit `id`, or the function name when there is none) are a compile error. The error names both functions.
 - **Missing dependencies**: A dependency on a task ID that is not in the workflow is a compile error. The error suggests similar task names.
 - **Cycle detection**: A circular dependency (for example, A depends on B and B depends on A) is a compile error.
 - **Node ID conflicts**: A `constructor!(id = ...)` node with the same ID as another node is a compile error.

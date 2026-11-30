@@ -542,6 +542,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A task ID is unique per workflow, and the check always runs**
+  (CLOACINA-T-1208). Before, `#[task]` refused an ID that another workflow
+  of the same crate had, and skipped the check when its lock was busy; and
+  `#[workflow]` kept the last of two tasks with one ID and dropped the first
+  with no error. Now two workflows may each have a task `fetch`, and a
+  duplicate ID in one `#[workflow]` module is a compile error that names both
+  functions.
 - **The contexts of a task's dependencies merge in the declared order of the
   dependencies, and a `context_value` trigger rule reads the same merge**
   (CLOACINA-T-1196, CLOACINA-T-1197). Before, the task got the contexts in

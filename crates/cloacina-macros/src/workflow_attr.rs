@@ -36,7 +36,7 @@ use syn::{
 use crate::packaged_workflow::{
     build_package_graph_data, detect_package_cycles, find_similar_package_task_names,
 };
-use crate::registry::get_registry;
+use crate::registry::with_registry;
 use crate::tasks::TaskAttributes;
 
 /// Attributes for the unified `#[workflow]` macro.
@@ -514,6 +514,19 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
                         } else {
                             task_attrs.id.clone()
                         };
+                        // CLOACINA-T-1208: a task ID is unique per workflow.
+                        if let Some(first) = detected_tasks.get(&task_id) {
+                            return syn::Error::new(
+                                fn_name.span(),
+                                format!(
+                                    "Duplicate task ID '{}' in workflow '{}': the functions \
+                                     '{}' and '{}' both have it. A task ID is unique per \
+                                     workflow.",
+                                    task_id, workflow_name, first, fn_name
+                                ),
+                            )
+                            .to_compile_error();
+                        }
                         detected_tasks.insert(task_id.clone(), fn_name.clone());
                         task_dependencies.insert(task_id, task_attrs.dependencies.clone());
                         break;
@@ -786,34 +799,22 @@ fn validate_dependencies(
     for (task_id, dependencies) in task_dependencies {
         for dep in dependencies {
             if !available_ids.contains(dep) {
-                // Check global registry
-                let validation = match get_registry().try_lock() {
-                    Ok(registry) => {
-                        if registry.get_all_task_ids().contains(dep) {
-                            Ok(())
-                        } else {
-                            let available: Vec<String> = available_ids.iter().cloned().collect();
-                            let suggestions = find_similar_package_task_names(dep, &available);
+                // Check the compile-time registry. The lock is always taken,
+                // never skipped (CLOACINA-T-1208).
+                let known = with_registry(|registry| registry.get_all_task_ids().contains(dep));
+                if !known {
+                    let available: Vec<String> = available_ids.iter().cloned().collect();
+                    let suggestions = find_similar_package_task_names(dep, &available);
 
-                            let mut msg = format!(
-                                "Task '{}' in workflow '{}' depends on undefined task '{}'.\n\n",
-                                task_id, workflow_name, dep
-                            );
-                            if !suggestions.is_empty() {
-                                msg.push_str(&format!(
-                                    "Did you mean: {}?\n\n",
-                                    suggestions.join(", ")
-                                ));
-                            }
-                            msg.push_str(&format!("Available tasks: [{}]", available.join(", ")));
-                            Err(msg)
-                        }
+                    let mut msg = format!(
+                        "Task '{}' in workflow '{}' depends on undefined task '{}'.\n\n",
+                        task_id, workflow_name, dep
+                    );
+                    if !suggestions.is_empty() {
+                        msg.push_str(&format!("Did you mean: {}?\n\n", suggestions.join(", ")));
                     }
-                    Err(_) => Ok(()), // Skip if can't lock
-                };
-
-                if let Err(error_msg) = validation {
-                    return Some(quote! { compile_error!(#error_msg); });
+                    msg.push_str(&format!("Available tasks: [{}]", available.join(", ")));
+                    return Some(quote! { compile_error!(#msg); });
                 }
             }
         }
@@ -1506,6 +1507,78 @@ fn generate_packaged_registration(
         }
 
         cloacina_workflow_plugin::fidius_plugin_registry!();
+    }
+}
+
+#[cfg(test)]
+mod duplicate_id_tests {
+    use super::{UnifiedWorkflowAttributes, generate_workflow_attr};
+    use syn::ItemMod;
+
+    fn expand(attrs: &str, module: &str) -> String {
+        let attrs: UnifiedWorkflowAttributes = syn::parse_str(attrs).expect("attributes parse");
+        let module: ItemMod = syn::parse_str(module).expect("module parses");
+        generate_workflow_attr(attrs, module).to_string()
+    }
+
+    // CLOACINA-T-1208: a duplicate task ID in one workflow is a compile error.
+    #[test]
+    fn a_duplicate_task_id_in_one_workflow_is_a_compile_error() {
+        let code = expand(
+            r#"name = "orders""#,
+            r#"mod orders {
+                #[task(id = "fetch")]
+                async fn fetch_a(context: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
+                #[task(id = "fetch")]
+                async fn fetch_b(context: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
+            }"#,
+        );
+        assert!(code.contains("compile_error"), "generated code: {code}");
+        assert!(
+            code.contains("Duplicate task ID 'fetch'"),
+            "generated code: {code}"
+        );
+        assert!(code.contains("fetch_a") && code.contains("fetch_b"));
+    }
+
+    #[test]
+    fn a_bare_task_and_an_explicit_id_of_the_same_name_collide() {
+        let code = expand(
+            r#"name = "orders""#,
+            r#"mod orders {
+                #[task]
+                async fn fetch(context: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
+                #[task(id = "fetch")]
+                async fn other(context: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
+            }"#,
+        );
+        assert!(
+            code.contains("Duplicate task ID 'fetch'"),
+            "generated code: {code}"
+        );
+    }
+
+    #[test]
+    fn two_workflows_may_each_have_a_task_fetch() {
+        for (name, module) in [
+            (
+                r#"name = "orders""#,
+                r#"mod orders {
+                    #[task(id = "fetch")]
+                    async fn fetch(context: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
+                }"#,
+            ),
+            (
+                r#"name = "invoices""#,
+                r#"mod invoices {
+                    #[task(id = "fetch")]
+                    async fn fetch(context: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
+                }"#,
+            ),
+        ] {
+            let code = expand(name, module);
+            assert!(!code.contains("compile_error"), "generated code: {code}");
+        }
     }
 }
 
