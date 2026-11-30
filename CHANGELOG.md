@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **An unknown `accumulator_type` refuses the package** (CLOACINA-T-1235).
+  Before, a type such as `"steam"` loaded a passthrough accumulator in its
+  place, with a warning. Now the load fails, the version is refused, and the
+  error lists the types: `passthrough`, `stream`, `state`, `batch`,
+  `polling`.
 - **Every computation graph load error fails the package load**
   (CLOACINA-T-1153). Before, only a graph whose shared reactor ran with
   another input strategy did; any other graph error was a warning, and the
