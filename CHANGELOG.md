@@ -92,6 +92,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an invoked graph's outputs from the context by another terminal's name
   (the old match by position) now finds them under their own names.
 
+- **Workflow versions use SHA-256** (CLOACINA-T-1260). Each workflow
+  version, and each `#[workflow]` fingerprint, changes one time with this
+  release. See the upgrade note of CLOACINA-T-1211.
+
 - **The runner and `RetryPolicy` have one rule for retry conditions and one
   list of transient words** (CLOACINA-T-1220).
   - Under `retry_condition = "transient"`, the runner now also retries a
@@ -893,9 +897,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SHA-256 of a defined input (the reference page "Code Fingerprinting" names
   it), so a new Rust release gives the same value. Before, it used
   `DefaultHasher`, and the body and the return type were not in the hash: a
-  change of the body left the fingerprint as it was. A workflow built with
-  this release reports a new version, and its executions record that
-  version; the executions before keep the old one.
+  change of the body left the fingerprint as it was. The workflow version and
+  the `#[workflow]` fingerprint also move from `DefaultHasher` to SHA-256 of
+  a defined input with the same encoding (CLOACINA-T-1260), and the version
+  now also covers the package name and each task's trigger rules. A workflow
+  built with this release reports a new version, and its executions record
+  that version; the executions before keep the old one. Both changes are in
+  one release, so each version changes one time.
 - **A badly formed `CLOACINA_OIDC_MAP` rule stops the server at start**
   (CLOACINA-T-1231). Before, the server skipped it and its identities got no
   membership. A rule needs `<group|domain|sub>:<name>=<tenant>:<role>`; the

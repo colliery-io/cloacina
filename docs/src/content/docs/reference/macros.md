@@ -580,6 +580,10 @@ let task = my_task_task();
 let fp = task.code_fingerprint(); // Returns Option<String>
 ```
 
+### Workflow fingerprint and version
+
+`#[workflow]` also calculates a 16-character fingerprint of its module. The input has the same encoding. It starts with the line `cloacina-workflow-fingerprint-v1` and the part `name` (the workflow name). Then it has one part `item` for each item of the module, as token text. The workflow version uses the task fingerprints. See [Workflow Versioning](../../explanation/engine/workflow-versioning/).
+
 ## See Also
 
 - [Cron Scheduling Architecture](../../explanation/engine/cron-scheduling/): how the scheduler reads cron triggers
