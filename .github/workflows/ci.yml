@@ -278,11 +278,13 @@ jobs:
       # clippy --all-targets is a superset of `cargo check` for the same
       # feature set (it type-checks everything check would, then lints), so
       # the separate check steps that used to follow compiled nothing new.
+      # -D warnings: a new clippy warning fails the pull request
+      # (CLOACINA-T-1138).
       - name: Clippy (SQLite)
-        run: cargo clippy --features sqlite --all-targets
+        run: cargo clippy --features sqlite --all-targets -- -D warnings
 
       - name: Clippy (PostgreSQL)
-        run: cargo clippy --features postgres --all-targets
+        run: cargo clippy --features postgres --all-targets -- -D warnings
 
   # OpenAPI spec drift gate (CLOACI-T-0643 / NFR-001): the committed
   # docs/public/openapi.json must match a fresh `emit-openapi` from the
