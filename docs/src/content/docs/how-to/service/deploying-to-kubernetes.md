@@ -427,7 +427,7 @@ With `fleet.actuator=kubernetes`, the chart:
 | `server.singleTrust` | `false` | `true`: tenant code runs in the server process (`--single-trust`). |
 | `fleet.agentImage` | `ghcr.io/colliery-io/cloacina-agent:latest` | The agent image that the actuator runs for each tenant. |
 | `fleet.agentServerUrl` | `""` (the DNS name of the Service) | The URL that the agents get as `CLOACINA_SERVER`. |
-| `fleet.agentDrainSeconds` | `""` | Seconds that a managed agent drains on SIGTERM. The chart gives it to the server as `CLOACINA_AGENT_DRAIN_S` when it is set. The grace period of the agent pods is this value plus 15. A change rolls the agent pods one time. |
+| `fleet.agentDrainSeconds` | `""` | Seconds that a managed agent drains on SIGTERM. The chart gives it to the server as `CLOACINA_AGENT_DRAIN_SECONDS` when it is set. The grace period of the agent pods is this value plus 15. A change rolls the agent pods one time. |
 | `fleet.agentLogFormat` | `text` | Format of the log lines of the agents: `text` or `json`. When it is not `text`, the chart gives it to the server as `CLOACINA_AGENT_LOG_FORMAT`, and the actuator sets the same variable on each agent pod. See [Find a Task's Logs](../find-a-tasks-logs/#json-log-lines). |
 | `fleet.graphFirings` | `inline` | Where an agent runs a computation-graph firing: `inline` (in the agent process) or `worker` (in a worker process). The chart gives it to the server as `CLOACINA_FLEET_GRAPH_FIRINGS`. |
 | `fleet.serviceAccount.name` | `""` (`<fullname>-fleet`) | The name of the fleet ServiceAccount. |

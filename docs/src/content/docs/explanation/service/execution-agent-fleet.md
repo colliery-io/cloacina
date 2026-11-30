@@ -577,7 +577,7 @@ On `SIGTERM` (a scale-down, a roll, a node drain) an agent:
    `Ready` again with the same attempt. Then it exits.
 
 The pod's grace period must be longer than the drain time; the Kubernetes
-default is 30 s. With `CLOACINA_AGENT_DRAIN_S` on the server, the actuator
+default is 30 s. With `CLOACINA_AGENT_DRAIN_SECONDS` on the server, the actuator
 gives agents that drain time and sets `terminationGracePeriodSeconds` to it
 plus 15 s. An inline task and a poll run in the agent process and cannot be
 handed back: the stale-claim sweep recovers them. The Docker actuator stops

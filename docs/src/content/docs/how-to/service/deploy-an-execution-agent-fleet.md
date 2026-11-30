@@ -624,7 +624,7 @@ To watch a pool, use `cloacinactl tenant pool get <tenant> <pool>`
 (`desired_agents`, `live_agents`) and the `cloacina_fleet_pool_*` gauges.
 
 The agents that a scale-down or a roll stops drain first. On the server, set
-`CLOACINA_AGENT_DRAIN_S` to the longest task time limit of your pools, so that
+`CLOACINA_AGENT_DRAIN_SECONDS` to the longest task time limit of your pools, so that
 a roll lets the running tasks finish. See
 [Stopping an agent](../../../explanation/service/execution-agent-fleet/#stopping-an-agent).
 

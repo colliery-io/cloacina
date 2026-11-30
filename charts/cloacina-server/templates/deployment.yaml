@@ -305,7 +305,7 @@ spec:
               value: {{ .Values.fleet.graphFirings | default "inline" | quote }}
             {{- if .Values.fleet.agentDrainSeconds }}
             # Drain time of managed agents on SIGTERM (CLOACINA-T-1029).
-            - name: CLOACINA_AGENT_DRAIN_S
+            - name: CLOACINA_AGENT_DRAIN_SECONDS
               value: {{ .Values.fleet.agentDrainSeconds | quote }}
             {{- end }}
             {{- if or .Values.alertWebhook.url .Values.alertWebhook.urlSecretRef.name }}
