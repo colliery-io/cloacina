@@ -92,6 +92,12 @@ added up across replicas: read its quantiles per replica.
   for, rotated daily, and kept for `--log-retention-days` (default 14).
   Task output is not stored: a task's prints go to the log of the process
   that ran it. See [Find a Task's Logs](../../../how-to/service/find-a-tasks-logs/).
+  The scheduler checks each active run about ten times a second. A problem
+  of one run that it finds on each check is logged when it starts or
+  changes, then at most once a minute with the count of checks since: a
+  run whose task readiness update fails (`ERROR`), and
+  a run with a task whose dependency task has no row in the run (`WARN`
+  "Dependency task … not found").
 - **Traces** answer where the time went across components. The OpenTelemetry
   layer is on only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
 

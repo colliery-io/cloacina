@@ -34,6 +34,7 @@ use crate::models::task_execution::TaskExecution;
 use crate::models::workflow_execution::WorkflowExecutionRecord;
 
 use super::context_manager::ContextManager;
+use super::scheduler_loop::{ReadinessErrors, ReadinessLog};
 use super::trigger_rules::{TriggerCondition, TriggerRule};
 
 /// The edges of the version each pinned execution runs on, kept by the
@@ -48,6 +49,9 @@ pub struct StateManager<'a> {
     dal: &'a DAL,
     runtime: Arc<Runtime>,
     edge_cache: Option<&'a PinnedEdgeCache>,
+    /// The record of the runs with a missing dependency task, kept by the
+    /// scheduler loop across its passes (CLOACINA-T-1259).
+    missing_dependency_log: Option<&'a std::sync::Mutex<ReadinessErrors>>,
 }
 
 impl<'a> StateManager<'a> {
@@ -57,6 +61,7 @@ impl<'a> StateManager<'a> {
             dal,
             runtime,
             edge_cache: None,
+            missing_dependency_log: None,
         }
     }
 
@@ -65,6 +70,65 @@ impl<'a> StateManager<'a> {
     pub fn with_edge_cache(mut self, cache: &'a PinnedEdgeCache) -> Self {
         self.edge_cache = Some(cache);
         self
+    }
+
+    /// Log the missing dependency tasks of a run through `log`
+    /// (CLOACINA-T-1259): once, then at most once a minute with a count.
+    /// Without it, each missing dependency is warned on each pass.
+    pub(super) fn with_missing_dependency_log(
+        mut self,
+        log: &'a std::sync::Mutex<ReadinessErrors>,
+    ) -> Self {
+        self.missing_dependency_log = Some(log);
+        self
+    }
+
+    /// Log the missing dependency tasks that one readiness pass of `run`
+    /// found (CLOACINA-T-1259). `missing` holds one text per missing
+    /// dependency of a waiting task. With the scheduler loop's record: a new
+    /// set at once, the same set at most once per minute with the count of
+    /// passes since, and one line when the run has none again. Without it:
+    /// each one, as before.
+    fn report_missing_dependencies(&self, run: UniversalUuid, missing: Vec<String>) {
+        let Some(log) = self.missing_dependency_log else {
+            for text in missing {
+                warn!("{}", text);
+            }
+            return;
+        };
+        let mut record = log.lock().unwrap_or_else(|e| e.into_inner());
+        if missing.is_empty() {
+            if let Some(passes) = record.recovered(run) {
+                info!(
+                    workflow_execution_id = %run,
+                    "No dependency task is missing in workflow execution {} any more, \
+                     after {} passes",
+                    run, passes
+                );
+            }
+            return;
+        }
+        let text = missing.join("; ");
+        match record.failed(run, text.clone(), std::time::Instant::now()) {
+            ReadinessLog::New => warn!(
+                workflow_execution_id = %run,
+                "{} in workflow execution {} (logged again at most once a minute while \
+                 it repeats)",
+                text, run
+            ),
+            ReadinessLog::Reminder { passes, for_secs } => warn!(
+                workflow_execution_id = %run,
+                passes,
+                for_secs,
+                "Still: {} in workflow execution {} ({} more passes since the last line, \
+                 for {} s)",
+                text,
+                run,
+                passes,
+                for_secs
+            ),
+            ReadinessLog::Quiet => {}
+        }
     }
 
     /// The edges of the version `workflow_execution` is pinned to
@@ -144,6 +208,9 @@ impl<'a> StateManager<'a> {
         let workflow_execution_id = workflow_execution.id;
         // CLOACINA-T-1146: the edges of the version the execution is pinned to.
         let pinned = self.pinned_edges(workflow_execution, pending_tasks).await?;
+        // CLOACINA-T-1259: the missing dependency tasks of this pass, logged
+        // once for the run at the end.
+        let mut missing = Vec::new();
         for task_execution in pending_tasks {
             // CLOACI-T-0745: dependency gating resolves from the pre-loaded
             // per-execution status map — no per-task DB round-trips.
@@ -152,6 +219,7 @@ impl<'a> StateManager<'a> {
                 workflow_execution,
                 statuses,
                 pinned.as_deref(),
+                &mut missing,
             )?;
 
             if dependencies_satisfied {
@@ -183,6 +251,7 @@ impl<'a> StateManager<'a> {
                 }
             }
         }
+        self.report_missing_dependencies(workflow_execution_id, missing);
 
         Ok(())
     }
@@ -199,12 +268,16 @@ impl<'a> StateManager<'a> {
     /// CLOACINA-T-1146: with `pinned`, the edges of the version the execution
     /// is pinned to, a task's dependencies are those of that version. A task
     /// the version does not list, or no `pinned`, uses the loaded workflow.
+    ///
+    /// CLOACINA-T-1259: a dependency task with no row in the execution is
+    /// not met; its text goes in `missing`, for the caller to log.
     pub fn check_task_dependencies(
         &self,
         task_execution: &TaskExecution,
         workflow_execution: &WorkflowExecutionRecord,
         statuses: &HashMap<String, String>,
         pinned: Option<&VersionTaskEdges>,
+        missing: &mut Vec<String>,
     ) -> Result<bool, ValidationError> {
         // Parse the task name string to TaskNamespace
         let task_namespace = crate::task::TaskNamespace::from_string(&task_execution.task_name)
@@ -248,10 +321,10 @@ impl<'a> StateManager<'a> {
                 .get(&dependency.to_string())
                 .map(|status| matches!(status.as_str(), "Completed" | "Failed" | "Skipped"))
                 .unwrap_or_else(|| {
-                    warn!(
+                    missing.push(format!(
                         "Dependency task '{}' not found for task '{}'",
                         dependency, task_execution.task_name
-                    );
+                    ));
                     false
                 })
         });
