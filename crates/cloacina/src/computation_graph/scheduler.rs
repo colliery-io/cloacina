@@ -381,6 +381,8 @@ struct PendingForeignLoad {
     constructor: Option<cloacina_computation_graph::ReactorConstructorRef>,
     provider_root: Option<std::path::PathBuf>,
     pending_binds: Vec<(String, CompiledGraphFn)>,
+    /// CLOACINA-T-1189: the accumulators the criteria read; empty: all.
+    criteria_sources: Vec<String>,
 }
 
 struct RunningGraph {
@@ -425,6 +427,9 @@ struct RunningGraph {
     /// so the supervisor reuses it on restart instead of re-loading the
     /// component. `None` is the native dirty-flag reactor.
     evaluator: Option<Arc<dyn ReactorFireDecider>>,
+    /// CLOACINA-T-1189: the accumulators the criteria read, kept for a
+    /// restart. Empty: every accumulator.
+    criteria_sources: Vec<SourceName>,
 }
 
 /// Maximum consecutive failures before a component is permanently abandoned.
@@ -744,7 +749,47 @@ impl ComputationGraphScheduler {
         constructor: Option<cloacina_computation_graph::ReactorConstructorRef>,
         provider_root: Option<&std::path::Path>,
     ) -> Result<(), String> {
+        self.load_reactor_with_criteria(
+            reactor_name,
+            accumulators,
+            criteria,
+            strategy,
+            tenant_id,
+            register_aliases,
+            constructor,
+            provider_root,
+            Vec::new(),
+        )
+        .await
+    }
+
+    /// [`load_reactor_in`](Self::load_reactor_in) whose criteria read only
+    /// `criteria_sources` (CLOACINA-T-1189): `#[reactor(criteria =
+    /// when_all(a))]` on a reactor of `a` and `b`. Each name must be one of
+    /// `accumulators`. Empty: every accumulator.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn load_reactor_with_criteria(
+        &self,
+        reactor_name: String,
+        accumulators: Vec<AccumulatorDeclaration>,
+        criteria: ReactionCriteria,
+        strategy: InputStrategy,
+        tenant_id: Option<String>,
+        register_aliases: Vec<String>,
+        constructor: Option<cloacina_computation_graph::ReactorConstructorRef>,
+        provider_root: Option<&std::path::Path>,
+        criteria_sources: Vec<String>,
+    ) -> Result<(), String> {
         self.require_tenant("reactor", &reactor_name, tenant_id.as_deref())?;
+        if let Some(unknown) = criteria_sources
+            .iter()
+            .find(|name| !accumulators.iter().any(|a| &a.name == *name))
+        {
+            return Err(format!(
+                "reactor '{reactor_name}': its criteria name accumulator '{unknown}', \
+                 which is not one of its accumulators"
+            ));
+        }
         let provider_root = provider_root.map(|p| p.to_path_buf());
 
         // CLOACI-T-0924: a load is a CLAIM, so it addresses the caller's own
@@ -849,6 +894,7 @@ impl ComputationGraphScheduler {
                             constructor,
                             provider_root,
                             pending_binds: Vec::new(),
+                            criteria_sources,
                         },
                     );
                     return Ok(());
@@ -874,6 +920,7 @@ impl ComputationGraphScheduler {
             register_aliases,
             constructor,
             provider_root,
+            criteria_sources,
         )
         .await
     }
@@ -895,8 +942,11 @@ impl ComputationGraphScheduler {
         register_aliases: Vec<String>,
         constructor: Option<cloacina_computation_graph::ReactorConstructorRef>,
         provider_root: Option<std::path::PathBuf>,
+        criteria_sources: Vec<String>,
     ) -> Result<(), String> {
         let reactor_key = TenantKey::new(tenant_id.as_deref(), &reactor_name);
+        let criteria_sources: Vec<SourceName> =
+            criteria_sources.iter().map(SourceName::new).collect();
         // CLOACINA-T-1080: the reactor and its accumulators keep their state
         // in the tenant's own schema.
         let state_dal = self.state_dal_for(tenant_id.as_deref()).await;
@@ -1019,6 +1069,7 @@ impl ComputationGraphScheduler {
         .with_graph_name(reactor_name.clone())
         .with_health(reactor_health_tx)
         .with_expected_sources(expected_sources)
+        .with_criteria_sources(criteria_sources.clone())
         .with_accumulator_health(acc_health_rxs)
         .with_tenant_id(tenant_id.clone())
         .with_graph_executor(self.graph_executor.read().await.clone());
@@ -1149,6 +1200,7 @@ impl ComputationGraphScheduler {
             failure_counts: HashMap::new(),
             last_success: HashMap::new(),
             evaluator,
+            criteria_sources,
         };
 
         self.reactors.write().await.insert(reactor_key, running);
@@ -1665,6 +1717,7 @@ impl ComputationGraphScheduler {
                     pending.register_aliases,
                     pending.constructor,
                     pending.provider_root,
+                    pending.criteria_sources,
                 )
                 .await;
             if let Err(e) = spawned {
@@ -2273,6 +2326,7 @@ impl ComputationGraphScheduler {
         .with_graph_name(reactor_name.to_string())
         .with_health(reactor_health_tx)
         .with_expected_sources(expected_sources)
+        .with_criteria_sources(running.criteria_sources.clone())
         .with_accumulator_health(restart_acc_health_rxs)
         .with_tenant_id(running.declaration.tenant_id.clone())
         .with_graph_executor(self.graph_executor.read().await.clone());

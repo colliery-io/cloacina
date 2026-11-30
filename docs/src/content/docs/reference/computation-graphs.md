@@ -56,10 +56,10 @@ Another argument is a compile error.
 
 | Mode | Syntax | Behavior |
 |------|--------|----------|
-| `when_any` | `criteria = when_any(alpha, beta)` | The reactor fires when **one or more** sources have new data. |
-| `when_all` | `criteria = when_all(alpha, beta)` | The reactor fires only when **all** sources have new data. |
+| `when_any` | `criteria = when_any(alpha, beta)` | The reactor fires when **one or more** of the listed sources have new data. |
+| `when_all` | `criteria = when_all(alpha, beta)` | The reactor fires only when **all** the listed sources have new data. |
 
-The macro checks the names in the `criteria` list, but the registration does not keep the list. The reactor applies the mode to all its `accumulators`.
+The mode reads only the accumulators in the `criteria` list, in an embedded and in a packaged build. With `accumulators = [alpha, beta]` and `criteria = when_all(alpha)`, the reactor fires each time `alpha` has new data; new data on `beta` alone updates the cache and does not fire. The graph gets the last value of each accumulator. An empty list, or a list of every accumulator, reads all of them.
 
 The macro adds the constructor reference only in an embedded build. In a packaged build (`feature = "packaged"`), the registration has no constructor reference, and the reactor uses `criteria`.
 

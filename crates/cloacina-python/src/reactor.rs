@@ -160,6 +160,9 @@ pub fn reactor(
                     accumulator_names: reg_accs.clone(),
                     accumulator_specs,
                     reaction_mode: reg_mode,
+                    // `@cloaca.reactor` names no criteria list: every
+                    // accumulator (CLOACINA-T-1189).
+                    criteria_accumulators: Vec::new(),
                     // CLOACI-T-0830: the Python reactor path doesn't (yet) author
                     // WASM reactor constructors — native dirty-flag firing only.
                     constructor: None,

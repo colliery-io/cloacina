@@ -302,6 +302,12 @@ pub struct ReactorPackageMetadata {
     pub reaction_mode: String,
     /// Accumulator declarations.
     pub accumulators: Vec<AccumulatorDeclarationEntry>,
+    /// The accumulators the reaction mode reads (CLOACINA-T-1189). Empty:
+    /// every accumulator. Last field: the FFI wire is positional bincode
+    /// (interface version 8). `default` reads a stored package document
+    /// written before the field.
+    #[serde(default)]
+    pub criteria_accumulators: Vec<String>,
 }
 
 /// Metadata for a single `constructor!(...)` DAG node declared by a PACKAGED

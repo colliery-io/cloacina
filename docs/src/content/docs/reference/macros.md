@@ -503,7 +503,7 @@ attributes, the generated code and the behavior in each build mode.
 
 | Macro | Applied to | Purpose |
 |---|---|---|
-| `#[reactor]` | a unit struct | Declares a named reactor: the accumulator sources that it reads and a `criteria = when_any(...) \| when_all(...)` firing rule. A graph binds to it by its name. |
+| `#[reactor]` | a unit struct | Declares a named reactor: the accumulator sources that it reads and a `criteria = when_any(...) \| when_all(...)` firing rule. The rule reads only the accumulators it lists. A graph binds to it by its name. |
 | `#[computation_graph]` | a `mod` of async node functions | Compiles the node functions of the module into one async graph function. It declares the topology. With `trigger = reactor("name")`, it subscribes the graph to a reactor. |
 
 A workflow task can run a trigger-less computation graph with the

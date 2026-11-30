@@ -1292,6 +1292,7 @@ mod tests {
             package_name: "pkg".to_string(),
             reaction_mode: "when_any".to_string(),
             accumulators: vec![],
+            criteria_accumulators: vec![],
         }];
         let mut py_manifest = manifest("python");
         py_manifest.graph_name = Some("pricing".to_string());
@@ -1335,6 +1336,7 @@ mod tests {
             package_name: "reactive".to_string(),
             reaction_mode: "when_any".to_string(),
             accumulators: vec![],
+            criteria_accumulators: vec![],
         }];
         *registry.stored.lock().unwrap() = Some(stored(doc));
         let err = load(&reconciler, &reactive, "python").await.unwrap_err();
@@ -1395,6 +1397,7 @@ mod tests {
             package_name: "pkg".to_string(),
             reaction_mode: "when_any".to_string(),
             accumulators: accumulators.clone(),
+            criteria_accumulators: vec![],
         }];
         doc.graph = Some(GraphPackageMetadata {
             graph_name: "py_graph".to_string(),
@@ -1591,6 +1594,7 @@ mod tests {
                         package_name: "pkg".to_string(),
                         reaction_mode: "when_any".to_string(),
                         accumulators: vec![accumulator("prices", "polling", &[])],
+                        criteria_accumulators: vec![],
                     }];
                     doc
                 },
@@ -1613,6 +1617,7 @@ mod tests {
                             "stream",
                             &[("provider", "cloacina-provider-kafka")],
                         )],
+                        criteria_accumulators: vec![],
                     }];
                     doc
                 },

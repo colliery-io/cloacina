@@ -601,6 +601,7 @@ macro_rules! package {
                             package_name: env!("CARGO_PKG_NAME").to_string(),
                             reaction_mode: reg.reaction_mode.as_str().to_string(),
                             accumulators,
+                            criteria_accumulators: reg.criteria_accumulators,
                         });
                     }
                     Ok(out)
@@ -1067,6 +1068,10 @@ pub trait CloacinaHost: Send + Sync {
 // inline mark. Version 8 is still not released, so the fields ride it with no
 // new version. A package built from an earlier commit of version 8 must be
 // built again.
+// version 8 also covers (CLOACINA-T-1189): `ReactorPackageMetadata` gained
+// `criteria_accumulators` at its end, so the host learns which accumulators a
+// packaged reactor's criteria read. Version 8 is still not released; a package
+// built from an earlier commit of version 8 must be built again.
 // No change here for CLOACINA-T-1099: log lines go through the separate host
 // interface `host_log::CloacinaLog`, bound by name, so this trait and its
 // version stay as they are.

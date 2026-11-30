@@ -288,6 +288,7 @@ mod tests {
             package_name: "pkg".to_string(),
             reaction_mode: "when_any".to_string(),
             accumulators,
+            criteria_accumulators: vec![],
         }
     }
 
