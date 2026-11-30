@@ -41,9 +41,11 @@ enum DaemonVerb {
         #[arg(long = "watch-dir")]
         watch_dirs: Vec<PathBuf>,
 
-        /// Reconciler poll interval in milliseconds.
-        #[arg(long, default_value = "500")]
-        poll_interval: u64,
+        /// Poll interval in milliseconds: the periodic reconcile and the cron
+        /// poll interval. Not given: `daemon.poll_interval_ms` of
+        /// config.toml, 500 by default (CLOACINA-T-1204).
+        #[arg(long)]
+        poll_interval: Option<u64>,
 
         /// Number of daily-rotated log files to retain on disk. `0`
         /// disables pruning entirely (unbounded — explicit opt-out).

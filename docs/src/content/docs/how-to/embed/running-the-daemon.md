@@ -78,7 +78,7 @@ To remove a workflow, delete its `.cloacina` file from the watched directory. Th
 | Flag | Default | Behavior |
 |------|---------|----------|
 | `--watch-dir <DIR>` | none | A directory to watch, in addition to the default packages directory. You can give it more than one time. |
-| `--poll-interval <MS>` | `500` | The interval of the periodic reconciliation, in milliseconds. The daemon also uses it as the cron poll interval of the runner. |
+| `--poll-interval <MS>` | `daemon.poll_interval_ms`, else `500` | The interval of the periodic reconciliation, in milliseconds. The daemon also uses it as the cron poll interval of the runner. The flag wins over the key. |
 | `--log-retention-days <N>` | `14` | The number of daily log files to keep. `0` keeps all log files. |
 | `--verbose`, `-v` | off | Sets the log level to `debug`. |
 | `--home <DIR>` | `~/.cloacina` | The home directory. The environment variable is `CLOACINA_HOME`. |
@@ -91,6 +91,13 @@ At startup, the daemon reads `config.toml` in its home directory. You can edit t
 
 ```toml
 [daemon]
+# Periodic reconciliation and cron poll interval in milliseconds
+# (--poll-interval wins over it)
+poll_interval_ms = 500
+
+# Log level, or a RUST_LOG filter (--verbose and RUST_LOG win over it)
+log_level = "info"
+
 # Graceful shutdown timeout in seconds
 shutdown_timeout_s = 30
 
@@ -106,9 +113,12 @@ trigger_poll_interval_ms = 1000
 
 # Cron recovery check interval in seconds
 cron_recovery_interval_s = 300
+
+# Minutes after which cron recovery treats a started execution as lost
+cron_lost_threshold_min = 10
 ```
 
-The `[daemon]` table also accepts `poll_interval_ms`, `log_level` and `cron_lost_threshold_min`. The daemon does not use these three values. To set the reconciliation interval, use `--poll-interval`. To set the log level, use `RUST_LOG` or `--verbose`.
+The daemon reads these keys at startup. `SIGHUP` reloads only the watch directories.
 
 ### Watch Directories in Config
 
@@ -154,7 +164,7 @@ RUST_LOG=cloacina=debug,info cloacinactl daemon start
 cloacinactl daemon start --verbose
 ```
 
-If `RUST_LOG` is not set, the log level is `info`. `--verbose` sets the level to `debug` and ignores `RUST_LOG`.
+If `RUST_LOG` is not set, the log level is `daemon.log_level` of `config.toml` (default `info`). `--verbose` sets the level to `debug` and ignores `RUST_LOG` and `daemon.log_level`.
 
 ### Read the Log File
 

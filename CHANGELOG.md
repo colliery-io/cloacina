@@ -734,6 +734,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   such a reactor wrote no rows and the subscription never fired. The
   reactors and accumulators of that scheduler now also keep their state in
   the runner's database. A scheduler made `with_dal` is not changed.
+- **The daemon uses `daemon.poll_interval_ms`, `daemon.log_level` and
+  `daemon.cron_lost_threshold_min` of `config.toml`** (CLOACINA-T-1204).
+  Before, it parsed them and did nothing with them. `--poll-interval` wins
+  over `poll_interval_ms`; `-v`/`--verbose` and `RUST_LOG` win over
+  `log_level`. A file that sets one of these keys now changes the daemon.
 - **The contexts of a task's dependencies merge in the declared order of the
   dependencies, and a `context_value` trigger rule reads the same merge**
   (CLOACINA-T-1196, CLOACINA-T-1197). Before, the task got the contexts in

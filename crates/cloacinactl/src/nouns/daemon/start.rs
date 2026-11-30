@@ -23,7 +23,7 @@ use crate::shared::pid;
 pub async fn run(
     globals: &GlobalOpts,
     watch_dirs: Vec<PathBuf>,
-    poll_interval: u64,
+    poll_interval: Option<u64>,
     log_retention_days: u64,
 ) -> Result<()> {
     // Write our PID file so `daemon stop` can find us.

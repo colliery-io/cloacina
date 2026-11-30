@@ -128,15 +128,15 @@ cloacinactl daemon start [--watch-dir <DIR>]... [--poll-interval <MS>]
 | Flag | Default | Description |
 |---|---|---|
 | `--watch-dir <DIR>` | (none) | One more package folder to watch. Repeatable. The daemon always watches the default folder (`~/.cloacina/packages/`). It merges the folders of the flags and of the config, and removes duplicates. |
-| `--poll-interval <MS>` | `500` | Poll interval in milliseconds. It sets the periodic reconcile, the reconcile interval of the registry and the cron poll interval. The filesystem watcher finds changes at once; the periodic reconcile is the fallback. |
+| `--poll-interval <MS>` | `daemon.poll_interval_ms`, else `500` | Poll interval in milliseconds. It sets the periodic reconcile, the reconcile interval of the registry and the cron poll interval. The filesystem watcher finds changes at once; the periodic reconcile is the fallback. The flag wins over the key. |
 | `--log-retention-days <N>` | `14` | Daily log files to keep in `~/.cloacina/logs/`. `0` keeps all. |
 
 **Behavior:**
 
 1. The daemon makes `~/.cloacina/packages/` and `~/.cloacina/logs/` if they do not exist.
 2. It logs to stderr (text) and to `~/.cloacina/logs/cloacina.<date>.log` (JSON, a new file each day).
-3. It opens or makes `~/.cloacina/cloacina.db` (SQLite, WAL mode).
-4. It reads `~/.cloacina/config.toml`, if the file exists.
+3. It reads `~/.cloacina/config.toml`, if the file exists, and sets the log level: `debug` with `-v`/`--verbose`, else `RUST_LOG`, else `daemon.log_level`.
+4. It opens or makes `~/.cloacina/cloacina.db` (SQLite, WAL mode).
 5. It merges the watch folders (default, flags, config).
 6. It starts a `DefaultRunner` (cron and trigger schedulers, intervals from the flags and the config).
 7. It starts a `FilesystemWorkflowRegistry` on all watch folders.
@@ -1077,10 +1077,10 @@ api_key = "file:/etc/cloacina/staging-key"
 
 # Daemon settings.
 [daemon]
-poll_interval_ms = 500              # NOTE: the daemon does not read it; use
-                                    # `daemon start --poll-interval`
-log_level = "info"                  # NOTE: the daemon does not read it; RUST_LOG
-                                    # and `-v`/`--verbose` set the log level
+poll_interval_ms = 500              # Periodic reconcile and cron poll interval;
+                                    # `daemon start --poll-interval` wins
+log_level = "info"                  # Log level or RUST_LOG filter; RUST_LOG
+                                    # and `-v`/`--verbose` win
 shutdown_timeout_s = 30             # Graceful drain time of a stop
 watcher_debounce_ms = 500           # Debounce of the filesystem watcher
 trigger_poll_interval_ms = 1000     # Base interval of custom-poll triggers
@@ -1088,8 +1088,8 @@ trigger_poll_interval_ms = 1000     # Base interval of custom-poll triggers
                                     # run_all cron schedule; not set: the
                                     # default of the runner (100)
 cron_recovery_interval_s = 300      # Interval of the cron recovery sweeper
-cron_lost_threshold_min = 10        # NOTE: the daemon does not read it; the
-                                    # default of the runner (10) applies
+cron_lost_threshold_min = 10        # Minutes before cron recovery treats a
+                                    # started execution as lost
 
 # Compiler settings. The `compiler status` and `compiler health` probes use
 # `local_addr`. `compiler start` forwards the other keys.
