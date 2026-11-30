@@ -668,6 +668,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not their event type with no sign. Now each drop writes a warn log with the
   accumulator name and the error, and counts
   `cloacina_accumulator_events_dropped_total{accumulator, kind}`.
+- **A graph cache input of the wrong type fails the traversal**
+  (CLOACINA-T-1212). Before, the code of `#[computation_graph]` turned a
+  deserialize error of a cache input into `None`, so a node could not tell
+  bad data from missing data. Now the traversal ends with
+  `GraphError::Deserialization`, which names the input. A missing input is
+  still `None`.
 - **The contexts of a task's dependencies merge in the declared order of the
   dependencies, and a `context_value` trigger rule reads the same merge**
   (CLOACINA-T-1196, CLOACINA-T-1197). Before, the task got the contexts in
