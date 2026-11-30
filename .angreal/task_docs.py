@@ -306,6 +306,20 @@ def ste(report=None, update=False):
 
 @docs()
 @angreal.command(
+    name="coverage",
+    about="check that each env variable, audit action and API error code has a docs row",
+    when_to_use=["CI", "after adding an env variable, an audit action or an error code"],
+    when_not_to_use=["checking page style (use docs ste)"],
+)
+def coverage():
+    """Run scripts/check_docs_coverage.py (CLOACINA-T-1275). It fails when a
+    name in the code has no row in its reference page."""
+    args = [sys.executable, str(PROJECT_ROOT / "scripts" / "check_docs_coverage.py")]
+    return subprocess.run(args, cwd=str(PROJECT_ROOT), check=False).returncode
+
+
+@docs()
+@angreal.command(
     name="build",
     about="render the API reference and build the docs site into docs/dist",
     when_to_use=["CI/CD pipelines", "checking that each page builds"],

@@ -172,6 +172,7 @@ One more contributor reviews each change to the docs.
 | `angreal docs api` | Renders the API reference only. |
 | `angreal docs clean` | Deletes `docs/dist` and the Astro cache (`docs/.astro`). |
 | `angreal docs ste` | Runs the STE check against the baseline. Takes `--report <page>` and `--update`. |
+| `angreal docs coverage` | Checks that each environment variable, audit action and API error code in the code has a row in its reference page. CI runs it in the docs workflow. |
 | `angreal docs spec-check` | Compares `docs/public/openapi.json` with a new `emit-openapi` output. |
 | `angreal docs authz-table-check` | Compares the tables of the authorization reference page with the authorization table. |
 
