@@ -2537,7 +2537,7 @@ For the limit and provision routes that set how many agents a tenant runs, see
 | `POST` | `/v1/agent/keys` | An agent replenishes its one-time ephemeral secret-key pool (used for HPKE-wrapped secret delivery, CLOACI-T-0861). The pool is one table that every replica reads. |
 | `POST` | `/v1/agent/result` | An agent returns the outcome of a dispatched unit of work. |
 | `POST` | `/v1/agent/undecodable` | An agent says that it cannot decode a pushed work packet, by the packet's delivery row id. The dispatch of that packet fails at once. |
-| `GET`  | `/v1/agent/artifact/{digest}` | An agent fetches a content-addressed package artifact by digest. |
+| `GET`  | `/v1/agent/artifact/{digest}` | An agent fetches a content-addressed package artifact by digest. The header `x-build-target-triple` names the `<arch>-<os>` target of the build served: the target the package's metadata document records for the primary build (the server's own target for a build that records none), or the target of a per-target build. A package with no library gets no header. |
 | `GET`  | `/v1/agent/source/{digest}` | An agent fetches a content-addressed **source** archive by digest (for build-on-agent flows). |
 | `GET`  | `/v1/agent/providers/{digest}` | An agent fetches a content-addressed **provider** archive by digest. |
 | `GET`  | `/v1/agent/python-vendor/{digest}?platform=<arch>-<os>` | An agent fetches the dependencies the compiler vendored for a Python package and the agent's platform. `200` with the archive, `204` when the package has no set for the platform, `400` without `platform`, `404` for an unknown digest. |

@@ -87,6 +87,8 @@ impl LoadedGraphPlugin {
             .into_iter()
             .next()
             .ok_or_else(|| "No plugins in library".to_string())?;
+        // CLOACINA-T-1209: no graph call into a library of another interface.
+        crate::registry::plugin_interface::check_plugin_interface(plugin.info.interface_version)?;
 
         let handle = fidius_host::PluginHandle::from_loaded(plugin);
 
@@ -1333,7 +1335,7 @@ pub async fn dispatch_runtime_reactors_into_scheduler_in(
         let strategy = InputStrategy::Latest;
 
         scheduler
-            .load_reactor_in(
+            .load_reactor_with_criteria(
                 name.clone(),
                 accumulators,
                 criteria,
@@ -1346,6 +1348,8 @@ pub async fn dispatch_runtime_reactors_into_scheduler_in(
                 // `evaluate` as the reactor's firing decider.
                 registration.constructor.clone(),
                 provider_root,
+                // CLOACINA-T-1189: the accumulators the criteria read.
+                registration.criteria_accumulators.clone(),
             )
             .await?;
 
@@ -1465,7 +1469,7 @@ pub async fn dispatch_package_reactors_into_scheduler_with_polls(
         };
 
         scheduler
-            .load_reactor(
+            .load_reactor_with_criteria(
                 meta.name.clone(),
                 accumulators,
                 criteria,
@@ -1477,6 +1481,9 @@ pub async fn dispatch_package_reactors_into_scheduler_with_polls(
                 // serialized fields + signing). Rust cdylib packages dispatch as
                 // native dirty-flag reactors for now.
                 None,
+                None,
+                // CLOACINA-T-1189: the accumulators the criteria read.
+                meta.criteria_accumulators.clone(),
             )
             .await?;
 

@@ -629,9 +629,10 @@ def scan_metrics(src, files):
                                           f"metric name `{first}` is not a literal or a const "
                                           "of the same file: the gate cannot check it", []))
                     continue
-            entry = found.setdefault(name, {"labels": set(), "where": []})
+            entry = found.setdefault(name, {"labels": set(), "where": [], "described": False})
             entry["where"].append(f"{path}:{line}")
             if m.group(1).startswith("describe_"):
+                entry["described"] = True
                 continue
             for arg in args[1:]:
                 pair = re.match(r"^\"([^\"]+)\"\s*=>", arg)
@@ -649,6 +650,13 @@ def check_code_against_catalog(src):
         return []
     found, findings = scan_metrics(src, src.files(CODE_ROOT, ".rs"))
     for name, entry in sorted(found.items()):
+        # A metric with no describe_* call has no HELP line, and
+        # `promtool check metrics` fails its lint (exit code 3).
+        if not entry["described"]:
+            findings.append(Finding(ERROR, CATALOG, f"metric `{name}` is in the code "
+                                    f"({entry['where'][0]}) with no describe_counter!, "
+                                    "describe_gauge! or describe_histogram!: it has no HELP "
+                                    "line, and promtool fails its lint", []))
         if name not in catalog:
             findings.append(Finding(ERROR, CATALOG, f"metric `{name}` is in the code "
                                     f"({entry['where'][0]}) and not in the catalog: add a row", []))

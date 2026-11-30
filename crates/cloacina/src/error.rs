@@ -216,6 +216,14 @@ pub enum ValidationError {
     #[error("Invalid trigger rule format: {0}")]
     InvalidTriggerRule(String),
 
+    /// CLOACINA-T-1246: a trigger rule names a task the workflow does not
+    /// have, so the task it gates would wait for ever.
+    #[error(
+        "Trigger rule of task '{task}' names task '{named}', which is not in the workflow; \
+         name a task of the workflow by its short name or its full name"
+    )]
+    UnknownTriggerRuleTask { task: String, named: String },
+
     /// CLOACI-T-0602 — caller passed a CEL expression to
     /// `subscribe_workflow_to_reactor` that fails to compile.
     #[error("Invalid predicate expression: {0}")]

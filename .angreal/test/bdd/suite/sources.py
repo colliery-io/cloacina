@@ -339,9 +339,6 @@ def collect(registry, api, database, keys, disturbances_path=None, now=None, log
         "admin": {"db": {}, "logs": {}},
         "disturbances": read_disturbances(disturbances_path),
     }
-    for name, (place, marker) in sorted(registry.log_needs.items()):
-        if place == "server":
-            snapshot["admin"]["logs"][name] = _log_entry(logs, place, None, name, marker)
     if alerts_url:
         since = int(float(snapshot["taken_at"])) - 3 * 3600
         snapshot["alerts"] = fetch(f"{alerts_url}?since={since}")
@@ -374,6 +371,13 @@ def collect(registry, api, database, keys, disturbances_path=None, now=None, log
             snapshot["tenant_wall"] = wall.collect(database)
         except Exception as exc:  # noqa: BLE001 - a source that fails is a record
             snapshot["tenant_wall"] = {"error": f"{exc.__class__.__name__}: {exc}"}
+    # The server's output is read last, after the wall: the lines the wall's
+    # calls make are read in the same pass, seconds later. A busy server's
+    # log can rotate within a minute, and the next pass would find them gone
+    # (CLOACINA-T-1116, second standing run).
+    for name, (place, marker) in sorted(registry.log_needs.items()):
+        if place == "server":
+            snapshot["admin"]["logs"][name] = _log_entry(logs, place, None, name, marker)
     return snapshot
 
 

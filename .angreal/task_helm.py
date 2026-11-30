@@ -352,6 +352,17 @@ def helm_lint():
         "readOnlyRootFilesystem: true",
     ])
 
+    # A cargo build that fetches crates writes to HOME and CARGO_HOME: the
+    # rust image's CARGO_HOME is on the read-only root. As the tenant compiler
+    # the actuator makes, HOME is the home volume and CARGO_HOME its own
+    # volume (CLOACINA-T-1249).
+    _expect(out, "compiler HOME and CARGO_HOME", present=[
+        _env("HOME", "/home/cloacina"),
+        _env("CARGO_HOME", "/var/cloacina/cargo"),
+        "- name: cargo-home\n              mountPath: /var/cloacina/cargo",
+        "- name: cargo-home\n          emptyDir:\n            sizeLimit: 8Gi",
+    ])
+
     # Bundled Postgres: open to the chart's pods; the tenant compilers with
     # the Kubernetes actuator; a listed peer; off with its value.
     pg = ["--set", "postgresql.enabled=true"]
@@ -385,13 +396,14 @@ def helm_lint():
     _expect(out, "generated Postgres password", absent=[f":{match.group(1)}@"])
 
     # Agent drain time (CLOACINA-T-1029): not set by default; set, it reaches
-    # the server as CLOACINA_AGENT_DRAIN_S.
+    # the server as CLOACINA_AGENT_DRAIN_SECONDS, the agent's own name
+    # (CLOACINA-T-1202).
     out = _render(db + ["--set", "fleet.actuator=kubernetes"])
-    _expect(out, "agent drain, default", absent=["CLOACINA_AGENT_DRAIN_S"])
+    _expect(out, "agent drain, default", absent=["CLOACINA_AGENT_DRAIN_SECONDS"])
     out = _render(db + ["--set", "fleet.actuator=kubernetes",
                         "--set", "fleet.agentDrainSeconds=600"])
     _expect(out, "agent drain, set", present=[
-        '- name: CLOACINA_AGENT_DRAIN_S\n              value: "600"',
+        '- name: CLOACINA_AGENT_DRAIN_SECONDS\n              value: "600"',
     ])
 
     # Retention, fleet time limits and alert webhook (CLOACINA-T-1039).

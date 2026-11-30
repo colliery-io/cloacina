@@ -46,7 +46,7 @@ use cloacina::executor::{TaskContextBuilder, TaskResultHandler};
 use cloacina::fleet::{
     AGENT_PROTOCOL_VERSION, AGENT_RECIPIENT_PREFIX, AgentOutcome, AgentResultRequest, ArtifactRef,
     CANCEL_PACKET_KIND, CancelPacket, FailureClassification, WORK_PACKET_KIND, WorkPacket,
-    WrappedSecret, host_target_triple,
+    WrappedSecret,
 };
 use cloacina::models::delivery_outbox::NewDeliveryOutbox;
 use cloacina::retry::RetryPolicy;
@@ -70,7 +70,22 @@ use crate::fleet_coordinator::FleetCoordinator;
 /// after it took the packet and loaded the package, and its report needs a
 /// moment to arrive. Without the grace the server would give up on a task at
 /// the same moment the agent reports its timeout.
-pub(crate) const RESULT_WAIT_GRACE: Duration = Duration::from_secs(30);
+pub(crate) const RESULT_WAIT_GRACE: Duration =
+    Duration::from_secs(cloacina::fleet::RESULT_WAIT_GRACE_SECONDS);
+
+/// The longest the server waits on past the result wait for a packet its
+/// agent still holds (CLOACINA-T-1251, [`FleetExecutor::wait_on_held_packet`]).
+const LATE_REPORT_WINDOW: Duration =
+    Duration::from_secs(cloacina::fleet::LATE_REPORT_WINDOW_SECONDS);
+
+/// How often the late wait reads the packet's outbox row.
+const LATE_REPORT_POLL: Duration = Duration::from_secs(5);
+
+/// How long the lease of a held packet may go without a renewal before the
+/// late wait ends: four of the default heartbeats. It counts only reads that
+/// the database answered, so a lease that could not be renewed during an
+/// outage gets the whole period again once the database is back.
+const LATE_REPORT_LEASE_FRESH: Duration = Duration::from_secs(60);
 
 /// The time limits of a fleet task (CLOACINA-T-1014).
 ///
@@ -1024,8 +1039,9 @@ impl TaskExecutor for FleetExecutor {
             //       capacity (so load spreads). Tenant isolation (REQ-008): an agent
             //       only ever receives work in its tenant scope.
             //
-            //       CLOACI-T-0780: the runnable arches are the host primary (built
-            //       for host_target_triple()) ∪ this package's per-target builds.
+            //       CLOACI-T-0780: the runnable arches are the primary (built for
+            //       the target of its compiler, CLOACINA-T-1201) ∪ this
+            //       package's per-target builds.
             //       Filtering selection by this means we never hand an agent a
             //       package it has no cdylib for — so it can't fail-closed refuse,
             //       which would otherwise churn retries and log noise. A genuinely
@@ -1049,6 +1065,7 @@ impl TaskExecutor for FleetExecutor {
                 declared_secrets,
                 package_interface,
                 needs_new_build,
+                primary_target,
             ) = match self
                 .dal
                 .workflow_packages()
@@ -1059,16 +1076,22 @@ impl TaskExecutor for FleetExecutor {
                 )
                 .await
             {
-                Ok(Some(pkg)) => (
-                    pkg.package_id,
-                    pkg.content_hash,
-                    pkg.language,
-                    pkg.version,
-                    pkg.python_platforms,
-                    pkg.declared_secrets,
-                    pkg.plugin_interface_version,
-                    pkg.needs_new_build,
-                ),
+                Ok(Some(pkg)) => {
+                    // CLOACINA-T-1201: the target of the compiler that built
+                    // the primary, not this server's.
+                    let primary_target = pkg.primary_build_target();
+                    (
+                        pkg.package_id,
+                        pkg.content_hash,
+                        pkg.language,
+                        pkg.version,
+                        pkg.python_platforms,
+                        pkg.declared_secrets,
+                        pkg.plugin_interface_version,
+                        pkg.needs_new_build,
+                        primary_target,
+                    )
+                }
                 Ok(None) => {
                     return Ok(self
                         .reconcile_error(
@@ -1162,7 +1185,7 @@ impl TaskExecutor for FleetExecutor {
                     .get_artifact_triples_for_package(&namespace.package_name, &package_version)
                     .await
                     .unwrap_or_default();
-                t.push(host_target_triple().to_string());
+                t.push(primary_target.clone());
                 Some(t)
             };
             // CLOACI-T-0916: selection reads the DB-backed roster
@@ -1489,7 +1512,7 @@ impl TaskExecutor for FleetExecutor {
                         );
                         (arch_digest, agent_triple.clone())
                     }
-                    _ => (primary_digest, host_target_triple()),
+                    _ => (primary_digest, primary_target),
                 }
             };
 
@@ -1751,10 +1774,40 @@ impl TaskExecutor for FleetExecutor {
 
             // ── 7. Await the agent's result: the task's time limit plus a
             //       short grace (CLOACINA-T-1014).
+            //       At its end the server gives up on the dispatch and sends
+            //       the cancel (CLOACINA-T-1028). CLOACINA-T-1251: the wait
+            //       then goes on while the agent still holds the packet (a
+            //       finished result that could not be delivered yet).
             let result_wait = time_limit.result_wait();
-            let result_req: AgentResultRequest = match tokio::time::timeout(result_wait, rx).await {
-                Ok(Ok(req)) => req,
-                Ok(Err(_)) => {
+            let mut rx = rx;
+            let waited = match tokio::time::timeout(result_wait, &mut rx).await {
+                Ok(got) => Some(got),
+                Err(_) => {
+                    warn!(
+                        task_id = %event.task_execution_id,
+                        agent_id = %agent_id,
+                        elapsed_s = ?result_wait.as_secs(),
+                        "fleet: agent result wait exceeded server-side timeout"
+                    );
+                    // CLOACINA-T-1028: ask the agent that has the packet to
+                    // stop its work, so the attempt does not run on beside a
+                    // retry. A task still running at its limit stops here.
+                    self.cancel_dispatch(
+                        event.task_execution_id,
+                        Some(packet_row_id),
+                        &agent_id,
+                        tenant_id.clone(),
+                        &dispatch_id,
+                        "the server's wait for the result ended",
+                    )
+                    .await;
+                    self.wait_on_held_packet(event.task_execution_id, Some(packet_row_id), &mut rx)
+                        .await
+                }
+            };
+            let result_req: AgentResultRequest = match waited {
+                Some(Ok(req)) => req,
+                Some(Err(_)) => {
                     // Sender dropped — coordinator cleared (e.g. server shutdown).
                     warn!(
                         task_id = %event.task_execution_id,
@@ -1770,28 +1823,12 @@ impl TaskExecutor for FleetExecutor {
                         )
                         .await);
                 }
-                Err(_) => {
-                    // Timeout waiting for the agent. Cancel the rendezvous so a
-                    // late report is reported as orphan + dropped.
+                None => {
+                    // No report in the late window either: the attempt timed
+                    // out (the cancel went at the end of the result wait).
+                    // Cancel the rendezvous so a later report is reported as
+                    // orphan + dropped.
                     self.coordinator.cancel(event.task_execution_id);
-                    warn!(
-                        task_id = %event.task_execution_id,
-                        agent_id = %agent_id,
-                        elapsed_s = ?result_wait.as_secs(),
-                        "fleet: agent result wait exceeded server-side timeout"
-                    );
-                    // CLOACINA-T-1028: the server gives up on this dispatch.
-                    // Ask the agent that has the packet to stop its work, so
-                    // the attempt does not run on beside a retry.
-                    self.cancel_dispatch(
-                        event.task_execution_id,
-                        Some(packet_row_id),
-                        &agent_id,
-                        tenant_id.clone(),
-                        &dispatch_id,
-                        "the server's wait for the result ended",
-                    )
-                    .await;
                     return Ok(self
                         .result_handler
                         .handle_outcome(
@@ -1876,6 +1913,100 @@ impl TaskExecutor for FleetExecutor {
 }
 
 impl FleetExecutor {
+    /// The wait for a report past the result wait, while the agent still
+    /// holds the packet (CLOACINA-T-1251).
+    ///
+    /// The caller has sent the cancel before this wait. A task still running
+    /// on the agent also holds its packet, so the cancel must not wait for
+    /// the packet to be let go: the agent stops the task on the cancel,
+    /// reports nothing, and acks the row, which ends this wait. A packet the
+    /// agent still holds then is a finished result it could not deliver: the
+    /// server or its database was away, and the agent tries again (a cancel
+    /// does not stop the delivery of a result). The agent holds the packet
+    /// while its outbox row is not acked and its heartbeat renews the row's
+    /// lease (CLOACINA-A-0016). The wait goes on while that holds, up to
+    /// [`LATE_REPORT_WINDOW`]. A report that comes is the report of this
+    /// dispatch: the same wait, the same claim (CLOACINA-A-0017), and its
+    /// result is the task's.
+    ///
+    /// A read of the row that fails counts as "holds": with the database away
+    /// the end of the task could not be written anyway. A lease counts as
+    /// lost only after [`LATE_REPORT_LEASE_FRESH`] of reads that the database
+    /// answered. An acked row gets one more step, for a report that is on its
+    /// way from another replica. Returns `None` when the wait ends with no
+    /// report.
+    async fn wait_on_held_packet(
+        &self,
+        task_id: UniversalUuid,
+        packet_row_id: Option<i64>,
+        rx: &mut tokio::sync::oneshot::Receiver<AgentResultRequest>,
+    ) -> Option<Result<AgentResultRequest, tokio::sync::oneshot::error::RecvError>> {
+        let row_id = packet_row_id?;
+        let ends = Instant::now() + LATE_REPORT_WINDOW;
+        let mut stale_since: Option<Instant> = None;
+        let mut told = false;
+        loop {
+            let now = Instant::now();
+            if now >= ends {
+                warn!(
+                    task_id = %task_id,
+                    window_s = LATE_REPORT_WINDOW.as_secs(),
+                    "fleet: no report in the late window either"
+                );
+                return None;
+            }
+            let (holds, last_step) = match self.outbox_dal.delivery_outbox().get(row_id).await {
+                // Never pushed: the agent never had it.
+                Ok(Some(row)) if row.acked_at.is_none() && row.delivered_at.is_none() => {
+                    (false, false)
+                }
+                Ok(Some(row)) if row.acked_at.is_none() => {
+                    let fresh = row.delivered_at.is_some_and(|at| {
+                        (chrono::Utc::now() - at.0)
+                            .to_std()
+                            .map_or(true, |age| age < LATE_REPORT_LEASE_FRESH)
+                    });
+                    if fresh {
+                        stale_since = None;
+                        (true, false)
+                    } else {
+                        let since = *stale_since.get_or_insert(now);
+                        (now.duration_since(since) < LATE_REPORT_LEASE_FRESH, false)
+                    }
+                }
+                Ok(Some(_)) => (true, true),
+                Ok(None) => (false, false),
+                Err(e) => {
+                    debug!(
+                        task_id = %task_id,
+                        error = %e,
+                        "fleet: could not read the packet's outbox row; waiting on for the report"
+                    );
+                    (true, false)
+                }
+            };
+            if !holds {
+                return None;
+            }
+            if !told && !last_step {
+                told = true;
+                metrics::counter!("cloacina_fleet_late_report_waits_total").increment(1);
+                info!(
+                    task_id = %task_id,
+                    "fleet: the result wait ended, but the agent still holds the packet; \
+                     waiting on for its report"
+                );
+            }
+            let step = LATE_REPORT_POLL.min(ends.saturating_duration_since(now));
+            if let Ok(got) = tokio::time::timeout(step, &mut *rx).await {
+                return Some(got);
+            }
+            if last_step {
+                return None;
+            }
+        }
+    }
+
     /// Take over the fleet dispatches of this executor's schema whose server
     /// replica stopped (CLOACINA-T-1084).
     ///
@@ -2129,32 +2260,13 @@ impl FleetExecutor {
             .checked_sub(elapsed)
             .unwrap_or_else(Instant::now);
         let left = time_limit.result_wait().saturating_sub(elapsed);
-        match tokio::time::timeout(left, rx).await {
-            Ok(Ok(report)) => {
-                self.reconcile_report(
-                    &event,
-                    &claimed_task,
-                    &retry_policy,
-                    start,
-                    &agent_id,
-                    None,
-                    task.artifact_fetch_wait_since,
-                    report,
-                )
-                .await;
-            }
-            Ok(Err(_)) => {
-                self.reconcile_error(
-                    &event,
-                    &claimed_task,
-                    &retry_policy,
-                    start.elapsed(),
-                    "fleet result rendezvous canceled".to_string(),
-                )
-                .await;
-            }
+        let mut rx = rx;
+        // At its end the cancel goes to the agent; CLOACINA-T-1251: the wait
+        // then goes on while the agent still holds the packet, as in
+        // `execute`.
+        let waited = match tokio::time::timeout(left, &mut rx).await {
+            Ok(got) => Some(got),
             Err(_) => {
-                self.coordinator.cancel(task_id);
                 warn!(
                     task_id = %task_id,
                     agent_id = %agent_id,
@@ -2174,6 +2286,37 @@ impl FleetExecutor {
                     )
                     .await;
                 }
+                self.wait_on_held_packet(task_id, task.fleet_packet_row_id, &mut rx)
+                    .await
+            }
+        };
+        match waited {
+            Some(Ok(report)) => {
+                self.reconcile_report(
+                    &event,
+                    &claimed_task,
+                    &retry_policy,
+                    start,
+                    &agent_id,
+                    None,
+                    task.artifact_fetch_wait_since,
+                    report,
+                )
+                .await;
+            }
+            Some(Err(_)) => {
+                self.reconcile_error(
+                    &event,
+                    &claimed_task,
+                    &retry_policy,
+                    start.elapsed(),
+                    "fleet result rendezvous canceled".to_string(),
+                )
+                .await;
+            }
+            None => {
+                // No report in the late window either: the attempt timed out.
+                self.coordinator.cancel(task_id);
                 self.result_handler
                     .handle_outcome(
                         &event,
@@ -2480,6 +2623,8 @@ const _: fn(UniversalUuid) = |_| {};
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use cloacina::fleet::host_target_triple;
 
     // ── CLOACINA-T-1014: time limits ─────────────────────────────────────────
 
@@ -2897,6 +3042,23 @@ mod tests {
 
         /// [`stack`] with the server's `--fleet-artifact-fetch-wait-s`.
         async fn stack_with_fetch_wait(retry_policy: RetryPolicy, fetch_wait: Duration) -> Stack {
+            stack_with(
+                retry_policy,
+                fetch_wait,
+                FleetTaskTimeLimits::default(),
+                host_target_triple(),
+            )
+            .await
+        }
+
+        /// [`stack_with_fetch_wait`] with the server's fleet task time limits
+        /// and the agent of `agent_triple`.
+        async fn stack_with(
+            retry_policy: RetryPolicy,
+            fetch_wait: Duration,
+            time_limits: FleetTaskTimeLimits,
+            agent_triple: String,
+        ) -> Stack {
             use cloacina::database::schema::unified::workflow_packages;
             use diesel::prelude::*;
 
@@ -2948,7 +3110,7 @@ mod tests {
                 .register(
                     FleetAgentRegistration {
                         agent_id: AGENT.to_string(),
-                        target_triple: host_target_triple(),
+                        target_triple: agent_triple,
                         capabilities: vec![],
                         max_concurrency: 1,
                         cpu_millis: None,
@@ -2992,7 +3154,8 @@ mod tests {
                     ),
                     runtime.clone(),
                 )
-                .with_artifact_fetch_wait(fetch_wait),
+                .with_artifact_fetch_wait(fetch_wait)
+                .with_task_time_limits(time_limits),
             );
             Stack {
                 dal,
@@ -3245,6 +3408,260 @@ mod tests {
                     .unwrap()
                     .is_empty()
             );
+        }
+
+        /// CLOACINA-T-1251: the agent finished the task, but the server could
+        /// not take its report (the database was away) until after the result
+        /// wait. The agent still holds the packet: its heartbeat renews the
+        /// lease. The server waits on, takes the report of its own dispatch,
+        /// and the task completes on its one attempt.
+        #[tokio::test]
+        async fn a_report_late_past_the_result_wait_of_a_packet_the_agent_holds_completes_the_task()
+        {
+            let limits = FleetTaskTimeLimits::from_seconds(1, 60).unwrap();
+            let stack = stack_with(
+                RetryPolicy::builder().max_attempts(1).build(),
+                Duration::from_secs(DEFAULT_ARTIFACT_FETCH_WAIT_SECONDS),
+                limits,
+                host_target_triple(),
+            )
+            .await;
+            let event = waiting_task(&stack.dal).await;
+            let executor = stack.executor.clone();
+            let dispatched = event.clone();
+            let run = tokio::spawn(async move { executor.execute(dispatched).await });
+
+            // The agent takes the packet.
+            let recipient = format!("{}{}", AGENT_RECIPIENT_PREFIX, AGENT);
+            let mut found = None;
+            for _ in 0..400 {
+                let open = stack
+                    .dal
+                    .delivery_outbox()
+                    .list_open_for_recipient(&recipient, 10)
+                    .await
+                    .unwrap_or_default();
+                if let Some(push) = open.into_iter().next() {
+                    found = Some(push);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let push = found.expect("the executor enqueues a work packet for the agent");
+            let packet: WorkPacket = serde_json::from_slice(&push.payload).unwrap();
+            stack
+                .dal
+                .delivery_outbox()
+                .mark_delivered(push.id)
+                .await
+                .unwrap();
+
+            // The report cannot reach the server until after the result wait
+            // (the limit plus the grace); the agent's heartbeat keeps the
+            // lease of the packet meanwhile.
+            let late = limits.limit_for(None).result_wait() + Duration::from_secs(4);
+            let until = Instant::now() + late;
+            while Instant::now() < until {
+                stack
+                    .dal
+                    .delivery_outbox()
+                    .renew_delivered(&recipient, &[push.id])
+                    .await
+                    .unwrap();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            assert!(!run.is_finished(), "the server still waits for the report");
+            // The cancel went at the limit plus the grace; it does not stop
+            // the delivery of a finished result.
+            assert_eq!(
+                cancels_sent(&stack).await.len(),
+                1,
+                "the cancel went at the end of the result wait"
+            );
+
+            let report = crate::fleet_coordinator::CheckedReport {
+                agent_tenant: Some("public".to_string()),
+                report: AgentResultRequest {
+                    protocol_version: AGENT_PROTOCOL_VERSION,
+                    agent_id: AGENT.to_string(),
+                    task_execution_id: packet.task_execution_id.clone(),
+                    attempt: packet.attempt,
+                    dispatch_id: packet.dispatch_id.clone(),
+                    duration_ms: 500,
+                    outcome: AgentOutcome::Success {
+                        context: serde_json::json!({}),
+                    },
+                    output: None,
+                },
+            };
+            assert_eq!(
+                stack
+                    .coordinator
+                    .accept(&stack.dal, event.task_execution_id, report)
+                    .await,
+                Ok(crate::fleet_coordinator::Accepted::Local),
+                "the late report of the dispatch is taken"
+            );
+            run.await.unwrap().expect("the dispatch returns a result");
+            let after = row(&stack.dal, &event).await;
+            assert_eq!(after.status, "Completed");
+            assert_eq!(after.attempt, 1, "the task ran one time");
+        }
+
+        /// CLOACINA-T-1251: a packet the agent no longer holds (acked, or a
+        /// lease that is not renewed) ends the wait at the time limit plus
+        /// the grace, as before.
+        #[tokio::test]
+        async fn the_result_wait_ends_at_its_time_when_the_agent_no_longer_holds_the_packet() {
+            let limits = FleetTaskTimeLimits::from_seconds(1, 60).unwrap();
+            let stack = stack_with(
+                RetryPolicy::builder().max_attempts(1).build(),
+                Duration::from_secs(DEFAULT_ARTIFACT_FETCH_WAIT_SECONDS),
+                limits,
+                host_target_triple(),
+            )
+            .await;
+            let event = waiting_task(&stack.dal).await;
+            let executor = stack.executor.clone();
+            let dispatched = event.clone();
+            let started = Instant::now();
+            let run = tokio::spawn(async move { executor.execute(dispatched).await });
+            let recipient = format!("{}{}", AGENT_RECIPIENT_PREFIX, AGENT);
+            let mut found = None;
+            for _ in 0..400 {
+                let open = stack
+                    .dal
+                    .delivery_outbox()
+                    .list_open_for_recipient(&recipient, 10)
+                    .await
+                    .unwrap_or_default();
+                if let Some(push) = open.into_iter().next() {
+                    found = Some(push);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let push = found.expect("the executor enqueues a work packet for the agent");
+            stack
+                .dal
+                .delivery_outbox()
+                .mark_delivered(push.id)
+                .await
+                .unwrap();
+            stack
+                .dal
+                .delivery_outbox()
+                .mark_acked(push.id)
+                .await
+                .unwrap();
+
+            run.await.unwrap().expect("the dispatch returns a result");
+            let waited = started.elapsed();
+            let wait = limits.limit_for(None).result_wait();
+            assert!(waited >= wait, "waited {waited:?}");
+            assert!(
+                waited < wait + Duration::from_secs(15),
+                "an acked packet is not waited for: {waited:?}"
+            );
+            assert_eq!(row(&stack.dal, &event).await.status, "Failed");
+        }
+
+        /// The cancel rows the server has sent to the agent of the tests.
+        async fn cancels_sent(stack: &Stack) -> Vec<i64> {
+            let recipient = format!("{}{}", AGENT_RECIPIENT_PREFIX, AGENT);
+            stack
+                .dal
+                .delivery_outbox()
+                .list_open_for_recipient(&recipient, 50)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|push| push.kind == CANCEL_PACKET_KIND)
+                .map(|push| push.id)
+                .collect()
+        }
+
+        /// CLOACINA-T-1028 with CLOACINA-T-1251: a task still running on a
+        /// live agent at its time limit holds its packet too (the heartbeat
+        /// renews the lease). The server still gives up at the limit plus the
+        /// grace and sends the cancel; it does not wait for the packet to be
+        /// let go. The agent stops the task and acks the packet; the task
+        /// fails with the time-out.
+        #[tokio::test]
+        async fn a_task_still_running_at_its_time_limit_gets_its_cancel_at_the_limit() {
+            let limits = FleetTaskTimeLimits::from_seconds(1, 60).unwrap();
+            let stack = stack_with(
+                RetryPolicy::builder().max_attempts(1).build(),
+                Duration::from_secs(DEFAULT_ARTIFACT_FETCH_WAIT_SECONDS),
+                limits,
+                host_target_triple(),
+            )
+            .await;
+            let event = waiting_task(&stack.dal).await;
+            let executor = stack.executor.clone();
+            let dispatched = event.clone();
+            let started = Instant::now();
+            let run = tokio::spawn(async move { executor.execute(dispatched).await });
+            let recipient = format!("{}{}", AGENT_RECIPIENT_PREFIX, AGENT);
+            let mut found = None;
+            for _ in 0..400 {
+                let open = stack
+                    .dal
+                    .delivery_outbox()
+                    .list_open_for_recipient(&recipient, 10)
+                    .await
+                    .unwrap_or_default();
+                if let Some(push) = open.into_iter().next() {
+                    found = Some(push);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let push = found.expect("the executor enqueues a work packet for the agent");
+            stack
+                .dal
+                .delivery_outbox()
+                .mark_delivered(push.id)
+                .await
+                .unwrap();
+
+            // The task runs on: the agent's heartbeat renews the lease, until
+            // the cancel comes.
+            let wait = limits.limit_for(None).result_wait();
+            let deadline = Instant::now() + wait + Duration::from_secs(10);
+            let mut cancelled_after = None;
+            while Instant::now() < deadline {
+                stack
+                    .dal
+                    .delivery_outbox()
+                    .renew_delivered(&recipient, &[push.id])
+                    .await
+                    .unwrap();
+                if !cancels_sent(&stack).await.is_empty() {
+                    cancelled_after = Some(started.elapsed());
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            let cancelled_after =
+                cancelled_after.expect("the server sends the cancel at the limit plus the grace");
+            assert!(
+                cancelled_after >= wait,
+                "the cancel came before the limit: {cancelled_after:?}"
+            );
+            assert!(!run.is_finished(), "a late report can still come");
+
+            // The agent stops the task, reports nothing and acks the packet.
+            stack
+                .dal
+                .delivery_outbox()
+                .mark_acked(push.id)
+                .await
+                .unwrap();
+            run.await.unwrap().expect("the dispatch returns a result");
+            let after = row(&stack.dal, &event).await;
+            assert_eq!(after.status, "Failed");
+            assert_eq!(cancels_sent(&stack).await.len(), 1, "one cancel");
         }
 
         #[tokio::test]
@@ -3682,6 +4099,110 @@ mod tests {
                 .unwrap();
             assert_eq!(saved.get("done"), Some(&serde_json::json!(true)));
             assert!(saved.get(TASK_ATTEMPT_KEY).is_none(), "{:?}", saved.data());
+        }
+
+        // ── CLOACINA-T-1201: the target of the primary build ────────────────
+
+        /// A target that is not this server's.
+        fn compiler_target() -> String {
+            if host_target_triple() == "riscv64-linux" {
+                "s390x-linux".to_string()
+            } else {
+                "riscv64-linux".to_string()
+            }
+        }
+
+        /// The package of the stack becomes a Rust build (a library) whose
+        /// metadata document records the compiler's target.
+        async fn rust_build_of(dal: &DAL, target: &str) {
+            use cloacina::database::schema::unified::workflow_packages;
+            use cloacina::database::universal_types::UniversalBinary;
+            use diesel::prelude::*;
+
+            let document = serde_json::json!({
+                "format_version": cloacina::registry::PACKAGE_DESCRIPTION_VERSION,
+                "language": "rust",
+                "described_by": "test",
+                "package_name": "full_pkg",
+                "workflow_name": "full_wf",
+                "target_triple": target,
+            })
+            .to_string();
+            let built: Result<usize, diesel::result::Error> =
+                cloacina::interact_on_backend!(dal, |conn| {
+                    diesel::update(
+                        workflow_packages::table
+                            .filter(workflow_packages::package_name.eq("full_pkg")),
+                    )
+                    .set((
+                        workflow_packages::compiled_data
+                            .eq(Some(UniversalBinary::new(b"a library".to_vec()))),
+                        workflow_packages::metadata_document.eq(Some(document)),
+                    ))
+                    .execute(conn)
+                });
+            assert_eq!(built.unwrap(), 1);
+        }
+
+        /// CLOACINA-T-1201: the compiler built the primary for another target
+        /// than the server's. Of two agents, one of the server's target and
+        /// one of the compiler's, the task goes to the agent of the
+        /// compiler's target, and the packet names that target.
+        #[tokio::test]
+        async fn a_primary_build_of_another_target_goes_to_an_agent_of_that_target() {
+            let target = compiler_target();
+            let stack = stack_with(
+                policy(1, RetryCondition::AllErrors),
+                Duration::from_secs(DEFAULT_ARTIFACT_FETCH_WAIT_SECONDS),
+                FleetTaskTimeLimits::default(),
+                target.clone(),
+            )
+            .await;
+            rust_build_of(&stack.dal, &target).await;
+            // An agent of the server's own target, with room.
+            AgentRegistry::new(stack.db.clone(), Duration::from_secs(60))
+                .register(
+                    FleetAgentRegistration {
+                        agent_id: "agent-of-the-server-target".to_string(),
+                        target_triple: host_target_triple(),
+                        capabilities: vec![],
+                        max_concurrency: 4,
+                        cpu_millis: None,
+                        memory_bytes: None,
+                        agent_version: None,
+                        protocol_version: None,
+                        plugin_interface_version: None,
+                    },
+                    Vec::new(),
+                    &cloacina::security::ownership::Principal {
+                        key_id: uuid::Uuid::new_v4(),
+                        tenant_id: Some("public".to_string()),
+                        is_admin: false,
+                    },
+                )
+                .await
+                .unwrap()
+                .expect("a new agent id is free");
+            let event = waiting_task(&stack.dal).await;
+
+            let executor = stack.executor.clone();
+            let dispatched = event.clone();
+            let run = tokio::spawn(async move { executor.execute(dispatched).await });
+            let (_, packet) = agent_reports_on_attempt(
+                &stack,
+                &event,
+                0,
+                AgentOutcome::Success {
+                    context: serde_json::json!({}),
+                },
+                None,
+                1,
+            )
+            .await;
+            run.await.unwrap().expect("the dispatch returns a result");
+            assert_eq!(packet.artifact.build_target_triple, target);
+            assert_eq!(packet.language.as_deref(), Some("rust"));
+            assert_eq!(row(&stack.dal, &event).await.status, "Completed");
         }
 
         // ── CLOACINA-T-1137: the dependency context of the pinned version ───

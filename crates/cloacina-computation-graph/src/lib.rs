@@ -430,6 +430,10 @@ pub struct ReactorRegistration {
     /// Consumers fall back to manifest overrides, then passthrough.
     pub accumulator_specs: Vec<AccumulatorSpec>,
     pub reaction_mode: ReactionMode,
+    /// The accumulators that `reaction_mode` reads (CLOACINA-T-1189):
+    /// `when_all(a)` on a reactor of `a` and `b` fires when `a` has a new
+    /// value. Empty: every accumulator of `accumulator_names`.
+    pub criteria_accumulators: Vec<String>,
     /// Optional packaged WASM reactor-constructor reference (CLOACI-T-0830).
     /// `Some(..)` makes the WASM guest's `evaluate` the reactor's firing
     /// criteria; `None` is the native dirty-flag reactor. Defaults to `None`

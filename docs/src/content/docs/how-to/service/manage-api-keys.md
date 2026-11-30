@@ -140,8 +140,13 @@ cloacinactl key revoke <key-id> --server http://127.0.0.1:8080 --api-key "$ADMIN
 admin key. The revocation is immediate. The CLI asks for a confirmation. To
 skip it in automation, add `--force`.
 
-A tenant admin lists and revokes the keys of the tenant with the tenant
-routes in the next table.
+A tenant admin lists and revokes the keys of the tenant with `--tenant`.
+The commands then call the tenant routes in the next table:
+
+```bash
+cloacinactl key list --tenant acme --server http://127.0.0.1:8080 --api-key "$ACME_ADMIN_KEY"
+cloacinactl key revoke <key-id> --tenant acme --server http://127.0.0.1:8080 --api-key "$ACME_ADMIN_KEY"
+```
 
 ## REST equivalents
 

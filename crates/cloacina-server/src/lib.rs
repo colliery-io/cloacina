@@ -758,6 +758,12 @@ pub async fn run(
          not paused cron schedules, by tenant; 0 when no schedule is due. \
          Set every second by the cron scheduler."
     );
+    metrics::describe_gauge!(
+        "cloacina_scheduler_runs_failing_readiness",
+        "Active workflow executions whose task readiness update failed on \
+         the last scheduler pass, by tenant (CLOACINA-T-1253). Such a run \
+         does not move on; the other runs of the pass do. Set on every pass."
+    );
     metrics::describe_counter!(
         "cloacina_scheduler_claim_attempts_total",
         "Total task claim attempts by the executor. outcome is `claimed` (claim succeeded), \
@@ -938,6 +944,58 @@ pub async fn run(
          not report in the task's time limit plus 30 seconds."
     );
     metrics::describe_counter!(
+        "cloacina_fleet_late_report_waits_total",
+        "Result waits that went on past the task's time limit plus 30 \
+         seconds because the agent still held the packet: a finished result \
+         it could not deliver yet, for example while the database was away \
+         (CLOACINA-T-1251). The wait goes on for up to 15 minutes."
+    );
+    metrics::describe_counter!(
+        "cloacina_fleet_undecodable_packets_total",
+        "Work packets that their agent could not decode and reported with \
+         POST /v1/agent/undecodable, by kind (CLOACINA-T-1058). Any value \
+         above zero means a server and an agent of different versions."
+    );
+    metrics::describe_counter!(
+        "cloacina_fleet_refused_undecodable_total",
+        "POST /v1/agent/undecodable calls that named a delivery row not \
+         addressed to the calling agent in its tenant (CLOACINA-T-1058). \
+         Nothing changes."
+    );
+    metrics::describe_counter!(
+        "cloacina_priority_held_total",
+        "Runs that started at a lower priority than the one asked for, \
+         because who asked may not set that priority, by tenant \
+         (CLOACINA-T-1045)."
+    );
+    metrics::describe_counter!(
+        "cloacina_reactor_predicate_errors_total",
+        "Reactor subscription predicates that failed to evaluate, by \
+         reactor. The subscription tries the firing again on the next tick."
+    );
+    metrics::describe_counter!(
+        "cloacina_reactor_predicate_dead_letters_total",
+        "Reactor firings given up after their subscription's predicate \
+         failed 5 times in a row, by reactor. Each one started no workflow."
+    );
+    metrics::describe_counter!(
+        "cloacina_scheduler_tasks_abandoned_total",
+        "Tasks the stale-claim sweeper marked Failed with an ABANDONED: \
+         error, because their claim went stale after the last recovery the \
+         cap allows."
+    );
+    metrics::describe_counter!(
+        "cloacina_python_import_interrupted_total",
+        "Python package imports that hung and were interrupted: the load \
+         failed and the interpreter stayed usable."
+    );
+    metrics::describe_gauge!(
+        "cloacina_python_runtime_wedged",
+        "1 when the embedded Python interpreter of the process is wedged (an \
+         import that could not be interrupted holds it), else 0. While it is \
+         1, restart the process."
+    );
+    metrics::describe_counter!(
         "cloacina_fleet_worker_starts_total",
         "Jobs (tasks and graph firings) that agents ran in a worker process, \
          from the agents' heartbeats (CLOACINA-T-1126): `start` is `cold` (a \
@@ -1027,6 +1085,14 @@ pub async fn run(
          agent gets no work until it registers again; with its socket closed \
          it does. Non-zero after a database outage means the sweep evicted \
          agents that were alive."
+    );
+    metrics::describe_counter!(
+        "cloacina_fleet_agent_sockets_closed_total",
+        "Agent delivery sockets that this replica's heartbeat sweeper closed \
+         because the agent had no roster row (CLOACINA-T-1245). The counter \
+         of cloacina_fleet_agent_sockets_unregistered: a scrape between two \
+         ticks still sees each close. Growth after a database outage means \
+         the sweep evicted agents that were alive."
     );
     metrics::describe_counter!(
         "cloacina_reactor_persist_failures_total",
@@ -3454,6 +3520,13 @@ mod tests {
     /// (CLOACINA-T-1134).
     mod secret_binding_routes;
 
+    /// The reactor and accumulator routes read the declared slots from the
+    /// caller's tenant (CLOACINA-T-1247).
+    mod surface_tenant;
+
+    /// A tenant admin lists and revokes the keys of its tenant (CLOACINA-T-1199).
+    mod tenant_key_self_service;
+
     /// The database of these tests. `CLOACINA_SERVER_TEST_DATABASE_URL` at
     /// build time points them at another database, for example a scratch
     /// database made for one run.
@@ -5480,9 +5553,13 @@ mod tests {
 
     /// The most distinct label sets a metric may have in the guard, with the
     /// labels of [`CARDINALITY_IGNORED_LABELS`] left out.
+    /// `cloacina_component_health` has five `state` label sets for each graph
+    /// and component that a test loads, and the tests share one recorder: the
+    /// graphs of CLOACINA-T-1247's test put it over 64 in a full run.
     fn cardinality_ceiling(metric: &str) -> usize {
         match metric {
             "cloacina_api_request_duration_seconds" | "cloacina_api_requests_total" => 256,
+            "cloacina_component_health" => 128,
             _ => 64,
         }
     }
@@ -7472,6 +7549,107 @@ mod tests {
                 assert_eq!(status, StatusCode::FORBIDDEN, "{}: {}", who, route);
             }
         }
+
+        teardown_fetch_tenants(t).await;
+    }
+
+    /// The `x-build-target-triple` header of an artifact fetch, and its status.
+    async fn artifact_target_header(
+        state: &AppState,
+        token: &str,
+        digest: &str,
+    ) -> (StatusCode, Option<String>) {
+        let response = build_router(state.clone())
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri(format!("/v1/agent/artifact/{}", digest))
+                    .header("Authorization", format!("Bearer {}", token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("request failed");
+        let target = response
+            .headers()
+            .get("x-build-target-triple")
+            .map(|v| v.to_str().expect("ascii header").to_string());
+        (response.status(), target)
+    }
+
+    /// CLOACINA-T-1254: the `x-build-target-triple` header of
+    /// `GET /v1/agent/artifact/{digest}` names the target of the build it
+    /// serves: for the primary build the target its metadata document records
+    /// (CLOACINA-T-1201), for a per-target build the target of that build.
+    /// Both targets differ from the server's.
+    #[tokio::test]
+    #[serial]
+    async fn agent_artifact_header_names_the_builds_target() {
+        let t = setup_fetch_tenants().await;
+        let host = cloacina::fleet::host_target_triple();
+        let (primary_target, other_target) = if host == "riscv64-linux" {
+            ("s390x-linux", "powerpc64-linux")
+        } else {
+            ("riscv64-linux", "s390x-linux")
+        };
+        let db_a = t
+            .state
+            .tenant_databases
+            .resolve(&t.schema_a, &t.state.database)
+            .await
+            .expect("resolve tenant A");
+
+        // A build written before T-1201 records no target: the server's.
+        let (status, target) = artifact_target_header(&t.state, &t.key_a, &t.pkg_a.digest).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(target.as_deref(), Some(host.as_str()));
+
+        // The primary build of another target.
+        let document = serde_json::json!({ "target_triple": primary_target }).to_string();
+        let sql = format!(
+            "UPDATE workflow_packages SET metadata_document = '{doc}' \
+             WHERE content_hash = '{digest}';",
+            doc = document,
+            digest = t.pkg_a.digest,
+        );
+        db_a.get_postgres_connection()
+            .await
+            .expect("connection")
+            .interact(move |conn| {
+                use diesel::connection::SimpleConnection;
+                conn.batch_execute(&sql)
+            })
+            .await
+            .expect("interact")
+            .expect("set the metadata document");
+        let (status, target) = artifact_target_header(&t.state, &t.key_a, &t.pkg_a.digest).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            target.as_deref(),
+            Some(primary_target),
+            "the header names the primary build's target, not the server's"
+        );
+
+        // A per-target build of a third target.
+        let per_target_digest = format!("{}-{}", t.pkg_a.digest, other_target);
+        cloacina::dal::DAL::new(db_a.clone())
+            .workflow_packages()
+            .upsert_artifact(
+                &t.pkg_a.package_name,
+                "1.0.0",
+                None,
+                other_target,
+                &per_target_digest,
+                b"per-target-library".to_vec(),
+            )
+            .await
+            .expect("seed per-target artifact");
+        let (status, target) = artifact_target_header(&t.state, &t.key_a, &per_target_digest).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            target.as_deref(),
+            Some(other_target),
+            "the header names the per-target build's target"
+        );
 
         teardown_fetch_tenants(t).await;
     }

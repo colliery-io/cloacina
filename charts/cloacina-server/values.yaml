@@ -306,8 +306,8 @@ fleet:
   graphFirings: inline
 
   # Kubernetes actuator: how long (seconds) a managed agent drains on SIGTERM
-  # (CLOACINA_AGENT_DRAIN_S, CLOACINA-T-1029). Each agent gets it as
-  # CLOACINA_AGENT_DRAIN_SECONDS, and the agent pods' grace period is this
+  # (CLOACINA_AGENT_DRAIN_SECONDS, CLOACINA-T-1029). The server and each
+  # agent get it under that name, and the agent pods' grace period is this
   # plus 15. Empty: not set; the agent's default (25 s) and the Kubernetes
   # default grace period (30 s). Setting it rolls the agent pods once.
   agentDrainSeconds: ""
@@ -733,7 +733,9 @@ compiler:
     # that is baked into the image, name that folder and make the image's
     # folder writable by the compiler's user.
     uvCacheDir: /tmp/uv-cache
-  # emptyDir size limit for the shared cargo target cache.
+  # emptyDir size limit for the shared cargo target cache, and for the cargo
+  # home (CARGO_HOME, the crates cargo fetches; CLOACINA-T-1249). Each is its
+  # own emptyDir, so the pod can use up to twice this.
   buildCacheSize: 8Gi
   resources:
     requests:

@@ -121,8 +121,9 @@ PACKAGES = (
     Package("standing-hold-py", HOLD_WORKFLOW, "python",
             "holds an agent for two minutes; started through the API"),
     # 0.1.1: the trigger rule of `act` taken out again (CLOACINA-T-1246).
+    # 0.1.2: the trigger rule of `act` back, now that it is met (CLOACINA-T-1246).
     Package("standing-driver-py", DRIVER_WORKFLOW, "python",
-            "the self-driving workflow", version="0.1.1"),
+            "the self-driving workflow", version="0.1.2"),
     Package(PROBE_PACKAGE, PROBE_WORKFLOW, "python",
             "reports what a task can reach of another tenant; started by the self-driving workflow"),
 )

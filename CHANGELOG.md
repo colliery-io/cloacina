@@ -339,7 +339,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CLOACINA_AGENT_DRAIN_SECONDS` (default 25 s), then hands the rest back:
   those tasks are Ready again with the same attempt. Before, a stopped agent
   dropped its work, which ran again after the stale-claim sweep. With
-  `CLOACINA_AGENT_DRAIN_S` set on the server, the Kubernetes actuator gives
+  `CLOACINA_AGENT_DRAIN_SECONDS` set on the server (the agent's name too,
+  CLOACINA-T-1202; a setup built from main that sets `CLOACINA_AGENT_DRAIN_S`
+  on the server must change it to this name), the Kubernetes actuator gives
   its agents that drain time and sets the pods'
   `terminationGracePeriodSeconds` to it plus 15 s; setting it rolls the agent
   pods once.
@@ -434,6 +436,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the Kubernetes actuator, the server does not start when it cannot write the
   agent NetworkPolicy. The agent takes `--ca-file` /
   `CLOACINA_AGENT_CA_FILE`.
+- **A trigger rule that names a task the workflow does not have is refused**
+  (CLOACINA-T-1246). `Workflow::validate` returns
+  `ValidationError::UnknownTriggerRuleTask`, so the workflow does not build and
+  its package does not load. Before, the task the rule gates waited for ever.
+  Code that matches on `ValidationError` exhaustively needs an arm for it.
+- **`ReactorRegistration` and `ReactorPackageMetadata` have a new field
+  `criteria_accumulators`** (CLOACINA-T-1189): the accumulators the reactor's
+  criteria read, empty for all. Code that builds either struct needs it. The
+  field rides plugin interface version 8, at the end of
+  `ReactorPackageMetadata`.
 
 ### Added
 
@@ -555,6 +567,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--cargo-target-dir /workspace/target`, the volume of
   `compiler.buildCacheSize`. The chart sets `--cargo-target-dir`: remove it
   from `compiler.extraArgs`.
+- **The reactor and accumulator routes read the declared slots of the
+  caller's tenant** (CLOACINA-T-1247). The interface, fire and inject routes
+  and the source package of `GET /v1/health/graphs/{name}` read the declared
+  surfaces from the tenant's database, not the server's. Before, a tenant
+  with a reactor or an accumulator of the same name as one of `public` saw
+  and was checked against `public`'s slots.
+- **A task in a worker cannot open its agent's memory** (CLOACINA-T-1252,
+  security). The agent and its workers run as one user, and the agent was
+  dumpable, so a task could open `/proc/<agent pid>/mem` and read the agent's
+  API key and its one-time private keys. Now, on Linux, the agent makes itself
+  non-dumpable before it reads its key, and each worker does the same before
+  it reads a job: the kernel refuses a process of the same user `mem`,
+  `environ`, `fd/`, `maps` and `ptrace` of the agent and of another worker.
+  The agent and its workers write no core dump. On Linux 5.11 and later a
+  worker gets no descriptor of the agent beyond its stdio and its result pipe.
+- **Fleet dispatch sends a Rust package's primary build to agents of the
+  compiler's target** (CLOACINA-T-1201). The compiler records the target of
+  the library in the metadata document (`target_triple`). Task, graph and
+  poll dispatch use it in place of the server's own target, so a server and
+  a compiler of different architectures no longer send the primary build to
+  agents that refuse it. A package built before the record keeps the old
+  rule (the server's target) until it is built again. The poll dispatcher
+  also stamps a per-target build with the agent's target.
+- **The `x-build-target-triple` header of `GET /v1/agent/artifact/{digest}`
+  names the build's target** (CLOACINA-T-1254). It named the server's own
+  target. Now it is the target the metadata document records for the
+  primary build (the server's target for a build that records none), or the
+  target of a per-target build. A package with no library gets no header.
+  The agent does not read the header.
+- **Every read of a Rust package library checks its plugin interface
+  version** (CLOACINA-T-1209). Before, only the task reads did: the graph,
+  trigger-less graph, reactor, trigger and constructor reads, a graph run and
+  the custom and poll trigger loads called into a library of another
+  interface. Now each refuses it with `plugin interface mismatch`, as the task
+  reads do.
+- **`cloacinactl key list` and `key revoke` use `--tenant`** (CLOACINA-T-1199).
+  With `--tenant`, they call `GET /v1/tenants/{tenant}/keys` and
+  `DELETE /v1/tenants/{tenant}/keys/{id}`, so a tenant admin manages the keys
+  of its tenant. Before, they always called the platform route
+  `/v1/auth/keys`, which answers a tenant admin `403`. Without `--tenant`,
+  nothing changes.
+- **The chart's compiler has a writable cargo home** (CLOACINA-T-1249). The
+  pod sets `HOME=/home/cloacina` on its home volume and
+  `CARGO_HOME=/var/cloacina/cargo` on a new `emptyDir` with the size limit
+  `compiler.buildCacheSize`, as the server does for a tenant compiler. Before,
+  cargo wrote fetched crates to the rust image's `/usr/local/cargo`, on the
+  read-only root filesystem. The pod can now use up to twice
+  `compiler.buildCacheSize` of node disk.
 - **A package version superseded before it was built ends `skipped`**
   (CLOACINA-T-1173). Before, it stayed `pending` for ever: the compiler does
   not build a superseded row. Now a newer publish or an activation sets a
@@ -582,8 +642,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hours, until the replica that held its socket restarted. Each replica's
   sweeper tick now closes the socket of an agent that has no roster row, so
   the agent registers again. New gauge
-  `cloacina_fleet_agent_sockets_unregistered`, and one warn log per socket
-  closed.
+  `cloacina_fleet_agent_sockets_unregistered`, new counter
+  `cloacina_fleet_agent_sockets_closed_total` (CLOACINA-T-1245), and one warn
+  log per socket closed.
 - **A running execution keeps its pinned version's edges, retry policy, time
   limit and placement after an upload** (CLOACINA-T-1146). The scheduler
   decides when a task is ready from the edges of the version the execution is
@@ -643,6 +704,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cloacina-constructor-contract`; a provider built before still loads and
   runs, and its lines are still lost. The constructor interfaces keep their
   versions.
+- **A trigger rule in a packaged workflow that names a task by its short name
+  is met** (CLOACINA-T-1246). Before, `task_success("plan")` in a package
+  loaded by a server never found `plan`, whose row has its full name, and the
+  task waited for ever. Now the scheduler reads a short name as the task of the
+  same workflow, and a full name of the same package and workflow as that task
+  in the tenant the workflow runs in. This holds for `task_success`,
+  `task_failed` and `task_skipped`, and for executions already waiting.
+- **`#[reactor(criteria = when_all(a))]` reads only `a`** (CLOACINA-T-1189).
+  Before, the macro checked the list and dropped it, so the reactor waited for
+  every accumulator. Now the registration keeps the list, in an embedded and
+  in a packaged build, and the reactor's criteria read only the accumulators
+  it names. A new value of another accumulator updates the cache and does not
+  fire.
+- **The `Sequential` input strategy applies the reaction criteria**
+  (CLOACINA-T-1225). Before, each queued boundary ran the graph, so
+  `when_all` fired on each boundary. Now the boundaries update the cache in
+  order and the graph runs when the criteria are met, with the dirty flags of
+  `Latest`. `when_any` still runs once per boundary. Under `when_all`, a
+  boundary that a later one of the same source replaces before the run gets
+  no run of its own. A manual force fire still runs each queued boundary.
 
 ### Upgrade notes
 

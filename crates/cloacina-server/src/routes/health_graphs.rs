@@ -71,6 +71,102 @@ fn graph_visible(auth: &AuthenticatedKey, graph_tenant: Option<&str>) -> bool {
     key_context(auth).may_act_for(graph_tenant)
 }
 
+/// The package registry of a tenant's database (the tenant pool,
+/// CLOACINA-T-1080): the declared surfaces of a tenant's reactors and
+/// accumulators are in it. `None` when the database cannot be opened.
+/// CLOACINA-T-1247.
+async fn tenant_registry(
+    state: &AppState,
+    tenant: &str,
+) -> Option<WorkflowRegistryImpl<UnifiedRegistryStorage>> {
+    let db = match state
+        .tenant_databases
+        .resolve(tenant, &state.database)
+        .await
+    {
+        Ok(db) => db,
+        Err(e) => {
+            warn!("tenant database of '{}' unavailable: {}", tenant, e);
+            return None;
+        }
+    };
+    WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db).ok()
+}
+
+/// The tenant whose declared surfaces a caller reads for a name (CLOACINA-T-1247).
+///
+/// A key of a tenant reads its own tenant. These paths name no tenant, so a
+/// platform admin reads the tenant of the loaded surface, as the endpoint
+/// registry resolves an admin: the admin key's own tenant when it has one of
+/// the name, else the one tenant that has the name. `None` for a name that is
+/// in more than one tenant, or in none.
+fn surface_tenant(auth: &AuthenticatedKey, tenants_with_name: &[Option<String>]) -> Option<String> {
+    if !auth.is_admin {
+        return auth.tenant_id.clone();
+    }
+    if let Some(own) = auth.tenant_id.as_deref() {
+        if tenants_with_name.iter().any(|t| t.as_deref() == Some(own)) {
+            return Some(own.to_string());
+        }
+    }
+    let mut tenants: Vec<&str> = tenants_with_name
+        .iter()
+        .filter_map(|t| t.as_deref())
+        .collect();
+    tenants.sort_unstable();
+    tenants.dedup();
+    match tenants.as_slice() {
+        [one] => Some(one.to_string()),
+        _ => None,
+    }
+}
+
+/// The tenant whose declared slots a caller reads for the reactor `name`.
+async fn reactor_tenant(state: &AppState, auth: &AuthenticatedKey, name: &str) -> Option<String> {
+    if !auth.is_admin {
+        return auth.tenant_id.clone();
+    }
+    let tenants: Vec<Option<String>> = state
+        .graph_scheduler
+        .list_reactors()
+        .await
+        .into_iter()
+        .filter(|r| r.name == name)
+        .map(|r| r.tenant_id)
+        .collect();
+    surface_tenant(auth, &tenants)
+}
+
+/// The tenant whose declared slot a caller reads for the accumulator `name`.
+async fn accumulator_tenant(
+    state: &AppState,
+    auth: &AuthenticatedKey,
+    name: &str,
+) -> Option<String> {
+    if !auth.is_admin {
+        return auth.tenant_id.clone();
+    }
+    let ctx = key_context(auth);
+    if let Some(descriptor) = state
+        .endpoint_registry
+        .accumulator_descriptor(name, EndpointScope::from_key_context(&ctx))
+        .await
+    {
+        return descriptor.tenant_id;
+    }
+    let foreign = state
+        .graph_scheduler
+        .foreign_reactor_for_accumulator(
+            cloacina::TenantScope {
+                tenant_id: ctx.tenant_id,
+                is_admin: ctx.is_admin,
+            },
+            name,
+        )
+        .await?;
+    foreign.tenant_id
+}
+
 /// GET /v1/health/accumulators — list registered accumulators with health,
 /// filtered by the caller's authorization. CLOACI-T-0579 / SEC-05.
 #[utoipa::path(
@@ -304,10 +400,14 @@ pub async fn get_graph(
         // defines this graph's nodes, so the UI can fetch it and show node code.
         // Match the registry's declared surfaces by the reactor name, then by any
         // accumulator. `None` when nothing matches (untyped package / unknown).
+        // CLOACINA-T-1247: in the registry of the graph's own tenant.
         let source_package = {
-            let storage = UnifiedRegistryStorage::new(state.database.clone());
-            match WorkflowRegistryImpl::new(storage, state.database.clone()) {
-                Ok(registry) => {
+            let registry = match g.tenant_id.as_deref() {
+                Some(tenant) => tenant_registry(&state, tenant).await,
+                None => None,
+            };
+            match registry {
+                Some(registry) => {
                     let mut pkg = None;
                     if let Some(reactor) = g.reactor.as_deref() {
                         pkg = registry
@@ -328,7 +428,7 @@ pub async fn get_graph(
                     }
                     pkg
                 }
-                Err(_) => None,
+                None => None,
             }
         };
 
@@ -446,11 +546,14 @@ pub async fn fire_reactor(
     // CLOACI-T-0759: validate fire_with inputs against the reactor's declared
     // per-source boundary slots (when the package declares a typed interface).
     // Undeclared/untyped surfaces accept free-form input; registry errors fail
-    // open. The CG-health endpoints operate on the global runtime, so the
-    // surfaces come from the admin/public registry.
+    // open. CLOACINA-T-1247: the surfaces come from the registry of the
+    // caller's tenant, never from another tenant's package of the same name.
     if matches!(req.mode, FireMode::FireWith) && !req.inputs.is_empty() {
-        let storage = UnifiedRegistryStorage::new(state.database.clone());
-        if let Ok(registry) = WorkflowRegistryImpl::new(storage, state.database.clone()) {
+        let registry = match reactor_tenant(&state, &auth, &name).await {
+            Some(tenant) => tenant_registry(&state, &tenant).await,
+            None => None,
+        };
+        if let Some(registry) = registry {
             match registry.find_surface_input_slots("reactor", &name).await {
                 Ok(slots) if !slots.is_empty() => {
                     let provided: serde_json::Map<String, serde_json::Value> = req
@@ -786,10 +889,13 @@ pub async fn inject_accumulator(
     // CLOACI-T-0759: validate the event against the accumulator's declared
     // boundary type (carried as a per-source slot in its graph/reactor surface).
     // Untyped/unknown accumulators accept free-form events; registry errors fail
-    // open.
+    // open. CLOACINA-T-1247: in the registry of the caller's tenant.
     {
-        let storage = UnifiedRegistryStorage::new(state.database.clone());
-        if let Ok(registry) = WorkflowRegistryImpl::new(storage, state.database.clone()) {
+        let registry = match accumulator_tenant(&state, &auth, &name).await {
+            Some(tenant) => tenant_registry(&state, &tenant).await,
+            None => None,
+        };
+        if let Some(registry) = registry {
             match registry.find_accumulator_input_slot(&name).await {
                 Ok(Some(slot)) => {
                     if let Some(err) = validate_value_against_schema(&req.event, &slot.schema) {
@@ -895,13 +1001,17 @@ pub async fn get_reactor_interface(
         return ApiError::not_found("reactor_not_found", format!("reactor '{}' not found", name))
             .into_response();
     }
-    let storage = UnifiedRegistryStorage::new(state.database.clone());
-    let slots = match WorkflowRegistryImpl::new(storage, state.database.clone()) {
-        Ok(registry) => registry
+    // CLOACINA-T-1247: the slots of the caller's tenant.
+    let registry = match reactor_tenant(&state, &auth, &name).await {
+        Some(tenant) => tenant_registry(&state, &tenant).await,
+        None => None,
+    };
+    let slots = match registry {
+        Some(registry) => registry
             .find_surface_input_slots("reactor", &name)
             .await
             .unwrap_or_default(),
-        Err(_) => Vec::new(),
+        None => Vec::new(),
     };
     Json(DeclaredSurface {
         kind: "reactor".to_string(),
@@ -970,16 +1080,20 @@ pub async fn get_accumulator_interface(
         )
         .into_response();
     }
-    let storage = UnifiedRegistryStorage::new(state.database.clone());
-    let slots = match WorkflowRegistryImpl::new(storage, state.database.clone()) {
-        Ok(registry) => registry
+    // CLOACINA-T-1247: the slot of the caller's tenant.
+    let registry = match accumulator_tenant(&state, &auth, &name).await {
+        Some(tenant) => tenant_registry(&state, &tenant).await,
+        None => None,
+    };
+    let slots = match registry {
+        Some(registry) => registry
             .find_accumulator_input_slot(&name)
             .await
             .ok()
             .flatten()
             .map(|s| vec![s])
             .unwrap_or_default(),
-        Err(_) => Vec::new(),
+        None => Vec::new(),
     };
     Json(DeclaredSurface {
         kind: "accumulator".to_string(),
@@ -1002,6 +1116,31 @@ mod tests {
             is_admin,
             max_priority: None,
         }
+    }
+
+    /// CLOACINA-T-1247: the tenant whose declared slots a caller reads.
+    #[test]
+    fn surface_tenant_is_the_callers_tenant_or_the_one_tenant_of_the_name() {
+        let both = [Some("acme".to_string()), Some("other".to_string())];
+        let one = [Some("other".to_string())];
+        // A tenant key reads its own tenant, whatever tenants have the name.
+        assert_eq!(
+            surface_tenant(&auth(Some("acme"), false), &one).as_deref(),
+            Some("acme")
+        );
+        assert_eq!(surface_tenant(&auth(None, false), &one), None);
+        // An admin reads the one tenant of the name, or its own tenant first.
+        assert_eq!(
+            surface_tenant(&auth(None, true), &one).as_deref(),
+            Some("other")
+        );
+        assert_eq!(
+            surface_tenant(&auth(Some("acme"), true), &both).as_deref(),
+            Some("acme")
+        );
+        // A name in more than one tenant, or in none: no tenant.
+        assert_eq!(surface_tenant(&auth(None, true), &both), None);
+        assert_eq!(surface_tenant(&auth(None, true), &[]), None);
     }
 
     #[test]

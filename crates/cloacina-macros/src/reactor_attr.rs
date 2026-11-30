@@ -418,7 +418,22 @@ fn reactor_impl(
     // Sanity: suppress an unused warning on `criteria_span` — it's kept for
     // future diagnostics use.
     let _ = parsed.criteria_span;
-    let _ = parsed.criteria_accumulators;
+    // CLOACINA-T-1189: the accumulators the criteria read. Empty when the
+    // criteria name every accumulator, so a reactor whose criteria cover all
+    // of them registers as before.
+    let criteria_strs: Vec<String> = if parsed
+        .accumulators
+        .iter()
+        .all(|a| parsed.criteria_accumulators.contains(a))
+    {
+        Vec::new()
+    } else {
+        parsed
+            .criteria_accumulators
+            .iter()
+            .map(|i| i.to_string())
+            .collect()
+    };
 
     // CLOACI-T-0830: build the optional reactor-constructor reference token for
     // the LIB (embedded) inventory submission. The scheduler resolves it against
@@ -495,6 +510,7 @@ fn reactor_impl(
                     accumulator_names: vec![#(#accumulator_strs.to_string()),*],
                     accumulator_specs: ::std::vec::Vec::new(),
                     reaction_mode: #cg_path::ReactionMode::#mode_variant,
+                    criteria_accumulators: vec![#(#criteria_strs.to_string()),*],
                     constructor: #lib_constructor_ref,
                 },
             }
@@ -509,6 +525,7 @@ fn reactor_impl(
                     accumulator_names: vec![#(#accumulator_strs.to_string()),*],
                     accumulator_specs: ::std::vec::Vec::new(),
                     reaction_mode: #cg_path::ReactionMode::#mode_variant,
+                    criteria_accumulators: vec![#(#criteria_strs.to_string()),*],
                     constructor: ::std::option::Option::None,
                 },
             }
@@ -651,6 +668,44 @@ mod tests {
         assert!(out.contains("\"alpha\""));
         assert!(out.contains("\"beta\""));
         assert!(out.contains("WhenAny"));
+    }
+
+    /// CLOACINA-T-1189: a criteria list of fewer accumulators is registered;
+    /// a list of all of them registers none.
+    #[test]
+    fn impl_registers_the_criteria_accumulators() {
+        let out = reactor_impl(
+            quote! {
+                name = "rx",
+                accumulators = [alpha, beta],
+                criteria = when_all(alpha),
+            },
+            quote! { pub struct Rx; },
+        )
+        .unwrap()
+        .to_string();
+        assert_eq!(
+            out.matches("criteria_accumulators : vec ! [\"alpha\" . to_string ()]")
+                .count(),
+            2,
+            "{out}"
+        );
+
+        let out = reactor_impl(
+            quote! {
+                name = "rx",
+                accumulators = [alpha, beta],
+                criteria = when_all(beta, alpha),
+            },
+            quote! { pub struct Rx; },
+        )
+        .unwrap()
+        .to_string();
+        assert_eq!(
+            out.matches("criteria_accumulators : vec ! []").count(),
+            2,
+            "{out}"
+        );
     }
 
     // -----------------------------------------------------------------------

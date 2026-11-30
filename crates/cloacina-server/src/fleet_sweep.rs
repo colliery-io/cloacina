@@ -39,6 +39,11 @@ use crate::delivery_sink::WsDeliverySink;
 /// closed (CLOACINA-T-1190). Per replica.
 pub const UNREGISTERED_SOCKETS_GAUGE: &str = "cloacina_fleet_agent_sockets_unregistered";
 
+/// The counter of the agent sockets the sweep closed, on the replica that
+/// closed them (CLOACINA-T-1245). A scrape between two ticks still sees a
+/// close that the gauge no longer shows.
+pub const CLOSED_SOCKETS_COUNTER: &str = "cloacina_fleet_agent_sockets_closed_total";
+
 /// One tick of the fleet heartbeat sweeper. Errors are logged; the next tick
 /// tries again.
 pub async fn sweep_tick(
@@ -52,7 +57,10 @@ pub async fn sweep_tick(
         Err(e) => warn!(error = %e, "fleet: heartbeat sweep failed"),
     }
     match close_unregistered_sockets(registry, sink).await {
-        Ok(closed) => metrics::gauge!(UNREGISTERED_SOCKETS_GAUGE).set(closed as f64),
+        Ok(closed) => {
+            metrics::gauge!(UNREGISTERED_SOCKETS_GAUGE).set(closed as f64);
+            metrics::counter!(CLOSED_SOCKETS_COUNTER).increment(closed as u64);
+        }
         // The roster cannot be read (the database is away): no socket is
         // closed, and the gauge keeps its value.
         Err(e) => warn!(
@@ -382,6 +390,52 @@ mod tests {
             format!("agent:{AGENT}"),
             "the work of a kept agent is not moved"
         );
+    }
+
+    /// CLOACINA-T-1245: each socket the sweep closes adds one to the counter,
+    /// and a tick that closes none adds nothing. The recorder is local to
+    /// this thread, so the test runs its own current-thread runtime.
+    #[test]
+    fn the_counter_counts_the_sockets_the_sweep_closed() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let counted = |text: &str| -> Option<String> {
+            text.lines()
+                .find(|l| l.starts_with(CLOSED_SOCKETS_COUNTER))
+                .map(|l| {
+                    l.trim_start_matches(CLOSED_SOCKETS_COUNTER)
+                        .trim()
+                        .to_string()
+                })
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        metrics::with_local_recorder(&recorder, || {
+            rt.block_on(async {
+                let db = database().await;
+                let outbox = cloacina::dal::DAL::new(db.clone());
+                let registry = AgentRegistry::new(db, Duration::from_secs(1));
+                let sink = WsDeliverySink::new();
+                let wake = cloacina::delivery::WakeHandle::new();
+                let recipient = format!("agent:{AGENT}");
+
+                register(&registry).await;
+                let (_, _socket) = sink.register(&recipient, Some(TENANT));
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                sweep_tick(&registry, &outbox, &wake, &sink).await;
+                assert!(!sink.has_recipient(&recipient, Some(TENANT)));
+                assert_eq!(counted(&handle.render()).as_deref(), Some("1"));
+
+                // The agent registers again: the next tick closes nothing.
+                register(&registry).await;
+                let (_, _socket) = sink.register(&recipient, Some(TENANT));
+                sweep_tick(&registry, &outbox, &wake, &sink).await;
+                assert!(sink.has_recipient(&recipient, Some(TENANT)));
+                assert_eq!(counted(&handle.render()).as_deref(), Some("1"));
+            })
+        });
     }
 
     /// The tick closes only agent sockets with no roster row: a registered

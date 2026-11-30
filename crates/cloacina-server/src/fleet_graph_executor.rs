@@ -53,7 +53,7 @@ use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
 use cloacina::database::universal_types::UniversalUuid;
 use cloacina::fleet::{
     AGENT_PROTOCOL_VERSION, AGENT_RECIPIENT_PREFIX, AgentOutcome, ArtifactRef, GRAPH_PACKET_KIND,
-    GraphWorkPacket, host_target_triple,
+    GraphWorkPacket,
 };
 use cloacina::models::delivery_outbox::NewDeliveryOutbox;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
@@ -232,6 +232,9 @@ impl FleetGraphExecutor {
             .await
             .map_err(|e| format!("artifact digest lookup failed: {e}"))?
             .ok_or_else(|| format!("no active artifact for package '{package_name}'"))?;
+        // CLOACINA-T-1201: the primary is built for the target of its
+        // compiler, not this server's.
+        let primary_target = active.primary_build_target();
         let (primary_digest, language, package_version, package_interface) = (
             active.content_hash,
             active.language,
@@ -241,8 +244,8 @@ impl FleetGraphExecutor {
 
         // 3. Select a live agent with capacity + a runnable arch in the
         //    graph's tenant. An interpreted (Python) package runs from source
-        //    on ANY arch (CLOACI-T-0841); a compiled one needs the host
-        //    primary ∪ this package's per-target builds.
+        //    on ANY arch (CLOACI-T-0841); a compiled one needs the target of
+        //    its primary ∪ this package's per-target builds.
         let interpreted = language.eq_ignore_ascii_case("python");
         let runnable_triples: Option<Vec<String>> = if interpreted {
             None
@@ -253,7 +256,7 @@ impl FleetGraphExecutor {
                 .get_artifact_triples_for_package(&package_name, &package_version)
                 .await
                 .unwrap_or_default();
-            t.push(host_target_triple().to_string());
+            t.push(primary_target.clone());
             Some(t)
         };
         // CLOACI-T-0916: read the DB-backed live roster, so agents registered
@@ -307,7 +310,7 @@ impl FleetGraphExecutor {
                 .await
             {
                 Ok(Some(arch_digest)) => (arch_digest, agent_triple),
-                _ => (primary_digest, host_target_triple().to_string()),
+                _ => (primary_digest, primary_target),
             }
         };
 

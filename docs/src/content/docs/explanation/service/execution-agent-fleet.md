@@ -91,8 +91,12 @@ On the agent:
 8. **Run and report.** It runs the task in a
    [worker process](#worker-processes-and-limits), holds it to its time and
    memory limits, and posts the result. A post that fails for a passing
-   reason is sent again with a backoff, up to 12 times. The agent acks the
-   packet only after the result is delivered or given up, so an open outbox
+   reason (no connection, a time limit, `5xx`, `408`, `429`) is sent again
+   with a backoff of 1 s, doubled up to 15 s, until the server's wait for the
+   result is over: the time limit, plus 30 seconds, plus the late window of
+   15 minutes (see [Time limits and retries](#time-limits-and-retries)). The
+   result keeps the task's slot while it is sent. The agent acks the packet
+   only after the result is delivered or the wait is over, so an open outbox
    row means work in flight.
 
 The server hands the result to the same result handler the in-process
@@ -171,10 +175,12 @@ built for. So a package can have more than one build: the primary build in
 `workflow_packages`, and one row per extra target triple in
 `package_artifacts`.
 
-- **A Rust package** can run on the server's own triple (the primary build)
-  and on each triple with a `package_artifacts` row. Agent selection keeps
-  only agents of those triples, and the packet carries the build for the
-  chosen agent's triple.
+- **A Rust package** can run on the triple of the primary build and on each
+  triple with a `package_artifacts` row. The compiler builds the primary for
+  its own triple and records it in the package's metadata document
+  (`target_triple`). A package built before that record is taken to be of
+  the server's own triple. Agent selection keeps only agents of those
+  triples, and the packet carries the build for the chosen agent's triple.
 - **A Python package** runs from source. With no vendored native wheels it
   runs on any agent. A package with native wheels records the platforms they
   are for and runs only on agents of those platforms.
@@ -235,7 +241,9 @@ row, and writes one warn log line per socket with the agent id. The agent's
 session ends with its socket; the agent registers again under the same id,
 connects again and gets work. The gauge
 `cloacina_fleet_agent_sockets_unregistered` counts the sockets the last tick
-of a replica closed. A tick that cannot read the roster closes nothing.
+of a replica closed, and the counter `cloacina_fleet_agent_sockets_closed_total`
+counts every socket the replica's sweep closed. A tick that cannot read the
+roster closes nothing.
 `/ready` does not count these agents: a server replica stays ready while an
 agent is out of the roster.
 
@@ -250,6 +258,17 @@ agent is out of the roster.
   limit the agent kills the worker and every process the task started, and
   reports a timeout. The server waits for the limit plus 30 seconds, then
   gives up and sends the agent a cancel.
+- **A result the agent still holds is waited for.** After the cancel, if the
+  agent still holds the packet (its outbox row is not acked and the agent's
+  heartbeat renewed the row in the last 60 seconds), the server waits on, up
+  to 15 minutes more. A task still running stops on the cancel, and the
+  agent acks its packet with no report. A result the agent finished but
+  could not deliver (the server or its database was away) is still
+  delivered, and the server takes that report of the dispatch as if it had
+  come in time: the task gets its result. A read of the row
+  that fails (the database is away) counts as "holds". Each such wait is
+  counted in `cloacina_fleet_late_report_waits_total`. A packet that was
+  never pushed, is acked, or whose renewals stop ends the wait as before.
 - **The retry policy is the task's own**, as in process. A failure arrives
   as `agent failure (<class>): <the task's error>`, so a retry condition
   reads what the task wrote.
@@ -598,7 +617,7 @@ On `SIGTERM` (a scale-down, a roll, a node drain) an agent:
    `Ready` again with the same attempt. Then it exits.
 
 The pod's grace period must be longer than the drain time; the Kubernetes
-default is 30 s. With `CLOACINA_AGENT_DRAIN_S` on the server, the actuator
+default is 30 s. With `CLOACINA_AGENT_DRAIN_SECONDS` on the server, the actuator
 gives agents that drain time and sets `terminationGracePeriodSeconds` to it
 plus 15 s. An inline task and a poll run in the agent process and cannot be
 handed back: the stale-claim sweep recovers them. The Docker actuator stops
@@ -677,7 +696,8 @@ The server's `/metrics` carry the fleet: `cloacina_fleet_agents_evicted_total`
 (agents declared dead), `cloacina_fleet_work_reassigned_total` (work moved
 off them), `cloacina_fleet_agent_sockets_unregistered` (per replica, the
 agent sockets that the last sweeper tick closed because their agent had no
-roster row), `cloacina_delivery_outbox_open` (packets not yet acked), the
+roster row), `cloacina_fleet_agent_sockets_closed_total` (per replica, all
+the sockets the sweeper closed), `cloacina_delivery_outbox_open` (packets not yet acked), the
 waiting-task gauges by pool, and the pool gauges. Agents expose no HTTP
 endpoint: watch their logs and the server's metrics. See the
 [Metrics Catalog](../../../reference/metrics-catalog/).

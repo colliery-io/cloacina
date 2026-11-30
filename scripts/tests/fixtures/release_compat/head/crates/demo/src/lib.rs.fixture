@@ -3,6 +3,12 @@
 
 const SWEEPS: &str = "cloacina_sweeps_total";
 
+pub fn describe() {
+    metrics::describe_counter!("cloacina_jobs_total", "Jobs run.");
+    metrics::describe_counter!(SWEEPS, "Sweeps run.");
+    metrics::describe_gauge!("cloacina_queue_depth", "Jobs queued.");
+}
+
 pub fn record(ok: bool) {
     metrics::counter!("cloacina_jobs_total", "status" => if ok { "ok" } else { "failed" })
         .increment(1);

@@ -214,7 +214,8 @@ pub struct KubernetesConfig {
     /// here: [`KubernetesConfig::from_env`] leaves the default.
     pub agent_log_format: cloacina::task_logs::LogFormat,
     /// How long a managed agent drains on SIGTERM, in seconds
-    /// (`CLOACINA_AGENT_DRAIN_S`, CLOACINA-T-1029). Unset: the agent's own
+    /// (`CLOACINA_AGENT_DRAIN_SECONDS`, the agent's own name, CLOACINA-T-1029,
+    /// CLOACINA-T-1202). Unset: the agent's own
     /// default, and no grace period on the pod (the Kubernetes default).
     pub agent_drain_seconds: Option<u32>,
 }
@@ -290,7 +291,7 @@ impl KubernetesConfig {
             server_endpoint,
             dns_namespace,
             agent_log_format: Default::default(),
-            agent_drain_seconds: env_nonempty("CLOACINA_AGENT_DRAIN_S")
+            agent_drain_seconds: env_nonempty("CLOACINA_AGENT_DRAIN_SECONDS")
                 .and_then(|s| s.parse().ok()),
         }
     }
@@ -3948,11 +3949,13 @@ mod tests {
             "CLOACINA_SERVER_NAMESPACE",
             "CLOACINA_SERVER_POD_SELECTOR",
             "CLOACINA_SERVER_PORT",
+            "CLOACINA_AGENT_DRAIN_SECONDS",
         ] {
             // FIXME: Audit that the environment access only happens in single-threaded code.
             unsafe { std::env::remove_var(k) };
         }
         let c = KubernetesConfig::from_env();
+        assert_eq!(c.agent_drain_seconds, None);
         assert_eq!(c.image, "cloacina-agent:latest");
         assert_eq!(c.server_url, "http://server:8080");
         assert_eq!(c.resources.cpu_request, "250m");
@@ -3983,10 +3986,19 @@ mod tests {
             ep.pod_labels.get("app.kubernetes.io/name"),
             Some(&"cloacina-server".to_string())
         );
+
+        // Third phase: the drain time of the agents has the agent's own name
+        // on the server too (CLOACINA-T-1202).
+        // FIXME: Audit that the environment access only happens in single-threaded code.
+        unsafe { std::env::set_var("CLOACINA_AGENT_DRAIN_SECONDS", "600") };
+        let c = KubernetesConfig::from_env();
+        assert_eq!(c.agent_drain_seconds, Some(600));
+
         for k in [
             "CLOACINA_SERVER_NAMESPACE",
             "CLOACINA_SERVER_POD_SELECTOR",
             "CLOACINA_SERVER_PORT",
+            "CLOACINA_AGENT_DRAIN_SECONDS",
         ] {
             // FIXME: Audit that the environment access only happens in single-threaded code.
             unsafe { std::env::remove_var(k) };
