@@ -479,6 +479,28 @@ fn reactor_impl(
         _ => quote! { ::std::option::Option::None },
     };
 
+    // CLOACINA-T-1207: a packaged build has no reactor constructor (the
+    // packaged submission carries `None`), so `from`/`constructor` would have
+    // no effect there. Refuse them at compile time in a packaged build.
+    let packaged_constructor_refusal = match (&parsed.from, &parsed.constructor) {
+        (Some(from_lit), Some(ctor_lit)) => {
+            let message = format!(
+                "#[reactor(name = \"{}\")]: `from` and `constructor` work only in an embedded \
+                 build. A packaged build (feature = \"packaged\") cannot load the reactor \
+                 constructor '{}' from '{}'. Remove `from` and `constructor` from a packaged \
+                 reactor; it then fires on its `criteria`.",
+                reactor_name_str,
+                ctor_lit.value(),
+                from_lit.value()
+            );
+            quote::quote_spanned! {ctor_lit.span()=>
+                #[cfg(feature = "packaged")]
+                ::core::compile_error!(#message);
+            }
+        }
+        _ => quote! {},
+    };
+
     let auto_register_ident = format_ident!(
         "_auto_register_reactor_{}",
         reactor_name_str.replace('-', "_")
@@ -535,6 +557,8 @@ fn reactor_impl(
         // a graph's `trigger = reactor(T)` clause.
         #[allow(dead_code)]
         const _: &'static str = #mode_str;
+
+        #packaged_constructor_refusal
     })
 }
 
@@ -786,6 +810,36 @@ mod tests {
         assert!(!out.contains("ReactorConstructorRef"));
         // Both submissions emit `constructor: None`.
         assert!(out.contains("constructor"));
+        assert!(!out.contains("compile_error"));
+    }
+
+    /// CLOACINA-T-1207: a packaged build cannot use a reactor constructor,
+    /// so `from`/`constructor` are a compile error there, and only there.
+    #[test]
+    fn a_constructor_ref_is_a_compile_error_in_a_packaged_build() {
+        let args = quote! {
+            name = "gate",
+            accumulators = [x],
+            criteria = when_any(x),
+            from = "acme/gate@0.1",
+            constructor = "gate",
+        };
+        let input = quote! { pub struct Gate; };
+        let out = reactor_impl(args, input).unwrap().to_string();
+        let refusal = out
+            .find("compile_error")
+            .expect("a packaged build refuses the constructor");
+        let gate = out[..refusal]
+            .rfind("# [cfg (feature = \"packaged\")]")
+            .expect("the refusal is gated on the packaged feature");
+        assert!(
+            !out[gate..refusal].contains("submit"),
+            "the cfg gates the refusal itself: {out}"
+        );
+        assert!(out.contains("acme/gate@0.1"), "{out}");
+        assert!(out.contains("embedded build"), "{out}");
+        // The embedded build keeps the constructor reference.
+        assert!(out.contains("ReactorConstructorRef"));
     }
 
     #[test]

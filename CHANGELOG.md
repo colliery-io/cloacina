@@ -69,6 +69,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `entry_module` is not set. The reactors the refused load started are
   stopped.
 
+- **`#[reactor(from = .., constructor = ..)]` is a compile error in a
+  packaged build** (CLOACINA-T-1207). Before, a packaged build dropped the
+  constructor reference with no word, and the reactor fired on its
+  `criteria`. A reactor constructor works only in an embedded build: remove
+  `from` and `constructor` from a packaged reactor.
+
 - **The runner and `RetryPolicy` have one rule for retry conditions and one
   list of transient words** (CLOACINA-T-1220).
   - Under `retry_condition = "transient"`, the runner now also retries a

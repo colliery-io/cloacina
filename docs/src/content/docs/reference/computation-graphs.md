@@ -61,7 +61,7 @@ Another argument is a compile error.
 
 The mode reads only the accumulators in the `criteria` list, in an embedded and in a packaged build. With `accumulators = [alpha, beta]` and `criteria = when_all(alpha)`, the reactor fires each time `alpha` has new data; new data on `beta` alone updates the cache and does not fire. The graph gets the last value of each accumulator. An empty list, or a list of every accumulator, reads all of them.
 
-The macro adds the constructor reference only in an embedded build. In a packaged build (`feature = "packaged"`), the registration has no constructor reference, and the reactor uses `criteria`.
+A reactor constructor works only in an embedded build. In a packaged build (`feature = "packaged"`), `from` and `constructor` are a compile error: the host does not load a reactor constructor of a package. A packaged reactor fires on its `criteria`.
 
 ### Emitted Code
 
