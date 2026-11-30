@@ -67,6 +67,5 @@ pub struct CargoLib {
     pub crate_type: Option<Vec<String>>,
 }
 
-/// Constants
-pub const MANIFEST_FILENAME: &str = "manifest.json";
+/// The version of this crate.
 pub const CLOACINA_VERSION: &str = env!("CARGO_PKG_VERSION");

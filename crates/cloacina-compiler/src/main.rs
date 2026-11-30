@@ -54,7 +54,7 @@ struct Cli {
     #[arg(long, env = "CLOACINA_COMPILER_METRICS_BIND")]
     metrics_bind: Option<SocketAddr>,
 
-    /// Database URL (overrides CLOACINA_DATABASE_URL / DATABASE_URL env vars).
+    /// Database URL. The flag wins over the DATABASE_URL env var.
     #[arg(long, env = "DATABASE_URL")]
     database_url: String,
 

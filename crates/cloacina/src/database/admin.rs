@@ -1298,8 +1298,9 @@ mod postgres_impl {
         /// Makes the server role of `schema_name` if it is absent, gives it
         /// its grants and the connected user's membership, under the
         /// migration lock (CLOACINA-T-1080). A tenant schema gets it at
-        /// tenant create and with each migration run. The server does not
-        /// make one for `public`: the pool of `public` is the admin pool.
+        /// tenant create and with each migration run. `public` gets it at
+        /// each server start, after the global tables move to
+        /// `cloacina_global` (`split_global_at_start` in cloacina-server).
         pub async fn ensure_server_role(&self, schema_name: &str) -> Result<(), AdminError> {
             validate_build_schema(schema_name)?;
             let schema_name = schema_name.to_string();

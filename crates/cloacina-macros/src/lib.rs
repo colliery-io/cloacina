@@ -121,7 +121,7 @@ pub fn trigger(args: TokenStream, input: TokenStream) -> TokenStream {
 ///
 /// ```rust,ignore
 /// #[computation_graph(
-///     react = when_any(alpha, beta),
+///     trigger = reactor("risk_signals"),
 ///     graph = {
 ///         decision(alpha, beta) => {
 ///             Signal -> output_handler,
@@ -144,8 +144,8 @@ pub fn computation_graph(args: TokenStream, input: TokenStream) -> TokenStream {
 ///
 /// The reactor bundles accumulators + firing criteria and publishes an
 /// `InputCache` whenever its criteria are met. Graphs declared with
-/// `#[computation_graph(trigger = reactor(ReactorType), ...)]` bind to it
-/// by type path.
+/// `#[computation_graph(trigger = reactor("risk_signals"), ...)]` bind to it
+/// by its `name`, a string literal. The parser refuses a type path.
 ///
 /// ```rust,ignore
 /// #[reactor(
@@ -304,9 +304,14 @@ pub fn polling_accumulator(args: TokenStream, input: TokenStream) -> TokenStream
 
 /// Define a state accumulator (bounded history buffer with DAL persistence).
 ///
+/// The function needs a body. The macro reads its name, `capacity`, and
+/// the `T` of the return type `VecDeque<T>`.
+///
 /// ```rust,ignore
 /// #[state_accumulator(capacity = 10)]
-/// fn previous_outputs() -> VecDeque<DecisionOutput>;
+/// fn previous_outputs() -> VecDeque<DecisionOutput> {
+///     VecDeque::new()
+/// }
 /// ```
 #[proc_macro_attribute]
 pub fn state_accumulator(args: TokenStream, input: TokenStream) -> TokenStream {

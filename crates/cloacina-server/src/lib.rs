@@ -767,7 +767,8 @@ pub async fn run(
     metrics::describe_counter!(
         "cloacina_scheduler_claim_attempts_total",
         "Total task claim attempts by the executor. outcome is `claimed` (claim succeeded), \
-         `contended` (another runner already held the claim), or `empty` (scheduler tick \
+         `contended` (another runner already held the claim), `error` (the claim query \
+         failed; the task stays Ready for the next tick), or `empty` (scheduler tick \
          found no ready tasks to dispatch)."
     );
     metrics::describe_counter!(
@@ -856,13 +857,6 @@ pub async fn run(
          increasing staleness). Sources that have never emitted are absent \
          from the gauge until their first boundary."
     );
-    metrics::describe_counter!(
-        "cloacina_reactor_deduped_events_total",
-        "Total boundary events the reactor rejected as duplicates of an \
-         already-seen emission sequence. Reserved for the reactor-side dedup \
-         path that follows T-0413's persistence work — see I-0099 / T-0587 \
-         for the rollout plan."
-    );
     metrics::describe_gauge!(
         "cloacina_ws_connections_active",
         "Currently open WebSocket connections by endpoint. `endpoint` is \
@@ -879,7 +873,7 @@ pub async fn run(
     metrics::describe_counter!(
         "cloacina_ws_auth_failures_total",
         "Total rejected WebSocket upgrade requests by bounded `reason`: \
-         `ticket_expired`, `invalid_signature`, `tenant_mismatch`, \
+         `ticket_expired`, `invalid_key`, `tenant_mismatch`, \
          `not_authorized`."
     );
     // Delivery substrate (CLOACI-I-0115 / T-0628). Backstop sweeper signals.
@@ -5340,13 +5334,6 @@ mod tests {
             )
             .set(1.5);
         }
-        metrics::counter!(
-            "cloacina_reactor_deduped_events_total",
-            "graph" => "test_graph",
-            "reactor" => "test_reactor",
-            "source" => "src_a",
-        )
-        .increment(1);
 
         let app = build_router(state);
         let response = app
@@ -5385,11 +5372,6 @@ mod tests {
             "Missing cache_age gauge in /metrics output:\n{}",
             text
         );
-        assert!(
-            text.contains("cloacina_reactor_deduped_events_total"),
-            "Missing deduped_events counter in /metrics output:\n{}",
-            text
-        );
     }
 
     #[tokio::test]
@@ -5414,7 +5396,7 @@ mod tests {
         }
         for reason in [
             "ticket_expired",
-            "invalid_signature",
+            "invalid_key",
             "tenant_mismatch",
             "not_authorized",
         ] {
@@ -5462,7 +5444,7 @@ mod tests {
         }
         for reason in [
             "ticket_expired",
-            "invalid_signature",
+            "invalid_key",
             "tenant_mismatch",
             "not_authorized",
         ] {
@@ -5713,7 +5695,7 @@ mod tests {
 
         // Exercise every I-0099 metric at least once across the full label
         // domain so /metrics reflects realistic cardinality.
-        for outcome in ["claimed", "contended", "empty"] {
+        for outcome in ["claimed", "contended", "error", "empty"] {
             metrics::counter!(
                 "cloacina_scheduler_claim_attempts_total",
                 "outcome" => outcome,
@@ -5792,13 +5774,6 @@ mod tests {
             "source" => "src_a",
         )
         .set(1.0);
-        metrics::counter!(
-            "cloacina_reactor_deduped_events_total",
-            "graph" => "g0",
-            "reactor" => "r0",
-            "source" => "src_a",
-        )
-        .increment(1);
 
         for endpoint in ["accumulator", "reactor"] {
             metrics::gauge!(
@@ -5817,7 +5792,7 @@ mod tests {
         }
         for reason in [
             "ticket_expired",
-            "invalid_signature",
+            "invalid_key",
             "tenant_mismatch",
             "not_authorized",
         ] {
@@ -5897,7 +5872,7 @@ mod tests {
 
         // Documented ceilings — per-metric distinct label-set count.
         // Derived from the bounded enum products in I-0099:
-        //   scheduler_claim_attempts_total = 3 outcomes
+        //   scheduler_claim_attempts_total = 4 outcomes
         //   scheduler_heartbeat_writes_total = 1
         //   scheduler_stale_claims_swept_total = 1
         //   supervisor_restarts_total ≤ 3 reasons × small graph/component fan-out
@@ -5961,7 +5936,6 @@ mod tests {
             "cloacina_reactor_fires_total",
             "cloacina_reactor_fire_duration_seconds",
             "cloacina_reactor_cache_age_seconds",
-            "cloacina_reactor_deduped_events_total",
             "cloacina_ws_connections_active",
             "cloacina_ws_messages_total",
             "cloacina_ws_auth_failures_total",

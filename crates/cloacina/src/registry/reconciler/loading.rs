@@ -1202,10 +1202,18 @@ impl RegistryReconciler {
                                 reactor_name, package_state.metadata.package_name, e
                             );
                             if reactor_unload_error.is_none() {
+                                // CLOACINA-T-1242: drop the scheduler's
+                                // advice; this one says what to do with
+                                // packages.
+                                let detail = e
+                                    .strip_suffix(
+                                        crate::computation_graph::scheduler::ComputationGraphScheduler::UNBIND_ADVICE,
+                                    )
+                                    .unwrap_or(&e);
                                 reactor_unload_error = Some(format!(
                                     "package '{}' owns reactor '{}' which has bound subscribers \
                                      from another package: {}; unload subscribers first",
-                                    package_state.metadata.package_name, reactor_name, e
+                                    package_state.metadata.package_name, reactor_name, detail
                                 ));
                             }
                         }
@@ -4075,6 +4083,12 @@ mod tests {
         assert!(
             msg.contains("unload subscribers first"),
             "error must instruct operator on unload order: {}",
+            msg
+        );
+        // CLOACINA-T-1242: one piece of advice, not the scheduler's too.
+        assert!(
+            !msg.contains("unbind them first"),
+            "error must not give two pieces of advice: {}",
             msg
         );
 

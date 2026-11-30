@@ -263,10 +263,6 @@ pub enum LoaderError {
     #[error("Missing python configuration in manifest")]
     MissingPythonConfig,
 
-    /// Missing manifest.json in archive.
-    #[error("Missing manifest.json in package archive")]
-    MissingManifest,
-
     /// Manifest parse error.
     #[error("Failed to parse manifest: {reason}")]
     ManifestParse {

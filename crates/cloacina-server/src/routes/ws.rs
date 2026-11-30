@@ -59,7 +59,7 @@ pub struct WsAuthQuery {
 
 /// Increment the `cloacina_ws_auth_failures_total` counter with a bounded
 /// `reason` label. The four documented reasons (see I-0099 / T-0588):
-/// `ticket_expired`, `invalid_signature`, `tenant_mismatch`, `not_authorized`.
+/// `ticket_expired`, `invalid_key`, `tenant_mismatch`, `not_authorized`.
 pub(crate) fn record_ws_auth_failure(reason: &'static str) {
     metrics::counter!(
         "cloacina_ws_auth_failures_total",
@@ -130,8 +130,10 @@ fn accumulator_ws_location(owner_addr: &str, name: &str) -> String {
 /// WebSocket handler for accumulator endpoints.
 ///
 /// `GET /v1/ws/accumulator/{name}` — upgrades to WebSocket after PAK auth.
-/// Currently a stub: accepts the connection, logs, and closes.
-/// Business logic (forwarding to registry) wired in T-0373.
+/// Redirects the handshake to the replica that owns the reactor, if another
+/// one does. Else checks the endpoint authorization, and
+/// `handle_accumulator_socket` forwards each message to the accumulators
+/// of this name.
 pub async fn accumulator_ws(
     State(state): State<AppState>,
     Path(name): Path<String>,
@@ -246,8 +248,8 @@ pub async fn accumulator_ws(
 /// WebSocket handler for reactor endpoints.
 ///
 /// `GET /v1/ws/reactor/{name}` — upgrades to WebSocket after PAK auth.
-/// Currently a stub: accepts the connection, logs, and closes.
-/// Business logic (command handling) wired in T-0374.
+/// Checks the endpoint authorization; `handle_reactor_socket` then runs
+/// each reactor command and sends back its answer.
 pub async fn reactor_ws(
     State(state): State<AppState>,
     Path(name): Path<String>,
