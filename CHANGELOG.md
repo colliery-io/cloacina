@@ -1051,6 +1051,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replaced in place. On SQLite the table is built again with its rows, and the
   rows that point to it stay; the time it takes grows with the number of task
   rows. The down migration makes each `Cancelled` task `Skipped`.
+- **Database migration `108`** (CLOACINA-T-1224, Postgres and SQLite): the
+  column `source` (`package` or `api`) on `reactor_trigger_subscriptions`. Each
+  row that exists gets `api`, so the reconciler does not change it.
 - **Database migration `077`** (CLOACINA-T-1085, Postgres and SQLite): two
   nullable columns on `workflow_packages`, `interface_checked_for` and
   `needs_new_build`.
