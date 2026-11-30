@@ -37,7 +37,7 @@ use cloacina::registry::{
 };
 use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
 
-use super::config::CloacinaConfig;
+use super::config::{CloacinaConfig, DaemonSection};
 use super::watcher::PackageWatcher;
 
 /// Merge watch directories from multiple sources, deduplicating.
@@ -86,6 +86,60 @@ pub(crate) fn apply_watch_dir_changes(
     }
 }
 
+/// The poll interval of the daemon, in milliseconds: `--poll-interval`, else
+/// `daemon.poll_interval_ms` of config.toml (500 by default). It sets the
+/// periodic reconcile and the cron poll interval (CLOACINA-T-1204).
+pub(crate) fn resolve_poll_interval_ms(flag: Option<u64>, daemon_cfg: &DaemonSection) -> u64 {
+    flag.unwrap_or(daemon_cfg.poll_interval_ms)
+}
+
+/// The log filter of the daemon: `--verbose` gives `debug`; else `RUST_LOG`
+/// when it parses; else `daemon.log_level` of config.toml (`info` by
+/// default) (CLOACINA-T-1204).
+pub(crate) fn log_filter(
+    verbose: bool,
+    rust_log: Option<&str>,
+    daemon_cfg: &DaemonSection,
+) -> Result<EnvFilter> {
+    if verbose {
+        return Ok(EnvFilter::new("debug"));
+    }
+    if let Some(filter) = rust_log.and_then(|v| EnvFilter::try_new(v).ok()) {
+        return Ok(filter);
+    }
+    EnvFilter::try_new(&daemon_cfg.log_level).with_context(|| {
+        format!(
+            "daemon.log_level = {:?} in config.toml is not a log level",
+            daemon_cfg.log_level
+        )
+    })
+}
+
+/// The runner settings of the daemon, from the `[daemon]` keys of
+/// config.toml and the poll interval (CLOACINA-T-1204).
+pub(crate) fn runner_config(
+    daemon_cfg: &DaemonSection,
+    poll_interval_ms: u64,
+) -> Result<DefaultRunnerConfig> {
+    let lost_threshold = i32::try_from(daemon_cfg.cron_lost_threshold_min).with_context(|| {
+        format!(
+            "daemon.cron_lost_threshold_min = {} in config.toml is too large",
+            daemon_cfg.cron_lost_threshold_min
+        )
+    })?;
+    let mut config_builder = DefaultRunnerConfig::builder()
+        .cron_poll_interval(Duration::from_millis(poll_interval_ms))
+        .trigger_base_poll_interval(Duration::from_millis(daemon_cfg.trigger_poll_interval_ms))
+        .cron_recovery_interval(Duration::from_secs(daemon_cfg.cron_recovery_interval_s))
+        .cron_lost_threshold_minutes(lost_threshold);
+    if let Some(max_catchup) = daemon_cfg.cron_max_catchup {
+        config_builder = config_builder.cron_max_catchup_executions(max_catchup as usize);
+    }
+    config_builder
+        .build()
+        .context("Invalid runner configuration")
+}
+
 /// Handle a reconciliation result: log changes/failures and register triggers.
 pub(crate) async fn handle_reconcile(
     runner: &DefaultRunner,
@@ -121,11 +175,11 @@ pub(crate) async fn handle_reconcile(
 pub async fn run(
     home: PathBuf,
     watch_dirs: Vec<PathBuf>,
-    poll_interval_ms: u64,
+    poll_interval_flag: Option<u64>,
     verbose: bool,
     log_retention_days: u64,
 ) -> Result<()> {
-    // 1. Initialize home directory and logging
+    // 1. Initialize home directory
     std::fs::create_dir_all(&home)
         .with_context(|| format!("Failed to create daemon home: {}", home.display()))?;
 
@@ -133,12 +187,23 @@ pub async fn run(
     std::fs::create_dir_all(&logs_dir)
         .with_context(|| format!("Failed to create logs dir: {}", logs_dir.display()))?;
 
-    // Set up dual logging: JSON to file + human-readable to stderr
-    let filter = if verbose {
-        EnvFilter::new("debug")
-    } else {
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))
-    };
+    let packages_dir = home.join("packages");
+    std::fs::create_dir_all(&packages_dir)
+        .with_context(|| format!("Failed to create packages dir: {}", packages_dir.display()))?;
+
+    // 2. Load config file (if exists) — needed for runner and watcher settings
+    let config_path = home.join("config.toml");
+    let config = CloacinaConfig::load(&config_path);
+    let daemon_cfg = &config.daemon;
+
+    // CLOACINA-T-1204: logging starts after the config, so that
+    // `daemon.log_level` applies. `--verbose`, then `RUST_LOG`, win over it.
+    let filter = log_filter(
+        verbose,
+        std::env::var("RUST_LOG").ok().as_deref(),
+        daemon_cfg,
+    )?;
+    let poll_interval_ms = resolve_poll_interval_ms(poll_interval_flag, daemon_cfg);
 
     // Daily-rotated file appender with optional retention via
     // `max_log_files`. `log_retention_days == 0` disables pruning per
@@ -166,15 +231,6 @@ pub async fn run(
 
     info!("Daemon home: {}", home.display());
     info!("Logging to: {}", logs_dir.display());
-
-    let packages_dir = home.join("packages");
-    std::fs::create_dir_all(&packages_dir)
-        .with_context(|| format!("Failed to create packages dir: {}", packages_dir.display()))?;
-
-    // 2. Load config file (if exists) — needed for runner and watcher settings
-    let config_path = home.join("config.toml");
-    let config = CloacinaConfig::load(&config_path);
-    let daemon_cfg = &config.daemon;
 
     // Collect all watch directories (default + CLI + config)
     let all_watch_dirs =
@@ -213,16 +269,7 @@ pub async fn run(
     info!("Database: {}", db_path.display());
 
     // 4. Create DefaultRunner with SQLite backend and configured poll intervals
-    let mut config_builder = DefaultRunnerConfig::builder()
-        .cron_poll_interval(Duration::from_millis(poll_interval_ms))
-        .trigger_base_poll_interval(Duration::from_millis(daemon_cfg.trigger_poll_interval_ms))
-        .cron_recovery_interval(Duration::from_secs(daemon_cfg.cron_recovery_interval_s));
-    if let Some(max_catchup) = daemon_cfg.cron_max_catchup {
-        config_builder = config_builder.cron_max_catchup_executions(max_catchup as usize);
-    }
-    let runner_config = config_builder
-        .build()
-        .context("Invalid runner configuration")?;
+    let runner_config = runner_config(daemon_cfg, poll_interval_ms)?;
 
     let runner = DefaultRunner::with_config(&db_url, runner_config)
         .await
@@ -630,6 +677,86 @@ mod tests {
         let pkg = PathBuf::from("/packages");
         let result = collect_watch_dirs(&pkg, &[], &[]);
         assert_eq!(result, vec![PathBuf::from("/packages")]);
+    }
+
+    // CLOACINA-T-1204: the daemon keys of config.toml take effect, and the
+    // flags win over them.
+    fn daemon_section_from_file(toml: &str) -> DaemonSection {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, toml).unwrap();
+        // The file is parsed as `CloacinaConfig::load` parses it.
+        toml::from_str::<CloacinaConfig>(&std::fs::read_to_string(&path).unwrap())
+            .unwrap()
+            .daemon
+    }
+
+    const DAEMON_KEYS: &str =
+        "[daemon]\npoll_interval_ms = 1234\nlog_level = \"warn\"\ncron_lost_threshold_min = 42\n";
+
+    #[test]
+    fn the_daemon_uses_poll_interval_ms_of_the_config_file() {
+        let daemon_cfg = daemon_section_from_file(DAEMON_KEYS);
+        let poll_interval_ms = resolve_poll_interval_ms(None, &daemon_cfg);
+        assert_eq!(poll_interval_ms, 1234);
+        let runner = runner_config(&daemon_cfg, poll_interval_ms).unwrap();
+        assert_eq!(runner.cron_poll_interval(), Duration::from_millis(1234));
+
+        // The flag wins over the key.
+        assert_eq!(resolve_poll_interval_ms(Some(250), &daemon_cfg), 250);
+        // No key, no flag: 500.
+        let defaults = daemon_section_from_file("");
+        assert_eq!(resolve_poll_interval_ms(None, &defaults), 500);
+    }
+
+    #[test]
+    fn the_daemon_uses_cron_lost_threshold_min_of_the_config_file() {
+        let daemon_cfg = daemon_section_from_file(DAEMON_KEYS);
+        let runner = runner_config(&daemon_cfg, 500).unwrap();
+        assert_eq!(runner.cron_lost_threshold_minutes(), 42);
+
+        let defaults = daemon_section_from_file("");
+        let runner = runner_config(&defaults, 500).unwrap();
+        assert_eq!(runner.cron_lost_threshold_minutes(), 10);
+    }
+
+    #[test]
+    fn a_cron_lost_threshold_min_too_large_is_refused() {
+        let daemon_cfg =
+            daemon_section_from_file("[daemon]\ncron_lost_threshold_min = 4294967296\n");
+        let err = runner_config(&daemon_cfg, 500).expect_err("refused");
+        assert!(
+            format!("{err:#}").contains("cron_lost_threshold_min"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn the_daemon_uses_log_level_of_the_config_file() {
+        let daemon_cfg = daemon_section_from_file(DAEMON_KEYS);
+        assert_eq!(
+            log_filter(false, None, &daemon_cfg).unwrap().to_string(),
+            "warn"
+        );
+        // `RUST_LOG` wins over the key, and `--verbose` wins over both.
+        assert_eq!(
+            log_filter(false, Some("error"), &daemon_cfg)
+                .unwrap()
+                .to_string(),
+            "error"
+        );
+        assert_eq!(
+            log_filter(true, Some("error"), &daemon_cfg)
+                .unwrap()
+                .to_string(),
+            "debug"
+        );
+        // No key: info.
+        let defaults = daemon_section_from_file("");
+        assert_eq!(
+            log_filter(false, None, &defaults).unwrap().to_string(),
+            "info"
+        );
     }
 
     #[test]
