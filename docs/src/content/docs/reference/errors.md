@@ -143,7 +143,7 @@ Errors of task registration in the global registry.
 
 **Common causes:**
 
-- `DuplicateTaskId`: A task is registered twice under the same namespace (tenant, package, workflow and task ID). Two workflows may each have a task with the same `id`; inside one `#[workflow]` module a duplicate `id` is a compile error.
+- `DuplicateTaskId`: The registry gets a task two times under the same namespace (tenant, package, workflow and task ID). Two workflows may each have a task with the same `id`; inside one `#[workflow]` module a duplicate `id` is a compile error.
 
 ## WorkflowError
 
@@ -294,7 +294,7 @@ These `From` implementations convert one error to another:
 
 A `ContextError` has no `From` conversion to `TaskError`. `ContextError::into_task_error(task_id)` makes a `TaskError::ContextError` with the task ID that the caller gives.
 
-Task code that turns a `cloacina_workflow::ContextError` into a `TaskError` with `?` gets the task ID `"unknown"`, because the conversion does not know the task. `TaskError::with_task_id(task_id)` replaces that ID and keeps any other. The code of `#[task]`, the in-process executor, the agent and the `cloacina-testing` runner call it where they receive the error of a task, so the error names its task. A packaged task gets this from the `#[task]` code of the `cloacina-workflow` version it is built with.
+Task code that turns a `cloacina_workflow::ContextError` into a `TaskError` with `?` gets the task ID `"unknown"`, because the conversion does not know the task. `TaskError::with_task_id(task_id)` replaces that ID and keeps any other. These call it where they receive the error of a task: the code of `#[task]`, the in-process executor, the agent and the `cloacina-testing` runner. Thus the error names its task. A packaged task gets this from the `#[task]` code of the `cloacina-workflow` version that its build uses.
 
 ## See Also
 

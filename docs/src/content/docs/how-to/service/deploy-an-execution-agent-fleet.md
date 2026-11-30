@@ -84,7 +84,7 @@ register an agent, and the bootstrap key cannot.
      --max-concurrency 4
    ```
 
-   The agent refuses a key given with `--api-key` and stops at start: a key on
+   The agent refuses a key given with `--api-key` and stops at start. A key on
    the command line is in `/proc/<pid>/cmdline`, which a task can read.
 
 On Kubernetes you can use the published image,

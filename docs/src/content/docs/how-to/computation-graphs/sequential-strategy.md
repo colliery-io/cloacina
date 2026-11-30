@@ -81,7 +81,7 @@ When the executor starts, it drains the queue one item at a time:
 1. Save the queue state to the DAL.
 2. Remove the first item from the queue.
 3. Update the cache with that boundary, and mark its source as new.
-4. If the reaction criteria are met (or, with a WASM reactor constructor, its `evaluate` says to fire), run the graph with a snapshot of the current cache, and clear the marks.
+4. If the reaction criteria are met, run the graph with a snapshot of the current cache, and clear the marks. With a WASM reactor constructor, `evaluate` decides in place of the criteria.
 5. If the traversal completes, save the reactor state to the DAL again.
 6. Do steps 2 to 5 again until the queue is empty. If the last boundaries caused no traversal, save the reactor state.
 

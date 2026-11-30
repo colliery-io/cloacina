@@ -80,7 +80,7 @@ The generated `execute` runs these steps in this order:
 
 1. It runs the task function.
 2. If the function fails, it calls `on_failure` and returns the error.
-3. If the task has `invokes`, it runs the graph with a copy of the context. It writes the output of each terminal node into the context under the name of that node. A terminal node that did not run, such as one on a branch of a routing node that the graph did not take, writes no key. A graph run that does not name its outputs (a registration not made by `#[computation_graph]`) has its outputs matched to the terminal names by position.
+3. If the task has `invokes`, it runs the graph with a copy of the context. It writes the output of each terminal node into the context under the name of that node. A terminal node that did not run writes no key, for example a node on a branch that the graph did not take. A graph run that does not name its outputs (a registration not made by `#[computation_graph]`) has its outputs matched to the terminal names by position.
 4. If the task has `post_invocation`, it calls the callback.
 5. It calls `on_success`.
 
@@ -437,7 +437,7 @@ The `#[workflow]` macro generates different code for each build mode:
 
 The workflow macro does these checks at compile time:
 
-- **Duplicate task IDs**: Two `#[task]` functions of the module with the same ID (an explicit `id`, or the function name when there is none) are a compile error. The error names both functions.
+- **Duplicate task IDs**: Two `#[task]` functions of the module with the same ID are a compile error. The ID is the `id` attribute, or else the function name. The error names both functions.
 - **Missing dependencies**: A dependency on a task ID that is not in the workflow is a compile error. The error suggests similar task names.
 - **Cycle detection**: A circular dependency (for example, A depends on B and B depends on A) is a compile error.
 - **Node ID conflicts**: A `constructor!(id = ...)` node with the same ID as another node is a compile error.

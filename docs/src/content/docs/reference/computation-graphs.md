@@ -198,7 +198,9 @@ pub async fn my_graph_compiled(
 ) -> GraphResult
 ```
 
-This function runs all nodes in topological order. It returns the terminal outputs in `GraphResult::Completed { outputs, outputs_json, terminal_names }`. `outputs` holds the typed values. `outputs_json` holds a JSON copy of each value. If a terminal value does not serialize, its JSON copy is `null`. `terminal_names` holds the name of the terminal node of each output, in the same order. A routing graph runs the terminal nodes of one branch only, so it gives fewer outputs than it has terminal nodes.
+This function runs all nodes in topological order. It returns the terminal outputs in `GraphResult::Completed { outputs, outputs_json, terminal_names }`. `outputs` holds the typed values. `outputs_json` holds a JSON copy of each value. If a terminal value does not serialize, its JSON copy is `null`.
+
+`terminal_names` holds the name of the terminal node of each output, in the same order. A routing graph runs the terminal nodes of one branch only, so it gives fewer outputs than it has terminal nodes.
 
 ### Generated Registration
 

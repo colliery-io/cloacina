@@ -47,7 +47,7 @@ The graph calls each `@cloaca.node` function with positional arguments. The argu
 
 - **Entry nodes** (nodes with `inputs`) get one argument **for each declared input**, in the order of `inputs`. For example, `inputs: ["orderbook", "pricing"]` gives `def decision(orderbook, pricing):`. If an input has no data yet, the argument is `None`.
 - **Downstream nodes** (reached through `next` or `routes`) get one argument for each upstream node that sent a value. For a routing edge, the argument is the value from the `(variant, value)` tuple of the upstream node. You choose the parameter name. For example, `def signal_handler(signal):`.
-- **Order of the arguments:** first the `inputs`, in their order. Then the outputs of the upstream nodes, in the order the upstream nodes are declared in the topology dictionary. For one routing node, the order of its `routes` decides. For example, with `{"b": {"next": "join"}, "a": {"next": "join"}, "join": {}}`, `def join(from_b, from_a):` gets the output of `b` first, on each run.
+- **Order of the arguments:** first the `inputs`, in their order. Then the outputs of the upstream nodes, in the order of the upstream nodes in the topology dictionary. For one routing node, the order of its `routes` decides. For example, with `{"b": {"next": "join"}, "a": {"next": "join"}, "join": {}}`, `def join(from_b, from_a):` gets the output of `b` first, on each run.
 - **Root nodes of a graph without a reactor** (no `inputs` and no upstream node) get one argument: the task context.
 
 ## Validation
