@@ -951,6 +951,14 @@ pub async fn run(
          (CLOACINA-T-1251). The wait goes on for up to 15 minutes."
     );
     metrics::describe_counter!(
+        "cloacina_fleet_graph_late_report_waits_total",
+        "Graph firing result waits that went on past the firing's time limit \
+         plus 30 seconds because the agent still held the packet: a finished \
+         firing it could not report yet, for example while the database was \
+         away (CLOACINA-T-1258). The wait goes on for up to 15 minutes, and \
+         the reactor waits for its firing meanwhile."
+    );
+    metrics::describe_counter!(
         "cloacina_fleet_undecodable_packets_total",
         "Work packets that their agent could not decode and reported with \
          POST /v1/agent/undecodable, by kind (CLOACINA-T-1058). Any value \
