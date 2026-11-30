@@ -55,7 +55,8 @@ def transform(context):
 Retry behavior is configured on the task itself. The discrete knobs:
 `retry_attempts`, `retry_backoff` (`fixed` / `linear` / `exponential`),
 `retry_delay_ms`, `retry_max_delay_ms`, `retry_condition`
-(`never` / `transient` / `all`), and `retry_jitter`.
+(`never` / `transient` / `all`), `retry_patterns` (Rust only), and
+`retry_jitter`.
 
 <Tabs>
 <TabItem label="Rust">

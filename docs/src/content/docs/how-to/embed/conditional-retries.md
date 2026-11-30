@@ -13,15 +13,16 @@ for example a validation error or a permission error. Use the
 
 ## Values
 
-`retry_condition` accepts a string. The Rust `#[task]` macro accepts four
-forms:
+`retry_condition` accepts one of three strings:
 
 | value | meaning |
 |-------|---------|
 | `"all"` (or no value) | Retry after each error. This is the default. |
 | `"never"` | Do not retry. The value of `retry_attempts` has no effect. |
 | `"transient"` | Retry only after a transient error (see below). |
-| `"foo,bar"` (comma list) | Retry only when the error message contains one of the listed substrings. The match is not case-sensitive. |
+
+The Rust `#[task]` macro also accepts `retry_patterns`, a list of
+substrings (see [Custom substring patterns](#custom-substring-patterns)).
 
 The runner treats these errors as transient:
 
@@ -45,24 +46,16 @@ policy with one condition.
 The Python `@cloaca.task` decorator accepts `"all"`, `"never"` and
 `"transient"` only. It has no substring form.
 
-## Warning: the Rust macro accepts an unknown string
+## Unknown values
 
-The Rust `#[task]` macro does not reject an unknown string at compile time:
+An unknown value is an error:
 
-- **`retry_condition`**: If the value is not `"all"`, `"never"` or
-  `"transient"`, the macro reads it as a list of substrings. Thus a typo is
-  not an error. `retry_condition = "transiant"` matches only errors that
-  contain the text "transiant". In practice, the task never retries.
-- **`retry_backoff`**: The macro knows only `"fixed"`, `"linear"` and
-  `"exponential"`. It changes each other string (for example
-  `"exponental"`) to `"exponential"`, with no error and no warning.
-
-The Python decorator is different. If `retry_condition` or `retry_backoff`
-has an unknown value, `@cloaca.task` raises `ValueError`.
-
-If retries do not behave as you expect, examine these two strings first.
-The Rust behaviour is in
-[`generate_retry_policy_code`](https://github.com/colliery-io/cloacina/blob/main/crates/cloacina-macros/src/tasks.rs).
+- The Rust `#[task]` macro gives a compile error for a `retry_condition`
+  that is not `"all"`, `"never"` or `"transient"`. The error names
+  `retry_patterns`. It also gives a compile error for a `retry_backoff` that
+  is not `"fixed"`, `"linear"` or `"exponential"`. Each error lists the
+  valid values.
+- The Python `@cloaca.task` decorator raises `ValueError`.
 
 ## Rust
 
@@ -117,19 +110,23 @@ For a full test, see
 
 ## Custom substring patterns
 
-If the standard values are not sufficient, use a comma-separated list of
-substrings. This form is for the Rust macro only:
+If the standard values are not sufficient, give a list of substrings in
+`retry_patterns`. This attribute is for the Rust macro only:
 
 ```rust
 #[task(
     id = "scrape_endpoint",
     retry_attempts = 5,
-    retry_condition = "rate limit,5xx,deadline exceeded",
+    retry_patterns = ["rate limit", "5xx", "deadline exceeded"],
 )]
 ```
 
 The runner compares each substring with the error message. The comparison
-is not case-sensitive. If one substring matches, the task retries.
+is not case-sensitive. If one substring matches, the task retries. A
+substring can contain a comma.
+
+The list must have one or more strings. Do not use `retry_condition` and
+`retry_patterns` on the same task: the macro gives a compile error.
 
 ## How retry_condition and retry_attempts work together
 

@@ -25,6 +25,11 @@ use syn::{
 
 use crate::registry::{TaskInfo, with_registry};
 
+/// The values of `retry_backoff` (CLOACINA-T-1221).
+const RETRY_BACKOFFS: [&str; 3] = ["fixed", "linear", "exponential"];
+/// The values of `retry_condition` (CLOACINA-T-1221).
+const RETRY_CONDITIONS: [&str; 3] = ["never", "all", "transient"];
+
 /// Attributes for the task macro that define task behavior and configuration
 ///
 /// # Fields
@@ -39,7 +44,8 @@ use crate::registry::{TaskInfo, with_registry};
 /// * `retry_backoff` - Backoff strategy: "fixed", "linear", or "exponential" (default: "exponential")
 /// * `retry_delay_ms` - Initial delay between retries in milliseconds (default: 1000)
 /// * `retry_max_delay_ms` - Maximum delay between retries in milliseconds (default: 60000)
-/// * `retry_condition` - Condition for retrying: "never", "all", "transient", or error patterns
+/// * `retry_condition` - Condition for retrying: "never", "all" or "transient"
+/// * `retry_patterns` - Retry when the error message holds one of these strings, e.g. `["rate limit", "5xx"]`
 /// * `retry_jitter` - Whether to add random jitter to retry delays (default: true)
 /// * `timeout_seconds` - The task's own time limit in seconds (default: none, the executor's limit applies)
 /// * `pool` - The agent pool the task runs in on a fleet (default: the pool `default`)
@@ -58,6 +64,9 @@ pub struct TaskAttributes {
     pub retry_delay_ms: Option<i32>,
     pub retry_max_delay_ms: Option<i32>,
     pub retry_condition: Option<String>,
+    /// Error patterns: a retry happens when the error message holds one
+    /// (CLOACINA-T-1221). Not set together with `retry_condition`.
+    pub retry_patterns: Option<Vec<String>>,
     pub retry_jitter: Option<bool>,
     /// The task's own time limit in seconds (CLOACINA-T-1014). `None` = the
     /// executor's limit applies.
@@ -94,6 +103,7 @@ impl Parse for TaskAttributes {
         let mut retry_delay_ms = None;
         let mut retry_max_delay_ms = None;
         let mut retry_condition = None;
+        let mut retry_patterns: Option<Vec<String>> = None;
         let mut retry_jitter = None;
         let mut timeout_seconds = None;
         let mut placement = cloacina_api_types::TaskPlacement::default();
@@ -130,9 +140,20 @@ impl Parse for TaskAttributes {
                     let lit: syn::LitInt = input.parse()?;
                     retry_attempts = Some(lit.base10_parse()?);
                 }
+                // CLOACINA-T-1221: an unknown backoff is a compile error.
                 "retry_backoff" => {
                     let lit: LitStr = input.parse()?;
-                    retry_backoff = Some(lit.value());
+                    let value = lit.value();
+                    if !RETRY_BACKOFFS.contains(&value.as_str()) {
+                        return Err(syn::Error::new(
+                            lit.span(),
+                            format!(
+                                "unknown retry_backoff \"{value}\": use \"fixed\", \"linear\" \
+                                 or \"exponential\""
+                            ),
+                        ));
+                    }
+                    retry_backoff = Some(value);
                 }
                 "retry_delay_ms" => {
                     let lit: syn::LitInt = input.parse()?;
@@ -142,9 +163,54 @@ impl Parse for TaskAttributes {
                     let lit: syn::LitInt = input.parse()?;
                     retry_max_delay_ms = Some(lit.base10_parse()?);
                 }
+                // CLOACINA-T-1221: `retry_condition` takes a keyword only;
+                // error patterns go in `retry_patterns`. The two do not go
+                // together.
                 "retry_condition" => {
                     let lit: LitStr = input.parse()?;
-                    retry_condition = Some(lit.value());
+                    let value = lit.value();
+                    if !RETRY_CONDITIONS.contains(&value.as_str()) {
+                        return Err(syn::Error::new(
+                            lit.span(),
+                            format!(
+                                "unknown retry_condition \"{value}\": use \"never\", \"all\" or \
+                                 \"transient\"; for error patterns use \
+                                 retry_patterns = [\"pattern\", ...]"
+                            ),
+                        ));
+                    }
+                    if retry_patterns.is_some() {
+                        return Err(syn::Error::new(
+                            name.span(),
+                            "retry_condition and retry_patterns do not go together: \
+                             retry_patterns already gives the condition",
+                        ));
+                    }
+                    retry_condition = Some(value);
+                }
+                "retry_patterns" => {
+                    let message = "retry_patterns must be a list of one or more strings, \
+                                   e.g. retry_patterns = [\"rate limit\", \"5xx\"]";
+                    if retry_condition.is_some() {
+                        return Err(syn::Error::new(
+                            name.span(),
+                            "retry_patterns and retry_condition do not go together: \
+                             retry_condition already gives the condition",
+                        ));
+                    }
+                    if !input.peek(syn::token::Bracket) {
+                        return Err(syn::Error::new(input.span(), message));
+                    }
+                    let content;
+                    syn::bracketed!(content in input);
+                    let list = syn::punctuated::Punctuated::<LitStr, Token![,]>::parse_terminated(
+                        &content,
+                    )
+                    .map_err(|e| syn::Error::new(e.span(), message))?;
+                    if list.is_empty() {
+                        return Err(syn::Error::new(name.span(), message));
+                    }
+                    retry_patterns = Some(list.iter().map(LitStr::value).collect());
                 }
                 "retry_jitter" => {
                     let lit: syn::LitBool = input.parse()?;
@@ -294,6 +360,7 @@ impl Parse for TaskAttributes {
             retry_delay_ms,
             retry_max_delay_ms,
             retry_condition,
+            retry_patterns,
             retry_jitter,
             timeout_seconds,
             placement,
@@ -403,38 +470,33 @@ pub fn generate_retry_policy_code(attrs: &TaskAttributes) -> TokenStream2 {
         Some("linear") => Some(quote! {
             ::cloacina_workflow::BackoffStrategy::Linear { multiplier: 1.0 }
         }),
-        Some(_) => {
-            // "exponential", and for now each other string
-            Some(quote! {
-                ::cloacina_workflow::BackoffStrategy::Exponential { base: 2.0, multiplier: 1.0 }
-            })
-        }
+        // "exponential": the parser refuses each other value (CLOACINA-T-1221)
+        Some(_) => Some(quote! {
+            ::cloacina_workflow::BackoffStrategy::Exponential { base: 2.0, multiplier: 1.0 }
+        }),
     };
     if let Some(strategy) = backoff_strategy {
         sets.push(quote! { policy.backoff_strategy = #strategy; });
     }
 
-    // Generate retry condition
-    let retry_condition = match attrs.retry_condition.as_deref() {
-        None => None,
-        Some("never") => Some(quote! {
+    // Generate retry condition. The parser lets through only the three
+    // keywords of `retry_condition`, and not both attributes (CLOACINA-T-1221).
+    let retry_condition = match (attrs.retry_condition.as_deref(), &attrs.retry_patterns) {
+        (Some("never"), _) => Some(quote! {
             vec![::cloacina_workflow::RetryCondition::Never]
         }),
-        Some("all") => Some(quote! {
+        (Some("all"), _) => Some(quote! {
             vec![::cloacina_workflow::RetryCondition::AllErrors]
         }),
-        Some("transient") => Some(quote! {
+        (Some(_), _) => Some(quote! {
             vec![::cloacina_workflow::RetryCondition::TransientOnly]
         }),
-        Some(patterns) => {
-            // Parse comma-separated patterns
-            let pattern_list: Vec<&str> = patterns.split(',').map(|s| s.trim()).collect();
-            Some(quote! {
-                vec![::cloacina_workflow::RetryCondition::ErrorPattern {
-                    patterns: vec![#(#pattern_list.to_string()),*]
-                }]
-            })
-        }
+        (None, Some(patterns)) => Some(quote! {
+            vec![::cloacina_workflow::RetryCondition::ErrorPattern {
+                patterns: vec![#(#patterns.to_string()),*]
+            }]
+        }),
+        (None, None) => None,
     };
     if let Some(conditions) = retry_condition {
         sets.push(quote! { policy.retry_conditions = #conditions; });
@@ -1452,6 +1514,84 @@ mod tests {
             calculate_function_fingerprint(&a),
             calculate_function_fingerprint(&c)
         );
+    }
+
+    // CLOACINA-T-1221: an unknown `retry_backoff` or `retry_condition` is a
+    // compile error that lists the valid values; error patterns go in
+    // `retry_patterns`.
+    #[test]
+    fn an_unknown_retry_backoff_is_refused_with_the_valid_values() {
+        let err = syn::parse_str::<TaskAttributes>(r#"retry_backoff = "expnential""#)
+            .err()
+            .expect("an unknown backoff is refused");
+        let text = err.to_string();
+        for value in ["fixed", "linear", "exponential"] {
+            assert!(text.contains(value), "{text}");
+        }
+        for value in ["fixed", "linear", "exponential"] {
+            let attrs: TaskAttributes = syn::parse_str(&format!(r#"retry_backoff = "{value}""#))
+                .expect("a valid backoff parses");
+            assert_eq!(attrs.retry_backoff.as_deref(), Some(value));
+        }
+    }
+
+    #[test]
+    fn an_unknown_retry_condition_is_refused_with_the_valid_values() {
+        for text in [
+            r#"retry_condition = "trnsient""#,
+            r#"retry_condition = "rate limit,5xx""#,
+        ] {
+            let err = syn::parse_str::<TaskAttributes>(text)
+                .err()
+                .unwrap_or_else(|| panic!("`{text}` should be refused"));
+            let message = err.to_string();
+            for value in ["never", "all", "transient", "retry_patterns"] {
+                assert!(message.contains(value), "`{text}`: {message}");
+            }
+        }
+        for value in ["never", "all", "transient"] {
+            let attrs: TaskAttributes = syn::parse_str(&format!(r#"retry_condition = "{value}""#))
+                .expect("a valid condition parses");
+            assert_eq!(attrs.retry_condition.as_deref(), Some(value));
+        }
+    }
+
+    #[test]
+    fn retry_patterns_give_an_error_pattern_condition() {
+        let attrs: TaskAttributes =
+            syn::parse_str(r#"retry_patterns = ["rate limit", "5xx, then more"]"#)
+                .expect("attributes parse");
+        let code: String = generate_retry_policy_code(&attrs)
+            .to_string()
+            .split_whitespace()
+            .collect();
+        assert!(
+            code.contains(
+                "RetryCondition::ErrorPattern{patterns:vec![\"ratelimit\".to_string(),\"5xx,thenmore\".to_string()]}"
+            ),
+            "generated code: {code}"
+        );
+    }
+
+    #[test]
+    fn retry_patterns_must_be_a_non_empty_list_and_not_beside_retry_condition() {
+        for (text, needle) in [
+            (r#"retry_patterns = []"#, "retry_patterns"),
+            (r#"retry_patterns = "5xx""#, "retry_patterns"),
+            (
+                r#"retry_condition = "all", retry_patterns = ["5xx"]"#,
+                "retry_condition",
+            ),
+            (
+                r#"retry_patterns = ["5xx"], retry_condition = "never""#,
+                "retry_patterns",
+            ),
+        ] {
+            let err = syn::parse_str::<TaskAttributes>(text)
+                .err()
+                .unwrap_or_else(|| panic!("`{text}` should be refused"));
+            assert!(err.to_string().contains(needle), "`{text}`: {err}");
+        }
     }
 
     #[test]

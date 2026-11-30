@@ -37,6 +37,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RegistryError::MissingManifest` are removed: no code used them. Change
   dashboards and alerts that use the old label.
 
+- **`#[task]` refuses an unknown `retry_backoff` or `retry_condition`; error
+  patterns move to `retry_patterns`** (CLOACINA-T-1221).
+  - `retry_backoff` takes `"fixed"`, `"linear"` or `"exponential"`. Any other
+    string is a compile error. Before, the macro used `"exponential"`.
+  - `retry_condition` takes `"never"`, `"all"` or `"transient"`. Any other
+    string is a compile error. Before, the macro read it as a comma list of
+    error patterns, so a typo matched nothing.
+  - To keep a pattern list, change `retry_condition = "rate limit,5xx"` to
+    `retry_patterns = ["rate limit", "5xx"]`. A pattern can now contain a
+    comma. `retry_condition` and `retry_patterns` on one task are a compile
+    error.
+
 - **The runner and `RetryPolicy` have one rule for retry conditions and one
   list of transient words** (CLOACINA-T-1220).
   - Under `retry_condition = "transient"`, the runner now also retries a
