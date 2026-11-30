@@ -434,6 +434,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the Kubernetes actuator, the server does not start when it cannot write the
   agent NetworkPolicy. The agent takes `--ca-file` /
   `CLOACINA_AGENT_CA_FILE`.
+- **A trigger rule that names a task the workflow does not have is refused**
+  (CLOACINA-T-1246). `Workflow::validate` returns
+  `ValidationError::UnknownTriggerRuleTask`, so the workflow does not build and
+  its package does not load. Before, the task the rule gates waited for ever.
+  Code that matches on `ValidationError` exhaustively needs an arm for it.
 
 ### Added
 
@@ -643,6 +648,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cloacina-constructor-contract`; a provider built before still loads and
   runs, and its lines are still lost. The constructor interfaces keep their
   versions.
+- **A trigger rule in a packaged workflow that names a task by its short name
+  is met** (CLOACINA-T-1246). Before, `task_success("plan")` in a package
+  loaded by a server never found `plan`, whose row has its full name, and the
+  task waited for ever. Now the scheduler reads a short name as the task of the
+  same workflow, and a full name of the same package and workflow as that task
+  in the tenant the workflow runs in. This holds for `task_success`,
+  `task_failed` and `task_skipped`, and for executions already waiting.
 
 ### Upgrade notes
 

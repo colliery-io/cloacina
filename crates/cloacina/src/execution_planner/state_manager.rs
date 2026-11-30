@@ -360,6 +360,34 @@ impl<'a> StateManager<'a> {
         }
     }
 
+    /// The status of the task that `task_name`, in the rule of
+    /// `task_execution`, names. CLOACINA-T-1246: the name is resolved against
+    /// the namespace of `task_execution`, so a short name is the task of the
+    /// same workflow. CLOACI-T-0745: read from the pre-loaded per-execution
+    /// status map; a query only if the task is absent from it.
+    async fn rule_task_status(
+        &self,
+        task_name: &str,
+        task_execution: &TaskExecution,
+        statuses: &HashMap<String, String>,
+    ) -> Result<String, ValidationError> {
+        let resolved = crate::task::TaskNamespace::from_string(&task_execution.task_name)
+            .ok()
+            .and_then(|gated| TriggerCondition::resolve_task(&gated, task_name))
+            .map(|named| named.to_string())
+            .unwrap_or_else(|| task_name.to_string());
+        if let Some(status) = statuses.get(&resolved) {
+            return Ok(status.clone());
+        }
+        if let Some(status) = statuses.get(task_name) {
+            return Ok(status.clone());
+        }
+        self.dal
+            .task_execution()
+            .get_task_status(task_execution.workflow_execution_id, &resolved)
+            .await
+    }
+
     /// Evaluates a specific trigger condition.
     async fn evaluate_condition(
         &self,
@@ -374,17 +402,9 @@ impl<'a> StateManager<'a> {
                     task_name,
                     task_execution.workflow_execution_id
                 );
-                // CLOACI-T-0745: read from the pre-loaded per-execution status
-                // map; fall back to a query only if a referenced task is absent.
-                let status = match statuses.get(task_name) {
-                    Some(s) => s.clone(),
-                    None => {
-                        self.dal
-                            .task_execution()
-                            .get_task_status(task_execution.workflow_execution_id, task_name)
-                            .await?
-                    }
-                };
+                let status = self
+                    .rule_task_status(task_name, task_execution, statuses)
+                    .await?;
                 let result = status == "Completed";
                 debug!(
                     "    TaskSuccess('{}') -> {} (status: {})",
@@ -398,17 +418,9 @@ impl<'a> StateManager<'a> {
                     task_name,
                     task_execution.workflow_execution_id
                 );
-                // CLOACI-T-0745: read from the pre-loaded per-execution status
-                // map; fall back to a query only if a referenced task is absent.
-                let status = match statuses.get(task_name) {
-                    Some(s) => s.clone(),
-                    None => {
-                        self.dal
-                            .task_execution()
-                            .get_task_status(task_execution.workflow_execution_id, task_name)
-                            .await?
-                    }
-                };
+                let status = self
+                    .rule_task_status(task_name, task_execution, statuses)
+                    .await?;
                 let result = status == "Failed";
                 debug!(
                     "    TaskFailed('{}') -> {} (status: {})",
@@ -422,17 +434,9 @@ impl<'a> StateManager<'a> {
                     task_name,
                     task_execution.workflow_execution_id
                 );
-                // CLOACI-T-0745: read from the pre-loaded per-execution status
-                // map; fall back to a query only if a referenced task is absent.
-                let status = match statuses.get(task_name) {
-                    Some(s) => s.clone(),
-                    None => {
-                        self.dal
-                            .task_execution()
-                            .get_task_status(task_execution.workflow_execution_id, task_name)
-                            .await?
-                    }
-                };
+                let status = self
+                    .rule_task_status(task_name, task_execution, statuses)
+                    .await?;
                 let result = status == "Skipped";
                 debug!(
                     "    TaskSkipped('{}') -> {} (status: {})",
@@ -766,5 +770,125 @@ mod pinned_edge_tests {
 
         let status = readiness_pass(&dal, runtime, &run, &rows, "load").await;
         assert_eq!(status, "Ready");
+    }
+}
+
+/// CLOACINA-T-1246: a rule names a task by its short name, or by a full
+/// name; the scheduler reads the status of that task of the execution. The
+/// rows carry the namespaced names the server writes for a package loaded
+/// under tenant `team_a`.
+#[cfg(all(test, feature = "sqlite"))]
+mod rule_name_tests {
+    use super::*;
+    use crate::database::Database;
+    use crate::models::task_execution::NewTaskExecution;
+    use crate::models::workflow_execution::NewWorkflowExecution;
+    use crate::task::TaskNamespace;
+
+    fn ns(task: &str) -> TaskNamespace {
+        TaskNamespace::new("team_a", "driver-pkg", "driver_wf", task)
+    }
+
+    async fn dal() -> DAL {
+        let url = format!(
+            "file:rule_names_{}?mode=memory&cache=shared",
+            uuid::Uuid::new_v4()
+        );
+        let db = Database::new(&url, "", 5);
+        db.run_migrations().await.expect("migrations");
+        DAL::new(db)
+    }
+
+    /// `plan` ends with `plan_status`; `act` waits with `rule`. Gives the
+    /// rule's answer for `act`.
+    async fn evaluate(plan_status: &str, rule: serde_json::Value) -> Result<bool, ValidationError> {
+        let dal = dal().await;
+        let run = dal
+            .workflow_execution()
+            .create(NewWorkflowExecution {
+                workflow_name: "driver_wf".into(),
+                workflow_version: "1.0.0".into(),
+                status: "Running".into(),
+                context_id: None,
+            })
+            .await
+            .unwrap();
+        let mut statuses = HashMap::new();
+        let mut act = None;
+        for (task, status, rules) in [
+            ("plan", plan_status, serde_json::json!({"type": "Always"})),
+            ("act", "NotStarted", rule),
+        ] {
+            let row = dal
+                .task_execution()
+                .create(NewTaskExecution {
+                    workflow_execution_id: run.id,
+                    task_name: ns(task).to_string(),
+                    status: status.to_string(),
+                    attempt: 1,
+                    max_attempts: 1,
+                    trigger_rules: rules.to_string(),
+                    task_configuration: "{}".into(),
+                })
+                .await
+                .unwrap();
+            statuses.insert(row.task_name.clone(), row.status.clone());
+            if task == "act" {
+                act = Some(row);
+            }
+        }
+        StateManager::new(&dal, Arc::new(Runtime::empty()))
+            .evaluate_trigger_rules(&act.unwrap(), &statuses)
+            .await
+    }
+
+    fn all(condition: &str, task_name: &str) -> serde_json::Value {
+        serde_json::json!({
+            "type": "All",
+            "conditions": [{"type": condition, "task_name": task_name}],
+        })
+    }
+
+    #[tokio::test]
+    async fn a_short_name_in_task_success_is_met_when_the_task_completes() {
+        let met = evaluate("Completed", all("TaskSuccess", "plan")).await;
+        assert!(matches!(met, Ok(true)), "{met:?}");
+        let met = evaluate("Failed", all("TaskSuccess", "plan")).await;
+        assert!(matches!(met, Ok(false)), "{met:?}");
+    }
+
+    #[tokio::test]
+    async fn a_short_name_in_task_failed_is_met_when_the_task_fails() {
+        let met = evaluate("Failed", all("TaskFailed", "plan")).await;
+        assert!(matches!(met, Ok(true)), "{met:?}");
+        let met = evaluate("Completed", all("TaskFailed", "plan")).await;
+        assert!(matches!(met, Ok(false)), "{met:?}");
+    }
+
+    #[tokio::test]
+    async fn a_short_name_in_task_skipped_is_met_when_the_task_is_skipped() {
+        let met = evaluate("Skipped", all("TaskSkipped", "plan")).await;
+        assert!(matches!(met, Ok(true)), "{met:?}");
+        let met = evaluate("Completed", all("TaskSkipped", "plan")).await;
+        assert!(matches!(met, Ok(false)), "{met:?}");
+    }
+
+    /// The full name an embedded workflow writes keeps working.
+    #[tokio::test]
+    async fn a_full_name_is_read_as_given() {
+        let met = evaluate("Completed", all("TaskSuccess", &ns("plan").to_string())).await;
+        assert!(matches!(met, Ok(true)), "{met:?}");
+    }
+
+    /// The `#[workflow]` macro writes its build tenant into a packaged rule;
+    /// the server loads the package under the team's tenant.
+    #[tokio::test]
+    async fn a_full_name_of_the_same_workflow_under_another_tenant_is_the_task_of_this_one() {
+        let met = evaluate(
+            "Completed",
+            all("TaskSuccess", "public::driver-pkg::driver_wf::plan"),
+        )
+        .await;
+        assert!(matches!(met, Ok(true)), "{met:?}");
     }
 }
