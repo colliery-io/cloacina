@@ -727,6 +727,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- **Each task code fingerprint changes once, and so each workflow version**
+  (CLOACINA-T-1211). The `#[task]` fingerprint is now the first 8 bytes of
+  SHA-256 of a defined input (the reference page "Code Fingerprinting" names
+  it), so a new Rust release gives the same value. Before, it used
+  `DefaultHasher`, and the body and the return type were not in the hash: a
+  change of the body left the fingerprint as it was. A workflow built with
+  this release reports a new version, and its executions record that
+  version; the executions before keep the old one.
 - **A badly formed `CLOACINA_OIDC_MAP` rule stops the server at start**
   (CLOACINA-T-1231). Before, the server skipped it and its identities got no
   membership. A rule needs `<group|domain|sub>:<name>=<tenant>:<role>`; the
