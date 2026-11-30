@@ -1892,7 +1892,8 @@ pub(crate) fn refuse_same_user_access() -> std::io::Result<()> {
 /// Set `no_new_privs` on this process (CLOACINA-T-1255). From then on, an
 /// `execve` of this process and of every process it starts grants no
 /// privilege: setuid and setgid bits and file capabilities are ignored. It
-/// cannot be unset. A worker calls it before it reads a job.
+/// cannot be unset. The agent calls it first at start (CLOACINA-T-1265), and
+/// a worker again before it reads a job.
 #[cfg(target_os = "linux")]
 pub(crate) fn refuse_privilege_gain() -> std::io::Result<()> {
     // SAFETY: `prctl` with integer arguments; no pointer is passed.
