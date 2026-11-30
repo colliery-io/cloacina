@@ -579,6 +579,26 @@ jobs:
       - name: helm lint + template variants
         run: angreal helm lint
 
+      # helm-docs writes the values tables of the chart READMEs
+      # (CLOACINA-T-1273). The version is HELM_DOCS_VERSION of
+      # .angreal/task_helm.py; the checksum is the release's checksums.txt
+      # entry for the Linux x86_64 tarball.
+      - name: Install helm-docs
+        env:
+          HELM_DOCS_VERSION: 1.14.2
+          HELM_DOCS_SHA256: a8cf72ada34fad93285ba2a452b38bdc5bd52cc9a571236244ec31022928d6cc
+        run: |
+          tarball="helm-docs_${HELM_DOCS_VERSION}_Linux_x86_64.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/norwoodj/helm-docs/releases/download/v${HELM_DOCS_VERSION}/${tarball}"
+          echo "${HELM_DOCS_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/helm-docs"
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP/helm-docs" helm-docs
+          echo "$RUNNER_TEMP/helm-docs" >> "$GITHUB_PATH"
+
+      - name: Chart READMEs match values.yaml (helm-docs)
+        run: angreal helm docs --check
+
   # End-to-end Helm chart install on a kind cluster (CLOACI-I-0111 / T-0605).
   # Builds the cloacina-server image, loads it into kind, helm-installs the
   # chart with bundled Postgres, and verifies /health returns 200.
