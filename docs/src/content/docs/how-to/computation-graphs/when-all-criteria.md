@@ -274,7 +274,7 @@ async fn main() {
 
 Thus `when_all` means "at least one new boundary from each source in each cycle", not "at the same time". If source A emits 10 times before source B emits once, the reactor fires once, with the latest boundary from A.
 
-`when_all` applies with `InputStrategy::Latest` and with `InputStrategy::Sequential`. With `Sequential`, the reactor applies the queued boundaries to the cache in order and checks the dirty flags after each one, so an earlier boundary of a source that emits again before the traversal gets no traversal of its own (see [Sequential and the reaction criteria](../sequential-strategy/#sequential-and-the-reaction-criteria)).
+`when_all` applies with `InputStrategy::Latest` and with `InputStrategy::Sequential`. With `Sequential`, the reactor applies the queued boundaries to the cache in order. It checks the dirty flags after each boundary. Thus, when a source emits again before the traversal, its earlier boundary gets no traversal of its own. For more, see [Sequential and the reaction criteria](../sequential-strategy/#sequential-and-the-reaction-criteria).
 
 ## Related
 

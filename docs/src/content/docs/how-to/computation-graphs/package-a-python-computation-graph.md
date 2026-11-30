@@ -63,9 +63,9 @@ requires_python = ">=3.10"
   for all accumulators.
 - `input_strategy` sets how the reactor uses the boundaries in its queue. With
   `latest`, it keeps only the newest boundary and runs one traversal on the most
-  recent data. With `sequential`, it applies each boundary in order and runs a
-  traversal after each one that meets the reaction criteria: with `when_any`, one
-  traversal for each boundary.
+  recent data. With `sequential`, it applies each boundary in order. After each
+  boundary that meets the reaction criteria, it runs a traversal. With
+  `when_any`, it runs one traversal for each boundary.
 
 When the loader imports `entry_module`, your decorators run and register the graph.
 

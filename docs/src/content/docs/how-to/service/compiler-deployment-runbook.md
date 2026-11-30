@@ -152,8 +152,8 @@ The compiler pod has a read-only root filesystem. The pod writes to four
 cargo home). The chart sets `CLOACINA_HOME=/home/cloacina/.cloacina`, so the
 compiler's logs and the unpacked packages are on the home volume, not on the
 image's `/var/lib/cloacina`. It sets `HOME=/home/cloacina` and
-`CARGO_HOME=/var/cloacina/cargo`, as the server does for a tenant compiler, so
-cargo writes the crates it fetches to the cargo home volume, not to the rust
+`CARGO_HOME=/var/cloacina/cargo`, as the server does for a tenant compiler.
+Thus cargo writes the crates that it fetches to the cargo home volume, not to the rust
 image's `/usr/local/cargo`. The cargo home starts empty with each pod.
 
 The compiler pods need no Service. If you read `/v1/status` from outside the
