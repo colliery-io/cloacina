@@ -171,6 +171,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   environment, as before. Agents that the Kubernetes or Docker actuator or the
   `cloacina-agent` chart starts already get the key in `CLOACINA_API_KEY` and
   do not change.
+- **A task in a worker cannot gain privileges** (CLOACINA-T-1255, security).
+  On Linux each agent worker sets `no_new_privs` before its first job, so a
+  program the task starts gets no privilege from a setuid or setgid bit or
+  from file capabilities. Agent pods on Kubernetes already ran with
+  `allowPrivilegeEscalation: false` and do not change. On Docker and for
+  agents started by hand, a task that relies on a setuid helper (`sudo`,
+  `ping` on some images) now stops working. Inline tasks run in the agent
+  process, which does not set it.
 - **`TaskState` has a new variant `Cancelled`** (CLOACINA-T-1166).
   `TaskState::Cancelled { cancel_time }` is a terminal state, like `Completed`
   and `Failed`, with `is_cancelled()`. The embedded `WorkflowExecutionResult`
