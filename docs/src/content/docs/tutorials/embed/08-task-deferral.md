@@ -13,11 +13,6 @@ it claims a slot again. While the task waits, the executor can run other tasks.
 
 This tutorial uses Rust. The [Python section](#python) at the end shows the same call in Python.
 
-## Prerequisites
-
-- You completed [Tutorial 01 — First Workflow](../01-first-workflow/).
-- You know the `#[task]` and `#[workflow]` macros and Rust async/await.
-
 ## Step 1 — Write a task that defers, and a downstream task
 
 `wait_for_data` has a second parameter, `handle: &mut TaskHandle`. If the second parameter
@@ -28,8 +23,6 @@ In the task, `defer_until` releases the slot and polls until the condition retur
 The example uses `tracing`, `tracing-subscriber` and `chrono`. Add them to your dependencies.
 
 ```rust
-use cloacina::executor::WorkflowExecutor; // brings `execute` into scope
-use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
 use cloacina::{task, workflow, Context, TaskError, TaskHandle};
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -52,7 +45,6 @@ pub mod deferred_pipeline {
         info!("wait_for_data: Starting — will defer until data is ready");
 
         // Simulate an external readiness check.
-        // In production this would call an API, check a file, etc.
         let poll_count = Arc::new(AtomicUsize::new(0));
         let pc = poll_count.clone();
 
@@ -76,12 +68,6 @@ pub mod deferred_pipeline {
                 timestamp: chrono::Utc::now(),
             })?;
 
-        info!(
-            "wait_for_data: Data is ready after {} polls — slot reclaimed",
-            poll_count.load(Ordering::SeqCst)
-        );
-
-        // Write the "received" data into context for downstream tasks
         context.insert("external_data", json!({"status": "ready", "records": 42}))?;
         Ok(())
     }
@@ -116,50 +102,10 @@ In this example, that occurs after three polls.
 
 ## Step 2 — Run the workflow
 
-```rust
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_env_filter("deferred_tasks=info,cloacina=info")
-        .init();
-
-    let _ = std::fs::remove_file("deferred-tasks.db");
-
-    let runner =
-        DefaultRunner::with_config("sqlite://deferred-tasks.db", DefaultRunnerConfig::default())
-            .await?;
-
-    // Workflow is auto-registered by the #[workflow] macro.
-    let result = runner.execute("deferred_pipeline", Context::new()).await?;
-
-    info!("Status: {:?}", result.status);
-    if let Some(count) = result.final_context.get("processed_count") {
-        info!("Processed {} records", count);
-    }
-
-    runner.shutdown().await?;
-    Ok(())
-}
-```
-
-The executor sees that `wait_for_data` needs a handle, and gives it one at
-runtime. The output is similar to this:
-
-```text
-wait_for_data: Starting — will defer until data is ready
-wait_for_data: polling external source (attempt 1)
-wait_for_data: polling external source (attempt 2)
-wait_for_data: polling external source (attempt 3)
-wait_for_data: Data is ready after 3 polls — slot reclaimed
-process_data: Processed 42 records
-Status: Completed
-Processed 42 records
-```
-
-The three poll lines show that the task deferred and then continued.
-`Status: Completed` and the 42 records show that the task claimed a slot again
-and that the downstream task ran. The full source is in
-`examples/features/workflows/deferred-tasks/`.
+Run the workflow `deferred_pipeline` with a runner, as in [tutorial 01](../01-first-workflow/).
+The log shows three polls of `wait_for_data`. Then `process_data` writes `processed_count`,
+and the execution completes. The full program, with its `main()`, is in
+[`examples/features/workflows/deferred-tasks/`](https://github.com/colliery-io/cloacina/tree/main/examples/features/workflows/deferred-tasks).
 
 ## Python
 
@@ -187,12 +133,7 @@ with cloaca.WorkflowBuilder("deferred_pipeline") as builder:
 
 The default of `poll_interval_ms` is 1000.
 
-## More information
-
 [Task Deferral](../../../explanation/engine/task-deferral/) tells how slots and the
-`defer_until` lifecycle work. It also tells when deferral is useful, and gives patterns for real conditions.
+`defer_until` lifecycle work.
 
-## Prev / Next
-
-- Prev: [07 — Event Triggers](../07-event-triggers/)
-- Next: [09 — Working with the Workflow Registry](../09-workflow-registry/)
+Next: [09 — Working with the Workflow Registry](../09-workflow-registry/)
