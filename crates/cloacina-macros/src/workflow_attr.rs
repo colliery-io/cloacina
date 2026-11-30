@@ -34,7 +34,8 @@ use syn::{
 };
 
 use crate::packaged_workflow::{
-    build_package_graph_data, detect_package_cycles, find_similar_package_task_names,
+    build_package_graph_data, compile_checks_skipped, detect_package_cycles,
+    find_similar_package_task_names,
 };
 use crate::registry::get_registry;
 use crate::tasks::TaskAttributes;
@@ -551,20 +552,20 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
         combined_deps.insert(decl.id.clone(), decl.dependencies.clone());
     }
 
-    // Validate dependencies
-    let validation_error = validate_dependencies(workflow_name, &available_ids, &combined_deps);
-    if let Some(err) = validation_error {
-        return err;
-    }
-
-    // Check for cycles
-    if let Err(cycle_error) = detect_package_cycles(&combined_deps) {
-        let error_msg = format!(
-            "Circular dependency detected in workflow '{}': {}\n\n\
-            Hint: Review your task dependencies to eliminate cycles.",
-            workflow_name, cycle_error
-        );
-        return quote! { compile_error!(#error_msg); };
+    // Validate dependencies and check for cycles, except in the package
+    // `cloacina` itself (CLOACINA-T-1198).
+    if !compile_checks_skipped() {
+        if let Some(err) = validate_dependencies(workflow_name, &available_ids, &combined_deps) {
+            return err;
+        }
+        if let Err(cycle_error) = detect_package_cycles(&combined_deps) {
+            let error_msg = format!(
+                "Circular dependency detected in workflow '{}': {}\n\n\
+                Hint: Review your task dependencies to eliminate cycles.",
+                workflow_name, cycle_error
+            );
+            return quote! { compile_error!(#error_msg); };
+        }
     }
 
     // Generate fingerprint
@@ -771,18 +772,6 @@ fn validate_dependencies(
     available_ids: &HashSet<String>,
     task_dependencies: &HashMap<String, Vec<String>>,
 ) -> Option<TokenStream2> {
-    // Check if we're in a test environment
-    let is_test_env = std::env::var("CARGO_CRATE_NAME")
-        .map(|name| name.contains("test") || name == "cloacina")
-        .unwrap_or(false)
-        || std::env::var("CARGO_PKG_NAME")
-            .map(|name| name.contains("test") || name == "cloacina")
-            .unwrap_or(false);
-
-    if is_test_env {
-        return None;
-    }
-
     for (task_id, dependencies) in task_dependencies {
         for dep in dependencies {
             if !available_ids.contains(dep) {

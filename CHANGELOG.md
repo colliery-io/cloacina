@@ -530,6 +530,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A crate whose name contains "test" gets the dependency and cycle checks
+  of `#[workflow]`** (CLOACINA-T-1198). Before, the macro skipped both checks
+  for each such crate (for example `contest` or `latest-prices`), so a cycle
+  showed only at run time. Now only the package `cloacina` skips them, by
+  exact name. A crate that compiled before with a missing dependency or a
+  cycle now fails to compile.
 - **The contexts of a task's dependencies merge in the declared order of the
   dependencies, and a `context_value` trigger rule reads the same merge**
   (CLOACINA-T-1196, CLOACINA-T-1197). Before, the task got the contexts in

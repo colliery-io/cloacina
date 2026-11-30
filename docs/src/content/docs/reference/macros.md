@@ -406,6 +406,8 @@ The workflow macro does these checks at compile time:
 - **Cycle detection**: A circular dependency (for example, A depends on B and B depends on A) is a compile error.
 - **Node ID conflicts**: A `constructor!(id = ...)` node with the same ID as another node is a compile error.
 
+The macro skips the dependency and cycle checks in one package only: the package `cloacina` itself, an exact match on `CARGO_PKG_NAME`. Its own tests define tasks across modules. Every other crate gets both checks, whatever its name.
+
 ## #[trigger]
 
 Put `#[trigger]` on a function to declare a trigger. A trigger fires a workflow on a schedule or on a condition. There are two modes: custom poll triggers and cron triggers.

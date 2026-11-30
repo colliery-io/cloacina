@@ -30,6 +30,21 @@
 
 use std::collections::{HashMap, HashSet};
 
+/// Whether the workflow macros skip their dependency and cycle checks for
+/// the package being compiled (`CARGO_PKG_NAME`).
+pub fn compile_checks_skipped() -> bool {
+    skips_compile_checks(std::env::var("CARGO_PKG_NAME").ok().as_deref())
+}
+
+/// The rule of [`compile_checks_skipped`], for a package name.
+///
+/// CLOACINA-T-1198: an exact match. Only the package `cloacina` skips the
+/// checks: its own tests define tasks across modules. Before, each crate
+/// whose name contained "test" skipped them too.
+pub fn skips_compile_checks(package_name: Option<&str>) -> bool {
+    package_name == Some("cloacina")
+}
+
 /// Detect cycles in package-local task dependencies.
 ///
 /// This function performs cycle detection specifically within the scope of a single
@@ -47,18 +62,6 @@ use std::collections::{HashMap, HashSet};
 pub fn detect_package_cycles(
     task_dependencies: &HashMap<String, Vec<String>>,
 ) -> Result<(), String> {
-    // In test mode, be more lenient about cycle detection (consistent with regular workflow validation)
-    let is_test_env = std::env::var("CARGO_CRATE_NAME")
-        .map(|name| name.contains("test") || name == "cloacina")
-        .unwrap_or(false)
-        || std::env::var("CARGO_PKG_NAME")
-            .map(|name| name.contains("test") || name == "cloacina")
-            .unwrap_or(false);
-
-    if is_test_env {
-        // In test mode, skip cycle detection as tasks may be spread across modules
-        return Ok(());
-    }
     let mut visited = HashSet::new();
     let mut rec_stack = HashSet::new();
     let mut path = Vec::new();
@@ -295,5 +298,40 @@ fn calculate_task_depth(
                 .unwrap_or(0);
             max_dep_depth + 1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // CLOACINA-T-1198: a crate whose name only contains "test" gets the
+    // dependency and cycle checks; only the package `cloacina` skips them.
+    #[test]
+    fn only_the_package_cloacina_skips_the_compile_checks() {
+        assert!(skips_compile_checks(Some("cloacina")));
+        for name in [
+            "contest",
+            "latest-prices",
+            "cloacina-testing",
+            "test",
+            "my_tests",
+            "cloacina-macros",
+        ] {
+            assert!(!skips_compile_checks(Some(name)), "`{name}` must not skip");
+        }
+        assert!(!skips_compile_checks(None));
+    }
+
+    #[test]
+    fn a_cycle_is_refused() {
+        let deps: HashMap<String, Vec<String>> = [
+            ("a".to_string(), vec!["b".to_string()]),
+            ("b".to_string(), vec!["a".to_string()]),
+        ]
+        .into_iter()
+        .collect();
+        let err = detect_package_cycles(&deps).expect_err("a cycle is refused");
+        assert!(err.contains("a") && err.contains("b"), "{err}");
     }
 }
