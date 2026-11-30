@@ -231,13 +231,11 @@ impl TenantDatabaseCache {
         // at each checkout, so Postgres refuses a query outside the tenant's
         // tables. The role is made with the tenant and at each migration run
         // of its schema (the first open above included).
-        let db = Database::try_new_with_schema(
+        let db = cloacina::database::open_tenant_database(
             &self.database_url,
-            "cloacina",
+            tenant_id,
             TENANT_POOL_SIZE,
-            Some(tenant_id),
-        )?
-        .with_session_role(&cloacina::database::server_role_name(tenant_id))?;
+        )?;
 
         let mut cache = self.databases.write().await;
         // Double-check after acquiring write lock
@@ -3491,6 +3489,9 @@ mod tests {
 
     /// Two tenants never share a Kubernetes namespace (CLOACINA-T-1070).
     mod tenant_namespace;
+
+    /// The event clean-up of one tenant leaves the others (CLOACINA-T-1223).
+    mod tenant_event_cleanup;
 
     /// A graph firing with no agent fails; it does not run in the server
     /// (CLOACINA-T-1076).

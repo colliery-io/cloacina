@@ -89,6 +89,28 @@ fn parse_duration(s: &str) -> Result<Duration> {
     Ok(total)
 }
 
+/// The tenant whose schema is cleaned: `None` for the default schema.
+/// `public` is the default schema (CLOACINA-T-1223).
+fn schema_tenant(tenant: Option<&str>) -> Option<&str> {
+    tenant.filter(|t| *t != "public")
+}
+
+/// The pool of the schema to clean: the tenant's pool as the server opens it
+/// (the tenant's schema and its server role), or the default schema.
+fn open_database(database_url: &str, tenant: Option<&str>, max_size: u32) -> Result<Database> {
+    match tenant {
+        None => Database::try_new_with_schema(database_url, "", max_size, None)
+            .context("Failed to connect to database"),
+        #[cfg(feature = "postgres")]
+        Some(tenant) => cloacina::database::open_tenant_database(database_url, tenant, max_size)
+            .with_context(|| format!("Failed to open the schema of tenant '{tenant}'")),
+        #[cfg(not(feature = "postgres"))]
+        Some(tenant) => Err(anyhow!(
+            "--tenant {tenant}: a tenant schema needs the postgres backend"
+        )),
+    }
+}
+
 /// Run the cleanup-events command.
 ///
 /// # Arguments
@@ -96,22 +118,32 @@ fn parse_duration(s: &str) -> Result<Duration> {
 /// * `database_url` - The database connection URL
 /// * `older_than` - Duration string (e.g., "90d", "30d")
 /// * `dry_run` - If true, only report what would be deleted without actually deleting
-pub async fn run(database_url: &str, older_than: &str, dry_run: bool) -> Result<()> {
+/// * `tenant` - The tenant whose schema is cleaned (CLOACINA-T-1223). `None` or
+///   `public`: the default schema.
+pub async fn run(
+    database_url: &str,
+    older_than: &str,
+    dry_run: bool,
+    tenant: Option<&str>,
+) -> Result<()> {
     let duration = parse_duration(older_than)
         .with_context(|| format!("Invalid duration: '{}'", older_than))?;
 
     let cutoff = Utc::now() - duration;
     let cutoff_ts = UniversalTimestamp(cutoff);
 
+    let tenant = schema_tenant(tenant);
     info!(
-        "Cleaning up execution events older than {} (cutoff: {})",
-        older_than, cutoff
+        "Cleaning up execution events older than {} (cutoff: {}) in {}",
+        older_than,
+        cutoff,
+        tenant.map_or("the default schema".to_string(), |t| format!(
+            "tenant '{t}'"
+        ))
     );
 
-    // Connect to database
     // Use a default pool size of 4 for CLI operations
-    let database = Database::try_new_with_schema(database_url, "", 4, None)
-        .context("Failed to connect to database")?;
+    let database = open_database(database_url, tenant, 4)?;
 
     let dal = DAL::new(database);
 
@@ -217,5 +249,22 @@ mod tests {
     #[test]
     fn test_parse_duration_zero() {
         assert!(parse_duration("0d").is_err());
+    }
+
+    /// CLOACINA-T-1223: `public` and no tenant are the default schema.
+    #[test]
+    fn public_and_no_tenant_are_the_default_schema() {
+        assert_eq!(schema_tenant(None), None);
+        assert_eq!(schema_tenant(Some("public")), None);
+        assert_eq!(schema_tenant(Some("acme")), Some("acme"));
+    }
+
+    /// CLOACINA-T-1223: a tenant name that is not a schema name is refused
+    /// before any connection.
+    #[cfg(feature = "postgres")]
+    #[test]
+    fn a_bad_tenant_name_is_refused() {
+        let err = open_database("postgres://u:p@localhost:1/db", Some("no;drop"), 1).unwrap_err();
+        assert!(format!("{err:#}").contains("no;drop"), "{err:#}");
     }
 }
