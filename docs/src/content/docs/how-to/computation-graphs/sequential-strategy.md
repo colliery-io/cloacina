@@ -68,7 +68,9 @@ With `Sequential`, the reactor applies its reaction criteria as with `Latest`. E
 
 This is the one exception to "skips no event". Under `when_all`, a boundary that a later boundary of the same source replaces before the next traversal gets no traversal of its own. With the queue `a1 a2 b1`, the graph runs one time and sees `a2` and `b1`.
 
-A manual force fire (`ForceFire`, `FireWith`) does not read the criteria: each queued boundary causes one traversal.
+A reactor with a WASM reactor constructor (`from` and `constructor` on `#[reactor]`, or `with_evaluator`) has no criteria of its own: the constructor's `evaluate` decides. With `Sequential`, the reactor calls `evaluate` after each boundary, with the cache that holds that boundary, and the graph runs when `evaluate` says to fire.
+
+A manual force fire (`ForceFire`, `FireWith`) does not read the criteria or call `evaluate`: each queued boundary causes one traversal.
 
 ## How the queue works
 
@@ -79,7 +81,7 @@ When the executor starts, it drains the queue one item at a time:
 1. Save the queue state to the DAL.
 2. Remove the first item from the queue.
 3. Update the cache with that boundary, and mark its source as new.
-4. If the reaction criteria are met, run the graph with a snapshot of the current cache, and clear the marks.
+4. If the reaction criteria are met (or, with a WASM reactor constructor, its `evaluate` says to fire), run the graph with a snapshot of the current cache, and clear the marks.
 5. If the traversal completes, save the reactor state to the DAL again.
 6. Do steps 2 to 5 again until the queue is empty. If the last boundaries caused no traversal, save the reactor state.
 
@@ -238,7 +240,7 @@ async fn main() {
 
 ## Performance considerations
 
-Sequential costs more for each event than Latest. Each boundary causes one full traversal and one save to the DAL. For a high-volume source, this cost can limit the throughput.
+Sequential costs more for each event than Latest. Each boundary causes one full traversal and one save to the DAL. For a high-volume source, this cost can limit the throughput. With a WASM reactor constructor, each boundary also costs one `evaluate` call into the WASM sandbox, also a boundary that causes no traversal.
 
 If you need guaranteed delivery at high volume, use Sequential with a [batch accumulator](../accumulator-types/#batch). The batch accumulator puts many events into one boundary. Then Sequential runs one traversal for each batch, in order.
 

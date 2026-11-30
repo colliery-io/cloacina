@@ -256,3 +256,131 @@ async fn reactor_with_wasm_evaluator_fires_when_guest_says_so() {
     shutdown_tx.send(true).unwrap();
     let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
 }
+
+fn x_boundary(value: f64) -> (SourceName, Vec<u8>) {
+    (
+        SourceName::new("x"),
+        serde_json::to_vec(&serde_json::json!({ "value": value })).unwrap(),
+    )
+}
+
+/// A Sequential reactor with the WASM gate evaluator (gate 5.0) and a graph
+/// that counts its runs.
+fn sequential_wasm_reactor(
+    root: &Path,
+    acc_rx: mpsc::Receiver<(SourceName, Vec<u8>)>,
+    manual_rx: mpsc::Receiver<ManualCommand>,
+    shutdown_rx: watch::Receiver<bool>,
+) -> (Reactor, Arc<AtomicU32>) {
+    let evaluator = load_reactor_constructor(
+        root,
+        "reactor-constructor-pkg",
+        "gate",
+        &Config { gate: 5.0 },
+        &cloacina::registry::loader::grants::ResolvedGrants::deny_all(),
+    )
+    .expect("load_reactor_constructor");
+    let fire_count = Arc::new(AtomicU32::new(0));
+    let fire_count_inner = fire_count.clone();
+    let graph: CompiledGraphFn = Arc::new(move |_cache: InputCache| {
+        let fc = fire_count_inner.clone();
+        Box::pin(async move {
+            fc.fetch_add(1, Ordering::SeqCst);
+            GraphResult::completed(vec![])
+        })
+    });
+    let reactor = Reactor::new(
+        graph,
+        ReactionCriteria::WhenAny, // not read: the evaluator decides.
+        InputStrategy::Sequential,
+        acc_rx,
+        manual_rx,
+        shutdown_rx,
+    )
+    .with_evaluator(Arc::new(evaluator) as Arc<dyn ReactorFireDecider>);
+    (reactor, fire_count)
+}
+
+/// CLOACINA-T-1257: under Sequential the WASM evaluator decides too. Before,
+/// the Sequential drain read only the built-in criteria, so `WhenAny` ran the
+/// graph on the below-gate boundary.
+#[tokio::test]
+async fn sequential_reactor_with_wasm_evaluator_fires_when_guest_says_so() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    stage(tmp.path());
+    let (acc_tx, acc_rx) = mpsc::channel::<(SourceName, Vec<u8>)>(10);
+    let (_manual_tx, manual_rx) = mpsc::channel::<ManualCommand>(10);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let (reactor, fire_count) = sequential_wasm_reactor(tmp.path(), acc_rx, manual_rx, shutdown_rx);
+    let handle = tokio::spawn(reactor.run());
+
+    acc_tx.send(x_boundary(1.0)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        fire_count.load(Ordering::SeqCst),
+        0,
+        "below-gate boundary must not fire the graph under Sequential"
+    );
+
+    acc_tx.send(x_boundary(9.0)).await.unwrap();
+    let mut fired = false;
+    for _ in 0..50 {
+        if fire_count.load(Ordering::SeqCst) >= 1 {
+            fired = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        fired,
+        "above-gate boundary fires the graph under Sequential"
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(fire_count.load(Ordering::SeqCst), 1);
+
+    shutdown_tx.send(true).unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
+}
+
+/// CLOACINA-T-1257: the cost of one WASM evaluator call per boundary on a
+/// long Sequential queue. Prints the time per boundary; every boundary is
+/// below the gate, so the graph does not run.
+#[tokio::test]
+async fn sequential_wasm_evaluator_cost_on_a_long_queue() {
+    const BOUNDARIES: u32 = 1000;
+    let tmp = tempfile::TempDir::new().unwrap();
+    stage(tmp.path());
+    let (acc_tx, acc_rx) = mpsc::channel::<(SourceName, Vec<u8>)>(BOUNDARIES as usize);
+    let (manual_tx, manual_rx) = mpsc::channel::<ManualCommand>(10);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let (reactor, fire_count) = sequential_wasm_reactor(tmp.path(), acc_rx, manual_rx, shutdown_rx);
+    let handle = tokio::spawn(reactor.run());
+
+    let started = std::time::Instant::now();
+    for i in 0..BOUNDARIES {
+        acc_tx.send(x_boundary(f64::from(i % 5))).await.unwrap();
+    }
+    // One boundary above the gate at the end: its run marks the drain done.
+    acc_tx.send(x_boundary(9.0)).await.unwrap();
+    let mut fired = false;
+    for _ in 0..1500 {
+        if fire_count.load(Ordering::SeqCst) >= 1 {
+            fired = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let elapsed = started.elapsed();
+    assert!(fired, "the last boundary fires the graph");
+    assert_eq!(fire_count.load(Ordering::SeqCst), 1);
+    eprintln!(
+        "Sequential + WASM evaluator: {} boundaries in {:?} ({:?} per boundary)",
+        BOUNDARIES + 1,
+        elapsed,
+        elapsed / (BOUNDARIES + 1)
+    );
+
+    drop(manual_tx);
+    shutdown_tx.send(true).unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
+}

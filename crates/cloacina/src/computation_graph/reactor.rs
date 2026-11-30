@@ -430,9 +430,11 @@ impl ReactorHandle {
 /// executor consults this decider on every received boundary INSTEAD of the
 /// built-in `WhenAny`/`WhenAll` dirty-flag criteria — letting an external
 /// evaluator (e.g. a WASM reactor constructor's sync `evaluate`, bridged by
-/// `WasmReactorConstructor`) decide whether to fire the graph. Only consulted on
-/// the [`InputStrategy::Latest`] path; a manual `ForceFire` still fires
-/// unconditionally.
+/// `WasmReactorConstructor`) decide whether to fire the graph. Consulted under
+/// both strategies: under [`InputStrategy::Latest`] on each received boundary,
+/// under [`InputStrategy::Sequential`] on each queued boundary, after the
+/// boundary is in the cache (CLOACINA-T-1257). A manual `ForceFire` still
+/// fires unconditionally.
 #[async_trait::async_trait]
 pub trait ReactorFireDecider: Send + Sync {
     /// Given the reactor's current boundary cache snapshot, decide whether to
@@ -488,8 +490,8 @@ pub struct Reactor {
     stats: Arc<ReactorStats>,
     /// Optional pluggable firing-decision hook (CLOACI-T-0828). When set, the
     /// executor consults this instead of the `WhenAny`/`WhenAll` dirty-flag
-    /// criteria on the `Latest` path — this is the seam a WASM reactor
-    /// constructor's `evaluate` plugs into.
+    /// criteria, under `Latest` and `Sequential` (CLOACINA-T-1257) — this is
+    /// the seam a WASM reactor constructor's `evaluate` plugs into.
     evaluator: Option<Arc<dyn ReactorFireDecider>>,
     /// Where firings execute (CLOACI-T-0722): in-process by default, or the
     /// server's fleet executor (whole-graph dispatch to an agent). Every fire
@@ -543,7 +545,7 @@ impl Reactor {
     /// Set a pluggable firing-decision hook (CLOACI-T-0828).
     ///
     /// When present, the executor consults `evaluator.should_fire(snapshot)` on
-    /// every received boundary (the `Latest` path) instead of the built-in
+    /// every boundary (under `Latest` and `Sequential`) instead of the built-in
     /// `WhenAny`/`WhenAll` dirty-flag criteria — so a WASM reactor constructor's
     /// `evaluate` becomes the reactor's firing criteria.
     pub fn with_evaluator(mut self, evaluator: Arc<dyn ReactorFireDecider>) -> Self {
@@ -943,8 +945,9 @@ impl Reactor {
         // watchdog that flips the reactor to `Degraded` after 5 in a row.
         let persist_streak = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let health_exec = self.health.clone();
-        // CLOACI-T-0828: when set, replaces the WhenAny/WhenAll criteria on the
-        // Latest path with an external firing decision (a WASM reactor `evaluate`).
+        // CLOACI-T-0828: when set, replaces the WhenAny/WhenAll criteria with
+        // an external firing decision (a WASM reactor `evaluate`), under Latest
+        // and, since CLOACINA-T-1257, Sequential.
         let evaluator = self.evaluator.clone();
         // CLOACI-T-0722: firings run through the pluggable executor (in-process
         // by default; the fleet executor ships them to an agent).
@@ -1051,22 +1054,31 @@ impl Reactor {
                             // Drain the queue in order. CLOACINA-T-1225: each
                             // boundary updates the cache and marks its source;
                             // the graph runs when the criteria are met, as on
-                            // the Latest path. A manual force fire runs each
-                            // queued boundary, criteria not read.
+                            // the Latest path. CLOACINA-T-1257: an evaluator,
+                            // when present, decides in place of the criteria,
+                            // once per boundary. A manual force fire runs each
+                            // queued boundary, criteria and evaluator not read.
                             let mut absorbed = false;
                             loop {
                                 let item = seq_queue_exec.write().await.pop_front();
                                 match item {
                                     Some((source, bytes)) => {
                                         cache_exec.write().await.update(source.clone(), bytes);
-                                        let should_run = {
+                                        let criteria_met = {
                                             let mut d = dirty_exec.write().await;
                                             d.set(source, true);
-                                            is_manual
-                                                || match &criteria {
-                                                    ReactionCriteria::WhenAny => d.any_set(),
-                                                    ReactionCriteria::WhenAll => d.all_set(),
-                                                }
+                                            match &criteria {
+                                                ReactionCriteria::WhenAny => d.any_set(),
+                                                ReactionCriteria::WhenAll => d.all_set(),
+                                            }
+                                        };
+                                        let should_run = if is_manual {
+                                            true
+                                        } else if let Some(ref ev) = evaluator {
+                                            let snap = cache_exec.read().await.snapshot();
+                                            ev.should_fire(&snap).await
+                                        } else {
+                                            criteria_met
                                         };
                                         if !should_run {
                                             absorbed = true;
@@ -1673,6 +1685,68 @@ mod tests {
         send_u32(&acc_tx, "b", 10).await;
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         assert_eq!(*runs.lock().await, vec![(Some(2), Some(10))]);
+
+        shutdown_tx.send(true).unwrap();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
+    }
+
+    /// Fires when the cached `a` is at least the gate.
+    struct GateDecider {
+        gate: u32,
+    }
+
+    #[async_trait::async_trait]
+    impl ReactorFireDecider for GateDecider {
+        async fn should_fire(&self, snapshot: &InputCache) -> bool {
+            snapshot
+                .get::<u32>("a")
+                .and_then(|r| r.ok())
+                .is_some_and(|a| a >= self.gate)
+        }
+    }
+
+    /// CLOACINA-T-1257: under Sequential, an evaluator decides each run, as
+    /// on the Latest path; the criteria (here `WhenAny`) are not read.
+    #[tokio::test]
+    async fn test_sequential_runs_only_when_the_evaluator_says_so() {
+        let (acc_tx, acc_rx) = mpsc::channel(10);
+        let (_manual_tx, manual_rx) = mpsc::channel(10);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let runs = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let runs_inner = runs.clone();
+        let graph: CompiledGraphFn = Arc::new(move |cache: InputCache| {
+            let runs = runs_inner.clone();
+            Box::pin(async move {
+                runs.lock()
+                    .await
+                    .push(cache.get::<u32>("a").and_then(|r| r.ok()));
+                GraphResult::completed(vec![])
+            })
+        });
+        let reactor = Reactor::new(
+            graph,
+            ReactionCriteria::WhenAny,
+            InputStrategy::Sequential,
+            acc_rx,
+            manual_rx,
+            shutdown_rx,
+        )
+        .with_evaluator(Arc::new(GateDecider { gate: 5 }));
+        let handle = tokio::spawn(reactor.run());
+
+        // Below the gate: the evaluator holds, nothing runs.
+        send_u32(&acc_tx, "a", 1).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(runs.lock().await.is_empty(), "the evaluator held");
+
+        // In one queue: 2 holds, 7 runs, 3 holds, 9 runs. The cache is
+        // updated in order, so each run sees its own boundary.
+        send_u32(&acc_tx, "a", 2).await;
+        send_u32(&acc_tx, "a", 7).await;
+        send_u32(&acc_tx, "a", 3).await;
+        send_u32(&acc_tx, "a", 9).await;
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert_eq!(*runs.lock().await, vec![Some(7), Some(9)]);
 
         shutdown_tx.send(true).unwrap();
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
