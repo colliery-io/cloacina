@@ -304,6 +304,12 @@ fn main() -> Result<()> {
         worker::worker_main();
     }
 
+    // First: the agent's workers run as the agent's user, so the agent turns
+    // non-dumpable before it reads its key. A worker then cannot open the
+    // agent's memory, environment or descriptors (CLOACINA-T-1252).
+    #[cfg(target_os = "linux")]
+    worker::refuse_same_user_access().context("make the agent non-dumpable")?;
+
     // Before anything else, while this is the only thread: read the key and
     // take it out of the environment (CLOACINA-T-1033).
     let mut args = Args::parse();
