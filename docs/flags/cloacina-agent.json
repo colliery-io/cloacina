@@ -1,0 +1,434 @@
+{
+  "binary": "cloacina-agent",
+  "commands": [
+    {
+      "about": "DB-less execution agent for the Cloacina fleet.",
+      "args": [
+        {
+          "default": null,
+          "env": "CLOACINA_SERVER",
+          "global": false,
+          "help": "Server base URL (e.g. `http://localhost:8080` or `https://api.example.com`)",
+          "hidden": false,
+          "id": "server",
+          "long": "server",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "SERVER"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_AGENT_CA_FILE",
+          "global": false,
+          "help": "A PEM file of CA certificates to trust for an `https://` server, in addition to the system roots: for a mesh or gateway whose certificate a private CA signs. A file that cannot be read or holds no certificate stops the agent at start",
+          "hidden": false,
+          "id": "ca_file",
+          "long": "ca-file",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "CA_FILE"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_API_KEY",
+          "global": false,
+          "help": "API key used for both REST and the WS ticket mint. Give it here, in `CLOACINA_API_KEY`, or in a file with `--api-key-file`. The agent takes the variable out of its environment at start",
+          "hidden": false,
+          "id": "api_key",
+          "long": "api-key",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "API_KEY"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_API_KEY_FILE",
+          "global": false,
+          "help": "File that holds the API key (surrounding whitespace is ignored). Use it in place of `--api-key` / `CLOACINA_API_KEY`, not with them",
+          "hidden": false,
+          "id": "api_key_file",
+          "long": "api-key-file",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "API_KEY_FILE"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_AGENT_ID",
+          "global": false,
+          "help": "Optional caller-chosen agent id; server assigns one if omitted. The Kubernetes actuator sets it to the pod's name",
+          "hidden": false,
+          "id": "agent_id",
+          "long": "agent-id",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "AGENT_ID"
+          ]
+        },
+        {
+          "default": "4",
+          "env": "CLOACINA_AGENT_MAX_CONCURRENCY",
+          "global": false,
+          "help": "Max concurrent work packets this agent will accept",
+          "hidden": false,
+          "id": "max_concurrency",
+          "long": "max-concurrency",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "MAX_CONCURRENCY"
+          ]
+        },
+        {
+          "default": "25",
+          "env": "CLOACINA_AGENT_DRAIN_SECONDS",
+          "global": false,
+          "help": "On SIGTERM, how long the agent lets the work it runs finish before it hands the rest back to the server and exits. It takes no new work from the signal on. Keep it under the pod's termination grace period",
+          "hidden": false,
+          "id": "drain_seconds",
+          "long": "drain-seconds",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "DRAIN_SECONDS"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "Free-form capability tags advertised at registration",
+          "hidden": false,
+          "id": "capabilities",
+          "long": "capabilities",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": ",",
+          "value_names": [
+            "CAPABILITIES"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_AGENT_POOL",
+          "global": false,
+          "help": "The agent pool this agent is in. Registered as the capability `pool:<name>`. Not set: the server counts the agent in `default`",
+          "hidden": false,
+          "id": "pool",
+          "long": "pool",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "POOL"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_AGENT_CPU",
+          "global": false,
+          "help": "Total CPU this agent offers to tasks, a Kubernetes quantity (`4`, `500m`). Reported at registration; the server places tasks by their CPU requests against it. Not set: the agent reports none and the server packs it by `--max-concurrency` only. The agent does not cap a task's CPU by it",
+          "hidden": false,
+          "id": "cpu",
+          "long": "cpu",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "CPU"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_AGENT_MEMORY",
+          "global": false,
+          "help": "Total memory of this agent, a Kubernetes quantity (`32Gi`, `512Mi`): the memory limit of its pod. The agent keeps `--reserved-memory` of it and reports the rest at registration as what it offers to tasks. A task's memory request is its limit; a task with no request gets the offered memory divided by `--max-concurrency`. Not set: the agent reports none, and uses the limit of its own cgroup, if it has one, for the task limits",
+          "hidden": false,
+          "id": "memory",
+          "long": "memory",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "MEMORY"
+          ]
+        },
+        {
+          "default": "128Mi",
+          "env": "CLOACINA_AGENT_RESERVED_MEMORY",
+          "global": false,
+          "help": "The agent's own share of its memory, a Kubernetes quantity, or `0`. Taken off `--memory` before the rest is offered to tasks",
+          "hidden": false,
+          "id": "reserved_memory",
+          "long": "reserved-memory",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "RESERVED_MEMORY"
+          ]
+        },
+        {
+          "default": "8",
+          "env": "CLOACINA_AGENT_TASK_ADDRESS_SPACE_FACTOR",
+          "global": false,
+          "help": "The address-space ceiling of a task's worker process, as a multiple of the task's memory limit (64 GiB is added). A backstop behind the memory watchdog, set with `setrlimit` on Linux. `0`: no ceiling",
+          "hidden": false,
+          "id": "task_address_space_factor",
+          "long": "task-address-space-factor",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TASK_ADDRESS_SPACE_FACTOR"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_AGENT_WARM_WORKERS",
+          "global": false,
+          "help": "The most idle warm workers the agent keeps: worker processes that keep a package version loaded for the next job of the same package version, tenant and memory limit. Default: the value of `--max-concurrency`. `0`: none; each job gets a new worker",
+          "hidden": false,
+          "id": "warm_workers",
+          "long": "warm-workers",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "WARM_WORKERS"
+          ]
+        },
+        {
+          "default": "60",
+          "env": "CLOACINA_AGENT_WARM_WORKER_IDLE_SECONDS",
+          "global": false,
+          "help": "Seconds a warm worker may stay idle before the agent ends it",
+          "hidden": false,
+          "id": "warm_worker_idle_seconds",
+          "long": "warm-worker-idle-seconds",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "WARM_WORKER_IDLE_SECONDS"
+          ]
+        },
+        {
+          "default": "100",
+          "env": "CLOACINA_AGENT_WARM_WORKER_MAX_JOBS",
+          "global": false,
+          "help": "The jobs after which a worker process is replaced. A new worker of its key loads the package in the background; the old one takes jobs until the new one has loaded, then ends",
+          "hidden": false,
+          "id": "warm_worker_max_jobs",
+          "long": "warm-worker-max-jobs",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "WARM_WORKER_MAX_JOBS"
+          ]
+        },
+        {
+          "default": "50",
+          "env": "CLOACINA_AGENT_WARM_WORKER_MAX_MEMORY_PERCENT",
+          "global": false,
+          "help": "A worker that holds more than this share of its jobs' memory limit after a job, in percent, is ended and not used again",
+          "hidden": false,
+          "id": "warm_worker_max_memory_percent",
+          "long": "warm-worker-max-memory-percent",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "WARM_WORKER_MAX_MEMORY_PERCENT"
+          ]
+        },
+        {
+          "default": "true",
+          "env": "CLOACINA_AGENT_TASK_OUTPUT_MASKING",
+          "global": false,
+          "help": "Replace the exact values of a task's own secrets by `***` in the output the agent logs and sends with the result. Only exact values: an encoded, cut or joined value, a secret the task fetched itself, and context values are not found. Default `true`",
+          "hidden": false,
+          "id": "task_output_masking",
+          "long": "task-output-masking",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TASK_OUTPUT_MASKING"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "Override the host target triple the agent advertises (rarely needed — useful for testing the fail-closed target-triple check on a homogeneous host)",
+          "hidden": false,
+          "id": "target_triple_override",
+          "long": "target-triple-override",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TARGET_TRIPLE_OVERRIDE"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_AGENT_CACHE_DIR",
+          "global": false,
+          "help": "Directory used to cache fetched artifacts by digest. Defaults to `<TMPDIR>/cloacina-agent-cache`. Reuses cached cdylibs across work packets to skip the REST fetch on cache hit",
+          "hidden": false,
+          "id": "cache_dir",
+          "long": "cache-dir",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "CACHE_DIR"
+          ]
+        },
+        {
+          "default": "524288000",
+          "env": "CLOACINA_MAX_UNPACKED_BYTES",
+          "global": false,
+          "help": "The largest size, in bytes, that a package archive may unpack to. The agent refuses to load a package or a provider archive that unpacks to more. Default: 524288000 (500 MiB). The limits of 10,000 entries and of 10 times the archive size stay",
+          "hidden": false,
+          "id": "max_unpacked_bytes",
+          "long": "max-unpacked-bytes",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "MAX_UNPACKED_BYTES"
+          ]
+        },
+        {
+          "default": "text",
+          "env": "CLOACINA_AGENT_LOG_FORMAT",
+          "global": false,
+          "help": "Format of the agent's log lines on stdout: `text`, or `json` (one JSON object per line, for a log stack). In `json`, a line written while a task runs has the task's ids under `span`",
+          "hidden": false,
+          "id": "log_format",
+          "long": "log-format",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "LOG_FORMAT"
+          ]
+        }
+      ],
+      "hidden": false,
+      "name": "cloacina-agent",
+      "path": "cloacina-agent"
+    }
+  ]
+}

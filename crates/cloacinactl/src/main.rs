@@ -55,8 +55,8 @@ pub struct GlobalOpts {
     #[arg(short, long, global = true)]
     pub verbose: bool,
 
-    /// Cloacina home directory. Read from `CLOACINA_HOME` when the flag is
-    /// not given (CLOACINA-T-1155).
+    /// Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not
+    /// given.
     #[arg(long, global = true, env = "CLOACINA_HOME", default_value_os_t = default_home())]
     pub home: PathBuf,
 
@@ -184,6 +184,11 @@ enum Commands {
         /// Target shell.
         shell: Shell,
     },
+
+    /// Print the flag reference of this command as JSON and exit. `angreal
+    /// docs flags` writes the reference pages of the docs from it.
+    #[command(hide = true)]
+    EmitFlags,
 }
 
 #[derive(Subcommand)]
@@ -339,6 +344,11 @@ async fn run() -> std::result::Result<(), CliError> {
                 }
             },
         },
+
+        Commands::EmitFlags => {
+            cloacina::flag_reference::print_flag_reference(&Cli::command());
+            Ok(())
+        }
 
         Commands::Completions { shell } => {
             let mut cmd = Cli::command();

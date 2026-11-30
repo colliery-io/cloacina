@@ -507,6 +507,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   next to the server chart, with the release version as its version and
   `appVersion`.
 
+- **Flag reference pages generated from the code** (CLOACINA-T-1271).
+  `cloacina-server`, `cloacinactl`, `cloacina-agent` and
+  `cloacina-compiler` have a hidden `emit-flags` command that prints each
+  command and flag as JSON: name, environment variable, default, help text.
+  `angreal docs flags` writes `docs/flags/<binary>.json` and the pages Server
+  Flags, cloacinactl Flags, Agent Flags and Compiler Flags; CI checks them with
+  `angreal docs flags --check`. The release gate reads the server flags from
+  `docs/flags/cloacina-server.json`.
+
 ### Changed
 
 - **`cloacina-compiler --home` reads `CLOACINA_HOME`** (CLOACINA-T-1088). The

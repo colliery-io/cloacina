@@ -195,6 +195,53 @@ def spec_check():
     return 1
 
 
+def _flag_reference():
+    """The module scripts/flag_reference.py (standard library only)."""
+    scripts = str(PROJECT_ROOT / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import flag_reference  # noqa: E402
+
+    return flag_reference
+
+
+@docs()
+@angreal.command(
+    name="flags",
+    about="write the flag reference pages from the clap commands of the four binaries",
+    when_to_use=["after changing a flag, its help text or its default", "CI (with --check)"],
+    when_not_to_use=["editing the hand-written CLI or configuration pages"],
+)
+@angreal.argument(name="check", long="check", is_flag=True, takes_value=False,
+                  help="write nothing; fail when a JSON file or a page differs from the code")
+def flags(check=False):
+    """Build cloacina-server, cloacinactl, cloacina-agent and cloacina-compiler
+    (debug, one cargo run), run `<binary> emit-flags` of each, and write
+    docs/flags/<binary>.json and the pages server-flags.md, cloacinactl-flags.md,
+    agent-flags.md and compiler-flags.md of docs/src/content/docs/reference/.
+    The release gate reads docs/flags/cloacina-server.json.
+    """
+    fr = _flag_reference()
+    root = str(PROJECT_ROOT)
+    try:
+        texts = fr.emit_all(root)
+    except (RuntimeError, subprocess.CalledProcessError) as e:
+        print(f"emit-flags failed: {e}", file=sys.stderr)
+        return 1
+    if not check:
+        for path in fr.write(root, texts):
+            print(f"wrote {path}")
+        return 0
+    bad = fr.differences(root, texts)
+    if not bad:
+        print("The flag reference is in sync with the code.")
+        return 0
+    for path in bad:
+        print(f"differs from the code: {path}", file=sys.stderr)
+    print(f"\nWrite them again with:\n  {fr.REGENERATE}", file=sys.stderr)
+    return 1
+
+
 AUTHZ_DOC_TEST = "routes::authz::tests::the_authorization_reference_page_holds_the_generated_tables"
 
 

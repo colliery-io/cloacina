@@ -16,8 +16,10 @@ compatibility promise names:
   protocol, package description document, constructor interfaces;
 - the migration folders: added (an upgrade note); removed, renamed or
   changed (always fails);
-- the flags and environment variables of `cloacina-server`, and the
-  generated reference page of them.
+- the flags and environment variables of `cloacina-server`, read from
+  `docs/flags/cloacina-server.json` (the output of `cloacina-server
+  emit-flags`, written by `angreal docs flags`), and the generated reference
+  pages of the four binaries.
 
 An intended break is marked by naming it in backticks in `## [Unreleased]` of
 `CHANGELOG.md`, under `### Changed (breaking)`; a migration under
@@ -31,7 +33,7 @@ listed change fails, marked or not.
     python3 scripts/check_release_compat.py --base v0.12.0
     python3 scripts/check_release_compat.py --release v0.13.0   # at release
     python3 scripts/check_release_compat.py --warn-only
-    python3 scripts/check_release_compat.py flags --write   # regenerate the flags page
+    python3 scripts/check_release_compat.py flags --write   # the flag pages, from docs/flags/
     python3 scripts/check_release_compat.py flags --check
 
 Standard library, plus PyYAML for the chart values. `helm` for the render.
@@ -51,6 +53,9 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import flag_reference  # noqa: E402
+
 OPENAPI = "docs/public/openapi.json"
 CHARTS = ("cloacina-server", "cloacina-agent")
 # Values set on top of the old values file so the render gets past the
@@ -65,7 +70,8 @@ MIGRATIONS = "crates/cloacina/src/database/migrations"
 BACKENDS = ("postgres", "sqlite")
 SERVER_MAIN = "crates/cloacina-server/src/main.rs"
 SERVER_SRC = "crates/cloacina-server/src"
-FLAGS_PAGE = "docs/src/content/docs/reference/server-flags.md"
+FLAGS_PAGE = flag_reference.page_path(flag_reference.SERVER)
+SERVER_FLAGS_JSON = flag_reference.data_path(flag_reference.SERVER)
 CHANGELOG = "CHANGELOG.md"
 
 # (file, regex with one group for the name and one for the number)
@@ -734,7 +740,10 @@ def _kebab(name):
 
 
 def parse_server_flags(text):
-    """`--flag` -> {"long", "short", "env", "default", "type"}, from `struct Cli`."""
+    """`--flag` -> {"long", "short", "env", "default", "type"}, from `struct Cli`.
+
+    Only for a release that has no `docs/flags/cloacina-server.json` (v0.13.0
+    and before): the default is the text of the code, not the value."""
     if text is None:
         return None
     code = strip_rust_comments(text)
@@ -814,54 +823,34 @@ def server_env_only(src, flags):
     return sorted(names - flag_envs)
 
 
-def render_flags_page(flags, env_only):
-    lines = [
-        "---",
-        'title: "Server Flags"',
-        'description: "Every flag and environment variable of cloacina-server, generated from its command."',
-        "sidebar:",
-        "  order: 16",
-        "---",
-        "",
-        "This page is generated from the `cloacina-server` command",
-        f"(`{SERVER_MAIN}`) by `python3 scripts/check_release_compat.py flags --write`.",
-        "Do not edit it by hand: the release gate fails when it differs from the",
-        "code, and compares the flags and environment variables with the last",
-        "release (see [the release gate](../../contributing/release-gate/)).",
-        "",
-        "A default is the text of the code: a literal, or the name of a constant",
-        "of the code. For the meaning of each setting, see",
-        "[Configuration](../configuration/) and",
-        "[Environment variables](../environment-variables/).",
-        "",
-        "## Flags",
-        "",
-        "| Flag | Environment variable | Default |",
-        "|------|----------------------|---------|",
-    ]
-    for name in sorted(flags):
-        f = flags[name]
-        flag = f"`{name}`" + (f", `-{f['short']}`" if f["short"] else "")
-        env = f"`{f['env']}`" if f["env"] else "—"
-        default = f"`{f['default']}`" if f["default"] else "—"
-        lines.append(f"| {flag} | {env} | {default} |")
-    lines += ["", "## Environment variables with no flag", "",
-              "The environment variable names in the server code (tests left out) that",
-              "no flag reads: a name read with `env::var`, or a `CLOACINA_*` string. Most",
-              "are settings the server reads; some are variables it sets on the agent and",
-              "compiler pods it starts.", ""]
-    if env_only:
-        lines += [f"- `{name}`" for name in env_only]
-    else:
-        lines.append("None.")
-    return "\n".join(lines) + "\n"
+def read_server_flags(src):
+    """(flags, from_json): the committed `emit-flags` JSON of the server, or, for a
+    release that has none, the flags parsed from the code."""
+    text = src.read(SERVER_FLAGS_JSON)
+    if text is not None:
+        return flag_reference.server_flags(json.loads(text)), True
+    return parse_server_flags(src.read(SERVER_MAIN)), False
+
+
+def _code_default(text):
+    """The value of a default as the code writes it: a literal, else None."""
+    t = (text or "").strip()
+    if not t:
+        return ""
+    m = re.fullmatch(r'"((?:[^"\\]|\\.)*)"', t)
+    if m:
+        return m.group(1)
+    if re.fullmatch(r"-?\d+(?:\.\d+)?|true|false", t):
+        return t
+    return None
 
 
 def compare_flags(base, head):
-    old = parse_server_flags(base.read(SERVER_MAIN))
-    new = parse_server_flags(head.read(SERVER_MAIN))
+    old, old_json = read_server_flags(base)
+    new, new_json = read_server_flags(head)
     if old is None:
         return []
+    where = SERVER_FLAGS_JSON if new_json else SERVER_MAIN
     if new is None:
         return [Finding(BREAK, SERVER_MAIN, "the server command was not found", [SERVER_MAIN])]
     findings = []
@@ -869,14 +858,24 @@ def compare_flags(base, head):
         names = [name] + ([info["env"]] if info["env"] else [])
         n = new.get(name)
         if n is None:
-            findings.append(Finding(BREAK, SERVER_MAIN, f"flag `{name}` removed or renamed", names))
+            findings.append(Finding(BREAK, where, f"flag `{name}` removed or renamed", names))
             continue
         if info["env"] and n["env"] != info["env"]:
-            findings.append(Finding(BREAK, SERVER_MAIN, f"environment variable `{info['env']}` of "
+            findings.append(Finding(BREAK, where, f"environment variable `{info['env']}` of "
                                     f"`{name}` removed or renamed", names))
-        if (info["default"] or "") != (n["default"] or ""):
-            findings.append(Finding(NOTE, SERVER_MAIN, f"default of `{name}` changed from "
-                                    f"`{info['default'] or 'none'}` to `{n['default'] or 'none'}`",
+        old_default, new_default = info["default"] or "", n["default"] or ""
+        if old_json != new_json:
+            # One side is the text of the code, the other the value: compare
+            # literals only (a constant of the code has no value here).
+            if not old_json:
+                old_default = _code_default(old_default)
+            if not new_json:
+                new_default = _code_default(new_default)
+            if old_default is None or new_default is None:
+                continue
+        if old_default != new_default:
+            findings.append(Finding(NOTE, where, f"default of `{name}` changed from "
+                                    f"`{old_default or 'none'}` to `{new_default or 'none'}`",
                                     names))
     old_env = set(server_env_only(base, old))
     new_env = set(server_env_only(head, new)) | {f["env"] for f in new.values() if f["env"]}
@@ -886,15 +885,37 @@ def compare_flags(base, head):
     return findings
 
 
+def flag_pages(src):
+    """[(binary, page path, wanted text or None)] from the committed JSON."""
+    out = []
+    for binary, (package, *_rest) in flag_reference.BINARIES.items():
+        text = src.read(flag_reference.data_path(binary))
+        if text is None:
+            if src.read(f"crates/{package}/src/main.rs") is not None:
+                out.append((binary, flag_reference.data_path(binary), None))
+            continue
+        data = json.loads(text)
+        env_only = None
+        if binary == flag_reference.SERVER:
+            env_only = server_env_only(src, flag_reference.server_flags(data))
+        out.append((binary, flag_reference.page_path(binary),
+                    flag_reference.render_page(binary, data, env_only)))
+    return out
+
+
 def check_flags_page(head):
-    flags = parse_server_flags(head.read(SERVER_MAIN))
-    if flags is None:
-        return []
-    want = render_flags_page(flags, server_env_only(head, flags))
-    if head.read(FLAGS_PAGE) != want:
-        return [Finding(ERROR, FLAGS_PAGE, "the flags page differs from the server command: run "
-                        "`python3 scripts/check_release_compat.py flags --write`", [])]
-    return []
+    """Each flag page must be the render of its committed JSON. (That the JSON
+    is the output of the code is checked by `angreal docs flags --check`.)"""
+    findings = []
+    for binary, path, want in flag_pages(head):
+        if want is None:
+            findings.append(Finding(ERROR, path, f"no flag reference of `{binary}`: run "
+                                    "`angreal docs flags`", []))
+        elif head.read(path) != want:
+            findings.append(Finding(ERROR, path, "the flags page differs from "
+                                    f"{flag_reference.data_path(binary)}: run "
+                                    "`python3 scripts/check_release_compat.py flags --write`", []))
+    return findings
 
 
 # ---------------------------------------------------------------------------
@@ -1085,12 +1106,14 @@ def main(argv=None) -> int:
         g.add_argument("--check", action="store_true")
         args = p.parse_args(argv[1:])
         head = TreeSource(root)
-        flags = parse_server_flags(head.read(SERVER_MAIN)) or {}
-        page = render_flags_page(flags, server_env_only(head, flags))
         if args.write:
-            with open(os.path.join(root, FLAGS_PAGE), "w", encoding="utf-8") as fh:
-                fh.write(page)
-            print(f"wrote {FLAGS_PAGE}: {len(flags)} flags")
+            for _binary, path, page in flag_pages(head):
+                if page is None:
+                    print(f"{path} is missing: run `angreal docs flags`", file=sys.stderr)
+                    return 1
+                with open(os.path.join(root, path), "w", encoding="utf-8") as fh:
+                    fh.write(page)
+                print(f"wrote {path}")
             return 0
         bad = check_flags_page(head)
         for f in bad:
