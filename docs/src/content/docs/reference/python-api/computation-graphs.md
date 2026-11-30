@@ -384,7 +384,7 @@ This decorator registers a function as a stream accumulator.
 In a packaged deployment, a stream accumulator gets its messages from a streaming backend, for example Kafka.
 
 ```python
-@cloaca.stream_accumulator(type=..., topic=..., group=...)
+@cloaca.stream_accumulator(type=..., topic=..., group=..., provider=..., constructor=...)
 def source_name(event):
     ...
 ```
@@ -396,11 +396,14 @@ def source_name(event):
 | `type` | `str` | Yes | The type of the stream backend, for example `"kafka"` |
 | `topic` | `str` | Yes | The topic to subscribe to |
 | `group` | `str` | No | The consumer group name |
+| `provider` | `str` | No | The constructor provider that gives the stream source, as `name` or `name@version`, for example `"cloacina-provider-kafka"` |
+| `constructor` | `str` | No | The constructor of the provider. The default is `"kafka_source"`. |
 
 The decorator puts these values in the configuration of the accumulator.
 In a packaged deployment, a stream source always comes from a constructor provider that the package includes.
-The configuration of the accumulator must then have a `provider` key.
-The decorator has no `provider` argument.
+The configuration of the accumulator must then have a `provider` key: give `provider=`,
+or set `provider` in the `[[metadata.accumulators]]` entry of the manifest.
+A manifest entry for the accumulator replaces the configuration of the decorator.
 Without a `provider` key, the stream accumulator fails when the runtime starts it.
 
 **Function Signature:**
