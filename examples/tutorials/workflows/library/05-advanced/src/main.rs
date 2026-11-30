@@ -27,9 +27,12 @@
 //!
 //! ## Workflows Demonstrated
 //!
-//! 1. **data_backup_workflow** - Runs every 30 minutes to backup data
-//! 2. **health_check_workflow** - Runs every 5 minutes for system monitoring
-//! 3. **daily_report_workflow** - Runs once daily at 6 AM to generate reports
+//! 1. **data_backup_workflow** - Runs every 30 seconds to backup data
+//! 2. **health_check_workflow** - Runs every 15 seconds for system monitoring
+//! 3. **daily_report_workflow** - Runs every 10 seconds to generate reports
+//!
+//! The schedules fire every few seconds so that each workflow runs in the
+//! 60 seconds of the demo.
 //!
 //! ## Cron Features Shown
 //!
@@ -49,7 +52,7 @@ mod tasks;
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Initialize logging
     tracing_subscriber::fmt()
-        .with_env_filter("cron_scheduling_example=info,cloacina=info")
+        .with_env_filter("tutorial_05=info,cloacina=info")
         .init();
 
     info!("Starting Cron Scheduling Example");
@@ -81,7 +84,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!("Press Ctrl+C to shutdown gracefully");
 
     // Run for a demo period (or until interrupted)
-    let runtime_duration = Duration::from_secs(60); // 5 minutes demo
+    let runtime_duration = Duration::from_secs(60);
     info!(
         "Running cron scheduler for {} seconds...",
         runtime_duration.as_secs()
@@ -108,47 +111,51 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// One cron schedule of the demo: the workflow, its cron expression (six
+/// fields, the first is seconds), the label of the log line and how often it
+/// runs, in words.
+struct Schedule {
+    workflow: &'static str,
+    expression: &'static str,
+    label: &'static str,
+    interval: &'static str,
+}
+
+/// The schedules of the demo. They fire every few seconds, so that each
+/// workflow runs in the 60 seconds of the demo. A real backup would run every
+/// 30 minutes (`0 */30 * * * *`), a real report once a day (`0 0 6 * * *`).
+const SCHEDULES: [Schedule; 3] = [
+    Schedule {
+        workflow: "data_backup_workflow",
+        expression: "*/30 * * * * *",
+        label: "backup",
+        interval: "every 30 seconds",
+    },
+    Schedule {
+        workflow: "health_check_workflow",
+        expression: "*/15 * * * * *",
+        label: "health check",
+        interval: "every 15 seconds",
+    },
+    Schedule {
+        workflow: "daily_report_workflow",
+        expression: "*/10 * * * * *",
+        label: "report",
+        interval: "every 10 seconds",
+    },
+];
+
 /// Create cron schedules for our workflows
 async fn create_cron_schedules(runner: &DefaultRunner) -> Result<(), Box<dyn std::error::Error>> {
-    // Schedule 1: Data backup every 30 minutes
-    let backup_schedule_id = runner
-        .register_cron_workflow(
-            "data_backup_workflow",
-            "*/30 * * * * *", // Every 30 seconds
-            "UTC",
-        )
-        .await?;
-    info!(
-        "Created backup schedule (ID: {}) - runs every 30 minutes",
-        backup_schedule_id
-    );
-
-    // Schedule 2: Health check every 5 minutes
-    let health_schedule_id = runner
-        .register_cron_workflow(
-            "health_check_workflow",
-            "*/15 * * * * *", // Every 2 minutes
-            "UTC",
-        )
-        .await?;
-    info!(
-        "Created health check schedule (ID: {}) - runs every 5 minutes",
-        health_schedule_id
-    );
-
-    // Schedule 3: Daily report at 6 AM UTC
-    let report_schedule_id = runner
-        .register_cron_workflow(
-            "daily_report_workflow",
-            "*/10 * * * * *", // Every 3 minutes
-            "UTC",
-        )
-        .await?;
-    info!(
-        "Created daily report schedule (ID: {}) - runs daily at 6 AM UTC",
-        report_schedule_id
-    );
-
+    for schedule in &SCHEDULES {
+        let schedule_id = runner
+            .register_cron_workflow(schedule.workflow, schedule.expression, "UTC")
+            .await?;
+        info!(
+            "Created {} schedule (ID: {}) - runs {}",
+            schedule.label, schedule_id, schedule.interval
+        );
+    }
     Ok(())
 }
 
@@ -165,4 +172,44 @@ async fn show_execution_stats(runner: &DefaultRunner) -> Result<(), Box<dyn std:
     info!("   Success rate: {:.1}%", stats.success_rate);
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SCHEDULES;
+    use chrono::{TimeZone, Utc};
+    use cloacina::CronEvaluator;
+
+    /// The seconds between two runs that the words of a log line state.
+    fn stated_seconds(interval: &str) -> i64 {
+        if interval.starts_with("daily") {
+            return 24 * 60 * 60;
+        }
+        let words: Vec<&str> = interval.split_whitespace().collect();
+        let count: i64 = words[1].parse().expect("a number after 'every'");
+        match words[2] {
+            "seconds" => count,
+            "minutes" => count * 60,
+            other => panic!("unknown unit {other}"),
+        }
+    }
+
+    // CLOACINA-T-1238: each log line states the interval of its expression.
+    #[test]
+    fn each_log_line_states_the_interval_of_its_cron_expression() {
+        let start = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 1).unwrap();
+        for schedule in &SCHEDULES {
+            let cron = CronEvaluator::new(schedule.expression, "UTC").unwrap();
+            let first = cron.next_execution(start).unwrap();
+            let second = cron.next_execution(first).unwrap();
+            assert_eq!(
+                (second - first).num_seconds(),
+                stated_seconds(schedule.interval),
+                "{} ({}) says it runs {}",
+                schedule.workflow,
+                schedule.expression,
+                schedule.interval
+            );
+        }
+    }
 }
