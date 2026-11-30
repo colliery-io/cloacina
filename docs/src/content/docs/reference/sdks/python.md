@@ -10,7 +10,7 @@ sidebar:
 
 A pinned `openapi-python-client` generates the client from the OpenAPI contract of the server. A hand-written shim wraps the generated code.
 
-**Python version:** `cloacina-client` needs **Python 3.10 or later** (`clients/python/pyproject.toml`). The embedded runtime has a lower limit: the `cloaca` wheel is abi3 and supports **Python 3.9 or later**. Thus a Python 3.9 interpreter can write and run workflows, but it cannot use this service SDK.
+**Python version:** `cloacina-client` needs **Python 3.10 or later**. The `cloaca` wheel (abi3) supports **Python 3.9 or later**, so Python 3.9 can run workflows but cannot use this SDK.
 
 ## Tutorial: execute a workflow and follow its events
 
@@ -45,16 +45,7 @@ for execution in client.iterate_executions(status="Failed", page_size=100):
     print(execution.id, execution.workflow_name)
 ```
 
-**Read the audit record.** Use `list_tenant_audit` with a tenant admin key to read one tenant. Use `list_audit` with a platform admin key to read all tenants. `AsyncClient` has both methods too.
-
-```python
-page = client.list_tenant_audit(action="package.upload", limit=50)
-while page.next_cursor is not None:
-    page = client.list_tenant_audit(action="package.upload", limit=50, cursor=page.next_cursor)
-every_tenant = client.list_audit(tenant="acme", since="2026-11-01T00:00:00Z")
-```
-
-The filters are `action`, `actor`, `since`, `until`, `limit` and `cursor`. Refer to [Read the Audit Record](../../../how-to/service/security/audit-record/).
+**Read the audit record.** Use `list_tenant_audit` with a tenant admin key (one tenant), or `list_audit` with a platform admin key (all tenants). The filters are `action`, `actor`, `since`, `until`, `limit` and `cursor`; a page has `next_cursor`. Refer to [Read the Audit Record](../../../how-to/service/security/audit-record/).
 
 **Handle errors.** `CloacinaApiError` holds the HTTP status and the error envelope:
 
@@ -76,7 +67,7 @@ async for push in aclient.subscribe_delivery("exec_events:<id>"):
 
 The iterator reconnects, removes duplicates by row id, and sends the acks. If the server closes the connection with code `4426`, the iterator raises `ProtocolVersionError`. Upgrade the SDK to fix this.
 
-The Python WebSocket methods are `subscribe_delivery` and `follow_execution_events` only. Only the TypeScript SDK has a helper for the operational metrics stream (`followOpsMetrics`). In Python, call `subscribe_delivery` with the recipient `ops_metrics:global`. The key must have the `ops.read` permission. A tenant key gets the metrics of its tenant. A platform admin key gets the metrics of all tenants.
+There is no helper for the operational metrics stream: call `subscribe_delivery` with the recipient `ops_metrics:global`. The key must have the `ops.read` permission. A tenant key gets the metrics of its tenant, and a platform admin key gets the metrics of all tenants.
 
 **Use the generated client.** If the shim has no helper for an endpoint, use `client.generated`. It is the generated `openapi-python-client` client.
 

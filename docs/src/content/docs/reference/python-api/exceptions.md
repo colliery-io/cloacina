@@ -25,9 +25,6 @@ See the [Python SDK](../../sdks/python/) reference.
 | `TypeError` | Arguments of the wrong type, for example an object that is not a dict where the function needs a dict |
 | `AttributeError` | `ComputationGraphBuilder` exit when the topology names a node that has no `@cloaca.node` function |
 
-Source: `crates/cloacina-python/src`, in particular `context.rs`, `bindings/runner.rs`,
-`bindings/admin.rs`, `computation_graph.rs` and `loader.rs`.
-
 ## The import deadline exception
 
 The crate defines one exception of its own: `cloaca.ImportTimeout`
@@ -46,73 +43,10 @@ Because `ImportTimeout` is a `BaseException`, an `except Exception` block in you
 An exception inside a task body makes that task fail.
 The runner records the failure and applies the retry policy of the task.
 The runner does not raise the exception to the caller of `runner.execute()`.
-Examine the [`WorkflowResult`](../pipeline-result/) that `execute()` returns:
-
-```python
-import cloaca
-
-runner = cloaca.DefaultRunner("sqlite://app.db")
-result = runner.execute("my_workflow", cloaca.Context())
-
-if result.status != "Completed":
-    print(f"Workflow failed: {result.error_message}")
-```
-
-## Catch errors
-
-```python
-import cloaca
-
-# Construction errors: RuntimeError
-try:
-    runner = cloaca.DefaultRunner("postgresql://user:pass@nonexistent:5432/db")
-except RuntimeError as e:
-    print(f"Could not start runner: {e}")
-
-# Operation errors: ValueError
-try:
-    result = runner.execute("nonexistent_workflow", cloaca.Context())
-except ValueError as e:
-    print(f"Execution rejected: {e}")
-
-try:
-    runner.register_cron_workflow("daily_report", "not a cron expr", "UTC")
-except ValueError as e:
-    print(f"Invalid cron expression: {e}")
-
-# Variable registry: KeyError
-try:
-    url = cloaca.var("DATABASE_URL")   # reads CLOACINA_VAR_DATABASE_URL
-except KeyError:
-    url = "sqlite://default.db"
-```
-
-Each category is a built-in exception, so the usual Python patterns apply.
-No package base class exists.
-To catch all errors from a `cloaca` call, catch `Exception` and read the message.
-
-## Service client errors (`cloacina-client`, not `cloaca`)
-
-Code that calls a `cloacina-server` over HTTP uses the `cloacina-client` SDK.
-That SDK has a typed error:
-
-```python
-from cloacina_client import Client, CloacinaApiError
-
-client = Client("http://localhost:8080", api_key="...")
-try:
-    client.get_workflow("missing")
-except CloacinaApiError as e:
-    print(e.status, e.code, e.message)   # 404 workflow_not_found ...
-```
-
-`CloacinaApiError` holds the fields of the standard `{error, code}` error body
-(`clients/python/src/cloacina_client/_client.py`).
-`cloaca` never raises it.
+Examine the [`WorkflowResult`](../runner/#workflowresult) that `execute()` returns. Its `status` is not `"Completed"`, and `error_message` holds the error.
 
 ## See Also
 
 - **[DefaultRunner](../runner/)**: runner construction and operation errors
 - **[Context](../context/)**: key and secret access errors
-- **[WorkflowResult](../pipeline-result/)**: examine a failed execution
 - **[Python SDK](../../sdks/python/)**: `CloacinaApiError` and the service client
