@@ -803,7 +803,7 @@ A paused reactor does not run the graph. It continues to accept boundaries.
 | Strategy | Behavior |
 |----------|----------|
 | `InputStrategy::Latest` | One slot for each source. Each update replaces the slot. The graph always runs with the newest data. |
-| `InputStrategy::Sequential` | The reactor keeps the boundaries in order. The graph runs one time for each queued boundary. |
+| `InputStrategy::Sequential` | The reactor keeps the boundaries in order and applies them to the cache one at a time. The graph runs after each boundary that meets the reaction criteria: with `WhenAny`, one time for each queued boundary. |
 
 ### ReactionCriteria
 

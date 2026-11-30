@@ -19,7 +19,7 @@ The reactor keeps the boundaries that it receives in a cache, keyed by source na
 | Strategy | Cache behaviour | Guarantee |
 |----------|----------------|-----------|
 | `Latest` | Writes over the previous boundary of that source | The graph always sees the newest data. It can skip values between two traversals |
-| `Sequential` | Puts each boundary in a queue, in the order of arrival | The graph runs one traversal for each boundary. It skips no event |
+| `Sequential` | Puts each boundary in a queue, in the order of arrival, and applies them to the cache one at a time | With `when_any`, the graph runs one traversal for each boundary. It skips no event (see [Sequential and the reaction criteria](#sequential-and-the-reaction-criteria) for `when_all`) |
 
 ### When to use Latest (the default)
 
@@ -59,7 +59,16 @@ let reactor = Reactor::new(
 );
 ```
 
-With `Sequential`, the reactor does not evaluate its reaction criteria. Each queued boundary causes one traversal, with `WhenAny` and with `WhenAll`.
+## Sequential and the reaction criteria
+
+With `Sequential`, the reactor applies its reaction criteria as with `Latest`. Each boundary marks its source as new. After each boundary, the graph runs if the criteria are met, and then the marks clear:
+
+- `when_any`: each boundary of a listed source meets the criteria, so each one causes one traversal.
+- `when_all(a, b)`: the graph runs after the boundary that gives each listed source a new value. A boundary of `a` alone causes no traversal.
+
+This is the one exception to "skips no event". Under `when_all`, a boundary that a later boundary of the same source replaces before the next traversal gets no traversal of its own. With the queue `a1 a2 b1`, the graph runs one time and sees `a2` and `b1`.
+
+A manual force fire (`ForceFire`, `FireWith`) does not read the criteria: each queued boundary causes one traversal.
 
 ## How the queue works
 
@@ -69,12 +78,12 @@ When the executor starts, it drains the queue one item at a time:
 
 1. Save the queue state to the DAL.
 2. Remove the first item from the queue.
-3. Update the cache with that boundary.
-4. Run the graph with a snapshot of the current cache.
+3. Update the cache with that boundary, and mark its source as new.
+4. If the reaction criteria are met, run the graph with a snapshot of the current cache, and clear the marks.
 5. If the traversal completes, save the reactor state to the DAL again.
-6. Do steps 2 to 5 again until the queue is empty.
+6. Do steps 2 to 5 again until the queue is empty. If the last boundaries caused no traversal, save the reactor state.
 
-Thus, if five boundaries arrive before the executor runs, the graph fires five times in sequence. Each time, the cache has exactly one more boundary.
+Thus, with `when_any`, if five boundaries arrive before the executor runs, the graph fires five times in sequence. Each time, the cache has exactly one more boundary.
 
 If the reactor is paused, the executor does not drain the queue. The boundaries stay in the queue.
 
