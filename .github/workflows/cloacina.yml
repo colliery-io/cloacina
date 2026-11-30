@@ -359,6 +359,53 @@ jobs:
             fi
           done
 
+  # CLOACINA-T-1248: the cloacina-server lib tests built with
+  # `--features sqlite`. The integration lane runs them on the default
+  # (postgres) build only, so a fault seen only on a SQLite server went
+  # unseen (CLOACINA-T-1232). The sqlite feature adds SQLite on top of
+  # postgres: the build still holds the Postgres tests, so Postgres runs here.
+  server-sqlite-tests:
+    name: Server Tests (sqlite feature)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.ref }}
+
+      - uses: ./.github/actions/free-disk-space
+
+      # The server links cloacina-python, which embeds the interpreter.
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.99.0
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "cloacina -> target"
+          shared-key: "cloacina-ubuntu-latest"
+
+      - name: Install PostgreSQL dev libraries
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libpq-dev
+
+      - name: Start PostgreSQL services
+        uses: hoverkraft-tech/compose-action@v2.0.1
+        with:
+          compose-file: ".angreal/docker-compose.yaml"
+          services: postgres
+
+      - name: cargo test -p cloacina-server --features sqlite --lib
+        run: cargo test -p cloacina-server --features sqlite --lib -- --test-threads=1
+
   # Macro tests - only need to run once per backend (ubuntu only)
   macro-tests:
     name: Macro Tests (${{ matrix.backend }})
