@@ -3706,8 +3706,9 @@ pub(crate) async fn run_job(
                 context: output_value,
             }
         }
+        // CLOACINA-T-1261: a context error from `?` names the task.
         Ok(Err(e)) => cloacina::fleet::AgentOutcome::Failure {
-            message: e.to_string(),
+            message: e.with_task_id(task.id()).to_string(),
             classification: cloacina::fleet::FailureClassification::TaskError,
         },
         Err(_) => cloacina::fleet::AgentOutcome::Failure {

@@ -279,6 +279,7 @@ These `From` implementations convert one error to another:
 | `ContextError` | `ValidationError::Context` |
 | `ContextError` | `ExecutorError::Context` |
 | `ContextError` | `TriggerError::ContextError` |
+| `cloacina_workflow::ContextError` | `TaskError::ContextError` with the task ID `"unknown"` (`UNKNOWN_TASK_ID`) |
 | `TaskError` | `ExecutorError::TaskExecution` |
 | `TaskError` | `WorkflowExecutionError::TaskExecution` |
 | `ValidationError` | `ExecutorError::Validation` |
@@ -292,6 +293,8 @@ These `From` implementations convert one error to another:
 | `PoolError` (deadpool) | `TriggerError::ConnectionPool` |
 
 A `ContextError` has no `From` conversion to `TaskError`. `ContextError::into_task_error(task_id)` makes a `TaskError::ContextError` with the task ID that the caller gives.
+
+Task code that turns a `cloacina_workflow::ContextError` into a `TaskError` with `?` gets the task ID `"unknown"`, because the conversion does not know the task. `TaskError::with_task_id(task_id)` replaces that ID and keeps any other. The code of `#[task]`, the in-process executor, the agent and the `cloacina-testing` runner call it where they receive the error of a task, so the error names its task. A packaged task gets this from the `#[task]` code of the `cloacina-workflow` version it is built with.
 
 ## See Also
 

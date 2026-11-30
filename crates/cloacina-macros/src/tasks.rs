@@ -1237,7 +1237,15 @@ pub fn generate_task_impl(attrs: TaskAttributes, input: ItemFn) -> TokenStream2 
                         #on_success_call
                         Ok(context)
                     },
-                    Err(e) => {
+                    Err(mut e) => {
+                        // CLOACINA-T-1261: a `TaskError` of the body (a context
+                        // error from `?`) gets this task's id in place of
+                        // "unknown"; an error of another type is unchanged.
+                        {
+                            #[allow(unused_imports)]
+                            use ::cloacina_workflow::__private::{FillNoTaskId as _, FillTaskId as _};
+                            (&mut ::cloacina_workflow::__private::TaskIdFill(&mut e)).fill_task_id(#task_id);
+                        }
                         let task_error = ::cloacina_workflow::TaskError::ExecutionFailed {
                             message: format!("{:?}", e),
                             task_id: #task_id.to_string(),
