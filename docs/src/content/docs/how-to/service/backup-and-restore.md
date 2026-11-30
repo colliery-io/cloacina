@@ -52,8 +52,8 @@ up and restore one tenant alone. The examples use the tenant `acme`.
    ```
 
 The schema holds the tables of the tenant: its packages, executions and
-secrets. It does not hold the rows of the tenant in the global schema
-`cloacina_global`: its API keys, local accounts, signing and trusted keys,
+secrets. The global schema `cloacina_global` holds the other rows of the
+tenant: its API keys, local accounts, signing and trusted keys,
 audit rows and agents. A restore of one schema does not bring these rows
 back. To keep them, back up the full database. See
 [Multi-Tenancy](../../../explanation/service/multi-tenancy/) for how schemas
