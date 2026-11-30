@@ -606,6 +606,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in a packaged build, and the reactor's criteria read only the accumulators
   it names. A new value of another accumulator updates the cache and does not
   fire.
+- **The `Sequential` input strategy applies the reaction criteria**
+  (CLOACINA-T-1225). Before, each queued boundary ran the graph, so
+  `when_all` fired on each boundary. Now the boundaries update the cache in
+  order and the graph runs when the criteria are met, with the dirty flags of
+  `Latest`. `when_any` still runs once per boundary. Under `when_all`, a
+  boundary that a later one of the same source replaces before the run gets
+  no run of its own. A manual force fire still runs each queued boundary.
 
 ### Upgrade notes
 
