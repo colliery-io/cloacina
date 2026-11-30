@@ -20,6 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - New: `From<cloacina::ContextError> for cloacina_workflow::ContextError`,
     each variant to the variant of the same name.
 
+- **A database URL of no known backend is an error, not a panic**
+  (CLOACINA-T-1206). `BackendType::from_url` returns
+  `Result<BackendType, DatabaseError>`; the new variant
+  `DatabaseError::UnknownBackend` names the scheme of the URL, not the URL.
+  `DefaultRunner::with_config`, the runner builder, the server start, the
+  compiler start and the Python `DatabaseAdmin` give the error. Before, the
+  process panicked and the message held the whole URL.
+
 - **The runner and `RetryPolicy` have one rule for retry conditions and one
   list of transient words** (CLOACINA-T-1220).
   - Under `retry_condition = "transient"`, the runner now also retries a

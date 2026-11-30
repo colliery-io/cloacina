@@ -90,14 +90,17 @@ pub async fn run(config: CompilerConfig) -> Result<()> {
                 tenant_schema = "public",
                 "compiler scoped to the public schema (build isolation)"
             );
-            Database::new(&config.database_url, "", 5)
+            // CLOACINA-T-1206: an unknown URL is an error, not a panic.
+            Database::try_new_with_schema(&config.database_url, "", 5, None)
+                .map_err(|e| anyhow::anyhow!("failed to open the database: {e}"))?
         }
         Some(schema) => {
             info!(tenant_schema = %schema, "compiler scoped to tenant schema (build isolation)");
             Database::try_new_with_schema(&config.database_url, "", 5, Some(schema))
                 .map_err(|e| anyhow::anyhow!("failed to open schema for tenant '{schema}': {e}"))?
         }
-        None => Database::new(&config.database_url, "", 5),
+        None => Database::try_new_with_schema(&config.database_url, "", 5, None)
+            .map_err(|e| anyhow::anyhow!("failed to open the database: {e}"))?,
     };
     // CLOACINA-T-1087: the compiler runs no migration, in any mode. Only the
     // server migrates. A compiler upgraded before the server waits for the
