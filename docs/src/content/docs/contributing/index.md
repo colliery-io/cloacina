@@ -28,7 +28,7 @@ To see all the tasks, run `angreal tree`.
 1. Fork the repository.
 2. Make a branch for your change.
 3. Make your change.
-4. Write or update the tests.
+4. Write or update the tests. A `cloacina-server` test that makes a tenant, a build role or a server role on Postgres holds a `Cleanup` (`crates/cloacina-server/src/tests/role_cleanup.rs`) and gives it each name. Postgres roles belong to the whole cluster, so a dropped scratch database does not remove them; the guard drops them at the end of the test, also when it fails. To run the server's lib tests on a scratch database, build them with `CLOACINA_SERVER_TEST_DATABASE_URL` set to its URL.
 5. Make sure that all the tests pass.
 6. Update the documentation.
 

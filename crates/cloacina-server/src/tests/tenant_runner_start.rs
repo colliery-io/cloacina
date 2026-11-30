@@ -60,8 +60,13 @@ impl cloacina::Task for CountTask {
 
 /// Makes a tenant schema with the admin API, not with a route: no route is
 /// called for the tenant in these tests unless the test says so.
-async fn make_tenant(state: &AppState, label: &str) -> String {
-    let name = format!("t1031_{}_{}", label, uuid::Uuid::new_v4().simple());
+/// `cleanup` drops it at the end of the test (CLOACINA-T-1193).
+async fn make_tenant(cleanup: &Cleanup, state: &AppState, label: &str) -> String {
+    let name = cleanup.tenant(&format!(
+        "t1031_{}_{}",
+        label,
+        uuid::Uuid::new_v4().simple()
+    ));
     cloacina::database::DatabaseAdmin::new(state.database.clone())
         .create_tenant(cloacina::database::TenantConfig {
             schema_name: name.clone(),
@@ -197,7 +202,8 @@ async fn clean_up(states: &[&AppState], tenants: &[&String]) {
 #[serial]
 async fn a_tenant_schedule_fires_with_no_call_for_the_tenant() {
     let state = test_state().await;
-    let tenant = make_tenant(&state, "nocall").await;
+    let cleanup = Cleanup::new();
+    let tenant = make_tenant(&cleanup, &state, "nocall").await;
     let dal = tenant_dal(&tenant);
     let runs = load_workflow(&state, &tenant);
     let schedule = due_schedule(&dal, YEARLY, "skip").await;
@@ -244,7 +250,8 @@ async fn a_tenant_schedule_fires_with_no_call_for_the_tenant() {
 #[serial]
 async fn after_a_restart_schedules_fire_and_missed_fires_follow_the_policy() {
     let first = test_state().await;
-    let tenant = make_tenant(&first, "restart").await;
+    let cleanup = Cleanup::new();
+    let tenant = make_tenant(&cleanup, &first, "restart").await;
     let dal = tenant_dal(&tenant);
     load_workflow(&first, &tenant);
     let skip = due_schedule(&dal, YEARLY, "skip").await;
@@ -334,9 +341,10 @@ async fn tenants_above_the_limit_keep_their_runners_and_schedules() {
             Default::default(),
         ),
     ));
-    let first = make_tenant(&state, "limit_a").await;
-    let second = make_tenant(&state, "limit_b").await;
-    let third = make_tenant(&state, "limit_c").await;
+    let cleanup = Cleanup::new();
+    let first = make_tenant(&cleanup, &state, "limit_a").await;
+    let second = make_tenant(&cleanup, &state, "limit_b").await;
+    let third = make_tenant(&cleanup, &state, "limit_c").await;
     let dal = tenant_dal(&first);
     let runs = load_workflow(&state, &first);
 
@@ -384,7 +392,8 @@ async fn tenants_above_the_limit_keep_their_runners_and_schedules() {
 async fn two_runners_for_one_tenant_fire_a_schedule_once() {
     let one = test_state().await;
     let two = test_state().await;
-    let tenant = make_tenant(&one, "replicas").await;
+    let cleanup = Cleanup::new();
+    let tenant = make_tenant(&cleanup, &one, "replicas").await;
     let dal = tenant_dal(&tenant);
     let runs_one = load_workflow(&one, &tenant);
     let runs_two = load_workflow(&two, &tenant);
@@ -430,8 +439,9 @@ async fn the_pass_follows_the_list_of_tenant_schemas() {
     use crate::tenant_runner_cache::apply_tenant_list;
 
     let state = test_state().await;
-    let stays = make_tenant(&state, "stays").await;
-    let goes = make_tenant(&state, "goes").await;
+    let cleanup = Cleanup::new();
+    let stays = make_tenant(&cleanup, &state, "stays").await;
+    let goes = make_tenant(&cleanup, &state, "goes").await;
     let both = [stays.clone(), goes.clone()];
 
     assert_eq!(apply_tenant_list(&state, &[], &both).await, (2, 0));
@@ -496,7 +506,8 @@ async fn the_pass_stops_a_runner_whose_schema_was_made_again() {
     use crate::tenant_runner_cache::apply_tenant_list;
 
     let other = test_state().await;
-    let tenant = make_tenant(&other, "remade").await;
+    let cleanup = Cleanup::new();
+    let tenant = make_tenant(&cleanup, &other, "remade").await;
     let listed = [tenant.clone()];
     assert_eq!(apply_tenant_list(&other, &[], &listed).await, (1, 0));
     let old = runner_of(&other, &tenant).await;
@@ -532,7 +543,8 @@ async fn a_runner_made_while_the_old_one_stops_keeps_an_open_pool() {
     use crate::tenant_runner_cache::{apply_tenant_list, ensure_runner, schema_oids};
 
     let state = test_state().await;
-    let tenant = make_tenant(&state, "window").await;
+    let cleanup = Cleanup::new();
+    let tenant = make_tenant(&cleanup, &state, "window").await;
     let listed = [tenant.clone()];
     assert_eq!(apply_tenant_list(&state, &[], &listed).await, (1, 0));
     let old = runner_of(&state, &tenant).await;
@@ -573,7 +585,8 @@ async fn a_runner_made_while_the_old_one_stops_keeps_an_open_pool() {
 async fn tenant_create_and_upload_start_the_tenant_runner() {
     let state = test_state().await;
     let token = create_test_api_key(&state).await;
-    let tenant = format!("t1031_routes_{}", uuid::Uuid::new_v4().simple());
+    let cleanup = Cleanup::new();
+    let tenant = cleanup.tenant(&format!("t1031_routes_{}", uuid::Uuid::new_v4().simple()));
 
     let create = axum::http::Request::builder()
         .method("POST")

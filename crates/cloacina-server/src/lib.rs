@@ -3375,6 +3375,10 @@ mod tests {
         assert_eq!(err.routes_without_row, vec!["GET /health"]);
     }
 
+    /// The clean-up of the tenants and roles a test makes (CLOACINA-T-1193).
+    mod role_cleanup;
+    use role_cleanup::Cleanup;
+
     /// Router tests of the audit record (CLOACINA-T-1024).
     mod agent_ownership;
 
@@ -6219,14 +6223,15 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_create_tenant_returns_201() {
+        let cleanup = Cleanup::new();
         let state = test_state().await;
         let token = create_test_api_key(&state).await;
         let app = build_router(state);
 
-        let name = format!(
+        let name = cleanup.tenant(&format!(
             "test_{}",
             uuid::Uuid::new_v4().to_string().replace('-', "_")
-        );
+        ));
         // CLOACI-T-0594 / API-01: request body now uses `{name, description?, password?}`.
         let body_json = serde_json::json!({
             "name": name,
@@ -6254,13 +6259,14 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_create_tenant_twice_returns_409_without_sql_text() {
+        let cleanup = Cleanup::new();
         let state = test_state().await;
         let token = create_test_api_key(&state).await;
 
-        let name = format!(
+        let name = cleanup.tenant(&format!(
             "test_{}",
             uuid::Uuid::new_v4().to_string().replace('-', "_")
-        );
+        ));
         let body_json = serde_json::json!({ "name": name, "password": "testpass123" });
         let request = || {
             axum::http::Request::builder()
@@ -6978,13 +6984,14 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_create_tenant_auto_provisions_initial_desired() {
+        let cleanup = Cleanup::new();
         let state = test_state().await;
         let token = create_test_api_key(&state).await; // god
 
-        let tenant = format!(
+        let tenant = cleanup.tenant(&format!(
             "test_0812_{}",
             uuid::Uuid::new_v4().to_string().replace('-', "_")
-        );
+        ));
 
         // Create the tenant.
         let req = axum::http::Request::builder()
@@ -7037,6 +7044,7 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_tenant_runner_cache_keeps_every_runner_above_the_limit() {
+        let cleanup = Cleanup::new();
         let mut state = test_state().await;
         let token = create_test_api_key(&state).await;
 
@@ -7067,6 +7075,7 @@ mod tests {
             uuid::Uuid::new_v4().to_string().replace('-', "_")
         );
         for s in [&schema_a, &schema_b, &schema_c] {
+            cleanup.tenant(s);
             let req = axum::http::Request::builder()
                 .method("POST")
                 .uri("/v1/tenants")
@@ -7275,14 +7284,17 @@ mod tests {
         pkg_a: SeededFetchPackage,
         pkg_b: SeededFetchPackage,
         pkg_public: SeededFetchPackage,
+        /// Last: it drops the two tenants after the state's connections.
+        _cleanup: Cleanup,
     }
 
     async fn setup_fetch_tenants() -> FetchTenants {
+        let cleanup = Cleanup::new();
         let state = test_state().await;
         let admin_token = create_test_api_key(&state).await;
 
-        let schema_a = format!("test_t1016_a_{}", uuid::Uuid::new_v4().simple());
-        let schema_b = format!("test_t1016_b_{}", uuid::Uuid::new_v4().simple());
+        let schema_a = cleanup.tenant(&format!("test_t1016_a_{}", uuid::Uuid::new_v4().simple()));
+        let schema_b = cleanup.tenant(&format!("test_t1016_b_{}", uuid::Uuid::new_v4().simple()));
         for s in [&schema_a, &schema_b] {
             let req = axum::http::Request::builder()
                 .method("POST")
@@ -7328,6 +7340,7 @@ mod tests {
             pkg_a,
             pkg_b,
             pkg_public,
+            _cleanup: cleanup,
         }
     }
 
@@ -7470,13 +7483,14 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_remove_tenant_idempotent_retry() {
+        let cleanup = Cleanup::new();
         let state = test_state().await;
         let token = create_test_api_key(&state).await;
 
-        let schema = format!(
+        let schema = cleanup.tenant(&format!(
             "test_idem_{}",
             uuid::Uuid::new_v4().to_string().replace('-', "_")
-        );
+        ));
 
         // Create.
         let req = axum::http::Request::builder()
@@ -7532,18 +7546,19 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_tenant_runners_share_inventory_arc() {
+        let cleanup = Cleanup::new();
         let state = test_state().await;
         let token = create_test_api_key(&state).await;
 
         // Create two distinct tenant schemas.
-        let schema_a = format!(
+        let schema_a = cleanup.tenant(&format!(
             "test_arc_a_{}",
             uuid::Uuid::new_v4().to_string().replace('-', "_")
-        );
-        let schema_b = format!(
+        ));
+        let schema_b = cleanup.tenant(&format!(
             "test_arc_b_{}",
             uuid::Uuid::new_v4().to_string().replace('-', "_")
-        );
+        ));
         for s in [&schema_a, &schema_b] {
             let req = axum::http::Request::builder()
                 .method("POST")
@@ -7655,13 +7670,14 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_create_then_delete_tenant() {
+        let cleanup = Cleanup::new();
         let state = test_state().await;
         let token = create_test_api_key(&state).await;
 
-        let schema = format!(
+        let schema = cleanup.tenant(&format!(
             "test_{}",
             uuid::Uuid::new_v4().to_string().replace('-', "_")
-        );
+        ));
         let body_json = serde_json::json!({
             "name": schema,
             "password": "testpass123",

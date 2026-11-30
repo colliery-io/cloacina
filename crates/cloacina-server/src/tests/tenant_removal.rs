@@ -115,7 +115,8 @@ async fn delete(state: &AppState, token: &str, tenant: &str) -> (StatusCode, ser
 async fn tenant_delete_drops_the_schema_and_the_role() {
     let state = test_state().await;
     let token = create_test_api_key(&state).await;
-    let tenant = format!("t1068_gone_{}", uuid::Uuid::new_v4().simple());
+    let cleanup = Cleanup::new();
+    let tenant = cleanup.tenant(&format!("t1068_gone_{}", uuid::Uuid::new_v4().simple()));
 
     assert_eq!(create(&state, &token, &tenant).await, StatusCode::CREATED);
     assert_eq!(schemas_named(&state, &tenant).await, 1);
@@ -151,8 +152,9 @@ async fn tenant_delete_drops_the_schema_and_the_role() {
 async fn tenant_delete_reports_a_failed_drop_and_a_retry_finishes() {
     let state = test_state().await;
     let token = create_test_api_key(&state).await;
-    let tenant = format!("t1068_held_{}", uuid::Uuid::new_v4().simple());
-    let other = format!("{tenant}_x");
+    let cleanup = Cleanup::new();
+    let tenant = cleanup.tenant(&format!("t1068_held_{}", uuid::Uuid::new_v4().simple()));
+    let other = cleanup.tenant(&format!("{tenant}_x"));
 
     assert_eq!(create(&state, &token, &tenant).await, StatusCode::CREATED);
     run_sql(&state, format!("CREATE SCHEMA {other}")).await;
@@ -321,7 +323,8 @@ fn actions(body: &serde_json::Value) -> Vec<String> {
 async fn a_tenant_made_again_finds_nothing_of_the_old_one() {
     let state = test_state().await;
     let token = create_test_api_key(&state).await;
-    let tenant = format!("t1095_again_{}", uuid::Uuid::new_v4().simple());
+    let cleanup = Cleanup::new();
+    let tenant = cleanup.tenant(&format!("t1095_again_{}", uuid::Uuid::new_v4().simple()));
 
     assert_eq!(create(&state, &token, &tenant).await, StatusCode::CREATED);
     let old_key = fill_tenant(&state, &token, &tenant).await;
@@ -409,7 +412,8 @@ async fn a_key_of_a_deleted_tenant_is_refused_on_another_server() {
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
 
     let token = create_test_api_key(&deleting).await;
-    let tenant = format!("t1095_cache_{}", uuid::Uuid::new_v4().simple());
+    let cleanup = Cleanup::new();
+    let tenant = cleanup.tenant(&format!("t1095_cache_{}", uuid::Uuid::new_v4().simple()));
     assert_eq!(
         create(&deleting, &token, &tenant).await,
         StatusCode::CREATED
@@ -480,7 +484,8 @@ async fn a_delete_stopped_between_steps_is_finished_by_a_second_one() {
     let mut state = test_state().await;
     state.fleet_actuator = Arc::new(AgentsFailOnce(std::sync::atomic::AtomicBool::new(true)));
     let token = create_test_api_key(&state).await;
-    let tenant = format!("t1095_retry_{}", uuid::Uuid::new_v4().simple());
+    let cleanup = Cleanup::new();
+    let tenant = cleanup.tenant(&format!("t1095_retry_{}", uuid::Uuid::new_v4().simple()));
 
     assert_eq!(create(&state, &token, &tenant).await, StatusCode::CREATED);
     let key = fill_tenant(&state, &token, &tenant).await;
@@ -531,7 +536,8 @@ async fn a_delete_stopped_between_steps_is_finished_by_a_second_one() {
 async fn a_lock_in_the_schema_ends_the_delete_in_bounded_time() {
     let state = test_state().await;
     let token = create_test_api_key(&state).await;
-    let tenant = format!("t1095_lock_{}", uuid::Uuid::new_v4().simple());
+    let cleanup = Cleanup::new();
+    let tenant = cleanup.tenant(&format!("t1095_lock_{}", uuid::Uuid::new_v4().simple()));
     assert_eq!(create(&state, &token, &tenant).await, StatusCode::CREATED);
     fill_tenant(&state, &token, &tenant).await;
 
@@ -595,8 +601,10 @@ async fn a_lock_in_the_schema_ends_the_delete_in_bounded_time() {
 #[serial]
 async fn a_user_name_other_than_the_schema_name_is_dropped_too() {
     let state = test_state().await;
-    let schema = format!("t1095_schema_{}", uuid::Uuid::new_v4().simple());
+    let cleanup = Cleanup::new();
+    let schema = cleanup.tenant(&format!("t1095_schema_{}", uuid::Uuid::new_v4().simple()));
     let user = format!("{schema}_user");
+    cleanup.role(&user);
     let admin = cloacina::database::DatabaseAdmin::new(state.database.clone());
     admin
         .create_tenant(cloacina::database::TenantConfig {
