@@ -465,7 +465,7 @@ mod profile_set_api_key_tests {
         commands::config::run_profile_set(&config_path, &name, &server, &api_key, None, default)
             .unwrap();
 
-        let config = commands::config::CloacinaConfig::load(&config_path);
+        let config = commands::config::CloacinaConfig::load(&config_path).unwrap();
         let profile = &config.profiles["prod"];
         assert_eq!(profile.server, "http://192.0.2.10:8080");
         assert_eq!(profile.api_key, "env:PROD_KEY");

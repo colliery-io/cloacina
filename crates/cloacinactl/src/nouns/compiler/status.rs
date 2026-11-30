@@ -33,7 +33,7 @@ pub async fn run(globals: &GlobalOpts) -> Result<()> {
 /// success status. `Ok(false)`: it did not answer, or answered with an error
 /// status. It does not exit (CLOACINA-T-1203).
 pub async fn probe(globals: &GlobalOpts) -> Result<bool> {
-    let config = CloacinaConfig::load(&globals.home.join("config.toml"));
+    let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
     let base = compiler_base_url(&config.compiler.local_addr);
     let url = format!("{}/v1/status", base);
 

@@ -47,7 +47,7 @@
   "reference/python-api/workflow.md": 1,
   "reference/server-flags.md": 2,
   "reference/testing-crate.md": 1,
-  "reference/troubleshooting.md": 8,
+  "reference/troubleshooting.md": 7,
   "reference/websocket-protocol.md": 13,
   "service/index.md": 1,
   "tutorials/embed/09-workflow-registry.md": 2,

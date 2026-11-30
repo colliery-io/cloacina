@@ -75,6 +75,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `criteria`. A reactor constructor works only in an embedded build: remove
   `from` and `constructor` from a packaged reactor.
 
+- **A `config.toml` that does not parse stops the command** (CLOACINA-T-1205).
+  Before, `cloacinactl` used the defaults for the whole file when one key was
+  unknown, a value had the wrong type, or the TOML was bad, with only a log
+  warning that most commands did not show. Now each command that reads the
+  file stops with exit code 1, and the error names the file, the key and the
+  line. `config set` and `config profile set|use|delete` no longer write the
+  defaults over a file that they could not read. A file that loaded with a
+  warning before now fails: fix the key that the error names. The daemon on
+  `SIGHUP` logs the error and keeps its settings.
+
 - **The runner and `RetryPolicy` have one rule for retry conditions and one
   list of transient words** (CLOACINA-T-1220).
   - Under `retry_condition = "transient"`, the runner now also retries a

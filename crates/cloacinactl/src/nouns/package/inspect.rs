@@ -23,7 +23,7 @@ use crate::shared::error::CliError;
 use crate::{GlobalOpts, OutputFormat};
 
 pub async fn run(globals: &GlobalOpts, id: &str) -> Result<(), CliError> {
-    let config = CloacinaConfig::load(&globals.home.join("config.toml"));
+    let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
     let ctx = ClientContext::resolve(globals, &config).map_err(CliError::Other)?;
     let output = ctx.output;
     let client = CliClient::new(ctx)?;

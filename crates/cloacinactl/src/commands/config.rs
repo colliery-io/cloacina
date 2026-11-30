@@ -25,7 +25,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use tracing::{info, warn};
+use tracing::info;
 
 /// Full configuration file structure.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -387,37 +387,29 @@ pub struct ServerSection {
 }
 
 impl CloacinaConfig {
-    /// Load config from a TOML file. Returns default config if file doesn't exist.
-    /// Logs and returns default on parse errors (never crashes).
-    pub fn load(path: &Path) -> Self {
+    /// Load config from a TOML file. A file that does not exist gives the
+    /// defaults.
+    ///
+    /// CLOACINA-T-1205: a file that cannot be read or parsed, an unknown key
+    /// included, is an error that names the file. The TOML error names the
+    /// key and the line. Before, the defaults replaced the whole file with a
+    /// `warn!` that most commands did not show, and `config set` then wrote
+    /// the defaults over the file.
+    pub fn load(path: &Path) -> Result<Self> {
         if !path.exists() {
-            return Self::default();
+            return Ok(Self::default());
         }
-
-        match std::fs::read_to_string(path) {
-            Ok(contents) => match toml::from_str::<CloacinaConfig>(&contents) {
-                Ok(config) => {
-                    info!("Loaded config from {}", path.display());
-                    config
-                }
-                Err(e) => {
-                    warn!(
-                        "Failed to parse config file {}: {} — using defaults",
-                        path.display(),
-                        e
-                    );
-                    Self::default()
-                }
-            },
-            Err(e) => {
-                warn!(
-                    "Failed to read config file {}: {} — using defaults",
-                    path.display(),
-                    e
-                );
-                Self::default()
-            }
-        }
+        let contents = std::fs::read_to_string(path)
+            .with_context(|| format!("cannot read config file {}", path.display()))?;
+        let config = toml::from_str::<CloacinaConfig>(&contents).map_err(|e| {
+            anyhow::anyhow!(
+                "config file {}: {}\nFix the file, then run the command again.",
+                path.display(),
+                e.to_string().trim_end()
+            )
+        })?;
+        info!("Loaded config from {}", path.display());
+        Ok(config)
     }
 
     /// Save config to a TOML file.
@@ -611,7 +603,7 @@ fn format_value(value: &toml::Value) -> String {
 
 /// Run `cloacinactl config get <key>`.
 pub fn run_get(config_path: &Path, key: &str) -> Result<()> {
-    let config = CloacinaConfig::load(config_path);
+    let config = CloacinaConfig::load(config_path)?;
     match config.get(key) {
         Some(value) => {
             println!("{}", value);
@@ -625,7 +617,7 @@ pub fn run_get(config_path: &Path, key: &str) -> Result<()> {
 
 /// Run `cloacinactl config set <key> <value>`.
 pub fn run_set(config_path: &Path, key: &str, value: &str) -> Result<()> {
-    let mut config = CloacinaConfig::load(config_path);
+    let mut config = CloacinaConfig::load(config_path)?;
     config.set(key, value)?;
     config.save(config_path)?;
     println!("{} = {}", key, value);
@@ -634,7 +626,7 @@ pub fn run_set(config_path: &Path, key: &str, value: &str) -> Result<()> {
 
 /// Run `cloacinactl config list`.
 pub fn run_list(config_path: &Path) -> Result<()> {
-    let config = CloacinaConfig::load(config_path);
+    let config = CloacinaConfig::load(config_path)?;
     let pairs = config.list();
     if pairs.is_empty() {
         println!("(no configuration set)");
@@ -655,7 +647,7 @@ pub fn run_profile_set(
     tenant: Option<&str>,
     default: bool,
 ) -> Result<()> {
-    let mut config = CloacinaConfig::load(config_path);
+    let mut config = CloacinaConfig::load(config_path)?;
     config.profiles.insert(
         name.to_string(),
         Profile {
@@ -676,7 +668,7 @@ pub fn run_profile_set(
 
 /// Run `cloacinactl config profile list`.
 pub fn run_profile_list(config_path: &Path) -> Result<()> {
-    let config = CloacinaConfig::load(config_path);
+    let config = CloacinaConfig::load(config_path)?;
     if config.profiles.is_empty() {
         println!("(no profiles configured)");
         return Ok(());
@@ -700,7 +692,7 @@ pub fn run_profile_list(config_path: &Path) -> Result<()> {
 
 /// Run `cloacinactl config profile use <NAME>`.
 pub fn run_profile_use(config_path: &Path, name: &str) -> Result<()> {
-    let mut config = CloacinaConfig::load(config_path);
+    let mut config = CloacinaConfig::load(config_path)?;
     if !config.profiles.contains_key(name) {
         anyhow::bail!("no profile named '{name}'");
     }
@@ -712,7 +704,7 @@ pub fn run_profile_use(config_path: &Path, name: &str) -> Result<()> {
 
 /// Run `cloacinactl config profile delete <NAME>`.
 pub fn run_profile_delete(config_path: &Path, name: &str) -> Result<()> {
-    let mut config = CloacinaConfig::load(config_path);
+    let mut config = CloacinaConfig::load(config_path)?;
     if config.profiles.remove(name).is_none() {
         anyhow::bail!("no profile named '{name}'");
     }
@@ -744,7 +736,7 @@ pub fn resolve_database_url(cli_url: Option<&str>, config_path: &Path) -> Result
         return Ok(url.to_string());
     }
 
-    let config = CloacinaConfig::load(config_path);
+    let config = CloacinaConfig::load(config_path)?;
     config.database_url.ok_or_else(|| {
         anyhow::anyhow!(
             "Database URL is required. Either:\n  \
@@ -763,11 +755,14 @@ pub fn resolve_database_url(cli_url: Option<&str>, config_path: &Path) -> Result
 /// ad-hoc runs — same precedence as `resolve_database_url`:
 /// explicit arg > `[server].default_executor` > not set (CLOACINA-T-1075: the
 /// server then picks `fleet`, or `default` with single trust).
-pub fn resolve_default_executor(cli_value: Option<&str>, config_path: &Path) -> Option<String> {
+pub fn resolve_default_executor(
+    cli_value: Option<&str>,
+    config_path: &Path,
+) -> Result<Option<String>> {
     if let Some(value) = cli_value {
-        return Some(value.to_string());
+        return Ok(Some(value.to_string()));
     }
-    CloacinaConfig::load(config_path).server.default_executor
+    Ok(CloacinaConfig::load(config_path)?.server.default_executor)
 }
 
 #[cfg(test)]
@@ -798,25 +793,27 @@ mod tests {
         let path = dir.path().join("config.toml");
 
         // No config, no CLI → not set: the server decides (CLOACINA-T-1075).
-        assert_eq!(resolve_default_executor(None, &path), None);
+        assert_eq!(resolve_default_executor(None, &path).unwrap(), None);
 
         // config.toml [server].default_executor is used when no CLI override.
         std::fs::write(&path, "[server]\ndefault_executor = \"fleet\"\n").unwrap();
         assert_eq!(
-            resolve_default_executor(None, &path).as_deref(),
+            resolve_default_executor(None, &path).unwrap().as_deref(),
             Some("fleet")
         );
 
         // Explicit CLI value wins over config.toml.
         assert_eq!(
-            resolve_default_executor(Some("default"), &path).as_deref(),
+            resolve_default_executor(Some("default"), &path)
+                .unwrap()
+                .as_deref(),
             Some("default")
         );
     }
 
     #[test]
     fn config_load_missing_file_returns_defaults() {
-        let config = CloacinaConfig::load(Path::new("/nonexistent/config.toml"));
+        let config = CloacinaConfig::load(Path::new("/nonexistent/config.toml")).unwrap();
         assert!(config.database_url.is_none());
         assert_eq!(config.daemon.poll_interval_ms, 500);
     }
@@ -840,7 +837,7 @@ directories = ["/extra/dir1", "~/workflows"]
         )
         .unwrap();
 
-        let config = CloacinaConfig::load(&path);
+        let config = CloacinaConfig::load(&path).unwrap();
         assert_eq!(
             config.database_url.as_deref(),
             Some("postgres://localhost/test")
@@ -853,15 +850,53 @@ directories = ["/extra/dir1", "~/workflows"]
     }
 
     #[test]
-    fn config_load_invalid_toml_returns_defaults() {
+    fn config_load_invalid_toml_is_an_error() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "this is { not valid toml !!!").unwrap();
 
-        let config = CloacinaConfig::load(&path);
-        // Should return defaults, not crash
-        assert!(config.database_url.is_none());
-        assert_eq!(config.daemon.poll_interval_ms, 500);
+        // CLOACINA-T-1205: an error that names the file, not the defaults.
+        let err = CloacinaConfig::load(&path).expect_err("bad TOML is refused");
+        assert!(format!("{err:#}").contains(&path.display().to_string()));
+
+        // A value of the wrong type is refused too.
+        std::fs::write(&path, "[daemon]\npoll_interval_ms = \"fast\"\n").unwrap();
+        let err = CloacinaConfig::load(&path).expect_err("a wrong type is refused");
+        assert!(format!("{err:#}").contains("poll_interval_ms"), "{err:#}");
+    }
+
+    // CLOACINA-T-1205: a file with an unknown key stops the command. The
+    // message names the file, the key and the line.
+    const FILE_WITH_A_TYPO: &str =
+        "database_url = \"postgres://localhost/db\"\n\n[server]\nsingle_trus = true\n";
+
+    #[test]
+    fn a_config_with_an_unknown_key_stops_the_command_naming_file_key_and_line() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, FILE_WITH_A_TYPO).unwrap();
+
+        let err = run_get(&path, "database_url").expect_err("the file is refused");
+        let message = format!("{err:#}");
+        assert!(
+            message.contains(&path.display().to_string()),
+            "names the file: {message}"
+        );
+        assert!(message.contains("single_trus"), "names the key: {message}");
+        assert!(message.contains("line 4"), "names the line: {message}");
+    }
+
+    #[test]
+    fn config_set_does_not_write_over_a_file_it_could_not_read() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, FILE_WITH_A_TYPO).unwrap();
+
+        assert!(run_set(&path, "daemon.log_level", "debug").is_err());
+        assert!(
+            run_profile_set(&path, "prod", "https://example.test", "env:KEY", None, true).is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), FILE_WITH_A_TYPO);
     }
 
     #[test]
@@ -870,7 +905,7 @@ directories = ["/extra/dir1", "~/workflows"]
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "database_url = \"pg://localhost/db\"\n").unwrap();
 
-        let config = CloacinaConfig::load(&path);
+        let config = CloacinaConfig::load(&path).unwrap();
         assert_eq!(config.database_url.as_deref(), Some("pg://localhost/db"));
         // All daemon fields should be defaults
         assert_eq!(config.daemon.poll_interval_ms, 500);
@@ -910,7 +945,7 @@ directories = ["/extra/dir1", "~/workflows"]
         config.watch.directories = vec!["/dir1".to_string()];
         config.save(&path).unwrap();
 
-        let reloaded = CloacinaConfig::load(&path);
+        let reloaded = CloacinaConfig::load(&path).unwrap();
         assert_eq!(reloaded.database_url.as_deref(), Some("postgres://test"));
         assert_eq!(reloaded.daemon.poll_interval_ms, 2000);
         assert_eq!(reloaded.watch.directories, vec!["/dir1".to_string()]);
@@ -973,7 +1008,7 @@ public_base_url = "https://cloacina.example.com"
         )
         .unwrap();
 
-        let server = CloacinaConfig::load(&path).server;
+        let server = CloacinaConfig::load(&path).unwrap().server;
         assert_eq!(server.database_wait_timeout_s, Some(120));
         // A key that the file does not set keeps its default.
         assert_eq!(server.default_executor, None);
@@ -1022,7 +1057,7 @@ public_base_url = "https://cloacina.example.com"
         );
         config.save(&path).unwrap();
 
-        let server = CloacinaConfig::load(&path).server;
+        let server = CloacinaConfig::load(&path).unwrap().server;
         assert_eq!(server.fleet_task_timeout_s, Some(900));
         assert_eq!(server.run_history_retention_days, Some(0));
         assert_eq!(
@@ -1041,7 +1076,7 @@ public_base_url = "https://cloacina.example.com"
         let path = dir.path().join("config.toml");
         run_profile_set(&path, "acme", "http://x", "k", Some("acme"), false).unwrap();
         run_profile_set(&path, "ops", "http://x", "k", None, false).unwrap();
-        let config = CloacinaConfig::load(&path);
+        let config = CloacinaConfig::load(&path).unwrap();
         assert_eq!(config.profiles["acme"].tenant.as_deref(), Some("acme"));
         assert_eq!(config.profiles["ops"].tenant, None);
         let text = std::fs::read_to_string(&path).unwrap();

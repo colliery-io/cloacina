@@ -65,7 +65,7 @@ enum TrustedKeyVerb {
 
 impl TrustedKeyCmd {
     pub async fn run(self, globals: &GlobalOpts) -> Result<(), CliError> {
-        let config = CloacinaConfig::load(&globals.home.join("config.toml"));
+        let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
         let ctx = ClientContext::resolve(globals, &config).map_err(CliError::Other)?;
         let output = ctx.output;
         let client = CliClient::new(ctx)?;

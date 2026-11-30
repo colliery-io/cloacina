@@ -35,7 +35,7 @@ pub async fn run(globals: &GlobalOpts) -> Result<()> {
 /// or it answered with an error status. It does not exit, so the top-level
 /// `status` runs its other probes after it (CLOACINA-T-1203).
 pub async fn probe(globals: &GlobalOpts) -> Result<bool> {
-    let config = CloacinaConfig::load(&globals.home.join("config.toml"));
+    let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
     let ctx = match ClientContext::resolve(globals, &config) {
         Ok(c) => c,
         Err(e) => {

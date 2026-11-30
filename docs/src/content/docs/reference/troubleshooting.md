@@ -1243,32 +1243,34 @@ cloacinactl execution list --limit 50 --offset 50
 
 ---
 
-### 35. cloacinactl ignores a changed config.toml
+### 35. cloacinactl refuses config.toml
 
 **Symptom:**
 
-You changed `~/.cloacina/config.toml` (for example, you added a profile), but
-`cloacinactl` works as if the file is not there. For example, it fails with
-`no server configured` although `default_profile` is set.
+Each `cloacinactl` command stops with an error such as:
+
+```text
+Error: config file /home/robin/.cloacina/config.toml: TOML parse error at line 4, column 1
+  |
+4 | single_trus = true
+  | ^^^^^^^^^^^
+unknown field `single_trus`, expected one of `default_executor`, `single_trust`, ...
+```
 
 **Cause:**
 
 The configuration schema refuses unknown fields. One unknown or misspelled
-key makes the whole file fail to parse. The loader then writes a warning and
-uses the defaults. Most client commands do not start logging, so you do not
-see the warning.
+key, a value of the wrong type, or bad TOML makes the file fail to parse.
+The command then stops. It does not use the defaults.
 
 **Solution:**
 
-1. Check each key of the file against the [CLI Reference](../cli/). The
-   sections are `[daemon]`, `[compiler]`, `[watch]`, `[server]` and
-   `[profiles.<name>]`.
-2. Run the command with `-v`, to see the parse warning:
-   ```bash
-   cloacinactl -v status
-   ```
-3. Use `cloacinactl config set` and `cloacinactl config profile set`. They
-   write only known keys.
+1. Open the file at the line that the error names. Correct or remove the
+   key. The error lists the valid keys of the section. The
+   [CLI Reference](../cli/#configuration-file) gives each key.
+2. Run the command again.
+3. To change a value later, use `cloacinactl config set` and
+   `cloacinactl config profile set`. They write only known keys.
 
 ---
 
@@ -1292,7 +1294,7 @@ see the warning.
 | Upload stays at `build_status = 'pending'` | [#28 No compiler](#28-package-uploads-stay-pending) |
 | The fleet executor runs nothing | [#29 No agents of the tenant](#29-the-fleet-executor-runs-nothing) |
 | Pagination stops early or does not stop | [#34 `total` is the page size](#34-pagination-total-is-the-page-size) |
-| A changed config.toml has no effect | [#35 Config ignored](#35-cloacinactl-ignores-a-changed-configtoml) |
+| `Error: config file ...: TOML parse error` | [#35 Config refused](#35-cloacinactl-refuses-configtoml) |
 
 ---
 

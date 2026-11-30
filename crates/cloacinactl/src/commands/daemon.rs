@@ -173,7 +173,7 @@ pub async fn run(
 
     // 2. Load config file (if exists) — needed for runner and watcher settings
     let config_path = home.join("config.toml");
-    let config = CloacinaConfig::load(&config_path);
+    let config = CloacinaConfig::load(&config_path)?;
     let daemon_cfg = &config.daemon;
 
     // Collect all watch directories (default + CLI + config)
@@ -373,7 +373,15 @@ pub async fn run(
             // SIGHUP — reload configuration
             _ = sighup.recv() => {
                 info!("Received SIGHUP — reloading configuration...");
-                let new_config = CloacinaConfig::load(&config_path);
+                // CLOACINA-T-1205: a file that does not parse is not
+                // applied. The daemon keeps its settings and runs on.
+                let new_config = match CloacinaConfig::load(&config_path) {
+                    Ok(config) => config,
+                    Err(e) => {
+                        error!("Configuration not reloaded: {e:#}");
+                        continue;
+                    }
+                };
                 let new_watch_dirs = collect_watch_dirs(
                     &packages_dir,
                     &watch_dirs,
