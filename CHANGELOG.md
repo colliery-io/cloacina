@@ -133,6 +133,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not polled by that runner. An application that declared such a trigger
   now sees it poll and fire.
 
+- **A subscriber whose accumulator is outside its upstream reactor's contract
+  is refused** (CLOACINA-T-1262). Before, the load failed and was tried again
+  on each reconciler pass. Now the version is refused, with a reason that
+  names the accumulator and the reactor. A publisher whose new version drops
+  an accumulator makes its subscribers' next load refused. A subscriber whose
+  publisher is not loaded yet still fails and is tried again.
+
 - **The runner and `RetryPolicy` have one rule for retry conditions and one
   list of transient words** (CLOACINA-T-1220).
   - Under `retry_condition = "transient"`, the runner now also retries a

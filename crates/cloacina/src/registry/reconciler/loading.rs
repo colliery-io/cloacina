@@ -116,6 +116,21 @@ fn graph_load_reason(graph: &str, error: &str) -> String {
     }
 }
 
+/// The reason a subscriber is refused whose accumulators are not all in its
+/// upstream reactor's contract (CLOACINA-T-1262).
+fn outside_contract_reason(
+    graph: &str,
+    upstream_reactor: &str,
+    missing: &[String],
+    upstream_accumulators: &[String],
+) -> String {
+    format!(
+        "computation graph '{graph}' subscribes to reactor '{upstream_reactor}' but declares \
+         accumulator(s) {missing:?} that are not part of the upstream reactor's contract \
+         (upstream declares {upstream_accumulators:?})"
+    )
+}
+
 /// The names of the reactors of a package view.
 fn reactor_names_of(view: &PackageLoadView) -> Vec<String> {
     view.reactors.iter().map(|r| r.name.clone()).collect()
@@ -959,6 +974,10 @@ impl RegistryReconciler {
                         None,
                     )
                     .await?;
+                    // CLOACINA-T-1153: each error of the graph load fails the
+                    // package load, and the version is refused with the reason.
+                    let cg_reactors = reactor_names_of(&cg_view);
+                    let mut outside_contract = None;
                     if let Some(graph_meta) = cg_view.graph.as_ref() {
                         if let Some(upstream_reactor_name) = graph_meta.trigger_reactor.as_deref() {
                             let publisher_in_same_package = cg_view
@@ -984,26 +1003,26 @@ impl RegistryReconciler {
                                             .map(|a| a.name.clone())
                                             .collect();
                                         if !missing.is_empty() {
-                                            return Err(RegistryError::RegistrationFailed {
-                                                message: format!(
-                                                    "package '{}' subscribes to reactor '{}' but declares accumulator(s) {:?} \
-                                                     that are not part of the upstream reactor's contract (upstream declares {:?})",
-                                                    metadata.package_name,
-                                                    upstream_reactor_name,
-                                                    missing,
-                                                    upstream_acc_names,
-                                                ),
-                                            });
+                                            outside_contract = Some(outside_contract_reason(
+                                                &graph_meta.graph_name,
+                                                upstream_reactor_name,
+                                                &missing,
+                                                &upstream_acc_names,
+                                            ));
                                         }
                                     }
                                 }
                             }
                         }
                     }
-
-                    // CLOACINA-T-1153: each error of the graph load fails the
-                    // package load, and the version is refused with the reason.
-                    let cg_reactors = reactor_names_of(&cg_view);
+                    // CLOACINA-T-1262: an accumulator outside the upstream
+                    // reactor's contract refuses the version.
+                    if let Some(reason) = outside_contract {
+                        cloacina_runtime.unregister_computation_graph(&gn);
+                        return Err(self
+                            .refuse_graph_load(&metadata, &cg_reactors, &reason)
+                            .await);
+                    }
                     let Some(decl) = maybe_decl else {
                         return Err(self
                             .refuse_graph_load(
@@ -2657,18 +2676,25 @@ impl RegistryReconciler {
                         .map(|a| a.name.clone())
                         .collect();
                     if !missing.is_empty() {
-                        return Err(RegistryError::RegistrationFailed {
-                            message: format!(
-                                "package '{}' subscribes to reactor '{}' but declares accumulator(s) {:?} \
-                                 that are not part of the upstream reactor's contract (upstream declares {:?})",
-                                metadata.package_name,
-                                upstream_reactor_name,
-                                missing,
-                                upstream_acc_names,
-                            ),
-                        });
+                        // CLOACINA-T-1262: a later pass cannot clear this, so
+                        // the version is refused, not tried again.
+                        drop(scheduler_guard);
+                        return Err(self
+                            .refuse_graph_load(
+                                metadata,
+                                &reactor_names_of(view),
+                                &outside_contract_reason(
+                                    &graph_meta.graph_name,
+                                    upstream_reactor_name,
+                                    &missing,
+                                    &upstream_acc_names,
+                                ),
+                            )
+                            .await);
                     }
                 } else {
+                    // A publisher not loaded yet can load on a later pass:
+                    // the load fails and is tried again (CLOACINA-T-1262).
                     return Err(RegistryError::RegistrationFailed {
                         message: format!(
                             "package '{}' subscribes to reactor '{}' but no such reactor is loaded; \
@@ -5352,6 +5378,105 @@ mod tests {
                 "{message}"
             );
             assert_eq!(refusal(&registry).0, metadata.id);
+            scheduler.shutdown_all().await;
+        }
+
+        /// A subscriber whose accumulator is outside its upstream reactor's
+        /// contract refuses the version (CLOACINA-T-1262). Before, the load
+        /// failed and was tried again on each pass.
+        #[tokio::test]
+        #[serial]
+        async fn a_subscriber_outside_its_upstreams_contract_refuses_the_package() {
+            let scheduler = Arc::new(ComputationGraphScheduler::new(EndpointRegistry::new()));
+            load_publishing_reactor_into_scheduler(&scheduler, "shared_rx", &["alpha", "beta"])
+                .await;
+            let (reconciler, registry) = refusing_reconciler(scheduler.clone());
+            let metadata = WorkflowMetadata {
+                package_name: "subscriber-mismatched".to_string(),
+                ..make_test_metadata()
+            };
+            let view = make_test_view_with_subscriber_graph(
+                "subscriber-mismatched",
+                "shared_rx",
+                vec!["alpha", "gamma"],
+            );
+
+            let err = reconciler
+                .step_load_reactor_bound_cgs(
+                    &metadata,
+                    &view,
+                    &make_cloacina_metadata(),
+                    None,
+                    None,
+                )
+                .await
+                .expect_err("an accumulator outside the contract fails the load");
+            let message = err.to_string();
+            assert!(
+                message.contains("package subscriber-mismatched v1.0.0 is refused"),
+                "{message}"
+            );
+            let (id, reason) = refusal(&registry);
+            assert_eq!(id, metadata.id);
+            assert!(reason.contains("'shared_rx'"), "{reason}");
+            assert!(reason.contains("\"gamma\""), "{reason}");
+            assert!(
+                runtime_of(&reconciler)
+                    .get_computation_graph("subscriber-mismatched_graph")
+                    .is_none()
+            );
+            assert_eq!(
+                scheduler.list_reactors().await.len(),
+                1,
+                "the publisher's reactor keeps running"
+            );
+            scheduler.shutdown_all().await;
+        }
+
+        /// A subscriber whose publisher is not loaded yet fails the load and
+        /// is not refused: once the publisher is loaded, it loads
+        /// (CLOACINA-T-1262).
+        #[tokio::test]
+        #[serial]
+        async fn a_subscriber_before_its_publisher_is_not_refused_and_loads_later() {
+            let scheduler = Arc::new(ComputationGraphScheduler::new(EndpointRegistry::new()));
+            let (reconciler, registry) = refusing_reconciler(scheduler.clone());
+            let metadata = WorkflowMetadata {
+                package_name: "subscriber-early".to_string(),
+                ..make_test_metadata()
+            };
+            let view =
+                make_test_view_with_subscriber_graph("subscriber-early", "late_rx", vec!["alpha"]);
+            let manifest = make_cloacina_metadata();
+
+            let err = reconciler
+                .step_load_reactor_bound_cgs(&metadata, &view, &manifest, None, None)
+                .await
+                .expect_err("no publisher yet fails the load");
+            assert!(
+                err.to_string()
+                    .contains("the publishing package must load before"),
+                "{err}"
+            );
+            assert!(
+                registry.refused.lock().unwrap().is_empty(),
+                "a missing publisher does not refuse the version"
+            );
+
+            load_publishing_reactor_into_scheduler(&scheduler, "late_rx", &["alpha"]).await;
+            reconciler
+                .step_load_reactor_bound_cgs(&metadata, &view, &manifest, None, None)
+                .await
+                .expect("the subscriber loads once its publisher is loaded");
+            assert!(registry.refused.lock().unwrap().is_empty());
+            assert!(
+                scheduler
+                    .list_graphs()
+                    .await
+                    .iter()
+                    .any(|g| g.name == "subscriber-early_graph"),
+                "the subscriber's graph runs"
+            );
             scheduler.shutdown_all().await;
         }
     }
