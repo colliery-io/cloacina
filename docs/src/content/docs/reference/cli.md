@@ -966,13 +966,13 @@ cloacinactl status
 ```
 
 Runs `daemon status`, then `server status`, then `compiler status`, and
-prints the three parts. When the daemon does not answer, the command prints
-the error and continues.
+prints the three parts. Each part runs, also when a part before it fails.
 
-:::caution
-When the server is not configured or does not answer, the command stops
-after the server part with exit code 2. The compiler part does not run.
-:::
+The exit code is 0 when the server and the compiler are healthy. Else it is
+2. A part is not healthy when it has no URL, does not answer, or answers with
+an error status. The error on stderr names the parts
+that are not healthy. A daemon that does not run does not change the exit
+code.
 
 ## `config`
 

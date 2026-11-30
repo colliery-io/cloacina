@@ -530,6 +530,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`cloacinactl status` runs the compiler probe when the server is down**
+  (CLOACINA-T-1203). Before, the server probe ended the process with exit
+  code 2, so the compiler part never printed. Now each part runs, and the
+  command exits 2 at the end when the server or the compiler is not healthy.
+
 - **The contexts of a task's dependencies merge in the declared order of the
   dependencies, and a `context_value` trigger rule reads the same merge**
   (CLOACINA-T-1196, CLOACINA-T-1197). Before, the task got the contexts in

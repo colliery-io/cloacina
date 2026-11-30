@@ -61,7 +61,8 @@ Run each binary in its own terminal. Give both the same database URL.
    cloacinactl compiler health  # exit 0 if up, 2 if not
    ```
 
-`cloacinactl status` shows the daemon and the server side by side.
+`cloacinactl status` shows the daemon, the server and the compiler, one after
+the other.
 
 The compiler needs `cargo` and `rustc` on `PATH`. The server does not: it
 loads each package from what the compiler stored in the database.
