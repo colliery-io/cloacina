@@ -352,6 +352,17 @@ def helm_lint():
         "readOnlyRootFilesystem: true",
     ])
 
+    # A cargo build that fetches crates writes to HOME and CARGO_HOME: the
+    # rust image's CARGO_HOME is on the read-only root. As the tenant compiler
+    # the actuator makes, HOME is the home volume and CARGO_HOME its own
+    # volume (CLOACINA-T-1249).
+    _expect(out, "compiler HOME and CARGO_HOME", present=[
+        _env("HOME", "/home/cloacina"),
+        _env("CARGO_HOME", "/var/cloacina/cargo"),
+        "- name: cargo-home\n              mountPath: /var/cloacina/cargo",
+        "- name: cargo-home\n          emptyDir:\n            sizeLimit: 8Gi",
+    ])
+
     # Bundled Postgres: open to the chart's pods; the tenant compilers with
     # the Kubernetes actuator; a listed peer; off with its value.
     pg = ["--set", "postgresql.enabled=true"]
