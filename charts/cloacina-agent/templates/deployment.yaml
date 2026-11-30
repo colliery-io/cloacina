@@ -53,6 +53,9 @@ spec:
           env:
             - name: CLOACINA_SERVER
               value: {{ .Values.server.url | quote }}
+            # The key is in the environment only: the agent refuses
+            # --api-key, whose value a task could read in its command line
+            # (CLOACINA-T-1256).
             - name: CLOACINA_API_KEY
               valueFrom:
                 secretKeyRef:

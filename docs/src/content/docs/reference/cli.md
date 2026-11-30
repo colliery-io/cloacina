@@ -509,7 +509,7 @@ does these things:
 It is a separate binary, not a `cloacinactl` subcommand.
 
 ```text
-cloacina-agent --server <URL> --api-key <KEY>
+CLOACINA_API_KEY=<KEY> cloacina-agent --server <URL>
                [--api-key-file <PATH>] [--ca-file <PATH>]
                [--agent-id <ID>] [--max-concurrency <N>] [--drain-seconds <N>]
                [--pool <NAME>] [--cpu <QTY>] [--memory <QTY>]
@@ -524,8 +524,8 @@ cloacina-agent --server <URL> --api-key <KEY>
 | Flag | Env Var | Default | Description |
 |---|---|---|---|
 | `--server <URL>` | `CLOACINA_SERVER` | (required) | Base URL of the server that the agent registers with (REST and WebSocket ticket). |
-| `--api-key <KEY>` | `CLOACINA_API_KEY` | (required, or `--api-key-file`) | API key for REST and WebSocket authentication. Its tenant scope sets the tenants whose work the agent can get. The agent removes the variable from its environment at start. |
-| `--api-key-file <PATH>` | `CLOACINA_API_KEY_FILE` | | File that holds the API key, in place of `--api-key`. Both together is an error. |
+| (none) | `CLOACINA_API_KEY` | (required, or `--api-key-file`) | API key for REST and WebSocket authentication. Its tenant scope sets the tenants whose work the agent can get. The agent reads the variable once and removes it from its environment at start. The agent refuses `--api-key`: a key on the command line is in `/proc/<pid>/cmdline`, which a task can read. |
+| `--api-key-file <PATH>` | `CLOACINA_API_KEY_FILE` | | File that holds the API key, in place of `CLOACINA_API_KEY`. Both together is an error. |
 | `--ca-file <PATH>` | `CLOACINA_AGENT_CA_FILE` | | PEM file of CA certificates that the agent trusts for an `https://` server, in addition to the system roots. Use it for a mesh or a gateway whose certificate a private CA signs. A file that the agent cannot read, or that holds no certificate, stops the agent at start. See [Transport Security](../../how-to/service/transport-security/). |
 | `--agent-id <ID>` | `CLOACINA_AGENT_ID` | (from the server) | An optional agent ID of your choice. If you do not give one, the server gives one. The Kubernetes actuator sets it to the name of the pod. |
 | `--max-concurrency <N>` | `CLOACINA_AGENT_MAX_CONCURRENCY` | `4` | The most work packets that the agent runs at the same time. The server does not send more. A full agent refuses more packets. |

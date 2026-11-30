@@ -139,6 +139,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Deserialize`. The `Accumulator` trait has a new method `save_state`, with a
   default that does nothing; the runtime calls it after each event. The
   macro's `type = "..."` argument also parses now (a keyword key was refused).
+- **The agent refuses `--api-key`** (CLOACINA-T-1256, security). A key on the
+  command line is in `/proc/<agent pid>/cmdline`, which every process of the
+  host can read, a task on the agent too. The agent now stops at start when
+  it gets `--api-key`, with a message that names `CLOACINA_API_KEY` and
+  `--api-key-file`. It reads `CLOACINA_API_KEY` once and removes it from its
+  environment, as before. Agents that the Kubernetes or Docker actuator or the
+  `cloacina-agent` chart starts already get the key in `CLOACINA_API_KEY` and
+  do not change.
 - **`TaskState` has a new variant `Cancelled`** (CLOACINA-T-1166).
   `TaskState::Cancelled { cancel_time }` is a terminal state, like `Completed`
   and `Failed`, with `is_cancelled()`. The embedded `WorkflowExecutionResult`
@@ -961,6 +969,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   membership. A rule needs `<group|domain|sub>:<name>=<tenant>:<role>`; the
   error quotes each rule that does not have this shape. Check the map before
   the upgrade.
+- **An agent you start by hand with `--api-key` stops at start**
+  (CLOACINA-T-1256). Move the key to the environment
+  (`CLOACINA_API_KEY=<key> cloacina-agent --server ...`; in a compose file,
+  `environment: { CLOACINA_API_KEY: ... }`), or to a file named with
+  `--api-key-file`. Before the upgrade, check each script, compose file and
+  unit file that starts `cloacina-agent`.
 - **Every Kubernetes agent pod rolls once, and the server needs two pod
   verbs** (CLOACINA-T-1145). The actuator now starts each agent with
   `CLOACINA_AGENT_ID` set to its pod's name, so the pod template of every

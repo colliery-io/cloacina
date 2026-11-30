@@ -1101,8 +1101,10 @@ tenant, or with no tenant, does not run it.
    agent of the tenant exists.
 2. Start an agent with an API key of that tenant:
    ```bash
-   cloacina-agent --server http://localhost:8080 --api-key <tenant-api-key>
+   CLOACINA_API_KEY=<tenant-api-key> cloacina-agent --server http://localhost:8080
    ```
+   The agent refuses a key given with `--api-key` and stops at start: set
+   `CLOACINA_API_KEY`, or name a file with `--api-key-file`.
 3. If each tenant of the server has the same trust as the server, start the
    server with `--single-trust`. The tasks then run in the server process.
    See [Tenant code and the server process](../../explanation/service/security-model/#tenant-code-and-the-server-process).
