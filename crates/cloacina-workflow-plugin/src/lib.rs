@@ -795,7 +795,11 @@ macro_rules! package {
                     let result = rt.block_on(async move { graph_fn(context).await });
 
                     match result {
-                        $crate::__cg::GraphResult::Completed { outputs, .. } => {
+                        $crate::__cg::GraphResult::Completed {
+                            outputs,
+                            terminal_names: run_names,
+                            ..
+                        } => {
                             let mut json_outputs: ::std::vec::Vec<::serde_json::Value> =
                                 ::std::vec::Vec::with_capacity(outputs.len());
                             for boxed in outputs.iter() {
@@ -805,10 +809,22 @@ macro_rules! package {
                                     json_outputs.push(::serde_json::Value::Null);
                                 }
                             }
-                            while json_outputs.len() < terminal_names.len() {
-                                json_outputs.push(::serde_json::Value::Null);
-                            }
-                            let outputs_json = match ::serde_json::to_string(&json_outputs) {
+                            // CLOACINA-T-1263: when the run names the terminal
+                            // of each output, send an object keyed by those
+                            // names, so the host does not match by position
+                            // (a routing graph runs one branch's terminals
+                            // only). Otherwise the array by position.
+                            let wire: ::serde_json::Value = if run_names.is_empty() {
+                                while json_outputs.len() < terminal_names.len() {
+                                    json_outputs.push(::serde_json::Value::Null);
+                                }
+                                ::serde_json::Value::Array(json_outputs)
+                            } else {
+                                ::serde_json::Value::Object(
+                                    run_names.into_iter().zip(json_outputs).collect(),
+                                )
+                            };
+                            let outputs_json = match ::serde_json::to_string(&wire) {
                                 Ok(s) => s,
                                 Err(e) => {
                                     return Err($crate::PluginError {

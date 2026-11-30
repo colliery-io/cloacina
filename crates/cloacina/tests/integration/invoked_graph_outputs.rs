@@ -66,3 +66,79 @@ async fn a_terminal_output_that_is_not_json_fails_the_task() {
         other => panic!("another error: {other:?}"),
     }
 }
+
+// CLOACINA-T-1263: a trigger-less routing graph runs the terminal of one
+// branch only. The task puts that output under the name of the terminal that
+// ran, and gives no key to the terminal that did not run.
+#[cloacina_macros::computation_graph(graph = {
+    decide => {
+        Left -> left_out,
+        Right -> right_out,
+    },
+})]
+pub mod t1263_routing_graph {
+    use cloacina::Context;
+    use serde_json::Value;
+
+    pub enum Side {
+        Left(i64),
+        Right(i64),
+    }
+
+    pub async fn decide(ctx: &Context<Value>) -> Side {
+        let n = ctx.get("n").and_then(|v| v.as_i64()).unwrap_or(0);
+        match ctx.get("side").and_then(|v| v.as_str()) {
+            Some("right") => Side::Right(n),
+            _ => Side::Left(n),
+        }
+    }
+
+    pub async fn left_out(n: &i64) -> String {
+        format!("left {n}")
+    }
+
+    pub async fn right_out(n: &i64) -> String {
+        format!("right {n}")
+    }
+}
+
+#[cloacina_macros::task(
+    id = "t1263_invoker",
+    invokes = computation_graph("t1263_routing_graph"),
+)]
+async fn t1263_invoker(
+    _context: &mut ::cloacina_workflow::Context<serde_json::Value>,
+) -> Result<(), ::cloacina_workflow::TaskError> {
+    Ok(())
+}
+
+async fn run_t1263_invoker(side: &str) -> ::cloacina_workflow::Context<serde_json::Value> {
+    use ::cloacina_workflow::{Context, Task};
+
+    let mut context = Context::new();
+    context.insert("side", serde_json::json!(side)).unwrap();
+    context.insert("n", serde_json::json!(3)).unwrap();
+    t1263_invoker_task()
+        .execute(context)
+        .await
+        .expect("the task runs the graph")
+}
+
+#[tokio::test]
+async fn a_routing_graph_output_lands_under_the_name_of_the_terminal_that_ran() {
+    // Both branches: a match by position puts one of them under the other
+    // terminal's name, whatever the order of the terminals.
+    let right = run_t1263_invoker("right").await;
+    assert_eq!(right.get("right_out"), Some(&serde_json::json!("right 3")));
+    assert!(
+        right.get("left_out").is_none(),
+        "a terminal that did not run has no key"
+    );
+
+    let left = run_t1263_invoker("left").await;
+    assert_eq!(left.get("left_out"), Some(&serde_json::json!("left 3")));
+    assert!(
+        left.get("right_out").is_none(),
+        "a terminal that did not run has no key"
+    );
+}

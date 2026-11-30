@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **`GraphResult::Completed` has a third field, `terminal_names`**
+  (CLOACINA-T-1263): the name of the terminal node of each output, in the
+  order of `outputs`. A match on `Completed { outputs, outputs_json }`
+  without `..` no longer compiles; add the field or `..`. A team that read
+  an invoked graph's outputs from the context by another terminal's name
+  (the old match by position) now finds them under their own names.
 - **The runner and `RetryPolicy` have one rule for retry conditions and one
   list of transient words** (CLOACINA-T-1220).
   - Under `retry_condition = "transient"`, the runner now also retries a
@@ -530,6 +536,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An invoked routing graph's output lands under the name of the terminal
+  node that gave it** (CLOACINA-T-1263). Before, `#[task(invokes =
+  computation_graph(..))]` matched the graph's outputs to the terminal names
+  by position. A routing graph runs the terminals of one branch only, so an
+  output could land under another terminal's name. Now each output carries
+  its terminal's name, and a terminal that did not run has no key. A
+  packaged graph sends its outputs keyed by terminal name; the host still
+  reads the array of a package built before.
 - **A task fails when an invoked graph gives a terminal output that is not
   a JSON value** (CLOACINA-T-1222). Before, `#[task(invokes =
   computation_graph(..))]` skipped such an output with no error. Now the

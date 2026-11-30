@@ -79,7 +79,7 @@ The generated `execute` runs these steps in this order:
 
 1. It runs the task function.
 2. If the function fails, it calls `on_failure` and returns the error.
-3. If the task has `invokes`, it runs the graph with a copy of the context. It writes the output of each terminal node into the context under the name of that node.
+3. If the task has `invokes`, it runs the graph with a copy of the context. It writes the output of each terminal node into the context under the name of that node. A terminal node that did not run, such as one on a branch of a routing node that the graph did not take, writes no key. A graph run that does not name its outputs (a registration not made by `#[computation_graph]`) has its outputs matched to the terminal names by position.
 4. If the task has `post_invocation`, it calls the callback.
 5. It calls `on_success`.
 

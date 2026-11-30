@@ -1038,35 +1038,45 @@ pub fn generate_task_impl(attrs: TaskAttributes, input: ItemFn) -> TokenStream2 
                     #[cfg(feature = "packaged")]
                     use ::cloacina_computation_graph::GraphResult as __CgGraphResult;
                     match __graph_result {
-                        __CgGraphResult::Completed { outputs, .. } => {
-                            for (idx, name) in __terminal_names.iter().enumerate() {
-                                if let Some(boxed) = outputs.get(idx) {
-                                    if let Some(value) =
-                                        boxed.downcast_ref::<::serde_json::Value>()
-                                    {
-                                        if context.get(name.as_str()).is_some() {
-                                            let _ = context.update(name.as_str(), value.clone());
-                                        } else {
-                                            let _ = context.insert(name.as_str(), value.clone());
-                                        }
+                        __CgGraphResult::Completed { outputs, terminal_names, .. } => {
+                            // CLOACINA-T-1263: each output goes under the name
+                            // of the terminal that gave it. A routing graph
+                            // runs the terminals of one branch only, so a
+                            // terminal that did not run gets no key. A graph
+                            // run that gives no names (a hand-made
+                            // registration) is matched by position.
+                            let __named: Vec<(&String, &Box<dyn ::std::any::Any + Send>)> =
+                                if terminal_names.is_empty() {
+                                    __terminal_names.iter().zip(outputs.iter()).collect()
+                                } else {
+                                    terminal_names.iter().zip(outputs.iter()).collect()
+                                };
+                            for (name, boxed) in __named {
+                                if let Some(value) =
+                                    boxed.downcast_ref::<::serde_json::Value>()
+                                {
+                                    if context.get(name.as_str()).is_some() {
+                                        let _ = context.update(name.as_str(), value.clone());
                                     } else {
-                                        // CLOACINA-T-1222: an output the task
-                                        // cannot put in its context fails the
-                                        // task, not dropped with no sign.
-                                        let task_error = ::cloacina_workflow::TaskError::ExecutionFailed {
-                                            message: format!(
-                                                "computation_graph '{}': terminal node '{}' gave \
-                                                 an output that is not a JSON value, so the \
-                                                 task cannot put it in its context",
-                                                #graph_name_lit,
-                                                name,
-                                            ),
-                                            task_id: #task_id.to_string(),
-                                            timestamp: ::cloacina_workflow::__private::chrono::Utc::now(),
-                                        };
-                                        #on_failure_call
-                                        return Err(task_error);
+                                        let _ = context.insert(name.as_str(), value.clone());
                                     }
+                                } else {
+                                    // CLOACINA-T-1222: an output the task
+                                    // cannot put in its context fails the
+                                    // task, not dropped with no sign.
+                                    let task_error = ::cloacina_workflow::TaskError::ExecutionFailed {
+                                        message: format!(
+                                            "computation_graph '{}': terminal node '{}' gave \
+                                             an output that is not a JSON value, so the \
+                                             task cannot put it in its context",
+                                            #graph_name_lit,
+                                            name,
+                                        ),
+                                        task_id: #task_id.to_string(),
+                                        timestamp: ::cloacina_workflow::__private::chrono::Utc::now(),
+                                    };
+                                    #on_failure_call
+                                    return Err(task_error);
                                 }
                             }
                         }
