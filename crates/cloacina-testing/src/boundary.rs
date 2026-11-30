@@ -17,12 +17,10 @@
 //! Boundary emission utilities for testing continuous tasks.
 //!
 //! This module provides [`BoundaryEmitter`] for simulating detector output
-//! in tests. Available when the `continuous` feature is enabled.
+//! in tests. It is always available.
 //!
-//! **Note**: The continuous scheduling types (`ComputationBoundary`, `DataConnection`)
-//! are not yet available in `cloacina`. This module uses local placeholder types
-//! designed against the specs (CLOACI-S-0001, CLOACI-S-0002). Once CLOACI-I-0023
-//! lands, these will be replaced with the real types.
+//! [`ComputationBoundary`] is a local placeholder type: `cloacina` has no
+//! such type.
 
 use chrono::{DateTime, Utc};
 use cloacina_workflow::Context;
@@ -30,8 +28,7 @@ use serde_json::json;
 
 /// A computation boundary representing a slice of data to process.
 ///
-/// Placeholder type — will be replaced by `cloacina::ComputationBoundary`
-/// once CLOACI-I-0023 lands.
+/// A placeholder type for tests.
 #[derive(Debug, Clone)]
 pub enum ComputationBoundary {
     /// A time-based boundary.
@@ -87,6 +84,12 @@ impl BoundaryEmitter {
     }
 
     /// Convert emitted boundaries into a context matching accumulator drain output.
+    ///
+    /// The context has one key, `__boundaries`. Its value is a JSON array
+    /// with one object for each boundary, in the order of the calls:
+    ///
+    /// - a time range is `{"type": "time_range", "start": "<RFC 3339>", "end": "<RFC 3339>"}`;
+    /// - an offset range is `{"type": "offset_range", "start": <i64>, "end": <i64>}`.
     pub fn into_context(self) -> Context<serde_json::Value> {
         let mut ctx = Context::new();
         let boundaries: Vec<serde_json::Value> = self
