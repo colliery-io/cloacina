@@ -7,20 +7,11 @@ sidebar:
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-The **Runner** (`DefaultRunner`) is the host that executes
-[Workflows](../workflow/) against a database. It is the
-**entry point** for the embedded engine and an elevated, first-class operational
-primitive: it owns the database connection pool, the scheduler, and task dispatch.
-You create one, execute workflows on it, and shut it down.
-
-## Mental model
-
-- The **database URL selects the backend** — `sqlite://…` or `postgresql://…` —
-  at runtime, no recompile.
-- One runner manages all shared state (pool, scheduler, recovery).
-- Execution is **at-least-once with recovery**; the runner reclaims stalled work.
-
-## Interfaces
+The **Runner** (`DefaultRunner`) executes [Workflows](../workflow/) against a
+database. It is the entry point of the embedded engine: it owns the connection
+pool, the scheduler, task dispatch and recovery. The database URL selects the
+backend at run time: `sqlite://…` (one process) or `postgresql://…`
+(multi-tenant, scale).
 
 <Tabs>
 <TabItem label="Rust">
@@ -47,23 +38,13 @@ result = runner.execute("greeting", cloaca.Context())
 print(result.status)
 runner.shutdown()
 ```
-The constructor takes only a database URL. To pass a configuration use
-`DefaultRunner.with_config(url, config)`; for a PostgreSQL schema-isolated tenant
-use `DefaultRunner.with_schema(url, schema)`.
+`DefaultRunner.with_config(url, config)` passes a configuration;
+`DefaultRunner.with_schema(url, schema)` pins the runner to one PostgreSQL
+tenant schema.
 </TabItem>
 </Tabs>
 
-## Key facts
-
-- **Backend by URL:** SQLite (single-process; embedding/dev) or PostgreSQL
-  (multi-tenant/scale).
-- **Config:** tuned via `DefaultRunnerConfig` (concurrency, timeouts, pool size,
-  cron/recovery). See [Reference · Configuration](../../../../reference/).
-- **Multi-tenant (Postgres):** `with_schema` pins the runner to one tenant schema.
-- **Lifecycle:** always `shutdown()` to release the pool cleanly (Python
-  `DefaultRunner` is also a context manager).
-
-## See also
-
-- [Workflow](../workflow/) · [Context](../context/)
-- Pick a way to run it: [Embed the Library](../../../../embed/) · [Run the Service](../../../../service/)
+Always call `shutdown()` to release the pool; the Python `DefaultRunner` is
+also a context manager. For settings, see
+[Configuration](../../../../reference/configuration/) and the
+[Python runner](../../../../reference/python-api/runner/).
