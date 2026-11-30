@@ -24,6 +24,7 @@
 #![allow(clippy::await_holding_lock)]
 #![allow(unexpected_cfgs)]
 
+pub mod accumulator_dropped_events;
 pub mod agent_desired;
 pub mod agent_limits;
 pub mod agent_pool_scale;

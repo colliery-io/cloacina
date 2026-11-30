@@ -823,6 +823,12 @@ pub async fn run(
          increment this counter."
     );
     metrics::describe_counter!(
+        "cloacina_accumulator_events_dropped_total",
+        "Events an accumulator dropped because it could not read them as its \
+         event type (CLOACINA-T-1210). `kind` is `passthrough | stream | \
+         batch`; each drop also writes a warn log with the error."
+    );
+    metrics::describe_counter!(
         "cloacina_reactor_fires_total",
         "Total reactor fires (graph executions). `strategy` ∈ \
          `when_any | when_all | sequential` — projects the two-axis \

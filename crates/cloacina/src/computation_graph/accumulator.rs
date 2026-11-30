@@ -985,6 +985,28 @@ fn record_accumulator_event(
     .record(emit_started.elapsed().as_secs_f64());
 }
 
+/// Record an event that an accumulator drops because it cannot read it
+/// (CLOACINA-T-1210): a warn log with the accumulator's name, its kind and
+/// the error, and one count of
+/// `cloacina_accumulator_events_dropped_total{accumulator, kind}`. The code
+/// of the accumulator macros calls this when an event does not deserialize
+/// to the event type of the accumulator.
+pub fn record_dropped_event(accumulator: &str, kind: &'static str, error: &dyn std::fmt::Display) {
+    tracing::warn!(
+        accumulator = %accumulator,
+        kind,
+        "accumulator '{}' dropped an event it cannot read: {}",
+        accumulator,
+        error
+    );
+    metrics::counter!(
+        "cloacina_accumulator_events_dropped_total",
+        "accumulator" => accumulator.to_string(),
+        "kind" => kind,
+    )
+    .increment(1);
+}
+
 /// Update the `cloacina_accumulator_buffer_depth` gauge. Only batch and
 /// stateful stream accumulators have meaningful buffers; the other kinds
 /// emit `0` from runtime startup so dashboards see a consistent series
