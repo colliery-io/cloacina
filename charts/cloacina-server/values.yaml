@@ -733,7 +733,9 @@ compiler:
     # that is baked into the image, name that folder and make the image's
     # folder writable by the compiler's user.
     uvCacheDir: /tmp/uv-cache
-  # emptyDir size limit for the shared cargo target cache.
+  # emptyDir size limit for the shared cargo target cache, and for the cargo
+  # home (CARGO_HOME, the crates cargo fetches; CLOACINA-T-1249). Each is its
+  # own emptyDir, so the pod can use up to twice this.
   buildCacheSize: 8Gi
   resources:
     requests:

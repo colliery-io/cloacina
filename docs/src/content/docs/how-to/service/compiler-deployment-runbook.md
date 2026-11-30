@@ -142,16 +142,19 @@ The `compiler.*` values:
 | `compiler.extraArgs` | `--cargo-flags-replace=build`, `--cargo-flags-replace=--lib` | More compiler flags. The default removes `--frozen --offline`, so builds in the cluster download crates. |
 | `compiler.extraEnv` | `[]` | More environment variables of the compiler container. |
 | `compiler.python.*` | see [Deploying to Kubernetes](../deploying-to-kubernetes/#the-compiler-and-python-dependencies) | Python vendoring settings. |
-| `compiler.buildCacheSize` | `8Gi` | Size limit of the `emptyDir` at `/workspace/target`. The chart passes it as `--cargo-target-dir`, so cargo builds every package there and reuses compiled dependencies. |
+| `compiler.buildCacheSize` | `8Gi` | Size limit of the `emptyDir` at `/workspace/target`, and of the `emptyDir` of the cargo home at `/var/cloacina/cargo`. The chart passes `/workspace/target` as `--cargo-target-dir`, so cargo builds every package there and reuses compiled dependencies. The two volumes together can hold twice this. |
 | `compiler.resources` | requests `500m`/`1Gi`, limits `2`/`4Gi` | Requests and limits of the compiler container. |
 | `compiler.securityContext` | no privilege escalation, read-only root filesystem, all capabilities dropped | The hardening of the compiler container. |
 
-The root filesystem of the compiler pod is read-only. The pod writes to three
+The root filesystem of the compiler pod is read-only. The pod writes to four
 `emptyDir` volumes: `/workspace/target` (the cargo target folder), `/tmp`
-(the `uv` cache, by default) and `/home/cloacina`. The chart sets
-`CLOACINA_HOME=/home/cloacina/.cloacina`, so the compiler's logs and the
-unpacked packages are on the home volume, not on the image's
-`/var/lib/cloacina`.
+(the `uv` cache, by default), `/home/cloacina` and `/var/cloacina/cargo` (the
+cargo home). The chart sets `CLOACINA_HOME=/home/cloacina/.cloacina`, so the
+compiler's logs and the unpacked packages are on the home volume, not on the
+image's `/var/lib/cloacina`. It sets `HOME=/home/cloacina` and
+`CARGO_HOME=/var/cloacina/cargo`, as the server does for a tenant compiler, so
+cargo writes the crates it fetches to the cargo home volume, not to the rust
+image's `/usr/local/cargo`. The cargo home starts empty with each pod.
 
 The compiler pods need no Service. If you read `/v1/status` from outside the
 cluster, add one ClusterIP Service.

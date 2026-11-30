@@ -100,6 +100,14 @@ spec:
             # /var/lib/cloacina (CLOACINA-T-1188).
             - name: CLOACINA_HOME
               value: "/home/cloacina/.cloacina"
+            # cargo writes its registry and git checkouts to CARGO_HOME, and
+            # the rust image's /usr/local/cargo is on the read-only root. As
+            # the tenant compiler the server makes: HOME on the home volume,
+            # CARGO_HOME on its own volume (CLOACINA-T-1249).
+            - name: HOME
+              value: "/home/cloacina"
+            - name: CARGO_HOME
+              value: "/var/cloacina/cargo"
             {{- if .Values.postgresql.enabled }}
             # The password of bundled Postgres, from its Secret
             # (CLOACINA-T-1069).
@@ -140,15 +148,22 @@ spec:
             {{- toYaml .Values.compiler.securityContext | nindent 12 }}
           volumeMounts:
             # readOnlyRootFilesystem requires emptyDirs for cargo's writable
-            # paths — the build target cache, tmp, and the cargo/rustup homes.
+            # paths: the build target cache, tmp, the home and the cargo home.
             - name: target
               mountPath: /workspace/target
             - name: tmp
               mountPath: /tmp
             - name: home
               mountPath: /home/cloacina
+            - name: cargo-home
+              mountPath: /var/cloacina/cargo
       volumes:
         - name: target
+          emptyDir:
+            sizeLimit: {{ .Values.compiler.buildCacheSize }}
+        # The crates cargo fetches; the same size limit as the target cache,
+        # as the tenant compiler's cargo home.
+        - name: cargo-home
           emptyDir:
             sizeLimit: {{ .Values.compiler.buildCacheSize }}
         - name: tmp

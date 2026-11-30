@@ -517,6 +517,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `compiler.buildCacheSize`. The chart sets `--cargo-target-dir`: remove it
   from `compiler.extraArgs`.
 
+- **The chart's compiler has a writable cargo home** (CLOACINA-T-1249). The
+  pod sets `HOME=/home/cloacina` on its home volume and
+  `CARGO_HOME=/var/cloacina/cargo` on a new `emptyDir` with the size limit
+  `compiler.buildCacheSize`, as the server does for a tenant compiler. Before,
+  cargo wrote fetched crates to the rust image's `/usr/local/cargo`, on the
+  read-only root filesystem. The pod can now use up to twice
+  `compiler.buildCacheSize` of node disk.
+
 - **A package version superseded before it was built ends `skipped`**
   (CLOACINA-T-1173). Before, it stayed `pending` for ever: the compiler does
   not build a superseded row. Now a newer publish or an activation sets a
