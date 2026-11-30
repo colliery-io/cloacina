@@ -98,6 +98,98 @@ const WAITING_GAUGE_INTERVAL: Duration = Duration::from_secs(5);
 /// Number of consecutive errors before logging a circuit-open warning.
 const CIRCUIT_OPEN_THRESHOLD: u32 = 5;
 
+/// The shortest time between two log lines of the same readiness error of
+/// one run (CLOACINA-T-1253). The pass runs about ten times a second; one
+/// stuck run logged on each pass filled the server log in under a minute.
+const READINESS_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(60);
+
+/// The readiness error a run had on its last pass (CLOACINA-T-1253).
+#[derive(Debug)]
+struct ReadinessError {
+    /// The error's text: a new text is a new error, logged at once.
+    text: String,
+    /// When this error was first seen.
+    first_at: std::time::Instant,
+    /// When it was last logged.
+    logged_at: std::time::Instant,
+    /// Passes that failed with it since the last log line.
+    since_logged: u64,
+    /// Passes that failed with it in all.
+    total: u64,
+}
+
+/// What to log for a readiness error of a run on this pass.
+#[derive(Debug, PartialEq, Eq)]
+enum ReadinessLog {
+    /// A new error of the run (first, or a new text): log it.
+    New,
+    /// The same error, and the interval has passed: log a reminder with the
+    /// passes since the last line and the time since the first.
+    Reminder { passes: u64, for_secs: u64 },
+    /// The same error within the interval: count it only.
+    Quiet,
+}
+
+/// The readiness errors of the runs, by run (CLOACINA-T-1253).
+#[derive(Debug, Default)]
+struct ReadinessErrors(HashMap<UniversalUuid, ReadinessError>);
+
+impl ReadinessErrors {
+    /// Record a failed readiness update of `run`, and say what to log.
+    fn failed(
+        &mut self,
+        run: UniversalUuid,
+        text: String,
+        now: std::time::Instant,
+    ) -> ReadinessLog {
+        match self.0.get_mut(&run) {
+            Some(last) if last.text == text => {
+                last.since_logged += 1;
+                last.total += 1;
+                if now.duration_since(last.logged_at) < READINESS_ERROR_LOG_INTERVAL {
+                    return ReadinessLog::Quiet;
+                }
+                let passes = last.since_logged;
+                last.logged_at = now;
+                last.since_logged = 0;
+                ReadinessLog::Reminder {
+                    passes,
+                    for_secs: now.duration_since(last.first_at).as_secs(),
+                }
+            }
+            _ => {
+                self.0.insert(
+                    run,
+                    ReadinessError {
+                        text,
+                        first_at: now,
+                        logged_at: now,
+                        since_logged: 0,
+                        total: 1,
+                    },
+                );
+                ReadinessLog::New
+            }
+        }
+    }
+
+    /// The readiness of `run` was updated: forget its error. Returns the
+    /// number of passes that failed, when it had one.
+    fn recovered(&mut self, run: UniversalUuid) -> Option<u64> {
+        self.0.remove(&run).map(|e| e.total)
+    }
+
+    /// Keep only the runs that are still active.
+    fn retain_active(&mut self, active: &std::collections::HashSet<UniversalUuid>) {
+        self.0.retain(|run, _| active.contains(run));
+    }
+
+    /// The number of runs whose last readiness update failed.
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
 /// Scheduler loop operations.
 pub struct SchedulerLoop<'a> {
     dal: &'a DAL,
@@ -128,6 +220,9 @@ pub struct SchedulerLoop<'a> {
     /// The edges of the version each pinned active execution runs on
     /// (CLOACINA-T-1146). An execution leaves it when it is no longer active.
     pinned_edges: super::state_manager::PinnedEdgeCache,
+    /// The readiness errors of the active runs, so a run that fails on each
+    /// pass is logged once and then at a bounded rate (CLOACINA-T-1253).
+    readiness_errors: std::sync::Mutex<ReadinessErrors>,
 }
 
 impl<'a> SchedulerLoop<'a> {
@@ -152,6 +247,7 @@ impl<'a> SchedulerLoop<'a> {
             priority_aging_interval: cloacina_api_types::DEFAULT_PRIORITY_AGING_INTERVAL,
             ordered_pass: std::sync::Mutex::new(None),
             pinned_edges: std::sync::Mutex::new(HashMap::new()),
+            readiness_errors: std::sync::Mutex::new(ReadinessErrors::default()),
         }
     }
 
@@ -359,6 +455,16 @@ impl<'a> SchedulerLoop<'a> {
         self.refresh_waiting_task_gauges().await;
 
         if active_executions.is_empty() {
+            // CLOACINA-T-1253: no active run, so none fails its readiness.
+            self.readiness_errors
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain_active(&std::collections::HashSet::new());
+            metrics::gauge!(
+                "cloacina_scheduler_runs_failing_readiness",
+                "tenant" => self.dal.tenant_label().to_string()
+            )
+            .set(0.0);
             // Even with no active workflow executions, dispatch any Ready tasks (e.g., retries)
             if self.dispatcher.is_some() {
                 self.dispatch_ready_tasks().await?;
@@ -423,6 +529,11 @@ impl<'a> SchedulerLoop<'a> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|id, _| active.contains(id));
+        // CLOACINA-T-1253: and so do their readiness errors.
+        self.readiness_errors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain_active(&active);
         let state_manager =
             StateManager::new(self.dal, self.runtime.clone()).with_edge_cache(&self.pinned_edges);
 
@@ -437,21 +548,22 @@ impl<'a> SchedulerLoop<'a> {
                 // readiness only, and skip the completion query entirely
                 // (CLOACI-T-0745 — this was an unconditional per-execution query).
                 Some(execution_tasks) => {
-                    if let Err(e) = state_manager
+                    match state_manager
                         .update_workflow_task_readiness(execution, execution_tasks, statuses)
                         .await
                     {
-                        error!(
-                            "Failed to update task readiness for workflow execution {}: {}",
-                            execution.id, e
-                        );
-                        continue;
+                        Ok(()) => self.readiness_recovered(execution.id),
+                        Err(e) => {
+                            self.readiness_failed(execution.id, e.to_string());
+                            continue;
+                        }
                     }
                 }
                 // No pending tasks → candidate for completion. Only here do we
                 // run check_workflow_completion (its semantics are unchanged), so
                 // completion queries are bounded by idle executions, not total.
                 None => {
+                    self.readiness_recovered(execution.id);
                     if self
                         .dal
                         .task_execution()
@@ -464,7 +576,67 @@ impl<'a> SchedulerLoop<'a> {
             }
         }
 
+        // CLOACINA-T-1253: how many runs fail their readiness update now.
+        let failing = self
+            .readiness_errors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len();
+        metrics::gauge!(
+            "cloacina_scheduler_runs_failing_readiness",
+            "tenant" => self.dal.tenant_label().to_string()
+        )
+        .set(failing as f64);
+
         Ok(())
+    }
+
+    /// Record and log a failed readiness update of `run` (CLOACINA-T-1253):
+    /// a new error at once, the same error at most once per
+    /// [`READINESS_ERROR_LOG_INTERVAL`], with the count of passes since.
+    fn readiness_failed(&self, run: UniversalUuid, error: String) {
+        let log = self
+            .readiness_errors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .failed(run, error.clone(), std::time::Instant::now());
+        match log {
+            ReadinessLog::New => error!(
+                workflow_execution_id = %run,
+                "Failed to update task readiness for workflow execution {}: {} \
+                 (logged again at most once a minute while it repeats)",
+                run, error
+            ),
+            ReadinessLog::Reminder { passes, for_secs } => error!(
+                workflow_execution_id = %run,
+                passes,
+                for_secs,
+                "Still failing to update task readiness for workflow execution {}: {} \
+                 ({} more failed passes since the last line, failing for {} s)",
+                run,
+                error,
+                passes,
+                for_secs
+            ),
+            ReadinessLog::Quiet => {}
+        }
+    }
+
+    /// The readiness of `run` was updated, or it has no task left to make
+    /// ready: forget its error, and say so if it had one (CLOACINA-T-1253).
+    fn readiness_recovered(&self, run: UniversalUuid) {
+        let recovered = self
+            .readiness_errors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .recovered(run);
+        if let Some(passes) = recovered {
+            info!(
+                workflow_execution_id = %run,
+                "Task readiness of workflow execution {} updated again after {} failed passes",
+                run, passes
+            );
+        }
     }
 
     /// Dispatches all Ready tasks to the executor.
@@ -877,5 +1049,192 @@ mod gauge_label_tests {
         let (labels, age) = series(&gauges, "cloacina_oldest_waiting_task_age_seconds");
         assert_eq!(labels, default_pool);
         assert!((0.0..60.0).contains(&age), "age was {age}");
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod readiness_error_tests {
+    //! CLOACINA-T-1253: a run whose task readiness cannot be updated logs its
+    //! error once, then at a bounded rate, not on every pass.
+
+    use super::*;
+    use crate::database::Database;
+    use crate::models::task_execution::NewTaskExecution;
+    use crate::models::workflow_execution::NewWorkflowExecution;
+    use crate::task_logs::test_support::LogCapture;
+    use metrics_util::MetricKind;
+    use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+
+    const PASSES: usize = 30;
+
+    #[test]
+    fn the_same_error_is_logged_again_once_a_minute_with_its_count() {
+        let mut errors = ReadinessErrors::default();
+        let run = UniversalUuid::new_v4();
+        let t0 = std::time::Instant::now();
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+        assert_eq!(errors.failed(run, "boom".into(), t0), ReadinessLog::New);
+        for s in 1..60 {
+            assert_eq!(
+                errors.failed(run, "boom".into(), at(s)),
+                ReadinessLog::Quiet
+            );
+        }
+        assert_eq!(
+            errors.failed(run, "boom".into(), at(60)),
+            ReadinessLog::Reminder {
+                passes: 60,
+                for_secs: 60
+            }
+        );
+        assert_eq!(
+            errors.failed(run, "boom".into(), at(61)),
+            ReadinessLog::Quiet
+        );
+        // A new error text is logged at once.
+        assert_eq!(
+            errors.failed(run, "other".into(), at(62)),
+            ReadinessLog::New
+        );
+        // Another run has its own record.
+        let other = UniversalUuid::new_v4();
+        assert_eq!(
+            errors.failed(other, "other".into(), at(62)),
+            ReadinessLog::New
+        );
+        assert_eq!(errors.len(), 2);
+        // An update that works forgets the run; the next error is new.
+        assert_eq!(errors.recovered(run), Some(1));
+        assert_eq!(errors.recovered(run), None);
+        assert_eq!(
+            errors.failed(run, "other".into(), at(63)),
+            ReadinessLog::New
+        );
+        // A run that is no longer active is forgotten.
+        errors.retain_active(&[other].into_iter().collect());
+        assert_eq!(errors.len(), 1);
+    }
+
+    #[test]
+    fn a_run_whose_readiness_fails_on_each_pass_logs_one_error_and_is_counted() {
+        let capture = LogCapture::default();
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let done_status = {
+            let _log = tracing::subscriber::set_default(capture.subscriber(tracing::Level::INFO));
+            metrics::with_local_recorder(&recorder, || {
+                rt.block_on(async move {
+                    let url = format!(
+                        "file:readiness_error_test_{}?mode=memory&cache=shared",
+                        uuid::Uuid::new_v4()
+                    );
+                    let db = Database::new(&url, "", 5);
+                    db.run_migrations().await.expect("migrations");
+                    let dal = DAL::new(db);
+                    // A run with a task that waits to be made ready, of a
+                    // workflow that is not loaded: each readiness update fails.
+                    let stuck = dal
+                        .workflow_execution()
+                        .create(NewWorkflowExecution {
+                            workflow_name: "not_loaded".into(),
+                            workflow_version: "1.0".into(),
+                            status: "Running".into(),
+                            context_id: None,
+                        })
+                        .await
+                        .unwrap()
+                        .id;
+                    dal.task_execution()
+                        .create(NewTaskExecution {
+                            workflow_execution_id: stuck,
+                            task_name: "public::pkg::not_loaded::act".into(),
+                            status: "NotStarted".into(),
+                            attempt: 1,
+                            max_attempts: 1,
+                            trigger_rules: r#"{"type":"Always"}"#.into(),
+                            task_configuration: "{}".into(),
+                        })
+                        .await
+                        .unwrap();
+                    // A second run whose one task ended: the pass completes it.
+                    let done = dal
+                        .workflow_execution()
+                        .create(NewWorkflowExecution {
+                            workflow_name: "done".into(),
+                            workflow_version: "1.0".into(),
+                            status: "Running".into(),
+                            context_id: None,
+                        })
+                        .await
+                        .unwrap()
+                        .id;
+                    dal.task_execution()
+                        .create(NewTaskExecution {
+                            workflow_execution_id: done,
+                            task_name: "public::pkg::done::load".into(),
+                            status: "Completed".into(),
+                            attempt: 1,
+                            max_attempts: 1,
+                            trigger_rules: r#"{"type":"Always"}"#.into(),
+                            task_configuration: "{}".into(),
+                        })
+                        .await
+                        .unwrap();
+
+                    let scheduler = SchedulerLoop::with_dispatcher(
+                        &dal,
+                        Arc::new(Runtime::new()),
+                        Uuid::new_v4(),
+                        Duration::from_millis(100),
+                        None,
+                    );
+                    for _ in 0..PASSES {
+                        scheduler.process_active_executions().await.unwrap();
+                    }
+                    dal.workflow_execution()
+                        .get_by_id(done)
+                        .await
+                        .unwrap()
+                        .status
+                })
+            })
+        };
+
+        assert_eq!(done_status, "Completed", "the other run goes on");
+
+        let text = capture.text();
+        let errors: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("ERROR") && line.contains("task readiness"))
+            .collect();
+        assert_eq!(
+            errors.len(),
+            1,
+            "one error line in {PASSES} passes, not one per pass:\n{text}"
+        );
+        assert!(
+            errors[0].contains("not_loaded"),
+            "the first line has the error: {}",
+            errors[0]
+        );
+
+        let failing: Vec<f64> = snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .filter(|(key, _, _, _)| {
+                key.kind() == MetricKind::Gauge
+                    && key.key().name() == "cloacina_scheduler_runs_failing_readiness"
+            })
+            .map(|(_, _, _, value)| match value {
+                DebugValue::Gauge(v) => v.into_inner(),
+                other => panic!("not a gauge: {other:?}"),
+            })
+            .collect();
+        assert_eq!(failing, vec![1.0], "one run fails its readiness update");
     }
 }
