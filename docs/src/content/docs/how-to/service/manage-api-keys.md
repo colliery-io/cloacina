@@ -43,7 +43,9 @@ The API needs the role in the request. `POST /v1/auth/keys` and
 For the full list of permissions of each role, see the
 [Security Model](../../../explanation/service/security-model/#authorization-permissions-roles-and-the-route-table).
 
-**Tenant of the key:** without `--tenant`, `key create` calls
+The tenant of a command is `--tenant`, or else the tenant of the profile.
+
+**Tenant of the key:** without a tenant, `key create` calls
 `POST /v1/auth/keys`. Only a platform admin key can call this endpoint. The
 new key belongs to the built-in **`public`** tenant. With `--tenant acme`,
 `key create` calls `POST /v1/tenants/acme/keys`. A platform admin key or an

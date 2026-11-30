@@ -437,6 +437,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A `cloacinactl` profile holds a tenant** (CLOACINA-T-1243).
+  `config profile set ... --tenant <TENANT>` writes `tenant` to the profile.
+  Each command that acts on a tenant uses it when the command has no
+  `--tenant`. `--tenant` replaces it. `cloacina-client`'s profile reader
+  uses it too. A profile without a tenant works as before.
+
 - **A task reads its attempt number** (CLOACINA-T-1174). The executor writes
   the attempt of the task that runs into its input context under the reserved
   key `task_attempt`: 1 for the first run, 2 for the first retry. It does so in

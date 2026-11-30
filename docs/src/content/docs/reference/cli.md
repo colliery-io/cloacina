@@ -29,10 +29,10 @@ These flags apply to every subcommand.
 |---|---|---|
 | `-v`, `--verbose` | `false` | Debug logs on stderr. |
 | `--home <PATH>` | `CLOACINA_HOME`, else `~/.cloacina` | The Cloacina home folder. All paths in the home folder follow it: config, logs, packages, sockets, PID files, bootstrap key. The flag wins over `CLOACINA_HOME`. `server start` and `compiler start` give the same home to the binary that they start. |
-| `--profile <NAME>` | (the default profile of the config) | A named profile of `~/.cloacina/config.toml`. It gives the server URL and the API key. |
+| `--profile <NAME>` | (the default profile of the config) | A named profile of `~/.cloacina/config.toml`. It gives the server URL, the API key and, if set, the tenant. |
 | `--server <URL>` | (from the profile) | Replaces the server URL of the profile. It wins over all other server settings. |
 | `--api-key <KEY>` | (from the profile) | Replaces the API key of the profile. It takes the [API key schemes](#api-key-schemes) below. |
-| `--tenant <NAME>` | `public` | Tenant name of the commands that act on a tenant. |
+| `--tenant <NAME>` | (from the profile), else `public` | Tenant name of the commands that act on a tenant. Replaces the tenant of the profile. With `config profile set`, the tenant to store in the profile. |
 | `--json` | `false` | Same as `-o json`. |
 | `-o`, `--output <FORMAT>` | `table` | Output format: `table`, `json`, `yaml` or `id`. |
 | `--no-color` | `false` | Accepted, but it has no effect: no command reads it. |
@@ -987,16 +987,18 @@ the config file if it does not exist.
 ### Profile management
 
 ```text
-cloacinactl config profile set <NAME> <SERVER_URL> --api-key <KEY> [--default]
+cloacinactl config profile set <NAME> <SERVER_URL> --api-key <KEY> [--tenant <TENANT>] [--default]
 cloacinactl config profile list
 cloacinactl config profile use <NAME>
 cloacinactl config profile delete <NAME>
 ```
 
 `profile set` adds or replaces a profile. `--api-key` takes the
-[API key schemes](#api-key-schemes). `--default` also makes it the default
-profile. `profile list` marks the default profile with `*`. `profile delete`
-clears `default_profile` when it deletes the default profile.
+[API key schemes](#api-key-schemes). `--tenant` stores a tenant in the
+profile. `--default` also makes it the default profile. `profile list` shows
+the name, the server URL, the tenant (`-` for none) and the key of each
+profile, and marks the default profile with `*`. `profile delete` clears
+`default_profile` when it deletes the default profile.
 
 Profiles are under `[profiles.<name>]`. The `default_profile` field selects
 the profile to use when there is no `--profile`. See
@@ -1046,10 +1048,11 @@ database_url = "sqlite:///path/to/cloacina.db"
 # The profile to use when there is no --profile.
 default_profile = "prod"
 
-# Profiles: a server and an API key each.
+# Profiles: a server and an API key each, and an optional tenant.
 [profiles.prod]
 server = "https://api.example.com"
 api_key = "env:CLOACINA_API_KEY"   # or "raw-key", "file:/path"
+# tenant = "acme"                  # the tenant when there is no --tenant
 
 [profiles.staging]
 server = "https://staging.example.com"
@@ -1153,6 +1156,9 @@ The server settings resolve in this order (ADR-0003 §3), highest first:
 2. The profile of `--profile <name>`.
 3. The profile of `default_profile`.
 4. An error: "no server/key configured."
+
+The tenant resolves in the same order: `--tenant`, then the `tenant` of the
+profile. With neither, the tenant is `public`.
 
 In a profile, the API key has one of the schemes `raw`, `env:`, `file:` or
 `keyring:`. See [API Key Schemes](#api-key-schemes).

@@ -67,6 +67,10 @@ pub struct Profile {
     /// API key. Accepts raw literal, `env:VAR`, or `file:PATH`. `keyring:NAME`
     /// is rejected in v1 (deferred).
     pub api_key: String,
+    /// Tenant of the commands that act on a tenant, when no `--tenant` is
+    /// given (CLOACINA-T-1243). Not set: `public`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -642,12 +646,13 @@ pub fn run_list(config_path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Run `cloacinactl config profile set <NAME> <URL> --api-key <K> [--default]`.
+/// Run `cloacinactl config profile set <NAME> <URL> --api-key <K> [--tenant <T>] [--default]`.
 pub fn run_profile_set(
     config_path: &Path,
     name: &str,
     server: &str,
     api_key: &str,
+    tenant: Option<&str>,
     default: bool,
 ) -> Result<()> {
     let mut config = CloacinaConfig::load(config_path);
@@ -656,6 +661,7 @@ pub fn run_profile_set(
         Profile {
             server: server.to_string(),
             api_key: api_key.to_string(),
+            tenant: tenant.map(str::to_string),
         },
     );
     if default {
@@ -663,7 +669,8 @@ pub fn run_profile_set(
     }
     config.save(config_path)?;
     let marker = if default { " (default)" } else { "" };
-    println!("profile '{name}' set → {server}{marker}");
+    let tenant = tenant.map(|t| format!(", tenant {t}")).unwrap_or_default();
+    println!("profile '{name}' set → {server}{tenant}{marker}");
     Ok(())
 }
 
@@ -682,7 +689,11 @@ pub fn run_profile_list(config_path: &Path) -> Result<()> {
             " "
         };
         let redacted = redact_secret(&profile.api_key);
-        println!("{marker} {name:<20} {:<40} {redacted}", profile.server);
+        let tenant = profile.tenant.as_deref().unwrap_or("-");
+        println!(
+            "{marker} {name:<20} {:<40} {tenant:<20} {redacted}",
+            profile.server
+        );
     }
     Ok(())
 }
@@ -1020,6 +1031,21 @@ public_base_url = "https://cloacina.example.com"
         );
         assert_eq!(server.alert_webhook_events, vec!["failed", "cancelled"]);
         assert!(server.fleet_task_timeout_max_s.is_none());
+    }
+
+    /// CLOACINA-T-1243: `profile set` with a tenant stores it, and a profile
+    /// without one loads with no tenant.
+    #[test]
+    fn profile_set_stores_the_tenant() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+        run_profile_set(&path, "acme", "http://x", "k", Some("acme"), false).unwrap();
+        run_profile_set(&path, "ops", "http://x", "k", None, false).unwrap();
+        let config = CloacinaConfig::load(&path);
+        assert_eq!(config.profiles["acme"].tenant.as_deref(), Some("acme"));
+        assert_eq!(config.profiles["ops"].tenant, None);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("tenant = \"acme\""), "{text}");
     }
 
     #[test]
