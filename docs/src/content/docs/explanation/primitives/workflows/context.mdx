@@ -7,25 +7,20 @@ sidebar:
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-A **Context** is the typed, serializable container that carries data between
-[Tasks](../task/) in a [Workflow](../workflow/).
-One task writes a value; a downstream task reads it. The context is **persisted**
-with the execution, so it survives restarts and is available in the final result.
+A **Context** is the serializable container that carries data between
+[Tasks](../task/) in a [Workflow](../workflow/). Each task receives it, may
+change it, and returns it. It is stored in the database with the execution, so
+recovery restores it. You pass an initial context to `execute`; the result
+holds the `final_context`.
 
-## Mental model
-
-- The context **flows through the DAG**: each task receives it, may mutate it, and
-  returns it.
-- It is **persisted per execution** — recovery restores it.
-- The final context is returned on the execution result (`final_context`).
-
-## Interfaces
+Values must be JSON-serializable. In Rust, `Context<T>` is generic; the common
+case is `Context<serde_json::Value>`. A context is for metadata and references,
+not bulk data; see
+[Context management](../../../engine/context-management/) for the merge rule
+and the size limits.
 
 <Tabs>
 <TabItem label="Rust">
-`Context<T>` is generic over the (serde-serializable) value type; most workflows
-use `Context<serde_json::Value>`:
-
 ```rust
 use cloacina::Context;
 
@@ -44,23 +39,3 @@ raw = ctx.get("raw")
 ```
 </TabItem>
 </Tabs>
-
-## Key facts
-
-- **Serializable:** values must be JSON-serializable; the context is stored in the
-  database between task executions.
-- **Typed (Rust):** `Context<T>` is generic; the common case is
-  `Context<serde_json::Value>`.
-- **Small:** a context is for metadata and references, not for data. Write
-  large data to storage in the task and pass the reference (a path, a URI, a
-  row id) in the context.
-- **Size limits:** a context over 1 MiB is logged as a warning; a task whose
-  context is over 16 MiB fails and is not retried. Both limits are settings.
-  See [Context size limits](../../../engine/context-management/#context-size-limits).
-- **Initial + final:** you pass an initial context to `execute`; the result exposes
-  the `final_context`.
-
-## See also
-
-- [Task](../task/) · [Workflow](../workflow/) · [Runner](../runner/)
-- [Context management](../../../engine/context-management/) (design)

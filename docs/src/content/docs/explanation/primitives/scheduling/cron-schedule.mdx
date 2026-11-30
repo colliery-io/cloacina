@@ -7,19 +7,25 @@ sidebar:
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-A **Cron schedule** runs a [Workflow](../../workflows/workflow/) on a
-time-based schedule (a cron expression + timezone), with a **catch-up policy** for
-runs missed while the process was down: **skip** (one run for the missed time,
-the rest dropped) or **run-all** (each missed fire time runs, oldest first). For
-how a fire is claimed, handed off and recovered, see
-[Cron scheduling](../../../engine/cron-scheduling/).
+A **Cron schedule** runs a [Workflow](../../workflows/workflow/) on a cron
+expression in a timezone. For how a fire is claimed, handed off and recovered,
+see [Cron scheduling](../../../engine/cron-scheduling/).
 
-## Interfaces
+**Expression format:** standard 5-field cron (`minute hour day month weekday`)
+with an **optional leading seconds field** (6-field, e.g. `*/3 * * * * *` =
+every 3 seconds). Parsed by the `croner` crate with seconds-optional enabled;
+evaluated timezone-aware (`CronEvaluator` in `cloacina-workflow`). A packaged
+cron trigger is registered in the trigger's `timezone` (UTC when it names
+none).
+
+A schedule declares a catch-up policy, `skip` (the default) or `run_all`; see
+[missed fire times](../../../engine/cron-scheduling/#missed-execution-handling).
+It can also declare `max_active_runs`; see
+[a limit on active runs](../../../engine/cron-scheduling/#a-limit-on-active-runs).
 
 <Tabs>
 <TabItem label="Rust">
-Authored declaratively as a cron [Trigger](../trigger/)
-in a package:
+A cron [Trigger](../trigger/) in a package:
 
 ```rust
 #[trigger(on = "daily_report", cron = "0 9 * * *", timezone = "UTC")]
@@ -27,8 +33,9 @@ struct DailyReport;
 ```
 </TabItem>
 <TabItem label="Python">
-Managed at the **runner API** — register and manage schedules at runtime; read
-operations return dicts:
+In a package, `@cloaca.trigger(on="...", cron="...", timezone="...")`. At
+run time, the runner API registers and manages schedules; read operations
+return dicts (see [the runner API](../../../../reference/python-api/runner/)):
 
 ```python
 runner = cloaca.DefaultRunner("postgresql://…")
@@ -44,32 +51,3 @@ runner.delete_cron_schedule(schedule_id)
 ```
 </TabItem>
 </Tabs>
-
-## Key facts
-
-- **Expression format:** standard 5-field cron (`minute hour day month weekday`)
-  with an **optional leading seconds field** (6-field, e.g. `*/3 * * * * *` =
-  every 3 seconds). Parsed by the `croner` crate with seconds-optional enabled;
-  evaluated timezone-aware (`CronEvaluator` in `cloacina-workflow`).
-- **Catch-up policy:** `skip` (the default) or `run_all`. It is declared with
-  the schedule: `catchup = "run_all"` on `#[trigger]`, `catchup="run_all"` on
-  `@cloaca.trigger`, `catchup_policy` on a named instance and on
-  `register_cron_workflow`. See
-  [missed fire times](../../../engine/cron-scheduling/#missed-execution-handling).
-- **Limit on active runs:** `max_active_runs`, declared in the same places.
-  At the limit the schedule starts no new run and stays due. Not declared:
-  one for `run_all`, no limit for `skip`. See
-  [a limit on active runs](../../../engine/cron-scheduling/#a-limit-on-active-runs).
-- **Schedule dicts (Python):** `id`, `workflow_name`, `cron_expression`,
-  `timezone`, `enabled`, `catchup_policy`, `max_active_runs`, `next_run_at`,
-  `last_run_at`, `created_at`, `updated_at`.
-- **Timezone of a packaged cron trigger:** the schedule is registered in the
-  trigger's `timezone` (UTC when the trigger names none).
-- **Python packages** declare cron triggers with
-  `@cloaca.trigger(on="...", cron="...", timezone="...")`.
-  `cloacinactl package new` offers a cron scaffold for Rust only; write the
-  decorator by hand in a Python package.
-
-## See also
-
-- [Trigger](../trigger/) · [Cron scheduling (design)](../../../engine/cron-scheduling/)

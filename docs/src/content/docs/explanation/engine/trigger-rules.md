@@ -11,8 +11,7 @@ A trigger rule decides **whether** a task runs, after its dependencies decide
 - Dependencies answer "what must finish before I can run?"
 - The trigger rule answers "given what happened upstream, should I run?"
 
-This makes fallback tasks, branches on run-time data, and cleanup tasks
-possible. The syntax tables are in the [macro reference](../../../reference/macros/)
+The syntax tables are in the [macro reference](../../../reference/macros/)
 and, for Python, the [task reference](../../../reference/python-api/task/).
 
 ## The default
@@ -24,28 +23,13 @@ dependency succeeds, say so with `task_success(...)`.
 
 ## Conditions and combinators
 
-A rule is built from conditions:
-
-- **Task status**: `task_success("id")`, `task_failed("id")`,
-  `task_skipped("id")`. Each terminal state makes exactly one of the three true.
-- **Context value**: `context_value("key", operator, value)`, with `equals`,
-  `not_equals`, `greater_than`, `less_than`, `contains`, `not_contains`, `exists`
-  and `not_exists`. Numbers compare as 64-bit floats; `contains` works on strings
-  and on arrays.
-
-Combinators join them: `all(...)` (and), `any(...)` (or) and `none(...)` (none is
-true). They nest. `all` stops at the first false condition and `any` at the first
-true one. A single condition with no combinator is wrapped in `all(...)`.
-
-```rust
-trigger_rules = all(
-    task_success("fetch"),
-    any(
-        context_value("mode", equals, "fast"),
-        context_value("priority", greater_than, 5)
-    )
-)
-```
+A rule is built from task status conditions (`task_success`, `task_failed`,
+`task_skipped`; each terminal state makes exactly one of the three true) and
+`context_value` conditions, joined by `all`, `any` and `none`, which nest.
+In a `context_value` comparison, numbers compare as 64-bit floats, and
+`contains` works on strings and on arrays. `all` stops at the first false
+condition and `any` at the first true one. A single condition with no
+combinator is wrapped in `all(...)`.
 
 A task status condition names a task of the same workflow, by its short name
 (`"fetch"`) or by its full name (`tenant::package::workflow::task`). A short
@@ -64,17 +48,11 @@ On each pass, the scheduler loop takes each pending task of an execution:
 3. False: the task is marked `Skipped`, with the reason
    `Trigger rules not satisfied`.
 
-A `context_value` condition reads the context of the dependencies:
-
-- No dependencies: the first context of the execution.
-- One dependency: the saved context of that task.
-- Several dependencies: the merge of their saved contexts, in the declared
-  order of the dependencies.
-
-This is the same merge as the input context the task then gets (see
-[How contexts merge](../context-management/#how-contexts-merge)): objects and
-arrays merge deeply, and for a scalar key the dependency listed last wins. The
-rule and the task see one value.
+A `context_value` condition reads the first context of the execution when the
+task has no dependencies, and otherwise the merge of the saved contexts of its
+dependencies: the same merge as the input context the task then gets (see
+[How contexts merge](../context-management/#how-contexts-merge)). The rule and
+the task see one value.
 
 ## How a skip spreads
 
@@ -95,14 +73,10 @@ true.
 
 ## Patterns
 
-- **Fallback**: `task_failed("primary")` on a backup task. Have both write the
-  same key, so the tasks below do not care which ran.
-- **Branch**: `context_value` conditions on sibling tasks, with rules that
-  exclude each other. Check the boundary values so that one branch runs.
+- **Fallback**: `task_failed("primary")` on a backup that writes the same key.
+- **Branch**: `context_value` rules on siblings that exclude each other.
 - **Join after a branch**: `any(task_success("a"), task_success("b"))`.
-- **Alert when all paths failed**: `all(task_failed("a"), task_failed("b"))`.
-- **Cleanup that always runs**: `Always`, or
-  `any(task_success("x"), task_failed("x"), task_skipped("x"))`.
+- **Cleanup that always runs**: `Always`.
 
 A trigger rule does not replace a dependency. The dependency sets the order; the
 rule adds a condition on top of it.
@@ -120,6 +94,4 @@ Trigger rule result: All -> true (all conditions passed)
 
 ## See also
 
-- [Tutorial 04: Error handling](../../../tutorials/embed/04-error-handling/):
-  fallbacks and branches step by step.
-- [Macro reference](../../../reference/macros/): the full `trigger_rules` syntax.
+- [Tutorial 04: Error handling](../../../tutorials/embed/04-error-handling/)

@@ -7,32 +7,33 @@ sidebar:
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-A **Computation Graph** is an in-process, event-driven DAG. Unlike a
-[Workflow](../../workflows/workflow/) (where the task is the unit and state is
-persisted), a computation graph runs **as a single traversal** in memory, in
-response to an event. It is built from [Nodes](../node/) and is fired either by
-a [Reactor](../reactor/) or called from a workflow task. For why it is a
-separate model, see
+A **Computation Graph** is an in-process, event-driven DAG that runs **as one
+traversal** in memory, in response to an event. A [Reactor](../reactor/) fires
+it, or a [trigger-less](../../../engine/trigger-less-graphs/) graph is called
+from a workflow task. For why it is a separate model from a
+[Workflow](../../workflows/workflow/), see
 [Computation graph architecture](../../../engine/architecture/).
 
-## Mental model
+## Nodes
 
-- A graph is a set of **nodes** wired by a **topology** (`a -> b`).
-- **Entry nodes** read named sources from an `InputCache`; **processing nodes**
-  take their upstream node's output; the **terminal node** (no downstream) produces
-  the result.
-- It compiles to a callable function (`<name>_compiled` in Rust) that the reactor
-  invokes; the [Boundary events](../boundary/)
-  an [Accumulator](../accumulator/) emits are
-  what populate the cache.
+A node exists only inside its graph. The topology (`a -> b`) sets what each
+node receives and where its output goes.
+
+- **Entry node**: reads named sources from the input cache. In Rust it takes
+  `Option<&T>` per source (`None` until the source has data); in Python it
+  gets the owned value.
+- **Processing node**: takes its upstream node's output (`&T` in Rust, owned
+  in Python). In Python the parameter name is the upstream node's name.
+- **Terminal node**: has no downstream; its return value is the graph's result.
+
+A routing node returns a `(variant_name, value)` tuple; the variant picks the
+downstream route.
 
 ## Interfaces
 
-A two-node pricing graph triggered by a reactor:
-
 <Tabs>
 <TabItem label="Rust">
-The `#[computation_graph]` macro declares the topology and generates the compiled
+`#[computation_graph]` declares the topology and generates the compiled
 function; each `pub async fn` in the module is a node:
 
 ```rust
@@ -77,30 +78,12 @@ with cloaca.ComputationGraphBuilder(
         return formatted(ingest)
 ```
 
-`reactor=` takes a `@cloaca.reactor`-decorated **class**, and each `graph` entry
-is a **dict** (`inputs` list, plus `next` / `routes`, or empty for terminal). See
-the [topology dict schema](../../../../reference/topology-dict-schema/)
-for the full format. Python node functions receive **owned** values (the boundary
-copies them) where Rust takes references.
+`reactor=` takes a `@cloaca.reactor` class. See the
+[topology dict schema](../../../../reference/topology-dict-schema/) for the
+`graph` format.
 </TabItem>
 </Tabs>
 
-## Key facts
-
-- **Reactor-triggered or trigger-less.** A graph either subscribes to a reactor
-  (`trigger = reactor("…")`) or is [trigger-less](../../../engine/trigger-less-graphs/)
-  and called from a workflow task.
-- **Data is serialized.** Values that cross node boundaries implement
-  `Serialize`/`Deserialize`; the cache stores bytes.
-- **Compiled routing.** The topology is resolved when the graph is built (at
-  compile time in Rust, when the `with` block exits in Python); there is no graph
-  walker at run time.
-
-## Build one
-
-- **Embed it** → [Embed · Tutorials](../../../../tutorials/embed/)
-- **Ship it to a server** → [Run the Service · Tutorials](../../../../tutorials/service/)
-
 ## See also
 
-- [Node](../node/) · [Reactor](../reactor/) · [Accumulator](../accumulator/) · [Boundary event](../boundary/)
+[Reactor](../reactor/) · [Accumulator](../accumulator/)
