@@ -412,10 +412,10 @@ where
         if let Some(v) = self.data.get(crate::secret::SECRET_REFS_KEY) {
             // `T: Serialize`, so any backing value can be viewed as JSON; the map
             // is a plain `{local: secret}` object of strings.
-            if let Ok(serde_json::Value::Object(map)) = serde_json::to_value(v) {
-                if let Some(serde_json::Value::String(target)) = map.get(name) {
-                    return target.clone();
-                }
+            if let Ok(serde_json::Value::Object(map)) = serde_json::to_value(v)
+                && let Some(serde_json::Value::String(target)) = map.get(name)
+            {
+                return target.clone();
             }
         }
         name.to_string()
