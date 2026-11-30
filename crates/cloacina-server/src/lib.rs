@@ -1021,6 +1021,14 @@ pub async fn run(
          agents that were alive."
     );
     metrics::describe_counter!(
+        "cloacina_fleet_agent_sockets_closed_total",
+        "Agent delivery sockets that this replica's heartbeat sweeper closed \
+         because the agent had no roster row (CLOACINA-T-1245). The counter \
+         of cloacina_fleet_agent_sockets_unregistered: a scrape between two \
+         ticks still sees each close. Growth after a database outage means \
+         the sweep evicted agents that were alive."
+    );
+    metrics::describe_counter!(
         "cloacina_reactor_persist_failures_total",
         "Total `persist_reactor_state` failures, broken down by branch. \
          `kind` ∈ `cache_serialize`, `dirty_serialize`, `seq_serialize`, \
