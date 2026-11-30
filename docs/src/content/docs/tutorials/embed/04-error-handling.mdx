@@ -26,7 +26,6 @@ Add `chrono = "0.4"` to your dependencies for the timestamp.
 use cloacina::{task, workflow, Context, TaskError};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-// Attempt counter shared across retries of `flaky`.
 static ATTEMPTS: AtomicU32 = AtomicU32::new(0);
 
 #[workflow(name = "retry_demo", description = "A task that retries")]
@@ -41,7 +40,6 @@ pub mod retry_demo {
     pub async fn flaky(_ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
         let attempt = ATTEMPTS.fetch_add(1, Ordering::SeqCst) + 1;
         if attempt < 3 {
-            // Fail the first two attempts; the runner retries per the policy.
             return Err(TaskError::ExecutionFailed {
                 message: format!("transient failure (attempt {attempt})"),
                 task_id: "flaky".to_string(),
@@ -58,12 +56,9 @@ pub mod retry_demo {
 ```python
 import cloaca
 
-# Attempt counter shared across retries of `flaky`.
 _attempts = {"flaky": 0}
 
 with cloaca.WorkflowBuilder("retry_demo") as builder:
-    builder.description("A task that retries")
-
     @cloaca.task(
         retry_attempts=3,
         retry_backoff="exponential",
@@ -73,7 +68,6 @@ with cloaca.WorkflowBuilder("retry_demo") as builder:
         _attempts["flaky"] += 1
         attempt = _attempts["flaky"]
         if attempt < 3:
-            # Fail the first two attempts; the runner retries per the policy.
             raise RuntimeError(f"transient failure (attempt {attempt})")
         print(f"flaky succeeded on attempt {attempt}")
         return context
@@ -97,23 +91,11 @@ Jitter adds a small random time to each delay, so the values change on each run.
 
 ## Retry settings
 
-- `retry_attempts` is the maximum number of attempts, including the first. The default is 3.
-- `retry_backoff` is `fixed`, `linear` or `exponential`. The default is `exponential`.
-- `retry_delay_ms` is the first delay. The default is 1000.
-- `retry_condition` is `all` by default: the task retries on all errors. Set
-  `retry_condition = "transient"` to retry only temporary failures, for example timeouts and connection errors.
+`retry_attempts` is the maximum number of attempts, including the first. The default is 3.
+By default, the task retries on all errors. To retry only some errors, set `retry_condition`
+(see [Conditional Retries](../../../how-to/embed/conditional-retries/)). The other retry
+attributes and their defaults are in the [macro reference](../../../reference/macros/).
 
 Execution is **at-least-once**, so a task can run more than one time. Make each task idempotent.
 
-## What you learned
-
-You can define tasks, pass data, make a DAG and recover from failures in your own process.
-The next tutorials use these skills.
-
-## Next
-
-- **[05 — Cron scheduling](../05-cron-scheduling/)**: run a workflow on a schedule.
-- Retry patterns: [Conditional Retries](../../../how-to/embed/conditional-retries/)
-
-Tutorials 05–09 teach scheduling, multi-tenancy, triggers, deferral and the registry.
-Tutorials 10–13 teach computation graphs. The [tutorials index](../) lists all the tutorials.
+Next: **[05 — Cron scheduling](../05-cron-scheduling/)**: run a workflow on a schedule.

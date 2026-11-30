@@ -7,9 +7,7 @@ sidebar:
 
 A [secret](../../../explanation/service/secrets/) is an encrypted set of named
 fields. A workflow refers to a secret **by name** and does not carry its value.
-This guide shows how to declare the secrets of a workflow, read them in a task,
-and bind a stored secret to an instance or an execution. To create, rotate or
-delete the secrets, see [Manage Secrets](../../service/manage-secrets/).
+To create, rotate or delete the secrets, see [Manage Secrets](../../service/manage-secrets/).
 
 ## Declare required secrets
 
@@ -45,10 +43,8 @@ def call_api(context):
     ...
 ```
 
-The compiler reads the decorator from the source when it builds the package.
-It writes the same encrypted manifest slots as the Rust form. At run time, the
-decorator does nothing and gives back the function. Thus an import of the
-package does not fail because of it.
+The compiler reads the decorator from the source and writes the same manifest
+slots as the Rust form. At run time, the decorator does nothing.
 
 ## Read a secret from a task
 
@@ -126,9 +122,8 @@ binds values to the declared params of a workflow. To bind a **secret**, put a
 ```
 
 `region` is a plain param. `dst_credentials` is a reference to the secret
-`s3_prod`. When the trigger fires, the runtime does not put the reference in
-the plain param map. It puts it in a separate alias map, which holds names only.
-The task then reads the secret by its declared binding name:
+`s3_prod`. When the trigger fires, the runtime puts the reference in a separate
+alias map, which holds names only. The task reads the secret by its binding name:
 
 ```rust
 // Reads the secret `s3_prod` through the local binding `dst_credentials`.
@@ -169,11 +164,3 @@ A binding names a secret and does not hold its value. Thus, when you rotate
 `s3_prod`, the next fire uses the new value. The instance and the workflow do
 not change.
 
-## See also
-
-- [Secrets](../../../explanation/service/secrets/): the security model, with
-  encryption at rest, the no-leak guarantee and fleet delivery.
-- [Manage Secrets](../../service/manage-secrets/): create, rotate, list and
-  delete secrets.
-- [Workflow Instances](../../../explanation/primitives/scheduling/workflow-instances/):
-  the instance model that `$secret` references work with.
