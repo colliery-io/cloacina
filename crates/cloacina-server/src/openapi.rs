@@ -90,6 +90,67 @@ impl Modify for SecurityAddon {
     }
 }
 
+/// Whether the operation takes a JSON request body.
+fn has_json_body(operation: &utoipa::openapi::path::Operation) -> bool {
+    matches!(
+        operation.request_body.as_ref(),
+        Some(utoipa::openapi::RefOr::T(body)) if body.content.contains_key("application/json")
+    )
+}
+
+/// Adds the answers to a JSON body that the server cannot read
+/// (CLOACINA-T-1240) to each operation with a JSON request body: `400
+/// invalid_request` when the operation lists no 400, and `413
+/// body_too_large`. Both in the `ErrorBody` envelope.
+struct BodyErrorAddon;
+
+impl Modify for BodyErrorAddon {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::{ContentBuilder, Ref, ResponseBuilder};
+        let answer = |description: &str| {
+            ResponseBuilder::new()
+                .description(description)
+                .content(
+                    "application/json",
+                    ContentBuilder::new()
+                        .schema(Some(Ref::from_schema_name("ErrorBody")))
+                        .build(),
+                )
+                .build()
+        };
+        for item in openapi.paths.paths.values_mut() {
+            let operations = [
+                item.get.as_mut(),
+                item.put.as_mut(),
+                item.post.as_mut(),
+                item.delete.as_mut(),
+                item.patch.as_mut(),
+            ];
+            for operation in operations.into_iter().flatten() {
+                if !has_json_body(operation) {
+                    continue;
+                }
+                let responses = &mut operation.responses.responses;
+                responses.entry("400".to_string()).or_insert_with(|| {
+                    answer(
+                        "The body is not JSON of the route: bad JSON, a value of the \
+                         wrong type, a missing field or no JSON content type \
+                         (`invalid_request`)",
+                    )
+                    .into()
+                });
+                responses.entry("413".to_string()).or_insert_with(|| {
+                    answer(
+                        "The body is larger than the request body limit of the server \
+                         (`body_too_large`)",
+                    )
+                    .into()
+                });
+            }
+        }
+    }
+}
+
 #[derive(OpenApi)]
 #[openapi(
     info(
@@ -293,7 +354,7 @@ impl Modify for SecurityAddon {
         ListResponse<GraphStatus>,
         ListResponse<ReactorStatus>,
     )),
-    modifiers(&SecurityAddon),
+    modifiers(&SecurityAddon, &BodyErrorAddon),
     tags(
         (name = "operational", description = "Liveness/readiness (no auth)"),
         (name = "keys", description = "API key management"),
@@ -329,6 +390,29 @@ mod tests {
         assert!(json.contains("\"openapi\""));
         assert!(json.contains("/v1/tenants/{tenant_id}/executions"));
         assert!(json.contains("api_key"));
+    }
+
+    /// CLOACINA-T-1240: each operation with a JSON body lists 400 and 413.
+    #[test]
+    fn each_json_body_operation_lists_the_body_errors() {
+        let doc = ApiDoc::openapi();
+        let mut seen = 0;
+        for (path, item) in &doc.paths.paths {
+            let operations = [&item.get, &item.put, &item.post, &item.delete, &item.patch];
+            for operation in operations.into_iter().flatten() {
+                if !has_json_body(operation) {
+                    continue;
+                }
+                seen += 1;
+                for status in ["400", "413"] {
+                    assert!(
+                        operation.responses.responses.contains_key(status),
+                        "{path} has no {status}"
+                    );
+                }
+            }
+        }
+        assert!(seen > 10, "only {seen} operations with a JSON body");
     }
 
     #[test]

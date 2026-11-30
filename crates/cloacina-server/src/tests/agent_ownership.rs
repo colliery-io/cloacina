@@ -25,6 +25,7 @@ use crate::routes::agent::{
 };
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::delivery_ws::{AckOutcome, apply_client_ack, require_recipient};
+use crate::routes::json_body::ApiJson;
 use axum::Extension;
 use axum::Json;
 use axum::extract::State;
@@ -83,7 +84,7 @@ async fn register(
     register_agent(
         State(state.clone()),
         Extension(key.clone()),
-        Json(register_body(agent_id)),
+        ApiJson(register_body(agent_id)),
     )
     .await
     .map(|Json(resp)| resp.agent_id)
@@ -98,7 +99,7 @@ async fn heartbeat(state: &AppState, key: &AuthenticatedKey, agent_id: &str) -> 
         "available_capacity": 2,
     }))
     .expect("a heartbeat request");
-    match heartbeat_agent(State(state.clone()), Extension(key.clone()), Json(body)).await {
+    match heartbeat_agent(State(state.clone()), Extension(key.clone()), ApiJson(body)).await {
         Ok(_) => StatusCode::OK,
         Err(e) => e.into_response().status(),
     }
@@ -113,7 +114,7 @@ async fn top_up(state: &AppState, key: &AuthenticatedKey, agent_id: &str) -> Sta
             public_key_b64: "AAAA".to_string(),
         }],
     };
-    match replenish_keys(State(state.clone()), Extension(key.clone()), Json(body)).await {
+    match replenish_keys(State(state.clone()), Extension(key.clone()), ApiJson(body)).await {
         Ok(_) => StatusCode::OK,
         Err(e) => e.into_response().status(),
     }
@@ -138,7 +139,7 @@ async fn report(
         },
         output: None,
     };
-    match report_result(State(state.clone()), Extension(key.clone()), Json(body)).await {
+    match report_result(State(state.clone()), Extension(key.clone()), ApiJson(body)).await {
         Ok(_) => StatusCode::OK,
         Err(e) => e.into_response().status(),
     }
@@ -216,7 +217,7 @@ async fn register_as(
     let mut body = register_body(None);
     body.agent_version = agent_version.map(str::to_string);
     body.plugin_interface_version = plugin_interface_version;
-    match register_agent(State(state.clone()), Extension(key.clone()), Json(body)).await {
+    match register_agent(State(state.clone()), Extension(key.clone()), ApiJson(body)).await {
         Ok(Json(resp)) => Ok(resp.agent_id),
         Err(e) => {
             let response = e.into_response();
@@ -846,7 +847,7 @@ async fn cannot_decode(
         error: "deserialize WorkPacket JSON".to_string(),
         agent_version: None,
     };
-    match report_undecodable(State(state.clone()), Extension(key.clone()), Json(body)).await {
+    match report_undecodable(State(state.clone()), Extension(key.clone()), ApiJson(body)).await {
         Ok(_) => StatusCode::OK,
         Err(e) => e.into_response().status(),
     }

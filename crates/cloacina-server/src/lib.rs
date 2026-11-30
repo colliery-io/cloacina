@@ -3394,6 +3394,8 @@ mod tests {
     /// The one-time key pool is shared by the server replicas
     /// (CLOACINA-T-1172).
     mod fleet_key_pool;
+    /// A body the server cannot read gets the envelope (CLOACINA-T-1240).
+    mod json_body_routes;
     /// The package delete in each build state (CLOACINA-T-1122).
     mod package_delete;
     /// Who set a priority, and the limit that holds it (CLOACINA-T-1123).
@@ -4155,7 +4157,7 @@ mod tests {
         let posted = crate::routes::agent::report_result(
             axum::extract::State(replica_b.clone()),
             axum::Extension(auth.clone()),
-            axum::Json(report.clone()),
+            crate::routes::json_body::ApiJson(report.clone()),
         )
         .await;
         assert!(
@@ -4190,7 +4192,7 @@ mod tests {
         let again = crate::routes::agent::report_result(
             axum::extract::State(replica_b.clone()),
             axum::Extension(auth),
-            axum::Json(report),
+            crate::routes::json_body::ApiJson(report),
         )
         .await;
         assert!(again.is_ok());
@@ -7710,12 +7712,12 @@ mod tests {
 
     #[tokio::test]
     #[serial]
-    async fn test_create_tenant_missing_fields_returns_422() {
+    async fn test_create_tenant_missing_fields_returns_400() {
         let state = test_state().await;
         let token = create_test_api_key(&state).await;
         let app = build_router(state);
 
-        // Missing required schema_name and username
+        // Missing required name: 400 in the envelope (CLOACINA-T-1240).
         let req = axum::http::Request::builder()
             .method("POST")
             .uri("/v1/tenants")
@@ -7723,8 +7725,9 @@ mod tests {
             .header("Content-Type", "application/json")
             .body(Body::from(r#"{}"#))
             .unwrap();
-        let (status, _) = send_request(app, req).await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let (status, body) = send_request(app, req).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], "invalid_request");
     }
 
     // ── Workflows ────────────────────────────────────────────────────

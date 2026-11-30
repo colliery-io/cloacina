@@ -53,6 +53,7 @@ use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::executions::validate_declared_params;
 use crate::routes::instances::wake_cron_scheduler;
+use crate::routes::json_body::ApiJson;
 
 const DEFAULT_BACKFILLS_LIMIT: i64 = 100;
 const MAX_BACKFILLS_LIMIT: i64 = 1000;
@@ -337,7 +338,7 @@ pub async fn create_backfill(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
     Path((tenant_id, name)): Path<(String, String)>,
-    Json(body): Json<CreateBackfillRequest>,
+    ApiJson(body): ApiJson<CreateBackfillRequest>,
 ) -> Response {
     match create_backfill_inner(&state, &auth, &tenant_id, &name, body).await {
         Ok(summary) => Json(summary).into_response(),
@@ -651,7 +652,7 @@ pub async fn retry_backfill(
     State(state): State<AppState>,
     Extension(_auth): Extension<AuthenticatedKey>,
     Path((tenant_id, name, id)): Path<(String, String, String)>,
-    Json(body): Json<RetryBackfillRequest>,
+    ApiJson(body): ApiJson<RetryBackfillRequest>,
 ) -> Response {
     let result = async {
         let (dal, tenant_db) = tenant_dal(&state, &tenant_id).await?;

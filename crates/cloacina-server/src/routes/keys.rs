@@ -46,6 +46,10 @@ fn key_request(
 ) -> Result<CreateKeyRequest, ApiError> {
     match body {
         Ok(Json(body)) => Ok(body),
+        // CLOACINA-T-1240: a body over the limit gets `413 body_too_large`.
+        Err(rejection) if rejection.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE => {
+            Err(crate::routes::json_body::body_error(&rejection))
+        }
         Err(rejection) => Err(ApiError::bad_request(
             "invalid_request",
             format!(
@@ -591,6 +595,10 @@ pub async fn update_tenant_key(
 ) -> impl IntoResponse {
     let body = match body {
         Ok(Json(body)) => body,
+        // CLOACINA-T-1240: a body over the limit gets `413 body_too_large`.
+        Err(rejection) if rejection.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE => {
+            return crate::routes::json_body::body_error(&rejection).into_response();
+        }
         Err(rejection) => {
             return ApiError::bad_request(
                 "invalid_request",

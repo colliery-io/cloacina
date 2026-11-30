@@ -40,6 +40,7 @@ use crate::AppState;
 use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
+use crate::routes::json_body::ApiJson;
 
 /// Set (or replace) a tenant's agent-capacity exception. God-only.
 #[derive(Debug, Deserialize, ToSchema)]
@@ -99,7 +100,7 @@ pub async fn set_tenant_limit(
     State(state): State<AppState>,
     Extension(_auth): Extension<AuthenticatedKey>,
     Path(tenant_id): Path<String>,
-    Json(body): Json<SetAgentLimitRequest>,
+    ApiJson(body): ApiJson<SetAgentLimitRequest>,
 ) -> impl IntoResponse {
     let dal = cloacina::dal::DAL::new(state.database.clone());
     if let Err(e) = dal

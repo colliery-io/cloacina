@@ -338,6 +338,16 @@
               }
             }
           },
+          "413": {
+            "description": "The body is larger than the request body limit of the server (`body_too_large`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -471,8 +481,28 @@
               }
             }
           },
+          "400": {
+            "description": "The body is not JSON of the route: bad JSON, a value of the wrong type, a missing field or no JSON content type (`invalid_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Invalid username or password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than the request body limit of the server (`body_too_large`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -840,6 +870,16 @@
                 }
               }
             }
+          },
+          "413": {
+            "description": "The body is larger than the request body limit of the server (`body_too_large`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1107,6 +1147,16 @@
           },
           "404": {
             "description": "Reactor not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than the request body limit of the server (`body_too_large`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1453,6 +1503,16 @@
               }
             }
           },
+          "413": {
+            "description": "The body is larger than the request body limit of the server (`body_too_large`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -1683,6 +1743,16 @@
               }
             }
           },
+          "413": {
+            "description": "The body is larger than the request body limit of the server (`body_too_large`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -1847,6 +1917,16 @@
           },
           "404": {
             "description": "Account not found in this tenant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than the request body limit of the server (`body_too_large`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2711,6 +2791,16 @@
               }
             }
           },
+          "413": {
+            "description": "The body is larger than the request body limit of the server (`body_too_large`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -2893,6 +2983,16 @@
           },
           "404": {
             "description": "Key not found in this tenant, or revoked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than the request body limit of the server (`body_too_large`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3138,6 +3238,16 @@
               }
             }
           },
+          "413": {
+            "description": "The body is larger than the request body limit of the server (`body_too_large`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -3348,6 +3458,16 @@
               }
             }
           },
+          "400": {
+            "description": "The body is not JSON of the route: bad JSON, a value of the wrong type, a missing field or no JSON content type (`invalid_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Missing or invalid API key",
             "content": {
@@ -3370,6 +3490,16 @@
           },
           "409": {
             "description": "A secret of that name already exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than the request body limit of the server (`body_too_large`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3528,6 +3658,16 @@
               }
             }
           },
+          "400": {
+            "description": "The body is not JSON of the route: bad JSON, a value of the wrong type, a missing field or no JSON content type (`invalid_request`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Missing or invalid API key",
             "content": {
@@ -3550,6 +3690,16 @@
           },
           "404": {
             "description": "Secret not found in this tenant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than the request body limit of the server (`body_too_large`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3903,6 +4053,16 @@
           },
           "404": {
             "description": "The trigger drives no workflow: no `on = ..` schedule and no subscriber",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than the request body limit of the server (`body_too_large`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4274,6 +4434,16 @@
           },
           "409": {
             "description": "The tenant already has this key, live or revoked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than the request body limit of the server (`body_too_large`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4796,6 +4966,16 @@
               }
             }
           },
+          "413": {
+            "description": "The body is larger than the request body limit of the server (`body_too_large`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -5133,6 +5313,16 @@
               }
             }
           },
+          "413": {
+            "description": "The body is larger than the request body limit of the server (`body_too_large`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -5232,6 +5422,16 @@
           },
           "404": {
             "description": "Workflow not registered for this tenant (I-0138 cross-tenant gate; `public` is exempt)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than the request body limit of the server (`body_too_large`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5442,6 +5642,16 @@
           },
           "409": {
             "description": "Instance name already exists for this workflow",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than the request body limit of the server (`body_too_large`)",
             "content": {
               "application/json": {
                 "schema": {
