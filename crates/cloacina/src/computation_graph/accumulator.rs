@@ -134,6 +134,13 @@ pub trait Accumulator: Send + 'static {
     async fn init(&mut self, _ctx: &AccumulatorContext) -> Result<(), AccumulatorError> {
         Ok(())
     }
+
+    /// Called after each processed event (CLOACINA-T-1228). Use to save the
+    /// accumulator's own state, for example with `ctx.checkpoint`, so that
+    /// `init` can load it after a restart. The default saves nothing.
+    async fn save_state(&mut self, _ctx: &AccumulatorContext) -> Result<(), AccumulatorError> {
+        Ok(())
+    }
 }
 
 /// An event source actively pulls events from an external source and pushes
@@ -608,6 +615,10 @@ async fn accumulator_runtime_inner<A: Accumulator, S: EventSource>(
                     } else {
                         persist_boundary(&ctx, &boundary).await;
                     }
+                }
+                if let Err(e) = acc.save_state(&ctx).await {
+                    tracing::warn!(name = %ctx.name, "accumulator state save failed: {}", e);
+                    record_accumulator_persist_failure(&ctx, "checkpoint");
                 }
                 record_accumulator_event(&ctx, kind, emit_started);
             }

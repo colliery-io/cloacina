@@ -668,7 +668,7 @@ Arguments:
 | `type` | yes | The backend type, for example `"kafka"`. |
 | `topic` | yes | The stream topic. |
 | `group` | no | The consumer group. The default is `{fn_name}_group`. |
-| `state` | no | A state type. With `state = T`, the function takes `(event, &mut T)`, and `new(initial_state)` makes the struct. |
+| `state` | no | A state type, with `Serialize` and `Deserialize`. With `state = T`, the function takes `(event, &mut T)`, and `new(initial_state)` makes the struct. The state is saved to the accumulator's checkpoint after each event and loaded at start. |
 
 The generated `process()` reads each event as JSON. It drops each event that does not parse.
 

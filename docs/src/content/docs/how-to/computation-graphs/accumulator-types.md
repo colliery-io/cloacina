@@ -173,6 +173,8 @@ The macro generates `AccumulateSalesAccumulator` with `new(initial_state: Runnin
 let acc = AccumulateSalesAccumulator::new(RunningTotal::default());
 ```
 
+The state type must implement `Serialize` and `Deserialize`. When the accumulator has a checkpoint (the graph scheduler has a DAL), the state is saved after each event and loaded when the accumulator starts, so it survives a restart. With no saved state, the accumulator starts from the state given to `new`.
+
 Use a stateful accumulator when you must keep memory across events, for example a window, a total or a deduplication table.
 
 ---

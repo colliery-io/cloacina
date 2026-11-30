@@ -26,6 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `@cloaca.task`. The macro now starts from `RetryPolicy::default()` for each
   retry attribute a task does not set. Set `retry_max_delay_ms = 30000` to
   keep the old cap.
+- **`#[stream_accumulator(state = T)]` saves its state** (CLOACINA-T-1228).
+  The state is saved to the accumulator's checkpoint after each event and
+  loaded when the accumulator starts, so `T` must implement `Serialize` and
+  `Deserialize`. The `Accumulator` trait has a new method `save_state`, with a
+  default that does nothing; the runtime calls it after each event. The
+  macro's `type = "..."` argument also parses now (a keyword key was refused).
 - **`TaskState` has a new variant `Cancelled`** (CLOACINA-T-1166).
   `TaskState::Cancelled { cancel_time }` is a terminal state, like `Completed`
   and `Failed`, with `is_cancelled()`. The embedded `WorkflowExecutionResult`

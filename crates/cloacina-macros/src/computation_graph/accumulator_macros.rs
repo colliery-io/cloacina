@@ -83,7 +83,9 @@ impl Parse for StreamAccumulatorArgs {
         let mut state_type = None;
 
         while !input.is_empty() {
-            let key: Ident = input.parse()?;
+            // `parse_any`: the first key, `type`, is a keyword, which a plain
+            // `Ident` parse refuses (CLOACINA-T-1228).
+            let key: Ident = syn::ext::IdentExt::parse_any(input)?;
             input.parse::<Token![=]>()?;
 
             match key.to_string().as_str() {
@@ -251,6 +253,37 @@ pub fn stream_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Re
                 fn process(&mut self, event: Vec<u8>) -> Option<Self::Output> {
                     let parsed: #event_type = cloacina::serde_json::from_slice(&event).ok()?;
                     Some(#fn_name(parsed, &mut self.state))
+                }
+
+                // CLOACINA-T-1228: the state is loaded from the accumulator's
+                // checkpoint at start (the initial state stays when none is
+                // saved) and saved after each event.
+                async fn init(
+                    &mut self,
+                    ctx: &cloacina::computation_graph::AccumulatorContext,
+                ) -> Result<(), cloacina::computation_graph::AccumulatorError> {
+                    if let Some(handle) = &ctx.checkpoint {
+                        match handle.load::<#state_type>().await {
+                            Ok(Some(saved)) => self.state = saved,
+                            Ok(None) => {}
+                            Err(e) => cloacina::tracing::warn!(
+                                name = %ctx.name,
+                                "stream accumulator state could not be loaded; starting from the initial state: {}",
+                                e
+                            ),
+                        }
+                    }
+                    Ok(())
+                }
+
+                async fn save_state(
+                    &mut self,
+                    ctx: &cloacina::computation_graph::AccumulatorContext,
+                ) -> Result<(), cloacina::computation_graph::AccumulatorError> {
+                    match &ctx.checkpoint {
+                        Some(handle) => handle.save(&self.state).await,
+                        None => Ok(()),
+                    }
                 }
             }
 
