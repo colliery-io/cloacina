@@ -61,7 +61,7 @@ Another argument is a compile error.
 
 The macro checks the names in the `criteria` list, but the registration does not keep the list. The reactor applies the mode to all its `accumulators`.
 
-The macro adds the constructor reference only in an embedded build. In a packaged build (`feature = "packaged"`), the registration has no constructor reference, and the reactor uses `criteria`.
+A reactor constructor works only in an embedded build. In a packaged build (`feature = "packaged"`), `from` and `constructor` are a compile error: the host does not load a reactor constructor of a package. A packaged reactor fires on its `criteria`.
 
 ### Emitted Code
 

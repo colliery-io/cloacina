@@ -518,6 +518,11 @@ A workflow task can run a trigger-less computation graph with the
 - the rules for node functions
 - the runtime types
 
+`#[reactor(from = "...", constructor = "...")]` names a WASM reactor
+constructor. It works only in an embedded build. In a packaged build, `from`
+and `constructor` are a compile error; a packaged reactor fires on its
+`criteria`.
+
 ## Code Fingerprinting
 
 Each `#[task]` function has a code fingerprint. The fingerprint is a 16-character hexadecimal hash that the macro calculates at compile time. It shows when the code of a task changes.
