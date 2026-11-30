@@ -24,6 +24,10 @@ use pyo3::prelude::*;
 pub struct PyWorkflowBuilder {
     inner: cloacina::WorkflowBuilder,
     context: PyWorkflowContext,
+    /// The tasks given to `add_task`, in order. When the `with` block calls
+    /// `add_task`, these are the tasks of the workflow it registers
+    /// (CLOACINA-T-1215).
+    added: Vec<cloacina::TaskNamespace>,
 }
 
 #[pymethods]
@@ -49,6 +53,7 @@ impl PyWorkflowBuilder {
         PyWorkflowBuilder {
             inner: workflow_builder,
             context,
+            added: Vec::new(),
         }
     }
 
@@ -95,6 +100,7 @@ impl PyWorkflowBuilder {
                     .clone()
                     .add_task(task_instance)
                     .map_err(|e| PyValueError::new_err(format!("Failed to add task: {}", e)))?;
+                self.added.push(task_namespace);
 
                 Ok(())
             }
@@ -128,6 +134,7 @@ impl PyWorkflowBuilder {
                                 self.inner.clone().add_task(task_instance).map_err(|e| {
                                     PyValueError::new_err(format!("Failed to add task: {}", e))
                                 })?;
+                            self.added.push(task_namespace);
 
                             Ok(())
                         }
@@ -168,15 +175,23 @@ impl PyWorkflowBuilder {
         slf
     }
 
-    /// Context manager exit - clean up context and build workflow
+    /// Context manager exit - clean up context and build workflow.
+    ///
+    /// When the block raised, nothing is registered and the exception goes
+    /// on (CLOACINA-T-1215). When the block called `add_task`, the workflow
+    /// has those tasks only; otherwise it has every task of the namespace.
     pub fn __exit__(
         &mut self,
         _py: Python,
-        _exc_type: Option<&Bound<PyAny>>,
+        exc_type: Option<&Bound<PyAny>>,
         _exc_value: Option<&Bound<PyAny>>,
         _traceback: Option<&Bound<PyAny>>,
     ) -> PyResult<bool> {
         pop_workflow_context();
+
+        if exc_type.is_some_and(|t| !t.is_none()) {
+            return Ok(false);
+        }
 
         let (tenant_id, package_name, workflow_id) = self.context.as_components();
 
@@ -199,16 +214,23 @@ impl PyWorkflowBuilder {
         let rt = crate::runtime_scope::current_runtime().ok_or_else(|| {
             PyValueError::new_err("WorkflowBuilder.__exit__ called outside a Runtime scope")
         })?;
-        for namespace in rt.task_namespaces() {
-            if namespace.tenant_id == tenant_id
-                && namespace.package_name == package_name
-                && namespace.workflow_id == workflow_id
-            {
-                if let Some(task_instance) = rt.get_task(&namespace) {
-                    workflow
-                        .add_task(task_instance)
-                        .map_err(|e| PyValueError::new_err(format!("Failed to add task: {}", e)))?;
-                }
+        let namespaces: Vec<cloacina::TaskNamespace> = if self.added.is_empty() {
+            rt.task_namespaces()
+                .into_iter()
+                .filter(|namespace| {
+                    namespace.tenant_id == tenant_id
+                        && namespace.package_name == package_name
+                        && namespace.workflow_id == workflow_id
+                })
+                .collect()
+        } else {
+            self.added.clone()
+        };
+        for namespace in namespaces {
+            if let Some(task_instance) = rt.get_task(&namespace) {
+                workflow
+                    .add_task(task_instance)
+                    .map_err(|e| PyValueError::new_err(format!("Failed to add task: {}", e)))?;
             }
         }
 
@@ -447,6 +469,106 @@ mod tests {
             };
             assert_eq!(priority_of("urgent"), Some(0));
             assert_eq!(priority_of("plain"), None);
+        });
+    }
+
+    /// Registers a task with no dependencies in the current workflow context.
+    fn declare_task(py: Python, id: &str) {
+        let decorator = crate::task::task(
+            py,
+            Some(id.to_string()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        let func = py
+            .eval(pyo3::ffi::c_str!("lambda ctx: ctx"), None, None)
+            .unwrap();
+        decorator.__call__(py, func.into()).unwrap();
+    }
+
+    /// CLOACINA-T-1215: a `with` block that raises registers no workflow, and
+    /// the exception goes on.
+    #[test]
+    fn test_block_that_raises_registers_no_workflow() {
+        Python::initialize();
+        Python::attach(|py| {
+            let rt = std::sync::Arc::new(cloacina::Runtime::empty());
+            let _scope = crate::runtime_scope::ScopedRuntime::new(rt.clone())
+                .expect("ScopedRuntime install");
+            let builder =
+                Py::new(py, PyWorkflowBuilder::new("raise_wf", None, None, None)).unwrap();
+            let bound = builder.bind(py);
+            bound.call_method0("__enter__").unwrap();
+            declare_task(py, "only_task");
+            let exc_type = py.get_type::<PyValueError>();
+            let exc = exc_type.call1(("boom",)).unwrap();
+            let suppressed: bool = bound
+                .call_method1("__exit__", (exc_type, exc, py.None()))
+                .unwrap()
+                .extract()
+                .unwrap();
+            assert!(!suppressed, "the exception must go on");
+            assert!(
+                rt.get_workflow("raise_wf").is_none(),
+                "a block that raised must register no workflow"
+            );
+        });
+    }
+
+    /// CLOACINA-T-1215: in a `with` block, `add_task` sets the task set.
+    #[test]
+    fn test_block_add_task_sets_the_task_set() {
+        Python::initialize();
+        Python::attach(|py| {
+            let rt = std::sync::Arc::new(cloacina::Runtime::empty());
+            let _scope = crate::runtime_scope::ScopedRuntime::new(rt.clone())
+                .expect("ScopedRuntime install");
+
+            let builder = Py::new(py, PyWorkflowBuilder::new("pick_wf", None, None, None)).unwrap();
+            let bound = builder.bind(py);
+            bound.call_method0("__enter__").unwrap();
+            declare_task(py, "kept");
+            declare_task(py, "left_out");
+            bound.call_method1("add_task", ("kept",)).unwrap();
+            bound
+                .call_method1("__exit__", (py.None(), py.None(), py.None()))
+                .unwrap();
+            let workflow = rt.get_workflow("pick_wf").expect("registered");
+            let ids: Vec<String> = workflow
+                .get_task_ids()
+                .into_iter()
+                .map(|ns| ns.task_id.clone())
+                .collect();
+            assert_eq!(ids, vec!["kept".to_string()]);
+
+            // With no `add_task`, the block takes every task of its namespace.
+            let builder = Py::new(py, PyWorkflowBuilder::new("all_wf", None, None, None)).unwrap();
+            let bound = builder.bind(py);
+            bound.call_method0("__enter__").unwrap();
+            declare_task(py, "one");
+            declare_task(py, "two");
+            bound
+                .call_method1("__exit__", (py.None(), py.None(), py.None()))
+                .unwrap();
+            let workflow = rt.get_workflow("all_wf").expect("registered");
+            assert_eq!(workflow.get_task_ids().len(), 2);
         });
     }
 
