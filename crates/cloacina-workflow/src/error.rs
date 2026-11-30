@@ -113,12 +113,105 @@ pub enum TaskError {
     TriggerRuleFailed { task_id: String },
 }
 
+/// The task id of a task error made where the task is not known: the
+/// conversion `From<ContextError> for TaskError` that `?` uses in task code.
+/// [`TaskError::with_task_id`] replaces it (CLOACINA-T-1261).
+pub const UNKNOWN_TASK_ID: &str = "unknown";
+
 impl From<ContextError> for TaskError {
     fn from(error: ContextError) -> Self {
         TaskError::ContextError {
-            task_id: "unknown".to_string(),
+            task_id: UNKNOWN_TASK_ID.to_string(),
             error,
         }
+    }
+}
+
+impl TaskError {
+    /// This error with `task_id` in place of [`UNKNOWN_TASK_ID`]. A task id
+    /// already set stays. The `#[task]` macro and the executors call it where
+    /// they receive the error of a task, so a context error that task code
+    /// turns into a task error with `?` names its task (CLOACINA-T-1261).
+    pub fn with_task_id(mut self, task_id: &str) -> Self {
+        let id = match &mut self {
+            TaskError::ExecutionFailed { task_id, .. }
+            | TaskError::DependencyNotSatisfied { task_id, .. }
+            | TaskError::Timeout { task_id, .. }
+            | TaskError::ContextError { task_id, .. }
+            | TaskError::Unknown { task_id, .. }
+            | TaskError::ReadinessCheckFailed { task_id }
+            | TaskError::TriggerRuleFailed { task_id } => Some(task_id),
+            TaskError::ValidationFailed { .. } => None,
+        };
+        if let Some(id) = id
+            && id == UNKNOWN_TASK_ID
+        {
+            *id = task_id.to_string();
+        }
+        self
+    }
+}
+
+/// Fills the task id of a task body's error in the code the `#[task]` macro
+/// generates (CLOACINA-T-1261). A body may return any error type: for a
+/// [`TaskError`] the method of [`FillTaskId`] applies, for any other type the
+/// one of [`FillNoTaskId`], which does nothing. Method lookup picks the first
+/// at the call `(&mut TaskIdFill(&mut error)).fill_task_id(id)`.
+#[doc(hidden)]
+pub struct TaskIdFill<'a, E>(pub &'a mut E);
+
+#[doc(hidden)]
+pub trait FillTaskId {
+    fn fill_task_id(&mut self, task_id: &str);
+}
+
+impl FillTaskId for TaskIdFill<'_, TaskError> {
+    fn fill_task_id(&mut self, task_id: &str) {
+        let error = std::mem::replace(
+            self.0,
+            TaskError::ValidationFailed {
+                message: String::new(),
+            },
+        );
+        *self.0 = error.with_task_id(task_id);
+    }
+}
+
+#[doc(hidden)]
+pub trait FillNoTaskId {
+    fn fill_task_id(&mut self, _task_id: &str) {}
+}
+
+impl<E> FillNoTaskId for &mut TaskIdFill<'_, E> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_task_id_replaces_only_the_unknown_task_id() {
+        let err: TaskError = ContextError::KeyNotFound("k".into()).into();
+        let TaskError::ContextError { task_id, .. } = err.with_task_id("load") else {
+            panic!("a context error stays one");
+        };
+        assert_eq!(task_id, "load");
+
+        let err = TaskError::Unknown {
+            task_id: "other".into(),
+            message: "m".into(),
+        };
+        let TaskError::Unknown { task_id, .. } = err.with_task_id("load") else {
+            panic!("the variant stays");
+        };
+        assert_eq!(task_id, "other", "a task id already set stays");
+
+        let err = TaskError::ValidationFailed {
+            message: "bad".into(),
+        };
+        assert!(matches!(
+            err.with_task_id("load"),
+            TaskError::ValidationFailed { message } if message == "bad"
+        ));
     }
 }
 

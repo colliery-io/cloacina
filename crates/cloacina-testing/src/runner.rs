@@ -118,7 +118,11 @@ impl TestRunner {
                 }
                 Err(e) => {
                     failed_tasks.insert(task_id.clone());
-                    task_outcomes.insert(task_id.clone(), TaskOutcome::Failed(e));
+                    // CLOACINA-T-1261: a context error from `?` names the task.
+                    task_outcomes.insert(
+                        task_id.clone(),
+                        TaskOutcome::Failed(e.with_task_id(&task_id)),
+                    );
                 }
             }
         }

@@ -541,6 +541,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A context error that task code turns into a task error with `?` names its
+  task** (CLOACINA-T-1261). It said task "unknown". The code of `#[task]`, the
+  in-process executor, the agent and the `cloacina-testing` runner now fill the
+  task id with the new `TaskError::with_task_id`. Task code does not change; a
+  package gets the fix when it is built again.
+
 - **The contexts of a task's dependencies merge in the declared order of the
   dependencies, and a `context_value` trigger rule reads the same merge**
   (CLOACINA-T-1196, CLOACINA-T-1197). Before, the task got the contexts in
