@@ -13,17 +13,20 @@ This example demonstrates how to use Cloacina's cron scheduling feature to autom
 ## Running the Example
 
 ```bash
-cd examples/tutorial-05
+cd examples/tutorials/workflows/library/05-advanced
 cargo run
 ```
 
 ## What You'll See
 
-The example demonstrates three types of scheduled workflows:
+The example demonstrates three types of scheduled workflows. The demo runs
+for 60 seconds, so the schedules fire every few seconds:
 
-1. **Data Backup** - Simulated backup process with different types
-2. **Health Check** - System monitoring with health status reporting
-3. **Daily Report** - Report generation with metrics
+1. **Data Backup** (`*/30 * * * * *`, every 30 seconds) - Simulated backup process with different types
+2. **Health Check** (`*/15 * * * * *`, every 15 seconds) - System monitoring with health status reporting
+3. **Daily Report** (`*/10 * * * * *`, every 10 seconds) - Report generation with metrics
+
+The cron expressions have six fields; the first is seconds.
 
 ## Configuration
 

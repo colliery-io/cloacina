@@ -24,6 +24,7 @@
 #![allow(clippy::await_holding_lock)]
 #![allow(unexpected_cfgs)]
 
+pub mod accumulator_dropped_events;
 pub mod agent_desired;
 pub mod agent_limits;
 pub mod agent_pool_scale;
@@ -36,7 +37,9 @@ pub mod error_paths;
 pub mod event_dedup;
 pub mod executor;
 pub mod fidius_validation;
+pub mod graph_cache_input_errors;
 pub mod graph_library_lifetime;
+pub mod invoked_graph_outputs;
 pub mod logging;
 pub mod models;
 #[cfg(feature = "sqlite")]
@@ -55,6 +58,10 @@ pub mod signing;
 // `sqlite_` prefix puts its tests in the SQLite lane's name filter.
 #[cfg(feature = "sqlite")]
 pub mod sqlite_runner_graph_supervision;
+// It opens a SQLite database; the Postgres lane builds without `sqlite`. The
+// `sqlite_` prefix puts its tests in the SQLite lane's name filter.
+#[cfg(feature = "sqlite")]
+pub mod sqlite_runner_reactor_subscription;
 // It opens a SQLite database; the Postgres lane builds without `sqlite`. The
 // `sqlite_` prefix puts its tests in the SQLite lane's name filter.
 #[cfg(feature = "sqlite")]

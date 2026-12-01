@@ -175,6 +175,12 @@ arguments depend on the place of the node in the graph:
   for each upstream node that sent a value. For a routing edge, the argument
   is the value from the `(variant, value)` tuple of the upstream node. You
   choose the parameter name.
+- **Order of the arguments:** first the `inputs`, in their order. Then the
+  outputs of the upstream nodes, in the order of the upstream nodes in the
+  topology dictionary. For one routing node, the order of its `routes`
+  decides. For example, with `{"b": {"next": "join"}, "a": {"next": "join"},
+  "join": {}}`, `def join(from_b, from_a):` gets the output of `b` first, on
+  each run.
 - **Root nodes of a graph without a reactor** (no `inputs` and no upstream
   node) get one argument: the task context.
 
@@ -206,6 +212,9 @@ these conditions:
 - You give a `reactor`, and an `inputs` entry is not in the `accumulators` of the reactor (`ValueError`).
 - You give no `reactor` (a graph without a trigger), and a node declares `inputs` (`ValueError`).
 
+The constructor also checks each `next` and `routes` target. A target that is
+not a node of the `graph` dict raises `ValueError`, which names the target.
+
 ## Accumulator decorators
 
 An accumulator is between a data source and the computation graph. It
@@ -221,7 +230,7 @@ lists of the topology.
 | Decorator | Function | Returns |
 |-----------|----------|---------|
 | `@cloaca.passthrough_accumulator` (bare) | `(event: dict)`. Transforms each event into one value; no buffer. | A `dict`, or `None` to drop the event |
-| `@cloaca.stream_accumulator(type, topic, group=None)` | `(event: dict)`: a deserialized message from the stream backend | A `dict`, or `None` to drop the message |
+| `@cloaca.stream_accumulator(type, topic, group=None, provider=None, constructor=None)` | `(event: dict)`: a deserialized message from the stream backend | A `dict`, or `None` to drop the message |
 | `@cloaca.polling_accumulator(interval)` | `()`: the runtime calls it at each interval | A `dict`, or `None` for no change in this interval |
 | `@cloaca.batch_accumulator(flush_interval, max_buffer_size=None)` | `(events: list[dict])`: the events in the buffer | A `dict`, usually an aggregate of the batch |
 | `@cloaca.state_accumulator(capacity)` | `(values)`: the full list of kept values | A `dict` |
@@ -229,12 +238,18 @@ lists of the topology.
 The arguments of the decorators are keyword-only:
 
 - **`stream_accumulator`**: `type` (required, for example `"kafka"`), `topic`
-  (required) and `group` (the consumer group). The decorator puts these
-  values in the configuration of the accumulator. In a packaged deployment, a
-  stream source always comes from a constructor provider that the package
-  includes, so the configuration must have a `provider` key. The decorator
-  has no `provider` argument. Without a `provider` key, the stream
-  accumulator fails when the runtime starts it.
+  (required), `group` (the consumer group), `provider` (the constructor
+  provider, as `name` or `name@version`) and `constructor` (default
+  `"kafka_source"`). The decorator puts these values in the configuration of
+  the accumulator. In a packaged deployment, a stream source always comes from
+  a constructor provider that the package includes. Thus the configuration
+  must have a `provider` key: give `provider=`, or set `provider` in the
+  `[[metadata.accumulators]]` entry of the manifest. Without a `provider`
+  key, the stream accumulator fails when the runtime starts it.
+
+  A manifest entry for the accumulator replaces the configuration of the
+  decorator. With no manifest entry, a packaged graph uses the kind and the
+  configuration of the decorator.
 - **`polling_accumulator`**: `interval` (required), a duration string such as
   `"5s"`, `"100ms"` or `"1m"`. If the server runs without `--single-trust`,
   the poll function runs on an agent of the tenant, one poll for each

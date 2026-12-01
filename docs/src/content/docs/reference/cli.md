@@ -115,6 +115,11 @@ schedules. Its state is in `~/.cloacina/cloacina.db` (SQLite, WAL mode). The
 daemon has no HTTP API and no `/metrics` endpoint. It has a Unix-domain health
 socket at `~/.cloacina/daemon.sock`.
 
+It runs Python workflow packages, in a build with the `python` feature (on
+by default; the release tarball is built without it). It refuses Rust
+packages and packages that declare a computation graph or a reactor. See
+[Running the Daemon](../../how-to/embed/running-the-daemon/).
+
 ### `daemon start`
 
 [Flags](../cloacinactl-flags/#cloacinactl-daemon-start).
@@ -124,14 +129,15 @@ socket at `~/.cloacina/daemon.sock`.
   removes duplicates.
 - `--poll-interval` sets the periodic reconcile, the reconcile interval of the
   registry and the cron poll interval. The filesystem watcher finds changes at
-  once; the periodic reconcile is the fallback.
+  once; the periodic reconcile is the fallback. Without the flag, the daemon
+  uses `daemon.poll_interval_ms` of the config, else 500 ms.
 
 The daemon does these steps at start:
 
 1. The daemon makes `~/.cloacina/packages/` and `~/.cloacina/logs/` if they do not exist.
 2. It logs to stderr (text) and to `~/.cloacina/logs/cloacina.<date>.log` (JSON, a new file each day).
-3. It opens or makes `~/.cloacina/cloacina.db` (SQLite, WAL mode).
-4. It reads `~/.cloacina/config.toml`, if the file exists.
+3. It reads `~/.cloacina/config.toml`, if the file exists, and sets the log level: `debug` with `-v`/`--verbose`, else `RUST_LOG`, else `daemon.log_level`.
+4. It opens or makes `~/.cloacina/cloacina.db` (SQLite, WAL mode).
 5. It merges the watch folders (default, flags, config).
 6. It starts a `DefaultRunner` (cron and trigger schedulers, intervals from the flags and the config).
 7. It starts a `FilesystemWorkflowRegistry` on all watch folders.
@@ -472,7 +478,11 @@ Sends a `.cloacina` archive as a multipart POST to
 - `package versions` lists each stored version, newest upload first. The
   `STATE` column has the [version states](../http-api/#package-versions):
   `active`, `pending`, `building`, `failed`, `superseded`, `skipped` or
-  `abandoned`. The `build_error` of a `skipped` row gives the reason.
+  `abandoned`. The `build_error` of a `skipped` row gives the reason. A row
+  with a `build_error` has a `reason:` line under it. The line gives the error
+  of a failed build, or the reason the server refused the version at load,
+  for example a computation graph that does not load. A refused version has
+  build status `failed` and stays out of service.
 - `package activate` makes an earlier built version active, with no rebuild.
   Use it to go back after a bad release. Running executions stay on their
   version. Exit code 5 when the version does not exist or has no build.
@@ -655,13 +665,12 @@ tenant with `--tenant`.
 ## `status`
 
 Runs `daemon status`, then `server status`, then `compiler status`, and
-prints the three parts. When the daemon does not answer, the command prints
-the error and continues.
+prints the three parts. Each part runs, also when a part before it fails.
 
-:::caution
-When no server is configured, or the server does not answer, the command stops
-after the server part with exit code 2. The compiler part does not run.
-:::
+The exit code is 0 when the server and the compiler are healthy. Else it is
+2. A part is not healthy when it has no URL, does not answer, or answers with
+an error status. The error on stderr names the parts that are not healthy. A
+daemon that does not run does not change the exit code.
 
 ## `config`
 
@@ -672,9 +681,10 @@ file `~/.cloacina/config.toml`.
   types: integers stay integers, booleans stay booleans, and arrays take
   comma-separated values. `set` makes the config file if it does not exist.
 - `config profile set` adds or replaces a profile. `--api-key` takes the
-  [API key schemes](#api-key-schemes). `--default` also makes it the default
-  profile.
-- `config profile list` marks the default profile with `*`.
+  [API key schemes](#api-key-schemes). The global `--tenant` stores a tenant
+  in the profile. `--default` also makes it the default profile.
+- `config profile list` shows the name, the server URL, the tenant (`-` for
+  none) and the key of each profile, and marks the default profile with `*`.
   `config profile delete` clears `default_profile` when it deletes the
   default profile.
 
@@ -684,6 +694,11 @@ file `~/.cloacina/config.toml`.
 `--older-than` (default `90d`). The duration combines `d`, `h`, `m` and `s`
 (for example `7d12h`, `1d2h30m45s`), in any case. It must be more than zero.
 `--dry-run` reports what the command would delete, and deletes nothing.
+
+With the global `--tenant <NAME>`, the command cleans the events of that tenant's
+schema only, with the tenant's server role (`<NAME>$server`). It needs
+PostgreSQL and the admin database URL. With no `--tenant`, or with
+`--tenant public`, the command cleans the default schema.
 
 ## `completions`
 
@@ -703,10 +718,12 @@ defaults. The parser **refuses unknown fields** (`deny_unknown_fields`).
 
 :::caution
 With no file, `cloacinactl` uses the defaults and gives no message.
-`cloacinactl` ignores the **full** file when it has a parse error, and uses
-the defaults. One unknown key is a parse error. The command logs a warning,
-but most client commands do not start logging, so you do not see it. A typo
-in the config then shows as "no server configured", not as a parse error.
+A parse error stops each `cloacinactl` command that reads the file. One
+unknown key is a parse error. The command writes the file, the key and the
+line to stderr and exits with code 1. `config set` and
+`config profile set|use|delete` do not change a file that they cannot read.
+A running daemon that gets `SIGHUP` with a bad file logs the error and keeps
+its settings.
 :::
 
 ```toml
@@ -716,16 +733,17 @@ database_url = "sqlite:///path/to/cloacina.db"
 # The profile to use when there is no --profile.
 default_profile = "prod"
 
-# Profiles: a server and an API key each.
+# Profiles: a server and an API key each, and an optional tenant.
 [profiles.prod]
 server = "https://api.example.com"
 api_key = "env:CLOACINA_API_KEY"   # or "raw-key", "file:/path"
+# tenant = "acme"                  # the tenant when there is no --tenant
 
 [daemon]
-poll_interval_ms = 500              # NOTE: the daemon does not read it; use
-                                    # `daemon start --poll-interval`
-log_level = "info"                  # NOTE: the daemon does not read it; RUST_LOG
-                                    # and `-v`/`--verbose` set the log level
+poll_interval_ms = 500              # Periodic reconcile and cron poll interval;
+                                    # `daemon start --poll-interval` wins
+log_level = "info"                  # Log level or RUST_LOG filter; RUST_LOG
+                                    # and `-v`/`--verbose` win
 shutdown_timeout_s = 30             # Graceful drain time of a stop
 watcher_debounce_ms = 500           # Debounce of the filesystem watcher
 trigger_poll_interval_ms = 1000     # Base interval of custom-poll triggers
@@ -733,7 +751,8 @@ trigger_poll_interval_ms = 1000     # Base interval of custom-poll triggers
                                     # run_all cron schedule; not set: the
                                     # default of the runner (100)
 cron_recovery_interval_s = 300      # Interval of the cron recovery sweeper
-cron_lost_threshold_min = 10        # NOTE: the daemon does not read it
+cron_lost_threshold_min = 10        # Minutes before cron recovery treats a
+                                    # started execution as lost
 
 # `compiler status` and `compiler health` probe `local_addr`.
 # `compiler start` forwards the other keys (see `compiler start` above).
@@ -767,6 +786,9 @@ The server settings resolve in this order, highest first:
 2. The profile of `--profile <name>`.
 3. The profile of `default_profile`.
 4. An error: "no server/key configured."
+
+The tenant resolves in the same order: `--tenant`, then the `tenant` of the
+profile. With neither, the tenant is `public`.
 
 In a profile, the API key has one of the schemes `raw`, `env:`, `file:` or
 `keyring:`. See [API Key Schemes](#api-key-schemes).

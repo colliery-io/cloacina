@@ -37,7 +37,7 @@ use cloacina::registry::{
 };
 use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
 
-use super::config::CloacinaConfig;
+use super::config::{CloacinaConfig, DaemonSection};
 use super::watcher::PackageWatcher;
 
 /// Merge watch directories from multiple sources, deduplicating.
@@ -86,6 +86,117 @@ pub(crate) fn apply_watch_dir_changes(
     }
 }
 
+/// The poll interval of the daemon, in milliseconds: `--poll-interval`, else
+/// `daemon.poll_interval_ms` of config.toml (500 by default). It sets the
+/// periodic reconcile and the cron poll interval (CLOACINA-T-1204).
+pub(crate) fn resolve_poll_interval_ms(flag: Option<u64>, daemon_cfg: &DaemonSection) -> u64 {
+    flag.unwrap_or(daemon_cfg.poll_interval_ms)
+}
+
+/// The log filter of the daemon: `--verbose` gives `debug`; else `RUST_LOG`
+/// when it parses; else `daemon.log_level` of config.toml (`info` by
+/// default) (CLOACINA-T-1204).
+pub(crate) fn log_filter(
+    verbose: bool,
+    rust_log: Option<&str>,
+    daemon_cfg: &DaemonSection,
+) -> Result<EnvFilter> {
+    if verbose {
+        return Ok(EnvFilter::new("debug"));
+    }
+    if let Some(filter) = rust_log.and_then(|v| EnvFilter::try_new(v).ok()) {
+        return Ok(filter);
+    }
+    EnvFilter::try_new(&daemon_cfg.log_level).with_context(|| {
+        format!(
+            "daemon.log_level = {:?} in config.toml is not a log level",
+            daemon_cfg.log_level
+        )
+    })
+}
+
+/// The runner settings of the daemon, from the `[daemon]` keys of
+/// config.toml and the poll interval (CLOACINA-T-1204).
+pub(crate) fn runner_config(
+    daemon_cfg: &DaemonSection,
+    poll_interval_ms: u64,
+) -> Result<DefaultRunnerConfig> {
+    let lost_threshold = i32::try_from(daemon_cfg.cron_lost_threshold_min).with_context(|| {
+        format!(
+            "daemon.cron_lost_threshold_min = {} in config.toml is too large",
+            daemon_cfg.cron_lost_threshold_min
+        )
+    })?;
+    let mut config_builder = DefaultRunnerConfig::builder()
+        .cron_poll_interval(Duration::from_millis(poll_interval_ms))
+        .trigger_base_poll_interval(Duration::from_millis(daemon_cfg.trigger_poll_interval_ms))
+        .cron_recovery_interval(Duration::from_secs(daemon_cfg.cron_recovery_interval_s))
+        .cron_lost_threshold_minutes(lost_threshold);
+    if let Some(max_catchup) = daemon_cfg.cron_max_catchup {
+        config_builder = config_builder.cron_max_catchup_executions(max_catchup as usize);
+    }
+    config_builder
+        .build()
+        .context("Invalid runner configuration")
+}
+
+/// Why the daemon refuses a package that declares a computation graph or a
+/// reactor (CLOACINA-T-1229): it has no graph scheduler.
+pub(crate) const NO_GRAPH_SUPPORT: &str = "cloacinactl daemon has no computation graph support \
+     (run graph packages on cloacina-server)";
+
+/// Why the daemon refuses a Rust package (CLOACINA-T-1230): it does not
+/// build Rust packages, and a package in a watch directory holds only source.
+pub(crate) const NO_RUST_PACKAGES: &str = "cloacinactl daemon runs only Python packages: it \
+     does not build Rust packages (run Rust packages on cloacina-server)";
+
+/// Why a daemon built without the `python` feature refuses a Python package
+/// (CLOACINA-T-1230).
+pub(crate) const NO_PYTHON_FEATURE: &str = "this cloacinactl is built without the `python` \
+     feature, so its daemon runs no Python packages (build it with the default features, for \
+     example `cargo install cloacinactl`)";
+
+/// The reconciler settings of the daemon: its interval, no computation
+/// graphs (CLOACINA-T-1229), no Rust packages, and Python packages only
+/// with the `python` feature (CLOACINA-T-1230).
+pub(crate) fn reconciler_config(poll_interval_ms: u64) -> ReconcilerConfig {
+    ReconcilerConfig {
+        reconcile_interval: Duration::from_millis(poll_interval_ms),
+        enable_startup_reconciliation: false, // The daemon runs the first pass itself.
+        no_computation_graphs: Some(NO_GRAPH_SUPPORT.to_string()),
+        no_rust_packages: Some(NO_RUST_PACKAGES.to_string()),
+        no_python_packages: (!cfg!(feature = "python")).then(|| NO_PYTHON_FEATURE.to_string()),
+        ..ReconcilerConfig::default()
+    }
+}
+
+/// The registry reconciler of the daemon (CLOACINA-T-1230). It loads into
+/// the runner's Runtime, so the runner runs the tasks of a loaded package,
+/// and it writes the cron and poll triggers of a package as schedules of the
+/// runner. With the `python` feature, the Python runtime is attached to the
+/// process first.
+pub(crate) fn build_reconciler(
+    runner: &DefaultRunner,
+    registry: Arc<FilesystemWorkflowRegistry>,
+    poll_interval_ms: u64,
+    shutdown_rx: watch::Receiver<bool>,
+) -> Result<RegistryReconciler> {
+    // As cloacina-server does at start (CLOACI-T-0529). Idempotent.
+    #[cfg(feature = "python")]
+    cloacina_python::install();
+    let mut reconciler =
+        RegistryReconciler::new(registry, reconciler_config(poll_interval_ms), shutdown_rx)
+            .context("Failed to create RegistryReconciler")?
+            .with_runtime(runner.runtime())
+            // CLOACINA-T-1224: the reactor subscriptions packaged workflows
+            // declare go to the daemon's database.
+            .with_subscription_registrar(Arc::new(
+                cloacina::runner::DalReactorSubscriptionRegistrar::new(runner.database().clone()),
+            ));
+    reconciler.set_cron_registrar(runner.cron_registrar());
+    Ok(reconciler)
+}
+
 /// Handle a reconciliation result: log changes/failures and register triggers.
 pub(crate) async fn handle_reconcile(
     runner: &DefaultRunner,
@@ -121,7 +232,7 @@ pub(crate) async fn handle_reconcile(
 pub async fn run(
     home: PathBuf,
     watch_dirs: Vec<PathBuf>,
-    poll_interval_ms: u64,
+    poll_interval_flag: Option<u64>,
     verbose: bool,
     log_retention_days: u64,
 ) -> Result<()> {
@@ -133,12 +244,15 @@ pub async fn run(
     std::fs::create_dir_all(&logs_dir)
         .with_context(|| format!("Failed to create logs dir: {}", logs_dir.display()))?;
 
-    // Set up dual logging: JSON to file + human-readable to stderr
-    let filter = if verbose {
-        EnvFilter::new("debug")
-    } else {
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))
-    };
+    // Set up dual logging: JSON to file + human-readable to stderr.
+    // CLOACINA-T-1204: the filter is replaced once config.toml is read, so
+    // that `daemon.log_level` applies.
+    let rust_log = std::env::var("RUST_LOG").ok();
+    let (filter, filter_handle) = tracing_subscriber::reload::Layer::new(log_filter(
+        verbose,
+        rust_log.as_deref(),
+        &DaemonSection::default(),
+    )?);
 
     // Daily-rotated file appender with optional retention via
     // `max_log_files`. `log_retention_days == 0` disables pruning per
@@ -173,8 +287,15 @@ pub async fn run(
 
     // 2. Load config file (if exists) — needed for runner and watcher settings
     let config_path = home.join("config.toml");
-    let config = CloacinaConfig::load(&config_path);
+    let config = CloacinaConfig::load(&config_path)?;
     let daemon_cfg = &config.daemon;
+
+    // CLOACINA-T-1204: the `[daemon]` keys of config.toml apply; the flags
+    // and `RUST_LOG` win over them.
+    filter_handle
+        .reload(log_filter(verbose, rust_log.as_deref(), daemon_cfg)?)
+        .context("Failed to set the log level")?;
+    let poll_interval_ms = resolve_poll_interval_ms(poll_interval_flag, daemon_cfg);
 
     // Collect all watch directories (default + CLI + config)
     let all_watch_dirs =
@@ -213,16 +334,7 @@ pub async fn run(
     info!("Database: {}", db_path.display());
 
     // 4. Create DefaultRunner with SQLite backend and configured poll intervals
-    let mut config_builder = DefaultRunnerConfig::builder()
-        .cron_poll_interval(Duration::from_millis(poll_interval_ms))
-        .trigger_base_poll_interval(Duration::from_millis(daemon_cfg.trigger_poll_interval_ms))
-        .cron_recovery_interval(Duration::from_secs(daemon_cfg.cron_recovery_interval_s));
-    if let Some(max_catchup) = daemon_cfg.cron_max_catchup {
-        config_builder = config_builder.cron_max_catchup_executions(max_catchup as usize);
-    }
-    let runner_config = config_builder
-        .build()
-        .context("Invalid runner configuration")?;
+    let runner_config = runner_config(daemon_cfg, poll_interval_ms)?;
 
     let runner = DefaultRunner::with_config(&db_url, runner_config)
         .await
@@ -258,14 +370,7 @@ pub async fn run(
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
 
     // 7. Create RegistryReconciler (we drive it manually, not via its built-in loop)
-    let reconciler_config = ReconcilerConfig {
-        reconcile_interval: Duration::from_millis(poll_interval_ms),
-        enable_startup_reconciliation: false, // We do it ourselves below
-        ..ReconcilerConfig::default()
-    };
-
-    let reconciler = RegistryReconciler::new(registry, reconciler_config, shutdown_rx)
-        .context("Failed to create RegistryReconciler")?;
+    let reconciler = build_reconciler(&runner, registry, poll_interval_ms, shutdown_rx)?;
 
     // 8. Perform initial reconciliation
     info!("Running initial reconciliation...");
@@ -373,7 +478,15 @@ pub async fn run(
             // SIGHUP — reload configuration
             _ = sighup.recv() => {
                 info!("Received SIGHUP — reloading configuration...");
-                let new_config = CloacinaConfig::load(&config_path);
+                // CLOACINA-T-1205: a file that does not parse is not
+                // applied. The daemon keeps its settings and runs on.
+                let new_config = match CloacinaConfig::load(&config_path) {
+                    Ok(config) => config,
+                    Err(e) => {
+                        error!("Configuration not reloaded: {e:#}");
+                        continue;
+                    }
+                };
                 let new_watch_dirs = collect_watch_dirs(
                     &packages_dir,
                     &watch_dirs,
@@ -630,6 +743,278 @@ mod tests {
         let pkg = PathBuf::from("/packages");
         let result = collect_watch_dirs(&pkg, &[], &[]);
         assert_eq!(result, vec![PathBuf::from("/packages")]);
+    }
+
+    // CLOACINA-T-1204: the daemon keys of config.toml take effect, and the
+    // flags win over them.
+    fn daemon_section_from_file(toml: &str) -> DaemonSection {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, toml).unwrap();
+        // The file is parsed as `CloacinaConfig::load` parses it.
+        toml::from_str::<CloacinaConfig>(&std::fs::read_to_string(&path).unwrap())
+            .unwrap()
+            .daemon
+    }
+
+    const DAEMON_KEYS: &str =
+        "[daemon]\npoll_interval_ms = 1234\nlog_level = \"warn\"\ncron_lost_threshold_min = 42\n";
+
+    #[test]
+    fn the_daemon_uses_poll_interval_ms_of_the_config_file() {
+        let daemon_cfg = daemon_section_from_file(DAEMON_KEYS);
+        let poll_interval_ms = resolve_poll_interval_ms(None, &daemon_cfg);
+        assert_eq!(poll_interval_ms, 1234);
+        let runner = runner_config(&daemon_cfg, poll_interval_ms).unwrap();
+        assert_eq!(runner.cron_poll_interval(), Duration::from_millis(1234));
+
+        // The flag wins over the key.
+        assert_eq!(resolve_poll_interval_ms(Some(250), &daemon_cfg), 250);
+        // No key, no flag: 500.
+        let defaults = daemon_section_from_file("");
+        assert_eq!(resolve_poll_interval_ms(None, &defaults), 500);
+    }
+
+    #[test]
+    fn the_daemon_uses_cron_lost_threshold_min_of_the_config_file() {
+        let daemon_cfg = daemon_section_from_file(DAEMON_KEYS);
+        let runner = runner_config(&daemon_cfg, 500).unwrap();
+        assert_eq!(runner.cron_lost_threshold_minutes(), 42);
+
+        let defaults = daemon_section_from_file("");
+        let runner = runner_config(&defaults, 500).unwrap();
+        assert_eq!(runner.cron_lost_threshold_minutes(), 10);
+    }
+
+    #[test]
+    fn a_cron_lost_threshold_min_too_large_is_refused() {
+        let daemon_cfg =
+            daemon_section_from_file("[daemon]\ncron_lost_threshold_min = 4294967296\n");
+        let err = runner_config(&daemon_cfg, 500).expect_err("refused");
+        assert!(
+            format!("{err:#}").contains("cron_lost_threshold_min"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn the_daemon_uses_log_level_of_the_config_file() {
+        let daemon_cfg = daemon_section_from_file(DAEMON_KEYS);
+        assert_eq!(
+            log_filter(false, None, &daemon_cfg).unwrap().to_string(),
+            "warn"
+        );
+        // `RUST_LOG` wins over the key, and `--verbose` wins over both.
+        assert_eq!(
+            log_filter(false, Some("error"), &daemon_cfg)
+                .unwrap()
+                .to_string(),
+            "error"
+        );
+        assert_eq!(
+            log_filter(true, Some("error"), &daemon_cfg)
+                .unwrap()
+                .to_string(),
+            "debug"
+        );
+        // No key: info.
+        let defaults = daemon_section_from_file("");
+        assert_eq!(
+            log_filter(false, None, &defaults).unwrap().to_string(),
+            "info"
+        );
+    }
+
+    // CLOACINA-T-1229: the daemon refuses a graph package, with the reason
+    // that it has no graph support.
+    #[tokio::test]
+    async fn the_daemon_refuses_a_graph_package_with_the_no_graph_message() {
+        let watch_dir = tempfile::TempDir::new().unwrap();
+        let src = tempfile::TempDir::new().unwrap();
+        let pkg = src.path().join("pygraph");
+        std::fs::create_dir_all(pkg.join("workflow/pygraph")).unwrap();
+        // The manifest of `cloacinactl package new --kind graph`, as
+        // `package pack` resolves it.
+        std::fs::write(
+            pkg.join("package.toml"),
+            "[package]\nname = \"pygraph\"\nversion = \"0.1.0\"\n\
+             interface = \"cloacina-workflow-plugin\"\ninterface_version = 1\n\
+             extension = \"cloacina\"\n\n[metadata]\nlanguage = \"python\"\n\
+             graph_name = \"pygraph\"\nentry_module = \"pygraph.graph\"\n",
+        )
+        .unwrap();
+        std::fs::write(pkg.join("workflow/pygraph/__init__.py"), "").unwrap();
+        std::fs::write(pkg.join("workflow/pygraph/graph.py"), "import cloaca\n").unwrap();
+        fidius_core::package::pack_package(&pkg, Some(&watch_dir.path().join("pygraph.cloacina")))
+            .unwrap();
+
+        let registry = Arc::new(FilesystemWorkflowRegistry::new(vec![
+            watch_dir.path().to_path_buf(),
+        ]));
+        let (_tx, rx) = watch::channel(false);
+        let reconciler = RegistryReconciler::new(registry, reconciler_config(500), rx).unwrap();
+        let result = reconciler.reconcile().await.unwrap();
+
+        assert_eq!(
+            result.packages_failed.len(),
+            1,
+            "{:?}",
+            result.packages_failed
+        );
+        let message = &result.packages_failed[0].1;
+        assert!(
+            message.contains("declares the computation graph 'pygraph'"),
+            "{message}"
+        );
+        assert!(
+            message.contains("cloacinactl daemon has no computation graph support"),
+            "{message}"
+        );
+    }
+
+    // CLOACINA-T-1230: the daemon's reconciler, as `run` makes it, over a
+    // watch directory with packages from `package new` + `package pack`.
+    struct DaemonUnderTest {
+        _home: tempfile::TempDir,
+        watch_dir: tempfile::TempDir,
+        runner: DefaultRunner,
+    }
+
+    impl DaemonUnderTest {
+        async fn new() -> Self {
+            let home = tempfile::TempDir::new().unwrap();
+            let db_url = format!("sqlite://{}", home.path().join("cloacina.db").display());
+            let config = runner_config(&DaemonSection::default(), 500).unwrap();
+            let runner = DefaultRunner::with_config(&db_url, config).await.unwrap();
+            Self {
+                _home: home,
+                watch_dir: tempfile::TempDir::new().unwrap(),
+                runner,
+            }
+        }
+
+        /// `cloacinactl package new <name> --lang <lang> --kind <kind>`,
+        /// then `package pack` into the watch directory.
+        fn add_package(
+            &self,
+            name: &str,
+            lang: crate::nouns::package::new::ScaffoldLang,
+            kind: crate::nouns::package::new::ScaffoldKind,
+        ) {
+            let src = tempfile::TempDir::new().unwrap();
+            let dir = src.path().join(name);
+            crate::nouns::package::new::run(name, lang, kind, Some(&dir)).unwrap();
+            let out = self.watch_dir.path().join(format!("{name}.cloacina"));
+            crate::nouns::package::pack::pack_to(&dir, Some(&out)).unwrap();
+        }
+
+        fn reconciler(&self) -> RegistryReconciler {
+            let registry = Arc::new(FilesystemWorkflowRegistry::new(vec![
+                self.watch_dir.path().to_path_buf(),
+            ]));
+            let (_tx, rx) = watch::channel(false);
+            build_reconciler(&self.runner, registry, 500, rx).unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_daemon_refuses_a_rust_package_with_one_message() {
+        use crate::nouns::package::new::{ScaffoldKind, ScaffoldLang};
+        let daemon = DaemonUnderTest::new().await;
+        daemon.add_package("rswf", ScaffoldLang::Rust, ScaffoldKind::Workflow);
+        let reconciler = daemon.reconciler();
+
+        let first = reconciler.reconcile().await.unwrap();
+        assert_eq!(
+            first.packages_failed.len(),
+            1,
+            "{:?}",
+            first.packages_failed
+        );
+        let message = &first.packages_failed[0].1;
+        assert!(
+            message.contains("package rswf v0.1.0 is refused: it is a Rust package"),
+            "{message}"
+        );
+        assert!(
+            message.contains("cloacinactl daemon runs only Python packages"),
+            "{message}"
+        );
+        // Once: the next pass does not try it again.
+        let second = reconciler.reconcile().await.unwrap();
+        assert!(
+            second.packages_failed.is_empty(),
+            "{:?}",
+            second.packages_failed
+        );
+        daemon.runner.shutdown().await.unwrap();
+    }
+
+    // A multi-thread runtime, as the daemon's. Before CLOACINA-T-1230 the
+    // load failed (no Python runtime); with the runtime attached but task
+    // versions recorded, the run waited forever on a package row the
+    // filesystem registry does not keep.
+    #[cfg(feature = "python")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_python_workflow_package_runs_to_completed_from_the_watch_directory() {
+        use crate::nouns::package::new::{ScaffoldKind, ScaffoldLang};
+        use cloacina::executor::WorkflowExecutor;
+        let daemon = DaemonUnderTest::new().await;
+        daemon.add_package("pycron", ScaffoldLang::Python, ScaffoldKind::Cron);
+        let reconciler = daemon.reconciler();
+
+        let result = reconciler.reconcile().await.unwrap();
+        assert!(
+            result.packages_failed.is_empty(),
+            "{:?}",
+            result.packages_failed
+        );
+        assert_eq!(result.packages_loaded.len(), 1);
+
+        // The cron trigger of the package is a schedule of the runner.
+        let schedules = daemon
+            .runner
+            .list_cron_schedules(false, 10, 0)
+            .await
+            .unwrap();
+        assert_eq!(schedules.len(), 1, "{schedules:?}");
+
+        // The runner runs the loaded workflow to Completed.
+        let run = tokio::time::timeout(
+            Duration::from_secs(60),
+            daemon.runner.execute("pycron", cloacina::Context::new()),
+        )
+        .await
+        .expect("the run ends within 60 s")
+        .unwrap();
+        assert!(
+            matches!(run.status, cloacina::WorkflowStatus::Completed),
+            "{run:?}"
+        );
+        daemon.runner.shutdown().await.unwrap();
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[tokio::test]
+    async fn without_the_python_feature_the_daemon_refuses_a_python_package() {
+        use crate::nouns::package::new::{ScaffoldKind, ScaffoldLang};
+        let daemon = DaemonUnderTest::new().await;
+        daemon.add_package("pywf", ScaffoldLang::Python, ScaffoldKind::Workflow);
+        let result = daemon.reconciler().reconcile().await.unwrap();
+        assert_eq!(
+            result.packages_failed.len(),
+            1,
+            "{:?}",
+            result.packages_failed
+        );
+        let message = &result.packages_failed[0].1;
+        assert!(
+            message.contains(
+                "it is a Python package, and this cloacinactl is built without the `python` feature"
+            ),
+            "{message}"
+        );
+        daemon.runner.shutdown().await.unwrap();
     }
 
     #[test]

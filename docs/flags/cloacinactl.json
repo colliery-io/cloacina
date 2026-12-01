@@ -103,7 +103,7 @@
           "default": null,
           "env": null,
           "global": true,
-          "help": "Tenant to target (required for admin keys on tenant-scoped commands)",
+          "help": "Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile",
           "hidden": false,
           "id": "tenant",
           "long": "tenant",
@@ -215,10 +215,10 @@
           ]
         },
         {
-          "default": "500",
+          "default": null,
           "env": null,
           "global": false,
-          "help": "Reconciler poll interval in milliseconds",
+          "help": "Poll interval in milliseconds: the periodic reconcile and the cron poll interval. Not given: `daemon.poll_interval_ms` of config.toml, 500 by default (CLOACINA-T-1204)",
           "hidden": false,
           "id": "poll_interval",
           "long": "poll-interval",
@@ -3198,7 +3198,7 @@
           "default": null,
           "env": null,
           "global": false,
-          "help": "Follow live events (SSE) until Ctrl-C",
+          "help": "Follow live events over a WebSocket until Ctrl-C",
           "hidden": false,
           "id": "follow",
           "long": "follow",
@@ -5662,7 +5662,7 @@
       "path": "cloacinactl config profile"
     },
     {
-      "about": "Upsert a profile by name",
+      "about": "Upsert a profile by name. The global `--tenant` stores a tenant in the profile",
       "args": [
         {
           "default": null,
@@ -5814,7 +5814,7 @@
       "path": "cloacinactl admin"
     },
     {
-      "about": "Clean up old execution events from the database",
+      "about": "Clean up old execution events from the database. With `--tenant`, the events of that tenant's schema",
       "args": [
         {
           "default": null,

@@ -24,7 +24,7 @@
 //!
 //! ## Quick Start
 //!
-//! Add to your `Cargo.toml`:
+//! Add it as a dev-dependency, with the same version as `cloacina`:
 //!
 //! ```toml
 //! [dev-dependencies]

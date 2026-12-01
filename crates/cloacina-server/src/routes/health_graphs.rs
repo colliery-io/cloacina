@@ -48,6 +48,7 @@ use crate::AppState;
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::executions::{validate_declared_params, validate_value_against_schema};
+use crate::routes::json_body::ApiJson;
 
 /// Build a `KeyContext` from the `AuthenticatedKey` for policy
 /// authorization checks. CLOACI-T-0579.
@@ -104,10 +105,10 @@ fn surface_tenant(auth: &AuthenticatedKey, tenants_with_name: &[Option<String>])
     if !auth.is_admin {
         return auth.tenant_id.clone();
     }
-    if let Some(own) = auth.tenant_id.as_deref() {
-        if tenants_with_name.iter().any(|t| t.as_deref() == Some(own)) {
-            return Some(own.to_string());
-        }
+    if let Some(own) = auth.tenant_id.as_deref()
+        && tenants_with_name.iter().any(|t| t.as_deref() == Some(own))
+    {
+        return Some(own.to_string());
     }
     let mut tenants: Vec<&str> = tenants_with_name
         .iter()
@@ -537,7 +538,7 @@ pub async fn fire_reactor(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
     Path(name): Path<String>,
-    Json(req): Json<FireReactorRequest>,
+    ApiJson(req): ApiJson<FireReactorRequest>,
 ) -> impl IntoResponse {
     let ctx = key_context(&auth);
 
@@ -817,7 +818,7 @@ pub async fn inject_accumulator(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
     Path(name): Path<String>,
-    Json(req): Json<InjectAccumulatorRequest>,
+    ApiJson(req): ApiJson<InjectAccumulatorRequest>,
 ) -> impl IntoResponse {
     let ctx = key_context(&auth);
 

@@ -20,8 +20,20 @@ use std::time::Duration;
 use crate::commands::config::CloacinaConfig;
 use crate::{GlobalOpts, OutputFormat};
 
+/// `cloacinactl compiler status`: the probe, then exit code 2 when the
+/// compiler is not healthy.
 pub async fn run(globals: &GlobalOpts) -> Result<()> {
-    let config = CloacinaConfig::load(&globals.home.join("config.toml"));
+    if !probe(globals).await? {
+        std::process::exit(2);
+    }
+    Ok(())
+}
+
+/// Print the state of the compiler. `Ok(true)`: `/v1/status` answered with a
+/// success status. `Ok(false)`: it did not answer, or answered with an error
+/// status. It does not exit (CLOACINA-T-1203).
+pub async fn probe(globals: &GlobalOpts) -> Result<bool> {
+    let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
     let base = compiler_base_url(&config.compiler.local_addr);
     let url = format!("{}/v1/status", base);
 
@@ -46,7 +58,7 @@ pub async fn run(globals: &GlobalOpts) -> Result<()> {
                     println!("  reachable: no ({e:#})");
                 }
             }
-            std::process::exit(2);
+            return Ok(false);
         }
     };
 
@@ -56,7 +68,7 @@ pub async fn run(globals: &GlobalOpts) -> Result<()> {
             "  reachable: yes, but status HTTP {}",
             response.status().as_u16()
         );
-        std::process::exit(2);
+        return Ok(false);
     }
 
     let body: serde_json::Value = response.json().await.unwrap_or(serde_json::json!({}));
@@ -85,7 +97,7 @@ pub async fn run(globals: &GlobalOpts) -> Result<()> {
             println!("  heartbeat: {}", fmt_ts(&body, "heartbeat_at"));
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 fn fmt_ts(body: &serde_json::Value, key: &str) -> String {

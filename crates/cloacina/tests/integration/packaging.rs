@@ -248,9 +248,8 @@ async fn test_packaging_missing_package_toml() {
 
 #[test]
 fn test_package_constants() {
-    use cloacina::packaging::types::{CLOACINA_VERSION, MANIFEST_FILENAME};
+    use cloacina::packaging::types::CLOACINA_VERSION;
 
-    assert_eq!(MANIFEST_FILENAME, "manifest.json");
     assert!(!CLOACINA_VERSION.is_empty());
 }
 

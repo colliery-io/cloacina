@@ -22,7 +22,7 @@ use crate::commands::config::CloacinaConfig;
 use crate::nouns::compiler::status::compiler_base_url;
 
 pub async fn run(globals: &GlobalOpts) -> Result<()> {
-    let config = CloacinaConfig::load(&globals.home.join("config.toml"));
+    let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
     let url = format!("{}/health", compiler_base_url(&config.compiler.local_addr));
 
     let client = match reqwest::Client::builder()

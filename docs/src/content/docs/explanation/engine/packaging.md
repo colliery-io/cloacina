@@ -99,7 +99,13 @@ The `[[metadata.accumulators]]` entries of the manifest (`name`,
 `accumulator_type`, `config`) can override the type and settings of each
 accumulator that the code declares. The same compiled graph can then use a
 passthrough accumulator in development (events pushed by hand) and a stream
-accumulator in production. The broker address is not in the package: the `broker` setting names a variable
+accumulator in production.
+
+`accumulator_type` is one of `passthrough`, `stream`, `state`, `batch` and
+`polling`. Another value refuses the package at load: the version gets build
+status `failed`, and the error lists the types.
+
+The broker address is not in the package: the `broker` setting names a variable
 that is read at run time, for example `broker = "KAFKA_BROKER"` reads
 `CLOACINA_VAR_KAFKA_BROKER`.
 

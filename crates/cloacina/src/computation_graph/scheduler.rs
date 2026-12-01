@@ -587,8 +587,14 @@ pub struct ComputationGraphScheduler {
     /// digging through the synthetic per-reactor anchor declaration.
     /// (CLOACI-T-0673)
     graph_topologies: Arc<RwLock<HashMap<TenantKey, String>>>,
-    /// DAL handle for persistence. None in embedded/test mode.
-    dal: Option<crate::dal::unified::DAL>,
+    /// DAL handle for persistence. Empty in test mode. Set once: by
+    /// [`Self::with_dal`], or by a runner's `set_graph_scheduler` through
+    /// [`Self::adopt_runner_store`] (CLOACINA-T-1224).
+    dal: std::sync::OnceLock<crate::dal::unified::DAL>,
+    /// The tenant under which a reactor with no tenant writes its
+    /// `reactor_firings` rows (CLOACINA-T-1224). Set with the runner's DAL,
+    /// so an embedded reactor's firings reach the runner's subscriptions.
+    firing_tenant: std::sync::OnceLock<String>,
     /// The DAL of each tenant's own schema (CLOACINA-T-1080). With it, a
     /// tenant's reactors and accumulators keep their state, firings and
     /// recovery events in that tenant's schema; `dal` is then used for a
@@ -619,7 +625,8 @@ impl ComputationGraphScheduler {
             reactors: Arc::new(RwLock::new(HashMap::new())),
             graph_to_reactor: Arc::new(RwLock::new(HashMap::new())),
             graph_topologies: Arc::new(RwLock::new(HashMap::new())),
-            dal: None,
+            dal: std::sync::OnceLock::new(),
+            firing_tenant: std::sync::OnceLock::new(),
             tenant_dals: None,
             ownership: None,
             foreign_reactors: Arc::new(RwLock::new(std::collections::HashSet::new())),
@@ -639,7 +646,8 @@ impl ComputationGraphScheduler {
             reactors: Arc::new(RwLock::new(HashMap::new())),
             graph_to_reactor: Arc::new(RwLock::new(HashMap::new())),
             graph_topologies: Arc::new(RwLock::new(HashMap::new())),
-            dal: Some(dal),
+            dal: std::sync::OnceLock::from(dal),
+            firing_tenant: std::sync::OnceLock::new(),
             tenant_dals: None,
             ownership: None,
             foreign_reactors: Arc::new(RwLock::new(std::collections::HashSet::new())),
@@ -676,8 +684,31 @@ impl ComputationGraphScheduler {
                     None
                 }
             },
-            _ => self.dal.clone(),
+            _ => self.dal.get().cloned(),
         }
+    }
+
+    /// Give this scheduler a runner's database and tenant, when it has no
+    /// DAL of its own (CLOACINA-T-1224). `DefaultRunner::set_graph_scheduler`
+    /// calls it. With them, a reactor writes a `reactor_firings` row on each
+    /// firing, so the runner's reactor poll starts the subscribed workflows;
+    /// a reactor with no tenant writes under `tenant`. The reactive state is
+    /// also kept in that database. A scheduler made with [`Self::with_dal`]
+    /// (a server's) is not changed. Returns `true` when it took them.
+    pub fn adopt_runner_store(&self, dal: crate::dal::unified::DAL, tenant: &str) -> bool {
+        if self.dal.set(dal).is_err() {
+            return false;
+        }
+        let _ = self.firing_tenant.set(tenant.to_string());
+        true
+    }
+
+    /// The tenant of a reactor's `reactor_firings` rows: its own, else the
+    /// runner's that [`Self::adopt_runner_store`] gave (CLOACINA-T-1224).
+    fn firing_tenant_for(&self, tenant_id: &Option<String>) -> Option<String> {
+        tenant_id
+            .clone()
+            .or_else(|| self.firing_tenant.get().cloned())
     }
 
     /// CLOACINA-T-1053: a scheduler whose registry requires tenants (a
@@ -722,6 +753,8 @@ impl ComputationGraphScheduler {
         *self.graph_executor.write().await = executor;
     }
 
+    // A public method: a parameter struct would change its signature.
+    #[allow(clippy::too_many_arguments)]
     pub async fn load_reactor(
         &self,
         reactor_name: String,
@@ -823,7 +856,7 @@ impl ComputationGraphScheduler {
                     name: reactor_name.clone(),
                     accumulators: accumulators.clone(),
                     reactor: ReactorDeclaration {
-                        criteria: criteria.clone(),
+                        criteria,
                         strategy: strategy.clone(),
                         graph_fn: dummy_graph_fn(),
                         constructor: constructor.clone(),
@@ -1076,7 +1109,7 @@ impl ComputationGraphScheduler {
 
         let mut reactor = Reactor::new(
             dispatcher,
-            criteria.clone(),
+            criteria,
             strategy.clone(),
             boundary_rx,
             manual_rx,
@@ -1088,6 +1121,7 @@ impl ComputationGraphScheduler {
         .with_criteria_sources(criteria_sources.clone())
         .with_accumulator_health(acc_health_rxs)
         .with_tenant_id(tenant_id.clone())
+        .with_firing_tenant(self.firing_tenant_for(&tenant_id))
         .with_graph_executor(self.graph_executor.read().await.clone());
 
         // CLOACI-T-0830: a resolved reactor-constructor decider replaces the
@@ -1378,7 +1412,7 @@ impl ComputationGraphScheduler {
         self.load_reactor_in(
             reactor_name.clone(),
             decl.accumulators.clone(),
-            decl.reactor.criteria.clone(),
+            decl.reactor.criteria,
             decl.reactor.strategy.clone(),
             decl.tenant_id.clone(),
             vec![name.clone()],
@@ -1459,7 +1493,7 @@ impl ComputationGraphScheduler {
             name: graph_name,
             accumulators,
             reactor: ReactorDeclaration {
-                criteria: reactor.reaction_mode.into(),
+                criteria: reactor.reaction_mode,
                 strategy: InputStrategy::Latest,
                 graph_fn,
                 // Split-form (`#[computation_graph(trigger = reactor(T))]`) does
@@ -1527,6 +1561,11 @@ impl ComputationGraphScheduler {
         Ok(reactor_key)
     }
 
+    /// The advice at the end of the refusal of [`Self::unload_reactor`] when
+    /// subscribers are bound. The package unload gives its own advice and
+    /// drops this one (CLOACINA-T-1242).
+    pub(crate) const UNBIND_ADVICE: &'static str = "; unbind them first";
+
     /// Tear down a reactor and its accumulators. Rejects if the reactor has
     /// any bound subscribers — operators must unbind subscribers first. This
     /// is the lifecycle guard that makes "reactors as independent units"
@@ -1557,10 +1596,11 @@ impl ComputationGraphScheduler {
         };
         if !subscriber_names.is_empty() {
             return Err(format!(
-                "reactor '{}' has {} bound subscriber(s): {:?}; unbind them first",
+                "reactor '{}' has {} bound subscriber(s): {:?}{}",
                 reactor_name,
                 subscriber_names.len(),
-                subscriber_names
+                subscriber_names,
+                Self::UNBIND_ADVICE
             ));
         }
 
@@ -1621,10 +1661,10 @@ impl ComputationGraphScheduler {
         // events, which is worse than the outbox fallback.
         if scope.is_admin {
             let mut matches = fa.iter().filter(|(k, _)| k.name == accumulator);
-            if let Some((_, reactor_key)) = matches.next() {
-                if matches.next().is_none() {
-                    return Some(reactor_key.clone());
-                }
+            if let Some((_, reactor_key)) = matches.next()
+                && matches.next().is_none()
+            {
+                return Some(reactor_key.clone());
             }
         }
         None
@@ -2333,7 +2373,7 @@ impl ComputationGraphScheduler {
             make_subscriber_dispatcher(reactor_name.to_string(), running.subscribers.clone());
         let mut reactor = Reactor::new(
             restart_dispatcher,
-            running.declaration.reactor.criteria.clone(),
+            running.declaration.reactor.criteria,
             running.declaration.reactor.strategy.clone(),
             boundary_rx,
             manual_rx,
@@ -2345,6 +2385,7 @@ impl ComputationGraphScheduler {
         .with_criteria_sources(running.criteria_sources.clone())
         .with_accumulator_health(restart_acc_health_rxs)
         .with_tenant_id(running.declaration.tenant_id.clone())
+        .with_firing_tenant(self.firing_tenant_for(&running.declaration.tenant_id))
         .with_graph_executor(self.graph_executor.read().await.clone());
         // CLOACI-T-0830: re-install the reactor-constructor decider on
         // restart. The decider was resolved once at load and is shared

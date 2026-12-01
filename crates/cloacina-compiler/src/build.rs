@@ -986,37 +986,35 @@ fn ensure_build_wiring(source_dir: &Path) {
     let lib = root
         .entry("lib")
         .or_insert_with(|| toml::Value::Table(Default::default()));
-    if let Some(lib) = lib.as_table_mut() {
-        if !lib.contains_key("crate-type") {
-            lib.insert(
-                "crate-type".into(),
-                toml::Value::Array(vec![
-                    toml::Value::String("cdylib".into()),
-                    toml::Value::String("rlib".into()),
-                ]),
-            );
-            changed = true;
-        }
+    if let Some(lib) = lib.as_table_mut()
+        && !lib.contains_key("crate-type")
+    {
+        lib.insert(
+            "crate-type".into(),
+            toml::Value::Array(vec![
+                toml::Value::String("cdylib".into()),
+                toml::Value::String("rlib".into()),
+            ]),
+        );
+        changed = true;
     }
 
     let features = root
         .entry("features")
         .or_insert_with(|| toml::Value::Table(Default::default()));
-    if let Some(features) = features.as_table_mut() {
-        if !features.contains_key("packaged") {
-            features.insert("packaged".into(), toml::Value::Array(vec![]));
-            changed = true;
-        }
+    if let Some(features) = features.as_table_mut()
+        && !features.contains_key("packaged")
+    {
+        features.insert("packaged".into(), toml::Value::Array(vec![]));
+        changed = true;
     }
 
-    if changed {
-        if let Ok(out) = toml::to_string(&doc) {
-            let _ = std::fs::write(&manifest_path, out);
-            tracing::info!(
-                dir = %source_dir.display(),
-                "injected minimal-package build wiring (crate-type/packaged feature) — CLOACI-T-0737"
-            );
-        }
+    if changed && let Ok(out) = toml::to_string(&doc) {
+        let _ = std::fs::write(&manifest_path, out);
+        tracing::info!(
+            dir = %source_dir.display(),
+            "injected minimal-package build wiring (crate-type/packaged feature) — CLOACI-T-0737"
+        );
     }
 }
 

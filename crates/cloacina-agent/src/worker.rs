@@ -1889,6 +1889,20 @@ pub(crate) fn refuse_same_user_access() -> std::io::Result<()> {
     Ok(())
 }
 
+/// Set `no_new_privs` on this process (CLOACINA-T-1255). From then on, an
+/// `execve` of this process and of every process it starts grants no
+/// privilege: setuid and setgid bits and file capabilities are ignored. It
+/// cannot be unset. The agent calls it first at start (CLOACINA-T-1265), and
+/// a worker again before it reads a job.
+#[cfg(target_os = "linux")]
+pub(crate) fn refuse_privilege_gain() -> std::io::Result<()> {
+    // SAFETY: `prctl` with integer arguments; no pointer is passed.
+    if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// The entry of the agent binary in worker mode. Reads a job from stdin,
 /// runs it, writes the outcome to the result pipe, and waits for the next
 /// job; the agent sends one only of the same key (CLOACINA-T-1126). Ends
@@ -1931,6 +1945,14 @@ pub(crate) fn worker_main() -> ! {
     #[cfg(target_os = "linux")]
     if let Err(e) = refuse_same_user_access() {
         fail(&format!("make the worker non-dumpable: {e}"));
+    }
+    // Before any job: no program the task starts gains privileges through a
+    // setuid or setgid bit or file capabilities. Kubernetes sets the same for
+    // agent pods (`allowPrivilegeEscalation: false`); this covers Docker and
+    // agents started by hand (CLOACINA-T-1255).
+    #[cfg(target_os = "linux")]
+    if let Err(e) = refuse_privilege_gain() {
+        fail(&format!("set no_new_privs in the worker: {e}"));
     }
 
     // The jobs come on stdin, one line each, read on a thread of their own.
@@ -2146,6 +2168,10 @@ pub(crate) mod tests {
         /// in from the parent. `ptrace` also tries `PTRACE_SEIZE`.
         #[cfg(target_os = "linux")]
         ProbeAgent { marker: PathBuf, ptrace: bool },
+        /// CLOACINA-T-1255: the `NoNewPrivs:` value of this worker's
+        /// `/proc/self/status`.
+        #[cfg(target_os = "linux")]
+        NoNewPrivs,
     }
 
     /// Run a test action. Called by `run_job` in place of the package load.
@@ -2289,7 +2315,24 @@ pub(crate) mod tests {
                     "marker_inherited": marker_inherited,
                 }))
             }
+            #[cfg(target_os = "linux")]
+            TestAction::NoNewPrivs => ok(serde_json::json!({
+                "no_new_privs": no_new_privs_of_self(),
+            })),
         }
+    }
+
+    /// The `NoNewPrivs:` value of the calling thread. `no_new_privs` is a
+    /// flag of each thread, and `/proc/self/status` shows the main thread;
+    /// the test worker runs `worker_main` on a test thread, not on the main
+    /// thread.
+    #[cfg(target_os = "linux")]
+    fn no_new_privs_of_self() -> Option<String> {
+        std::fs::read_to_string("/proc/thread-self/status")
+            .ok()?
+            .lines()
+            .find_map(|line| line.strip_prefix("NoNewPrivs:"))
+            .map(|value| value.trim().to_string())
     }
 
     const CHILD_ENV: &str = "CLOACINA_AGENT_TEST_WORKER";
@@ -2798,6 +2841,35 @@ pub(crate) mod tests {
         });
         let _ = std::fs::remove_dir_all(&dir);
         println!("{DONE}");
+    }
+
+    // ── CLOACINA-T-1255: a worker sets no_new_privs itself ───────────────
+
+    /// A worker sets `no_new_privs` before its first job, so a task cannot
+    /// gain privileges through a setuid binary, also where nothing outside
+    /// sets it (Docker, an agent started by hand). The control: this test
+    /// process, which plays the agent, does not have it; where it does (a
+    /// container that sets it), the test cannot tell and says so.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_worker_sets_no_new_privs_before_its_first_job() {
+        if no_new_privs_of_self().as_deref() != Some("0") {
+            println!(
+                "skipped: the test process already has NoNewPrivs {:?}",
+                no_new_privs_of_self()
+            );
+            return;
+        }
+        let settings = test_settings("no-new-privs", fast_watchdog(AgentMemory::Unknown));
+        let got = success(
+            run_here_or_in_worker(job("no-new-privs", TestAction::NoNewPrivs), &settings).await,
+        );
+        assert_eq!(got["no_new_privs"], "1", "{got}");
+        assert_eq!(
+            no_new_privs_of_self().as_deref(),
+            Some("0"),
+            "the agent process is not changed"
+        );
     }
 
     // ── Memory: the task over its limit fails alone ───────────────────────

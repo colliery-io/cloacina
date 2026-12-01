@@ -159,7 +159,7 @@ fn stage_wasm(work: &Path, providers: &Path) {
         release: true,
     };
     package_constructor_provider(&opts).expect("package_constructor_provider");
-    unpack_provider_archive(&archive, &providers.to_path_buf(), &[]).expect("unpack provider");
+    unpack_provider_archive(&archive, providers, &[]).expect("unpack provider");
 }
 
 /// Build + stage BOTH providers (one native, one wasm) into a single shared

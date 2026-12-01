@@ -187,14 +187,15 @@ The daemon sets these `DefaultRunnerConfig` fields:
 
 | Source | DefaultRunnerConfig Field |
 |---|---|
-| The `--poll-interval` flag of `daemon start` (default `500` ms) | `cron_poll_interval`. It also sets the reconcile interval of the daemon. |
+| The `--poll-interval` flag of `daemon start`, else `daemon.poll_interval_ms` (default `500` ms) | `cron_poll_interval`. It also sets the reconcile interval of the daemon. |
 | `daemon.trigger_poll_interval_ms` | `trigger_base_poll_interval` |
 | `daemon.cron_max_catchup` | `cron_max_catchup_executions` (unset = not overridden; the runtime default `100` applies) |
 | `daemon.cron_recovery_interval_s` | `cron_recovery_interval` |
+| `daemon.cron_lost_threshold_min` (default `10`) | `cron_lost_threshold_minutes` |
 
-:::note
-The daemon does not read `daemon.poll_interval_ms` and `daemon.cron_lost_threshold_min`. The `--poll-interval` flag sets the poll interval. The `cron_lost_threshold_minutes` field keeps its default (10 minutes).
-:::
+`daemon.log_level` (default `info`) sets the log level of the daemon. It takes
+a level or a `RUST_LOG` filter. `RUST_LOG` wins over it, and `-v`/`--verbose`
+(`debug`) wins over both.
 
 The server uses `DefaultRunnerConfig::builder().registry_storage_backend("database").build()`. The Helm chart `cloacina-server` sets some server
 settings from its values: `retention.*`, `fleetTaskTimeLimits.*`,

@@ -39,7 +39,9 @@ size of its tenant. `agent` acts as an agent and nothing else. For the full
 list, see [Authorization: Routes and Roles](../../../reference/authorization/).
 The API answers `400` when the body has no `role`.
 
-**Tenant of the key:** without `--tenant`, `key create` calls
+The tenant of a command is `--tenant`, or else the tenant of the profile.
+
+**Tenant of the key:** without a tenant, `key create` calls
 `POST /v1/auth/keys`. Only a platform admin key can call this endpoint. The
 new key belongs to the built-in **`public`** tenant. With `--tenant acme`,
 `key create` calls `POST /v1/tenants/acme/keys`. A platform admin key or an

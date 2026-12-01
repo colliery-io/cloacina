@@ -9,6 +9,178 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **A context error keeps its kind and its task ID** (CLOACINA-T-1241).
+  - `cloacina_workflow::ContextError` has a new variant `InvalidScope(String)`.
+    A `match` on it with no wildcard arm needs the arm.
+  - `From<cloacina::ContextError> for TaskError` is removed. Use
+    `ContextError::into_task_error(task_id)`. Before, the conversion set the
+    task ID to `"unknown"` and made a scope error a database error.
+  - A `Database` error of `cloacina_workflow::ContextError` now becomes
+    `cloacina::ContextError::Database`. Before, it became `ConnectionPool`.
+  - New: `From<cloacina::ContextError> for cloacina_workflow::ContextError`,
+    each variant to the variant of the same name.
+
+- **A database URL of no known backend is an error, not a panic**
+  (CLOACINA-T-1206). `BackendType::from_url` returns
+  `Result<BackendType, DatabaseError>`; the new variant
+  `DatabaseError::UnknownBackend` names the scheme of the URL, not the URL.
+  `DefaultRunner::with_config`, the runner builder, the server start, the
+  compiler start and the Python `DatabaseAdmin` give the error. Before, the
+  process panicked and the message held the whole URL.
+
+- **Unused items and a wrong metric label are gone** (CLOACINA-T-1242).
+  The `reason` label `invalid_signature` of
+  `cloacina_ws_auth_failures_total` is now `invalid_key`: it counts an
+  invalid bearer API key, not a signature. The counter
+  `cloacina_reactor_deduped_events_total` is removed: no code recorded it.
+  `cloacina::packaging::types::MANIFEST_FILENAME` and
+  `RegistryError::MissingManifest` are removed: no code used them. Change
+  dashboards and alerts that use the old label.
+
+- **`#[task]` refuses an unknown `retry_backoff` or `retry_condition`; error
+  patterns move to `retry_patterns`** (CLOACINA-T-1221).
+  - `retry_backoff` takes `"fixed"`, `"linear"` or `"exponential"`. Any other
+    string is a compile error. Before, the macro used `"exponential"`.
+  - `retry_condition` takes `"never"`, `"all"` or `"transient"`. Any other
+    string is a compile error. Before, the macro read it as a comma list of
+    error patterns, so a typo matched nothing.
+  - To keep a pattern list, change `retry_condition = "rate limit,5xx"` to
+    `retry_patterns = ["rate limit", "5xx"]`. A pattern can now contain a
+    comma. `retry_condition` and `retry_patterns` on one task are a compile
+    error.
+
+- **An unknown `accumulator_type` refuses the package** (CLOACINA-T-1235).
+  Before, a type such as `"steam"` loaded a passthrough accumulator in its
+  place, with a warning. Now the load fails, the version is refused, and the
+  error lists the types: `passthrough`, `stream`, `state`, `batch`,
+  `polling`.
+
+- **Every computation graph load error fails the package load**
+  (CLOACINA-T-1153). Before, only a graph whose shared reactor ran with
+  another input strategy did; any other graph error was a warning, and the
+  package loaded without its graph. Now the version is refused: its build
+  status becomes `failed` with the reason in `build_error`, and it stays out
+  of service. `cloacinactl package versions` shows the reason under the row.
+  The errors: a reactor that does not start, a graph or trigger-less graph
+  library that cannot be read or opened, a library that declares more than
+  one reactor-bound graph (it was read as no graph), a graph the graph
+  scheduler does not take, a trigger-less graph that cannot be registered,
+  and a Python graph that its import does not register or whose
+  `entry_module` is not set. The reactors the refused load started are
+  stopped.
+
+- **`#[reactor(from = .., constructor = ..)]` is a compile error in a
+  packaged build** (CLOACINA-T-1207). Before, a packaged build dropped the
+  constructor reference with no word, and the reactor fired on its
+  `criteria`. A reactor constructor works only in an embedded build: remove
+  `from` and `constructor` from a packaged reactor.
+
+- **A `config.toml` that does not parse stops the command** (CLOACINA-T-1205).
+  Before, `cloacinactl` used the defaults for the whole file when one key was
+  unknown, a value had the wrong type, or the TOML was bad, with only a log
+  warning that most commands did not show. Now each command that reads the
+  file stops with exit code 1, and the error names the file, the key and the
+  line. `config set` and `config profile set|use|delete` no longer write the
+  defaults over a file that they could not read. A file that loaded with a
+  warning before now fails: fix the key that the error names. The daemon on
+  `SIGHUP` logs the error and keeps its settings.
+
+- **`GraphResult::Completed` has a third field, `terminal_names`**
+  (CLOACINA-T-1263): the name of the terminal node of each output, in the
+  order of `outputs`. A match on `Completed { outputs, outputs_json }`
+  without `..` no longer compiles; add the field or `..`. A team that read
+  an invoked graph's outputs from the context by another terminal's name
+  (the old match by position) now finds them under their own names.
+
+- **Workflow versions use SHA-256** (CLOACINA-T-1260). Each workflow
+  version, and each `#[workflow]` fingerprint, changes one time with this
+  release. See the upgrade note of CLOACINA-T-1211.
+
+- **Reactor subscription fields on the package metadata types**
+  (CLOACINA-T-1224). `PackageTasksMetadata` has a new last field
+  `reactor_subscriptions`, `WorkflowDescriptorEntry` a field
+  `reactor_subscriptions`, and the host `PackageMetadata` a field
+  `workflow_reactor_subscriptions`; code that builds them with a struct
+  literal adds the field. `ReactorSubscription` (the row of
+  `list_reactor_subscriptions`) has a new field `source`. The new field of
+  `PackageTasksMetadata` rides plugin interface version 8: a Rust package built
+  from an earlier commit of version 8 must be built again.
+
+- **Python `context[key]` returns `None` for a key whose value is `None`**
+  (CLOACINA-T-1216). Before, it raised `KeyError`, as for a missing key. A
+  missing key still raises `KeyError`. Code that caught `KeyError` to detect
+  a `None` value must now check the value.
+- **Python `list_trigger_schedules(enabled_only=True)` applies `limit` and
+  `offset`** (CLOACINA-T-1214). Before, it gave every enabled trigger and
+  ignored both. Now it gives at most `limit` (default 100), newest first, as
+  the call without `enabled_only` does. It now also lists an enabled trigger
+  that is paused. To read more than 100, page with `offset`.
+
+- **Python `WorkflowBuilder` `with` block: an exception registers nothing,
+  and `add_task` sets the tasks** (CLOACINA-T-1215). Before, the block
+  registered a workflow also when its body raised, and it took every task of
+  its namespace, whatever `add_task` was given. Now a block that raises
+  registers no workflow. A block that calls `add_task` registers a workflow
+  with those tasks only; a block that does not call it takes every task of
+  its namespace, as before.
+- **Python: a `WorkflowBuilder` block in a registered constructor registers
+  once** (CLOACINA-T-1267). Before, a `with WorkflowBuilder(...)` block in the
+  constructor that `register_workflow_constructor(name, ...)` calls also
+  registered the workflow under the builder's ID, so it was registered under
+  two names. Now a block that ends while the constructor runs registers
+  nothing, and the workflow is registered under `name` only. Code that looked
+  the workflow up by the builder's ID after it registered it under another
+  name no longer finds it: look it up by `name`, or end the block outside the
+  constructor.
+- **An embedded Python `@cloaca.trigger` with `on=` is polled**
+  (CLOACINA-T-1236). Before, only the package loader read the triggers the
+  decorator recorded, so in an embedded application the trigger never
+  polled. Now `cloaca.DefaultRunner(...)`, `with_config` and `with_schema`
+  put each recorded trigger into the runner's runtime and write a trigger
+  schedule for each one with `on=` and no `cron=`; a schedule that exists
+  keeps its enabled state. A trigger declared after the runner is created is
+  not polled by that runner. An application that declared such a trigger
+  now sees it poll and fire.
+
+- **A subscriber whose accumulator is outside its upstream reactor's contract
+  is refused** (CLOACINA-T-1262). Before, the load failed and was tried again
+  on each reconciler pass. Now the version is refused, with a reason that
+  names the accumulator and the reactor. A publisher whose new version drops
+  an accumulator makes its subscribers' next load refused. A subscriber whose
+  publisher is not loaded yet still fails and is tried again.
+
+- **A Python graph node with more than one upstream node gets their outputs
+  in the declared order** (CLOACINA-T-1217). Before, the order came from a
+  `HashMap` and could change between builds. Now the arguments are the
+  node's `inputs` in their order, then the outputs of the upstream nodes in
+  the order those nodes are declared in the `graph` dict (for one routing
+  node, the order of its `routes`). A node whose parameters were written for
+  another order must follow the declared one.
+- **`ComputationGraphBuilder` refuses an unknown `next` or `routes` target**
+  (CLOACINA-T-1213). It raises `ValueError` that names the target when it
+  parses the `graph` dict. Before, the typo failed at run time, or the route
+  went nowhere.
+- **A packaged Python graph takes the accumulator kinds of its decorators**
+  (CLOACINA-T-1218). `@cloaca.stream_accumulator` takes `provider=` and
+  `constructor=`. With no `[[metadata.accumulators]]` entry for an
+  accumulator, the graph now uses the kind and the configuration its
+  decorator gave, where before it made a passthrough. A
+  `@cloaca.state_accumulator` of such a graph is now a state accumulator. A
+  manifest entry still wins.
+
+- **An embedded Python `@cloaca.trigger(cron=..., on=...)` makes its cron
+  schedule** (CLOACINA-T-1268). Before, the Python `DefaultRunner` made no
+  schedule for a cron trigger, so it never fired. Now the runner registers
+  one cron schedule for the `on` workflow, with the trigger's `timezone`,
+  `catchup` and `max_active_runs`, as the package loader does. A runner
+  started again on the same database keeps that schedule and makes no second
+  one. A cron trigger declared after the runner is created makes no schedule
+  for that runner. A cron trigger the runner cannot register (cron
+  scheduling off, a wrong expression) is logged and the runner starts.
+- **`ReconcilerConfig` has new public fields `no_computation_graphs`,
+  `no_rust_packages` and `no_python_packages`** (CLOACINA-T-1229,
+  CLOACINA-T-1230). Code that builds the struct with every field named
+  needs them; `..ReconcilerConfig::default()` covers them.
 - **The runner and `RetryPolicy` have one rule for retry conditions and one
   list of transient words** (CLOACINA-T-1220).
   - Under `retry_condition = "transient"`, the runner now also retries a
@@ -32,6 +204,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Deserialize`. The `Accumulator` trait has a new method `save_state`, with a
   default that does nothing; the runtime calls it after each event. The
   macro's `type = "..."` argument also parses now (a keyword key was refused).
+- **The agent refuses `--api-key`** (CLOACINA-T-1256, security). A key on the
+  command line is in `/proc/<agent pid>/cmdline`, which every process of the
+  host can read, a task on the agent too. The agent now stops at start when
+  it gets `--api-key`, with a message that names `CLOACINA_API_KEY` and
+  `--api-key-file`. It reads `CLOACINA_API_KEY` once and removes it from its
+  environment, as before. Agents that the Kubernetes or Docker actuator or the
+  `cloacina-agent` chart starts already get the key in `CLOACINA_API_KEY` and
+  do not change.
+- **A task in a worker cannot gain privileges** (CLOACINA-T-1255, security).
+  On Linux each agent worker sets `no_new_privs` before its first job, so a
+  program the task starts gets no privilege from a setuid or setgid bit or
+  from file capabilities. Agent pods on Kubernetes already ran with
+  `allowPrivilegeEscalation: false` and do not change. On Docker and for
+  agents started by hand, a task that relies on a setuid helper (`sudo`,
+  `ping` on some images) now stops working.
+- **The agent process cannot gain privileges** (CLOACINA-T-1265, security).
+  On Linux the agent sets `no_new_privs` on itself first at start, as its
+  workers do, so an inline task and any program the agent starts get no
+  privilege from a setuid or setgid bit or from file capabilities. A
+  deployment where the agent or an inline task runs a setuid helper now
+  stops working. On other systems the agent logs at start that the setting
+  is not available.
 - **`TaskState` has a new variant `Cancelled`** (CLOACINA-T-1166).
   `TaskState::Cancelled { cancel_time }` is a terminal state, like `Completed`
   and `Failed`, with `is_cancelled()`. The embedded `WorkflowExecutionResult`
@@ -449,6 +643,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A `cloacinactl` profile holds a tenant** (CLOACINA-T-1243).
+  `config profile set ... --tenant <TENANT>` writes `tenant` to the profile.
+  Each command that acts on a tenant uses it when the command has no
+  `--tenant`. `--tenant` replaces it. `cloacina-client`'s profile reader
+  uses it too. A profile without a tenant works as before.
+
+- **`cloacinactl admin cleanup-events --tenant <name>` cleans the events of
+  one tenant's schema** (CLOACINA-T-1223). It opens the schema with the
+  tenant's server role, as the server does. Before, the command cleaned the
+  default schema only. New: `cloacina::database::open_tenant_database`.
+
+- **A packaged workflow declares its reactor subscriptions** (CLOACINA-T-1224).
+  `#[workflow(triggers = [reactor("pricing", when = "payload.price > 100")])]`
+  subscribes the workflow to a reactor; `when` is optional. The registry
+  reconciler of the server and of `cloacinactl daemon` writes the
+  subscriptions at each load, in the tenant of the package and in one
+  transaction, and deletes them when the package is removed. A condition that
+  fails the check of `subscribe_workflow_to_reactor` fails the load. A new
+  subscription starts at the load; one that a new version declares again keeps
+  its watermark. Migration 108 adds `source` (`package` or `api`) to
+  `reactor_trigger_subscriptions`: the reconciler never changes or deletes an
+  `api` row, and `subscribe_workflow_to_reactor` makes its row an `api` row.
+  A Python package declares them at the top level of its entry module with
+  `cloaca.workflow(triggers=[cloaca.reactor("pricing", when="...")])`:
+  `cloaca.reactor` with the reactor name as its one positional argument gives
+  a subscription; the keyword form `@cloaca.reactor(name=..., accumulators=[...])`
+  still declares a reactor.
+
 - **A task reads its attempt number** (CLOACINA-T-1174). The executor writes
   the attempt of the task that runs into its input context under the reserved
   key `task_attempt`: 1 for the first run, 2 for the first retry. It does so in
@@ -518,6 +740,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **fidius 0.5.10** (CLOACINA-T-1286). The workspace fidius crates move from
+  0.5.7 to 0.5.10: one PyO3 version (0.29) in the lock. The plugin ABI is
+  unchanged, so packages built against fidius 0.5.x load as before.
+- **`cloacinactl daemon` refuses a package that declares a computation graph
+  or a reactor** (CLOACINA-T-1229). The daemon has no graph scheduler. Before,
+  such a package could load in part and its graph never ran. The log names
+  the graph or reactor and says the daemon has no computation graph support,
+  one time for each package version. `ReconcilerConfig` has a new field
+  `no_computation_graphs`; `None`, the default, keeps the server and embedded
+  behaviour.
+- **`cloacinactl daemon` runs Python workflow packages and refuses Rust
+  packages** (CLOACINA-T-1230). Before, the daemon loaded no package: a
+  Python package failed with "no PythonRuntime is attached", a Rust package
+  with "has no compiled_data", on each pass. `cloacinactl` has a new cargo
+  feature `python`, on by default, that links the Python runtime (libpython);
+  a build without it refuses Python packages with a message that names the
+  feature. The release tarball is built without it. The daemon now writes the
+  cron and poll triggers of a loaded package as schedules of its runner
+  (`DefaultRunner::cron_registrar`). A Rust package is refused with one
+  message: the daemon does not build Rust packages. A package of the
+  filesystem registry records no task version, so its executions are not
+  pinned (`WorkflowRegistry::keeps_package_rows`).
 - **`cloacina-compiler --home` reads `CLOACINA_HOME`** (CLOACINA-T-1088). The
   flag wins over the variable. The images set the variable, so a compiler in
   the published image keeps its logs and build scratch in
@@ -551,6 +795,95 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The server chart's selectors no longer match the chart's compiler pods**
+  (CLOACINA-T-1285). The compiler pods carry the server's selector labels, so
+  the PodDisruptionBudget could count a compiler pod as a server. The server
+  pods now carry `app.kubernetes.io/component: server`, and the
+  PodDisruptionBudget, the API, headless and metrics Services, the pod
+  anti-affinity and `CLOACINA_SERVER_POD_SELECTOR` select on it. With
+  `metrics.enabled=false`, the ServiceMonitor selects the API Service only.
+- **A task ID is unique per workflow, and the check always runs**
+  (CLOACINA-T-1208). Before, `#[task]` refused an ID that another workflow
+  of the same crate had, and skipped the check when its lock was busy; and
+  `#[workflow]` kept the last of two tasks with one ID and dropped the first
+  with no error. Now two workflows may each have a task `fetch`, and a
+  duplicate ID in one `#[workflow]` module is a compile error that names both
+  functions.
+- **A crate whose name contains "test" gets the dependency and cycle checks
+  of `#[workflow]`** (CLOACINA-T-1198). Before, the macro skipped both checks
+  for each such crate (for example `contest` or `latest-prices`), so a cycle
+  showed only at run time. Now only the package `cloacina` skips them, by
+  exact name. A crate that compiled before with a missing dependency or a
+  cycle now fails to compile.
+- **`cloacinactl status` runs the compiler probe when the server is down**
+  (CLOACINA-T-1203). Before, the server probe ended the process with exit
+  code 2, so the compiler part never printed. Now each part runs, and the
+  command exits 2 at the end when the server or the compiler is not healthy.
+- **Each route that reads a JSON body answers a body it cannot read in the
+  `ApiError` envelope** (CLOACINA-T-1240). Before, most routes sent the
+  plain-text answer of the web framework. Now bad JSON, a value of the wrong
+  type, a missing field and no JSON content type get `400 invalid_request`
+  (before: `400`, `422` or `415`), and a body over the limit gets
+  `413 body_too_large`. The OpenAPI spec lists the 400 and the 413 on each
+  such route.
+- **Help texts, doc comments and one message say what the code does**
+  (CLOACINA-T-1242). `execution events --follow` says WebSocket, not SSE. The
+  compiler `--database-url` help names `DATABASE_URL` only. The package
+  unload error gives one piece of advice ("unload subscribers first"), not
+  two. Doc comments of `ensure_server_role`, the WebSocket handlers,
+  `package!`, `#[reactor]`, `#[computation_graph]`, `#[state_accumulator]`,
+  `cloacina-testing` and the TypeScript `followOpsMetrics` are correct. The
+  describe text of `cloacina_scheduler_claim_attempts_total` lists the
+  outcome `error`.
+- **An accumulator logs and counts each event it cannot read**
+  (CLOACINA-T-1210). Before, `#[passthrough_accumulator]`,
+  `#[stream_accumulator]` and `#[batch_accumulator]` dropped an event that is
+  not their event type with no sign. Now each drop writes a warn log with the
+  accumulator name and the error, and counts
+  `cloacina_accumulator_events_dropped_total{accumulator, kind}`.
+- **A graph cache input of the wrong type fails the traversal**
+  (CLOACINA-T-1212). Before, the code of `#[computation_graph]` turned a
+  deserialize error of a cache input into `None`, so a node could not tell
+  bad data from missing data. Now the traversal ends with
+  `GraphError::Deserialization`, which names the input. A missing input is
+  still `None`.
+- **An invoked routing graph's output lands under the name of the terminal
+  node that gave it** (CLOACINA-T-1263). Before, `#[task(invokes =
+  computation_graph(..))]` matched the graph's outputs to the terminal names
+  by position. A routing graph runs the terminals of one branch only, so an
+  output could land under another terminal's name. Now each output carries
+  its terminal's name, and a terminal that did not run has no key. A
+  packaged graph sends its outputs keyed by terminal name; the host still
+  reads the array of a package built before.
+- **A task fails when an invoked graph gives a terminal output that is not
+  a JSON value** (CLOACINA-T-1222). Before, `#[task(invokes =
+  computation_graph(..))]` skipped such an output with no error. Now the
+  task calls `on_failure` and fails with an error that names the graph and
+  the terminal node.
+- **An embedded reactor's firing starts its subscribed workflows**
+  (CLOACINA-T-1224). `DefaultRunner::set_graph_scheduler` now gives a
+  scheduler that has no database the runner's database and tenant
+  (`ComputationGraphScheduler::adopt_runner_store`). Its reactors write
+  `reactor_firings` rows, a reactor with no tenant under the runner's tenant,
+  so a workflow subscribed with `subscribe_workflow_to_reactor` runs. Before,
+  such a reactor wrote no rows and the subscription never fired. The
+  reactors and accumulators of that scheduler now also keep their state in
+  the runner's database. A scheduler made `with_dal` is not changed.
+- **The daemon uses `daemon.poll_interval_ms`, `daemon.log_level` and
+  `daemon.cron_lost_threshold_min` of `config.toml`** (CLOACINA-T-1204).
+  Before, it parsed them and did nothing with them. `--poll-interval` wins
+  over `poll_interval_ms`; `-v`/`--verbose` and `RUST_LOG` win over
+  `log_level`. A file that sets one of these keys now changes the daemon.
+- **Python argument defaults** (CLOACINA-T-1219). `cloaca.TenantConfig` takes
+  `password=None` by default, so `create_tenant` generates a password.
+  `DefaultRunner.list_cron_schedules` and `get_cron_execution_history` take
+  `enabled_only`, `limit` and `offset` as optional arguments. Before, each
+  argument was required.
+- **A context error that task code turns into a task error with `?` names its
+  task** (CLOACINA-T-1261). It said task "unknown". The code of `#[task]`, the
+  in-process executor, the agent and the `cloacina-testing` runner now fill the
+  task id with the new `TaskError::with_task_id`. Task code does not change; a
+  package gets the fix when it is built again.
 - **The contexts of a task's dependencies merge in the declared order of the
   dependencies, and a `context_value` trigger rule reads the same merge**
   (CLOACINA-T-1196, CLOACINA-T-1197). Before, the task got the contexts in
@@ -733,14 +1066,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Latest`. `when_any` still runs once per boundary. Under `when_all`, a
   boundary that a later one of the same source replaces before the run gets
   no run of its own. A manual force fire still runs each queued boundary.
+- **Under `Sequential`, a reactor's evaluator decides too** (CLOACINA-T-1257).
+  Before, the evaluator (a WASM reactor constructor's `evaluate`, or
+  `with_evaluator`) was called on the `Latest` path only, and the `Sequential`
+  drain read the built-in criteria. Now it is called after each queued
+  boundary, with the cache that holds it, and the graph runs when it says to
+  fire.
 
 ### Upgrade notes
 
+- **Server chart: the Services select the new server label**
+  (CLOACINA-T-1285). The server Deployment's own `selector` does not change,
+  so `helm upgrade` works. The Services change at once, and the server pods
+  of the last release lack `app.kubernetes.io/component: server`: the API
+  Service has no endpoints until the first new server pod is ready. Plan a
+  short API outage, as for a restart of a single replica. Once a new server
+  writes the agents' NetworkPolicy from `CLOACINA_SERVER_POD_SELECTOR`, it
+  allows the new server pods only.
+- **Each task code fingerprint changes once, and so each workflow version**
+  (CLOACINA-T-1211). The `#[task]` fingerprint is now the first 8 bytes of
+  SHA-256 of a defined input (the reference page "Code Fingerprinting" names
+  it), so a new Rust release gives the same value. Before, it used
+  `DefaultHasher`, and the body and the return type were not in the hash: a
+  change of the body left the fingerprint as it was. The workflow version and
+  the `#[workflow]` fingerprint also move from `DefaultHasher` to SHA-256 of
+  a defined input with the same encoding (CLOACINA-T-1260), and the version
+  now also covers the package name and each task's trigger rules. A workflow
+  built with this release reports a new version, and its executions record
+  that version; the executions before keep the old one. Both changes are in
+  one release, so each version changes one time.
 - **A badly formed `CLOACINA_OIDC_MAP` rule stops the server at start**
   (CLOACINA-T-1231). Before, the server skipped it and its identities got no
   membership. A rule needs `<group|domain|sub>:<name>=<tenant>:<role>`; the
   error quotes each rule that does not have this shape. Check the map before
   the upgrade.
+- **An agent you start by hand with `--api-key` stops at start**
+  (CLOACINA-T-1256). Move the key to the environment
+  (`CLOACINA_API_KEY=<key> cloacina-agent --server ...`; in a compose file,
+  `environment: { CLOACINA_API_KEY: ... }`), or to a file named with
+  `--api-key-file`. Before the upgrade, check each script, compose file and
+  unit file that starts `cloacina-agent`.
 - **Every Kubernetes agent pod rolls once, and the server needs two pod
   verbs** (CLOACINA-T-1145). The actuator now starts each agent with
   `CLOACINA_AGENT_ID` set to its pod's name, so the pod template of every
@@ -760,6 +1125,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replaced in place. On SQLite the table is built again with its rows, and the
   rows that point to it stay; the time it takes grows with the number of task
   rows. The down migration makes each `Cancelled` task `Skipped`.
+- **Database migration `108`** (CLOACINA-T-1224, Postgres and SQLite): the
+  column `source` (`package` or `api`) on `reactor_trigger_subscriptions`. Each
+  row that exists gets `api`, so the reconciler does not change it.
 - **Database migration `077`** (CLOACINA-T-1085, Postgres and SQLite): two
   nullable columns on `workflow_packages`, `interface_checked_for` and
   `needs_new_build`.

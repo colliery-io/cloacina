@@ -17,10 +17,11 @@ not type the flags again for each command.
 
 ## Background
 
-A profile is a `[profiles.<name>]` block with a server URL and an API key. A
-profile has no tenant. The `--server` and `--api-key` flags win over the
-profile of `--profile`, which wins over the top-level `default_profile`. If
-none of these gives a value, the command stops with an error.
+A profile is a `[profiles.<name>]` block with a server URL, an API key and,
+optionally, a `tenant`. The `--server`, `--api-key` and `--tenant` flags win
+over the profile of `--profile`, which wins over the top-level
+`default_profile`. If none of these gives a server or a key, the command stops
+with an error. If none of these gives a tenant, the tenant is `public`.
 
 The API key can be raw (`clk_…`), `env:VAR` or `file:PATH`. See
 [API Key Schemes](../../../reference/cli/#api-key-schemes). For production,
@@ -115,14 +116,22 @@ The config file contains only `env:CLOACINA_API_KEY`, not the key. On a hosted
 runner, the config file (in the `$HOME` of the runner) goes away with the
 runner at the end of the job.
 
-### Select the tenant
+### Store the tenant in the profile
 
-Give `--tenant` to each command. Without `--tenant`, the command uses
-`public`:
+Add `--tenant` to `profile set`, and the profile holds the tenant
+(`tenant = "tenant_acme"`):
 
 ```sh
-cloacinactl --profile prod --tenant tenant_acme workflow list
+cloacinactl config profile set acme https://api.example.com \
+  --api-key env:CLOACINA_ACME_KEY --tenant tenant_acme --default
 ```
+
+Each command that acts on a tenant uses it, also `key create`, `key list` and
+`key revoke`. `--tenant` on one command replaces it. A profile without a
+tenant uses `public`, unless the command has `--tenant`. Keep the profile of a
+platform admin key without a tenant. With a tenant, the key commands call the
+routes of that tenant, not the global routes. `profile list` shows the tenant
+of each profile (`-` for none).
 
 ## See also
 

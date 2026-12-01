@@ -625,16 +625,16 @@ impl EndpointRegistry {
         }
         let key = owner.key(&name);
         let mut inner = self.inner.write().await;
-        if let Some(existing) = inner.reactors.get(&key) {
-            if &existing.owner != owner {
-                return Err(RegistryError::EndpointOwnershipConflict {
-                    kind: "reactor",
-                    name,
-                    tenant: key.tenant_label().to_string(),
-                    existing: existing.owner.describe(),
-                    incoming: owner.describe(),
-                });
-            }
+        if let Some(existing) = inner.reactors.get(&key)
+            && &existing.owner != owner
+        {
+            return Err(RegistryError::EndpointOwnershipConflict {
+                kind: "reactor",
+                name,
+                tenant: key.tenant_label().to_string(),
+                existing: existing.owner.describe(),
+                incoming: owner.describe(),
+            });
         }
         inner.reactors.insert(
             key,
@@ -647,8 +647,8 @@ impl EndpointRegistry {
         Ok(())
     }
 
-    /// Register an accumulator's discoverability descriptor (its parent reactor
-    /// + tenant), self-supplied by the graph at load. Keyed by
+    /// Register an accumulator's discoverability descriptor (its parent reactor +
+    /// tenant), self-supplied by the graph at load. Keyed by
     /// `(tenant, name)`; a re-load by the same owner overwrites.
     /// (CLOACI-I-0128 follow-up.)
     pub async fn register_accumulator_meta(

@@ -20,7 +20,13 @@ A **reactor** publishes firings. It does not know its subscribers. Each subscrib
 
 The in-process path runs the graph inside the loop of the reactor. For the database path, the reactor writes one row to `reactor_firings` for each firing. The row holds the boundary cache that the graph used, encoded with bincode. A poll loop of the runner reads these rows and starts the subscribed workflows. Then it moves the watermark (`last_seen_fired_at`) of each subscription forward.
 
-A reactor writes rows to `reactor_firings` only if it has a database and a tenant. A reactor that `cloacina-server` hosts has both. A graph that you start with `EmbeddedGraph::spawn` has no database, and its reactor writes no rows.
+A reactor writes rows to `reactor_firings` only if it has a database and a tenant:
+
+- A reactor that `cloacina-server` hosts has both.
+- A reactor in a `ComputationGraphScheduler` that you give to `runner.set_graph_scheduler(...)` has both. The runner gives the scheduler its database and its tenant (`public` by default). A reactor with no tenant writes its firings under the tenant of the runner. Call `set_graph_scheduler` before you load the reactors.
+- A graph that you start with `EmbeddedGraph::spawn` has no database, and its reactor writes no rows.
+
+When the runner gives the scheduler its database, the reactors and accumulators of the scheduler also keep their state in that database. A scheduler that you made with `ComputationGraphScheduler::with_dal` keeps its own database.
 
 [Subscription fan-out](../../../explanation/engine/subscription-fan-out/) gives the design: why the database, what at-least-once means, and how the two paths work together.
 
@@ -28,7 +34,7 @@ A reactor writes rows to `reactor_firings` only if it has a database and a tenan
 
 - The name of a reactor, from a `#[reactor(...)]` declaration. [Tutorial 10](../../../tutorials/embed/10-computation-graph/) shows the reactor side.
 - A workflow to start on the firings of the reactor.
-- A `DefaultRunner` on the database that receives the firings of the reactor.
+- A `DefaultRunner` on the database that receives the firings of the reactor. In embedded use, the reactor runs in the `ComputationGraphScheduler` that you gave to `runner.set_graph_scheduler(...)`.
 
 `subscribe_workflow_to_reactor` does not check that the reactor or the workflow exists. If the name is wrong, the subscription never fires. You manage subscriptions only through the runner API. There is no `package.toml` section and no HTTP route for them.
 
@@ -83,6 +89,47 @@ runner.subscribe_workflow_to_reactor("pricing_reactor", "price_signal_processing
 The call is idempotent on `(reactor, workflow, tenant)`. A second call updates the subscription: the predicate of the later call replaces the earlier predicate. The watermark does not change.
 
 To remove a subscription, call `unsubscribe_workflow_from_reactor(reactor, workflow, tenant)`. It returns `true` if it deleted a subscription.
+
+#### In a package
+
+A packaged workflow can declare its subscriptions. This is the way to subscribe a workflow on `cloacina-server`, which has no route for it. List the reactor in the `triggers` of the workflow:
+
+```rust
+#[workflow(
+    name = "price_signal_processing",
+    triggers = [reactor("pricing_reactor", when = "payload.quote.price > 100")],
+)]
+pub mod price_signal_processing {
+    // ...
+}
+```
+
+`when` is optional. Without it, each firing starts the workflow. The `triggers` list can also name triggers, as strings: `triggers = ["nightly", reactor("pricing_reactor")]`.
+
+In a Python package, call `cloaca.workflow` at the top level of the entry module. Give the name of the reactor to `cloaca.reactor` as its one positional argument:
+
+```python
+import cloaca
+
+@cloaca.task(id="process_signal")
+def process_signal(context):
+    return context
+
+cloaca.workflow(triggers=[
+    cloaca.reactor("pricing_reactor", when="payload.quote.price > 100"),
+])
+```
+
+With a positional name, `cloaca.reactor` gives a subscription. With keyword arguments only, `@cloaca.reactor(name=..., accumulators=[...])` declares a reactor, as before. The `triggers` list of `cloaca.workflow` takes subscriptions only: a Python trigger names its workflow with `@cloaca.trigger(on=...)`. A reactor that the module lists twice fails the load. A module that declares subscriptions and has no `@cloaca.task` fails the load.
+
+The registry reconciler of the server (or of `cloacinactl daemon`) writes the subscriptions when it loads the package, in the tenant of the package:
+
+- At each load it makes the subscriptions of the workflow the declared set, in one transaction. It checks each `when` as `subscribe_workflow_to_reactor` does. A condition that is not valid fails the load, and the error names the workflow and the reactor.
+- A new subscription starts at the load: firings from before the load do not start the workflow. A subscription that a new version of the package declares again keeps its watermark.
+- When you remove the package, the reconciler deletes its subscriptions. A new version of the package that the same pass loads keeps them.
+- The `source` of the row is `package`. A subscription made with `subscribe_workflow_to_reactor` has the `source` `api`. The reconciler never changes or deletes an `api` row, and an `api` call on a `package` row makes it an `api` row.
+
+A declaration has an effect only when a reconciler loads the workflow from a package. In embedded use, call `subscribe_workflow_to_reactor`.
 
 ### 3. (Optional) Add a CEL predicate
 
@@ -156,7 +203,7 @@ The list has one entry for each subscription of the tenant. `last_seen_fired_at`
 
 ### 5. Test the path from end to end
 
-Make the reactor fire. Send a boundary event to its accumulator. Or, on `cloacina-server`, fire the reactor by hand:
+Make the reactor fire. Send a boundary event to its accumulator. In embedded use, you can also send `ManualCommand::ForceFire` to the reactor through the `EndpointRegistry` of the scheduler. On `cloacina-server`, fire the reactor by hand:
 
 - `POST /v1/health/reactors/{name}/fire`
 - Or send `{"command":"force_fire"}` on the WebSocket `/v1/ws/reactor/{name}`

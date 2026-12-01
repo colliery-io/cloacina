@@ -291,7 +291,11 @@ impl ThreadTaskExecutor {
         // the configured `task_timeout` for this task.
         let limit = task.timeout().unwrap_or(self.config.task_timeout);
         match tokio::time::timeout(limit, task.execute(context)).await {
-            Ok(result) => result.map_err(ExecutorError::TaskExecution),
+            // CLOACINA-T-1261: a context error turned into a task error with
+            // `?` carries the task id "unknown"; the task is known here.
+            Ok(result) => {
+                result.map_err(|e| ExecutorError::TaskExecution(e.with_task_id(task.id())))
+            }
             Err(_) => Err(ExecutorError::TaskTimeout),
         }
     }
@@ -828,19 +832,18 @@ impl TaskExecutor for ThreadTaskExecutor {
             .await);
 
         // Release runner claim (on success, failure, or retry)
-        if self.config.enable_claiming {
-            if let Err(e) = self
+        if self.config.enable_claiming
+            && let Err(e) = self
                 .dal
                 .task_execution()
                 .release_runner_claim(event.task_execution_id)
                 .await
-            {
-                tracing::warn!(
-                    task_id = %event.task_execution_id,
-                    error = %e,
-                    "Failed to release runner claim"
-                );
-            }
+        {
+            tracing::warn!(
+                task_id = %event.task_execution_id,
+                error = %e,
+                "Failed to release runner claim"
+            );
         }
 
         result
@@ -1188,6 +1191,48 @@ mod tests {
             };
             let result = exec.execute_with_timeout(&task, Context::new()).await;
             assert!(matches!(result, Err(ExecutorError::TaskTimeout)));
+        }
+
+        // -----------------------------------------------------------------------
+        // CLOACINA-T-1261: a context error from `?` names the task
+        // -----------------------------------------------------------------------
+
+        /// A hand-written task whose body turns a context error into a task
+        /// error with `?`, as task code does.
+        struct ContextErrorTask;
+
+        #[async_trait]
+        impl Task for ContextErrorTask {
+            async fn execute(
+                &self,
+                mut context: Context<serde_json::Value>,
+            ) -> Result<Context<serde_json::Value>, crate::error::TaskError> {
+                context.insert("key", json!(1))?;
+                context.insert("key", json!(2))?;
+                Ok(context)
+            }
+            fn id(&self) -> &str {
+                "context_error_task"
+            }
+            fn dependencies(&self) -> &[crate::task::TaskNamespace] {
+                &[]
+            }
+        }
+
+        #[tokio::test]
+        async fn a_context_error_from_question_mark_carries_the_task_id() {
+            let exec = executor_with_task_timeout(MS(5000));
+            let result = exec
+                .execute_with_timeout(&ContextErrorTask, Context::new())
+                .await;
+            let Err(ExecutorError::TaskExecution(crate::error::TaskError::ContextError {
+                task_id,
+                ..
+            })) = result
+            else {
+                panic!("expected a context error: {result:?}");
+            };
+            assert_eq!(task_id, "context_error_task");
         }
 
         // -----------------------------------------------------------------------

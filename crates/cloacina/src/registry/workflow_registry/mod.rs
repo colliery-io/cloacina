@@ -690,6 +690,7 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
             architecture: std::env::consts::ARCH.to_string(),
             symbols: vec![],
             workflow_triggers: vec![],
+            workflow_reactor_subscriptions: vec![],
             // Filled at build success from the cdylib's input-interface
             // entrypoint (CLOACI-I-0128); empty at upload.
             declared_params: vec![],
@@ -1142,10 +1143,10 @@ fn collect_source_files(
             collect_source_files(root, &path, out)?;
         } else if file_type.is_file() {
             // Skip oversized files without reading them into memory.
-            if let Ok(meta) = entry.metadata() {
-                if meta.len() > MAX_SOURCE_FILE_BYTES {
-                    continue;
-                }
+            if let Ok(meta) = entry.metadata()
+                && meta.len() > MAX_SOURCE_FILE_BYTES
+            {
+                continue;
             }
             // Only surface valid UTF-8; binary files are skipped.
             let Ok(bytes) = std::fs::read(&path) else {

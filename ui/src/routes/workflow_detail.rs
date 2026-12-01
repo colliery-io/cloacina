@@ -97,12 +97,12 @@ fn aggregate_tasks(resps: &[ExecutionTasksResponse]) -> Vec<TaskAgg> {
             if matches!(status.as_str(), "completed" | "success") {
                 let start = ts_ms(t.started_at.as_deref().unwrap_or(&t.created_at));
                 let end = ts_ms(t.completed_at.as_deref().unwrap_or(&t.updated_at));
-                if let (Some(s), Some(e)) = (start, end) {
-                    if e >= s {
-                        a.durs.push((e - s) / 1000.0);
-                        if exec_start.is_finite() {
-                            a.starts.push((s - exec_start) / 1000.0);
-                        }
+                if let (Some(s), Some(e)) = (start, end)
+                    && e >= s
+                {
+                    a.durs.push((e - s) / 1000.0);
+                    if exec_start.is_finite() {
+                        a.starts.push((s - exec_start) / 1000.0);
                     }
                 }
             }

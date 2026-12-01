@@ -237,18 +237,17 @@ impl TaskHandle {
         );
 
         // Update sub_status to Deferred in the database
-        if let Some(ref dal) = self.dal {
-            if let Err(e) = dal
+        if let Some(ref dal) = self.dal
+            && let Err(e) = dal
                 .task_execution()
                 .set_sub_status(self.task_execution_id, Some("Deferred"))
                 .await
-            {
-                warn!(
-                    task_execution_id = %self.task_execution_id,
-                    error = %e,
-                    "Failed to set sub_status to Deferred"
-                );
-            }
+        {
+            warn!(
+                task_execution_id = %self.task_execution_id,
+                error = %e,
+                "Failed to set sub_status to Deferred"
+            );
         }
 
         // Release the concurrency slot
@@ -266,18 +265,17 @@ impl TaskHandle {
         self.slot_token.lock().await.reclaim().await?;
 
         // Update sub_status back to Active
-        if let Some(ref dal) = self.dal {
-            if let Err(e) = dal
+        if let Some(ref dal) = self.dal
+            && let Err(e) = dal
                 .task_execution()
                 .set_sub_status(self.task_execution_id, Some("Active"))
                 .await
-            {
-                warn!(
-                    task_execution_id = %self.task_execution_id,
-                    error = %e,
-                    "Failed to set sub_status back to Active"
-                );
-            }
+        {
+            warn!(
+                task_execution_id = %self.task_execution_id,
+                error = %e,
+                "Failed to set sub_status back to Active"
+            );
         }
 
         debug!(

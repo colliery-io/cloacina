@@ -345,12 +345,16 @@ pub async fn put_pool(
 
 /// The settings of a `PUT`, or a 400 that says what is wrong with the body.
 /// An unknown field is refused here (CLOACINA-T-1149): a misspelt setting
-/// must not be dropped in silence.
+/// must not be dropped in silence. A body over the limit gets
+/// `413 body_too_large` (CLOACINA-T-1240).
 fn pool_settings_request(
     body: Result<Json<AgentPoolSettings>, JsonRejection>,
 ) -> Result<AgentPoolSettings, ApiError> {
     match body {
         Ok(Json(body)) => Ok(body),
+        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            Err(crate::routes::json_body::body_error(&rejection))
+        }
         Err(rejection) => Err(ApiError::bad_request(
             "invalid_pool_settings",
             rejection.body_text(),

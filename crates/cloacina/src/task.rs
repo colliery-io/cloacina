@@ -513,10 +513,10 @@ impl TaskRegistry {
         let mut rec_stack = HashMap::new();
 
         for namespace in self.tasks.keys() {
-            if !visited.get(namespace).unwrap_or(&false) {
-                if let Err(cycle) = self.check_cycles(namespace, &mut visited, &mut rec_stack) {
-                    return Err(ValidationError::CyclicDependency { cycle: vec![cycle] });
-                }
+            if !visited.get(namespace).unwrap_or(&false)
+                && let Err(cycle) = self.check_cycles(namespace, &mut visited, &mut rec_stack)
+            {
+                return Err(ValidationError::CyclicDependency { cycle: vec![cycle] });
             }
         }
 

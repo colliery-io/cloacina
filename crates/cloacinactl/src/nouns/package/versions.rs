@@ -37,7 +37,7 @@ pub(crate) fn activate_path(tenant: &str, name: &str, version: &str) -> String {
 }
 
 pub async fn list(globals: &GlobalOpts, name: &str) -> Result<(), CliError> {
-    let config = CloacinaConfig::load(&globals.home.join("config.toml"));
+    let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
     let ctx = ClientContext::resolve(globals, &config).map_err(CliError::Other)?;
     let output = ctx.output;
     let client = CliClient::new(ctx)?;
@@ -78,7 +78,7 @@ pub async fn list(globals: &GlobalOpts, name: &str) -> Result<(), CliError> {
 }
 
 pub async fn activate(globals: &GlobalOpts, name: &str, version: &str) -> Result<(), CliError> {
-    let config = CloacinaConfig::load(&globals.home.join("config.toml"));
+    let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
     let ctx = ClientContext::resolve(globals, &config).map_err(CliError::Other)?;
     let client = CliClient::new(ctx)?;
 
@@ -139,6 +139,15 @@ fn table_lines(items: &[Value]) -> Vec<String> {
             id,
             text("created_at"),
         ));
+        // CLOACINA-T-1153: the reason of a failed build, or of a version the
+        // server refused at load, under its row.
+        if let Some(reason) = item
+            .get("build_error")
+            .and_then(|v| v.as_str())
+            .filter(|r| !r.is_empty())
+        {
+            lines.push(format!("  reason: {reason}"));
+        }
     }
     lines
 }
@@ -202,5 +211,28 @@ mod tests {
         assert!(lines[1].contains("2.0.0") && lines[1].contains("active"));
         assert!(lines[1].contains("0a1b2c3d") && !lines[1].contains("0a1b2c3d-"));
         assert!(lines[2].contains("1.0.0") && lines[2].contains("superseded"));
+    }
+
+    /// CLOACINA-T-1153: a version refused at load shows its reason under
+    /// its row.
+    #[test]
+    fn a_failed_version_shows_its_reason() {
+        let items = vec![json!({
+            "id": "0a1b2c3d-0000-0000-0000-000000000000",
+            "version": "2.0.0",
+            "active": true,
+            "superseded": false,
+            "build_status": "failed",
+            "build_error": "package pricing v2.0.0 is refused: computation graph 'g' cannot be loaded: graph 'g' already loaded",
+            "created_at": "2026-01-02T00:00:00+00:00",
+        })];
+        let lines = table_lines(&items);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(lines[1].contains("failed"));
+        assert_eq!(
+            lines[2],
+            "  reason: package pricing v2.0.0 is refused: computation graph 'g' cannot be \
+             loaded: graph 'g' already loaded"
+        );
     }
 }

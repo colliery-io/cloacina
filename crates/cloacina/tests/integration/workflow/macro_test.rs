@@ -18,6 +18,46 @@ use cloacina::{Context, TaskError, task, workflow};
 
 // Define test workflows using the new #[workflow] attribute macro
 
+// CLOACINA-T-1224: `reactor(..)` entries of `triggers`.
+#[workflow(
+    name = "reactor_declared_workflow",
+    triggers = [reactor("pricing", when = "payload.price > 100"), reactor("orders")]
+)]
+pub mod reactor_declared_workflow {
+    use super::*;
+
+    #[task]
+    pub async fn alert(_context: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
+        Ok(())
+    }
+}
+
+/// The workflow's descriptor carries the reactors it subscribes to, as the
+/// `package!()` shell reads them into the package metadata.
+#[test]
+fn a_workflow_descriptor_carries_its_reactor_subscriptions() {
+    let descriptor = cloacina::cloacina_workflow_plugin::inventory::iter::<
+        cloacina::cloacina_workflow_plugin::WorkflowDescriptorEntry,
+    >
+        .into_iter()
+        .find(|d| d.name == "reactor_declared_workflow")
+        .expect("descriptor");
+    let subs: Vec<(String, Option<String>)> = (descriptor.reactor_subscriptions)()
+        .into_iter()
+        .map(|s| (s.reactor, s.when))
+        .collect();
+    assert_eq!(
+        subs,
+        vec![
+            (
+                "pricing".to_string(),
+                Some("payload.price > 100".to_string())
+            ),
+            ("orders".to_string(), None),
+        ]
+    );
+}
+
 #[workflow(
     name = "document_processing",
     description = "Process documents into knowledge base"

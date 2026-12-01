@@ -33,7 +33,7 @@ external store.
 | `insert(key, value)` | Adds a new key. Raises `ValueError` if the key exists |
 | `update(key, value)` | Changes the value of a key that exists. Raises `KeyError` if the key does not exist |
 | `remove(key)` | Removes a key and returns its value, or `None` if the key does not exist |
-| `context[key]` | The value of the key. Raises `KeyError` if the key does not exist, and also if the value is `None` (JSON `null`): to read a key that can hold `None`, use `get` |
+| `context[key]` | The value of the key. A key whose value is `None` (JSON `null`) gives `None`. Raises `KeyError` if the key does not exist |
 | `context[key] = value` | Sets the value, as `set` does |
 | `del context[key]` | Removes the key. Raises `KeyError` if the key does not exist |
 | `key in context` | `True` if the key exists |

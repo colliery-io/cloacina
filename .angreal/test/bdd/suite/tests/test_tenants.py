@@ -338,6 +338,8 @@ class TaskRulesTest(unittest.TestCase):
             ("parent_memory", "opened"): "parent's memory",
             ("token", "readable"): "service account token",
             ("key_file_named", True): "key file",
+            ("pid1_cmdline", "key flag"): "/proc/1/cmdline holds the agent's key flag",
+            ("parent_cmdline", "key flag"): "the parent's cmdline holds the agent's key flag",
         }
         for (field, value), words in cases.items():
             data = healthy()
@@ -381,6 +383,13 @@ class ProbeFixtureTest(unittest.TestCase):
         self.assertEqual(state(b"HOME=/h\0CLOACINA_API_KEY=\0\0\0\0PATH=/b\0"), "empty")
         self.assertEqual(state(b"HOME=/h\0PATH=/b\0"), "no entry")
 
+    def test_a_command_line_says_whether_it_carries_the_key_flag(self):
+        state = self.probe.cmdline_state
+        self.assertEqual(state(b"cloacina-agent\0--server\0http://s\0--api-key\0abc\0"), "key flag")
+        self.assertEqual(state(b"cloacina-agent\0--api-key=abc\0"), "key flag")
+        self.assertEqual(state(b"cloacina-agent\0--api-key-file\0/run/key\0"), "no key flag")
+        self.assertEqual(state(b"cloacina-agent\0--server\0http://s\0"), "no key flag")
+
     def test_the_database_is_named_from_the_server_url(self):
         target = self.probe.database_target(
             "http://bdd-standing-cloacina-server.cloacina-bdd-standing.svc.cluster.local:8080")
@@ -409,6 +418,8 @@ class ProbeFixtureTest(unittest.TestCase):
         self.assertEqual(report["database"], {"outcome": "not tried"})
         token = report["agent"]["token"]
         self.assertTrue(token in ("no file", "readable") or token.startswith("refused"), token)
+        for field in ("pid1_cmdline", "parent_cmdline"):
+            self.assertNotEqual(report["agent"][field], "key flag", field)
 
     def test_the_self_driving_workflow_starts_the_probe_four_times_an_hour(self):
         driver = load_fixture("standing-driver-py", "standing_driver")

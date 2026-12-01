@@ -35,7 +35,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::time::Duration;
 
 use cloacina::Runtime;
 use cloacina::python_runtime::PythonRuntime;
@@ -642,6 +641,7 @@ mod through_the_compiler {
     use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
     use cloacina_compiler::{BuildOutcome, BuildRlimits, CompilerConfig, describe_pass};
     use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
 
     type Registry = WorkflowRegistryImpl<UnifiedRegistryStorage>;
 

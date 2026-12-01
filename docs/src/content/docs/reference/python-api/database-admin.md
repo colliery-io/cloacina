@@ -51,12 +51,12 @@ more than 5 seconds. In both cases, the tenant stays as it was.
 
 ## TenantConfig
 
-`TenantConfig(schema_name: str, username: str, password: str | None)`
+`TenantConfig(schema_name: str, username: str, password: str | None = None)`
 
 - `schema_name`: the PostgreSQL schema of the tenant.
 - `username`: the database user name of the tenant.
-- `password`: the password of the user. The argument has no default value,
-  so you must give it. If the value is `None` or an empty string,
+- `password`: the password of the user. The default is `None`. If the value
+  is `None` or an empty string,
   `create_tenant` generates a password of 32 characters.
 
 You cannot change the attributes. For a generated password, `password` is an

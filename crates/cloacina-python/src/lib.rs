@@ -146,6 +146,10 @@ pub(crate) fn register_authoring(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<trigger::TriggerDecorator>()?;
 
     m.add_function(wrap_pyfunction!(reactor::reactor, m)?)?;
+    // CLOACINA-T-1224: a packaged workflow's reactor subscriptions,
+    // `cloaca.workflow(triggers=[cloaca.reactor("name", when=...)])`.
+    m.add_class::<reactor::PyReactorSubscription>()?;
+    m.add_function(wrap_pyfunction!(workflow::workflow_declaration, m)?)?;
 
     m.add_class::<workflow::PyWorkflowBuilder>()?;
     m.add_class::<workflow::PyWorkflow>()?;
@@ -352,7 +356,9 @@ mod tests {
                 "TriggerDecorator",
                 // Reactor authoring
                 "reactor",
+                "ReactorSubscription",
                 // Workflow authoring
+                "workflow",
                 "WorkflowBuilder",
                 "Workflow",
                 "register_workflow_constructor",

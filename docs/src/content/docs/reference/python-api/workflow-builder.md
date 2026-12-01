@@ -55,7 +55,7 @@ the `with` block. For in-process use, the defaults are correct.
 | `description(description)` | Set the description of the workflow. |
 | `priority(priority)` | Set the [priority](../../../explanation/priority/) of the workflow: 0 (the highest) to 10 (the lowest). A workflow that sets no priority has priority 5. A value outside 0 to 10 raises `ValueError`. The dispatcher sends the waiting tasks of a workflow with a higher priority first. Each task of an execution gets this priority, if the task does not set its own with `@task(priority=...)`. |
 | `tag(key, value)` | Add a tag (strings) for metadata and grouping. A tag does not change the order of the work, also a tag with the key `priority`. |
-| `add_task(task)` | Add a task for `build()`: a task ID string (the `id` of a `@cloaca.task` function in the namespace of the builder), or a task function (its name is the task ID). Raises `ValueError` if the namespace has no task with that ID. At the end of a `with` block, the builder adds all tasks of its namespace, so you need `add_task` only for `build()`. |
+| `add_task(task)` | Add a task for `build()`: a task ID string (the `id` of a `@cloaca.task` function in the namespace of the builder), or a task function (its name is the task ID). Raises `ValueError` if the namespace has no task with that ID. It sets the tasks for `build()` and for the `with` block: a block that calls `add_task` registers a workflow with those tasks only. |
 | `build()` | Check the structure of the workflow and return a `Workflow`. All `WorkflowBuilder` failures raise `ValueError`. |
 
 `build()` and the end of a `with` block check these points:
@@ -67,13 +67,15 @@ the `with` block. For in-process use, the defaults are correct.
 
 ## Context manager
 
-At the end of the `with` block, the `WorkflowBuilder` does these steps, also
-if the block raises an exception:
+At the end of the `with` block, the `WorkflowBuilder` does these steps:
 
-1. It adds all tasks of its namespace to the workflow.
+1. It adds the tasks given to `add_task` to the workflow. If the block did not call `add_task`, it adds all tasks of its namespace.
 2. It keeps the description, the tags and the priority that you set in the block.
 3. It checks the workflow. If the check fails, it raises `ValueError`.
 4. It registers the workflow under its workflow ID.
+
+If the block raises an exception, the `WorkflowBuilder` registers no workflow,
+and the exception goes on.
 
 ## Workflow
 
@@ -102,7 +104,9 @@ the form `tenant_id::package_name::workflow_id::task_id`:
 Calls `constructor` one time, immediately. The constructor must return a
 `Workflow`. The function registers that workflow under `name`, so that a
 `DefaultRunner` can execute it. If the constructor raises an exception or
-does not return a `Workflow`, the function raises `ValueError`.
+does not return a `Workflow`, the function raises `ValueError`. A
+`with WorkflowBuilder(...)` block that ends in the constructor registers
+nothing itself, so the workflow is registered under `name` only.
 
 ```python
 workflow = builder.build()

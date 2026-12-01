@@ -57,7 +57,6 @@ mod tests {
 
     #[test]
     fn test_constants() {
-        assert_eq!(types::MANIFEST_FILENAME, "manifest.json");
         assert!(!types::CLOACINA_VERSION.is_empty());
 
         // Verify version follows semver format

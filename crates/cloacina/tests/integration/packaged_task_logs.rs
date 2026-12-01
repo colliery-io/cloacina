@@ -107,6 +107,7 @@ fn metadata() -> PackageMetadata {
         architecture: String::new(),
         symbols: vec![],
         workflow_triggers: vec![],
+        workflow_reactor_subscriptions: vec![],
         declared_params: vec![],
         declared_surfaces: vec![],
         task_docs: Default::default(),

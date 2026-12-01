@@ -44,6 +44,7 @@ use crate::AppState;
 use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
+use crate::routes::json_body::ApiJson;
 
 /// Project the engine's [`SecretMetadata`] into the wire type — names +
 /// timestamps only, never a value.
@@ -126,7 +127,7 @@ pub async fn create_secret(
     State(state): State<AppState>,
     Extension(_auth): Extension<AuthenticatedKey>,
     Path(tenant_id): Path<String>,
-    Json(body): Json<CreateSecretRequest>,
+    ApiJson(body): ApiJson<CreateSecretRequest>,
 ) -> impl IntoResponse {
     let kek = match server_kek() {
         Ok(k) => k,
@@ -181,7 +182,7 @@ pub async fn rotate_secret(
     State(state): State<AppState>,
     Extension(_auth): Extension<AuthenticatedKey>,
     Path((tenant_id, name)): Path<(String, String)>,
-    Json(body): Json<RotateSecretRequest>,
+    ApiJson(body): ApiJson<RotateSecretRequest>,
 ) -> impl IntoResponse {
     let kek = match server_kek() {
         Ok(k) => k,

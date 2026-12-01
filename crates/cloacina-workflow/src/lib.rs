@@ -77,7 +77,7 @@ pub mod trigger;
 
 // Re-export primary types at crate root for convenience
 pub use context::{Context, TASK_ATTEMPT_KEY};
-pub use error::{CheckpointError, ContextError, TaskError};
+pub use error::{CheckpointError, ContextError, TaskError, UNKNOWN_TASK_ID};
 pub use input_interface::{InputSlot, schema_for};
 pub use namespace::{TaskNamespace, parse_namespace};
 pub use retry::{BackoffStrategy, RetryCondition, RetryPolicy, RetryPolicyBuilder};
@@ -102,6 +102,9 @@ pub mod __private {
     // deps of this crate; tokio stays behind the macros feature.
     pub use async_trait;
     pub use chrono;
+    // CLOACINA-T-1261: the `#[task]` macro fills the task id of a body's
+    // `TaskError` through these.
+    pub use crate::error::{FillNoTaskId, FillTaskId, TaskIdFill};
     #[cfg(feature = "macros")]
     pub use tokio;
 }

@@ -16,7 +16,8 @@
 # compiler image is built from the same Debian/arch base.
 #
 # Build:   docker build -t cloacina-agent:dev -f docker/Dockerfile.agent .
-# Run:     docker run --rm cloacina-agent:dev --server http://server:8080 --api-key <key>
+# Run:     docker run --rm -e CLOACINA_API_KEY cloacina-agent:dev --server http://server:8080
+#          (the key comes from the environment or --api-key-file; --api-key is refused)
 # Verify:  docker run --rm cloacina-agent:dev --version
 
 ARG RUST_VERSION=1.99.0

@@ -103,7 +103,7 @@ def define_deploy_workflow(environment):
 
 ## Register a workflow under another name
 
-`cloaca.register_workflow_constructor(name, constructor)` calls `constructor` one time, at once. The constructor must return a `Workflow`. The function registers that workflow under `name`. To get a `Workflow`, call `builder.add_task(...)` for each task (a task ID or the decorated function), then `builder.build()`, in the block after the task declarations. The `with` block also registers the workflow under its own name when it ends.
+`cloaca.register_workflow_constructor(name, constructor)` calls `constructor` one time, at once. The constructor must return a `Workflow`. The function registers that workflow under `name`. To get a `Workflow`, call `builder.add_task(...)` for each task (a task ID or the decorated function), then `builder.build()`, in the block after the task declarations. A `with` block that ends while `register_workflow_constructor` runs the constructor registers nothing itself, so the workflow is registered once, under `name`. A `with` block that ends outside `register_workflow_constructor` registers the workflow under its own name, as any block does.
 
 ## Inspect a workflow
 

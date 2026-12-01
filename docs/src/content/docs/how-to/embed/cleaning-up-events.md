@@ -15,7 +15,7 @@ A `cloacina-server` deployment can delete old execution history itself, with `--
 
 The command deletes the rows of `execution_events` with a `created_at` older than the cutoff. It does not delete execution records, task execution records, packages, schedules, API keys or tenant data. Thus you can still see that an execution ran, but the event log of each task of an old execution goes away. If you need old events for compliance or an audit, back up the database first.
 
-The command has no schema option. On PostgreSQL, it cleans the tables of the default schema.
+On PostgreSQL, the command cleans the default schema (`public`). With `--tenant <name>`, it cleans the schema of that tenant only, with the tenant's server role. Run the command once for each tenant that you clean.
 
 ## Run the cleanup
 

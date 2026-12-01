@@ -460,7 +460,6 @@ pub async fn run(
     single_trust: bool,
     settings: ServerSettingArgs,
 ) -> Result<()> {
-    #![allow(clippy::too_many_arguments)]
     let config_path = globals.home.join("config.toml");
     let db_url = config::resolve_database_url(database_url.as_deref(), &config_path)?;
     // CLOACI-T-0640: config.toml `[server].default_executor` is the preferred
@@ -470,8 +469,8 @@ pub async fn run(
     // CLOACINA-T-1075: forwarded only when set, so the server's own rule
     // applies: `fleet`, or `default` with single trust.
     let default_executor =
-        config::resolve_default_executor(default_executor.as_deref(), &config_path);
-    let server_section = CloacinaConfig::load(&config_path).server;
+        config::resolve_default_executor(default_executor.as_deref(), &config_path)?;
+    let server_section = CloacinaConfig::load(&config_path)?.server;
     // CLOACINA-T-1075: the flag (or `CLOACINA_SINGLE_TRUST`), or
     // `[server].single_trust = true`, is forwarded as `--single-trust`.
     let single_trust = single_trust || server_section.single_trust == Some(true);
@@ -564,7 +563,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, toml).unwrap();
-        CloacinaConfig::load(&path).server
+        CloacinaConfig::load(&path).unwrap().server
     }
 
     const FULL_CONFIG: &str = r#"

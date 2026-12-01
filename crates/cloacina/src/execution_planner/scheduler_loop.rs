@@ -120,7 +120,7 @@ struct ReadinessError {
 
 /// What to log for a readiness error of a run on this pass.
 #[derive(Debug, PartialEq, Eq)]
-enum ReadinessLog {
+pub(super) enum ReadinessLog {
     /// A new error of the run (first, or a new text): log it.
     New,
     /// The same error, and the interval has passed: log a reminder with the
@@ -130,13 +130,14 @@ enum ReadinessLog {
     Quiet,
 }
 
-/// The readiness errors of the runs, by run (CLOACINA-T-1253).
+/// The readiness errors of the runs, by run (CLOACINA-T-1253). Also the
+/// record of the runs with a missing dependency task (CLOACINA-T-1259).
 #[derive(Debug, Default)]
-struct ReadinessErrors(HashMap<UniversalUuid, ReadinessError>);
+pub(super) struct ReadinessErrors(HashMap<UniversalUuid, ReadinessError>);
 
 impl ReadinessErrors {
     /// Record a failed readiness update of `run`, and say what to log.
-    fn failed(
+    pub(super) fn failed(
         &mut self,
         run: UniversalUuid,
         text: String,
@@ -175,7 +176,7 @@ impl ReadinessErrors {
 
     /// The readiness of `run` was updated: forget its error. Returns the
     /// number of passes that failed, when it had one.
-    fn recovered(&mut self, run: UniversalUuid) -> Option<u64> {
+    pub(super) fn recovered(&mut self, run: UniversalUuid) -> Option<u64> {
         self.0.remove(&run).map(|e| e.total)
     }
 
@@ -223,6 +224,9 @@ pub struct SchedulerLoop<'a> {
     /// The readiness errors of the active runs, so a run that fails on each
     /// pass is logged once and then at a bounded rate (CLOACINA-T-1253).
     readiness_errors: std::sync::Mutex<ReadinessErrors>,
+    /// The missing dependency tasks of the active runs, logged the same way
+    /// (CLOACINA-T-1259).
+    missing_dependencies: std::sync::Mutex<ReadinessErrors>,
 }
 
 impl<'a> SchedulerLoop<'a> {
@@ -248,6 +252,7 @@ impl<'a> SchedulerLoop<'a> {
             ordered_pass: std::sync::Mutex::new(None),
             pinned_edges: std::sync::Mutex::new(HashMap::new()),
             readiness_errors: std::sync::Mutex::new(ReadinessErrors::default()),
+            missing_dependencies: std::sync::Mutex::new(ReadinessErrors::default()),
         }
     }
 
@@ -460,6 +465,10 @@ impl<'a> SchedulerLoop<'a> {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .retain_active(&std::collections::HashSet::new());
+            self.missing_dependencies
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain_active(&std::collections::HashSet::new());
             metrics::gauge!(
                 "cloacina_scheduler_runs_failing_readiness",
                 "tenant" => self.dal.tenant_label().to_string()
@@ -534,8 +543,14 @@ impl<'a> SchedulerLoop<'a> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain_active(&active);
-        let state_manager =
-            StateManager::new(self.dal, self.runtime.clone()).with_edge_cache(&self.pinned_edges);
+        // CLOACINA-T-1259: and their missing dependency tasks.
+        self.missing_dependencies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain_active(&active);
+        let state_manager = StateManager::new(self.dal, self.runtime.clone())
+            .with_edge_cache(&self.pinned_edges)
+            .with_missing_dependency_log(&self.missing_dependencies);
 
         // Process each workflow execution's tasks
         for execution in &active_executions {
@@ -564,6 +579,11 @@ impl<'a> SchedulerLoop<'a> {
                 // completion queries are bounded by idle executions, not total.
                 None => {
                     self.readiness_recovered(execution.id);
+                    // No task waits, so none waits for a missing dependency.
+                    self.missing_dependencies
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .recovered(execution.id);
                     if self
                         .dal
                         .task_execution()
@@ -861,32 +881,31 @@ impl<'a> SchedulerLoop<'a> {
 
         for task in all_tasks {
             // Only consider tasks that have finished execution and might have output context
-            if task.status == "Completed" || task.status == "Skipped" {
-                if let Some(completed_at) = task.completed_at {
-                    // Check if this task has a context stored
-                    let task_namespace = crate::task::TaskNamespace::from_string(&task.task_name)
-                        .map_err(|_| {
+            if (task.status == "Completed" || task.status == "Skipped")
+                && let Some(completed_at) = task.completed_at
+            {
+                // Check if this task has a context stored
+                let task_namespace = crate::task::TaskNamespace::from_string(&task.task_name)
+                    .map_err(|_| {
                         crate::error::ValidationError::InvalidTaskName(task.task_name.clone())
                     })?;
-                    if let Ok(task_metadata) = self
-                        .dal
-                        .task_execution_metadata()
-                        .get_by_workflow_and_task(workflow_execution_id, &task_namespace)
-                        .await
-                    {
-                        if let Some(context_id) = task_metadata.context_id {
-                            let candidate = (completed_at.0, task.task_name.clone());
-                            // Lexicographic compare on (completed_at, task_name) —
-                            // deterministic tiebreaker per COR-14.
-                            let should_update = match latest_key.as_ref() {
-                                None => true,
-                                Some(cur) => candidate > *cur,
-                            };
-                            if should_update {
-                                final_context_id = Some(context_id);
-                                latest_key = Some(candidate);
-                            }
-                        }
+                if let Ok(task_metadata) = self
+                    .dal
+                    .task_execution_metadata()
+                    .get_by_workflow_and_task(workflow_execution_id, &task_namespace)
+                    .await
+                    && let Some(context_id) = task_metadata.context_id
+                {
+                    let candidate = (completed_at.0, task.task_name.clone());
+                    // Lexicographic compare on (completed_at, task_name) —
+                    // deterministic tiebreaker per COR-14.
+                    let should_update = match latest_key.as_ref() {
+                        None => true,
+                        Some(cur) => candidate > *cur,
+                    };
+                    if should_update {
+                        final_context_id = Some(context_id);
+                        latest_key = Some(candidate);
                     }
                 }
             }
@@ -1236,5 +1255,231 @@ mod readiness_error_tests {
             })
             .collect();
         assert_eq!(failing, vec![1.0], "one run fails its readiness update");
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod missing_dependency_tests {
+    //! CLOACINA-T-1259: a run whose task depends on a task with no row in the
+    //! run warns once, then at most once a minute with a count, not on every
+    //! pass.
+
+    use super::*;
+    use crate::database::Database;
+    use crate::models::task_execution::NewTaskExecution;
+    use crate::models::workflow_execution::NewWorkflowExecution;
+    use crate::task::TaskNamespace;
+    use crate::task_logs::test_support::LogCapture;
+    use crate::{Context, Task, TaskError};
+    use async_trait::async_trait;
+
+    const PASSES: usize = 30;
+    const PACKAGE: &str = "dep_pkg";
+    const WORKFLOW: &str = "dep_wf";
+
+    fn ns(task: &str) -> TaskNamespace {
+        TaskNamespace::new("public", PACKAGE, WORKFLOW, task)
+    }
+
+    struct DepTask {
+        id: String,
+        deps: Vec<TaskNamespace>,
+    }
+
+    #[async_trait]
+    impl Task for DepTask {
+        async fn execute(
+            &self,
+            context: Context<serde_json::Value>,
+        ) -> Result<Context<serde_json::Value>, TaskError> {
+            Ok(context)
+        }
+        fn id(&self) -> &str {
+            &self.id
+        }
+        fn dependencies(&self) -> &[TaskNamespace] {
+            &self.deps
+        }
+    }
+
+    /// A runtime with the workflow `act` depends on `plan`.
+    fn loaded() -> Arc<Runtime> {
+        let runtime = Arc::new(Runtime::empty());
+        let mut workflow = crate::workflow::Workflow::new(WORKFLOW);
+        workflow.set_package(PACKAGE);
+        workflow
+            .add_task(Arc::new(DepTask {
+                id: "plan".into(),
+                deps: vec![],
+            }))
+            .unwrap();
+        workflow
+            .add_task(Arc::new(DepTask {
+                id: "act".into(),
+                deps: vec![ns("plan")],
+            }))
+            .unwrap();
+        runtime.register_workflow(WORKFLOW.to_string(), move || workflow.clone());
+        runtime
+    }
+
+    /// The lines of `text` that warn of the missing dependency.
+    fn warnings(text: &str) -> Vec<&str> {
+        text.lines()
+            .filter(|line| line.contains("WARN") && line.contains("Dependency task"))
+            .collect()
+    }
+
+    #[test]
+    fn a_run_with_a_missing_dependency_task_warns_once_in_30_passes() {
+        let capture = LogCapture::default();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let seen = capture.clone();
+        let status = {
+            let _log = tracing::subscriber::set_default(capture.subscriber(tracing::Level::INFO));
+            rt.block_on(async move {
+                let url = format!(
+                    "file:missing_dependency_test_{}?mode=memory&cache=shared",
+                    uuid::Uuid::new_v4()
+                );
+                let db = Database::new(&url, "", 5);
+                db.run_migrations().await.expect("migrations");
+                let dal = DAL::new(db);
+                // A run with a row for `act` and none for `plan`, its
+                // dependency.
+                let run = dal
+                    .workflow_execution()
+                    .create(NewWorkflowExecution {
+                        workflow_name: WORKFLOW.into(),
+                        workflow_version: "1.0".into(),
+                        status: "Running".into(),
+                        context_id: None,
+                    })
+                    .await
+                    .unwrap()
+                    .id;
+                let act = dal
+                    .task_execution()
+                    .create(NewTaskExecution {
+                        workflow_execution_id: run,
+                        task_name: ns("act").to_string(),
+                        status: "NotStarted".into(),
+                        attempt: 1,
+                        max_attempts: 1,
+                        trigger_rules: r#"{"type":"Always"}"#.into(),
+                        task_configuration: "{}".into(),
+                    })
+                    .await
+                    .unwrap()
+                    .id;
+
+                let scheduler = SchedulerLoop::with_dispatcher(
+                    &dal,
+                    loaded(),
+                    Uuid::new_v4(),
+                    Duration::from_millis(100),
+                    None,
+                );
+                for _ in 0..PASSES {
+                    scheduler.process_active_executions().await.unwrap();
+                }
+                let after_passes = warnings(&seen.text()).len();
+
+                // A minute after the last line, the next pass logs the
+                // warning again with the passes since.
+                {
+                    let mut record = scheduler
+                        .missing_dependencies
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let entry = record.0.get_mut(&run).expect("the run is recorded");
+                    entry.logged_at -= READINESS_ERROR_LOG_INTERVAL;
+                }
+                scheduler.process_active_executions().await.unwrap();
+                let status = dal.task_execution().get_by_id(act).await.unwrap().status;
+                (after_passes, status)
+            })
+        };
+        let (after_passes, status) = status;
+
+        assert_eq!(status, "NotStarted", "the task still waits, as before");
+        let text = capture.text();
+        let lines = warnings(&text);
+        assert_eq!(
+            after_passes, 1,
+            "one warning in {PASSES} passes, not one per pass:\n{text}"
+        );
+        assert!(
+            lines[0].contains(&ns("plan").to_string()) && lines[0].contains(&ns("act").to_string()),
+            "the line names the dependency and the task: {}",
+            lines[0]
+        );
+        assert_eq!(lines.len(), 2, "one more line after a minute:\n{text}");
+        assert!(
+            lines[1].contains(&format!("{PASSES} more passes")),
+            "the line after a minute has the count of passes since: {}",
+            lines[1]
+        );
+    }
+
+    /// A state manager without the loop's record still warns on each call,
+    /// as before.
+    #[test]
+    fn a_state_manager_without_the_record_warns_each_time() {
+        let capture = LogCapture::default();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        {
+            let _log = tracing::subscriber::set_default(capture.subscriber(tracing::Level::INFO));
+            rt.block_on(async move {
+                let url = format!(
+                    "file:missing_dependency_alone_{}?mode=memory&cache=shared",
+                    uuid::Uuid::new_v4()
+                );
+                let db = Database::new(&url, "", 5);
+                db.run_migrations().await.expect("migrations");
+                let dal = DAL::new(db);
+                let run = dal
+                    .workflow_execution()
+                    .create(NewWorkflowExecution {
+                        workflow_name: WORKFLOW.into(),
+                        workflow_version: "1.0".into(),
+                        status: "Running".into(),
+                        context_id: None,
+                    })
+                    .await
+                    .unwrap();
+                let act = dal
+                    .task_execution()
+                    .create(NewTaskExecution {
+                        workflow_execution_id: run.id,
+                        task_name: ns("act").to_string(),
+                        status: "NotStarted".into(),
+                        attempt: 1,
+                        max_attempts: 1,
+                        trigger_rules: r#"{"type":"Always"}"#.into(),
+                        task_configuration: "{}".into(),
+                    })
+                    .await
+                    .unwrap();
+                let manager = StateManager::new(&dal, loaded());
+                for _ in 0..2 {
+                    manager
+                        .update_workflow_task_readiness(
+                            &run,
+                            std::slice::from_ref(&act),
+                            &HashMap::new(),
+                        )
+                        .await
+                        .unwrap();
+                }
+            });
+        }
+        assert_eq!(warnings(&capture.text()).len(), 2);
     }
 }

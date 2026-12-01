@@ -42,7 +42,10 @@ catalog gives its namespace, its dependencies, its description and its
 source location. The reconciler calls this method at load time, in step 6
 of the [reconciler pipeline](../../explanation/service/reconciler-pipeline/).
 For each task, it registers a `DynamicLibraryTask` constructor in the host
-`Runtime`.
+`Runtime`. The `reactor_subscriptions` of `PackageTasksMetadata` list the
+reactors that the workflow subscribes to, each a `ReactorSubscriptionDecl`
+with `reactor` and an optional CEL `when`. The reconciler writes one
+subscription row for each at load.
 
 The host's `DynamicLibraryTask` gets `retry_policy()` and `timeout()` from
 `retry_policy` and `timeout_seconds`. Thus the server applies the

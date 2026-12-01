@@ -56,6 +56,7 @@ use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::executions::{refuse_undeclared_bindings, validate_declared_params};
+use crate::routes::json_body::ApiJson;
 
 const DEFAULT_INSTANCES_LIMIT: i64 = 100;
 const MAX_INSTANCES_LIMIT: i64 = 1000;
@@ -183,7 +184,7 @@ pub async fn create_instance(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
     Path((tenant_id, name)): Path<(String, String)>,
-    Json(body): Json<CreateInstanceRequest>,
+    ApiJson(body): ApiJson<CreateInstanceRequest>,
 ) -> impl IntoResponse {
     if body.instance_name.trim().is_empty() {
         return ApiError::bad_request(

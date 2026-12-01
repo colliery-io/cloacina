@@ -72,7 +72,9 @@ pub struct GlobalOpts {
     #[arg(long, global = true)]
     pub api_key: Option<String>,
 
-    /// Tenant to target (required for admin keys on tenant-scoped commands).
+    /// Tenant of the commands that act on a tenant. Replaces the tenant of
+    /// the profile; without both, `public`. With `config profile set`, the
+    /// tenant to store in the profile.
     #[arg(long, global = true)]
     pub tenant: Option<String>,
 
@@ -214,7 +216,8 @@ enum ConfigCommands {
 
 #[derive(Subcommand)]
 enum ProfileCommands {
-    /// Upsert a profile by name.
+    /// Upsert a profile by name. The global `--tenant` stores a tenant in
+    /// the profile.
     Set {
         /// Profile name.
         name: String,
@@ -237,7 +240,8 @@ enum ProfileCommands {
 
 #[derive(Subcommand)]
 enum AdminCommands {
-    /// Clean up old execution events from the database
+    /// Clean up old execution events from the database. With `--tenant`,
+    /// the events of that tenant's schema.
     CleanupEvents {
         #[arg(long, env = "DATABASE_URL")]
         database_url: Option<String>,
@@ -314,7 +318,7 @@ async fn run() -> std::result::Result<(), CliError> {
         Commands::Instance(cmd) => return cmd.run(&cli.globals).await,
         Commands::Backfill(cmd) => return cmd.run(&cli.globals).await,
         Commands::Trigger(cmd) => return cmd.run(&cli.globals).await,
-        Commands::Status => nouns::top_level_status(&cli.globals).await,
+        Commands::Status => return nouns::top_level_status(&cli.globals).await,
 
         Commands::Config { command } => match command {
             ConfigCommands::Get { key } => commands::config::run_get(&config_path, &key),
@@ -333,6 +337,9 @@ async fn run() -> std::result::Result<(), CliError> {
                     &name,
                     &server,
                     &api_key,
+                    // CLOACINA-T-1243: the global `--tenant`, so the
+                    // subcommand defines no second `--tenant`.
+                    cli.globals.tenant.as_deref(),
                     default,
                 ),
                 ProfileCommands::List => commands::config::run_profile_list(&config_path),
@@ -379,12 +386,100 @@ async fn run() -> std::result::Result<(), CliError> {
                         database_url.as_deref(),
                         &config_path,
                     )?;
-                    commands::cleanup_events::run(&db_url, &older_than, dry_run).await
+                    // CLOACINA-T-1223: the global `--tenant` names the schema.
+                    commands::cleanup_events::run(
+                        &db_url,
+                        &older_than,
+                        dry_run,
+                        cli.globals.tenant.as_deref(),
+                    )
+                    .await
                 }
             }
         }
     })
     .map_err(CliError::from)
+}
+
+#[cfg(test)]
+mod profile_set_tests {
+    use super::*;
+
+    /// CLOACINA-T-1243: `config profile set ... --tenant <T>` parses, and
+    /// the tenant is in the global options that `run` passes on.
+    #[test]
+    fn profile_set_takes_tenant() {
+        let cli = Cli::try_parse_from([
+            "cloacinactl",
+            "config",
+            "profile",
+            "set",
+            "acme",
+            "http://192.0.2.10:8080",
+            "--api-key",
+            "env:ACME_KEY",
+            "--tenant",
+            "acme",
+        ])
+        .unwrap();
+        assert_eq!(cli.globals.tenant.as_deref(), Some("acme"));
+    }
+}
+
+#[cfg(test)]
+mod profile_set_api_key_tests {
+    use super::*;
+
+    /// clap checks the whole command tree, also a duplicate argument name
+    /// (CLOACINA-T-1239).
+    #[test]
+    fn command_tree_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    /// CLOACINA-T-1239: `config profile set NAME URL --api-key KEY` stores
+    /// the key in the profile.
+    #[test]
+    fn profile_set_stores_the_api_key() {
+        let home = tempfile::TempDir::new().unwrap();
+        let home_arg = home.path().to_str().unwrap().to_string();
+        let cli = Cli::try_parse_from([
+            "cloacinactl",
+            "--home",
+            &home_arg,
+            "config",
+            "profile",
+            "set",
+            "prod",
+            "http://192.0.2.10:8080",
+            "--api-key",
+            "env:PROD_KEY",
+        ])
+        .unwrap();
+        let config_path = cli.globals.home.join("config.toml");
+        let Commands::Config {
+            command:
+                ConfigCommands::Profile {
+                    command:
+                        ProfileCommands::Set {
+                            name,
+                            server,
+                            api_key,
+                            default,
+                        },
+                },
+        } = cli.command
+        else {
+            panic!("not a profile set command");
+        };
+        commands::config::run_profile_set(&config_path, &name, &server, &api_key, None, default)
+            .unwrap();
+
+        let config = commands::config::CloacinaConfig::load(&config_path).unwrap();
+        let profile = &config.profiles["prod"];
+        assert_eq!(profile.server, "http://192.0.2.10:8080");
+        assert_eq!(profile.api_key, "env:PROD_KEY");
+    }
 }
 
 #[cfg(test)]

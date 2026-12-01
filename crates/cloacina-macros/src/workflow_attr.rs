@@ -26,17 +26,17 @@
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
-use std::collections::{HashMap, HashSet, hash_map::DefaultHasher};
-use std::hash::{Hash, Hasher};
+use std::collections::{HashMap, HashSet};
 use syn::{
     Expr, Ident, ItemMod, LitStr, Result as SynResult, Token,
     parse::{Parse, ParseStream},
 };
 
 use crate::packaged_workflow::{
-    build_package_graph_data, detect_package_cycles, find_similar_package_task_names,
+    build_package_graph_data, compile_checks_skipped, detect_package_cycles,
+    find_similar_package_task_names,
 };
-use crate::registry::get_registry;
+use crate::registry::with_registry;
 use crate::tasks::TaskAttributes;
 
 /// Attributes for the unified `#[workflow]` macro.
@@ -56,6 +56,8 @@ pub struct UnifiedWorkflowAttributes {
     /// reconciler binds each named trigger → this workflow at load time
     /// (replaces the manifest-side `[[triggers]]` table that T-E removes).
     pub triggers: Vec<String>,
+    /// CLOACINA-T-1224: `reactor("name", when = "...")` entries of `triggers`.
+    pub reactor_subscriptions: Vec<ReactorSubscriptionAttr>,
     /// CLOACINA-T-1045: `priority = N`, 0 (the highest) to 10. `None` is the
     /// default priority, 5.
     pub priority: Option<u8>,
@@ -69,6 +71,14 @@ pub struct UnifiedWorkflowAttributes {
     /// the manifest/FFI metadata carries which secrets the workflow requires. A
     /// secret is bound per-instance via a `{"$secret": "name"}` reference.
     pub secrets: Vec<String>,
+}
+
+/// One `reactor("name", when = "...")` entry of a workflow's `triggers`
+/// (CLOACINA-T-1224).
+pub struct ReactorSubscriptionAttr {
+    pub reactor: String,
+    pub when: Option<String>,
+    pub span: Span,
 }
 
 /// One declared workflow parameter (CLOACI-I-0128). `default = None` means the
@@ -268,6 +278,7 @@ impl Parse for UnifiedWorkflowAttributes {
         let mut description = None;
         let mut author = None;
         let mut triggers: Vec<String> = Vec::new();
+        let mut reactor_subscriptions: Vec<ReactorSubscriptionAttr> = Vec::new();
         let mut priority: Option<u8> = None;
         let mut params: Vec<WorkflowParam> = Vec::new();
         let mut secrets: Vec<String> = Vec::new();
@@ -369,12 +380,31 @@ impl Parse for UnifiedWorkflowAttributes {
                     author = Some(lit.value());
                 }
                 "triggers" => {
-                    // Array of string literals: triggers = ["t1", "t2"]
+                    // triggers = ["t1", reactor("pricing", when = "...")]:
+                    // a string names a trigger; `reactor(..)` subscribes the
+                    // workflow to a reactor (CLOACINA-T-1224).
                     let content;
                     syn::bracketed!(content in input);
                     while !content.is_empty() {
-                        let lit: LitStr = content.parse()?;
-                        triggers.push(lit.value());
+                        if content.peek(LitStr) {
+                            let lit: LitStr = content.parse()?;
+                            triggers.push(lit.value());
+                        } else {
+                            let sub = parse_reactor_subscription(&content)?;
+                            if reactor_subscriptions
+                                .iter()
+                                .any(|s: &ReactorSubscriptionAttr| s.reactor == sub.reactor)
+                            {
+                                return Err(syn::Error::new(
+                                    sub.span,
+                                    format!(
+                                        "reactor '{}' is listed more than once in triggers",
+                                        sub.reactor
+                                    ),
+                                ));
+                            }
+                            reactor_subscriptions.push(sub);
+                        }
                         if !content.is_empty() {
                             content.parse::<Token![,]>()?;
                         }
@@ -422,11 +452,69 @@ impl Parse for UnifiedWorkflowAttributes {
             description,
             author,
             triggers,
+            reactor_subscriptions,
             priority,
             params,
             secrets,
         })
     }
+}
+
+/// Parse `reactor("name")` or `reactor("name", when = "<CEL>")` in a
+/// workflow's `triggers` list (CLOACINA-T-1224). The CEL condition is checked
+/// when the package loads, not here.
+fn parse_reactor_subscription(input: ParseStream) -> SynResult<ReactorSubscriptionAttr> {
+    let kind: Ident = input.parse()?;
+    if kind != "reactor" {
+        return Err(syn::Error::new(
+            kind.span(),
+            format!(
+                "unknown entry '{kind}' in triggers. An entry is a trigger name (\"nightly\") \
+                 or reactor(\"name\", when = \"<CEL>\")"
+            ),
+        ));
+    }
+    let args;
+    syn::parenthesized!(args in input);
+    let name: LitStr = args.parse()?;
+    let reactor = name.value();
+    if reactor.trim().is_empty() {
+        return Err(syn::Error::new(name.span(), "reactor name cannot be empty"));
+    }
+    let mut when = None;
+    if !args.is_empty() {
+        args.parse::<Token![,]>()?;
+    }
+    while !args.is_empty() {
+        let key: Ident = args.parse()?;
+        args.parse::<Token![=]>()?;
+        match key.to_string().as_str() {
+            "when" => {
+                let lit: LitStr = args.parse()?;
+                if lit.value().trim().is_empty() {
+                    return Err(syn::Error::new(
+                        lit.span(),
+                        "`when` cannot be empty; leave it out to start the workflow on every fire",
+                    ));
+                }
+                when = Some(lit.value());
+            }
+            other => {
+                return Err(syn::Error::new(
+                    key.span(),
+                    format!("unknown reactor(..) argument '{other}'. Valid: when"),
+                ));
+            }
+        }
+        if !args.is_empty() {
+            args.parse::<Token![,]>()?;
+        }
+    }
+    Ok(ReactorSubscriptionAttr {
+        reactor,
+        when,
+        span: name.span(),
+    })
 }
 
 /// Entry point for the `#[workflow]` attribute macro.
@@ -514,6 +602,19 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
                         } else {
                             task_attrs.id.clone()
                         };
+                        // CLOACINA-T-1208: a task ID is unique per workflow.
+                        if let Some(first) = detected_tasks.get(&task_id) {
+                            return syn::Error::new(
+                                fn_name.span(),
+                                format!(
+                                    "Duplicate task ID '{}' in workflow '{}': the functions \
+                                     '{}' and '{}' both have it. A task ID is unique per \
+                                     workflow.",
+                                    task_id, workflow_name, first, fn_name
+                                ),
+                            )
+                            .to_compile_error();
+                        }
                         detected_tasks.insert(task_id.clone(), fn_name.clone());
                         task_dependencies.insert(task_id, task_attrs.dependencies.clone());
                         break;
@@ -551,31 +652,28 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
         combined_deps.insert(decl.id.clone(), decl.dependencies.clone());
     }
 
-    // Validate dependencies
-    let validation_error = validate_dependencies(workflow_name, &available_ids, &combined_deps);
-    if let Some(err) = validation_error {
-        return err;
-    }
-
-    // Check for cycles
-    if let Err(cycle_error) = detect_package_cycles(&combined_deps) {
-        let error_msg = format!(
-            "Circular dependency detected in workflow '{}': {}\n\n\
-            Hint: Review your task dependencies to eliminate cycles.",
-            workflow_name, cycle_error
-        );
-        return quote! { compile_error!(#error_msg); };
+    // Validate dependencies and check for cycles, except in the package
+    // `cloacina` itself (CLOACINA-T-1198).
+    if !compile_checks_skipped() {
+        if let Some(err) = validate_dependencies(workflow_name, &available_ids, &combined_deps) {
+            return err;
+        }
+        if let Err(cycle_error) = detect_package_cycles(&combined_deps) {
+            let error_msg = format!(
+                "Circular dependency detected in workflow '{}': {}\n\n\
+                Hint: Review your task dependencies to eliminate cycles.",
+                workflow_name, cycle_error
+            );
+            return quote! { compile_error!(#error_msg); };
+        }
     }
 
     // Generate fingerprint
-    let mut hasher = DefaultHasher::new();
-    workflow_name.hash(&mut hasher);
-    if let Some((_, items)) = mod_content {
-        for item in items {
-            quote!(#item).to_string().hash(&mut hasher);
-        }
-    }
-    let fingerprint = format!("{:016x}", hasher.finish());
+    let items: &[syn::Item] = match mod_content {
+        Some((_, items)) => items,
+        None => &[],
+    };
+    let fingerprint = calculate_workflow_fingerprint(workflow_name, items);
 
     // Build graph data
     let graph_data_json =
@@ -627,6 +725,32 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
     // `cloacina` re-exports `cloacina_workflow_plugin` for library mode;
     // packaged cdylibs depend on `cloacina-workflow-plugin` directly.
     let triggers_vec: Vec<String> = attrs.triggers.clone();
+
+    // CLOACINA-T-1224: the `reactor(..)` entries, as a fn the shell calls.
+    let make_reactor_subscriptions_fn = |prefix: TokenStream2| -> TokenStream2 {
+        let entries: Vec<TokenStream2> = attrs
+            .reactor_subscriptions
+            .iter()
+            .map(|s| {
+                let reactor = &s.reactor;
+                let when = match &s.when {
+                    Some(w) => quote! { ::core::option::Option::Some(#w.to_string()) },
+                    None => quote! { ::core::option::Option::None },
+                };
+                quote! {
+                    #prefix::ReactorSubscriptionDecl {
+                        reactor: #reactor.to_string(),
+                        when: #when,
+                    }
+                }
+            })
+            .collect();
+        quote! { || ::std::vec![ #(#entries),* ] }
+    };
+    let reactor_subscriptions_embedded =
+        make_reactor_subscriptions_fn(quote! { ::cloacina::cloacina_workflow_plugin });
+    let reactor_subscriptions_packaged =
+        make_reactor_subscriptions_fn(quote! { ::cloacina_workflow_plugin });
 
     // CLOACI-I-0128 / T-0756: build the `params` descriptor fn for the
     // WorkflowDescriptorEntry. Emitted once per crate-path context — embedded
@@ -689,6 +813,7 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
                 triggers: || vec![#(#triggers_vec.to_string()),*],
                 params: #params_fn_embedded,
                 priority: #priority_option,
+                reactor_subscriptions: #reactor_subscriptions_embedded,
             }
         }
 
@@ -703,6 +828,7 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
                 triggers: || vec![#(#triggers_vec.to_string()),*],
                 params: #params_fn_packaged,
                 priority: #priority_option,
+                reactor_subscriptions: #reactor_subscriptions_packaged,
             }
         }
     };
@@ -771,49 +897,25 @@ fn validate_dependencies(
     available_ids: &HashSet<String>,
     task_dependencies: &HashMap<String, Vec<String>>,
 ) -> Option<TokenStream2> {
-    // Check if we're in a test environment
-    let is_test_env = std::env::var("CARGO_CRATE_NAME")
-        .map(|name| name.contains("test") || name == "cloacina")
-        .unwrap_or(false)
-        || std::env::var("CARGO_PKG_NAME")
-            .map(|name| name.contains("test") || name == "cloacina")
-            .unwrap_or(false);
-
-    if is_test_env {
-        return None;
-    }
-
     for (task_id, dependencies) in task_dependencies {
         for dep in dependencies {
             if !available_ids.contains(dep) {
-                // Check global registry
-                let validation = match get_registry().try_lock() {
-                    Ok(registry) => {
-                        if registry.get_all_task_ids().contains(dep) {
-                            Ok(())
-                        } else {
-                            let available: Vec<String> = available_ids.iter().cloned().collect();
-                            let suggestions = find_similar_package_task_names(dep, &available);
+                // Check the compile-time registry. The lock is always taken,
+                // never skipped (CLOACINA-T-1208).
+                let known = with_registry(|registry| registry.get_all_task_ids().contains(dep));
+                if !known {
+                    let available: Vec<String> = available_ids.iter().cloned().collect();
+                    let suggestions = find_similar_package_task_names(dep, &available);
 
-                            let mut msg = format!(
-                                "Task '{}' in workflow '{}' depends on undefined task '{}'.\n\n",
-                                task_id, workflow_name, dep
-                            );
-                            if !suggestions.is_empty() {
-                                msg.push_str(&format!(
-                                    "Did you mean: {}?\n\n",
-                                    suggestions.join(", ")
-                                ));
-                            }
-                            msg.push_str(&format!("Available tasks: [{}]", available.join(", ")));
-                            Err(msg)
-                        }
+                    let mut msg = format!(
+                        "Task '{}' in workflow '{}' depends on undefined task '{}'.\n\n",
+                        task_id, workflow_name, dep
+                    );
+                    if !suggestions.is_empty() {
+                        msg.push_str(&format!("Did you mean: {}?\n\n", suggestions.join(", ")));
                     }
-                    Err(_) => Ok(()), // Skip if can't lock
-                };
-
-                if let Err(error_msg) = validation {
-                    return Some(quote! { compile_error!(#error_msg); });
+                    msg.push_str(&format!("Available tasks: [{}]", available.join(", ")));
+                    return Some(quote! { compile_error!(#msg); });
                 }
             }
         }
@@ -1424,6 +1526,7 @@ fn generate_packaged_registration(
                         #(#metadata_entries),*
                     ],
                     triggers: vec![#(#triggers_lits.to_string()),*],
+                    reactor_subscriptions: Vec::new(),
                 })
             }
 
@@ -1509,6 +1612,136 @@ fn generate_packaged_registration(
     }
 }
 
+/// The fingerprint of a `#[workflow]` module: its name and its items.
+///
+/// CLOACINA-T-1260: SHA-256, not `DefaultHasher`, whose algorithm can change
+/// between Rust releases. The input has the encoding of the task fingerprint
+/// (CLOACINA-T-1211): the line `cloacina-workflow-fingerprint-v1`, then each
+/// part as `<tag> <byte length>\n<bytes>\n`: the workflow name (`name`), then
+/// each module item in order (`item`), as the token text that `quote` gives.
+/// The result is the first 8 bytes of the digest, as 16 hexadecimal
+/// characters.
+pub fn calculate_workflow_fingerprint(workflow_name: &str, items: &[syn::Item]) -> String {
+    use sha2::{Digest, Sha256};
+
+    fn part(hasher: &mut Sha256, tag: &str, text: &str) {
+        hasher.update(format!("{tag} {}\n", text.len()).as_bytes());
+        hasher.update(text.as_bytes());
+        hasher.update(b"\n");
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"cloacina-workflow-fingerprint-v1\n");
+    part(&mut hasher, "name", workflow_name);
+    for item in items {
+        part(&mut hasher, "item", &quote!(#item).to_string());
+    }
+    let digest = hasher.finalize();
+    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod fingerprint_tests {
+    use super::calculate_workflow_fingerprint;
+
+    // CLOACINA-T-1260: the fingerprint is the first 8 bytes of SHA-256 of a
+    // defined input. The pinned value is `shasum -a 256` of this input:
+    //   "cloacina-workflow-fingerprint-v1\nname 6\npinned\n\
+    //    item 18\nconst A : u8 = 1 ;\n"
+    #[test]
+    fn the_fingerprint_of_a_fixed_workflow_module_is_pinned() {
+        let item: syn::Item = syn::parse_str("const A: u8 = 1;").expect("item parses");
+        assert_eq!(
+            calculate_workflow_fingerprint("pinned", &[item]),
+            "7542635d4857ed1e"
+        );
+    }
+
+    #[test]
+    fn the_fingerprint_changes_with_the_name_and_the_items() {
+        let a: syn::Item = syn::parse_str("const A: u8 = 1;").expect("item parses");
+        let b: syn::Item = syn::parse_str("const A: u8 = 2;").expect("item parses");
+        let base = calculate_workflow_fingerprint("w", std::slice::from_ref(&a));
+        assert_ne!(
+            base,
+            calculate_workflow_fingerprint("v", std::slice::from_ref(&a))
+        );
+        assert_ne!(base, calculate_workflow_fingerprint("w", &[b]));
+    }
+}
+
+#[cfg(test)]
+mod duplicate_id_tests {
+    use super::{UnifiedWorkflowAttributes, generate_workflow_attr};
+    use syn::ItemMod;
+
+    fn expand(attrs: &str, module: &str) -> String {
+        let attrs: UnifiedWorkflowAttributes = syn::parse_str(attrs).expect("attributes parse");
+        let module: ItemMod = syn::parse_str(module).expect("module parses");
+        generate_workflow_attr(attrs, module).to_string()
+    }
+
+    // CLOACINA-T-1208: a duplicate task ID in one workflow is a compile error.
+    #[test]
+    fn a_duplicate_task_id_in_one_workflow_is_a_compile_error() {
+        let code = expand(
+            r#"name = "orders""#,
+            r#"mod orders {
+                #[task(id = "fetch")]
+                async fn fetch_a(context: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
+                #[task(id = "fetch")]
+                async fn fetch_b(context: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
+            }"#,
+        );
+        assert!(code.contains("compile_error"), "generated code: {code}");
+        assert!(
+            code.contains("Duplicate task ID 'fetch'"),
+            "generated code: {code}"
+        );
+        assert!(code.contains("fetch_a") && code.contains("fetch_b"));
+    }
+
+    #[test]
+    fn a_bare_task_and_an_explicit_id_of_the_same_name_collide() {
+        let code = expand(
+            r#"name = "orders""#,
+            r#"mod orders {
+                #[task]
+                async fn fetch(context: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
+                #[task(id = "fetch")]
+                async fn other(context: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
+            }"#,
+        );
+        assert!(
+            code.contains("Duplicate task ID 'fetch'"),
+            "generated code: {code}"
+        );
+    }
+
+    #[test]
+    fn two_workflows_may_each_have_a_task_fetch() {
+        for (name, module) in [
+            (
+                r#"name = "orders""#,
+                r#"mod orders {
+                    #[task(id = "fetch")]
+                    async fn fetch(context: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
+                }"#,
+            ),
+            (
+                r#"name = "invoices""#,
+                r#"mod invoices {
+                    #[task(id = "fetch")]
+                    async fn fetch(context: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
+                }"#,
+            ),
+        ] {
+            let code = expand(name, module);
+            assert!(!code.contains("compile_error"), "generated code: {code}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod priority_tests {
     use super::UnifiedWorkflowAttributes;
@@ -1529,6 +1762,53 @@ mod priority_tests {
                 r#"name = "orders", priority = "high""#,
                 "priority must be an integer",
             ),
+        ] {
+            let err = syn::parse_str::<UnifiedWorkflowAttributes>(text)
+                .err()
+                .unwrap_or_else(|| panic!("`{text}` should be refused"));
+            assert!(err.to_string().contains(needle), "`{text}`: {err}");
+        }
+    }
+
+    // CLOACINA-T-1224: `reactor("name", when = "...")` in `triggers`.
+    #[test]
+    fn reactor_entries_of_triggers_are_parsed_and_bad_ones_refused() {
+        let attrs: UnifiedWorkflowAttributes = syn::parse_str(
+            r#"name = "alerts", triggers = ["nightly", reactor("pricing", when = "payload.price > 100"), reactor("orders")]"#,
+        )
+        .expect("attributes parse");
+        assert_eq!(attrs.triggers, vec!["nightly"]);
+        let subs: Vec<(String, Option<String>)> = attrs
+            .reactor_subscriptions
+            .iter()
+            .map(|s| (s.reactor.clone(), s.when.clone()))
+            .collect();
+        assert_eq!(
+            subs,
+            vec![
+                (
+                    "pricing".to_string(),
+                    Some("payload.price > 100".to_string())
+                ),
+                ("orders".to_string(), None),
+            ]
+        );
+
+        for (text, needle) in [
+            (
+                r#"name = "a", triggers = [reactor("p"), reactor("p")]"#,
+                "more than once",
+            ),
+            (r#"name = "a", triggers = [reactor("")]"#, "cannot be empty"),
+            (
+                r#"name = "a", triggers = [reactor("p", when = "")]"#,
+                "`when` cannot be empty",
+            ),
+            (
+                r#"name = "a", triggers = [reactor("p", filter = "x")]"#,
+                "unknown reactor(..) argument",
+            ),
+            (r#"name = "a", triggers = [graph("p")]"#, "unknown entry"),
         ] {
             let err = syn::parse_str::<UnifiedWorkflowAttributes>(text)
                 .err()

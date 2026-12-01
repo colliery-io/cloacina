@@ -66,10 +66,9 @@
 //!   and it needs a new version unless no release shipped the current one.
 
 // The `#[fidius::plugin_interface]` macro on `CloacinaPlugin` emits a
-// `#[cfg(host)]` gate and produces methods whose arity exceeds clippy's
-// default 7-argument cap. Both warnings are internal to the fidius
-// macro and not actionable at our call site.
-#![allow(unexpected_cfgs, clippy::too_many_arguments)]
+// `#[cfg(host)]` gate that the check-cfg lint flags as unknown. The warning is
+// internal to the fidius macro and not actionable at our call site.
+#![allow(unexpected_cfgs)]
 
 /// Log lines of a packaged task go to the host's log (CLOACINA-T-1099).
 pub mod host_log;
@@ -99,9 +98,9 @@ pub use types::{
     AccumulatorDeclarationEntry, CloacinaMetadata, ConstructorPackageMetadata,
     GraphExecutionRequest, GraphExecutionResult, GraphPackageMetadata, InputInterfaceDescriptor,
     InputInterfaceEntry, PackageTasksMetadata, ProviderDep, ReactorPackageMetadata,
-    TaskExecutionRequest, TaskExecutionResult, TaskMetadataEntry, TriggerInvokeRequest,
-    TriggerInvokeResult, TriggerPackageMetadata, TriggerlessGraphInvokeRequest,
-    TriggerlessGraphInvokeResult, TriggerlessGraphMetadataEntry,
+    ReactorSubscriptionDecl, TaskExecutionRequest, TaskExecutionResult, TaskMetadataEntry,
+    TriggerInvokeRequest, TriggerInvokeResult, TriggerPackageMetadata,
+    TriggerlessGraphInvokeRequest, TriggerlessGraphInvokeResult, TriggerlessGraphMetadataEntry,
 };
 
 // Re-export fidius crates so generated code can reference them
@@ -161,43 +160,34 @@ pub use fidius_core::package::{PackageHeader, PackageManifest};
 // Re-export the plugin registry macro
 pub use fidius::fidius_plugin_registry;
 
-/// Unified plugin shell macro for I-0102.
-///
-/// Single-line invocation at the crate root of any packaged Rust cdylib:
-///
-/// ```rust,ignore
-/// cloacina::package!();
-/// ```
-///
-/// Emits, gated on `#[cfg(feature = "packaged")]`:
-///
-/// 1. A `pub mod _ffi` containing a `CloacinaPackagePlugin` unit struct.
-/// 2. A `#[plugin_impl]` block exporting the version-2 `CloacinaPlugin`
-///    trait. Six methods: `get_task_metadata`, `execute_task`,
-///    `get_graph_metadata`, `execute_graph`, `get_reactor_metadata`,
-///    `get_trigger_metadata`. The reactor body walks
-///    `inventory::iter::<ReactorEntry>` and projects each entry to a
-///    `ReactorPackageMetadata` value. The other bodies are stubs at this
-///    iteration of T-A — they ship empty/NotImplemented and will be
-///    fleshed out as the remaining inventory entry types relocate to leaf
-///    crates reachable from packaged cdylibs.
-/// 3. A `mod __cloacina_package_marker { pub struct Once; }` guard. A
-///    second invocation in the same crate fails to compile (duplicate
-///    module name).
-/// 4. A `fidius_plugin_registry!()` invocation to export the plugin.
-///
-/// **Coexistence:** in T-A the per-macro `_ffi` emission from
-/// `#[computation_graph]` and `#[workflow]` is unchanged. A crate that
-/// adds `cloacina::package!();` AND has `#[computation_graph]` /
-/// `#[workflow]` would emit two `fidius_plugin_registry!()` calls →
-/// linker conflict. T-C strips the per-macro emission so the shell
-/// becomes the only path.
 /// CLOACI-T-0737: `package!()` expansion routes computation-graph types
 /// through this re-export via `$crate::`, so package authors don't need a
 /// direct `cloacina-computation-graph` dependency for the shell.
 #[doc(hidden)]
 pub use cloacina_computation_graph as __cg;
 
+/// The plugin shell of a packaged Rust crate.
+///
+/// Call it once, at the crate root of a packaged cdylib:
+///
+/// ```rust,ignore
+/// cloacina::package!();
+/// ```
+///
+/// With the feature `packaged`, it emits:
+///
+/// 1. `pub mod _ffi` with the unit struct `CloacinaPackagePlugin`.
+/// 2. A `#[plugin_impl]` block that exports the `CloacinaPlugin` trait
+///    (interface version 8). Its methods give the metadata of the tasks,
+///    graphs, reactors, triggers, input interfaces and constructors of the
+///    crate, and run the tasks, the graphs and the trigger polls. They read
+///    the inventory entries that the cloacina macros register.
+/// 3. The module `__cloacina_package_marker`. A second call in the same
+///    crate does not compile (the module name is defined twice).
+/// 4. `fidius_plugin_registry!()`, which exports the plugin.
+///
+/// `#[workflow]` and `#[computation_graph]` emit no plugin of their own, so
+/// this shell is the only plugin of the crate.
 #[macro_export]
 macro_rules! package {
     () => {
@@ -288,6 +278,10 @@ macro_rules! package {
                     let descriptor = $crate::inventory::iter::<$crate::WorkflowDescriptorEntry>
                         .into_iter()
                         .next();
+                    // CLOACINA-T-1224: the reactors the workflow subscribes to.
+                    let reactor_subscriptions = descriptor
+                        .map(|d| (d.reactor_subscriptions)())
+                        .unwrap_or_default();
                     let (description, author, fingerprint, graph_data_json, triggers) =
                         match descriptor {
                             Some(d) => (
@@ -324,6 +318,7 @@ macro_rules! package {
                         graph_data_json,
                         tasks,
                         triggers,
+                        reactor_subscriptions,
                     })
                 }
 
@@ -829,7 +824,11 @@ macro_rules! package {
                     let result = rt.block_on(async move { graph_fn(context).await });
 
                     match result {
-                        $crate::__cg::GraphResult::Completed { outputs, .. } => {
+                        $crate::__cg::GraphResult::Completed {
+                            outputs,
+                            terminal_names: run_names,
+                            ..
+                        } => {
                             let mut json_outputs: ::std::vec::Vec<::serde_json::Value> =
                                 ::std::vec::Vec::with_capacity(outputs.len());
                             for boxed in outputs.iter() {
@@ -839,10 +838,22 @@ macro_rules! package {
                                     json_outputs.push(::serde_json::Value::Null);
                                 }
                             }
-                            while json_outputs.len() < terminal_names.len() {
-                                json_outputs.push(::serde_json::Value::Null);
-                            }
-                            let outputs_json = match ::serde_json::to_string(&json_outputs) {
+                            // CLOACINA-T-1263: when the run names the terminal
+                            // of each output, send an object keyed by those
+                            // names, so the host does not match by position
+                            // (a routing graph runs one branch's terminals
+                            // only). Otherwise the array by position.
+                            let wire: ::serde_json::Value = if run_names.is_empty() {
+                                while json_outputs.len() < terminal_names.len() {
+                                    json_outputs.push(::serde_json::Value::Null);
+                                }
+                                ::serde_json::Value::Array(json_outputs)
+                            } else {
+                                ::serde_json::Value::Object(
+                                    run_names.into_iter().zip(json_outputs).collect(),
+                                )
+                            };
+                            let outputs_json = match ::serde_json::to_string(&wire) {
                                 Ok(s) => s,
                                 Err(e) => {
                                     return Err($crate::PluginError {

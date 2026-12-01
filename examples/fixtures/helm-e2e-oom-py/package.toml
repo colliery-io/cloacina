@@ -1,0 +1,16 @@
+# Fixture of the helm e2e lane (CLOACINA-T-1127): a pod at its memory limit.
+# One task in the pool `oom`, whose agents have 512Mi: the agent offers
+# 512Mi less its 128Mi share, so the task asks for 384Mi.
+[package]
+name = "helm-e2e-oom-py"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "helm_e2e_oom_py"
+language = "python"
+description = "helm e2e fixture: a task that passes its pod's memory limit"
+author = "helm-e2e"
+entry_module = "helm_e2e_oom_py.tasks"

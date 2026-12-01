@@ -46,8 +46,10 @@ cloacinactl key create acme-ci --role write --tenant acme \
     --server http://127.0.0.1:8080 --api-key "$ADMIN_KEY"
 ```
 
-The command shows the key one time only. A profile has no tenant, so give
-`--tenant` to each tenant command. See [Use CLI Profiles](../use-cli-profiles/).
+The command shows the key one time only. Store the tenant in the profile of
+the key with `config profile set ... --tenant acme`; each tenant command then
+uses it, and `--tenant` on a command replaces it. Keep the platform admin
+profile without a tenant. See [Use CLI Profiles](../use-cli-profiles/).
 
 ## 3. Upload packages for each tenant
 

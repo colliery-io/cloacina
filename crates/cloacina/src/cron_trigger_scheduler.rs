@@ -821,15 +821,15 @@ impl Scheduler {
 
     /// Checks if a cron schedule is within its active time window.
     fn is_cron_schedule_active(&self, schedule: &Schedule, now: DateTime<Utc>) -> bool {
-        if let Some(start) = &schedule.start_date {
-            if now < start.0 {
-                return false;
-            }
+        if let Some(start) = &schedule.start_date
+            && now < start.0
+        {
+            return false;
         }
-        if let Some(end) = &schedule.end_date {
-            if now > end.0 {
-                return false;
-            }
+        if let Some(end) = &schedule.end_date
+            && now > end.0
+        {
+            return false;
         }
         true
     }

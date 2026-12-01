@@ -173,6 +173,9 @@ pub struct WorkflowDescriptorEntry {
     /// `#[workflow(priority = N)]`, 0 (the highest) to 10. `None` when the
     /// workflow declares none.
     pub priority: ::core::option::Option<u8>,
+    /// CLOACINA-T-1224: the reactors the workflow subscribes to (from
+    /// `#[workflow(triggers = [reactor("name", when = "...")])]`).
+    pub reactor_subscriptions: fn() -> ::std::vec::Vec<crate::types::ReactorSubscriptionDecl>,
 }
 inventory::collect!(WorkflowDescriptorEntry);
 

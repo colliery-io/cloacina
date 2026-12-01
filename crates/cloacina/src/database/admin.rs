@@ -651,6 +651,22 @@ mod postgres_impl {
         suffixed_role_name(schema_name, "server")
     }
 
+    /// The pool of a tenant's schema, opened as the server opens it
+    /// (CLOACINA-T-1223): the admin URL, the search path of the tenant's
+    /// schema, and `SET ROLE "<tenant>$server"` at each checkout
+    /// (CLOACINA-T-1080), so a query reaches only the tenant's tables.
+    ///
+    /// The tenant name is checked as a schema name. The pool does not migrate
+    /// the schema.
+    pub fn open_tenant_database(
+        database_url: &str,
+        tenant: &str,
+        max_size: u32,
+    ) -> Result<Database, crate::database::connection::DatabaseError> {
+        Database::try_new_with_schema(database_url, "cloacina", max_size, Some(tenant))?
+            .with_session_role(&server_role_name(tenant))
+    }
+
     /// `<schema>$<suffix>`, or, past 63 bytes, the start of the name,
     /// `$<suffix>$` and 16 hex digits of the SHA-256 of the name, 63 bytes in
     /// all (the start is 40 characters for `build`, 39 for `server`).
@@ -1274,18 +1290,14 @@ mod postgres_impl {
                 .await
                 .map_err(|e| AdminError::Pool(e.to_string()))?;
             conn.interact(|conn| {
-                let result =
-                    conn.transaction::<usize, AdminError, _>(|conn: &mut diesel::PgConnection| {
-                        run_sql(
-                            conn,
-                            &format!("SET LOCAL search_path TO public, {GLOBAL_SCHEMA}"),
-                        )?;
-                        crate::database::migration_lock::run_pending_postgres_migrations_locked(
-                            conn,
-                        )
+                conn.transaction::<usize, AdminError, _>(|conn: &mut diesel::PgConnection| {
+                    run_sql(
+                        conn,
+                        &format!("SET LOCAL search_path TO public, {GLOBAL_SCHEMA}"),
+                    )?;
+                    crate::database::migration_lock::run_pending_postgres_migrations_locked(conn)
                         .map_err(|message| AdminError::SqlExecution { message })
-                    });
-                result
+                })
             })
             .await
             .map_err(|e| AdminError::SqlExecution {
@@ -1298,8 +1310,9 @@ mod postgres_impl {
         /// Makes the server role of `schema_name` if it is absent, gives it
         /// its grants and the connected user's membership, under the
         /// migration lock (CLOACINA-T-1080). A tenant schema gets it at
-        /// tenant create and with each migration run. The server does not
-        /// make one for `public`: the pool of `public` is the admin pool.
+        /// tenant create and with each migration run. `public` gets it at
+        /// each server start, after the global tables move to
+        /// `cloacina_global` (`split_global_at_start` in cloacina-server).
         pub async fn ensure_server_role(&self, schema_name: &str) -> Result<(), AdminError> {
             validate_build_schema(schema_name)?;
             let schema_name = schema_name.to_string();

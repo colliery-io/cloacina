@@ -331,6 +331,7 @@ mod tests {
             architecture: "x86_64".to_string(),
             symbols: vec!["fidius_get_registry".to_string()],
             workflow_triggers: Vec::new(),
+            workflow_reactor_subscriptions: Vec::new(),
             declared_params: Vec::new(),
             declared_surfaces: Vec::new(),
             task_docs: Default::default(),

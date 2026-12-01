@@ -36,7 +36,7 @@ use cloacina_workflow::RetryPolicy;
 use cloacina_workflow_plugin::types::{AccumulatorConfig, AccumulatorDeclarationEntry};
 use cloacina_workflow_plugin::{
     ConstructorPackageMetadata, GraphPackageMetadata, PackageTasksMetadata, ReactorPackageMetadata,
-    TriggerPackageMetadata, TriggerlessGraphMetadataEntry,
+    ReactorSubscriptionDecl, TriggerPackageMetadata, TriggerlessGraphMetadataEntry,
 };
 
 use crate::Runtime;
@@ -99,6 +99,11 @@ pub struct PackageDescription {
     /// The triggers the workflow subscribes to, by name.
     #[serde(default)]
     pub workflow_triggers: Vec<String>,
+    /// The reactors the workflow subscribes to, each with its CEL condition
+    /// (CLOACINA-T-1224). Left out when empty, so the document of a package
+    /// that declares none is as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workflow_reactor_subscriptions: Vec<ReactorSubscriptionDecl>,
     /// Every trigger the package declares: cron schedules (those with a
     /// `cron_expression`) and poll triggers.
     #[serde(default)]
@@ -369,6 +374,7 @@ impl PackageDescription {
             tasks,
             graph_data,
             workflow_triggers: meta.tasks.triggers,
+            workflow_reactor_subscriptions: meta.tasks.reactor_subscriptions,
             triggers: meta.triggers,
             reactors: meta.reactors,
             graph: meta.graph,
@@ -494,6 +500,12 @@ impl PackageDescription {
             // A Python workflow names no triggers: each trigger names the
             // workflow it fires (`workflow_name` of the trigger).
             workflow_triggers: Vec::new(),
+            // CLOACINA-T-1224: the reactor subscriptions on the workflow the
+            // import registered.
+            workflow_reactor_subscriptions: runtime
+                .get_workflow(workflow_name)
+                .map(|w| w.reactor_subscriptions().to_vec())
+                .unwrap_or_default(),
             triggers: view.triggers,
             reactors: view.reactors,
             graph: view.graph,
@@ -573,6 +585,7 @@ impl PackageDescription {
         base.architecture = self.architecture.clone();
         base.symbols = vec!["fidius_get_registry".to_string()];
         base.workflow_triggers = self.workflow_triggers.clone();
+        base.workflow_reactor_subscriptions = self.workflow_reactor_subscriptions.clone();
         base.declared_params = self.declared_params.clone();
         base.declared_surfaces = self.declared_surfaces.clone();
     }
@@ -786,6 +799,10 @@ mod tests {
                 graph_data_json: None,
                 tasks,
                 triggers: vec!["nightly".to_string()],
+                reactor_subscriptions: vec![ReactorSubscriptionDecl {
+                    reactor: "pricing".to_string(),
+                    when: Some("payload.price > 100".to_string()),
+                }],
             },
             declared_params: vec![
                 cloacina_api_types::InputSlot::required("region", serde_json::json!({})),
@@ -825,6 +842,9 @@ mod tests {
         assert_eq!(doc.workflow_name, "wf");
         assert_eq!(doc.fingerprint.as_deref(), Some("fp"));
         assert_eq!(doc.workflow_triggers, vec!["nightly"]);
+        // CLOACINA-T-1224: the reactor subscriptions of the workflow.
+        assert_eq!(doc.workflow_reactor_subscriptions.len(), 1);
+        assert_eq!(doc.workflow_reactor_subscriptions[0].reactor, "pricing");
         assert_eq!(doc.tasks.len(), 2);
 
         let extract = &doc.tasks[0];
@@ -890,6 +910,15 @@ mod tests {
         let again: PackageDescription = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(serde_json::to_value(&again).unwrap(), value);
 
+        // CLOACINA-T-1224: a document with no reactor subscriptions has no
+        // such key, so documents written before read and write the same.
+        let mut none = doc.clone();
+        none.workflow_reactor_subscriptions.clear();
+        let none_value = serde_json::to_value(&none).unwrap();
+        assert!(none_value.get("workflow_reactor_subscriptions").is_none());
+        let read: PackageDescription = serde_json::from_value(none_value).unwrap();
+        assert!(read.workflow_reactor_subscriptions.is_empty());
+
         value["a_field_of_a_later_version"] = serde_json::json!(true);
         value["format_version"] = serde_json::json!(PACKAGE_DESCRIPTION_VERSION + 1);
         let later: PackageDescription = serde_json::from_value(value).unwrap();
@@ -924,6 +953,7 @@ mod tests {
             architecture: String::new(),
             symbols: Vec::new(),
             workflow_triggers: Vec::new(),
+            workflow_reactor_subscriptions: Vec::new(),
             declared_params: Vec::new(),
             declared_surfaces: Vec::new(),
             task_docs: Default::default(),

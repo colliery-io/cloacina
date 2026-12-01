@@ -28,15 +28,6 @@ use crate::registry::traits::WorkflowRegistry;
 use super::DefaultRunner;
 
 impl DefaultRunner {
-    /// Register a workflow to run on a cron schedule
-    ///
-    /// # Arguments
-    /// * `workflow_name` - Name of the workflow to schedule
-    /// * `cron_expression` - Cron expression (e.g., "0 9 * * *" for daily at 9 AM)
-    /// * `timezone` - Timezone for interpreting the cron expression (e.g., "UTC", "America/New_York")
-    ///
-    /// # Returns
-    /// * `Result<UniversalUuid, WorkflowExecutionError>` - The ID of the created schedule or an error
     /// Register a NAMED, PARAMETERIZED cron instance (CLOACI-I-0116): like
     /// [`register_cron_workflow`](Self::register_cron_workflow) but the
     /// schedule row persists the instance's fully-resolved bound params
@@ -167,6 +158,15 @@ impl DefaultRunner {
         Ok(true)
     }
 
+    /// Register a workflow to run on a cron schedule
+    ///
+    /// # Arguments
+    /// * `workflow_name` - Name of the workflow to schedule
+    /// * `cron_expression` - Cron expression (e.g., "0 9 * * *" for daily at 9 AM)
+    /// * `timezone` - Timezone for interpreting the cron expression (e.g., "UTC", "America/New_York")
+    ///
+    /// # Returns
+    /// * `Result<UniversalUuid, WorkflowExecutionError>` - The ID of the created schedule or an error
     pub async fn register_cron_workflow(
         &self,
         workflow_name: &str,

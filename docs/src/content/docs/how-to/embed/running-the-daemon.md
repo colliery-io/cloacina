@@ -7,10 +7,22 @@ sidebar:
 
 This guide shows how to start and configure the Cloacina daemon. The daemon is a small local scheduler with a SQLite database. It watches directories for `.cloacina` packages, and it runs the cron schedules and the triggers of those packages.
 
+## Which packages the daemon runs
+
+The daemon runs **Python workflow packages**. It refuses the other packages with one message for each package version:
+
+| Package | What the daemon does |
+|---------|----------------------|
+| Python workflow (`cloacinactl package new --lang python`, also `--kind cron`) | Loads it and runs its workflow. |
+| Rust package | Refuses it. The daemon does not build Rust packages, and a package in a watch directory holds only source. Run Rust packages on `cloacina-server`. |
+| Package that declares a computation graph or a reactor (`--kind graph`) | Refuses it. The daemon has no computation graph support. Run graph packages on `cloacina-server`. |
+
+The daemon runs Python packages only when `cloacinactl` is built with the `python` feature. The feature is on by default, so `cargo install cloacinactl` and a build from source have it. It links the Python library (libpython) into `cloacinactl`. The `cloacinactl` release tarball that `install.sh` installs is built without the feature: its daemon refuses Python packages too.
+
 ## Prerequisites
 
-- The `cloacinactl` binary, on your `PATH`
-- One or more `.cloacina` workflow packages. [Tutorial 03 - Packaged Workflows](../../../tutorials/service/03-packaged-workflows/) shows how to build a package.
+- The `cloacinactl` binary with the `python` feature, on your `PATH`. Install it with `cargo install cloacinactl`. The host needs the Python library that the build linked.
+- One or more `.cloacina` Python workflow packages. `cloacinactl package new` and `cloacinactl package pack` make one.
 
 ## Start the daemon
 
@@ -28,7 +40,7 @@ This guide shows how to start and configure the Cloacina daemon. The daemon is a
    cp my-workflow.cloacina ~/.cloacina/packages/
    ```
 
-   The daemon sees the new file through a filesystem event, and the registry reconciler loads the package. Then the reconciler registers each cron schedule and trigger that the package declares **in code**: `#[trigger(cron = "...", on = "...")]` or `#[trigger(poll_interval = "...", on = "...")]` in Rust, `@cloaca.trigger(...)` in Python. The manifest has a closed schema, and the loader rejects a `[[triggers]]` section. The log shows the load:
+   The daemon sees the new file through a filesystem event, and the registry reconciler loads the package. Then the reconciler registers each cron schedule and trigger that the package declares **in code**, with `@cloaca.trigger(...)`. The manifest has a closed schema, and the loader rejects a `[[triggers]]` section. The log shows the load:
 
    ```
    Reconciliation: 1 loaded, 0 unloaded
@@ -37,7 +49,18 @@ This guide shows how to start and configure the Cloacina daemon. The daemon is a
 
 To remove a workflow, delete its `.cloacina` file from the watched directory. The daemon unloads it at the next reconciliation.
 
-`cloacinactl daemon stop`, `daemon status` and `daemon health` control a running daemon. The [CLI reference](../../../reference/cli/#daemon-start) gives the commands and the flags. `--poll-interval` (default 500 ms) sets the periodic reconciliation and the cron poll interval of the runner.
+`cloacinactl daemon stop`, `daemon status` and `daemon health` control a running daemon. The [CLI reference](../../../reference/cli/#daemon-start) gives the commands and the flags. `--poll-interval` sets the periodic reconciliation and the cron poll interval of the runner. It wins over `daemon.poll_interval_ms`; with neither, the interval is 500 ms.
+
+## Refused packages
+
+The daemon refuses a Rust package, a package that declares a computation graph (`graph_name` in `package.toml`) or a reactor, and, in a build without the `python` feature, a Python package. It refuses the package before any code of the package runs. The log shows the reason one time for each package version:
+
+```
+package my-graph v0.1.0 is refused: it declares the computation graph 'my_graph', and cloacinactl daemon has no computation graph support (run graph packages on cloacina-server)
+package my-rust v0.1.0 is refused: it is a Rust package, and cloacinactl daemon runs only Python packages: it does not build Rust packages (run Rust packages on cloacina-server)
+```
+
+The daemon does not try a refused version again. To try again, remove the file from the watched directory, then add it again.
 
 ## Configure with config.toml
 
@@ -45,21 +68,24 @@ At startup, the daemon reads `config.toml` in its home directory. Edit the file,
 
 ```toml
 [daemon]
+poll_interval_ms = 500           # reconciliation and cron poll interval (--poll-interval wins)
+log_level = "info"               # or a RUST_LOG filter (--verbose and RUST_LOG win)
 shutdown_timeout_s = 30          # graceful shutdown timeout, in seconds
 watcher_debounce_ms = 500        # filesystem watcher debounce, in milliseconds
 trigger_poll_interval_ms = 1000  # trigger scheduler base poll interval
 # cron_max_catchup = 10          # omit to use the runner default of 100
 cron_recovery_interval_s = 300   # cron recovery check interval, in seconds
+cron_lost_threshold_min = 10     # minutes after which cron recovery treats a started execution as lost
 
 [watch]
 directories = ["/opt/cloacina/workflows", "~/my-project/packages"]
 ```
 
-The `[daemon]` table also accepts `poll_interval_ms`, `log_level` and `cron_lost_threshold_min`, but the daemon does not use them. To set the reconciliation interval, use `--poll-interval`. To set the log level, use `RUST_LOG` or `--verbose`. The daemon replaces a `~/` at the start of a watch path with the home directory of the user.
+The daemon reads these keys at startup; `SIGHUP` reloads only the watch directories. The daemon replaces a `~/` at the start of a watch path with the home directory of the user.
 
 ## Logs
 
-The daemon writes lines for people to stderr, and JSON lines to `~/.cloacina/logs/cloacina.YYYY-MM-DD.log`. `RUST_LOG` sets the level (default `info`). `--verbose` sets `debug` and ignores `RUST_LOG`. The fields of a line are in [Observe Execution State](../../service/observe-execution-state/#structured-logs).
+The daemon writes lines for people to stderr, and JSON lines to `~/.cloacina/logs/cloacina.YYYY-MM-DD.log`. `RUST_LOG` sets the level; without it, `daemon.log_level` does (default `info`). `--verbose` sets `debug` and ignores both. The fields of a line are in [Observe Execution State](../../service/observe-execution-state/#structured-logs).
 
 ## Signals
 
@@ -77,11 +103,12 @@ To reload the configuration, send `kill -HUP $(cat ~/.cloacina/daemon.pid)`. The
 
 1. Make sure that the file has the `.cloacina` extension and is in a watched directory.
 2. Look for reconciliation errors in the log, for example with `grep -i "failed"`. A package for a different platform, or a corrupt archive, shows `Package <id> failed: <error>`.
-3. Make sure that the daemon can read the package file and the watched directory.
+3. If the log says `is refused`, the daemon does not run this kind of package. See [Refused packages](#refused-packages).
+4. Make sure that the daemon can read the package file and the watched directory.
 
 ### Cron schedule does not fire
 
-1. Look for `registered cron schedule` in the log. If the package code has no cron trigger, the reconciler registers no schedule. `cloacinactl package new --kind cron` makes a package with a cron trigger, in Rust or Python. The `python-cron` example is a complete Python package.
+1. Look for `registered cron schedule` in the log. If the package code has no cron trigger, the reconciler registers no schedule. `cloacinactl package new --kind cron` makes a Python package with a cron trigger. The `python-cron` example is a complete Python package.
 2. If the daemon did not run for some time, make sure that `cron_max_catchup` is not too low.
 3. Make sure that the cron expression is correct. It has 5 fields (minute, hour, day of month, month, day of week). A 6-field expression has a seconds field first.
 4. After a restart, the cron recovery runs after `cron_recovery_interval_s` seconds (default 300).

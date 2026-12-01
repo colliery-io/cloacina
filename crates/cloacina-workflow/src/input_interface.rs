@@ -158,6 +158,8 @@ mod tests {
         // an unused import.
         use super::ProbeTyped as _;
         // SampleBoundary derives JsonSchema → the typed arm wins.
+        // The `&` is the receiver shape the macro emits.
+        #[allow(clippy::needless_borrow)]
         let schema = (&SchemaProbe::<SampleBoundary>::new()).probe_input_schema();
         assert!(
             schema.get("properties").is_some(),
@@ -184,6 +186,8 @@ mod tests {
         // `String: JsonSchema`, so the typed arm wins; `ProbeFallback` would be
         // an unused import here.
         use super::ProbeTyped as _;
+        // The `&` is the receiver shape the macro emits.
+        #[allow(clippy::needless_borrow)]
         let schema = (&SchemaProbe::<String>::new()).probe_input_schema();
         assert_eq!(schema.get("type").and_then(|t| t.as_str()), Some("string"));
     }

@@ -102,33 +102,101 @@ pub fn build_ffi_triggerless_graph_fn(
                 )));
             }
 
-            // Decode terminal outputs into boxed serde_json::Value so
-            // the workflow-task post-invocation downcast in
-            // cloacina-macros sees the same shape as the in-process
-            // path. Pad to terminal_count with Null when the cdylib
-            // returned fewer entries (defensive — the cdylib already
-            // pads, but it's cheap insurance).
-            let parsed: Vec<serde_json::Value> = match r.terminal_outputs_json {
-                Some(json) => match serde_json::from_str::<Vec<serde_json::Value>>(&json) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        return GraphResult::error(GraphError::Serialization(format!(
-                            "Failed to parse terminal outputs: {}",
-                            e
-                        )));
-                    }
-                },
-                None => Vec::new(),
-            };
+            decode_terminal_outputs(r.terminal_outputs_json.as_deref(), terminal_count)
+        })
+    })
+}
+
+/// Decode the terminal outputs of a cdylib's graph run into boxed
+/// `serde_json::Value`s, so the post-invocation downcast in
+/// `cloacina-macros` sees the same shape as the in-process path.
+///
+/// A JSON object is keyed by the name of the terminal that gave each
+/// output (CLOACINA-T-1263): the result carries those names, and a
+/// terminal that did not run has no entry. A JSON array (a package built
+/// before CLOACINA-T-1263) is in terminal order: it is padded to
+/// `terminal_count` with `null` and matched by position.
+fn decode_terminal_outputs(json: Option<&str>, terminal_count: usize) -> GraphResult {
+    let parsed: serde_json::Value = match json {
+        Some(json) => match serde_json::from_str::<serde_json::Value>(json) {
+            Ok(v) => v,
+            Err(e) => {
+                return GraphResult::error(GraphError::Serialization(format!(
+                    "Failed to parse terminal outputs: {}",
+                    e
+                )));
+            }
+        },
+        None => serde_json::Value::Array(Vec::new()),
+    };
+    match parsed {
+        serde_json::Value::Object(named) => {
+            let mut names = Vec::with_capacity(named.len());
+            let mut outputs: Vec<Box<dyn std::any::Any + Send>> = Vec::with_capacity(named.len());
+            for (name, value) in named {
+                names.push(name);
+                outputs.push(Box::new(value) as Box<dyn std::any::Any + Send>);
+            }
+            GraphResult::completed_with_names(outputs, Vec::new(), names)
+        }
+        serde_json::Value::Array(values) => {
             let mut outputs: Vec<Box<dyn std::any::Any + Send>> =
-                Vec::with_capacity(terminal_count.max(parsed.len()));
-            for v in parsed.into_iter() {
+                Vec::with_capacity(terminal_count.max(values.len()));
+            for v in values {
                 outputs.push(Box::new(v) as Box<dyn std::any::Any + Send>);
             }
             while outputs.len() < terminal_count {
                 outputs.push(Box::new(serde_json::Value::Null) as Box<dyn std::any::Any + Send>);
             }
             GraphResult::completed(outputs)
-        })
-    })
+        }
+        other => GraphResult::error(GraphError::Serialization(format!(
+            "terminal outputs must be a JSON object or array, got: {}",
+            other
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named(result: GraphResult) -> Vec<(String, serde_json::Value)> {
+        match result {
+            GraphResult::Completed {
+                outputs,
+                terminal_names,
+                ..
+            } => terminal_names
+                .into_iter()
+                .zip(outputs.iter())
+                .map(|(n, o)| (n, o.downcast_ref::<serde_json::Value>().unwrap().clone()))
+                .collect(),
+            GraphResult::Error(e) => panic!("an error: {e}"),
+        }
+    }
+
+    #[test]
+    fn an_object_gives_each_output_under_its_terminal_name() {
+        let result = decode_terminal_outputs(Some(r#"{"right_out":"right 3"}"#), 2);
+        assert_eq!(
+            named(result),
+            vec![("right_out".to_string(), serde_json::json!("right 3"))]
+        );
+    }
+
+    #[test]
+    fn an_array_is_padded_by_position() {
+        match decode_terminal_outputs(Some(r#"[1]"#), 2) {
+            GraphResult::Completed {
+                outputs,
+                terminal_names,
+                ..
+            } => {
+                assert!(terminal_names.is_empty());
+                assert_eq!(outputs.len(), 2);
+            }
+            GraphResult::Error(e) => panic!("an error: {e}"),
+        }
+    }
 }

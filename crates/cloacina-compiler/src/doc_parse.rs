@@ -113,16 +113,13 @@ fn extract_task_id(attr: &syn::Attribute) -> Option<String> {
     let tokens: Vec<proc_macro2::TokenTree> = list.tokens.clone().into_iter().collect();
     let mut i = 0;
     while i + 2 < tokens.len() {
-        if let proc_macro2::TokenTree::Ident(ident) = &tokens[i] {
-            if *ident == "id" {
-                if let proc_macro2::TokenTree::Punct(p) = &tokens[i + 1] {
-                    if p.as_char() == '=' {
-                        if let proc_macro2::TokenTree::Literal(lit) = &tokens[i + 2] {
-                            return Some(unquote(&lit.to_string()));
-                        }
-                    }
-                }
-            }
+        if let proc_macro2::TokenTree::Ident(ident) = &tokens[i]
+            && *ident == "id"
+            && let proc_macro2::TokenTree::Punct(p) = &tokens[i + 1]
+            && p.as_char() == '='
+            && let proc_macro2::TokenTree::Literal(lit) = &tokens[i + 2]
+        {
+            return Some(unquote(&lit.to_string()));
         }
         i += 1;
     }
@@ -138,16 +135,14 @@ fn unquote(s: &str) -> String {
 fn extract_rust_doc(attrs: &[syn::Attribute]) -> Option<TaskDocs> {
     let mut lines: Vec<String> = Vec::new();
     for attr in attrs {
-        if attr.path().is_ident("doc") {
-            if let syn::Meta::NameValue(nv) = &attr.meta {
-                if let syn::Expr::Lit(syn::ExprLit {
-                    lit: syn::Lit::Str(s),
-                    ..
-                }) = &nv.value
-                {
-                    lines.push(s.value());
-                }
-            }
+        if attr.path().is_ident("doc")
+            && let syn::Meta::NameValue(nv) = &attr.meta
+            && let syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(s),
+                ..
+            }) = &nv.value
+        {
+            lines.push(s.value());
         }
     }
     if lines.is_empty() {
@@ -257,10 +252,8 @@ fn parse_python_file(contents: &str, out: &mut HashMap<String, TaskDocs>) {
         // Find the docstring: first non-empty body line opening with """ or '''.
         if let Some(doc) = extract_python_docstring(&lines, j + 1) {
             let docs = split_what_why(&doc);
-            if docs.what.is_some() || docs.why.is_some() {
-                if !id.is_empty() {
-                    out.insert(id, docs);
-                }
+            if (docs.what.is_some() || docs.why.is_some()) && !id.is_empty() {
+                out.insert(id, docs);
             }
         }
         i = j + 1;
@@ -379,7 +372,7 @@ mod tests {
         let mut out = HashMap::new();
         parse_rust_file(src, &mut out);
         assert!(
-            out.get("bare").is_none(),
+            !out.contains_key("bare"),
             "undocumented task contributes nothing"
         );
     }

@@ -367,23 +367,23 @@ impl<'a> WorkflowPackagesDAL<'a> {
                     .optional()
             })
             .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
-        if let Some(row) = result {
-            if let Some(data) = row.compiled_data.map(|b| b.into_inner()) {
-                let target_triple = if data.is_empty() {
-                    None
-                } else {
-                    Some(
-                        row.metadata_document
-                            .as_deref()
-                            .and_then(target_triple_of_document)
-                            .unwrap_or_else(crate::fleet::protocol::host_target_triple),
-                    )
-                };
-                return Ok(Some(BuildByDigest {
-                    data,
-                    target_triple,
-                }));
-            }
+        if let Some(row) = result
+            && let Some(data) = row.compiled_data.map(|b| b.into_inner())
+        {
+            let target_triple = if data.is_empty() {
+                None
+            } else {
+                Some(
+                    row.metadata_document
+                        .as_deref()
+                        .and_then(target_triple_of_document)
+                        .unwrap_or_else(crate::fleet::protocol::host_target_triple),
+                )
+            };
+            return Ok(Some(BuildByDigest {
+                data,
+                target_triple,
+            }));
         }
         // CLOACI-T-0780: the digest may name a per-target artifact (multi-arch),
         // not the primary build — fall back to package_artifacts.
@@ -1721,6 +1721,7 @@ mod tests {
             architecture: "x86_64".to_string(),
             symbols: vec![],
             workflow_triggers: vec![],
+            workflow_reactor_subscriptions: vec![],
             declared_params: vec![],
             declared_surfaces: vec![],
             task_docs: Default::default(),

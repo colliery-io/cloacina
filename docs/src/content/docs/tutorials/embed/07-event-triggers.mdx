@@ -136,8 +136,13 @@ In Rust, bind the trigger to its workflow with
 `scheduler.register_trigger(trigger, "file_processing")`. Use the same workflow name as in `on`.
 This call writes the schedule to the database. Then the scheduler polls the trigger and dispatches the workflow.
 
-In Python, an embedded trigger runs from a package: the runner polls it when it loads the
-package. See [14 — Packaged Triggers](../14-packaged-triggers/).
+In Python, `@cloaca.trigger` records the trigger when Python runs the decorator.
+When you create the `DefaultRunner`, it takes each recorded trigger that has `on=`
+and writes its trigger schedule. Then the scheduler polls the trigger and dispatches the workflow.
+
+Declare the triggers before you create the runner: the runner does not see a trigger
+declared after it. If the schedule exists, the runner keeps its enabled or disabled state.
+For triggers in a package, see [14 — Packaged Triggers](../14-packaged-triggers/).
 
 ```rust
 use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};

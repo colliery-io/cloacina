@@ -122,14 +122,15 @@ pub fn resolve_manifest_str(raw: &str, dir: &Path) -> Result<toml::Value, String
         .and_then(|v| v.as_str())
         .map(|l| l.eq_ignore_ascii_case("python"))
         .unwrap_or(false);
-    if is_python && !meta.contains_key("entry_module") {
-        if let Some(name) = package_name {
-            let module = name.replace('-', "_");
-            meta.insert(
-                "entry_module".into(),
-                toml::Value::String(format!("{module}.tasks")),
-            );
-        }
+    if is_python
+        && !meta.contains_key("entry_module")
+        && let Some(name) = package_name
+    {
+        let module = name.replace('-', "_");
+        meta.insert(
+            "entry_module".into(),
+            toml::Value::String(format!("{module}.tasks")),
+        );
     }
 
     Ok(doc)

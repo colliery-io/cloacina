@@ -114,12 +114,12 @@ the schedule ID (a UUID string).
 
 | Method | Notes |
 |--------|-------|
-| `list_cron_schedules(enabled_only, limit, offset)` | Give all three arguments; `None` for one that you do not use. `enabled_only=None` is `False`, `limit=None` gives 100, `offset=None` gives 0. Returns a list of dicts with the keys `id`, `workflow_name`, `cron_expression`, `timezone`, `enabled`, `catchup_policy`, `max_active_runs`, `next_run_at`, `last_run_at`, `created_at` and `updated_at`. |
+| `list_cron_schedules(enabled_only=None, limit=None, offset=None)` | The arguments are optional. `enabled_only=None` is `False`, `limit=None` gives 100, `offset=None` gives 0. Returns a list of dicts with the keys `id`, `workflow_name`, `cron_expression`, `timezone`, `enabled`, `catchup_policy`, `max_active_runs`, `next_run_at`, `last_run_at`, `created_at` and `updated_at`. |
 | `get_cron_schedule(schedule_id)` | One dict with the same keys. |
 | `update_cron_schedule(schedule_id, cron_expression, timezone)` | Change the expression and the timezone. |
 | `set_cron_schedule_enabled(schedule_id, enabled)` | Enable or disable the schedule. |
 | `delete_cron_schedule(schedule_id)` | Delete the schedule permanently. |
-| `get_cron_execution_history(schedule_id, limit, offset)` | Give all three arguments, with the same `None` defaults. Returns a list of dicts with the keys `id`, `schedule_id`, `scheduled_time`, `claimed_at`, `workflow_execution_id`, `created_at` and `updated_at`. |
+| `get_cron_execution_history(schedule_id, limit=None, offset=None)` | `limit` and `offset` are optional, with the same defaults. Returns a list of dicts with the keys `id`, `schedule_id`, `scheduled_time`, `claimed_at`, `workflow_execution_id`, `created_at` and `updated_at`. |
 | `get_cron_execution_stats(since)` | `since` is an RFC 3339 timestamp with a timezone offset; another format raises `ValueError`. Returns a dict with the keys `total_executions`, `successful_executions`, `lost_executions` and `success_rate`. |
 
 ## Trigger management
@@ -129,7 +129,7 @@ true. To define a trigger, see [Trigger Decorator](../trigger/).
 
 | Method | Notes |
 |--------|-------|
-| `list_trigger_schedules(enabled_only=None, limit=None, offset=None)` | `limit` defaults to 100 and `offset` to 0. With `enabled_only=True` the runner ignores `limit` and `offset`. Returns a list of dicts with the keys of `get_trigger_schedule`. |
+| `list_trigger_schedules(enabled_only=None, limit=None, offset=None)` | `limit` defaults to 100 and `offset` to 0, newest first, also with `enabled_only=True` (which lists an enabled trigger that is paused too). Returns a list of dicts with the keys of `get_trigger_schedule`. |
 | `get_trigger_schedule(trigger_name)` | A dict with the keys `id`, `trigger_name`, `workflow_name`, `poll_interval_ms`, `allow_concurrent`, `enabled`, `last_poll_at`, `created_at` and `updated_at`, or `None` if no trigger has that name. |
 | `set_trigger_enabled(trigger_name, enabled)` | Enable or disable the trigger. |
 | `get_trigger_execution_history(trigger_name, limit=None, offset=None)` | `limit` defaults to 100 and `offset` to 0. Returns a list of dicts with the keys `id`, `schedule_id`, `context_hash`, `workflow_execution_id`, `started_at`, `completed_at` and `created_at`, or an empty list if no trigger has that name. |

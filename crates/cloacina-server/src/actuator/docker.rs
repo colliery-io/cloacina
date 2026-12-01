@@ -780,6 +780,33 @@ impl FleetActuator for DockerActuator {
     }
 }
 
+/// The create body of a spawned agent container: the image, its labels, its
+/// environment and its host config. No command and no entrypoint: the image's
+/// entrypoint runs with no argument, and the key is in the environment only,
+/// never in the agent's command line (CLOACINA-T-1256).
+fn spawn_body(spec: &SpawnSpec) -> ContainerCreateBody {
+    let mut labels: HashMap<String, String> = HashMap::new();
+    labels.insert(LABEL_TENANT.to_string(), spec.tenant_id.clone());
+    labels.insert(LABEL_MANAGED.to_string(), "true".to_string());
+    labels.insert(LABEL_KEY_ID.to_string(), spec.key_id.clone());
+    // Labels and env of a pool are added only when set, so a container of
+    // the pool `default` with no settings is as it was before pools.
+    if spec.pool != DEFAULT_AGENT_POOL {
+        labels.insert(LABEL_POOL.to_string(), spec.pool.clone());
+    }
+    let settings_label = spec.settings.label();
+    if !settings_label.is_empty() {
+        labels.insert(LABEL_SETTINGS.to_string(), settings_label);
+    }
+    ContainerCreateBody {
+        image: Some(spec.image.clone()),
+        env: Some(spawn_env(spec)),
+        labels: Some(labels),
+        host_config: spawn_host_config(spec),
+        ..Default::default()
+    }
+}
+
 /// The environment of a spawned agent container.
 fn spawn_env(spec: &SpawnSpec) -> Vec<String> {
     let mut env = vec![
@@ -882,30 +909,7 @@ impl ContainerOps for BollardOps {
     }
 
     async fn spawn(&self, spec: SpawnSpec) -> Result<(), ActuatorError> {
-        let mut labels: HashMap<String, String> = HashMap::new();
-        labels.insert(LABEL_TENANT.to_string(), spec.tenant_id.clone());
-        labels.insert(LABEL_MANAGED.to_string(), "true".to_string());
-        labels.insert(LABEL_KEY_ID.to_string(), spec.key_id.clone());
-        // Labels and env of a pool are added only when set, so a container of
-        // the pool `default` with no settings is as it was before pools.
-        if spec.pool != DEFAULT_AGENT_POOL {
-            labels.insert(LABEL_POOL.to_string(), spec.pool.clone());
-        }
-        let settings_label = spec.settings.label();
-        if !settings_label.is_empty() {
-            labels.insert(LABEL_SETTINGS.to_string(), settings_label);
-        }
-
-        let env = spawn_env(&spec);
-        let host_config = spawn_host_config(&spec);
-
-        let body = ContainerCreateBody {
-            image: Some(spec.image.clone()),
-            env: Some(env),
-            labels: Some(labels),
-            host_config,
-            ..Default::default()
-        };
+        let body = spawn_body(&spec);
 
         // Unique name per container; tenant lives in the label, not the name
         // (tenant ids may contain characters invalid in a container name).
@@ -1296,6 +1300,28 @@ mod tests {
         assert_eq!(host.memory, None);
         assert_eq!(host.nano_cpus, None);
         assert_eq!(specs[0].settings.label(), "");
+    }
+
+    /// CLOACINA-T-1256: the key reaches the container in its environment
+    /// only. The body sets no command and no entrypoint, so nothing puts the
+    /// key in the agent's command line, which a task can read.
+    #[tokio::test]
+    async fn spawn_keeps_the_key_out_of_the_agents_command_line() {
+        let ops = Arc::new(MockOps::with_running(0));
+        let act = actuator(ops.clone(), minter());
+        act.reconcile("acme", 1).await.unwrap();
+        let specs = ops.spawn_specs.lock().unwrap();
+        let body = spawn_body(&specs[0]);
+        assert_eq!(body.cmd, None);
+        assert_eq!(body.entrypoint, None);
+        let env = body.env.unwrap();
+        assert!(env.contains(&"CLOACINA_API_KEY=clk_test_0".to_string()));
+        let elsewhere = serde_json::json!({
+            "labels": body.labels,
+            "image": body.image,
+        })
+        .to_string();
+        assert!(!elsewhere.contains("clk_test_0"), "{elsewhere}");
     }
 
     /// CLOACINA-T-1101: with the server's setting at `json`, a started agent

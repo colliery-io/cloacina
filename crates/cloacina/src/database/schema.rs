@@ -779,6 +779,9 @@ mod unified_schema {
             last_predicate_error -> Nullable<Text>,
             last_predicate_error_at -> Nullable<DbTimestamp>,
             predicate_degraded -> DbBool,
+            // CLOACINA-T-1224 — 'package' (the reconciler, from a workflow's
+            // declaration) or 'api'. An unload removes only 'package' rows.
+            source -> Text,
         }
     }
 

@@ -232,9 +232,11 @@ fn resolve_graph_key<V>(map: &HashMap<GraphKey, V>, name: &str) -> Option<GraphK
     }
 }
 
-static ACCUMULATOR_REGISTRY: Lazy<
-    Mutex<HashMap<GraphKey, (Py<PyAny>, PyAccumulatorRegistration)>>,
-> = Lazy::new(|| Mutex::new(HashMap::new()));
+/// Each accumulator by graph key: its Python function and its registration.
+type AccumulatorEntries = HashMap<GraphKey, (Py<PyAny>, PyAccumulatorRegistration)>;
+
+static ACCUMULATOR_REGISTRY: Lazy<Mutex<AccumulatorEntries>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
 
 fn register_accumulator(name: String, func: Py<PyAny>, reg: PyAccumulatorRegistration) {
     ACCUMULATOR_REGISTRY
@@ -411,13 +413,23 @@ pub fn passthrough_accumulator_decorator(py: Python<'_>, func: Py<PyAny>) -> PyR
 
 /// Factory for `@cloaca.stream_accumulator(type=..., topic=...)`.
 /// Returns a decorator function that registers the target with stream config.
+///
+/// `provider` (`name[@version]`) and `constructor` name the bundled
+/// constructor provider that gives the stream source of a packaged graph
+/// (CLOACINA-T-1218). They go into the accumulator config under the keys the
+/// packaging bridge reads.
 #[pyfunction]
-#[pyo3(name = "stream_accumulator", signature = (*, r#type, topic, group=None))]
+#[pyo3(
+    name = "stream_accumulator",
+    signature = (*, r#type, topic, group=None, provider=None, constructor=None)
+)]
 pub fn stream_accumulator_decorator(
     py: Python<'_>,
     r#type: String,
     topic: String,
     group: Option<String>,
+    provider: Option<String>,
+    constructor: Option<String>,
 ) -> PyResult<Py<PyAny>> {
     let config_type = r#type;
     let config_topic = topic;
@@ -440,6 +452,12 @@ pub fn stream_accumulator_decorator(
             config.insert("topic".to_string(), config_topic.clone());
             if let Some(ref g) = config_group {
                 config.insert("group".to_string(), g.clone());
+            }
+            if let Some(ref p) = provider {
+                config.insert("provider".to_string(), p.clone());
+            }
+            if let Some(ref c) = constructor {
+                config.insert("constructor".to_string(), c.clone());
             }
 
             let reg = PyAccumulatorRegistration {
@@ -597,6 +615,9 @@ pub fn state_accumulator_decorator(py: Python<'_>, capacity: i32) -> PyResult<Py
 #[derive(Debug, Clone)]
 struct PyNodeDecl {
     name: String,
+    /// The place of the node in the `graph` dict. A node gets the outputs of
+    /// its upstream nodes in this order (CLOACINA-T-1217).
+    position: usize,
     cache_inputs: Vec<String>,
     edge: PyEdgeDecl,
 }
@@ -677,6 +698,7 @@ impl PyComputationGraphBuilder {
         };
 
         let nodes_decl = parse_graph_dict(graph)?;
+        check_edge_targets(name, &nodes_decl)?;
 
         Ok(PyComputationGraphBuilder {
             name: name.to_string(),
@@ -994,10 +1016,10 @@ impl PythonGraphExecutor {
         // real wire shape.
         let mut cache_values: HashMap<String, serde_json::Value> = HashMap::new();
         for acc_name in &executor.accumulators {
-            if let Some(Ok(json_bytes)) = cache.get::<Vec<u8>>(acc_name) {
-                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&json_bytes) {
-                    cache_values.insert(acc_name.clone(), val);
-                }
+            if let Some(Ok(json_bytes)) = cache.get::<Vec<u8>>(acc_name)
+                && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&json_bytes)
+            {
+                cache_values.insert(acc_name.clone(), val);
             }
         }
 
@@ -1077,6 +1099,45 @@ impl PythonGraphExecutor {
     }
 }
 
+/// The kind and the config of accumulator `name` of the Python graph
+/// `graph_name`: the manifest entry (`[[metadata.accumulators]]`) when there
+/// is one; else the kind and config its decorator gave, in the scope of the
+/// graph or unscoped (CLOACINA-T-1218: a `@cloaca.stream_accumulator` with
+/// `provider=` needs no manifest entry); else a passthrough.
+pub(crate) fn graph_accumulator_kind(
+    graph_name: &str,
+    name: &str,
+    accumulator_overrides: &[cloacina_workflow_plugin::types::AccumulatorConfig],
+) -> (String, HashMap<String, String>) {
+    if let Some(cfg) = accumulator_overrides.iter().find(|a| a.name == name) {
+        return (cfg.accumulator_type.clone(), cfg.config.clone());
+    }
+    let graph_key = resolve_graph_key(&GRAPH_EXECUTORS.lock().unwrap(), graph_name);
+    let registry = ACCUMULATOR_REGISTRY.lock().unwrap();
+    let scoped = graph_key.and_then(|key| {
+        registry.get(&GraphKey {
+            tenant_id: key.tenant_id,
+            package: key.package,
+            name: name.to_string(),
+        })
+    });
+    let decorated = scoped
+        .or_else(|| registry.get(&GraphKey::new(&RegistrationScope::unscoped(), name)))
+        .map(|(_, reg)| reg.clone());
+    match decorated {
+        Some(reg) => {
+            let mut config = reg.config;
+            if reg.accumulator_type == "state" {
+                config
+                    .entry("capacity".to_string())
+                    .or_insert_with(|| reg.capacity.to_string());
+            }
+            (reg.accumulator_type, config)
+        }
+        None => ("passthrough".to_string(), HashMap::new()),
+    }
+}
+
 /// Build a [`ComputationGraphDeclaration`] from a registered Python graph executor.
 ///
 /// This bridges the Python CG world (decorators + `ComputationGraphBuilder`) into
@@ -1126,30 +1187,26 @@ pub fn build_python_graph_declaration(
             Box::pin(async move { exec.execute(&cache).await })
         });
 
-    // Build accumulator declarations — use package.toml overrides when available
+    // Build accumulator declarations: the package.toml entry, else the kind
+    // the decorator gave (CLOACINA-T-1218), else a passthrough.
     let accumulators = accumulator_names
         .iter()
         .map(|name| {
+            let (accumulator_type, config) =
+                graph_accumulator_kind(graph_name, name, accumulator_overrides);
             let factory: Arc<dyn cloacina::computation_graph::scheduler::AccumulatorFactory> =
-                if let Some(override_cfg) = accumulator_overrides.iter().find(|a| a.name == *name) {
-                    match override_cfg.accumulator_type.as_str() {
-                        // CLOACI-T-0898: stream sources come from a bundled
-                        // constructor provider (`provider`/`constructor` config
-                        // keys); a declaration without one fails loudly at spawn.
-                        "stream" => Arc::new(ProviderStreamAccumulatorFactory::new(
-                            override_cfg.config.clone(),
-                        )),
-                        "state" => Arc::new(StateAccumulatorFactory::new(
-                            override_cfg
-                                .config
-                                .get("capacity")
-                                .and_then(|c| c.parse::<i32>().ok())
-                                .unwrap_or(0),
-                        )),
-                        _ => Arc::new(PassthroughAccumulatorFactory),
-                    }
-                } else {
-                    Arc::new(PassthroughAccumulatorFactory)
+                match accumulator_type.as_str() {
+                    // CLOACI-T-0898: stream sources come from a bundled
+                    // constructor provider (`provider`/`constructor` config
+                    // keys); a declaration without one fails loudly at spawn.
+                    "stream" => Arc::new(ProviderStreamAccumulatorFactory::new(config)),
+                    "state" => Arc::new(StateAccumulatorFactory::new(
+                        config
+                            .get("capacity")
+                            .and_then(|c| c.parse::<i32>().ok())
+                            .unwrap_or(0),
+                    )),
+                    _ => Arc::new(PassthroughAccumulatorFactory),
                 };
             AccumulatorDeclaration {
                 name: name.clone(),
@@ -1262,26 +1319,7 @@ fn execute_graph_sync_named_terminals(
     let mut pairs: Vec<(String, serde_json::Value)> = Vec::new();
     let mut node_results: HashMap<String, Py<PyAny>> = HashMap::new();
 
-    let mut incoming: HashMap<String, Vec<(String, Option<String>)>> = HashMap::new();
-    for node in node_map.values() {
-        match &node.edge {
-            PyEdgeDecl::Linear { target } => {
-                incoming
-                    .entry(target.clone())
-                    .or_default()
-                    .push((node.name.clone(), None));
-            }
-            PyEdgeDecl::Routing { variants } => {
-                for (variant_name, target) in variants {
-                    incoming
-                        .entry(target.clone())
-                        .or_default()
-                        .push((node.name.clone(), Some(variant_name.clone())));
-                }
-            }
-            PyEdgeDecl::Terminal => {}
-        }
-    }
+    let incoming = incoming_edges(node_map);
 
     let mut skipped_nodes: std::collections::HashSet<String> = std::collections::HashSet::new();
 
@@ -1404,26 +1442,7 @@ fn execute_graph_sync_inner(
     let mut node_results: HashMap<String, Py<PyAny>> = HashMap::new();
 
     // Build incoming edge map
-    let mut incoming: HashMap<String, Vec<(String, Option<String>)>> = HashMap::new();
-    for node in node_map.values() {
-        match &node.edge {
-            PyEdgeDecl::Linear { target } => {
-                incoming
-                    .entry(target.clone())
-                    .or_default()
-                    .push((node.name.clone(), None));
-            }
-            PyEdgeDecl::Routing { variants } => {
-                for (variant_name, target) in variants {
-                    incoming
-                        .entry(target.clone())
-                        .or_default()
-                        .push((node.name.clone(), Some(variant_name.clone())));
-                }
-            }
-            PyEdgeDecl::Terminal => {}
-        }
-    }
+    let incoming = incoming_edges(node_map);
 
     let mut skipped_nodes: std::collections::HashSet<String> = std::collections::HashSet::new();
 
@@ -1539,6 +1558,39 @@ fn execute_graph_sync_inner(
     Ok(terminal_results)
 }
 
+/// The upstream edges of each node, as `(from_node, variant)`, in the order
+/// the upstream nodes are declared in the `graph` dict, and for a routing node
+/// in the order of its `routes` (CLOACINA-T-1217). A node gets the outputs of
+/// its upstream nodes as arguments in this order.
+fn incoming_edges(
+    node_map: &HashMap<String, PyNodeDecl>,
+) -> HashMap<String, Vec<(String, Option<String>)>> {
+    let mut nodes: Vec<&PyNodeDecl> = node_map.values().collect();
+    nodes.sort_by_key(|node| node.position);
+
+    let mut incoming: HashMap<String, Vec<(String, Option<String>)>> = HashMap::new();
+    for node in nodes {
+        match &node.edge {
+            PyEdgeDecl::Linear { target } => {
+                incoming
+                    .entry(target.clone())
+                    .or_default()
+                    .push((node.name.clone(), None));
+            }
+            PyEdgeDecl::Routing { variants } => {
+                for (variant_name, target) in variants {
+                    incoming
+                        .entry(target.clone())
+                        .or_default()
+                        .push((node.name.clone(), Some(variant_name.clone())));
+                }
+            }
+            PyEdgeDecl::Terminal => {}
+        }
+    }
+    incoming
+}
+
 fn build_node_args<'py>(
     py: Python<'py>,
     node_name: &str,
@@ -1556,13 +1608,13 @@ fn build_node_args<'py>(
         .get(node_name)
         .map(|v| !v.is_empty())
         .unwrap_or(false);
-    if let Some(ctx) = trigger_less_ctx {
-        if !has_incoming && node_decl.cache_inputs.is_empty() {
-            args.push(ctx.clone_ref(py));
-            return PyTuple::new(py, &args).map_err(|e| {
-                GraphError::NodeExecution(format!("args tuple creation failed: {}", e))
-            });
-        }
+    if let Some(ctx) = trigger_less_ctx
+        && !has_incoming
+        && node_decl.cache_inputs.is_empty()
+    {
+        args.push(ctx.clone_ref(py));
+        return PyTuple::new(py, &args)
+            .map_err(|e| GraphError::NodeExecution(format!("args tuple creation failed: {}", e)));
     }
 
     // Cache inputs
@@ -1628,7 +1680,7 @@ fn extract_reactor_binding(obj: &Bound<'_, PyAny>) -> PyResult<ReactorBinding> {
 
 fn parse_graph_dict(graph: &Bound<'_, PyDict>) -> PyResult<Vec<PyNodeDecl>> {
     let mut nodes = Vec::new();
-    for (key, value) in graph.iter() {
+    for (position, (key, value)) in graph.iter().enumerate() {
         let name: String = key.extract()?;
         let node_dict = value
             .cast::<PyDict>()
@@ -1667,11 +1719,40 @@ fn parse_graph_dict(graph: &Bound<'_, PyDict>) -> PyResult<Vec<PyNodeDecl>> {
 
         nodes.push(PyNodeDecl {
             name,
+            position,
             cache_inputs,
             edge,
         });
     }
     Ok(nodes)
+}
+
+/// Refuse a `next` or `routes` target that is not a node of the topology
+/// (CLOACINA-T-1213), so a typo fails at build, not at run time.
+fn check_edge_targets(graph_name: &str, nodes: &[PyNodeDecl]) -> PyResult<()> {
+    let known = |target: &str| nodes.iter().any(|n| n.name == target);
+    for node in nodes {
+        match &node.edge {
+            PyEdgeDecl::Linear { target } if !known(target) => {
+                return Err(PyValueError::new_err(format!(
+                    "computation graph '{}': node '{}' has next '{}', which is not a node of \
+                     the topology",
+                    graph_name, node.name, target
+                )));
+            }
+            PyEdgeDecl::Routing { variants } => {
+                if let Some((variant, target)) = variants.iter().find(|(_, t)| !known(t)) {
+                    return Err(PyValueError::new_err(format!(
+                        "computation graph '{}': node '{}' routes variant '{}' to '{}', which \
+                         is not a node of the topology",
+                        graph_name, node.name, variant, target
+                    )));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn compute_execution_order(nodes: &[PyNodeDecl]) -> Vec<String> {

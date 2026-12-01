@@ -78,9 +78,7 @@ pub use graph::DependencyGraph;
 pub use metadata::WorkflowMetadata;
 pub use registry::WorkflowConstructor;
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
-use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use crate::error::{SubgraphError, ValidationError, WorkflowError};
@@ -141,6 +139,11 @@ pub struct Workflow {
     tasks: HashMap<TaskNamespace, Arc<dyn Task>>,
     dependency_graph: DependencyGraph,
     metadata: WorkflowMetadata,
+    /// The reactors the workflow subscribes to (CLOACINA-T-1224). The
+    /// reconciler and the compiler's describe read them from the workflow a
+    /// Python package's import registers; the reconciler writes their rows
+    /// when it loads the package. Not part of the version.
+    reactor_subscriptions: Vec<cloacina_workflow_plugin::ReactorSubscriptionDecl>,
 }
 
 impl std::fmt::Debug for Workflow {
@@ -181,7 +184,23 @@ impl Workflow {
             tasks: HashMap::new(),
             dependency_graph: DependencyGraph::new(),
             metadata: WorkflowMetadata::default(),
+            reactor_subscriptions: Vec::new(),
         }
+    }
+
+    /// The reactors the workflow subscribes to (CLOACINA-T-1224).
+    pub fn reactor_subscriptions(&self) -> &[cloacina_workflow_plugin::ReactorSubscriptionDecl] {
+        &self.reactor_subscriptions
+    }
+
+    /// Set the reactors the workflow subscribes to (CLOACINA-T-1224). They
+    /// take effect when the workflow is loaded from a package: the reconciler
+    /// writes a subscription row for each.
+    pub fn set_reactor_subscriptions(
+        &mut self,
+        subscriptions: Vec<cloacina_workflow_plugin::ReactorSubscriptionDecl>,
+    ) {
+        self.reactor_subscriptions = subscriptions;
     }
 
     /// Create a Workflow builder for programmatic construction
@@ -833,14 +852,22 @@ impl Workflow {
 
     /// Calculate content-based version hash from Workflow structure and tasks.
     ///
-    /// The version is calculated by hashing:
-    /// 1. Workflow topology (task IDs and dependencies)
-    /// 2. Task definitions (code fingerprints if available)
-    /// 3. Workflow configuration (name, description, tags)
+    /// CLOACINA-T-1260: SHA-256, not `DefaultHasher`, whose algorithm can
+    /// change between Rust releases. The input has the encoding of the task
+    /// fingerprint (CLOACINA-T-1211): the line `cloacina-workflow-version-v1`,
+    /// then each part as `<tag> <byte length>\n<bytes>\n`, in this order:
+    ///
+    /// 1. `name`, `tenant`, `package`; `description` when set
+    /// 2. for each tag, sorted by key: `tag-key`, `tag-value`
+    /// 3. `priority` (decimal) when set
+    /// 4. for each task, sorted by its namespace text: `task` (the
+    ///    namespace), each dependency sorted by its text (`dependency`), the
+    ///    code fingerprint when set (`fingerprint`), and the trigger rules as
+    ///    compact JSON (`rules`)
     ///
     /// # Returns
     ///
-    /// A hexadecimal string representing the content hash.
+    /// The first 8 bytes of the SHA-256 digest, as 16 hexadecimal characters.
     ///
     /// # Examples
     ///
@@ -851,77 +878,57 @@ impl Workflow {
     /// assert_eq!(version.len(), 16); // 16-character hex string
     /// ```
     pub fn calculate_version(&self) -> String {
-        let mut hasher = DefaultHasher::new();
+        use sha2::{Digest, Sha256};
 
-        // 1. Hash Workflow structure (topology)
-        self.hash_topology(&mut hasher);
-
-        // 2. Hash task definitions
-        self.hash_task_definitions(&mut hasher);
-
-        // 3. Hash Workflow configuration
-        self.hash_configuration(&mut hasher);
-
-        // Return hex representation of hash
-        format!("{:016x}", hasher.finish())
-    }
-
-    fn hash_topology(&self, hasher: &mut DefaultHasher) {
-        // Get tasks in deterministic order
-        let mut task_ids: Vec<_> = self.tasks.keys().collect();
-        task_ids.sort();
-
-        for task_id in task_ids {
-            task_id.hash(hasher);
-
-            // Include dependencies in deterministic order
-            let mut deps: Vec<_> = self.tasks[task_id].dependencies().to_vec();
-            deps.sort();
-            deps.hash(hasher);
+        fn part(hasher: &mut Sha256, tag: &str, text: &str) {
+            hasher.update(format!("{tag} {}\n", text.len()).as_bytes());
+            hasher.update(text.as_bytes());
+            hasher.update(b"\n");
         }
-    }
 
-    fn hash_task_definitions(&self, hasher: &mut DefaultHasher) {
-        // Get tasks in deterministic order
-        let mut task_ids: Vec<_> = self.tasks.keys().collect();
-        task_ids.sort();
+        let mut hasher = Sha256::new();
+        hasher.update(b"cloacina-workflow-version-v1\n");
 
-        for task_id in task_ids {
-            let task = &self.tasks[task_id];
-
-            // Hash task metadata
-            task.id().hash(hasher);
-            task.dependencies().hash(hasher);
-
-            // Hash task code fingerprint (if available)
-            if let Some(code_hash) = self.get_task_code_hash(task_id) {
-                code_hash.hash(hasher);
-            }
+        // Workflow configuration (no version, no timestamps)
+        part(&mut hasher, "name", &self.name);
+        part(&mut hasher, "tenant", &self.tenant);
+        part(&mut hasher, "package", &self.package);
+        if let Some(description) = &self.metadata.description {
+            part(&mut hasher, "description", description);
         }
-    }
-
-    fn hash_configuration(&self, hasher: &mut DefaultHasher) {
-        // Hash Workflow-level configuration (excluding version and timestamps)
-        self.name.hash(hasher);
-        self.tenant.hash(hasher);
-        self.metadata.description.hash(hasher);
-
-        // Hash tags in deterministic order
         let mut tags: Vec<_> = self.metadata.tags.iter().collect();
-        tags.sort_by_key(|(k, _)| *k);
-        tags.hash(hasher);
-
-        // CLOACINA-T-1045: a declared priority is part of the version. A
-        // workflow that declares none hashes as before.
-        if let Some(priority) = self.metadata.priority {
-            ("priority", priority).hash(hasher);
+        tags.sort();
+        for (key, value) in tags {
+            part(&mut hasher, "tag-key", key);
+            part(&mut hasher, "tag-value", value);
         }
-    }
+        // CLOACINA-T-1045: a declared priority is part of the version.
+        if let Some(priority) = self.metadata.priority {
+            part(&mut hasher, "priority", &priority.to_string());
+        }
 
-    fn get_task_code_hash(&self, task_namespace: &TaskNamespace) -> Option<String> {
-        self.tasks
-            .get(task_namespace)
-            .and_then(|task| task.code_fingerprint())
+        // Tasks: topology, code fingerprints and trigger rules
+        let mut tasks: Vec<(String, &Arc<dyn Task>)> = self
+            .tasks
+            .iter()
+            .map(|(namespace, task)| (namespace.to_string(), task))
+            .collect();
+        tasks.sort_by(|a, b| a.0.cmp(&b.0));
+        for (namespace, task) in tasks {
+            part(&mut hasher, "task", &namespace);
+            let mut deps: Vec<String> = task.dependencies().iter().map(|d| d.to_string()).collect();
+            deps.sort();
+            for dep in deps {
+                part(&mut hasher, "dependency", &dep);
+            }
+            if let Some(fingerprint) = task.code_fingerprint() {
+                part(&mut hasher, "fingerprint", &fingerprint);
+            }
+            part(&mut hasher, "rules", &task.trigger_rules().to_string());
+        }
+
+        let digest = hasher.finalize();
+        digest[..8].iter().map(|b| format!("{b:02x}")).collect()
     }
 
     /// Get all task namespaces in the workflow
@@ -985,6 +992,7 @@ mod tests {
         id: String,
         dependencies: Vec<TaskNamespace>,
         fingerprint: Option<String>,
+        rules: Option<serde_json::Value>,
     }
 
     impl TestTask {
@@ -993,7 +1001,13 @@ mod tests {
                 id: id.to_string(),
                 dependencies,
                 fingerprint: None,
+                rules: None,
             }
+        }
+
+        fn with_rules(mut self, rules: serde_json::Value) -> Self {
+            self.rules = Some(rules);
+            self
         }
 
         fn with_fingerprint(mut self, fingerprint: &str) -> Self {
@@ -1021,6 +1035,12 @@ mod tests {
 
         fn code_fingerprint(&self) -> Option<String> {
             self.fingerprint.clone()
+        }
+
+        fn trigger_rules(&self) -> serde_json::Value {
+            self.rules
+                .clone()
+                .unwrap_or_else(|| serde_json::json!({"type": "Always"}))
         }
     }
 
@@ -1180,6 +1200,48 @@ mod tests {
         assert_eq!(levels[2].len(), 1);
         let expected_ns4 = TaskNamespace::new("public", "embedded", "test-workflow", "task4");
         assert!(levels[2].contains(&expected_ns4));
+    }
+
+    // CLOACINA-T-1260: the version is the first 8 bytes of SHA-256 of a
+    // defined input, so a new toolchain gives the same value. The pinned
+    // value is `shasum -a 256` of this input:
+    //   "cloacina-workflow-version-v1\nname 6\npinned\ntenant 6\npublic\n\
+    //    package 8\nembedded\ndescription 6\nPinned\n\
+    //    task 27\npublic::embedded::pinned::a\nfingerprint 2\nfa\n\
+    //    rules 17\n{\"type\":\"Always\"}\n\
+    //    task 27\npublic::embedded::pinned::b\n\
+    //    dependency 27\npublic::embedded::pinned::a\nfingerprint 2\nfb\n\
+    //    rules 17\n{\"type\":\"Always\"}\n"
+    #[test]
+    fn the_version_of_a_fixed_workflow_is_pinned() {
+        let a = TaskNamespace::new("public", "embedded", "pinned", "a");
+        let workflow = Workflow::builder("pinned")
+            .description("Pinned")
+            .add_task(Arc::new(TestTask::new("a", vec![]).with_fingerprint("fa")))
+            .unwrap()
+            .add_task(Arc::new(TestTask::new("b", vec![a]).with_fingerprint("fb")))
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(workflow.metadata().version, "7d9da0b6c6cd89a1");
+    }
+
+    #[test]
+    fn the_version_changes_with_the_trigger_rules() {
+        let build = |task: TestTask| {
+            Workflow::builder("ruled")
+                .add_task(Arc::new(task))
+                .unwrap()
+                .build()
+                .unwrap()
+                .metadata()
+                .version
+                .clone()
+        };
+        assert_ne!(
+            build(TestTask::new("a", vec![])),
+            build(TestTask::new("a", vec![]).with_rules(serde_json::json!({"type": "None"})))
+        );
     }
 
     #[test]

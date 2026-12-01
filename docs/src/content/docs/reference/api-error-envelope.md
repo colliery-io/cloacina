@@ -20,9 +20,10 @@ An error response of a route handler has this JSON body:
 
 The two fields are always present. `error` is a message for a person. `code` is a stable value for a client to match. The HTTP status gives the class of the error (4xx or 5xx). `code` gives the error in that class.
 
-:::note
-Most routes that read a JSON body do not use the envelope for a body that they cannot read. They send the plain-text rejection of the web framework (status `400`, `415` or `422`). The key routes (`POST /v1/auth/keys`, `POST /v1/tenants/{tenant_id}/keys`, `PATCH /v1/tenants/{tenant_id}/keys/{key_id}`) and `PUT /v1/tenants/{tenant_id}/pools/{pool}` answer such a body in the envelope. A request body over the body limit also gets a plain-text `413`, except a package upload, which gets `413 package_too_large`.
-:::
+A route that reads a JSON body answers a body that it cannot read in the envelope:
+
+- Bad JSON, a value of the wrong type, a missing field, or no JSON content type: `400`. The code is `invalid_request`. `PUT /v1/tenants/{tenant_id}/pools/{pool}` sends `invalid_pool_settings`.
+- A body over the request body limit: `413 body_too_large`. A package upload over the limit gets `413 package_too_large`.
 
 ## Request correlation: `x-request-id`
 
@@ -154,6 +155,7 @@ A database error during the key check gives `500 internal_error`, not `401`.
 
 | Code | Routes | When it occurs |
 |---|---|---|
+| `body_too_large` | Each route that reads a JSON body | The body is larger than the request body limit: `--max-package-bytes` and 64 KiB. The message gives the limit. |
 | `package_too_large` | `POST /v1/tenants/{tenant_id}/workflows` | The upload is larger than `--max-package-bytes`. The message gives the size and the limit. |
 
 ### 429 Too Many Requests
@@ -186,6 +188,7 @@ A database error during the key check gives `500 internal_error`, not `401`.
 | HTTP status | `code` examples | Retry? |
 |---|---|---|
 | 400 | `invalid_request`, `invalid_pagination`, `tenant_creation_failed` | **No.** Correct the request first. |
+| 413 | `body_too_large`, `package_too_large` | **No.** Send a smaller body, or ask the operator to raise the limit. |
 | 401 | `unauthorized`, `key_expired` | **No.** Get a new key or a new ticket. |
 | 403 (role or tenant) | `admin_required`, `tenant_access_denied`, `insufficient_permissions` | **No.** The key does not have the role. Speak to your operator. |
 | 403 (signature) | `signature_required`, `invalid_signature`, `untrusted_signer`, `signer_revoked`, `package_tampered` | **No.** Correct the signature or the trusted keys. A retry fails in the same way. |

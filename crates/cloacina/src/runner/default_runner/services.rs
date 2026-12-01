@@ -270,6 +270,14 @@ impl DefaultRunner {
             registry_reconciler.set_cron_registrar(registrar);
         }
 
+        // CLOACINA-T-1224: the reactor subscriptions packaged workflows
+        // declare are written to the runner's database at load.
+        registry_reconciler.set_subscription_registrar(std::sync::Arc::new(
+            crate::runner::default_runner::DalReactorSubscriptionRegistrar::new(
+                self.database.clone(),
+            ),
+        ));
+
         manager.workflow_registry = Some(workflow_registry_arc);
 
         manager.register(Box::new(RegistryReconcilerService::new(
