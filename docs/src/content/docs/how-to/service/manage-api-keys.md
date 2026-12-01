@@ -13,8 +13,9 @@ key, see [Security Model](../../../explanation/service/security-model/).
 ## Prerequisites
 
 - `cloacinactl`, and a server that you can connect to.
-- An **admin** key. At the first start, the server writes a bootstrap admin
-  key to `~/.cloacina/bootstrap-key`. See
+- An **admin** key, for example the bootstrap key in
+  `~/.cloacina/bootstrap-key` (see
+  [The bootstrap key](../deploying-the-api-server/#the-bootstrap-key)). See
   [Deploy a Server](../../../tutorials/service/01-deploy-a-server/).
 
 Give `--server` and `--api-key` to each command, or save a profile. See

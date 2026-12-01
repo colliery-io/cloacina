@@ -111,8 +111,8 @@ in the [changelog](https://github.com/colliery-io/cloacina/blob/main/CHANGELOG.m
 
 ## Pin the bootstrap API key
 
-By default, `cloacina-server` makes a random platform admin API key at its
-first start. It writes the key to `/home/cloacina/.cloacina/bootstrap-key` in
+By default, `cloacina-server` makes a random bootstrap key (see
+[The bootstrap key](../deploying-the-api-server/#the-bootstrap-key)). It writes the key to `/home/cloacina/.cloacina/bootstrap-key` in
 the pod that logged `Bootstrap admin key written`. The log line does not hold
 the key. The home folder is an `emptyDir`, so a restart of the pod deletes the
 file. Read it at once:
