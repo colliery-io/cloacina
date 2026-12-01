@@ -133,6 +133,106 @@ def _expect(text, what, present=(), absent=()):
         sys.exit(1)
 
 
+def _doc(text, kind, name):
+    """The rendered document of `kind` named `name`; exit 1 if none."""
+    for doc in text.split("\n---\n"):
+        if (re.search(rf"^kind: {kind}$", doc, re.M)
+                and re.search(rf"^  name: {re.escape(name)}$", doc, re.M)):
+            return doc
+    print(f"error: helm template: no {kind} named {name}", file=sys.stderr)
+    sys.exit(1)
+
+
+def _map(doc, path):
+    """The scalar `key: value` pairs of the map at `path` in one rendered
+    document (block YAML with two-space indents, as helm renders the chart).
+    None when the path is not there."""
+    lines = doc.splitlines()
+    start = 0
+    for depth, key in enumerate(path):
+        want = " " * (2 * depth) + f"{key}:"
+        for i in range(start, len(lines)):
+            if lines[i] == want:
+                start = i + 1
+                break
+        else:
+            return None
+    pad = 2 * len(path)
+    out = {}
+    for line in lines[start:]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent < pad:
+            break
+        if indent == pad:
+            key, _, value = line.strip().partition(":")
+            out[key] = value.strip().strip('"')
+    return out
+
+
+def _selects(selector, labels):
+    """Whether a matchLabels `selector` matches an object with `labels`."""
+    return bool(selector) and all(labels.get(k) == v for k, v in selector.items())
+
+
+def _check_server_selectors(out):
+    """The objects that mean the server pods select the server pods and not
+    the chart's compiler pods (CLOACINA-T-1285). `out` is a render with the
+    chart's compiler, two replicas, the headless Service and the actuator's
+    agent NetworkPolicy on."""
+    server = _map(_doc(out, "Deployment", "cloacina-cloacina-server"),
+                  ["spec", "template", "metadata", "labels"])
+    compiler = _map(_doc(out, "Deployment", "cloacina-cloacina-server-compiler"),
+                    ["spec", "template", "metadata", "labels"])
+    selectors = {
+        "PodDisruptionBudget": _map(
+            _doc(out, "PodDisruptionBudget", "cloacina-cloacina-server"),
+            ["spec", "selector", "matchLabels"]),
+        "Service (API)": _map(_doc(out, "Service", "cloacina-cloacina-server"),
+                              ["spec", "selector"]),
+        "Service (headless)": _map(
+            _doc(out, "Service", "cloacina-cloacina-server-headless"),
+            ["spec", "selector"]),
+        "Service (metrics)": _map(
+            _doc(out, "Service", "cloacina-cloacina-server-metrics"),
+            ["spec", "selector"]),
+    }
+    # CLOACINA_SERVER_POD_SELECTOR, the agents' egress rule to the server.
+    csv = re.search(r'- name: CLOACINA_SERVER_POD_SELECTOR\n\s+value: "([^"]*)"', out)
+    if not csv:
+        print("error: CLOACINA_SERVER_POD_SELECTOR is not rendered", file=sys.stderr)
+        sys.exit(1)
+    selectors["CLOACINA_SERVER_POD_SELECTOR"] = dict(
+        pair.split("=", 1) for pair in csv.group(1).split(","))
+    problems = []
+    for what, selector in selectors.items():
+        if not _selects(selector, server):
+            problems.append(f"{what} {selector} does not select the server pods {server}")
+        if _selects(selector, compiler):
+            problems.append(f"{what} {selector} also selects the compiler pods {compiler}")
+    if problems:
+        print("error: helm template (server selectors):\n  " + "\n  ".join(problems),
+              file=sys.stderr)
+        sys.exit(1)
+
+
+def _check_service_monitor(out, service):
+    """The ServiceMonitor of the server selects one Service: `service`."""
+    monitor = _map(_doc(out, "ServiceMonitor", "cloacina-cloacina-server"),
+                   ["spec", "selector", "matchLabels"])
+    matched = []
+    for doc in out.split("\n---\n"):
+        if re.search(r"^kind: Service$", doc, re.M):
+            name = re.search(r"^  name: (\S+)$", doc, re.M).group(1)
+            if _selects(monitor, _map(doc, ["metadata", "labels"]) or {}):
+                matched.append(name)
+    if matched != [service]:
+        print(f"error: the ServiceMonitor {monitor} selects {matched}, "
+              f"expected only {service}", file=sys.stderr)
+        sys.exit(1)
+
+
 # ---------------------------------------------------------------------------
 # helm lint  (fast)
 # ---------------------------------------------------------------------------
@@ -405,6 +505,23 @@ def helm_lint():
     _expect(out, "agent drain, set", present=[
         '- name: CLOACINA_AGENT_DRAIN_SECONDS\n              value: "600"',
     ])
+
+    # The server's PodDisruptionBudget, Services, ServiceMonitor and the pod
+    # selector of the actuator select the server pods only, not the chart's
+    # compiler (CLOACINA-T-1285).
+    selector_sets = db + [
+        "--set", "compiler.enabled=true",
+        "--set", "replicaCount=2",
+        "--set", "reactorAffinity.enabled=true",
+        "--set", "fleet.actuator=kubernetes",
+        "--set", "fleet.compiler.enabled=false",
+        "--set", "serviceMonitor.enabled=true",
+    ]
+    out = _render(selector_sets)
+    _check_server_selectors(out)
+    _check_service_monitor(out, "cloacina-cloacina-server-metrics")
+    out = _render(selector_sets + ["--set", "metrics.enabled=false"])
+    _check_service_monitor(out, "cloacina-cloacina-server")
 
     # Retention, fleet time limits and alert webhook (CLOACINA-T-1039).
     db = "database.url=postgres://u:p@h:5432/d"

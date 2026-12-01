@@ -35,7 +35,9 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
 {{/*
-Selector labels — must match the deployment selector exactly.
+Selector labels — the server Deployment's own `selector`, which cannot change
+on upgrade. The chart's compiler pods carry them too: to select the server
+pods, use serverSelectorLabels.
 */}}
 {{- define "cloacina-server.selectorLabels" -}}
 app.kubernetes.io/name: {{ include "cloacina-server.name" . }}
@@ -43,12 +45,22 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{/*
-Selector labels as a `key=value,key=value` CSV — the form the K8s actuator
+The labels of the server pods only (CLOACINA-T-1285): the selector labels and
+the server component. The PDB, the Services and the pod anti-affinity select
+on them.
+*/}}
+{{- define "cloacina-server.serverSelectorLabels" -}}
+{{ include "cloacina-server.selectorLabels" . }}
+app.kubernetes.io/component: server
+{{- end -}}
+
+{{/*
+serverSelectorLabels as a `key=value,key=value` CSV — the form the K8s actuator
 parses from CLOACINA_SERVER_POD_SELECTOR to build the agent NetworkPolicy egress
-rule (CLOACI-T-0819). MUST stay in lockstep with selectorLabels above.
+rule (CLOACI-T-0819). MUST stay in lockstep with serverSelectorLabels above.
 */}}
 {{- define "cloacina-server.selectorLabelsCSV" -}}
-app.kubernetes.io/name={{ include "cloacina-server.name" . }},app.kubernetes.io/instance={{ .Release.Name }}
+app.kubernetes.io/name={{ include "cloacina-server.name" . }},app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=server
 {{- end -}}
 
 {{/*

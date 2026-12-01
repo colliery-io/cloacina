@@ -22,5 +22,5 @@ spec:
   minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
   selector:
     matchLabels:
-      {{- include "cloacina-server.selectorLabels" . | nindent 6 }}
+      {{- include "cloacina-server.serverSelectorLabels" . | nindent 6 }}
 {{- end }}
