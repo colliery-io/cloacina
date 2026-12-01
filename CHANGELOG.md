@@ -810,7 +810,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   secrets after a rollback: restore the backup, or create the secrets again.
   An embedded program that stores secrets with `SecretStore` calls
   `SecretStore::bind_stored_rows(org_id, kek)` once for each `org_id` before
-  it reads them.
+  it reads them. During a roll, an old replica can write a new or rotated
+  secret in the old form; a new server reads it after its next start rewrites
+  it, and a rotate on an old replica after the rewrite of its tenant fails. A
+  schema whose data key does not unwrap under the KEK, and a secret row that
+  does not decrypt, stay as they are, with a warning at start that names the
+  tenant. A database error during the rewrite stops the start and names each
+  schema; the schemas already rewritten stay rewritten.
+- **Database migration `060`: one cron schedule for each workflow, cron
+  expression and timezone.** The migration adds a unique index; named
+  instances are not in it. Where a schema holds the same schedule more than
+  once, the migration keeps the row with the latest `last_run_at`, moves the
+  `schedule_executions` of the other rows to it (one record for each fire
+  time), and deletes the other rows. Run history (`workflow_executions`) does
+  not change.
 - **The bootstrap key runs when no live platform admin key exists**
   (CLOACINA-T-1065), even when tenant keys exist. Rotate the bootstrap key
   with `cloacinactl key create <name> --platform-admin`, revoke the old key,
