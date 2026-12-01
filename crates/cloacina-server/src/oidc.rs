@@ -418,8 +418,8 @@ impl OidcProvider {
         }))
     }
 
-    /// Begin a login: build the authorization-code + PKCE URL with fresh state
-    /// + nonce. The caller stashes `(state, nonce, pkce_verifier)` in the
+    /// Begin a login: build the authorization-code + PKCE URL with fresh state +
+    /// nonce. The caller stashes `(state, nonce, pkce_verifier)` in the
     /// [`LoginFlowStore`] and redirects the browser to `auth_url`.
     pub fn begin_login(&self) -> Result<LoginStart, String> {
         let client = self.client()?;

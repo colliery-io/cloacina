@@ -1667,9 +1667,11 @@ mod tests {
             let text = err.to_string();
             assert!(text.contains("is refused"), "{text}");
             assert!(text.contains(expected), "{expected}: {text}");
-            let refused = registry.refused.lock().unwrap();
-            assert_eq!(refused.len(), 1, "{expected}");
-            assert!(refused[0].1.contains(expected));
+            {
+                let refused = registry.refused.lock().unwrap();
+                assert_eq!(refused.len(), 1, "{expected}");
+                assert!(refused[0].1.contains(expected));
+            }
             assert!(scheduler.list_graphs().await.is_empty());
             assert!(reconciler.loaded_packages.read().await.is_empty());
         }

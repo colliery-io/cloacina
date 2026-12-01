@@ -277,8 +277,8 @@ impl SecretResolver for InMemorySecretResolver {
 /// `{"$secret": name}` alias map (stored under
 /// [`cloacina_workflow::secret::SECRET_REFS_KEY`]).
 ///
-/// Returns the deduped, sorted set of secret names a fleet dispatch must resolve
-/// + wrap. NAMES only — this reads the alias map, which by construction carries
+/// Returns the deduped, sorted set of secret names a fleet dispatch must resolve +
+/// wrap. NAMES only — this reads the alias map, which by construction carries
 /// no secret values (NFR-001). Used by the server's `FleetExecutor` to learn
 /// which secrets a task needs from the merged context it already builds.
 pub fn secret_ref_names(context: &serde_json::Value) -> Vec<String> {

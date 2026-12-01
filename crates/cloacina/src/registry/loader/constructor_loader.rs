@@ -16,7 +16,8 @@
 
 // The fidius `#[plugin_interface]` macro emits a `#[cfg(host)]`-style gate that
 // the workspace's check-cfg lint flags as unknown — benign (see CLOACI-T-0821).
-#![allow(unexpected_cfgs)]
+// Its vtable constructor writes `name: name`, which clippy flags in this module.
+#![allow(unexpected_cfgs, clippy::redundant_field_names)]
 
 //! WASM constructor loader + primitive adapters (CLOACI-I-0132 / T-0823, T-0824).
 //!
@@ -248,10 +249,11 @@ fn resolve_native_provider(
             continue;
         }
         // Only a directory that holds a parseable provider.json is a candidate.
-        if let Ok(provider) = read_provider_manifest(&path) {
-            if provider.name == package_name && provider.runtime == ProviderRuntime::Native {
-                return Ok(Some((path, provider)));
-            }
+        if let Ok(provider) = read_provider_manifest(&path)
+            && provider.name == package_name
+            && provider.runtime == ProviderRuntime::Native
+        {
+            return Ok(Some((path, provider)));
         }
     }
     Ok(None)
@@ -1900,10 +1902,10 @@ impl Drop for ScopedProviderSearch {
 /// [`PROVIDER_PATH_ENV`] else [`DEFAULT_PROVIDER_DIR`] — the deployment-level
 /// directory, with no process override and no per-load scope applied.
 fn provider_search_path_from_env() -> std::path::PathBuf {
-    if let Ok(p) = std::env::var(PROVIDER_PATH_ENV) {
-        if !p.is_empty() {
-            return std::path::PathBuf::from(p);
-        }
+    if let Ok(p) = std::env::var(PROVIDER_PATH_ENV)
+        && !p.is_empty()
+    {
+        return std::path::PathBuf::from(p);
     }
     std::path::PathBuf::from(DEFAULT_PROVIDER_DIR)
 }
@@ -2052,19 +2054,19 @@ fn enforce_runtime_pin(
     };
 
     // Rule 1 — an explicit pin must match the resolved provider exactly.
-    if let Some(pinned) = pin {
-        if pinned != resolved {
-            return Err(LoaderError::Validation {
-                reason: format!(
-                    "{context} (from = '{from}'): pinned runtime = \"{}\" but provider \
+    if let Some(pinned) = pin
+        && pinned != resolved
+    {
+        return Err(LoaderError::Validation {
+            reason: format!(
+                "{context} (from = '{from}'): pinned runtime = \"{}\" but provider \
                      '{package_name}' resolved as runtime = \"{}\". A provider changing runtime \
                      between versions is a BREAKING change (grants are enforced on wasm, advisory \
                      on native) — restage the pinned runtime, or update the pin deliberately",
-                    runtime_literal(pinned),
-                    runtime_literal(resolved),
-                ),
-            });
-        }
+                runtime_literal(pinned),
+                runtime_literal(resolved),
+            ),
+        });
     }
 
     // Rule 2 — grants present + native resolved + no explicit acknowledgement.

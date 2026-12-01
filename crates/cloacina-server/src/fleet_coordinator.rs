@@ -258,6 +258,8 @@ impl FleetCoordinator {
     /// Give `report` to the wait `wait_id` for `id`. `Err(report)`: that
     /// wait is gone (it ended, or a newer wait replaced it), or the executor
     /// dropped its receiver.
+    // The error hands the report back to the caller; boxing it buys nothing.
+    #[allow(clippy::result_large_err)]
     fn resolve(
         &self,
         id: UniversalUuid,
@@ -272,13 +274,12 @@ impl FleetCoordinator {
             }
         };
         match pending {
-            Some(p) => p.tx.send(report).map_err(|r| {
+            Some(p) => p.tx.send(report).inspect_err(|_| {
                 debug!(
                     task_id = %id,
                     "FleetCoordinator: pending receiver dropped before forward; \
                      likely executor canceled or timed out"
                 );
-                r
             }),
             None => Err(report),
         }

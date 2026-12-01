@@ -70,10 +70,10 @@ pub fn parse_trigger_rules(py: Python, obj: &Py<PyAny>) -> PyResult<serde_json::
     })?;
 
     // Allow a bare condition for the common single-condition case → wrap as All.
-    if let Some(t) = value.get("type").and_then(|v| v.as_str()) {
-        if CONDITION_TYPES.contains(&t) {
-            value = serde_json::json!({ "type": "All", "conditions": [value] });
-        }
+    if let Some(t) = value.get("type").and_then(|v| v.as_str())
+        && CONDITION_TYPES.contains(&t)
+    {
+        value = serde_json::json!({ "type": "All", "conditions": [value] });
     }
 
     // Validate against the real core type so bad shapes fail at decoration time.

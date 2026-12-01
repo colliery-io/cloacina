@@ -55,8 +55,7 @@ fn unknown_provider_fails_closed() {
         &consumer_dir(),
         &ProviderRef::parse("cloacina-provider-nonexistent"),
     )
-    .err()
-    .expect("a provider not in the graph must fail closed");
+    .expect_err("a provider not in the graph must fail closed");
     assert!(
         format!("{err}").contains("cloacina-provider-nonexistent"),
         "error should name the missing provider, got: {err}"
@@ -70,8 +69,7 @@ fn version_pin_mismatch_fails_closed() {
         &consumer_dir(),
         &ProviderRef::parse("cloacina-provider-fs@9.9.9"),
     )
-    .err()
-    .expect("an unsatisfiable version pin must fail closed");
+    .expect_err("an unsatisfiable version pin must fail closed");
     let msg = format!("{err}");
     assert!(
         msg.contains("9.9.9") && msg.contains("0.1.1"),
@@ -174,9 +172,7 @@ fn unknown_manifest_spec_fails_closed() {
         "cloacina-provider-nonexistent".to_string(),
         "{ path = \"/definitely/not/a/crate\" }".to_string(),
     )];
-    let err = pack_providers_from_specs(&specs, false)
-        .err()
-        .expect("bad spec must fail closed");
+    let err = pack_providers_from_specs(&specs, false).expect_err("bad spec must fail closed");
     assert!(
         format!("{err}").contains("cargo metadata") || format!("{err}").contains("nonexistent"),
         "error should surface the resolution failure, got: {err}"

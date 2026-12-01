@@ -665,51 +665,50 @@ impl Reactor {
         let cache = self.cache.clone();
         let mut restored_dirty: Option<HashMap<SourceName, bool>> = None;
         let mut restored_seq: Option<VecDeque<(SourceName, Vec<u8>)>> = None;
-        if let Some(ref dal) = self.dal {
-            if !self.graph_name.is_empty() {
-                match dal.checkpoint().load_reactor_state(&self.graph_name).await {
-                    Ok(Some((cache_data, dirty_data, seq_data))) => {
-                        // Restore cache — deserialize the entries map
-                        if let Ok(entries) =
-                            serde_json::from_slice::<HashMap<SourceName, Vec<u8>>>(&cache_data)
+        if let Some(ref dal) = self.dal
+            && !self.graph_name.is_empty()
+        {
+            match dal.checkpoint().load_reactor_state(&self.graph_name).await {
+                Ok(Some((cache_data, dirty_data, seq_data))) => {
+                    // Restore cache — deserialize the entries map
+                    if let Ok(entries) =
+                        serde_json::from_slice::<HashMap<SourceName, Vec<u8>>>(&cache_data)
+                    {
+                        let mut c = cache.write().await;
+                        for (source, bytes) in entries {
+                            c.update(source, bytes);
+                        }
+                        tracing::info!(graph = %self.graph_name, "reactor cache restored from DAL");
+                    }
+                    match serde_json::from_slice::<HashMap<SourceName, bool>>(&dirty_data) {
+                        Ok(flags) => restored_dirty = Some(flags),
+                        Err(e) => {
+                            tracing::warn!(graph = %self.graph_name, "persisted dirty flags unreadable (starting clean): {}", e);
+                        }
+                    }
+                    if let Some(seq_bytes) = seq_data {
+                        match serde_json::from_slice::<VecDeque<(SourceName, Vec<u8>)>>(&seq_bytes)
                         {
-                            let mut c = cache.write().await;
-                            for (source, bytes) in entries {
-                                c.update(source, bytes);
+                            Ok(q) if !q.is_empty() => {
+                                tracing::info!(
+                                    graph = %self.graph_name,
+                                    items = q.len(),
+                                    "sequential queue restored from DAL"
+                                );
+                                restored_seq = Some(q);
                             }
-                            tracing::info!(graph = %self.graph_name, "reactor cache restored from DAL");
-                        }
-                        match serde_json::from_slice::<HashMap<SourceName, bool>>(&dirty_data) {
-                            Ok(flags) => restored_dirty = Some(flags),
+                            Ok(_) => {}
                             Err(e) => {
-                                tracing::warn!(graph = %self.graph_name, "persisted dirty flags unreadable (starting clean): {}", e);
-                            }
-                        }
-                        if let Some(seq_bytes) = seq_data {
-                            match serde_json::from_slice::<VecDeque<(SourceName, Vec<u8>)>>(
-                                &seq_bytes,
-                            ) {
-                                Ok(q) if !q.is_empty() => {
-                                    tracing::info!(
-                                        graph = %self.graph_name,
-                                        items = q.len(),
-                                        "sequential queue restored from DAL"
-                                    );
-                                    restored_seq = Some(q);
-                                }
-                                Ok(_) => {}
-                                Err(e) => {
-                                    tracing::warn!(graph = %self.graph_name, "persisted sequential queue unreadable (starting empty): {}", e);
-                                }
+                                tracing::warn!(graph = %self.graph_name, "persisted sequential queue unreadable (starting empty): {}", e);
                             }
                         }
                     }
-                    Ok(None) => {
-                        tracing::debug!(graph = %self.graph_name, "no persisted reactor state found");
-                    }
-                    Err(e) => {
-                        tracing::warn!(graph = %self.graph_name, "failed to load reactor state: {}", e);
-                    }
+                }
+                Ok(None) => {
+                    tracing::debug!(graph = %self.graph_name, "no persisted reactor state found");
+                }
+                Err(e) => {
+                    tracing::warn!(graph = %self.graph_name, "failed to load reactor state: {}", e);
                 }
             }
         }
@@ -945,7 +944,7 @@ impl Reactor {
         let seq_queue_exec = seq_queue.clone();
         let mut shutdown_exec = self.shutdown.clone();
         let graph = self.graph.clone();
-        let criteria = self.criteria.clone();
+        let criteria = self.criteria;
         let dal_exec = self.dal.clone();
         let tenant_id_exec = self.tenant_id.clone();
         let firing_tenant_exec = self.tenant_id.clone().or(self.firing_tenant.clone());
@@ -1339,11 +1338,11 @@ async fn persist_reactor_state(
     // Success path — reset streak and recover health if we'd previously
     // degraded due to persist trouble.
     let prev = persist_streak.swap(0, std::sync::atomic::Ordering::Relaxed);
-    if prev >= PERSIST_FAILURE_DEGRADE_THRESHOLD {
-        if let Some(tx) = health {
-            tracing::info!(graph = %graph_name, "persist recovered after {} failures", prev);
-            let _ = tx.send(ReactorHealth::Live);
-        }
+    if prev >= PERSIST_FAILURE_DEGRADE_THRESHOLD
+        && let Some(tx) = health
+    {
+        tracing::info!(graph = %graph_name, "persist recovered after {} failures", prev);
+        let _ = tx.send(ReactorHealth::Live);
     }
 }
 
@@ -1367,17 +1366,17 @@ fn record_reactor_persist_failure(
     )
     .increment(1);
     let streak = persist_streak.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-    if streak == PERSIST_FAILURE_DEGRADE_THRESHOLD {
-        if let Some(tx) = health {
-            tracing::warn!(
-                graph = %graph_name,
-                streak,
-                "persist failure streak hit threshold — downgrading reactor to Degraded"
-            );
-            let _ = tx.send(ReactorHealth::Degraded {
-                disconnected: vec!["persist".to_string()],
-            });
-        }
+    if streak == PERSIST_FAILURE_DEGRADE_THRESHOLD
+        && let Some(tx) = health
+    {
+        tracing::warn!(
+            graph = %graph_name,
+            streak,
+            "persist failure streak hit threshold — downgrading reactor to Degraded"
+        );
+        let _ = tx.send(ReactorHealth::Degraded {
+            disconnected: vec!["persist".to_string()],
+        });
     }
 }
 
@@ -1613,16 +1612,16 @@ mod tests {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
     }
 
+    /// The `(a, b)` values each run of the reactor saw.
+    type SeenRuns = Arc<tokio::sync::Mutex<Vec<(Option<u32>, Option<u32>)>>>;
+
     /// A Sequential reactor with `when_all(a, b)`: records the `(a, b)` values
     /// each run sees.
     fn sequential_when_all_reactor(
         acc_rx: mpsc::Receiver<(SourceName, Vec<u8>)>,
         manual_rx: mpsc::Receiver<ManualCommand>,
         shutdown_rx: watch::Receiver<bool>,
-    ) -> (
-        Reactor,
-        Arc<tokio::sync::Mutex<Vec<(Option<u32>, Option<u32>)>>>,
-    ) {
+    ) -> (Reactor, SeenRuns) {
         let runs = Arc::new(tokio::sync::Mutex::new(Vec::new()));
         let runs_inner = runs.clone();
         let graph: CompiledGraphFn = Arc::new(move |cache: InputCache| {

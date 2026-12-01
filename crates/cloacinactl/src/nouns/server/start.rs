@@ -460,7 +460,6 @@ pub async fn run(
     single_trust: bool,
     settings: ServerSettingArgs,
 ) -> Result<()> {
-    #![allow(clippy::too_many_arguments)]
     let config_path = globals.home.join("config.toml");
     let db_url = config::resolve_database_url(database_url.as_deref(), &config_path)?;
     // CLOACI-T-0640: config.toml `[server].default_executor` is the preferred

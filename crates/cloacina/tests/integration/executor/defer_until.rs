@@ -444,11 +444,11 @@ async fn test_sub_status_transitions_during_deferral() {
             .get_all_tasks_for_workflow(UniversalUuid(exec_id))
             .await
             .unwrap();
-        if let Some(task) = tasks.first() {
-            if task.sub_status.as_deref() == Some("Deferred") {
-                saw_deferred = true;
-                break;
-            }
+        if let Some(task) = tasks.first()
+            && task.sub_status.as_deref() == Some("Deferred")
+        {
+            saw_deferred = true;
+            break;
         }
     }
 

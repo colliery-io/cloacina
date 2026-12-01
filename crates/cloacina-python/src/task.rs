@@ -388,15 +388,14 @@ impl cloacina::Task for PythonTaskWrapper {
                         // CLOACINA-T-1024: the traceback goes with the failure
                         // as its details. The callback gets the message only.
                         let traceback = format_python_traceback(py, &e);
-                        if let Some(callback) = on_failure_for_body {
-                            if let Err(callback_err) =
+                        if let Some(callback) = on_failure_for_body
+                            && let Err(callback_err) =
                                 callback.call1(py, (&task_id_for_body, &error_message, py_context))
-                            {
-                                eprintln!(
-                                    "[cloaca] on_failure callback failed for task '{}': {}",
-                                    task_id_for_body, callback_err
-                                );
-                            }
+                        {
+                            eprintln!(
+                                "[cloaca] on_failure callback failed for task '{}': {}",
+                                task_id_for_body, callback_err
+                            );
                         }
                         Err(cloacina::TaskError::ExecutionFailed {
                             message: cloacina::task_logs::with_error_details(
@@ -516,10 +515,10 @@ impl cloacina::Task for PythonTaskWrapper {
                             }
                             let py_ctx = PyContext::from_rust_context(ctx);
                             let returned = post.call1(py, (py_ctx,))?;
-                            if !returned.is_none(py) {
-                                if let Ok(updated) = returned.extract::<PyContext>(py) {
-                                    return Ok(Some(updated.into_inner()));
-                                }
+                            if !returned.is_none(py)
+                                && let Ok(updated) = returned.extract::<PyContext>(py)
+                            {
+                                return Ok(Some(updated.into_inner()));
                             }
                             Ok(None)
                         },

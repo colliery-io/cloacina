@@ -136,7 +136,7 @@ impl TestRunner {
                     // CLOACINA-T-1261: a context error from `?` names the task.
                     task_outcomes.insert(
                         task_id.clone(),
-                        TaskOutcome::Failed(e.with_task_id(&task_id)),
+                        TaskOutcome::Failed(e.with_task_id(task_id)),
                     );
                 }
             }
@@ -197,12 +197,11 @@ impl TestRunner {
         let mut path = Vec::new();
 
         for task_id in self.tasks.keys() {
-            if !visited.contains(task_id) {
-                if let Some(cycle) =
+            if !visited.contains(task_id)
+                && let Some(cycle) =
                     self.dfs_cycle(task_id, &mut visited, &mut rec_stack, &mut path)
-                {
-                    return cycle;
-                }
+            {
+                return cycle;
             }
         }
         vec![]

@@ -421,10 +421,10 @@ fn build_wasm_component(
 
     // Prefer the artifact named after the crate; fall back to the sole `.wasm`.
     let preferred = crate_name(crate_dir).map(|n| out_dir.join(format!("{n}.wasm")));
-    if let Some(p) = &preferred {
-        if p.exists() {
-            return Ok(p.clone());
-        }
+    if let Some(p) = &preferred
+        && p.exists()
+    {
+        return Ok(p.clone());
     }
 
     let mut wasms: Vec<PathBuf> = std::fs::read_dir(&out_dir)

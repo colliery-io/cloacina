@@ -2417,21 +2417,22 @@ mod embedded_ui {
 
         let asset_path = path.trim_start_matches('/');
         // Exact asset hit (hashed /assets/* etc.) → long-lived immutable cache.
-        if !asset_path.is_empty() && asset_path != "index.html" {
-            if let Some(file) = UiAssets::get(asset_path) {
-                let mime = asset_content_type(asset_path);
-                return (
-                    [
-                        (header::CONTENT_TYPE, mime.to_string()),
-                        (
-                            header::CACHE_CONTROL,
-                            "public, max-age=31536000, immutable".to_string(),
-                        ),
-                    ],
-                    file.data,
-                )
-                    .into_response();
-            }
+        if !asset_path.is_empty()
+            && asset_path != "index.html"
+            && let Some(file) = UiAssets::get(asset_path)
+        {
+            let mime = asset_content_type(asset_path);
+            return (
+                [
+                    (header::CONTENT_TYPE, mime.to_string()),
+                    (
+                        header::CACHE_CONTROL,
+                        "public, max-age=31536000, immutable".to_string(),
+                    ),
+                ],
+                file.data,
+            )
+                .into_response();
         }
 
         // SPA fallback: any other (client-routed) path serves index.html,

@@ -204,10 +204,10 @@ impl DependencyGraph {
         let mut path = Vec::new();
 
         for node in &self.nodes {
-            if !visited.contains(node) {
-                if let Some(cycle) = self.dfs_cycle(node, &mut visited, &mut rec_stack, &mut path) {
-                    return Some(cycle);
-                }
+            if !visited.contains(node)
+                && let Some(cycle) = self.dfs_cycle(node, &mut visited, &mut rec_stack, &mut path)
+            {
+                return Some(cycle);
             }
         }
         None
