@@ -33,15 +33,9 @@
 //! ABI drift at load time.
 
 // The `#[fidius::plugin_interface]` macro on `CloacinaPlugin` emits a
-// `#[cfg(host)]` gate and produces methods whose arity exceeds clippy's
-// default 7-argument cap, and its vtable constructor writes `name: name`.
-// The three warnings are internal to the fidius macro and not actionable at
-// our call site.
-#![allow(
-    unexpected_cfgs,
-    clippy::too_many_arguments,
-    clippy::redundant_field_names
-)]
+// `#[cfg(host)]` gate that the check-cfg lint flags as unknown. The warning is
+// internal to the fidius macro and not actionable at our call site.
+#![allow(unexpected_cfgs)]
 
 /// Log lines of a packaged task go to the host's log (CLOACINA-T-1099).
 pub mod host_log;

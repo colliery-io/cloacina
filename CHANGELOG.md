@@ -703,6 +703,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **fidius 0.5.10** (CLOACINA-T-1286). The workspace fidius crates move from
+  0.5.7 to 0.5.10: one PyO3 version (0.29) in the lock. The plugin ABI is
+  unchanged, so packages built against fidius 0.5.x load as before.
 - **`cloacina-compiler --home` reads `CLOACINA_HOME`** (CLOACINA-T-1088). The
   flag wins over the variable. The images set the variable, so a compiler in
   the published image keeps its logs and build scratch in

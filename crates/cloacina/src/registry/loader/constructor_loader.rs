@@ -16,8 +16,7 @@
 
 // The fidius `#[plugin_interface]` macro emits a `#[cfg(host)]`-style gate that
 // the workspace's check-cfg lint flags as unknown — benign (see CLOACI-T-0821).
-// Its vtable constructor writes `name: name`, which clippy flags in this module.
-#![allow(unexpected_cfgs, clippy::redundant_field_names)]
+#![allow(unexpected_cfgs)]
 
 //! WASM constructor loader + primitive adapters (CLOACI-I-0132 / T-0823, T-0824).
 //!
