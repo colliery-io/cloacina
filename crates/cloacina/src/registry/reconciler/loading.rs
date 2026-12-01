@@ -6165,6 +6165,38 @@ mod tests {
             let _ = std::fs::remove_dir_all(data_dir);
         }
 
+        /// A member that the provider does not have, and a member of another
+        /// kind, fail the load; the error names the member or its kind.
+        #[tokio::test]
+        #[serial]
+        async fn a_missing_or_wrong_kind_trigger_member_fails_by_name() {
+            let reconciler = make_reconciler_with_providers(member_providers());
+            let root = reconciler
+                .stage_bundled_providers(&member_metadata())
+                .await
+                .unwrap()
+                .expect("the providers are staged");
+            let load = |from: &str, constructor: &str| {
+                crate::registry::loader::load_trigger_constructor_node_pinned_in(
+                    &root,
+                    "t",
+                    from,
+                    constructor,
+                    vec![("path".to_string(), serde_json::json!("/tmp/x"))],
+                    crate::registry::loader::grants::GrantSpec::default(),
+                    None,
+                    crate::registry::loader::TriggerBinding::default(),
+                )
+                .map(|_| ())
+                .expect_err("the load fails")
+                .to_string()
+            };
+            let err = load("cloacina-provider-sensor@0.1.0", "no_such_member");
+            assert!(err.contains("no_such_member"), "{err}");
+            let err = load("cloacina-provider-quorum@0.1.0", "quorum");
+            assert!(err.contains("not a Trigger"), "{err}");
+        }
+
         /// A packaged reactor's member loads into the scheduler from the
         /// bundled providers; with none, the load fails.
         #[tokio::test]
