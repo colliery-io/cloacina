@@ -19,7 +19,7 @@ The registry writes a new package with the build status `pending`.
 The reconciler loads only packages with the build status `success`, and `list_packages` lists only those.
 A `cloacina-compiler` on the same database builds pending packages and sets the status.
 The `cloacina-compiler` binary of a release supports only PostgreSQL. Thus use a PostgreSQL
-database, and run a compiler on it (see [Use cloacina-compiler Locally](../../../how-to/service/use-cloacina-compiler-locally/)).
+database, and run a compiler on it (see [Use cloacina-compiler Locally](../../../how-to/service/creating-your-first-package/)).
 On SQLite, the package stays `pending` and the runner does not load it.
 :::
 

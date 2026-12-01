@@ -54,4 +54,4 @@ a property that you can read and write.
 - **[DefaultRunner](../runner/)**: construction, database URLs, cron, triggers
 - **[Task Decorator](../task/)**: the retry and timeout arguments of a task
 - **[DatabaseAdmin](../database-admin/)**: tenant administration
-- **[Environment Variables](../../python-environment-variables/)**: `CLOACINA_VAR_*` and `RUST_LOG`
+- **[Environment Variables](../../environment-variables/)**: `CLOACINA_VAR_*` and `RUST_LOG`

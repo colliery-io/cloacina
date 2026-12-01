@@ -230,7 +230,7 @@ the same rules, with their own reserved list of PostgreSQL role names
 - [CLI Reference](../cli/): the `config.toml` schema and the `config get/set/list` commands
 - [Environment Variables](../environment-variables/): the variables that no flag reads
 - [Server Flags](../server-flags/): every flag of `cloacina-server`, generated from the code
-- [Deploy the API server](../../how-to/service/deploying-the-api-server/) and [the server image](../../how-to/service/running-the-server-image/): the deployment steps
+- [Deploy the API server](../../how-to/service/deploying-the-api-server/) and [the server image](../../how-to/service/deploying-the-api-server/): the deployment steps
 - [Metrics Catalog](../metrics-catalog/): the `cloacina_*` metrics
 - [Cron Scheduling Architecture](../../explanation/engine/cron-scheduling/): how the cron settings change cron schedules
 - [DatabaseAdmin API](../database-admin/): the database setup of tenants

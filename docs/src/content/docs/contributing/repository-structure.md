@@ -172,4 +172,4 @@ tests use `localhost:15432`.
 ## See also
 
 - [Packages and the FFI Boundary](../../explanation/engine/packaging/): how the cdylib and the FFI vtable work together.
-- [Compiler and Server Deployment Runbook](../../how-to/service/compiler-deployment-runbook/): run the server and the compiler.
+- [Compiler and Server Deployment Runbook](../../how-to/service/running-the-compiler/): run the server and the compiler.

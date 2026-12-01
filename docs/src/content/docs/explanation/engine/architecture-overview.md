@@ -129,7 +129,7 @@ the pool. The switches are on `DefaultRunnerConfig`; see the
 ## Crate structure
 
 The crates are listed in
-[Repository structure](../../../reference/repository-structure/). Two splits matter:
+[Repository structure](../../../contributing/repository-structure/). Two splits matter:
 
 - **`cloacina-workflow` breaks a cycle.** Code that the macros generate needs
   the `Task` trait and `Context`, and `cloacina` depends on the macros. With the
