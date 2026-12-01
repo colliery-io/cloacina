@@ -5080,11 +5080,22 @@ mod tests {
                         .await,
                     Ok(crate::fleet_coordinator::Accepted::Stored)
                 );
-                winner
-                    .coordinator
-                    .collect_stored(&winner.dal)
-                    .await
-                    .unwrap();
+                // The winner's taken-over wait also calls `collect_stored` at
+                // its start. On the shared-cache in-memory SQLite of this test,
+                // a read of the inbox while that call deletes a row fails at
+                // once with "database table is locked" (no busy wait): try
+                // again.
+                let mut tries = 0;
+                loop {
+                    match winner.coordinator.collect_stored(&winner.dal).await {
+                        Ok(_) => break,
+                        Err(e) if e.to_string().contains("locked") && tries < 50 => {
+                            tries += 1;
+                            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                        }
+                        Err(e) => panic!("collect the stored report: {e}"),
+                    }
+                }
                 let after = until_status(&a.dal, &event, "Completed").await;
                 assert_eq!(after.status, "Completed");
                 assert_eq!(packets(&a, &event).await.len(), 1);
