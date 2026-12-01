@@ -54,7 +54,7 @@ schedule (for example, cron scheduling is off in its configuration), it logs
 a warning and starts without it.
 
 :::note[Make a cron package]
-`cloacinactl package new <name> --language python --kind cron` makes a
+`cloacinactl package new <name> --lang python --kind cron` makes a
 package with one `@cloaca.task` and one `@cloaca.trigger(on=..., cron=...)`
 declaration, ready to pack. For a full example, see
 `examples/features/workflows/python-cron`.
