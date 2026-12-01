@@ -1113,7 +1113,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   secrets after a rollback: restore the backup, or create the secrets again.
   An embedded program that stores secrets with `SecretStore` calls
   `SecretStore::bind_stored_rows(org_id, kek)` once for each `org_id` before
-  it reads them.
+  it reads them. During a roll, an old replica can write a new or rotated
+  secret in the old form; a new server reads it after its next start rewrites
+  it, and a rotate on an old replica after the rewrite of its tenant fails. A
+  schema whose data key does not unwrap under the KEK, and a secret row that
+  does not decrypt, stay as they are, with a warning at start that names the
+  tenant. A database error during the rewrite stops the start and names each
+  schema; the schemas already rewritten stay rewritten.
+- **Database migration `060`: one cron schedule for each workflow, cron
+  expression and timezone.** The migration adds a unique index; named
+  instances are not in it. Where a schema holds the same schedule more than
+  once, the migration keeps the row with the latest `last_run_at`, moves the
+  `schedule_executions` of the other rows to it (one record for each fire
+  time), and deletes the other rows. Run history (`workflow_executions`) does
+  not change.
 - **The bootstrap key runs when no live platform admin key exists**
   (CLOACINA-T-1065), even when tenant keys exist. Rotate the bootstrap key
   with `cloacinactl key create <name> --platform-admin`, revoke the old key,
@@ -1142,6 +1155,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   metrics Service, and add your Prometheus pods to
   `metrics.networkPolicy.from`: until then the NetworkPolicy refuses the
   scrape. `metrics.enabled=false` keeps `/metrics` on the API port.
+  With `serviceMonitor.enabled=true`, the upgrade moves the `ServiceMonitor`
+  to the metrics Service. An image of 0.12.0 or older has no
+  `--metrics-bind`: with it, set `metrics.enabled=false`.
+- **Chart: say where tenant tasks run** (CLOACINA-T-1075). Before, a chart
+  install ran each task in the server process. `helm upgrade` with the old
+  values fails at render until you set one of `server.singleTrust=true`
+  (tasks stay in the server, nothing else changes), `fleet.actuator=kubernetes`
+  or `fleet.externalAgents=true`. To move tasks to agents, upgrade the
+  compiler first: the server loads a package only from the metadata document
+  that its compiler stored, and the compiler describes the earlier packages
+  itself. Until then the workflow detail gives `not_loaded_reason`. A
+  document of an earlier compiler keeps a stricter rule: any bundled native
+  provider and any Python reactor, graph or accumulator make the server refuse
+  the package. Without single trust, the server refuses at its first load a
+  package with code that would run in the server, with `build_status`
+  `failed`. The refusal stays when the setting changes: publish a new
+  version. To keep such packages in service, set `server.singleTrust=true`
+  before the upgrade. A package that the previous release refused for its
+  poll trigger stays refused: publish a new version. With
+  `CLOACINA_DEFAULT_EXECUTOR=default` in `server.extraEnv`, the server does
+  not start without `server.singleTrust=true`.
+- **Chart: closed network policies** (CLOACINA-T-1069). If your CNI enforces
+  NetworkPolicy, and other pods reached the API port before, set these before
+  the upgrade: `server.networkPolicy.from` (the ingress controller or
+  gateway, agents of the `cloacina-agent` chart or that you run, tools),
+  `compiler.networkPolicy.from` (a reader of the compiler's `/v1/status`) and
+  `postgresql.networkPolicy.from` (other clients of the bundled PostgreSQL).
+  Or set `server.networkPolicy.enabled=false` and
+  `postgresql.networkPolicy.enabled=false` to keep the ports open. The
+  policies do not change `kubectl port-forward`.
+- **Tenant compilers connect with a build role** (CLOACINA-T-1063). A tenant compiler that an older
+  server made holds the URL of the server. On Kubernetes, at the first tick
+  with work, the server sets a build role password, writes the Secret and
+  applies the Deployment with the annotation `cloacina.io/build-credential`,
+  which replaces the pod. A build in progress stops, and the sweeper puts it
+  back in the queue. On Docker, the server stops a compiler container without
+  the label `cloacina.compiler-credential=build-role`; if there is work, a
+  new one starts.
 
 ## [0.12.0] - 2026-10-13
 

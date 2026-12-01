@@ -104,8 +104,9 @@ def sync_detailed(
     limit: int | Unset = UNSET,
     cursor: int | Unset = UNSET,
 ) -> Response[AuditListResponse | ErrorBody]:
-    """GET /audit — the audit record of every tenant and of platform actions,
-    newest first. Platform admin.
+    """Read the audit record
+
+     The audit record of every tenant and of the platform, newest first.
 
     Args:
         tenant (str | Unset):
@@ -152,8 +153,9 @@ def sync(
     limit: int | Unset = UNSET,
     cursor: int | Unset = UNSET,
 ) -> AuditListResponse | ErrorBody | None:
-    """GET /audit — the audit record of every tenant and of platform actions,
-    newest first. Platform admin.
+    """Read the audit record
+
+     The audit record of every tenant and of the platform, newest first.
 
     Args:
         tenant (str | Unset):
@@ -195,8 +197,9 @@ async def asyncio_detailed(
     limit: int | Unset = UNSET,
     cursor: int | Unset = UNSET,
 ) -> Response[AuditListResponse | ErrorBody]:
-    """GET /audit — the audit record of every tenant and of platform actions,
-    newest first. Platform admin.
+    """Read the audit record
+
+     The audit record of every tenant and of the platform, newest first.
 
     Args:
         tenant (str | Unset):
@@ -241,8 +244,9 @@ async def asyncio(
     limit: int | Unset = UNSET,
     cursor: int | Unset = UNSET,
 ) -> AuditListResponse | ErrorBody | None:
-    """GET /audit — the audit record of every tenant and of platform actions,
-    newest first. Platform admin.
+    """Read the audit record
+
+     The audit record of every tenant and of the platform, newest first.
 
     Args:
         tenant (str | Unset):

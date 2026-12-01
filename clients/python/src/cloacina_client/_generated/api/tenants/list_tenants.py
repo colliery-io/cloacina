@@ -64,8 +64,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | ListResponseTenantSummary]:
-    """GET /tenants — list tenant schemas.
-    Requires admin role — only admins can enumerate tenants.
+    """List tenants
+
+     Every tenant of the server.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -88,8 +89,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | ListResponseTenantSummary | None:
-    """GET /tenants — list tenant schemas.
-    Requires admin role — only admins can enumerate tenants.
+    """List tenants
+
+     Every tenant of the server.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -108,8 +110,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | ListResponseTenantSummary]:
-    """GET /tenants — list tenant schemas.
-    Requires admin role — only admins can enumerate tenants.
+    """List tenants
+
+     Every tenant of the server.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -130,8 +133,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | ListResponseTenantSummary | None:
-    """GET /tenants — list tenant schemas.
-    Requires admin role — only admins can enumerate tenants.
+    """List tenants
+
+     Every tenant of the server.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

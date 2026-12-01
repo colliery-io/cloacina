@@ -64,6 +64,11 @@ def _parse_response(
 
         return response_404
 
+    if response.status_code == 409:
+        response_409 = ErrorBody.from_dict(response.json())
+
+        return response_409
+
     if response.status_code == 413:
         response_413 = ErrorBody.from_dict(response.json())
 
@@ -98,12 +103,10 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: ExecuteRequest,
 ) -> Response[ErrorBody | ExecuteResponse]:
-    """POST /tenants/:tenant_id/workflows/:name/execute — execute a workflow.
+    """Run a workflow
 
-     CLOACI-T-0580: execution is routed through `TenantRunnerCache`, which
-    returns (or constructs) a `DefaultRunner` bound to the tenant's
-    `Database`. The execution row + every event lands in the tenant's
-    schema, never the admin schema.
+     Starts an execution with the given context. The answer comes when the execution is queued, not when
+    it ends. A priority above the highest the key may set is lowered to that limit.
 
     Args:
         tenant_id (str):
@@ -139,12 +142,10 @@ def sync(
     client: AuthenticatedClient,
     body: ExecuteRequest,
 ) -> ErrorBody | ExecuteResponse | None:
-    """POST /tenants/:tenant_id/workflows/:name/execute — execute a workflow.
+    """Run a workflow
 
-     CLOACI-T-0580: execution is routed through `TenantRunnerCache`, which
-    returns (or constructs) a `DefaultRunner` bound to the tenant's
-    `Database`. The execution row + every event lands in the tenant's
-    schema, never the admin schema.
+     Starts an execution with the given context. The answer comes when the execution is queued, not when
+    it ends. A priority above the highest the key may set is lowered to that limit.
 
     Args:
         tenant_id (str):
@@ -175,12 +176,10 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: ExecuteRequest,
 ) -> Response[ErrorBody | ExecuteResponse]:
-    """POST /tenants/:tenant_id/workflows/:name/execute — execute a workflow.
+    """Run a workflow
 
-     CLOACI-T-0580: execution is routed through `TenantRunnerCache`, which
-    returns (or constructs) a `DefaultRunner` bound to the tenant's
-    `Database`. The execution row + every event lands in the tenant's
-    schema, never the admin schema.
+     Starts an execution with the given context. The answer comes when the execution is queued, not when
+    it ends. A priority above the highest the key may set is lowered to that limit.
 
     Args:
         tenant_id (str):
@@ -214,12 +213,10 @@ async def asyncio(
     client: AuthenticatedClient,
     body: ExecuteRequest,
 ) -> ErrorBody | ExecuteResponse | None:
-    """POST /tenants/:tenant_id/workflows/:name/execute — execute a workflow.
+    """Run a workflow
 
-     CLOACI-T-0580: execution is routed through `TenantRunnerCache`, which
-    returns (or constructs) a `DefaultRunner` bound to the tenant's
-    `Database`. The execution row + every event lands in the tenant's
-    schema, never the admin schema.
+     Starts an execution with the given context. The answer comes when the execution is queued, not when
+    it ends. A priority above the highest the key may set is lowered to that limit.
 
     Args:
         tenant_id (str):

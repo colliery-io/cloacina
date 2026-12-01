@@ -67,6 +67,11 @@ def _parse_response(
 
         return response_413
 
+    if response.status_code == 500:
+        response_500 = ErrorBody.from_dict(response.json())
+
+        return response_500
+
     if response.status_code == 503:
         response_503 = ErrorBody.from_dict(response.json())
 
@@ -95,8 +100,9 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: CreateSecretRequest,
 ) -> Response[ErrorBody | SecretMetadataResponse]:
-    """`POST /v1/tenants/{tenant_id}/secrets` — create a secret from a field map.
-    Returns metadata only.
+    """Create a secret
+
+     Stores a map of fields under a name. The answer holds the metadata only; no route returns a value.
 
     Args:
         tenant_id (str):
@@ -132,8 +138,9 @@ def sync(
     client: AuthenticatedClient,
     body: CreateSecretRequest,
 ) -> ErrorBody | SecretMetadataResponse | None:
-    """`POST /v1/tenants/{tenant_id}/secrets` — create a secret from a field map.
-    Returns metadata only.
+    """Create a secret
+
+     Stores a map of fields under a name. The answer holds the metadata only; no route returns a value.
 
     Args:
         tenant_id (str):
@@ -164,8 +171,9 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: CreateSecretRequest,
 ) -> Response[ErrorBody | SecretMetadataResponse]:
-    """`POST /v1/tenants/{tenant_id}/secrets` — create a secret from a field map.
-    Returns metadata only.
+    """Create a secret
+
+     Stores a map of fields under a name. The answer holds the metadata only; no route returns a value.
 
     Args:
         tenant_id (str):
@@ -199,8 +207,9 @@ async def asyncio(
     client: AuthenticatedClient,
     body: CreateSecretRequest,
 ) -> ErrorBody | SecretMetadataResponse | None:
-    """`POST /v1/tenants/{tenant_id}/secrets` — create a secret from a field map.
-    Returns metadata only.
+    """Create a secret
+
+     Stores a map of fields under a name. The answer holds the metadata only; no route returns a value.
 
     Args:
         tenant_id (str):

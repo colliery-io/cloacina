@@ -70,9 +70,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | ListResponseKeyInfo]:
-    """GET /tenants/:tenant_id/keys — list keys scoped to one tenant (CLOACI-T-0784).
-    Tenant-admin self-service; authZ (`keys.manage` in the tenant of the path) is enforced by the
-    route-table middleware, so the caller is already confined to `tenant_id`.
+    """List the keys of a tenant
+
+     The keys of this tenant, without hashes or plaintext.
 
     Args:
         tenant_id (str):
@@ -101,9 +101,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | ListResponseKeyInfo | None:
-    """GET /tenants/:tenant_id/keys — list keys scoped to one tenant (CLOACI-T-0784).
-    Tenant-admin self-service; authZ (`keys.manage` in the tenant of the path) is enforced by the
-    route-table middleware, so the caller is already confined to `tenant_id`.
+    """List the keys of a tenant
+
+     The keys of this tenant, without hashes or plaintext.
 
     Args:
         tenant_id (str):
@@ -127,9 +127,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | ListResponseKeyInfo]:
-    """GET /tenants/:tenant_id/keys — list keys scoped to one tenant (CLOACI-T-0784).
-    Tenant-admin self-service; authZ (`keys.manage` in the tenant of the path) is enforced by the
-    route-table middleware, so the caller is already confined to `tenant_id`.
+    """List the keys of a tenant
+
+     The keys of this tenant, without hashes or plaintext.
 
     Args:
         tenant_id (str):
@@ -156,9 +156,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | ListResponseKeyInfo | None:
-    """GET /tenants/:tenant_id/keys — list keys scoped to one tenant (CLOACI-T-0784).
-    Tenant-admin self-service; authZ (`keys.manage` in the tenant of the path) is enforced by the
-    route-table middleware, so the caller is already confined to `tenant_id`.
+    """List the keys of a tenant
+
+     The keys of this tenant, without hashes or plaintext.
 
     Args:
         tenant_id (str):

@@ -96,12 +96,9 @@ def sync_detailed(
     limit: int | Unset = UNSET,
     offset: int | Unset = UNSET,
 ) -> Response[ErrorBody | TenantListResponseWorkflowInstanceSummary]:
-    """GET /tenants/:tenant_id/workflows/:name/instances — list a workflow's named
-    instances.
+    """List the instances of a workflow
 
-     Anonymous schedules (cron rows with no `instance_name`) are excluded — this
-    endpoint is about named bindings, and the trigger endpoints already cover
-    the general schedule listing.
+     The named instances of the workflow. Page with `limit` and `offset`.
 
     Args:
         tenant_id (str):
@@ -139,12 +136,9 @@ def sync(
     limit: int | Unset = UNSET,
     offset: int | Unset = UNSET,
 ) -> ErrorBody | TenantListResponseWorkflowInstanceSummary | None:
-    """GET /tenants/:tenant_id/workflows/:name/instances — list a workflow's named
-    instances.
+    """List the instances of a workflow
 
-     Anonymous schedules (cron rows with no `instance_name`) are excluded — this
-    endpoint is about named bindings, and the trigger endpoints already cover
-    the general schedule listing.
+     The named instances of the workflow. Page with `limit` and `offset`.
 
     Args:
         tenant_id (str):
@@ -177,12 +171,9 @@ async def asyncio_detailed(
     limit: int | Unset = UNSET,
     offset: int | Unset = UNSET,
 ) -> Response[ErrorBody | TenantListResponseWorkflowInstanceSummary]:
-    """GET /tenants/:tenant_id/workflows/:name/instances — list a workflow's named
-    instances.
+    """List the instances of a workflow
 
-     Anonymous schedules (cron rows with no `instance_name`) are excluded — this
-    endpoint is about named bindings, and the trigger endpoints already cover
-    the general schedule listing.
+     The named instances of the workflow. Page with `limit` and `offset`.
 
     Args:
         tenant_id (str):
@@ -218,12 +209,9 @@ async def asyncio(
     limit: int | Unset = UNSET,
     offset: int | Unset = UNSET,
 ) -> ErrorBody | TenantListResponseWorkflowInstanceSummary | None:
-    """GET /tenants/:tenant_id/workflows/:name/instances — list a workflow's named
-    instances.
+    """List the instances of a workflow
 
-     Anonymous schedules (cron rows with no `instance_name`) are excluded — this
-    endpoint is about named bindings, and the trigger endpoints already cover
-    the general schedule listing.
+     The named instances of the workflow. Page with `limit` and `offset`.
 
     Args:
         tenant_id (str):

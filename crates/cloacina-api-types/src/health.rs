@@ -27,7 +27,7 @@ pub struct AccumulatorStatus {
     /// JSON for now; structured in a later contract revision.
     pub status: serde_json::Value,
     /// The reactor (graph) this accumulator feeds, self-registered by the graph
-    /// at load (CLOACI-I-0128 follow-up). `None` for older runtimes that didn't
+    /// at load. `None` for older runtimes that didn't
     /// register the descriptor. Lets an operator see what pushing to
     /// `/v1/ws/accumulator/{name}` actually drives.
     #[serde(default)]
@@ -35,7 +35,7 @@ pub struct AccumulatorStatus {
     /// Owning tenant, or `None` for untagged single-tenant graphs.
     #[serde(default)]
     pub tenant_id: Option<String>,
-    /// Health state label (`live`/`socket_only`/`disconnected`/…), CLOACI-T-0765.
+    /// Health state label (`live`/`socket_only`/`disconnected`/…).
     /// Mirrors the `state` inside `status`; promoted to a typed field for the UI.
     #[serde(default)]
     pub state: Option<String>,
@@ -48,30 +48,28 @@ pub struct AccumulatorStatus {
     pub events_total: Option<u64>,
     /// Buffered-event count for buffering kinds — batch (events awaiting flush)
     /// and state (window entries). `None` for kinds that don't buffer
-    /// (passthrough/stream/polling) or runtimes predating the gauge
-    /// (CLOACI-T-0744).
+    /// (passthrough/stream/polling) or runtimes predating the gauge.
     #[serde(default)]
     pub buffer_depth: Option<u64>,
     /// Declared buffer capacity for bounded kinds — state `capacity = N`, batch
     /// `max_buffer_size`. `None` when unbounded or not applicable. The UI
-    /// renders `buffer_depth/buffer_capacity` as fill (CLOACI-T-0744).
+    /// renders `buffer_depth/buffer_capacity` as fill.
     #[serde(default)]
     pub buffer_capacity: Option<u64>,
     /// Degradation detail when the source is unhealthy (e.g. connection error).
     #[serde(default)]
     pub error: Option<String>,
     /// Number of operator injects into this accumulator since load
-    /// (CLOACI-T-0776) — manual interventions via the REST/WS inject paths. `0`
+    /// — manual interventions via the REST/WS inject paths. `0`
     /// when never injected. The UI marks injected accumulators with a "manual" pill.
     #[serde(default)]
     pub operator_injects: u64,
-    /// RFC 3339 time of the last operator inject, or `None` if never
-    /// (CLOACI-T-0776).
+    /// RFC 3339 time of the last operator inject, or `None` if never.
     #[serde(default)]
     pub last_operator_inject_at: Option<String>,
 }
 
-/// One row in `GET /v1/health/reactors` (CLOACI-T-0742). Reactor-first view:
+/// One row in `GET /v1/health/reactors`. Reactor-first view:
 /// reactors are standalone (a graph binds to a reactor, not vice versa), so a
 /// reactor with no graph bound appears here but not in `GET /v1/health/graphs`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,7 +92,7 @@ pub struct ReactorStatus {
     pub bound_graphs: Vec<String>,
     /// Pause state of the reactor.
     pub paused: bool,
-    /// Total fires since load (the reactor's live fire counter, WS-10).
+    /// Total fires since load (the live fire counter of the reactor).
     #[serde(default)]
     pub fires: u64,
     /// RFC 3339 timestamp of the last fire; `null` if it hasn't fired yet.
@@ -102,7 +100,7 @@ pub struct ReactorStatus {
     pub last_fired_at: Option<String>,
 }
 
-/// One recorded reactor fire (CLOACI-T-0766) — a row in
+/// One recorded reactor fire — a row in
 /// `GET /v1/health/reactors/{name}/fires`. Makes fires observable (outcome +
 /// duration), not just counted.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,24 +115,24 @@ pub struct ReactorFire {
     pub error: Option<String>,
     /// Graph execution wall-clock for this fire, in milliseconds.
     pub duration_ms: u64,
-    /// Input boundary values that triggered this fire: source name → value
-    /// (CLOACI-T-0775). The graph's I/O history, so a fire reads as more than
+    /// Input boundary values that triggered this fire: source name → value.
+    /// The graph's I/O history, so a fire reads as more than
     /// "ran in 0ms".
     #[serde(default)]
     pub inputs: std::collections::HashMap<String, serde_json::Value>,
-    /// Terminal outputs the graph produced for this fire, as JSON
-    /// (CLOACI-T-0775). Empty when the executor can't serialize them (e.g. the
+    /// Terminal outputs the graph produced for this fire, as JSON.
+    /// Empty when the executor can't serialize them (e.g. the
     /// Python reactor path) or on a failed fire.
     #[serde(default)]
     pub outputs: Vec<serde_json::Value>,
     /// Whether this fire was a manual operator intervention
     /// (`force_fire`/`fire_with`) rather than a criteria-driven fire over real
-    /// boundary events (CLOACI-T-0776). The UI marks it with a "manual" pill.
+    /// boundary events. The UI marks it with a "manual" pill.
     #[serde(default)]
     pub manual: bool,
 }
 
-/// `GET /v1/health/reactors/{name}/fires/timeseries` (CLOACI-T-0766): fire counts
+/// `GET /v1/health/reactors/{name}/fires/timeseries`: fire counts
 /// per minute for the last 60 minutes, oldest → newest, gaps filled with 0.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -157,7 +155,7 @@ pub struct GraphStatus {
     /// Pause state of the graph's reactor.
     pub paused: bool,
     /// Node/edge topology of the computation graph, for rendering its DAG.
-    /// `None` for graphs predating topology emission. (CLOACI-T-0673)
+    /// `None` for graphs predating topology emission.
     #[serde(default)]
     pub topology: Option<GraphTopology>,
     /// Name of the reactor this graph is bound to (the trigger that fires it).
@@ -169,8 +167,8 @@ pub struct GraphStatus {
     /// Input strategy of the bound reactor: `"latest"` | `"sequential"`.
     #[serde(default)]
     pub input_strategy: Option<String>,
-    /// Total graph fires since load — the reactor's live fire counter
-    /// (CLOACI-I-0124 / WS-10). The UI derives recent throughput from the delta
+    /// Total graph fires since load — the reactor's live fire counter.
+    /// The UI derives recent throughput from the delta
     /// across successive polls.
     #[serde(default)]
     pub fires: u64,
@@ -178,15 +176,15 @@ pub struct GraphStatus {
     #[serde(default)]
     pub last_fired_at: Option<String>,
     /// Package whose retained source defines this graph's nodes/reactor, so the
-    /// UI can fetch it via `GET /workflows/{package}/source` and show node code
-    /// (CLOACI-T-0773). `None` when the package can't be resolved (e.g. a graph
+    /// UI can fetch it via `GET /workflows/{package}/source` and show node code.
+    /// `None` when the package can't be resolved (e.g. a graph
     /// declaring no typed surface). Populated on the single-graph detail endpoint
     /// only; the list leaves it `None`.
     #[serde(default)]
     pub source_package: Option<String>,
 }
 
-/// Node/edge topology of a computation graph (CLOACI-T-0673).
+/// Node/edge topology of a computation graph.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct GraphTopology {
@@ -194,7 +192,7 @@ pub struct GraphTopology {
     pub edges: Vec<GraphTopologyEdge>,
 }
 
-/// One compute node in a computation graph (CLOACI-T-0673).
+/// One compute node in a computation graph.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct GraphTopologyNode {
@@ -205,7 +203,7 @@ pub struct GraphTopologyNode {
     pub inputs: Vec<String>,
 }
 
-/// One directed edge in a computation graph (CLOACI-T-0673).
+/// One directed edge in a computation graph.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct GraphTopologyEdge {

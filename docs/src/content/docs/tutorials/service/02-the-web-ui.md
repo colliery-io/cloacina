@@ -42,7 +42,7 @@ When the stack is ready, the command prints the connection details:
                   tenant:  public
 ```
 
-The UI and the API have the same origin, because `cloacina-server` **embeds the web UI**. See [Embedded Web UI](../../../how-to/service/embedded-ui/).
+The UI and the API have the same origin, because `cloacina-server` **embeds the web UI**. See [Embedded Web UI](../../../how-to/service/deploy-the-web-ui/).
 
 > **Why the compiler?** `cloacina-server` does not build the packages that you upload.
 > Without a compiler, uploaded packages stay `pending`.

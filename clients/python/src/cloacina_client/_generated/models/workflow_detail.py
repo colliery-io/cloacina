@@ -34,38 +34,36 @@ class WorkflowDetail:
             workflow_name (str): Executable workflow name (the identifier to execute by). Differs from
                 `package_name` under the standard convention (package `demo-slow-rust`
                 → workflow `demo_slow_workflow`). Falls back to `package_name` for
-                packages predating workflow-name persistence. (CLOACI-T-0671)
+                packages predating workflow-name persistence.
             build_error (None | str | Unset):
-            declared_params (list[InputSlot] | Unset): CLOACI-I-0128: declared input params (named, JSON-Schema-typed slots)
-                the
+            declared_params (list[InputSlot] | Unset): declared input params (named, JSON-Schema-typed slots) the
                 workflow accepts at execute time. Empty when undeclared. Lets the UI
                 render a typed execute form and the server validate context.
             describe_error (None | str | Unset): Why the compiler could not write the metadata document of this built
-                package (CLOACINA-T-1074). Set for a package that was built before the
+                package. Set for a package that was built before the
                 document existed and cannot be described from its stored build.
                 Absent when the package is described, or has not been tried yet. A
                 package whose describe fails during a build has `build_status`
                 `failed` and the reason in `build_error`.
             description (None | str | Unset):
             needs_new_build (NeedsNewBuild | None | Unset):
-            not_loaded_reason (None | str | Unset): Why this built package is not loaded (CLOACINA-T-1075). A server that
+            not_loaded_reason (None | str | Unset): Why this built package is not loaded. A server that
                 loads packages from their metadata only does not load a package that
                 has no metadata document: it waits for the tenant's compiler to
                 describe it, or the compiler could not (`describe_error`). Absent when
                 the package has a document, is not built, or the server runs with
                 single trust. A package the server refuses has `build_status`
                 `failed` and the reason in `build_error`.
-            paused (bool | Unset): Whether this workflow is paused (CLOACI-T-0749). Paused workflows refuse
+            paused (bool | Unset): Whether this workflow is paused. Paused workflows refuse
                 new executions until resumed.
-            plugin_interface_version (int | None | Unset): As in [`WorkflowSummary::plugin_interface_version`]
-                (CLOACINA-T-1085).
+            plugin_interface_version (int | None | Unset): As in [`WorkflowSummary::plugin_interface_version`].
             priority (None | PriorityGrant | Unset):
             priority_notice (None | str | Unset): Set when `given` is lower than `asked`: what was asked, what is
                 given, and why.
             task_graph (list[WorkflowTaskNode] | Unset): The task dependency graph (nodes + their upstream dependencies) for
                 rendering the full workflow DAG. Empty for packages predating
-                task-graph persistence. (CLOACI-T-0663)
-            uploaded_by (None | str | Unset): Who uploaded the package (CLOACINA-T-1024): the login identity, or
+                task-graph persistence.
+            uploaded_by (None | str | Unset): Who uploaded the package: the login identity, or
                 the name of the API key. Read from the audit record; `null` for a
                 package uploaded before the audit record existed.
     """

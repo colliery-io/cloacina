@@ -93,15 +93,15 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: AgentPoolSettings,
 ) -> Response[AgentPoolInfo | ErrorBody]:
-    """`PUT /v1/tenants/{tenant_id}/pools/{pool}` — create a pool, or replace its
-    settings as a whole. God-only. The actuator applies the settings on its
-    next reconcile; a changed setting rolls the pool's agents.
+    """Create or replace an agent pool
+
+     Sets the settings of the pool as a whole. The actuator applies them on its next pass; a changed
+    setting rolls the agents of the pool.
 
     Args:
         tenant_id (str):
         pool (str):
-        body (AgentPoolSettings): Settings of one agent pool of a tenant (CLOACINA-T-1021), as a
-            request
+        body (AgentPoolSettings): Settings of one agent pool of a tenant, as a request
             sends them (`PUT /v1/tenants/{tenant_id}/pools/{pool}`).
 
             Each field is optional. A field that is absent means the server-wide
@@ -110,8 +110,7 @@ def sync_detailed(
 
             A request with an unknown field is refused. The answers of the pool
             routes carry [`AgentPoolSettingsInfo`], which ignores an unknown field,
-            so that an older client reads an answer of a newer server
-            (CLOACINA-T-1149).
+            so that an older client reads an answer of a newer server.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -141,15 +140,15 @@ def sync(
     client: AuthenticatedClient,
     body: AgentPoolSettings,
 ) -> AgentPoolInfo | ErrorBody | None:
-    """`PUT /v1/tenants/{tenant_id}/pools/{pool}` — create a pool, or replace its
-    settings as a whole. God-only. The actuator applies the settings on its
-    next reconcile; a changed setting rolls the pool's agents.
+    """Create or replace an agent pool
+
+     Sets the settings of the pool as a whole. The actuator applies them on its next pass; a changed
+    setting rolls the agents of the pool.
 
     Args:
         tenant_id (str):
         pool (str):
-        body (AgentPoolSettings): Settings of one agent pool of a tenant (CLOACINA-T-1021), as a
-            request
+        body (AgentPoolSettings): Settings of one agent pool of a tenant, as a request
             sends them (`PUT /v1/tenants/{tenant_id}/pools/{pool}`).
 
             Each field is optional. A field that is absent means the server-wide
@@ -158,8 +157,7 @@ def sync(
 
             A request with an unknown field is refused. The answers of the pool
             routes carry [`AgentPoolSettingsInfo`], which ignores an unknown field,
-            so that an older client reads an answer of a newer server
-            (CLOACINA-T-1149).
+            so that an older client reads an answer of a newer server.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -184,15 +182,15 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: AgentPoolSettings,
 ) -> Response[AgentPoolInfo | ErrorBody]:
-    """`PUT /v1/tenants/{tenant_id}/pools/{pool}` — create a pool, or replace its
-    settings as a whole. God-only. The actuator applies the settings on its
-    next reconcile; a changed setting rolls the pool's agents.
+    """Create or replace an agent pool
+
+     Sets the settings of the pool as a whole. The actuator applies them on its next pass; a changed
+    setting rolls the agents of the pool.
 
     Args:
         tenant_id (str):
         pool (str):
-        body (AgentPoolSettings): Settings of one agent pool of a tenant (CLOACINA-T-1021), as a
-            request
+        body (AgentPoolSettings): Settings of one agent pool of a tenant, as a request
             sends them (`PUT /v1/tenants/{tenant_id}/pools/{pool}`).
 
             Each field is optional. A field that is absent means the server-wide
@@ -201,8 +199,7 @@ async def asyncio_detailed(
 
             A request with an unknown field is refused. The answers of the pool
             routes carry [`AgentPoolSettingsInfo`], which ignores an unknown field,
-            so that an older client reads an answer of a newer server
-            (CLOACINA-T-1149).
+            so that an older client reads an answer of a newer server.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -230,15 +227,15 @@ async def asyncio(
     client: AuthenticatedClient,
     body: AgentPoolSettings,
 ) -> AgentPoolInfo | ErrorBody | None:
-    """`PUT /v1/tenants/{tenant_id}/pools/{pool}` — create a pool, or replace its
-    settings as a whole. God-only. The actuator applies the settings on its
-    next reconcile; a changed setting rolls the pool's agents.
+    """Create or replace an agent pool
+
+     Sets the settings of the pool as a whole. The actuator applies them on its next pass; a changed
+    setting rolls the agents of the pool.
 
     Args:
         tenant_id (str):
         pool (str):
-        body (AgentPoolSettings): Settings of one agent pool of a tenant (CLOACINA-T-1021), as a
-            request
+        body (AgentPoolSettings): Settings of one agent pool of a tenant, as a request
             sends them (`PUT /v1/tenants/{tenant_id}/pools/{pool}`).
 
             Each field is optional. A field that is absent means the server-wide
@@ -247,8 +244,7 @@ async def asyncio(
 
             A request with an unknown field is refused. The answers of the pool
             routes carry [`AgentPoolSettingsInfo`], which ignores an unknown field,
-            so that an older client reads an answer of a newer server
-            (CLOACINA-T-1149).
+            so that an older client reads an answer of a newer server.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

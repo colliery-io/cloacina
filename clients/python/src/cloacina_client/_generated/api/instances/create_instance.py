@@ -98,16 +98,9 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: CreateInstanceRequest,
 ) -> Response[ErrorBody | WorkflowInstanceSummary]:
-    """POST /tenants/:tenant_id/workflows/:name/instances — create a named instance.
+    """Create a named instance
 
-     Params are validated against the workflow's declared `params(...)` slots
-    using the same `validate_declared_params` the execute route uses, so a
-    scheduled instance cannot be created with a binding that would fail at every
-    fire — the failure surfaces at creation time instead of silently at 3am.
-
-    `cron` is optional. Without it the instance is created **unscheduled**: a
-    durable named param binding with `next_run_at = NULL`, which the scheduler's
-    due-query can never select (`NULL <= now` is never true).
+     A named binding of the workflow with its own params and priority, and an optional cron schedule.
 
     Args:
         tenant_id (str):
@@ -143,16 +136,9 @@ def sync(
     client: AuthenticatedClient,
     body: CreateInstanceRequest,
 ) -> ErrorBody | WorkflowInstanceSummary | None:
-    """POST /tenants/:tenant_id/workflows/:name/instances — create a named instance.
+    """Create a named instance
 
-     Params are validated against the workflow's declared `params(...)` slots
-    using the same `validate_declared_params` the execute route uses, so a
-    scheduled instance cannot be created with a binding that would fail at every
-    fire — the failure surfaces at creation time instead of silently at 3am.
-
-    `cron` is optional. Without it the instance is created **unscheduled**: a
-    durable named param binding with `next_run_at = NULL`, which the scheduler's
-    due-query can never select (`NULL <= now` is never true).
+     A named binding of the workflow with its own params and priority, and an optional cron schedule.
 
     Args:
         tenant_id (str):
@@ -183,16 +169,9 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: CreateInstanceRequest,
 ) -> Response[ErrorBody | WorkflowInstanceSummary]:
-    """POST /tenants/:tenant_id/workflows/:name/instances — create a named instance.
+    """Create a named instance
 
-     Params are validated against the workflow's declared `params(...)` slots
-    using the same `validate_declared_params` the execute route uses, so a
-    scheduled instance cannot be created with a binding that would fail at every
-    fire — the failure surfaces at creation time instead of silently at 3am.
-
-    `cron` is optional. Without it the instance is created **unscheduled**: a
-    durable named param binding with `next_run_at = NULL`, which the scheduler's
-    due-query can never select (`NULL <= now` is never true).
+     A named binding of the workflow with its own params and priority, and an optional cron schedule.
 
     Args:
         tenant_id (str):
@@ -226,16 +205,9 @@ async def asyncio(
     client: AuthenticatedClient,
     body: CreateInstanceRequest,
 ) -> ErrorBody | WorkflowInstanceSummary | None:
-    """POST /tenants/:tenant_id/workflows/:name/instances — create a named instance.
+    """Create a named instance
 
-     Params are validated against the workflow's declared `params(...)` slots
-    using the same `validate_declared_params` the execute route uses, so a
-    scheduled instance cannot be created with a binding that would fail at every
-    fire — the failure surfaces at creation time instead of silently at 3am.
-
-    `cron` is optional. Without it the instance is created **unscheduled**: a
-    durable named param binding with `next_run_at = NULL`, which the scheduler's
-    due-query can never select (`NULL <= now` is never true).
+     A named binding of the workflow with its own params and priority, and an optional cron schedule.
 
     Args:
         tenant_id (str):

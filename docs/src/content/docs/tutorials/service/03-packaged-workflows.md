@@ -189,4 +189,4 @@ When the three tasks complete, the `status` field is `Completed`.
 ## Next Steps
 
 - Next: [04 — Packaging a Computation Graph](../04-packaging/)
-- [Use cloacina-compiler Locally](../../../how-to/service/use-cloacina-compiler-locally/)
+- [Use cloacina-compiler Locally](../../../how-to/service/creating-your-first-package/)

@@ -14,7 +14,7 @@ T = TypeVar("T", bound="PackageNeedingNewBuild")
 @_attrs_define
 class PackageNeedingNewBuild:
     """One package that needs a new publish, in the list across tenants
-    (`GET /v1/packages/needs-new-build`, platform admin, CLOACINA-T-1085).
+    (`GET /v1/packages/needs-new-build`, platform admin).
 
         Attributes:
             current (int): The plugin interface version this release loads.

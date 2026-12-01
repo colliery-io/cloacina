@@ -13,12 +13,11 @@ T = TypeVar("T", bound="AgentEgressPortInfo")
 
 @_attrs_define
 class AgentEgressPortInfo:
-    """One port of an [`AgentEgressRuleInfo`]. An unknown field is ignored
-    (CLOACINA-T-1149).
+    """One port of an [`AgentEgressRuleInfo`]. An unknown field is ignored.
 
-        Attributes:
-            port (int): Port number, 1 to 65535.
-            protocol (None | str | Unset): `TCP` (the default), `UDP` or `SCTP`.
+    Attributes:
+        port (int): Port number, 1 to 65535.
+        protocol (None | str | Unset): `TCP` (the default), `UDP` or `SCTP`.
     """
 
     port: int

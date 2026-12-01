@@ -7,11 +7,7 @@ sidebar:
 
 Cloacina keeps the result of a task. For a task that runs on an agent, it
 also keeps the end of what each attempt printed. The full output is in the
-log of the process that ran the task. This page shows:
-
-- what Cloacina keeps for a task;
-- how to find the lines of a task in the process log;
-- how to link the web UI to your log stack.
+log of the process that ran the task.
 
 ## What Cloacina keeps for a task
 
@@ -22,52 +18,22 @@ log of the process that ran the task. This page shows:
 | `attempt_errors` | The error of each failed attempt, with its attempt number: the message and the traceback. A task that the runner tried again keeps the errors of the earlier attempts. |
 
 All three are fields of each task in
-`GET /v1/tenants/{tenant_id}/executions/{exec_id}/tasks`. In the task table
-of an execution, the web UI shows these fields:
+`GET /v1/tenants/{tenant_id}/executions/{exec_id}/tasks`, and the task table
+of the web UI shows them. Run-history retention deletes them together with
+the execution.
 
-- `last_error` in the cell of the task;
-- the details under **Details** in the same cell;
-- the errors of the earlier attempts under **Earlier attempts**.
-
-Run-history retention deletes them together with the execution.
-
-The traceback is the output of Python's `traceback.format_exception`: the
-frames, the exception, and the exceptions that caused it. Cloacina keeps a
-maximum of 16 KiB. For a longer traceback, it keeps the end. The first line
-then tells how many bytes it removed.
-
-```text
-Traceback (most recent call last):
-  File "/cache/etl/tasks.py", line 12, in inner
-    raise ValueError('bad row 7')
-ValueError: bad row 7
-
-The above exception was the direct cause of the following exception:
-
-Traceback (most recent call last):
-  File "/cache/etl/tasks.py", line 18, in load
-    raise RuntimeError('load failed') from e
-RuntimeError: load failed
-```
-
-Retry conditions (`TransientOnly`, error patterns) read the message only. A
-word in the traceback does not make a failure transient.
-
-`last_error` and `error_details` hold the failure of the attempt that failed
-the task. An attempt that failed before a retry leaves no error in these
-fields. Find it in `attempt_errors`, or in the process log by its `attempt`.
-
-A Rust task has no traceback. Its failure is the message of the error that
-it returns.
+The traceback is the output of Python's `traceback.format_exception`, at
+most 16 KiB. For a longer traceback, Cloacina keeps the end, and the first
+line tells how many bytes it removed. Retry conditions read the message only,
+not the traceback. A Rust task has no traceback.
 
 ## The end of the output of a task
 
 An agent runs each task in a worker process. It reads the stdout and stderr
-of the worker as one stream, and keeps the last 256 KiB of each attempt.
-The server stores this text with the result, one row for each attempt. It
-does this for an attempt that succeeded and for one that failed. A worker
-that the agent stops at the memory or time limit of the task leaves the
-text that it wrote before the stop.
+of the worker as one stream, and keeps the end of each attempt, whether it
+succeeded or failed. The server stores this text with the result. A worker
+that the agent stops at a limit leaves the text that it wrote before the
+stop.
 
 Read the output when the attempt has ended:
 
@@ -76,39 +42,24 @@ Read the output when the attempt has ended:
 | Web UI | **Output** in the task table of an execution: each attempt, with its number and size. |
 | `cloacinactl` | `cloacinactl execution output <execution id> <task id> [--attempt N]` |
 | HTTP | `GET /v1/tenants/{tenant_id}/executions/{exec_id}/tasks/{task_id}/output[?attempt=N]` |
-| Rust client | `Client::get_task_output(exec_id, task_id, attempt, tenant)` |
-| Python client | `client.get_task_output(exec_id, task_id, attempt=None, tenant=None)` |
-| TypeScript client | `client.getTaskOutput(execId, taskId, { attempt, tenant })` |
+| Clients | `get_task_output` (Rust, Python), `getTaskOutput` (TypeScript) |
 
-The task id is the `id` of the task in
-`GET /v1/tenants/{tenant_id}/executions/{exec_id}/tasks`. A key that can
-read the execution can read its output (the `read` role of the tenant).
+The task id is the `id` of the task in the task list. A `read` key of the
+tenant can read the output.
 
-The response has these fields for each attempt:
-
-- `attempt`: the attempt number;
-- `output`: the kept text;
-- `total_bytes`: the number of bytes that the attempt wrote in total;
-- `cut`: `true` when Cloacina removed the start;
-- `recorded_at`: the time of the record.
-
-A task with no stored output gives an empty list.
-
-Cloacina cuts longer output at its start, and keeps the end. Output never
+For each attempt, the response has `attempt`, `output`, `total_bytes`,
+`cut` (`true` when Cloacina removed the start) and `recorded_at`. Cloacina
+cuts longer output at its start, and keeps the end. Output never
 causes a task to fail. Cloacina replaces bytes that are not UTF-8 with
 U+FFFD.
 
-| Setting | Env var | Default | Purpose |
-|---------|---------|---------|---------|
-| `cloacina-server --task-output-max-bytes` | `CLOACINA_TASK_OUTPUT_MAX_BYTES` | `262144` (256 KiB) | Bytes kept for each attempt. The server sends it to the agent with each task, and cuts again to it. `0` keeps none. |
-| `cloacina-server --task-output-retention-days` | `CLOACINA_TASK_OUTPUT_RETENTION_DAYS` | `30` | Days that the server keeps a stored output. After that, the retention task deletes it, also when run-history retention is off. `0` keeps it for ever. |
-| `cloacina-agent --task-output-masking` | `CLOACINA_AGENT_TASK_OUTPUT_MASKING` | `true` | Replace the exact values of the secrets of the task with `***`. |
-
-`cloacinactl server start` takes the two server settings as flags, as env
-vars, and as the `[server]` keys `task_output_max_bytes` and
-`task_output_retention_days`. In the Helm chart `cloacina-server`, they are
-`taskOutput.maxBytes` and `retention.taskOutputDays`. Run-history retention
-deletes the output of an execution together with the execution.
+`--task-output-max-bytes` of the server sets the bytes kept for each attempt
+(default 256 KiB, `0` keeps none). The server deletes a stored output after
+`--task-output-retention-days` (default 30), also when run-history retention
+is off. The agent replaces the exact values of the
+secrets of the task with `***` (`--task-output-masking`, default `true`).
+See the [server flags](../../../reference/server-flags/#cloacina-server--task-output-max-bytes)
+and the [agent flags](../../../reference/agent-flags/#cloacina-agent--task-output-masking).
 
 ### What masking covers
 
@@ -146,13 +97,11 @@ log still has the lines.
 
 | Task runs in | Output goes to |
 |--------------|----------------|
-| An agent (`cloacina-agent`), in a worker process | The log of the agent (stdout: the pod or container log), one line for each line of output, with the ids of the task. The server stores the end with the result (above). |
+| An agent, in a worker process | The log of the agent (the pod or container log), one line for each line of output, with the ids of the task. |
 | An agent, `inline = true` | The stdout and stderr of the agent, as the task wrote them. |
-| The in-process executor of the server | The stderr of the server. Log lines also go to the JSON log file under `--home`. |
+| The in-process executor of the server | The stderr of the server, and the JSON log file under `--home`. |
 | The embedded runner, `cloacinactl daemon` | The stdout of the host program and its logger. |
 
-An agent runs the tasks of one tenant. The in-process executor of the server
-runs the tasks of all tenants in one process.
 
 ## Ids on log lines
 
@@ -168,116 +117,63 @@ ids of that attempt. They are the fields of a span named `task`:
 | `attempt` | The attempt number, from 1. |
 | `dispatch_id` | The id of this dispatch to an agent. Agent only. |
 
-In the text format, the fields come before the message:
-
-```text
-2026-11-26T10:15:02.118Z  WARN task{tenant=acme workflow=etl execution_id=6f1c2b1e-58a0-4d0e-9a53-0c8a2f1f4a10 task=acme::etl_pkg::etl::load attempt=2 dispatch_id=0d9c7a52-4f43-41f0-8a39-5b0a3f6f7f11}: cloacina::registry: ...
-```
-
-In the JSON format, they are under `span`:
-
-```json
-{"timestamp":"2026-11-26T10:15:02.118Z","level":"WARN","fields":{"message":"..."},"target":"cloacina::registry","span":{"attempt":2,"dispatch_id":"0d9c7a52-4f43-41f0-8a39-5b0a3f6f7f11","execution_id":"6f1c2b1e-58a0-4d0e-9a53-0c8a2f1f4a10","name":"task","task":"acme::etl_pkg::etl::load","tenant":"acme","workflow":"etl"},"spans":[...]}
-```
-
-The ids are on a line at all log levels: `RUST_LOG=warn` keeps them on the
-lines that it lets through.
+In the text format, the fields come before the message
+(`task{tenant=acme workflow=etl execution_id=… attempt=2 …}: …`). In the JSON
+format, they are under `span`. The ids are on a line at all log levels.
 
 ### Which lines have the ids
 
-- Lines that the agent, the server or the engine write with their logger
-  while the task call runs. This includes the Rust side of a Python task.
-- Lines of an embedded Rust task (compiled into the host program) that uses
-  the `tracing` macros.
-- Lines of a packaged Rust task that uses the `tracing` macros or the `log`
-  crate. The process that runs the task writes them with its own logger: the
-  agent or its worker process, the server, or the embedded runner. Each line
-  keeps its level and target, and the filter of the process applies to it:
+The ids are on each line that the agent, the server or the engine write with
+their logger while the task runs. They are also on these lines:
+
+- the `tracing` and `log` lines of a Rust task, and of a native constructor
+  provider, that run in the call of the task. The process filter applies:
   `RUST_LOG=info` drops a `debug!` of the task.
-- Lines of a packaged Rust poll trigger that an agent polls, with the
-  `tracing` macros or the `log` crate. This applies in the agent process
-  and in its worker process. These lines have the ids of the poll: the
-  fields `tenant`, `package`, `trigger` and `poll_id` of a span named
-  `poll`. The agent writes each line of a worker process at info, with the
-  target `worker_output` and the `pid` of the worker.
-- Lines of a native constructor provider (`runtime = "native"`) that uses the
-  `tracing` macros or the `log` crate, from a task, trigger, accumulator or
-  reactor member. The process that loaded the provider writes them, in the
-  span of the call.
-- Each line that a task writes on stdout or stderr in a worker process of an agent. This includes
-  `print`, the Python `logging` module, `println!` / `eprintln!`,
-  and native libraries. The agent writes each line to its log at info, with
-  the target `task_output`, in the span of the task.
+- each line that a task writes on stdout or stderr in a worker process of an
+  agent (`print`, Python `logging`, `println!`, native libraries). The
+  agent writes it at info, with the target `task_output`.
+- the lines of a Rust poll trigger that an agent polls. They have the ids of
+  the poll: `tenant`, `package`, `trigger` and `poll_id` of a span named
+  `poll`.
 
 These lines do not have the ids:
 
-- `print` in a Python task, and `println!` / `eprintln!` in a Rust task,
-  outside a worker process of an agent. Examples are `inline = true`, the
-  in-process executor of the server, and the embedded runner. The lines go
-  to the stdout or stderr of the process, as the task wrote them.
-- The Python `logging` module outside a worker process of an agent. Its
-  handlers write on their own, to stderr unless the task sets them up.
-- Lines that a worker process writes while no task runs on it (its start, a
-  graph traversal, a poll). The agent writes them with the target
-  `worker_output` and the `pid` of the worker.
-- `tracing` and `log` lines of a packaged Rust task that come from a thread
-  or a tokio task that the task starts itself. The process writes them with
-  no ids.
-- `tracing` and `log` lines of a package built against
-  `cloacina-workflow-plugin` 0.12 or earlier. The process does not write
-  them, and the package runs as before. To get them, build and publish the
-  package again.
-- `tracing` and `log` lines from the `source` iterator of a stream
-  accumulator (`mode = stream`) of a native provider. The process writes
-  them with no ids, because the iterator runs on its own thread.
-- `tracing` and `log` lines of a native provider built against
-  `cloacina-constructor-contract` 0.12 or earlier, and of a wasm provider.
-  The process does not write them, and the provider runs as before.
+- stdout, stderr and Python `logging` outside a worker process of an agent
+  (`inline = true`, the in-process executor, the embedded runner);
+- lines that a worker process writes while no task runs on it (target
+  `worker_output`, with the `pid` of the worker);
+- lines from a thread that the task starts itself, and from the `source`
+  iterator of a stream accumulator of a native provider.
 
-To find the output of a task that has no ids, use the labelled lines:
+A package built against `cloacina-workflow-plugin` 0.12 or earlier writes no
+`tracing` and `log` lines. A native provider built against
+`cloacina-constructor-contract` 0.12 or earlier, and a wasm provider, write
+none. To get them, build and
+publish the package again.
 
-1. Get the time range of the attempt from the labelled lines.
-2. Read the log of the same pod in that time range.
-
-With `--max-concurrency 1`, an agent runs one task at a time, so the range
-holds one task.
+To find the output of a task that has no ids, get the time range of the
+attempt from the labelled lines. Then read the log of the same pod in that
+range. With `--max-concurrency 1`, the range holds one task.
 
 ## JSON log lines
 
-A log stack reads JSON lines without a parse rule.
+A log stack reads JSON lines without a parse rule. Set `--log-format json` on
+`cloacina-agent` (`CLOACINA_AGENT_LOG_FORMAT`) and on `cloacina-server`
+(`CLOACINA_LOG_FORMAT`). The default is `text`. The log file of the server
+under `--home` is JSON in both formats. In the Helm charts, set `logFormat:
+json` in `cloacina-agent`, and `server.logFormat: json` in
+`cloacina-server`. The text lines of the agent have ANSI colour codes only
+when its stdout is a terminal and `NO_COLOR` has no value.
 
-| Process | Flag | Env var | Default |
-|---------|------|---------|---------|
-| `cloacina-agent` | `--log-format <text\|json>` | `CLOACINA_AGENT_LOG_FORMAT` | `text` |
-| `cloacina-server` | `--log-format <text\|json>` | `CLOACINA_LOG_FORMAT` | `text` |
-
-The agent writes its log to stdout. The flag of the server sets the format
-of stderr. The log file of the server under `--home` is JSON in both
-formats.
-
-The text lines of the agent have ANSI colour codes only in this case:
-its stdout is a terminal, and `NO_COLOR` has no value. A pod log
-or a file gets plain text. The same rule applies to the worker processes of
-the agent. Their stdout is the pipe that the agent reads, so their lines
-come to the log of the agent with no colour codes.
-
-In the Helm charts: `logFormat: json` in `cloacina-agent`, and
-`server.logFormat: json` in `cloacina-server`.
-
-The agents that the fleet actuator of the server starts get their format
-from the server:
-
-- Set `CLOACINA_AGENT_LOG_FORMAT=json` in the environment of the server
-  (`fleet.agentLogFormat: json` in the `cloacina-server` chart). The
-  actuator then sets the same variable on each agent that it starts.
-- It is one value for all tenants and pools. The default is `text`.
-- A value that is not `text` or `json` stops the server at start.
-- On Kubernetes, a change restarts the agent pods on the next reconcile.
-- With the Docker actuator, a running agent container keeps its format. A
-  container that starts after the change gets the new format.
+The agents that the fleet actuator starts get their format from the server.
+Set `CLOACINA_AGENT_LOG_FORMAT=json` in the environment of the server (chart:
+`fleet.agentLogFormat: json`). It is one value for all tenants and pools. A
+value that is not `text` or `json` stops the server at start. On Kubernetes,
+a change restarts the agent pods. With Docker, a running container keeps its
+format.
 
 `cloacinactl daemon` and the embedded runner use the logger of the host
-program. Set a JSON format there.
+program.
 
 ## A log link on the task view
 
@@ -289,10 +185,6 @@ execution. With no template, there is no `log_url` and no link.
 cloacina-server \
   --task-log-url-template 'https://logs.example.com/search?tenant={tenant}&run={execution_id}&task={task}&attempt={attempt}'
 ```
-
-| Flag | Env var | Default | Purpose |
-|------|---------|---------|---------|
-| `--task-log-url-template <URL>` | `CLOACINA_TASK_LOG_URL_TEMPLATE` | — | URL of the logs of a task, with placeholders. Not set, or empty: no link. |
 
 | Placeholder | Value |
 |-------------|----------------|
@@ -306,8 +198,7 @@ finds the lines. The server percent-encodes each value. It keeps all other
 text in braces as it is. The template must start with `http://` or
 `https://`. With a different scheme, the server does not start.
 
-`cloacinactl server start` takes the same flag and env var, and gives them
-to the server. In the Helm chart `cloacina-server`, the value is
+The variable is `CLOACINA_TASK_LOG_URL_TEMPLATE`, and the Helm value is
 `server.taskLogUrlTemplate`.
 
 The link opens your log stack. It works for a person who can sign in there.
@@ -315,21 +206,10 @@ The server does not get logs and does not check the URL.
 
 ### Example: Grafana with Loki
 
-The JSON lines of the agents are in Loki under the label
-`app="cloacina-agent"`. This query finds the lines of one attempt:
-
-```text
-{app="cloacina-agent"} | json | span_execution_id="<execution id>" | span_attempt="<attempt>"
-```
-
-To make the template:
-
-1. In Grafana Explore, make the query for a known execution.
-2. Copy the URL from the browser.
-3. Put `{execution_id}` and `{attempt}` in place of the execution id and the
-   attempt.
-
-That URL is the template.
+Make the query for a known execution in Grafana Explore, for example
+`{app="cloacina-agent"} | json | span_execution_id="<execution id>" | span_attempt="<attempt>"`.
+Copy the URL from the browser, and put `{execution_id}` and `{attempt}` in
+place of the values. That URL is the template.
 
 ## See also
 

@@ -78,12 +78,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | TriggerDetailResponse]:
-    """GET /tenants/:tenant_id/triggers/:name — trigger details + recent executions.
+    """Read a schedule
 
-     CLOACI-T-0579: routed through the tenant-scoped `Database`. A request
-    for tenant B with a trigger id that belongs to tenant A naturally
-    404s — the row simply doesn't exist in tenant B's schema. No
-    info-disclosure via "not in your tenant" error code. Closes SEC-02.
+     The schedule and its recent executions.
 
     Args:
         tenant_id (str):
@@ -115,12 +112,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | TriggerDetailResponse | None:
-    """GET /tenants/:tenant_id/triggers/:name — trigger details + recent executions.
+    """Read a schedule
 
-     CLOACI-T-0579: routed through the tenant-scoped `Database`. A request
-    for tenant B with a trigger id that belongs to tenant A naturally
-    404s — the row simply doesn't exist in tenant B's schema. No
-    info-disclosure via "not in your tenant" error code. Closes SEC-02.
+     The schedule and its recent executions.
 
     Args:
         tenant_id (str):
@@ -147,12 +141,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | TriggerDetailResponse]:
-    """GET /tenants/:tenant_id/triggers/:name — trigger details + recent executions.
+    """Read a schedule
 
-     CLOACI-T-0579: routed through the tenant-scoped `Database`. A request
-    for tenant B with a trigger id that belongs to tenant A naturally
-    404s — the row simply doesn't exist in tenant B's schema. No
-    info-disclosure via "not in your tenant" error code. Closes SEC-02.
+     The schedule and its recent executions.
 
     Args:
         tenant_id (str):
@@ -182,12 +173,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | TriggerDetailResponse | None:
-    """GET /tenants/:tenant_id/triggers/:name — trigger details + recent executions.
+    """Read a schedule
 
-     CLOACI-T-0579: routed through the tenant-scoped `Database`. A request
-    for tenant B with a trigger id that belongs to tenant A naturally
-    404s — the row simply doesn't exist in tenant B's schema. No
-    info-disclosure via "not in your tenant" error code. Closes SEC-02.
+     The schedule and its recent executions.
 
     Args:
         tenant_id (str):

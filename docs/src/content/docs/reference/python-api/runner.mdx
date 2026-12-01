@@ -7,8 +7,6 @@ reviewer: "automation"
 review_date: "2025-01-07"
 ---
 
-import { Tabs, TabItem } from '@astrojs/starlight/components';
-
 The `DefaultRunner` class runs Cloaca workflows. It manages the database
 connections, the task scheduling and the executions. It also gives cron
 schedules, trigger management and reactor subscriptions.
@@ -18,433 +16,125 @@ schedules, trigger management and reactor subscriptions.
 pip-installed `cloaca` wheel. A packaged `.cloacina` workflow cannot use them,
 because there the server or the agent is the runner. The runner runs its async
 runtime on its own operating system thread. Each method releases the Global
-Interpreter Lock (GIL) while it waits. At interpreter exit, an `atexit` hook
-stops all runners and joins their threads, also the runners that you did not
-shut down.
+Interpreter Lock (GIL) while it waits, so many threads can share one runner.
+At interpreter exit, an `atexit` hook stops all runners and joins their
+threads, also the runners that you did not shut down.
 :::
 
 ## Constructors
 
-### `DefaultRunner(database_url)`
-
-Make a runner with the default configuration.
-
-**Parameters:**
-- `database_url` (str): The database connection string
-
-**Raises:** `RuntimeError` if the runner cannot start (for example, a bad database URL)
-
-**Example:**
-```python
-import cloaca
-
-# SQLite
-runner = cloaca.DefaultRunner("sqlite://app.db")
-
-# PostgreSQL
-runner = cloaca.DefaultRunner("postgresql://user:pass@localhost:5432/dbname")
-```
-
-### `DefaultRunner.with_config(database_url, config)`
-
-Make a runner with a custom configuration.
-
-**Parameters:**
-- `database_url` (str): The database connection string
-- `config` (DefaultRunnerConfig): The configuration object
-
-**Returns:** a `DefaultRunner`
-
-**Example:**
-```python
-import cloaca
-
-config = cloaca.DefaultRunnerConfig()
-config.max_concurrent_tasks = 8
-config.task_timeout_seconds = 600
-
-runner = cloaca.DefaultRunner.with_config(
-    "postgresql://user:pass@localhost:5432/dbname",
-    config
-)
-```
-
-### `DefaultRunner.with_schema(database_url, schema)`
-
-Make a runner that keeps its data in one PostgreSQL schema. Use this to keep
-the data of each tenant apart.
-
-**Parameters:**
-- `database_url` (str): The PostgreSQL connection string
-- `schema` (str): The schema name for the tenant
-
-**Returns:** a `DefaultRunner`
-
-**Raises:** `ValueError` if the URL is not a PostgreSQL URL or the schema name is not valid
-
-**Example:**
-```python
-import cloaca
-
-tenant_runner = cloaca.DefaultRunner.with_schema(
-    "postgresql://user:pass@localhost:5432/dbname",
-    "tenant_acme"
-)
-```
+| Constructor | Notes |
+|-------------|-------|
+| `DefaultRunner(database_url)` | The default configuration. Raises `RuntimeError` if the runner cannot start (for example, a bad database URL). |
+| `DefaultRunner.with_config(database_url, config)` | `config` is a [`DefaultRunnerConfig`](../configuration/). |
+| `DefaultRunner.with_schema(database_url, schema)` | Keeps the data in one PostgreSQL schema, to keep the data of each tenant apart. Raises `ValueError` if the URL is not a PostgreSQL URL or the schema name is not valid. |
 
 **Schema name rules** (the binding checks them):
 - The name must not be empty.
 - The name can contain only letters, digits and underscores.
 - The database URL must start with `postgres://` or `postgresql://`. The binding refuses a SQLite URL.
 
-## Workflow Execution
+**Database URLs.** SQLite: `sqlite://app.db` (relative path),
+`sqlite:///path/to/database.db` (absolute path), or `sqlite://:memory:`. For
+`:memory:` the runner uses a temporary file for each runner, so that all pool
+connections share one database. The runner ignores query parameters in a
+`sqlite://` URL and sets WAL itself. PostgreSQL: `postgresql://user:pass@host:5432/db`, with
+query parameters such as `sslmode=require`.
+
+```python
+import cloaca
+
+with cloaca.DefaultRunner("sqlite://app.db") as runner:
+    result = runner.execute("my_workflow", cloaca.Context({"user_id": 123}))
+    if result.status == "Completed":
+        final_data = result.final_context.to_dict()
+    else:
+        print(f"Failed: {result.error_message}")
+```
+
+## Workflow execution
 
 ### `execute(workflow_name, context)`
 
-Run a workflow with the given context.
+Run a registered workflow with `context` (a `Context`) as its first context.
+Returns a [`WorkflowResult`](#workflowresult). Raises `ValueError` if no
+workflow has that name, or if the engine refuses the execution.
 
-**Parameters:**
-- `workflow_name` (str): The name of a registered workflow
-- `context` (Context): The first context of the workflow
+## WorkflowResult
 
-**Returns:** a [WorkflowResult](../pipeline-result/)
+`execute()` returns a `WorkflowResult`: the outcome of one execution. The
+`cloaca` package has no `PipelineResult` class. You can only read the
+properties:
 
-**Raises:** `ValueError` if no workflow has that name, or if the engine refuses the execution
+| Property | Type | Meaning |
+|----------|------|---------|
+| `status` | `str` | The last status of the execution |
+| `start_time` | `str` | The start of the execution, as an RFC 3339 timestamp string |
+| `end_time` | `str` or `None` | The end of the execution, as an RFC 3339 timestamp string; `None` if the engine did not record it |
+| `final_context` | `Context` | The context at the end of the execution |
+| `error_message` | `str` or `None` | The failure message if the workflow did not complete; `None` on success |
 
-**Example:**
-```python
-import cloaca
+The timestamps are strings, not `datetime` objects: parse them with
+`datetime.fromisoformat()`. The class has no `duration`, `workflow_name` or
+`execution_id` property. `repr(result)` gives
+`WorkflowResult(status=<status>, error=<message or None>)`.
 
-runner = cloaca.DefaultRunner("sqlite://app.db")
+`status` is the name of a value of the engine's `WorkflowStatus` enum:
+`"Completed"` (all tasks completed), `"Failed"`, `"Pending"`, `"Running"`,
+`"Cancelled"` or `"Paused"`.
 
-context = cloaca.Context({"user_id": 123})
-result = runner.execute("my_workflow", context)
+The result does not tell which task failed or why. The execution records in
+the database hold that data. After a failure, `final_context` still holds the
+values that the tasks wrote before the failure.
 
-if result.status == "Completed":
-    print("Success!")
-    final_data = result.final_context.to_dict()
-else:
-    print(f"Failed: {result.error_message}")
-```
+## Cron scheduling
 
-## Cron Scheduling
-
-The engine's `CronEvaluator` (`crates/cloacina-workflow/src/cron_evaluator.rs`)
-checks each cron expression. It accepts the standard **5 fields**
-(`minute hour day month weekday`) and an optional seconds field at the start.
+The engine's `CronEvaluator` checks each cron expression. It accepts the
+standard **5 fields** (`minute hour day month weekday`) and an optional
+seconds field at the start. No `CronSchedule` class exists: the read methods
+return plain dicts.
 
 ### `register_cron_workflow(workflow_name, cron_expression, timezone, catchup_policy=None, max_active_runs=None)`
 
-Register a workflow on a cron schedule.
+Register a workflow on a cron schedule. Returns the schedule ID (a UUID
+string).
 
-**Parameters:**
-- `workflow_name` (str): The name of the workflow to schedule
-- `cron_expression` (str): The cron expression (for example, `"0 2 * * *"`)
-- `timezone` (str): The timezone name (for example, `"UTC"` or `"America/New_York"`)
+- `timezone` (str): a timezone name, for example `"UTC"` or `"America/New_York"`.
 - `catchup_policy` (str, optional): `"skip"` (the default) or `"run_all"`. With `"run_all"`, the schedule runs each fire time that it missed while no scheduler ran, the oldest first. Another value raises `ValueError`.
 - `max_active_runs` (int, optional): The maximum number of runs of the schedule that can be active at the same time, 1 or more. At the limit, the scheduler starts no new run and keeps the schedule due. If you do not give it, a `"run_all"` schedule runs one fire time at a time, and a `"skip"` schedule has no limit. `0` raises `ValueError`.
-
-**Returns:** str, the schedule ID (a UUID)
-
-**Example:**
-```python
-import cloaca
-
-runner = cloaca.DefaultRunner("postgresql://user:pass@localhost/db")
-
-# Every day at 2 AM UTC
-schedule_id = runner.register_cron_workflow(
-    "daily_report",
-    "0 2 * * *",
-    "UTC"
-)
-
-print(f"Scheduled with ID: {schedule_id}")
-```
-
-**Cron expression format:**
-```
-┌───────────── minute (0 - 59)
-│ ┌───────────── hour (0 - 23)
-│ │ ┌───────────── day of month (1 - 31)
-│ │ │ ┌───────────── month (1 - 12)
-│ │ │ │ ┌───────────── day of week (0 - 6, Sunday = 0)
-│ │ │ │ │
-* * * * *
-```
-
-**Examples:**
-- `"0 0 * * *"`: every day at midnight
-- `"0 2 * * 1"`: every Monday at 2 AM
-- `"*/15 * * * *"`: every 15 minutes
-- `"0 9-17 * * 1-5"`: every hour from 9 AM to 5 PM, Monday to Friday
 
 ### `register_workflow_instance(workflow_name, instance_name, cron_expression, timezone, params)`
 
 Register a **named cron instance with parameters**. `params` is a `Context`.
 Its values are the bound parameters of the instance. At each fire, the
-scheduler merges them into the context of the run as top-level keys.
+scheduler merges them into the context of the run as top-level keys. Returns
+the schedule ID (a UUID string).
 
-**Parameters:**
-- `workflow_name` (str): The name of the workflow to schedule
-- `instance_name` (str): The name of this schedule instance
-- `cron_expression` (str): The cron expression
-- `timezone` (str): The timezone name
-- `params` (Context): The bound parameters of this instance
+### Other cron methods
 
-**Returns:** str, the schedule ID (a UUID)
+| Method | Notes |
+|--------|-------|
+| `list_cron_schedules(enabled_only=None, limit=None, offset=None)` | The arguments are optional. `enabled_only=None` is `False`, `limit=None` gives 100, `offset=None` gives 0. Returns a list of dicts with the keys `id`, `workflow_name`, `cron_expression`, `timezone`, `enabled`, `catchup_policy`, `max_active_runs`, `next_run_at`, `last_run_at`, `created_at` and `updated_at`. |
+| `get_cron_schedule(schedule_id)` | One dict with the same keys. |
+| `update_cron_schedule(schedule_id, cron_expression, timezone)` | Change the expression and the timezone. |
+| `set_cron_schedule_enabled(schedule_id, enabled)` | Enable or disable the schedule. |
+| `delete_cron_schedule(schedule_id)` | Delete the schedule permanently. |
+| `get_cron_execution_history(schedule_id, limit=None, offset=None)` | `limit` and `offset` are optional, with the same defaults. Returns a list of dicts with the keys `id`, `schedule_id`, `scheduled_time`, `claimed_at`, `workflow_execution_id`, `created_at` and `updated_at`. |
+| `get_cron_execution_stats(since)` | `since` is an RFC 3339 timestamp with a timezone offset; another format raises `ValueError`. Returns a dict with the keys `total_executions`, `successful_executions`, `lost_executions` and `success_rate`. |
 
-**Example:**
-```python
-schedule_id = runner.register_workflow_instance(
-    "daily_report",
-    "daily_report_emea",
-    "0 6 * * *",
-    "Europe/Berlin",
-    cloaca.Context({"region": "emea"}),
-)
-```
-
-### `list_cron_schedules(enabled_only=None, limit=None, offset=None)`
-
-List the cron schedules.
-
-**Parameters:**
-- `enabled_only` (bool, optional): If `True`, only the enabled schedules. `None` is the same as `False`.
-- `limit` (int, optional): The maximum number of results. The default is 100.
-- `offset` (int, optional): The number of results to skip. The default is 0.
-
-**Returns:** a list of dicts. Each dict has the keys `id`, `workflow_name`,
-`cron_expression`, `timezone`, `enabled`, `catchup_policy`,
-`max_active_runs`, `next_run_at`, `last_run_at`, `created_at` and
-`updated_at`.
-
-**Example:**
-```python
-# All schedules
-schedules = runner.list_cron_schedules()
-
-# Only the enabled schedules
-enabled_schedules = runner.list_cron_schedules(enabled_only=True)
-
-# One page of results
-first_page = runner.list_cron_schedules(limit=10, offset=0)
-
-for schedule in schedules:
-    print(f"Schedule: {schedule['workflow_name']} - {schedule['cron_expression']}")
-```
-
-### `get_cron_schedule(schedule_id)`
-
-Get one cron schedule.
-
-**Parameters:**
-- `schedule_id` (str): The schedule UUID
-
-**Returns:** a dict with the same keys as `list_cron_schedules`
-
-**Example:**
-```python
-schedule = runner.get_cron_schedule(schedule_id)
-
-print(f"Workflow: {schedule['workflow_name']}")
-print(f"Expression: {schedule['cron_expression']}")
-print(f"Next run: {schedule['next_run_at']}")
-print(f"Enabled: {schedule['enabled']}")
-```
-
-### `update_cron_schedule(schedule_id, cron_expression, timezone)`
-
-Change the expression and the timezone of a cron schedule.
-
-**Parameters:**
-- `schedule_id` (str): The schedule UUID
-- `cron_expression` (str): The new cron expression
-- `timezone` (str): The new timezone
-
-**Example:**
-```python
-# Run at 3 AM, not at 2 AM
-runner.update_cron_schedule(
-    schedule_id,
-    "0 3 * * *",
-    "UTC"
-)
-```
-
-### `set_cron_schedule_enabled(schedule_id, enabled)`
-
-Enable or disable a cron schedule.
-
-**Parameters:**
-- `schedule_id` (str): The schedule UUID
-- `enabled` (bool): `True` to enable the schedule, `False` to disable it
-
-**Example:**
-```python
-# Disable the schedule
-runner.set_cron_schedule_enabled(schedule_id, False)
-
-# Enable the schedule again
-runner.set_cron_schedule_enabled(schedule_id, True)
-```
-
-### `delete_cron_schedule(schedule_id)`
-
-Delete a cron schedule permanently.
-
-**Parameters:**
-- `schedule_id` (str): The schedule UUID
-
-**Example:**
-```python
-runner.delete_cron_schedule(schedule_id)
-```
-
-### `get_cron_execution_history(schedule_id, limit=None, offset=None)`
-
-Get the execution history of a cron schedule.
-
-**Parameters:**
-- `schedule_id` (str): The schedule UUID
-- `limit` (int, optional): The maximum number of results. The default is 100.
-- `offset` (int, optional): The number of results to skip. The default is 0.
-
-**Returns:** a list of execution records. Each dict has the keys `id`,
-`schedule_id`, `scheduled_time`, `claimed_at`, `workflow_execution_id`,
-`created_at` and `updated_at`.
-
-**Example:**
-```python
-history = runner.get_cron_execution_history(schedule_id, limit=20)
-
-for execution in history:
-    print(f"Scheduled: {execution['scheduled_time']}")
-    print(f"Claimed: {execution['claimed_at']}")
-    print(f"Workflow execution: {execution['workflow_execution_id']}")
-```
-
-### `get_cron_execution_stats(since)`
-
-Get the execution statistics of the cron schedules from a given time.
-
-**Parameters:**
-- `since` (str): An RFC 3339 timestamp with a timezone offset. Another format raises `ValueError`.
-
-**Returns:** a dict with the keys `total_executions`, `successful_executions`,
-`lost_executions` and `success_rate`
-
-**Example:**
-```python
-from datetime import datetime, timedelta, timezone
-
-# The statistics of the last 24 hours
-since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
-stats = runner.get_cron_execution_stats(since)
-
-print(f"Total executions: {stats['total_executions']}")
-print(f"Successful: {stats['successful_executions']}")
-print(f"Success rate: {stats['success_rate']:.2%}")
-```
-
-## Trigger Management
+## Trigger management
 
 A trigger polls a custom condition and fires a workflow when the condition is
 true. To define a trigger, see [Trigger Decorator](../trigger/).
 
-### `list_trigger_schedules(enabled_only=None, limit=None, offset=None)`
+| Method | Notes |
+|--------|-------|
+| `list_trigger_schedules(enabled_only=None, limit=None, offset=None)` | `limit` defaults to 100 and `offset` to 0, newest first, also with `enabled_only=True` (which lists an enabled trigger that is paused too). Returns a list of dicts with the keys of `get_trigger_schedule`. |
+| `get_trigger_schedule(trigger_name)` | A dict with the keys `id`, `trigger_name`, `workflow_name`, `poll_interval_ms`, `allow_concurrent`, `enabled`, `last_poll_at`, `created_at` and `updated_at`, or `None` if no trigger has that name. |
+| `set_trigger_enabled(trigger_name, enabled)` | Enable or disable the trigger. |
+| `get_trigger_execution_history(trigger_name, limit=None, offset=None)` | `limit` defaults to 100 and `offset` to 0. Returns a list of dicts with the keys `id`, `schedule_id`, `context_hash`, `workflow_execution_id`, `started_at`, `completed_at` and `created_at`, or an empty list if no trigger has that name. |
 
-List the registered trigger schedules.
-
-**Parameters:**
-- `enabled_only` (bool, optional): If `True`, only the enabled triggers.
-- `limit` (int, optional): The maximum number of results. The default is 100.
-- `offset` (int, optional): The number of results to skip. The default is 0.
-
-**Returns:** a list of dicts with the same keys as `get_trigger_schedule`
-
-**Example:**
-```python
-# All triggers
-triggers = runner.list_trigger_schedules()
-
-# Only the enabled triggers
-enabled_triggers = runner.list_trigger_schedules(enabled_only=True)
-
-# One page of results
-first_page = runner.list_trigger_schedules(limit=10, offset=0)
-
-for trigger in triggers:
-    print(f"Trigger: {trigger['trigger_name']} -> {trigger['workflow_name']}")
-    print(f"  Poll interval: {trigger['poll_interval_ms']}ms")
-    print(f"  Enabled: {trigger['enabled']}")
-```
-
-### `get_trigger_schedule(trigger_name)`
-
-Get one trigger schedule.
-
-**Parameters:**
-- `trigger_name` (str): The name of the trigger
-
-**Returns:** a dict with the keys `id`, `trigger_name`, `workflow_name`,
-`poll_interval_ms`, `allow_concurrent`, `enabled`, `last_poll_at`,
-`created_at` and `updated_at`, or `None` if no trigger has that name
-
-**Example:**
-```python
-schedule = runner.get_trigger_schedule("file_watcher")
-
-print(f"Trigger: {schedule['trigger_name']}")
-print(f"Workflow: {schedule['workflow_name']}")
-print(f"Poll interval: {schedule['poll_interval_ms']}ms")
-print(f"Allow concurrent: {schedule['allow_concurrent']}")
-print(f"Enabled: {schedule['enabled']}")
-print(f"Last poll: {schedule['last_poll_at']}")
-```
-
-### `set_trigger_enabled(trigger_name, enabled)`
-
-Enable or disable a trigger.
-
-**Parameters:**
-- `trigger_name` (str): The name of the trigger
-- `enabled` (bool): `True` to enable the trigger, `False` to disable it
-
-**Example:**
-```python
-# Disable the trigger during maintenance
-runner.set_trigger_enabled("file_watcher", False)
-
-# Enable the trigger again
-runner.set_trigger_enabled("file_watcher", True)
-```
-
-### `get_trigger_execution_history(trigger_name, limit=None, offset=None)`
-
-Get the execution history of a trigger.
-
-**Parameters:**
-- `trigger_name` (str): The name of the trigger
-- `limit` (int, optional): The maximum number of results. The default is 100.
-- `offset` (int, optional): The number of results to skip. The default is 0.
-
-**Returns:** a list of execution records, or an empty list if no trigger has
-that name. Each dict has the keys `id`, `schedule_id`, `context_hash`,
-`workflow_execution_id`, `started_at`, `completed_at` and `created_at`.
-
-**Example:**
-```python
-history = runner.get_trigger_execution_history("file_watcher", limit=20)
-
-for execution in history:
-    print(f"Started: {execution['started_at']}")
-    print(f"Completed: {execution['completed_at']}")
-    print(f"Context hash: {execution['context_hash']}")
-    print(f"Workflow execution: {execution['workflow_execution_id']}")
-```
-
-## Reactor Subscriptions
+## Reactor subscriptions
 
 A workflow can subscribe to a [reactor](../computation-graphs/). Then each
 firing of the reactor starts an execution of the workflow. A Common
@@ -453,309 +143,41 @@ firings.
 
 ### `subscribe_workflow_to_reactor(reactor, workflow, tenant=None, *, when=None)`
 
-Subscribe a workflow to the firings of a reactor. A second call with the same
-`reactor`, `workflow` and `tenant` updates the subscription. The `when` of
-the second call replaces the first one.
+Subscribe a workflow to the firings of a reactor. Returns the subscription
+ID. The default `tenant` is `"public"`. A second call with the same
+`reactor`, `workflow` and `tenant` updates the subscription, and its `when`
+replaces the first one.
 
-**Parameters:**
-- `reactor` (str): The reactor name
-- `workflow` (str): The name of the workflow to run on each firing
-- `tenant` (str, optional): The tenant ID. The default is `"public"`.
-- `when` (str, optional, keyword-only): A CEL filter on the firing. The runner starts the workflow only when the filter is true. The filter can use `payload` (a dict, keyed by boundary source name), `reactor` and `tenant`.
+`when` (keyword-only) is a CEL filter on the firing. The runner starts the
+workflow only when the filter is true. The filter can use `payload` (a dict,
+keyed by boundary source name), `reactor` and `tenant`. If `when` is not
+valid CEL, the method raises `ValueError` and writes no subscription.
 
-**Returns:** str, the subscription ID
-
-**Raises:** `ValueError` if `when` is not valid CEL. Then the runner writes no subscription.
-
-**Example:**
 ```python
-# Run on each firing of the reactor
-runner.subscribe_workflow_to_reactor("pricing", "alert")
-
-# Run only when the quote source of the boundary has a price above 100
 runner.subscribe_workflow_to_reactor(
     "pricing", "alert",
     when="payload.quote.price > 100 && payload.quote.region == 'us-east'",
 )
 ```
 
-### `unsubscribe_workflow_from_reactor(reactor, workflow, tenant=None)`
+| Method | Notes |
+|--------|-------|
+| `unsubscribe_workflow_from_reactor(reactor, workflow, tenant=None)` | Returns `True` if the runner deleted a subscription, `False` if no subscription matched. |
+| `list_reactor_subscriptions(tenant=None)` | The enabled subscriptions of a tenant. Each dict has the keys `id`, `reactor_name`, `workflow_name`, `tenant_id`, `enabled`, `last_seen_fired_at`, `created_at`, `updated_at` and `predicate_expression`, and the predicate health keys `predicate_degraded`, `predicate_error_count`, `last_predicate_error`, `last_predicate_error_at` and `predicate_error_firing_id`. |
 
-Remove a subscription. The default `tenant` is `"public"`.
+The default `tenant` of both methods is `"public"`.
 
-**Returns:** bool, `True` if the runner deleted a subscription, `False` if no subscription matched
+## Lifecycle
 
-### `list_reactor_subscriptions(tenant=None)`
+`shutdown()` stops the runner and releases its resources. It raises
+`ValueError` if the shutdown fails.
 
-List the enabled reactor subscriptions of a tenant. The default `tenant` is
-`"public"`.
+`DefaultRunner` is a context manager. At the end of the `with` block, the
+runner calls `shutdown()`. It does not suppress an exception from the block.
 
-**Returns:** a list of dicts. Each dict has the keys `id`, `reactor_name`,
-`workflow_name`, `tenant_id`, `enabled`, `last_seen_fired_at`, `created_at`,
-`updated_at` and `predicate_expression`. Each dict also has the predicate
-health keys `predicate_degraded`, `predicate_error_count`,
-`last_predicate_error`, `last_predicate_error_at` and
-`predicate_error_firing_id`.
-
-## Lifecycle Management
-
-### `shutdown()`
-
-Stop the runner and release its resources.
-
-**Raises:** `ValueError` if the shutdown fails
-
-**Example:**
-```python
-runner = cloaca.DefaultRunner("sqlite://app.db")
-
-try:
-    result = runner.execute("workflow", context)
-finally:
-    runner.shutdown()
-```
-
-## Context Manager Support
-
-`DefaultRunner` supports the Python context manager protocol. At the end of
-the `with` block, the runner calls `shutdown()`. The runner does not suppress
-an exception from the block.
-
-### `with DefaultRunner(...) as runner:`
-
-**Example:**
-```python
-import cloaca
-
-with cloaca.DefaultRunner("sqlite://app.db") as runner:
-    context = cloaca.Context({"key": "value"})
-    result = runner.execute("my_workflow", context)
-
-    if result.status == "Completed":
-        print("Success!")
-# The runner calls shutdown() here.
-```
-
-## Configuration
-
-For all the configuration options, see [DefaultRunnerConfig](../configuration/).
-
-**Important configuration options:**
-- `max_concurrent_tasks`: the number of tasks that can run at the same time
-- `task_timeout_seconds`: the maximum time that a task can run
-- `db_pool_size`: the size of the database connection pool
-- `enable_recovery`: whether the runner recovers orphaned workflows
-- `enable_cron_scheduling`: whether the runner runs cron schedules
-
-## Database URLs
-
-### SQLite
-```python
-# Relative path
-"sqlite://app.db"
-
-# Absolute path
-"sqlite:///path/to/database.db"
-
-# In-memory database (for tests). The runner uses a temporary file for each
-# runner, so that all pool connections share one database.
-"sqlite://:memory:"
-```
-
-The runner ignores query parameters in a `sqlite://` URL.
-
-### PostgreSQL
-```python
-# Basic connection
-"postgresql://username:password@localhost:5432/database"
-
-# With SSL
-"postgresql://user:pass@host:5432/db?sslmode=require"
-
-# With an application name
-"postgresql://user:pass@host:5432/db?application_name=my_app"
-```
-
-## Multi-Tenancy
-
-`DefaultRunner` can keep the data of each tenant in its own PostgreSQL schema:
-
-```python
-# Each tenant has its own schema
-tenant_a = cloaca.DefaultRunner.with_schema(database_url, "tenant_a")
-tenant_b = cloaca.DefaultRunner.with_schema(database_url, "tenant_b")
-
-context_a = cloaca.Context({"tenant": "a"})
-context_b = cloaca.Context({"tenant": "b"})
-
-# Each runner reads and writes only its own schema
-result_a = tenant_a.execute("workflow", context_a)
-result_b = tenant_b.execute("workflow", context_b)
-```
-
-## Error Handling
-
-A runner that cannot start raises `RuntimeError`. An operation that the
-runner refuses raises `ValueError` (see [Exceptions](../exceptions/)):
-
-```python
-import cloaca
-
-try:
-    runner = cloaca.DefaultRunner("invalid://connection/string")
-except RuntimeError as e:
-    print(f"Could not start runner: {e}")
-
-try:
-    result = runner.execute("nonexistent_workflow", context)
-except ValueError as e:
-    print(f"Workflow not found: {e}")
-
-try:
-    runner.register_cron_workflow("workflow", "invalid cron", "UTC")
-except ValueError as e:
-    print(f"Invalid cron expression: {e}")
-```
-
-## Performance Tuning
-
-<Tabs>
-<TabItem label="Connection Pooling">
-```python
-# Set the pool size for the workload
-config = cloaca.DefaultRunnerConfig()
-config.db_pool_size = 20  # For high concurrency on PostgreSQL
-
-runner = cloaca.DefaultRunner.with_config(database_url, config)
-```
-</TabItem>
-
-<TabItem label="Task Concurrency">
-```python
-# Set the limit of tasks that run at the same time
-config = cloaca.DefaultRunnerConfig()
-config.max_concurrent_tasks = 16  # For CPU-heavy tasks
-
-runner = cloaca.DefaultRunner.with_config(database_url, config)
-```
-</TabItem>
-
-<TabItem label="Timeouts">
-```python
-# Set the time limits
-config = cloaca.DefaultRunnerConfig()
-config.task_timeout_seconds = 1800      # 30 minutes for each task
-config.workflow_timeout_seconds = 7200  # 2 hours for each workflow
-
-runner = cloaca.DefaultRunner.with_config(database_url, config)
-```
-</TabItem>
-
-<TabItem label="Cron Optimization">
-```python
-# Set the cron polling
-config = cloaca.DefaultRunnerConfig()
-config.cron_poll_interval_seconds = 30     # Check every 30 seconds
-config.cron_max_catchup_executions = 10    # Read 10 missed fire times on each pass
-
-runner = cloaca.DefaultRunner.with_config(database_url, config)
-```
-</TabItem>
-</Tabs>
-
-## Best Practices
-
-### Resource Management
-```python
-# Use a context manager, or call shutdown()
-with cloaca.DefaultRunner(database_url) as runner:
-    # Run the workflows here
-    pass
-
-# Or call shutdown() yourself
-runner = cloaca.DefaultRunner(database_url)
-try:
-    # Run the workflows here
-    pass
-finally:
-    runner.shutdown()
-```
-
-### Error Handling
-```python
-def execute_workflow_safely(runner, workflow_name, context):
-    """Run a workflow and catch all errors."""
-    try:
-        result = runner.execute(workflow_name, context)
-
-        if result.status == "Completed":
-            return result.final_context
-        else:
-            print(f"Workflow failed: {result.error_message}")
-            return None
-
-    except Exception as e:
-        print(f"Execution error: {e}")
-        return None
-```
-
-### Monitoring
-```python
-from datetime import datetime, timedelta, timezone
-
-def monitor_cron_schedules(runner):
-    """Check the health of the cron schedules."""
-    schedules = runner.list_cron_schedules(enabled_only=True)
-
-    for schedule in schedules:
-        # Check the recent execution history
-        history = runner.get_cron_execution_history(schedule['id'], limit=5)
-
-        if not history:
-            print(f"Warning: No recent executions for {schedule['workflow_name']}")
-
-    # Check the execution statistics
-    since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
-    stats = runner.get_cron_execution_stats(since)
-
-    if stats['success_rate'] < 0.9:
-        print(f"Warning: Low success rate: {stats['success_rate']:.2%}")
-```
-
-## Thread Safety
-
-Many threads can share one `DefaultRunner`:
-
-```python
-import threading
-import cloaca
-
-runner = cloaca.DefaultRunner("postgresql://user:pass@host/db")
-
-def worker_thread(thread_id):
-    """A thread that runs workflows."""
-    for i in range(10):
-        context = cloaca.Context({"thread_id": thread_id, "iteration": i})
-        result = runner.execute("worker_workflow", context)
-        print(f"Thread {thread_id}, iteration {i}: {result.status}")
-
-# Start the threads
-threads = []
-for i in range(4):
-    thread = threading.Thread(target=worker_thread, args=(i,))
-    threads.append(thread)
-    thread.start()
-
-# Wait for the threads
-for thread in threads:
-    thread.join()
-
-runner.shutdown()
-```
-
-## Related Classes
+## Related classes
 
 - **[Context](../context/)**: the data that you give to `execute()`
 - **[DefaultRunnerConfig](../configuration/)**: the configuration options
-- **[WorkflowResult](../pipeline-result/)**: the result of an execution
+- **[Exceptions](../exceptions/)**: which built-in exception each failure raises
 - **[WorkflowBuilder](../workflow-builder/)**: build the workflows to run

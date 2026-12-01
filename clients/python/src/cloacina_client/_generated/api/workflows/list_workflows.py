@@ -72,7 +72,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | TenantListResponseWorkflowSummary]:
-    """GET /tenants/:tenant_id/workflows — list registered workflows.
+    """List the workflows of a tenant
+
+     The registered workflow packages of the tenant.
 
     Args:
         tenant_id (str):
@@ -101,7 +103,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | TenantListResponseWorkflowSummary | None:
-    """GET /tenants/:tenant_id/workflows — list registered workflows.
+    """List the workflows of a tenant
+
+     The registered workflow packages of the tenant.
 
     Args:
         tenant_id (str):
@@ -125,7 +129,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | TenantListResponseWorkflowSummary]:
-    """GET /tenants/:tenant_id/workflows — list registered workflows.
+    """List the workflows of a tenant
+
+     The registered workflow packages of the tenant.
 
     Args:
         tenant_id (str):
@@ -152,7 +158,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | TenantListResponseWorkflowSummary | None:
-    """GET /tenants/:tenant_id/workflows — list registered workflows.
+    """List the workflows of a tenant
+
+     The registered workflow packages of the tenant.
 
     Args:
         tenant_id (str):

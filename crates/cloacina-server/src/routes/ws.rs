@@ -134,6 +134,26 @@ fn accumulator_ws_location(owner_addr: &str, name: &str) -> String {
 /// one does. Else checks the endpoint authorization, and
 /// `handle_accumulator_socket` forwards each message to the accumulators
 /// of this name.
+#[utoipa::path(
+    get,
+    path = "/v1/ws/accumulator/{name}",
+    summary = "Open an accumulator stream",
+    description = "Upgrades to a WebSocket that pushes events into an accumulator. Send the key as a bearer header, or a ticket in `?token=`. When another replica runs the reactor of the accumulator, the server answers 307 to that replica before the upgrade. The frames are in the WebSocket Protocol reference.",
+    tag = "websockets",
+    params(
+        ("name" = String, Path, description = "Accumulator name"),
+        ("token" = Option<String>, Query, description = "A single-use ticket from `POST /v1/auth/ws-ticket`, for a client that cannot set the `Authorization` header"),
+    ),
+    responses(
+        (status = 101, description = "Switched to the WebSocket protocol. The client sends events for the accumulator"),
+        (status = 307, description = "Another replica runs the reactor of this accumulator. `Location` gives its URL; connect there"),
+        (status = 400, description = "Not a WebSocket upgrade request (plain text from the web framework, not the error envelope)"),
+        (status = 401, description = "No bearer key and no ticket, or the key or the ticket is not valid. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The role of the key lacks the permission, or the policy of the accumulator does not allow the key. Codes: `insufficient_permissions`, `endpoint_access_denied`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
+    ),
+    security(("api_key" = []))
+)]
 pub async fn accumulator_ws(
     State(state): State<AppState>,
     Path(name): Path<String>,
@@ -250,6 +270,25 @@ pub async fn accumulator_ws(
 /// `GET /v1/ws/reactor/{name}` — upgrades to WebSocket after PAK auth.
 /// Checks the endpoint authorization; `handle_reactor_socket` then runs
 /// each reactor command and sends back its answer.
+#[utoipa::path(
+    get,
+    path = "/v1/ws/reactor/{name}",
+    summary = "Open a reactor stream",
+    description = "Upgrades to a WebSocket that reads the state of a reactor and sends it commands. Send the key as a bearer header, or a ticket in `?token=`. The upgrade needs read access; each fire, pause or resume command is checked on its own. The frames are in the WebSocket Protocol reference.",
+    tag = "websockets",
+    params(
+        ("name" = String, Path, description = "Reactor name"),
+        ("token" = Option<String>, Query, description = "A single-use ticket from `POST /v1/auth/ws-ticket`, for a client that cannot set the `Authorization` header"),
+    ),
+    responses(
+        (status = 101, description = "Switched to the WebSocket protocol. The client sends reactor commands and reads the state"),
+        (status = 400, description = "Not a WebSocket upgrade request (plain text from the web framework, not the error envelope)"),
+        (status = 401, description = "No bearer key and no ticket, or the key or the ticket is not valid. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The role of the key lacks the permission, or the policy of the reactor does not allow the key. Codes: `insufficient_permissions`, `endpoint_access_denied`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
+    ),
+    security(("api_key" = []))
+)]
 pub async fn reactor_ws(
     State(state): State<AppState>,
     Path(name): Path<String>,

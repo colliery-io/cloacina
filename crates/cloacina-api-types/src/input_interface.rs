@@ -47,7 +47,7 @@ pub struct InputSlot {
     #[cfg_attr(feature = "openapi", schema(value_type = Object, nullable))]
     pub default: Option<serde_json::Value>,
 
-    /// CLOACI-I-0133 / T-0859: marks this slot as an **encrypted secret** rather
+    /// marks this slot as an **encrypted secret** rather
     /// than a plaintext param. A secret slot is bound via a `{"$secret": name}`
     /// reference (never a literal value), resolved encrypted at fire time, and
     /// its resolved value never enters the durable `Context` (NFR-001). Defaults
@@ -84,7 +84,7 @@ impl InputSlot {
         }
     }
 
-    /// Construct a required **encrypted secret** slot (CLOACI-I-0133 / T-0859).
+    /// Construct a required **encrypted secret** slot.
     ///
     /// A secret is an opaque `{field: value}` map declared by name; its schema is
     /// permissive (`{}`) because the fields are resolved at fire time, never
@@ -102,7 +102,7 @@ impl InputSlot {
 }
 
 /// A declared injectable surface other than the workflow itself — a computation
-/// graph, reactor, or accumulator (CLOACI-I-0128 Task D). Carries the surface's
+/// graph, reactor, or accumulator. Carries the surface's
 /// declared input slots so the server can validate operator injections
 /// (reactor fire / accumulator inject) and the UI can render typed forms.
 ///

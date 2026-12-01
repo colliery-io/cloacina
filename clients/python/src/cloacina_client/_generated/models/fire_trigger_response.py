@@ -15,7 +15,7 @@ T = TypeVar("T", bound="FireTriggerResponse")
 
 @_attrs_define
 class FireTriggerResponse:
-    """`POST /tenants/{tenant_id}/triggers/{name}/fire` response (CLOACI-T-0777).
+    """`POST /tenants/{tenant_id}/triggers/{name}/fire` response.
 
     Attributes:
         executions (list[FiredExecution]): The started executions: `(workflow_name, execution_id)`.

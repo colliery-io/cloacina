@@ -13,8 +13,9 @@ key, see [Security Model](../../../explanation/service/security-model/).
 ## Prerequisites
 
 - `cloacinactl`, and a server that you can connect to.
-- An **admin** key. At the first start, the server writes a bootstrap admin
-  key to `~/.cloacina/bootstrap-key`. See
+- An **admin** key, for example the bootstrap key in
+  `~/.cloacina/bootstrap-key` (see
+  [The bootstrap key](../deploying-the-api-server/#the-bootstrap-key)). See
   [Deploy a Server](../../../tutorials/service/01-deploy-a-server/).
 
 Give `--server` and `--api-key` to each command, or save a profile. See
@@ -31,17 +32,12 @@ cloacinactl key create ci-bot --role write \
 `read`. The response shows the secret **one time** only. Keep it immediately,
 because you cannot get it again.
 
-| Role | What the key can do |
-|------|---------------------|
-| `read` | List and inspect its tenant. |
-| `write` | All of `read`, and upload packages, run workflows, operate triggers, fire and pause reactors, and inject events into accumulators. |
-| `admin` | All of `write`, and manage the keys, local accounts, secrets, trusted keys, audit record and fleet size of its tenant. |
-| `agent` | Act as an agent, and nothing else. Give this role to the key of an agent that you start yourself. |
-
-The API needs the role in the request. `POST /v1/auth/keys` and
-`POST /v1/tenants/{tenant_id}/keys` answer `400` when the body has no `role`.
-For the full list of permissions of each role, see the
-[Authorization: Routes and Roles](../../../reference/authorization/).
+`read` lists and inspects its tenant. `write` also uploads packages, runs
+workflows and operates triggers, reactors and accumulators. `admin` also
+manages the keys, accounts, secrets, trusted keys, audit record and fleet
+size of its tenant. `agent` acts as an agent and nothing else. For the full
+list, see [Authorization: Routes and Roles](../../../reference/authorization/).
+The API answers `400` when the body has no `role`.
 
 The tenant of a command is `--tenant`, or else the tenant of the profile.
 
@@ -57,23 +53,12 @@ cloacinactl key create acme-bot --role write --tenant acme \
   --server http://127.0.0.1:8080 --api-key "$ADMIN_KEY"
 ```
 
-The same call over HTTP. The `key` field of the response contains the secret:
-
-```bash
-curl -s -X POST http://127.0.0.1:8080/v1/tenants/acme/keys \
-  -H "Authorization: Bearer $ADMIN_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"name": "acme-bot", "role": "write"}' | jq -r '.key'
-```
-
 ## Rotate a platform admin key
 
 A platform admin key (`is_admin = true`, no tenant) can use all routes. The
-bootstrap key is a platform admin key. To rotate it, do these steps:
-
-1. Make a new platform admin key.
-2. Keep the new key in a safe location.
-3. Revoke the old key with the new key.
+bootstrap key is a platform admin key. To rotate it, make a new platform
+admin key, keep it in a safe location, and revoke the old key with the new
+key:
 
 ```bash
 cloacinactl key create ops-admin --platform-admin \
@@ -95,11 +80,6 @@ an RFC 3339 time in the future:
 ```bash
 cloacinactl key create ci-bot --role write --expires-at 2027-01-31T00:00:00Z \
   --server http://127.0.0.1:8080 --api-key "$ADMIN_KEY"
-
-curl -s -X POST http://127.0.0.1:8080/v1/tenants/acme/keys \
-  -H "Authorization: Bearer $ADMIN_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"name": "acme-bot", "role": "write", "expires_at": "2027-01-31T00:00:00Z"}'
 ```
 
 The response and the key list show `expires_at`. A key with no `expires_at`
@@ -152,17 +132,10 @@ cloacinactl key revoke <key-id> --tenant acme --server http://127.0.0.1:8080 --a
 
 ## REST equivalents
 
-The CLI calls these endpoints. For the full details, see the
+The CLI calls `/v1/auth/keys` (platform admin, tenant `public`) and
+`/v1/tenants/{tenant_id}/keys` (tenant admin or platform admin), with
+`POST`, `GET`, `DELETE` and `PATCH`. See the
 [HTTP API Reference](../../../reference/http-api/).
-
-| Action | Method + path |
-|--------|---------------|
-| Create (public tenant) | `POST /v1/auth/keys` (body: `{ "name": ..., "role": ..., "expires_at": ... }`, `expires_at` optional; platform admin only, tenant `public`) |
-| Create (platform admin) | `POST /v1/auth/keys` (body: `{ "name": ..., "role": "admin", "platform_admin": true }`; platform admin only) |
-| Create (named tenant) | `POST /v1/tenants/{tenant_id}/keys` (same body; tenant admin or platform admin) |
-| List | `GET /v1/auth/keys` (platform admin) or `GET /v1/tenants/{tenant_id}/keys` (tenant admin) |
-| Revoke | `DELETE /v1/auth/keys/{key_id}` (platform admin) or `DELETE /v1/tenants/{tenant_id}/keys/{key_id}` (tenant admin) |
-| Set the priority limit | `PATCH /v1/tenants/{tenant_id}/keys/{key_id}` (body: `{ "max_priority": 0..10 }` or `{ "max_priority": null }`; tenant admin or platform admin) |
 
 ## Give a key its own priority limit
 

@@ -11,19 +11,18 @@ T = TypeVar("T", bound="CancelExecutionResponse")
 
 @_attrs_define
 class CancelExecutionResponse:
-    """`POST /tenants/{tenant_id}/executions/{exec_id}/cancel` response
-    (CLOACINA-T-1166).
+    """`POST /tenants/{tenant_id}/executions/{exec_id}/cancel` response.
 
-        Attributes:
-            agents_told (int): How many of those tasks ran on an agent that was told to stop them.
-            cancelled (bool): `true` when this call cancelled the run; `false` when the run had
-                ended (`Completed`, `Failed` or `Cancelled`) and nothing changed.
-            execution_id (str):
-            status (str): The run's status after the call: `Cancelled`, or the status of a run
-                that had ended before it.
-            tasks_cancelled (int): How many tasks of the run this call moved to `Cancelled`: the ones
-                that waited and the ones that ran.
-            tenant_id (str):
+    Attributes:
+        agents_told (int): How many of those tasks ran on an agent that was told to stop them.
+        cancelled (bool): `true` when this call cancelled the run; `false` when the run had
+            ended (`Completed`, `Failed` or `Cancelled`) and nothing changed.
+        execution_id (str):
+        status (str): The run's status after the call: `Cancelled`, or the status of a run
+            that had ended before it.
+        tasks_cancelled (int): How many tasks of the run this call moved to `Cancelled`: the ones
+            that waited and the ones that ran.
+        tenant_id (str):
     """
 
     agents_told: int

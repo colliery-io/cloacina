@@ -56,17 +56,7 @@ for await (const execution of client.iterateExecutions({ status: "Failed" })) {
 }
 ```
 
-**Read the audit record.** Use `listTenantAudit` with a tenant admin key to read one tenant. Use `listAudit` with a platform admin key to read all tenants.
-
-```ts
-let page = await client.listTenantAudit({ action: "package.upload", limit: 50 });
-while (page.next_cursor != null) {
-  page = await client.listTenantAudit({ action: "package.upload", limit: 50, cursor: page.next_cursor });
-}
-const everyTenant = await client.listAudit({ tenant: "acme", since: "2026-11-01T00:00:00Z" });
-```
-
-The filters are `action`, `actor`, `since`, `until`, `limit` and `cursor`. Refer to [Read the Audit Record](../../../how-to/service/security/audit-record/).
+**Read the audit record.** Use `listTenantAudit` with a tenant admin key (one tenant), or `listAudit` with a platform admin key (all tenants). The filters are `action`, `actor`, `since`, `until`, `limit` and `cursor`; a page has `next_cursor`. Refer to [Read the Audit Record](../../../how-to/service/security/audit-record/).
 
 **Handle errors.** `CloacinaApiError` holds the HTTP status and the error envelope:
 

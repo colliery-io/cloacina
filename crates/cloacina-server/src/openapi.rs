@@ -14,19 +14,21 @@
  *  limitations under the License.
  */
 
-//! OpenAPI document assembly (CLOACI-I-0113 / T-0643).
+//! OpenAPI document assembly.
 //!
-//! Every REST handler carries a `#[utoipa::path]` annotation; this module
-//! collects them into one document, served at `/openapi.json` and emitted
-//! by the `emit-openapi` subcommand. The committed copy lives at
-//! `docs/public/openapi.json` (published at the docs-site root);
-//! `angreal docs spec-check` fails CI when the two diverge.
+//! Every route of the server carries a `#[utoipa::path]` annotation; this
+//! module collects them into one document, served at `/openapi.json` and
+//! emitted by the `emit-openapi` subcommand. The committed copy lives at
+//! `docs/public/openapi.json` (published at the docs-site root, and rendered
+//! as the HTTP API reference); `angreal docs spec-check` fails CI when the
+//! two diverge.
 //!
-//! Scope: the public REST surface only. The agent-fleet routes are
-//! intentionally absent (server↔agent internal protocol, not public
-//! contract), and the WebSocket endpoints are documented separately in
-//! `docs/src/content/docs/reference/websocket-protocol.md` (T-0644) since
-//! OpenAPI cannot describe WS message flows.
+//! Scope: every route the router mounts. The agent protocol routes
+//! (`/v1/agent/*`) are in it with free-form bodies: their types live in
+//! `cloacina::fleet`. The WebSocket routes are in it as upgrade requests
+//! (auth and the refusals before the upgrade); the frames after the upgrade
+//! are in `docs/src/content/docs/reference/websocket-protocol.md`, since
+//! OpenAPI cannot describe them.
 
 use cloacina_api_types::{
     AccumulatorStatus, AgentInfo, BackfillDetail, BackfillFailedInterval, BackfillProgress,
@@ -66,6 +68,21 @@ pub struct PackageUploadForm {
     #[schema(required = false)]
     pub signature: String,
 }
+
+/// `GET /openapi.json`: the router serves [`openapi_json`] from a closure.
+/// Spec-only function, so the document lists its own route.
+#[utoipa::path(
+    get,
+    path = "/openapi.json",
+    summary = "This API document",
+    description = "The OpenAPI document of the server, the same one `cloacina-server emit-openapi` writes.",
+    tag = "health",
+    responses(
+        (status = 200, description = "This document", body = Object),
+    )
+)]
+#[allow(dead_code)]
+fn openapi_document() {}
 
 /// Adds the bearer API-key security scheme referenced by every
 /// authenticated path as `api_key`.
@@ -155,15 +172,25 @@ impl Modify for BodyErrorAddon {
 #[openapi(
     info(
         title = "cloacina-server API",
-        description = "REST API for the Cloacina workflow-orchestration server. \
-                       WebSocket protocols (execution events, accumulator ingest, \
-                       reactor commands, substrate delivery) are specified in the \
-                       WebSocket Protocol reference of the documentation site.",
+        description = "The HTTP API of the Cloacina server.\n\n\
+                       Every route under `/v1` needs an API key in \
+                       `Authorization: Bearer <key>`, except the login routes. \
+                       A WebSocket upgrade can send a single-use ticket in \
+                       `?token=` instead. An error answer has the body \
+                       `{\"error\": \"<message>\", \"code\": \"<code>\"}`; each \
+                       error response below names the codes it can carry. The \
+                       API Error Envelope reference says when each code occurs \
+                       and which ones to retry. The frames of the WebSocket \
+                       routes are in the WebSocket Protocol reference.",
         license(name = "Apache-2.0", url = "https://www.apache.org/licenses/LICENSE-2.0"),
     ),
     paths(
         crate::health,
         crate::ready,
+        crate::metrics,
+        openapi_document,
+        crate::routes::oidc_auth::oidc_login,
+        crate::routes::oidc_auth::oidc_callback,
         crate::routes::keys::create_key,
         crate::routes::keys::list_keys,
         crate::routes::keys::revoke_key,
@@ -224,6 +251,24 @@ impl Modify for BodyErrorAddon {
         crate::routes::executions::get_execution_tasks,
         crate::routes::executions::get_task_output,
         crate::routes::agent::list_agents,
+        crate::routes::limits::set_tenant_limit,
+        crate::routes::limits::get_tenant_limit,
+        crate::routes::limits::clear_tenant_limit,
+        crate::routes::fleet::get_fleet,
+        crate::routes::fleet::provision,
+        crate::routes::fleet::deprovision,
+        crate::routes::agent::register_agent,
+        crate::routes::agent::heartbeat_agent,
+        crate::routes::agent::replenish_keys,
+        crate::routes::agent::report_result,
+        crate::routes::agent::report_undecodable,
+        crate::routes::agent::fetch_artifact,
+        crate::routes::agent::fetch_source,
+        crate::routes::agent::fetch_python_vendor,
+        crate::routes::agent::fetch_providers,
+        crate::routes::ws::accumulator_ws,
+        crate::routes::ws::reactor_ws,
+        crate::routes::delivery_ws::delivery_ws,
         crate::routes::pools::list_pools,
         crate::routes::pools::get_pool,
         crate::routes::pools::put_pool,
@@ -356,17 +401,23 @@ impl Modify for BodyErrorAddon {
     )),
     modifiers(&SecurityAddon, &BodyErrorAddon),
     tags(
-        (name = "operational", description = "Liveness/readiness (no auth)"),
-        (name = "keys", description = "API key management"),
-        (name = "trusted-keys", description = "Trusted keys of package signing, per tenant (admin)"),
-        (name = "tenants", description = "Tenant lifecycle (admin)"),
-        (name = "workflows", description = "Workflow package registry"),
-        (name = "triggers", description = "Cron + trigger schedules (read-only)"),
-        (name = "executions", description = "Workflow execution + event log"),
-        (name = "fleet", description = "Execution-agent fleet roster (admin)"),
-        (name = "audit", description = "Audit record: who did what, when, in which tenant (admin)"),
-        (name = "compiler", description = "Compiler / build-pipeline status (admin)"),
-        (name = "graph-health", description = "Computation-graph health"),
+        (name = "health", description = "Liveness, readiness, metrics and this document. No key."),
+        (name = "auth", description = "Login, the caller's session, and the local accounts of a tenant."),
+        (name = "keys", description = "API keys: platform keys and the keys of a tenant."),
+        (name = "tenants", description = "Create, list and remove tenants. Platform admin."),
+        (name = "secrets", description = "The secrets of a tenant. Values are write-only."),
+        (name = "trusted-keys", description = "The public keys a tenant trusts to sign packages."),
+        (name = "workflows", description = "Workflow packages: upload, versions, pause and resume."),
+        (name = "instances", description = "Named instances of a workflow, each with its own params and schedule."),
+        (name = "backfills", description = "Runs of a scheduled workflow over past intervals."),
+        (name = "executions", description = "Run a workflow, and read or cancel its executions."),
+        (name = "triggers", description = "Cron and trigger schedules: read, pause, resume and fire."),
+        (name = "graphs", description = "Computation graphs: health of graphs, reactors and accumulators; fire and inject."),
+        (name = "websockets", description = "WebSocket upgrade requests. The frames are in the WebSocket Protocol reference."),
+        (name = "fleet", description = "Execution agents of a tenant: roster, pools, capacity limit and scaling."),
+        (name = "agents", description = "The agent protocol: the routes an execution agent calls. A key of role `agent`."),
+        (name = "compiler", description = "Status of the build pipeline. Platform admin."),
+        (name = "audit", description = "The audit record: who did what, when, in which tenant."),
     )
 )]
 pub struct ApiDoc;
@@ -421,5 +472,82 @@ mod tests {
         // version utoipa picks up from CARGO_PKG_VERSION.
         let doc = ApiDoc::openapi();
         assert_eq!(doc.info.version, env!("CARGO_PKG_VERSION"));
+    }
+
+    /// The (method, path) pairs of the document.
+    fn documented() -> Vec<(String, String)> {
+        let doc = ApiDoc::openapi();
+        let mut out = Vec::new();
+        for (path, item) in doc.paths.paths.iter() {
+            let ops = [
+                ("GET", item.get.is_some()),
+                ("POST", item.post.is_some()),
+                ("PUT", item.put.is_some()),
+                ("PATCH", item.patch.is_some()),
+                ("DELETE", item.delete.is_some()),
+            ];
+            for (method, present) in ops {
+                if present {
+                    out.push((method.to_string(), path.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    /// Every route the router mounts is in the document, and every operation
+    /// of the document is a mounted route.
+    #[test]
+    fn the_document_lists_every_mounted_route() {
+        let (top, v1) = crate::registered_routes(true);
+        let mounted: Vec<(String, String)> = top
+            .registered()
+            .iter()
+            .chain(v1.registered())
+            .map(|(m, p)| (m.as_str().to_string(), p.clone()))
+            .collect();
+        let documented = documented();
+        let missing: Vec<_> = mounted.iter().filter(|r| !documented.contains(r)).collect();
+        let extra: Vec<_> = documented.iter().filter(|r| !mounted.contains(r)).collect();
+        assert!(
+            missing.is_empty(),
+            "mounted routes not in the document: {missing:?}"
+        );
+        assert!(
+            extra.is_empty(),
+            "document operations with no route: {extra:?}"
+        );
+    }
+
+    /// Each operation has a summary and a description, and each error
+    /// response with the error envelope names its codes.
+    #[test]
+    fn each_operation_has_a_summary_and_its_error_codes() {
+        let json: serde_json::Value = serde_json::from_str(&openapi_json()).unwrap();
+        for (path, item) in json["paths"].as_object().unwrap() {
+            for (method, op) in item.as_object().unwrap() {
+                let summary = op["summary"].as_str().unwrap_or_default();
+                assert!(!summary.is_empty(), "{method} {path}: no summary");
+                assert!(
+                    !summary.contains('/'),
+                    "{method} {path}: a path in the summary"
+                );
+                assert!(
+                    !op["description"].as_str().unwrap_or_default().is_empty(),
+                    "{method} {path}: no description"
+                );
+                for (status, resp) in op["responses"].as_object().unwrap() {
+                    let envelope = resp["content"]["application/json"]["schema"]["$ref"]
+                        == "#/components/schemas/ErrorBody";
+                    if envelope {
+                        let text = resp["description"].as_str().unwrap_or_default();
+                        assert!(
+                            text.contains("Codes: `"),
+                            "{method} {path} {status}: the codes are not named"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

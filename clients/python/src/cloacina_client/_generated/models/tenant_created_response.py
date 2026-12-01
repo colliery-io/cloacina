@@ -14,7 +14,7 @@ T = TypeVar("T", bound="TenantCreatedResponse")
 @_attrs_define
 class TenantCreatedResponse:
     """`201 Created` body for a new tenant. Password and connection string are
-    intentionally excluded to prevent credential leakage (SEC-08).
+    intentionally excluded to prevent credential leakage.
 
         Attributes:
             name (str):

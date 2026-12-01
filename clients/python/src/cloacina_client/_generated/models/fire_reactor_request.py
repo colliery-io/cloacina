@@ -18,7 +18,7 @@ T = TypeVar("T", bound="FireReactorRequest")
 
 @_attrs_define
 class FireReactorRequest:
-    """Request body for `POST /v1/health/reactors/{name}/fire` (CLOACI-T-0751).
+    """Request body for `POST /v1/health/reactors/{name}/fire`.
 
     Operators supply typed JSON per source; the server serializes each value
     to the boundary wire encoding so callers never deal in raw `Vec<u8>`.
@@ -30,7 +30,7 @@ class FireReactorRequest:
                 `force_fire`. Each value may be any JSON.
             mode (FireMode | Unset): How a manual REST fire should populate the reactor's input cache.
 
-                CLOACI-T-0751. Mirrors the two WS write commands (`ForceFire` /
+                Mirrors the two WS write commands (`ForceFire` /
                 `FireWith`) but with operator-friendly, typed input.
     """
 

@@ -93,11 +93,10 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: CreateBackfillRequest,
 ) -> Response[BackfillSummary | ErrorBody]:
-    """POST /tenants/:tenant_id/workflows/:name/backfills — create a backfill.
+    """Create a backfill
 
-     The backfill takes each fire time `F` of the cron expression with
-    `start <= F <= end`, oldest first. It may cover fire times that the live
-    schedule of the workflow ran or will run: nothing checks for overlap.
+     Runs the workflow once for each fire time of the cron expression from `start` to `end`, oldest
+    first. Nothing checks for overlap with the runs of the live schedule.
 
     Args:
         tenant_id (str):
@@ -133,11 +132,10 @@ def sync(
     client: AuthenticatedClient,
     body: CreateBackfillRequest,
 ) -> BackfillSummary | ErrorBody | None:
-    """POST /tenants/:tenant_id/workflows/:name/backfills — create a backfill.
+    """Create a backfill
 
-     The backfill takes each fire time `F` of the cron expression with
-    `start <= F <= end`, oldest first. It may cover fire times that the live
-    schedule of the workflow ran or will run: nothing checks for overlap.
+     Runs the workflow once for each fire time of the cron expression from `start` to `end`, oldest
+    first. Nothing checks for overlap with the runs of the live schedule.
 
     Args:
         tenant_id (str):
@@ -168,11 +166,10 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: CreateBackfillRequest,
 ) -> Response[BackfillSummary | ErrorBody]:
-    """POST /tenants/:tenant_id/workflows/:name/backfills — create a backfill.
+    """Create a backfill
 
-     The backfill takes each fire time `F` of the cron expression with
-    `start <= F <= end`, oldest first. It may cover fire times that the live
-    schedule of the workflow ran or will run: nothing checks for overlap.
+     Runs the workflow once for each fire time of the cron expression from `start` to `end`, oldest
+    first. Nothing checks for overlap with the runs of the live schedule.
 
     Args:
         tenant_id (str):
@@ -206,11 +203,10 @@ async def asyncio(
     client: AuthenticatedClient,
     body: CreateBackfillRequest,
 ) -> BackfillSummary | ErrorBody | None:
-    """POST /tenants/:tenant_id/workflows/:name/backfills — create a backfill.
+    """Create a backfill
 
-     The backfill takes each fire time `F` of the cron expression with
-    `start <= F <= end`, oldest first. It may cover fire times that the live
-    schedule of the workflow ran or will run: nothing checks for overlap.
+     Runs the workflow once for each fire time of the cron expression from `start` to `end`, oldest
+    first. Nothing checks for overlap with the runs of the live schedule.
 
     Args:
         tenant_id (str):

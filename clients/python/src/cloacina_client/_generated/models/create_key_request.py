@@ -28,13 +28,13 @@ class CreateKeyRequest:
         expires_at (None | str | Unset): Optional. When the key expires, as an RFC 3339 timestamp in the
             future (for example `2027-01-31T00:00:00Z`). After it the key is
             refused with 401 `key_expired`. Not set: the key does not expire.
-        max_priority (int | None | Unset): Optional. The highest priority the key may set, 0 (the highest) to 10
-            (CLOACINA-T-1123). Not set: the default of its role (`write` 5,
+        max_priority (int | None | Unset): Optional. The highest priority the key may set, 0 (the highest) to 10.
+            Not set: the default of its role (`write` 5,
             `admin` 0). Not better than the caller's own limit (403); refused on a
             `read` or `agent` key (400).
         platform_admin (bool | Unset): `POST /auth/keys` only: make a platform admin key (no tenant, role
             `admin`, the platform admin flag). Needs `role: admin`. The tenant
-            route refuses `true` with 400 (CLOACINA-T-1065).
+            route refuses `true` with 400.
     """
 
     name: str

@@ -108,7 +108,8 @@ use proc_macro::TokenStream;
 /// | `retry_backoff` | string literal | `"exponential"` | The backoff between retries: `"fixed"`, `"linear"` or `"exponential"`. See Backoff below. |
 /// | `retry_delay_ms` | integer | `1000` | The first delay between retries, in milliseconds. |
 /// | `retry_max_delay_ms` | integer | `60000` | The maximum delay between retries, in milliseconds. |
-/// | `retry_condition` | string literal | `"all"` | The errors that cause a retry. See Retry conditions below. |
+/// | `retry_condition` | string literal | `"all"` | The errors that cause a retry: `"never"`, `"all"` or `"transient"`. See Retry conditions below. |
+/// | `retry_patterns` | array of string literals | none | Retry only when the error message contains one of these strings. Not with `retry_condition`. See Retry conditions below. |
 /// | `retry_jitter` | boolean | `true` | If `true`, each retry delay changes by a random factor from 0.75 to 1.25. |
 /// | `timeout_seconds` | integer above 0 | none | The time limit of the task, in seconds. It replaces the limit of the executor for this task: `task_timeout` in process, the server default (`--fleet-task-timeout-s`) on a fleet, where the server maximum caps it. An attempt that runs past the limit fails as a timeout. `0` is a compile error. |
 /// | `pool` | string literal | `"default"` | The agent pool of the task on a fleet. A task runs only on an agent of its pool. The name: lowercase letters, digits and `-`, a letter or digit at each end, 40 characters at most. |
@@ -142,16 +143,16 @@ use proc_macro::TokenStream;
 /// - An unknown trigger rule, or a `context_value` without three arguments,
 ///   is a compile error.
 /// - A function with no context parameter is a compile error.
-/// - A second `#[task]` with the same ID in the same crate build is a
-///   compile error.
-///
-/// These are not compile errors:
-///
-/// - A `retry_backoff` string other than `"fixed"` or `"linear"` reads as
-///   `"exponential"`. A typo such as `"expnential"` is not caught.
+/// - A `retry_backoff` string other than `"fixed"`, `"linear"` or
+///   `"exponential"` is a compile error that lists the three values.
 /// - A `retry_condition` string other than `"never"`, `"all"` or
-///   `"transient"` reads as a list of error patterns. A typo such as
-///   `"trnsient"` becomes a pattern that matches nothing.
+///   `"transient"` is a compile error that lists the values and names
+///   `retry_patterns`.
+/// - An empty `retry_patterns`, a `retry_patterns` that is not a list, and
+///   `retry_condition` with `retry_patterns` on one task are compile errors.
+///
+/// A task ID is unique in its workflow: `#[workflow]` checks the IDs of its
+/// module. Two workflows of one crate may each have a task with the same ID.
 ///
 /// # Backoff
 ///
@@ -170,7 +171,10 @@ use proc_macro::TokenStream;
 /// | `"never"` | never. |
 /// | `"all"` | on all errors. |
 /// | `"transient"` | only on transient errors. |
-/// | `"pattern1,pattern2"` | only when the error message matches one of the patterns, separated by commas. |
+///
+/// `retry_patterns = ["rate limit", "5xx"]` gives a list of error patterns:
+/// the task retries only when the error message contains one of them. The
+/// match is not case-sensitive, and a pattern can contain a comma.
 ///
 /// # Trigger rules
 ///
@@ -259,12 +263,18 @@ use proc_macro::TokenStream;
 ///    the message, calls `on_failure` and returns the error.
 /// 3. With `invokes`, it runs the graph with a copy of the context. It
 ///    writes the output of each terminal node into the context under the
-///    name of that node.
+///    name of that node. A terminal node that did not run writes no key, for
+///    example a node on a branch that the graph did not take. A graph run
+///    that does not name its outputs (a registration not made by
+///    `#[computation_graph]`) has its outputs matched to the terminal names
+///    by position.
 /// 4. With `post_invocation`, it calls the callback.
 /// 5. It calls `on_success`.
 ///
 /// If the runtime has no trigger-less graph with that name, or if the graph
-/// or `post_invocation` fails, the task calls `on_failure` and fails. If a
+/// or `post_invocation` fails, the task calls `on_failure` and fails. A
+/// terminal output that is not a JSON value fails the task the same way; the
+/// error names the terminal node. If a
 /// callback returns an error, the task writes it to standard error; the
 /// result of the task does not change.
 ///
@@ -280,7 +290,11 @@ use proc_macro::TokenStream;
 /// # Code fingerprint
 ///
 /// `code_fingerprint()` is a 16-character hexadecimal hash, made at compile
-/// time. It hashes each typed parameter (name and type), the return type,
+/// time: the first 8 bytes of SHA-256 of a defined input, so a new Rust
+/// release gives the same value. The input is text: the line
+/// `cloacina-task-fingerprint-v1`, then each part as `<tag> <byte length>`, a
+/// new line, the part's token text and a new line, with the tags `param`,
+/// `return`, `body` and `async`. It hashes each typed parameter (name and type), the return type,
 /// the token stream of the body, and whether the function is `async`. It
 /// does not hash the function name, the attributes, the doc comments, or
 /// the comments and whitespace of the body. Thus it changes when the body
@@ -331,7 +345,7 @@ pub fn task(args: TokenStream, input: TokenStream) -> TokenStream {
 /// | `description` | string literal | none | A description of the workflow. |
 /// | `tenant` | string literal | `"public"` | The tenant of the workflow. |
 /// | `author` | string literal | none | The author of the workflow. |
-/// | `triggers` | array of string literals | none | The names of the triggers that this workflow subscribes to. At load, the reconciler binds each named trigger to this workflow. |
+/// | `triggers` | array of string literals and `reactor(..)` entries | none | A string names a trigger that this workflow subscribes to; at load, the reconciler binds it to this workflow. `reactor("name", when = "<CEL>")` subscribes the workflow to a reactor. See Reactor subscriptions below. |
 /// | `priority` | integer, 0 to 10 | `5` | The priority of the workflow. 0 is the highest and 10 the lowest. The server dispatches the waiting tasks of a workflow with a higher priority first. Each task gets this priority unless it sets its own. |
 /// | `params` | `params(name: Type [= default], ...)` | none | The typed inputs of an execution. See Declared params below. |
 /// | `secrets` | `secrets(name1, name2, ...)` | none | The required encrypted inputs. Bind each one at execute time with `{"$secret": "secret-name"}`. |
@@ -361,6 +375,23 @@ pub fn task(args: TokenStream, input: TokenStream) -> TokenStream {
 /// mod etl_pipeline { /* ... */ }
 /// ```
 ///
+/// # Reactor subscriptions
+///
+/// `reactor("name")` or `reactor("name", when = "<CEL>")` in `triggers`
+/// subscribes the workflow to a reactor. Each firing of the reactor starts
+/// the workflow when the CEL condition `when` holds; it can use `payload`,
+/// `reactor` and `tenant`.
+///
+/// - The macro checks the form only: an empty name, an empty `when`, an
+///   unknown argument or a reactor listed two times is a compile error.
+/// - The package carries the list in its metadata. When the package loads,
+///   the registry reconciler checks each condition and writes one
+///   subscription row for each reactor, in the tenant of the package. A
+///   condition that is not valid fails the load. When you remove the
+///   package, the reconciler deletes the rows.
+/// - In embedded use the list has no effect: call
+///   `subscribe_workflow_to_reactor`.
+///
 /// # Compile-time rules
 ///
 /// - `name` is required.
@@ -369,12 +400,24 @@ pub fn task(args: TokenStream, input: TokenStream) -> TokenStream {
 /// - A `priority` outside 0 to 10 is a compile error.
 /// - A param name or a secret name given two times is a compile error. A
 ///   name that is both a param and a secret is a compile error.
+/// - Two `#[task]` functions of the module with the same ID (the `id`
+///   attribute, or else the function name) are a compile error that names
+///   both functions.
 /// - A dependency on an ID that is not in the workflow is a compile error.
 ///   The error suggests similar task names.
 /// - A dependency cycle (A depends on B and B depends on A) is a compile
 ///   error.
 /// - A `constructor!(id = ...)` node with the ID of another node is a
 ///   compile error.
+///
+/// The macro skips the dependency and cycle checks in one package only: the
+/// package `cloacina` itself, an exact match on `CARGO_PKG_NAME`. Every other
+/// crate gets both checks, whatever its name.
+///
+/// The workflow fingerprint is a 16-character hash of the module with the
+/// same SHA-256 encoding as the task fingerprint: the line
+/// `cloacina-workflow-fingerprint-v1`, the part `name` (the workflow name),
+/// then one part `item` for each item of the module.
 ///
 /// # Build modes
 ///
@@ -453,8 +496,9 @@ pub fn workflow(args: TokenStream, input: TokenStream) -> TokenStream {
 /// - `max_active_runs = 0` is a compile error.
 /// - `catchup` or `max_active_runs` with `poll_interval` is a compile error.
 ///
-/// No attribute binds a workflow to a reactor. A reactor subscription is a
-/// call at run time:
+/// `#[trigger]` does not bind a workflow to a reactor. A packaged workflow
+/// declares its reactor subscriptions in `#[workflow(triggers = [reactor(..)])]`;
+/// in embedded use, call
 /// `runner.subscribe_workflow_to_reactor(reactor, workflow, tenant, predicate)`.
 #[proc_macro_attribute]
 pub fn trigger(args: TokenStream, input: TokenStream) -> TokenStream {
@@ -580,8 +624,10 @@ pub fn computation_graph(args: TokenStream, input: TokenStream) -> TokenStream {
 /// on `beta` alone updates the cache and does not fire. The graph gets the
 /// last value of each accumulator.
 ///
-/// The macro adds the constructor reference only in an embedded build. In a
-/// packaged build, the reactor uses `criteria`.
+/// A reactor constructor works only in an embedded build. In a packaged build
+/// (`feature = "packaged"`), `from` and `constructor` are a compile error: the
+/// host does not load a reactor constructor of a package. A packaged reactor
+/// fires on its `criteria`.
 ///
 /// # Compile-time rules
 ///
@@ -694,6 +740,9 @@ pub fn constructor_provider(input: TokenStream) -> TokenStream {
 /// function takes one event and returns
 /// the boundary for the reactor. The generated `process()` reads each event
 /// as JSON into the parameter type, and drops an event that does not parse.
+/// Each drop writes a warn log with the accumulator name and the error, and
+/// counts `cloacina_accumulator_events_dropped_total{accumulator, kind}` (also
+/// for `#[stream_accumulator]` and `#[batch_accumulator]`).
 ///
 /// Each accumulator macro emits an `AccumulatorEntry` in each build mode,
 /// under the name of the function. The generated struct,

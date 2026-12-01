@@ -78,12 +78,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | WorkflowSourceResponse]:
-    """GET /tenants/:tenant_id/workflows/:name/source — read-only source view.
+    """Read the source of a workflow
 
-     Surfaces the original source retained in the package's `.cloacina` archive
-    (CLOACI-T-0750). `name` may be a package name or a package UUID, matching
-    `get_workflow`. Source is independent of build state, so it is available
-    even while a package is building or after a failed build.
+     The source files of the active version, read-only.
 
     Args:
         tenant_id (str):
@@ -115,12 +112,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | WorkflowSourceResponse | None:
-    """GET /tenants/:tenant_id/workflows/:name/source — read-only source view.
+    """Read the source of a workflow
 
-     Surfaces the original source retained in the package's `.cloacina` archive
-    (CLOACI-T-0750). `name` may be a package name or a package UUID, matching
-    `get_workflow`. Source is independent of build state, so it is available
-    even while a package is building or after a failed build.
+     The source files of the active version, read-only.
 
     Args:
         tenant_id (str):
@@ -147,12 +141,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | WorkflowSourceResponse]:
-    """GET /tenants/:tenant_id/workflows/:name/source — read-only source view.
+    """Read the source of a workflow
 
-     Surfaces the original source retained in the package's `.cloacina` archive
-    (CLOACI-T-0750). `name` may be a package name or a package UUID, matching
-    `get_workflow`. Source is independent of build state, so it is available
-    even while a package is building or after a failed build.
+     The source files of the active version, read-only.
 
     Args:
         tenant_id (str):
@@ -182,12 +173,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | WorkflowSourceResponse | None:
-    """GET /tenants/:tenant_id/workflows/:name/source — read-only source view.
+    """Read the source of a workflow
 
-     Surfaces the original source retained in the package's `.cloacina` archive
-    (CLOACI-T-0750). `name` may be a package name or a package UUID, matching
-    `get_workflow`. Source is independent of build state, so it is available
-    even while a package is building or after a failed build.
+     The source files of the active version, read-only.
 
     Args:
         tenant_id (str):

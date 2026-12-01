@@ -55,6 +55,11 @@ def _parse_response(
 
         return response_404
 
+    if response.status_code == 500:
+        response_500 = ErrorBody.from_dict(response.json())
+
+        return response_500
+
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -78,11 +83,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | KeyRevokedResponse]:
-    """DELETE /tenants/:tenant_id/keys/:key_id — revoke a key owned by one tenant
-    (CLOACI-T-0784). The middleware confines the caller to `tenant_id`; this
-    handler additionally verifies the target key belongs to that tenant before
-    revoking. A cross-tenant or unknown id is reported as not-found (never
-    revoked) so a tenant-admin can't probe or touch another tenant's keys.
+    """Revoke a key of a tenant
+
+     The key of another tenant, or an unknown ID, is not found and is not revoked.
 
     Args:
         tenant_id (str):
@@ -114,11 +117,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | KeyRevokedResponse | None:
-    """DELETE /tenants/:tenant_id/keys/:key_id — revoke a key owned by one tenant
-    (CLOACI-T-0784). The middleware confines the caller to `tenant_id`; this
-    handler additionally verifies the target key belongs to that tenant before
-    revoking. A cross-tenant or unknown id is reported as not-found (never
-    revoked) so a tenant-admin can't probe or touch another tenant's keys.
+    """Revoke a key of a tenant
+
+     The key of another tenant, or an unknown ID, is not found and is not revoked.
 
     Args:
         tenant_id (str):
@@ -145,11 +146,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | KeyRevokedResponse]:
-    """DELETE /tenants/:tenant_id/keys/:key_id — revoke a key owned by one tenant
-    (CLOACI-T-0784). The middleware confines the caller to `tenant_id`; this
-    handler additionally verifies the target key belongs to that tenant before
-    revoking. A cross-tenant or unknown id is reported as not-found (never
-    revoked) so a tenant-admin can't probe or touch another tenant's keys.
+    """Revoke a key of a tenant
+
+     The key of another tenant, or an unknown ID, is not found and is not revoked.
 
     Args:
         tenant_id (str):
@@ -179,11 +178,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | KeyRevokedResponse | None:
-    """DELETE /tenants/:tenant_id/keys/:key_id — revoke a key owned by one tenant
-    (CLOACI-T-0784). The middleware confines the caller to `tenant_id`; this
-    handler additionally verifies the target key belongs to that tenant before
-    revoking. A cross-tenant or unknown id is reported as not-found (never
-    revoked) so a tenant-admin can't probe or touch another tenant's keys.
+    """Revoke a key of a tenant
+
+     The key of another tenant, or an unknown ID, is not found and is not revoked.
 
     Args:
         tenant_id (str):

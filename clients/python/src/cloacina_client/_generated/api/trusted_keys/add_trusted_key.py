@@ -67,6 +67,11 @@ def _parse_response(
 
         return response_413
 
+    if response.status_code == 500:
+        response_500 = ErrorBody.from_dict(response.json())
+
+        return response_500
+
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -90,8 +95,9 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: AddTrustedKeyRequest,
 ) -> Response[ErrorBody | TrustedKeySummary]:
-    """`POST /v1/tenants/{tenant_id}/trusted-keys` — add a public key to the
-    tenant's trusted keys.
+    """Trust a signing key
+
+     Adds an Ed25519 public key to the keys the tenant trusts to sign packages.
 
     Args:
         tenant_id (str):
@@ -125,8 +131,9 @@ def sync(
     client: AuthenticatedClient,
     body: AddTrustedKeyRequest,
 ) -> ErrorBody | TrustedKeySummary | None:
-    """`POST /v1/tenants/{tenant_id}/trusted-keys` — add a public key to the
-    tenant's trusted keys.
+    """Trust a signing key
+
+     Adds an Ed25519 public key to the keys the tenant trusts to sign packages.
 
     Args:
         tenant_id (str):
@@ -155,8 +162,9 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: AddTrustedKeyRequest,
 ) -> Response[ErrorBody | TrustedKeySummary]:
-    """`POST /v1/tenants/{tenant_id}/trusted-keys` — add a public key to the
-    tenant's trusted keys.
+    """Trust a signing key
+
+     Adds an Ed25519 public key to the keys the tenant trusts to sign packages.
 
     Args:
         tenant_id (str):
@@ -188,8 +196,9 @@ async def asyncio(
     client: AuthenticatedClient,
     body: AddTrustedKeyRequest,
 ) -> ErrorBody | TrustedKeySummary | None:
-    """`POST /v1/tenants/{tenant_id}/trusted-keys` — add a public key to the
-    tenant's trusted keys.
+    """Trust a signing key
+
+     Adds an Ed25519 public key to the keys the tenant trusts to sign packages.
 
     Args:
         tenant_id (str):

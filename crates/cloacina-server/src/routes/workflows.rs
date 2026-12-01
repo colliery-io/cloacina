@@ -44,6 +44,8 @@ use crate::routes::error::ApiError;
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/workflows",
+    summary = "Upload a workflow package",
+    description = "A multipart upload of a `.cloacina` package, with its detached signature when the server requires signed packages. The compiler builds it after the upload; the package runs once the build succeeds.",
     tag = "workflows",
     params(("tenant_id" = String, Path, description = "Tenant identifier")),
     request_body(
@@ -53,10 +55,11 @@ use crate::routes::error::ApiError;
     ),
     responses(
         (status = 201, description = "Package registered", body = WorkflowUploadedResponse),
-        (status = 400, description = "Invalid or empty package, or a `signature` field that is not a detached signature (`malformed_signature`)", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant/role denied, or the signature check refused the upload: `signature_required`, `package_tampered`, `untrusted_signer`, `signer_revoked`, `invalid_signature`", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "The package or the multipart body is not valid, the signature is not a detached signature, or the registry refused the package. Codes: `invalid_request`, `malformed_signature`, `python_dependencies_not_locked`, `upload_failed`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key may not publish here, or the signature check refused the upload. Codes: `tenant_access_denied`, `insufficient_permissions`, `invalid_signature`, `package_tampered`, `signature_required`, `signature_verification_error`, `signer_revoked`, `untrusted_signer`.", body = cloacina_api_types::ErrorBody),
+        (status = 413, description = "The package is larger than the upload limit (`--max-package-bytes`). Codes: `package_too_large`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -347,13 +350,15 @@ fn upload_error(e: &cloacina::registry::error::RegistryError) -> ApiError {
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/workflows",
+    summary = "List the workflows of a tenant",
+    description = "The registered workflow packages of the tenant.",
     tag = "workflows",
     params(("tenant_id" = String, Path, description = "Tenant identifier")),
     responses(
         (status = 200, description = "Registered workflows", body = TenantListResponse<WorkflowSummary>),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -431,12 +436,14 @@ pub async fn list_workflows(
 #[utoipa::path(
     get,
     path = "/v1/packages/needs-new-build",
+    summary = "List packages that need a new publish",
+    description = "The Rust packages of every tenant that were built for an older plugin interface and that a rebuild cannot move, because they pin the old minor release. The team changes the pin and publishes again.",
     tag = "workflows",
     responses(
         (status = 200, description = "Packages in service that need a new publish, across tenants", body = ListResponse<PackageNeedingNewBuild>),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Platform admin required", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -633,6 +640,8 @@ async fn not_loaded_reason(
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/workflows/{name}",
+    summary = "Read a workflow",
+    description = "The active version of the package: its tasks and their dependencies, and its build status.",
     tag = "workflows",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -640,10 +649,10 @@ async fn not_loaded_reason(
     ),
     responses(
         (status = 200, description = "Workflow detail incl. build state", body = WorkflowDetail),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Workflow not found", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Workflow not found. Codes: `workflow_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -834,6 +843,8 @@ pub async fn get_workflow(
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/source",
+    summary = "Read the source of a workflow",
+    description = "The source files of the active version, read-only.",
     tag = "workflows",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -841,10 +852,10 @@ pub async fn get_workflow(
     ),
     responses(
         (status = 200, description = "Workflow source files", body = WorkflowSourceResponse),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Workflow not found", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Workflow not found. Codes: `workflow_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -949,6 +960,8 @@ fn detect_source_language(path: &str) -> Option<String> {
 #[utoipa::path(
     delete,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/{version}",
+    summary = "Delete a version of a package",
+    description = "Removes the version from the registry. The server refuses while the compiler builds the version, or while an execution that has not finished is pinned to it.",
     tag = "workflows",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -957,11 +970,11 @@ fn detect_source_language(path: &str) -> Option<String> {
     ),
     responses(
         (status = 200, description = "The package version was removed, in any build state but `building`: its rows and stored archives", body = WorkflowDeletedResponse),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or role denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "`workflow_not_found`: no package of this name and version", body = cloacina_api_types::ErrorBody),
-        (status = 409, description = "`package_building`: the compiler is building the package; `package_in_use`: an execution that has not finished is pinned to this version. Nothing was removed", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "No package of this name and version. Codes: `workflow_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "The compiler is building the version, or an execution that has not finished is pinned to it. Nothing was removed. Codes: `package_building`, `package_in_use`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -1044,6 +1057,8 @@ pub async fn delete_workflow(
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/pause",
+    summary = "Pause a workflow",
+    description = "New executions of the workflow are refused with `409 workflow_paused` until it is resumed. Running executions go on.",
     tag = "workflows",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -1051,10 +1066,10 @@ pub async fn delete_workflow(
     ),
     responses(
         (status = 200, description = "Workflow paused", body = WorkflowPauseResponse),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or role denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Workflow not found", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Workflow not found. Codes: `workflow_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -1071,6 +1086,8 @@ pub async fn pause_workflow(
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/resume",
+    summary = "Resume a workflow",
+    description = "New executions are accepted again.",
     tag = "workflows",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -1078,10 +1095,10 @@ pub async fn pause_workflow(
     ),
     responses(
         (status = 200, description = "Workflow resumed", body = WorkflowPauseResponse),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or role denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Workflow not found", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Workflow not found. Codes: `workflow_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -1173,6 +1190,8 @@ async fn set_workflow_paused(
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/versions",
+    summary = "List the versions of a package",
+    description = "Every stored version, with its build status. One of them is active.",
     tag = "workflows",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -1180,10 +1199,10 @@ async fn set_workflow_paused(
     ),
     responses(
         (status = 200, description = "Versions of the package, newest upload first", body = TenantListResponse<WorkflowVersionSummary>),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "No version of this package exists", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "No version of this package exists. Codes: `workflow_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -1255,6 +1274,8 @@ pub async fn list_workflow_versions(
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/versions/{version}/activate",
+    summary = "Make a version active",
+    description = "Makes an earlier version with a successful build the active one.",
     tag = "workflows",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -1263,11 +1284,11 @@ pub async fn list_workflow_versions(
     ),
     responses(
         (status = 200, description = "The version is active", body = WorkflowVersionActivatedResponse),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or role denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "No such version of the package", body = cloacina_api_types::ErrorBody),
-        (status = 409, description = "The version has no successful build", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "No such version of the package. Codes: `workflow_version_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "The version has no successful build. Codes: `workflow_version_not_built`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]

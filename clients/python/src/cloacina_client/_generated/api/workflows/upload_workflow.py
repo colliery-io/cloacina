@@ -57,6 +57,11 @@ def _parse_response(
 
         return response_403
 
+    if response.status_code == 413:
+        response_413 = ErrorBody.from_dict(response.json())
+
+        return response_413
+
     if response.status_code == 500:
         response_500 = ErrorBody.from_dict(response.json())
 
@@ -85,7 +90,10 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: PackageUploadForm,
 ) -> Response[ErrorBody | WorkflowUploadedResponse]:
-    """POST /tenants/:tenant_id/workflows — multipart upload of .cloacina source package.
+    """Upload a workflow package
+
+     A multipart upload of a `.cloacina` package, with its detached signature when the server requires
+    signed packages. The compiler builds it after the upload; the package runs once the build succeeds.
 
     Args:
         tenant_id (str):
@@ -119,7 +127,10 @@ def sync(
     client: AuthenticatedClient,
     body: PackageUploadForm,
 ) -> ErrorBody | WorkflowUploadedResponse | None:
-    """POST /tenants/:tenant_id/workflows — multipart upload of .cloacina source package.
+    """Upload a workflow package
+
+     A multipart upload of a `.cloacina` package, with its detached signature when the server requires
+    signed packages. The compiler builds it after the upload; the package runs once the build succeeds.
 
     Args:
         tenant_id (str):
@@ -148,7 +159,10 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: PackageUploadForm,
 ) -> Response[ErrorBody | WorkflowUploadedResponse]:
-    """POST /tenants/:tenant_id/workflows — multipart upload of .cloacina source package.
+    """Upload a workflow package
+
+     A multipart upload of a `.cloacina` package, with its detached signature when the server requires
+    signed packages. The compiler builds it after the upload; the package runs once the build succeeds.
 
     Args:
         tenant_id (str):
@@ -180,7 +194,10 @@ async def asyncio(
     client: AuthenticatedClient,
     body: PackageUploadForm,
 ) -> ErrorBody | WorkflowUploadedResponse | None:
-    """POST /tenants/:tenant_id/workflows — multipart upload of .cloacina source package.
+    """Upload a workflow package
+
+     A multipart upload of a `.cloacina` package, with its detached signature when the server requires
+    signed packages. The compiler builds it after the upload; the package runs once the build succeeds.
 
     Args:
         tenant_id (str):

@@ -26,7 +26,7 @@ class ExecutionSummary:
         workflow_name (str):
         completed_at (None | str | Unset): RFC 3339 timestamp; `null` while still running.
         priority (None | PriorityGrant | Unset):
-        trigger_origin (None | str | Unset): How the run was triggered (CLOACI-T-0776): `"manual"` for an operator run
+        trigger_origin (None | str | Unset): How the run was triggered: `"manual"` for an operator run
             via the REST execute endpoint; `null` for cron/trigger/reactor-driven runs.
             The UI marks manual runs with a "manual" pill.
     """

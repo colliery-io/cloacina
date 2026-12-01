@@ -13,7 +13,7 @@ T = TypeVar("T", bound="WhoamiResponse")
 
 @_attrs_define
 class WhoamiResponse:
-    """The caller's own identity + role (CLOACI-T-0803) — lets the UI gate
+    """The caller's own identity and role. Lets the UI gate
     write/admin controls to the key's role instead of offering actions that
     would 403.
 

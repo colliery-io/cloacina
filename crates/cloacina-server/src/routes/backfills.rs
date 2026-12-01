@@ -319,6 +319,8 @@ async fn check_params(
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/backfills",
+    summary = "Create a backfill",
+    description = "Runs the workflow once for each fire time of the cron expression from `start` to `end`, oldest first. Nothing checks for overlap with the runs of the live schedule.",
     tag = "backfills",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -327,10 +329,10 @@ async fn check_params(
     request_body = CreateBackfillRequest,
     responses(
         (status = 200, description = "Backfill created", body = BackfillSummary),
-        (status = 400, description = "Invalid range, cron expression, timezone, limit or params", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid range, cron expression, timezone, limit or params. Codes: `backfill_params_invalid`, `invalid_backfill`, `invalid_cron`, `invalid_priority`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -433,6 +435,8 @@ async fn create_backfill_inner(
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/backfills",
+    summary = "List the backfills of a workflow",
+    description = "Newest first, each with its progress.",
     tag = "backfills",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -441,10 +445,10 @@ async fn create_backfill_inner(
     ),
     responses(
         (status = 200, description = "Backfills of this workflow", body = TenantListResponse<BackfillSummary>),
-        (status = 400, description = "Invalid pagination", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid pagination. Codes: `invalid_pagination`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -494,6 +498,8 @@ pub async fn list_backfills(
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/backfills/{id}",
+    summary = "Read a backfill",
+    description = "Its progress and its failed intervals.",
     tag = "backfills",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -502,11 +508,11 @@ pub async fn list_backfills(
     ),
     responses(
         (status = 200, description = "Backfill detail", body = BackfillDetail),
-        (status = 400, description = "Invalid backfill id", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Backfill not found", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid backfill id. Codes: `invalid_request`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Backfill not found. Codes: `backfill_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -564,6 +570,8 @@ pub async fn get_backfill(
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/backfills/{id}/cancel",
+    summary = "Cancel a backfill",
+    description = "No new interval gets a run. Active runs end on their own. Cancelling a cancelled or completed backfill changes nothing.",
     tag = "backfills",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -572,11 +580,11 @@ pub async fn get_backfill(
     ),
     responses(
         (status = 200, description = "Backfill as it is after the cancel", body = BackfillSummary),
-        (status = 400, description = "Invalid backfill id", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Backfill not found", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid backfill id. Codes: `invalid_request`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Backfill not found. Codes: `backfill_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -630,6 +638,8 @@ pub async fn cancel_backfill(
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/workflows/{name}/backfills/{id}/retry",
+    summary = "Retry the failed intervals of a backfill",
+    description = "Creates a new backfill over the failed intervals of this one.",
     tag = "backfills",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -639,12 +649,12 @@ pub async fn cancel_backfill(
     request_body = RetryBackfillRequest,
     responses(
         (status = 200, description = "The new backfill", body = BackfillSummary),
-        (status = 400, description = "Invalid backfill id or limit", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Backfill not found", body = cloacina_api_types::ErrorBody),
-        (status = 409, description = "The backfill has no failed interval", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid backfill id or limit. Codes: `invalid_backfill`, `invalid_request`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Backfill not found. Codes: `backfill_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "The backfill has no failed interval. Codes: `backfill_has_no_failed_interval`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]

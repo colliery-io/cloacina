@@ -66,14 +66,10 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | ListResponsePackageNeedingNewBuild]:
-    """GET /packages/needs-new-build — the packages of every tenant that need a
-    new publish (CLOACINA-T-1085).
+    """List packages that need a new publish
 
-     After a minor release that changes the plugin interface, each Rust package
-    built for the old interface gets one rebuild from its kept source. A
-    package that pins the old minor rebuilds with the old interface again and
-    is listed here, with its tenant, name, version, both interface versions
-    and the step. A platform admin reads it during an upgrade.
+     The Rust packages of every tenant that were built for an older plugin interface and that a rebuild
+    cannot move, because they pin the old minor release. The team changes the pin and publishes again.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -96,14 +92,10 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | ListResponsePackageNeedingNewBuild | None:
-    """GET /packages/needs-new-build — the packages of every tenant that need a
-    new publish (CLOACINA-T-1085).
+    """List packages that need a new publish
 
-     After a minor release that changes the plugin interface, each Rust package
-    built for the old interface gets one rebuild from its kept source. A
-    package that pins the old minor rebuilds with the old interface again and
-    is listed here, with its tenant, name, version, both interface versions
-    and the step. A platform admin reads it during an upgrade.
+     The Rust packages of every tenant that were built for an older plugin interface and that a rebuild
+    cannot move, because they pin the old minor release. The team changes the pin and publishes again.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -122,14 +114,10 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | ListResponsePackageNeedingNewBuild]:
-    """GET /packages/needs-new-build — the packages of every tenant that need a
-    new publish (CLOACINA-T-1085).
+    """List packages that need a new publish
 
-     After a minor release that changes the plugin interface, each Rust package
-    built for the old interface gets one rebuild from its kept source. A
-    package that pins the old minor rebuilds with the old interface again and
-    is listed here, with its tenant, name, version, both interface versions
-    and the step. A platform admin reads it during an upgrade.
+     The Rust packages of every tenant that were built for an older plugin interface and that a rebuild
+    cannot move, because they pin the old minor release. The team changes the pin and publishes again.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -150,14 +138,10 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | ListResponsePackageNeedingNewBuild | None:
-    """GET /packages/needs-new-build — the packages of every tenant that need a
-    new publish (CLOACINA-T-1085).
+    """List packages that need a new publish
 
-     After a minor release that changes the plugin interface, each Rust package
-    built for the old interface gets one rebuild from its kept source. A
-    package that pins the old minor rebuilds with the old interface again and
-    is listed here, with its tenant, name, version, both interface versions
-    and the step. A platform admin reads it during an upgrade.
+     The Rust packages of every tenant that were built for an older plugin interface and that a rebuild
+    cannot move, because they pin the old minor release. The team changes the pin and publishes again.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
