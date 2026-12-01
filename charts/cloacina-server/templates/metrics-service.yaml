@@ -17,7 +17,7 @@ spec:
       protocol: TCP
       name: metrics
   selector:
-    {{- include "cloacina-server.selectorLabels" . | nindent 4 }}
+    {{- include "cloacina-server.serverSelectorLabels" . | nindent 4 }}
 {{- end }}
 {{- if and .Values.metrics.enabled (include "cloacina-server.chartCompiler" .) }}
 ---

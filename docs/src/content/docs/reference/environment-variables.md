@@ -202,7 +202,7 @@ through heartbeats.
 | `CLOACINA_AGENT_MEMORY_LIMIT` | Memory limit of each agent pod. The agent has a CPython interpreter (PyO3) and unpacks a `workflow/` and `vendor/` tree, so the default is large enough for Python workflows. | `1Gi` |
 | `CLOACINA_FLEET_NETWORK_POLICY` | Install a `NetworkPolicy` for the agents of each tenant: deny all ingress, allow egress to DNS and to the server only. `false`, `0`, `no` or `off` turn it off. It is a second layer only: the access checks of the server are the tenant boundary. | `true` |
 | `CLOACINA_SERVER_NAMESPACE` | The namespace of `cloacina-server`, which the egress rule of the NetworkPolicy allows. With the policy on, the server does not start without this and `CLOACINA_SERVER_POD_SELECTOR`. It also does not start when its RBAC lacks `create`, `patch` or `delete` on `networkpolicies`. | None |
-| `CLOACINA_SERVER_POD_SELECTOR` | The label selector of the server pods (`k=v,k=v`) that the egress rule of the NetworkPolicy allows. The chart sets the `selectorLabels` of the server. | None |
+| `CLOACINA_SERVER_POD_SELECTOR` | The label selector of the server pods (`k=v,k=v`) that the egress rule of the NetworkPolicy allows. The chart sets the labels of the server pods, with `app.kubernetes.io/component=server`. | None |
 | `CLOACINA_SERVER_PORT` | The port of the server pods that the egress rule of the NetworkPolicy opens. | `8080` |
 | `CLOACINA_FLEET_DNS_NAMESPACE` | The namespace of the cluster DNS service. The NetworkPolicy allows UDP and TCP port 53 egress to it, so that agents can resolve the name of the server. | `kube-system` |
 

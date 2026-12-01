@@ -748,6 +748,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The server chart's selectors no longer match the chart's compiler pods**
+  (CLOACINA-T-1285). The compiler pods carry the server's selector labels, so
+  the PodDisruptionBudget could count a compiler pod as a server. The server
+  pods now carry `app.kubernetes.io/component: server`, and the
+  PodDisruptionBudget, the API, headless and metrics Services, the pod
+  anti-affinity and `CLOACINA_SERVER_POD_SELECTOR` select on it. With
+  `metrics.enabled=false`, the ServiceMonitor selects the API Service only.
 - **A task ID is unique per workflow, and the check always runs**
   (CLOACINA-T-1208). Before, `#[task]` refused an ID that another workflow
   of the same crate had, and skipped the check when its lock was busy; and
@@ -1021,6 +1028,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- **Server chart: the Services select the new server label**
+  (CLOACINA-T-1285). The server Deployment's own `selector` does not change,
+  so `helm upgrade` works. The Services change at once, and the server pods
+  of the last release lack `app.kubernetes.io/component: server`: the API
+  Service has no endpoints until the first new server pod is ready. Plan a
+  short API outage, as for a restart of a single replica. Once a new server
+  writes the agents' NetworkPolicy from `CLOACINA_SERVER_POD_SELECTOR`, it
+  allows the new server pods only.
 - **Each task code fingerprint changes once, and so each workflow version**
   (CLOACINA-T-1211). The `#[task]` fingerprint is now the first 8 bytes of
   SHA-256 of a defined input (the reference page "Code Fingerprinting" names

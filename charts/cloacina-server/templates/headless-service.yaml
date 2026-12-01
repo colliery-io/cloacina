@@ -33,5 +33,5 @@ spec:
       protocol: TCP
       name: http
   selector:
-    {{- include "cloacina-server.selectorLabels" . | nindent 4 }}
+    {{- include "cloacina-server.serverSelectorLabels" . | nindent 4 }}
 {{- end }}

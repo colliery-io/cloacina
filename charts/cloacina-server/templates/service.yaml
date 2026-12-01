@@ -4,6 +4,9 @@ metadata:
   name: {{ include "cloacina-server.fullname" . }}
   labels:
     {{- include "cloacina-server.labels" . | nindent 4 }}
+    # The ServiceMonitor selects this Service by it when metrics.enabled is
+    # false (CLOACINA-T-1285).
+    app.kubernetes.io/component: server
   {{- with .Values.service.annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
@@ -16,4 +19,4 @@ spec:
       protocol: TCP
       name: http
   selector:
-    {{- include "cloacina-server.selectorLabels" . | nindent 4 }}
+    {{- include "cloacina-server.serverSelectorLabels" . | nindent 4 }}
