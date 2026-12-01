@@ -5942,6 +5942,289 @@ mod tests {
             }
         }
 
+        // -------------------------------------------------------------------
+        // CLOACINA-T-1292: a packaged trigger and reactor that provider
+        // members run (`examples/constructor-contract/packaged-member-fixture`).
+        // -------------------------------------------------------------------
+
+        /// Build the packaged member fixture once; return the library's path.
+        fn member_cdylib_path() -> &'static PathBuf {
+            static PATH: OnceLock<PathBuf> = OnceLock::new();
+            PATH.get_or_init(|| {
+                let root = workspace_root().canonicalize().unwrap();
+                let fixture = root.join("examples/constructor-contract/packaged-member-fixture");
+                let stage = tempfile::TempDir::new().unwrap().keep();
+                std::fs::create_dir_all(stage.join("src")).unwrap();
+                let cargo = std::fs::read_to_string(fixture.join("Cargo.toml"))
+                    .unwrap()
+                    .replace("__WORKSPACE__", &root.display().to_string());
+                std::fs::write(stage.join("Cargo.toml"), cargo).unwrap();
+                for f in ["build.rs", "package.toml"] {
+                    std::fs::copy(fixture.join(f), stage.join(f)).unwrap();
+                }
+                std::fs::copy(fixture.join("src/lib.rs"), stage.join("src/lib.rs")).unwrap();
+                let target_dir = stage.join("target");
+                let status = std::process::Command::new("cargo")
+                    .args(["build", "--lib", "--target-dir"])
+                    .arg(&target_dir)
+                    .env_remove("CARGO_TARGET_DIR")
+                    .current_dir(&stage)
+                    .status()
+                    .expect("spawn cargo build for packaged-member-fixture");
+                assert!(status.success(), "packaged-member-fixture build failed");
+                let ext = if cfg!(target_os = "macos") {
+                    "dylib"
+                } else {
+                    "so"
+                };
+                target_dir
+                    .join("debug")
+                    .join(format!("libpackaged_member_fixture.{ext}"))
+            })
+        }
+
+        /// The sensor and quorum provider archives, built and packed once.
+        fn member_providers() -> Vec<(String, Vec<u8>)> {
+            static ARCHIVES: OnceLock<Vec<(String, Vec<u8>)>> = OnceLock::new();
+            ARCHIVES
+                .get_or_init(|| {
+                    ["cloacina-provider-sensor", "cloacina-provider-quorum"]
+                        .iter()
+                        .map(|name| {
+                            let out = tempfile::TempDir::new().unwrap().keep();
+                            let archive = out.join(format!("{name}.cloacina"));
+                            let opts =
+                                crate::packaging::constructor_provider::ProviderPackageOptions {
+                                    crate_dir: workspace_root()
+                                        .join("examples/constructor-contract")
+                                        .join(name),
+                                    output: Some(archive.clone()),
+                                    sign_key: None,
+                                    manifest_bin: "emit_manifest".to_string(),
+                                    release: false,
+                                    runtime: cloacina_constructor_contract::ProviderRuntime::Wasm,
+                                };
+                            crate::packaging::constructor_provider::package_constructor_provider(
+                                &opts,
+                            )
+                            .unwrap_or_else(|e| panic!("package {name}: {e}"));
+                            (name.to_string(), std::fs::read(&archive).unwrap())
+                        })
+                        .collect()
+                })
+                .clone()
+        }
+
+        fn member_metadata() -> WorkflowMetadata {
+            WorkflowMetadata {
+                package_name: "packaged-member-fixture".to_string(),
+                version: "0.1.0".to_string(),
+                workflow_name: "member_consumer".to_string(),
+                ..make_test_metadata()
+            }
+        }
+
+        fn member_fixture_handle() -> fidius_host::PluginHandle {
+            let bytes = std::fs::read(member_cdylib_path()).expect("read member fixture");
+            load_plugin_handle_from_bytes(&bytes).expect("open member fixture")
+        }
+
+        /// The packaged library carries each member's reference: the trigger's
+        /// and the reactor's `from`, `constructor`, `config` and `grants`.
+        #[tokio::test]
+        #[serial]
+        async fn a_packaged_trigger_and_reactor_carry_their_member_references() {
+            let handle = member_fixture_handle();
+            let triggers =
+                crate::computation_graph::packaging_bridge::call_get_trigger_metadata(&handle)
+                    .unwrap();
+            let trigger = triggers
+                .iter()
+                .find(|t| t.name == "FixtureReady")
+                .expect("the trigger is declared");
+            assert_eq!(trigger.workflow_name, "member_consumer");
+            assert_eq!(trigger.poll_interval, "1000ms");
+            let member = trigger.member.as_ref().expect("the trigger names a member");
+            assert_eq!(member.from, "cloacina-provider-sensor@0.1.0");
+            assert_eq!(member.constructor, "file_present");
+            assert_eq!(
+                member.config,
+                vec![(
+                    "path".to_string(),
+                    "\"/tmp/cloacina-packaged-member-fixture/ready\"".to_string()
+                )]
+            );
+            assert_eq!(
+                member.grants,
+                vec![(
+                    "fs".to_string(),
+                    vec!["ro:/tmp/cloacina-packaged-member-fixture".to_string()]
+                )]
+            );
+
+            let reactors =
+                crate::computation_graph::packaging_bridge::call_get_reactor_metadata(&handle)
+                    .unwrap();
+            let reactor = reactors
+                .iter()
+                .find(|r| r.name == "member_gate")
+                .expect("the reactor is declared");
+            let member = reactor.member.as_ref().expect("the reactor names a member");
+            assert_eq!(member.from, "cloacina-provider-quorum@0.1.0");
+            assert_eq!(member.constructor, "quorum");
+            assert_eq!(
+                member.config,
+                vec![("required".to_string(), "2".to_string())]
+            );
+        }
+
+        /// The server's in-process load registers the member trigger from the
+        /// bundled providers, and it polls: skip with no file, fire with one.
+        /// The agent's path (`open_poll_trigger`) gives the same trigger.
+        #[tokio::test]
+        #[serial]
+        async fn a_packaged_member_trigger_loads_and_polls_on_the_server_and_the_agent() {
+            let data_dir = std::path::Path::new("/tmp/cloacina-packaged-member-fixture");
+            let _ = std::fs::remove_dir_all(data_dir);
+            std::fs::create_dir_all(data_dir).unwrap();
+
+            let reconciler = make_reconciler_with_providers(member_providers());
+            let metadata = member_metadata();
+            let root = reconciler
+                .stage_bundled_providers(&metadata)
+                .await
+                .unwrap()
+                .expect("the providers are staged");
+            let handle = member_fixture_handle();
+            let view = PackageLoadView {
+                triggers: crate::computation_graph::packaging_bridge::call_get_trigger_metadata(
+                    &handle,
+                )
+                .unwrap(),
+                reactors: vec![],
+                graph: None,
+            };
+
+            // The FFI step leaves a member trigger alone.
+            let ffi = reconciler
+                .step_load_custom_triggers(&metadata, &view, None)
+                .unwrap();
+            assert!(ffi.is_empty(), "{ffi:?}");
+
+            let names = reconciler
+                .step_load_member_triggers(&metadata, &view, Some(&root))
+                .await
+                .expect("the member trigger loads");
+            assert_eq!(names, vec!["FixtureReady".to_string()]);
+            let trigger = runtime_of(&reconciler)
+                .get_trigger("FixtureReady")
+                .expect("registered under its declared name");
+            assert_eq!(trigger.workflow_name(), "member_consumer");
+            assert_eq!(trigger.poll_interval(), std::time::Duration::from_secs(1));
+            assert!(matches!(
+                trigger.poll().await.unwrap(),
+                crate::trigger::TriggerResult::Skip
+            ));
+            std::fs::write(data_dir.join("ready"), "go").unwrap();
+            assert!(matches!(
+                trigger.poll().await.unwrap(),
+                crate::trigger::TriggerResult::Fire(_)
+            ));
+
+            let agent_root = root.clone();
+            let on_agent = tokio::task::spawn_blocking(move || {
+                crate::registry::loader::ffi_trigger::FfiTriggerImpl::open_poll_trigger(
+                    member_cdylib_path(),
+                    "FixtureReady",
+                    Some(&agent_root),
+                )
+            })
+            .await
+            .unwrap()
+            .expect("the agent opens the member trigger");
+            assert_eq!(on_agent.name(), "FixtureReady");
+            assert!(matches!(
+                on_agent.poll().await.unwrap(),
+                crate::trigger::TriggerResult::Fire(_)
+            ));
+
+            // With no bundled providers, both paths fail and name the trigger.
+            let err = reconciler
+                .step_load_member_triggers(&metadata, &view, None)
+                .await
+                .expect_err("no providers: no member");
+            assert!(err.to_string().contains("no bundled providers"), "{err}");
+            let err = crate::registry::loader::ffi_trigger::FfiTriggerImpl::open_poll_trigger(
+                member_cdylib_path(),
+                "FixtureReady",
+                None,
+            )
+            .err()
+            .expect("no providers on the agent: no member");
+            assert!(err.contains("FixtureReady"), "{err}");
+            let _ = std::fs::remove_dir_all(data_dir);
+        }
+
+        /// A packaged reactor's member loads into the scheduler from the
+        /// bundled providers; with none, the load fails.
+        #[tokio::test]
+        #[serial]
+        async fn a_packaged_member_reactor_loads_into_the_scheduler() {
+            use crate::computation_graph::registry::EndpointRegistry;
+            use crate::computation_graph::scheduler::ComputationGraphScheduler;
+
+            let reconciler = make_reconciler_with_providers(member_providers());
+            let metadata = member_metadata();
+            let root = reconciler
+                .stage_bundled_providers(&metadata)
+                .await
+                .unwrap()
+                .expect("the providers are staged");
+            let reactors = crate::computation_graph::packaging_bridge::call_get_reactor_metadata(
+                &member_fixture_handle(),
+            )
+            .unwrap();
+            let tenant = Some(reconciler.config.default_tenant_id.clone());
+
+            let scheduler = ComputationGraphScheduler::new(EndpointRegistry::new());
+            crate::computation_graph::packaging_bridge::dispatch_package_reactors_into_scheduler_with_polls(
+                &reactors,
+                &scheduler,
+                &[],
+                tenant.clone(),
+                Some(&root),
+                None,
+                None,
+            )
+            .await
+            .expect("the reactor loads with its member");
+            assert!(
+                scheduler
+                    .list_reactors()
+                    .await
+                    .iter()
+                    .any(|r| r.name == "member_gate"),
+                "the reactor runs"
+            );
+            scheduler.shutdown_all().await;
+
+            let empty = tempfile::TempDir::new().unwrap();
+            let scheduler = ComputationGraphScheduler::new(EndpointRegistry::new());
+            let err = crate::computation_graph::packaging_bridge::dispatch_package_reactors_into_scheduler_with_polls(
+                &reactors,
+                &scheduler,
+                &[],
+                tenant,
+                Some(empty.path()),
+                None,
+                None,
+            )
+            .await
+            .expect_err("no providers: no member");
+            assert!(err.contains("quorum"), "{err}");
+            scheduler.shutdown_all().await;
+        }
+
         /// The full Step 5b happy path: bundled provider archive → unpack →
         /// resolve the declared `constructor!` node by name → register → the node
         /// RUNS (reads the granted file through the sandbox) and the DAG builder
