@@ -115,7 +115,13 @@ cargo run -p cloacina-server --bin cloacina-server -- emit-openapi > docs/public
 
 The committed specification is the public API contract. The CI workflow (`.github/workflows/ci.yml`) runs `angreal docs spec-check`. This task emits the specification again and compares it with `docs/public/openapi.json`. If you change a server route or a type of `cloacina-api-types`, emit the specification again and commit it. Otherwise the check fails.
 
-Each route of the server has a utoipa annotation and a line in `ApiDoc` (`crates/cloacina-server/src/openapi.rs`). The unit tests of that module fail when a mounted route is not in the document, when an operation has no summary or no description, and when an error response does not name its error codes (`Codes: ...` in the response description). The docs site renders the specification as the [HTTP API specification](../../reference/http-api-spec/) pages.
+Each route of the server has a utoipa annotation and a line in `ApiDoc` (`crates/cloacina-server/src/openapi.rs`). The unit tests of that module fail in three cases:
+
+- A mounted route is not in the document.
+- An operation has no summary or no description.
+- An error response does not name its error codes (`Codes: ...` in the response description).
+
+ The docs site renders the specification as the [HTTP API specification](../../reference/http-api-spec/) pages.
 
 ### 3. The authorization tables
 
