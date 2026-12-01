@@ -48,7 +48,7 @@ The decorator raises `ValueError` in these cases:
 In an embedded application, declare the cron trigger before you create the
 `DefaultRunner`. The runner then registers one cron schedule for the `on`
 workflow. A runner started again on the same database keeps that schedule
-and makes no second one. A cron trigger declared after the runner is created
+and makes no second one. A cron trigger that you declare after you create the runner
 gets no schedule from that runner. If the runner cannot register the
 schedule (for example, cron scheduling is off in its configuration), it logs
 a warning and starts without it.

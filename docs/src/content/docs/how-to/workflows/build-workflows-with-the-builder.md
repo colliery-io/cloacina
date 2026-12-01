@@ -17,11 +17,11 @@ This guide is about **in-process** workflows. For a packaged `.cloacina` workflo
 2. Declare each task with `@cloaca.task` in the block.
 3. Set the description, the tags or the priority on `builder`.
 
-When the block ends, the builder collects each task that you declared in the block. It checks the workflow and registers it under `<name>`. You do not need to call `add_task`, `build` or `register_workflow_constructor`.
+When the block ends, the `WorkflowBuilder` collects each task that you declared in the block. It checks the workflow and registers it under `<name>`. You do not need to call `add_task`, `build` or `register_workflow_constructor`.
 
 If you declare a `@cloaca.task` outside a `WorkflowBuilder` block, the decorator raises `ValueError`: `No workflow context available. Tasks must be defined within a WorkflowBuilder context manager.`
 
-The builder puts each task in the namespace `<tenant>::<package>::<workflow>::<task_id>`. The defaults are `public` for the tenant, `embedded` for the package and the builder name for the workflow. To change them, use the keyword arguments `tenant=`, `package=` and `workflow=`.
+The `WorkflowBuilder` puts each task in the namespace `<tenant>::<package>::<workflow>::<task_id>`. The defaults are `public` for the tenant, `embedded` for the package and the name of the `WorkflowBuilder` for the workflow. To change them, use the keyword arguments `tenant=`, `package=` and `workflow=`.
 
 ```python
 import cloaca
@@ -103,7 +103,7 @@ def define_deploy_workflow(environment):
 
 ## Register a workflow under another name
 
-`cloaca.register_workflow_constructor(name, constructor)` calls `constructor` one time, at once. The constructor must return a `Workflow`. The function registers that workflow under `name`. To get a `Workflow`, call `builder.add_task(...)` for each task (a task ID or the decorated function), then `builder.build()`, in the block after the task declarations. A `with` block that ends while `register_workflow_constructor` runs the constructor registers nothing itself, so the workflow is registered once, under `name`. A `with` block that ends outside `register_workflow_constructor` registers the workflow under its own name, as any block does.
+`cloaca.register_workflow_constructor(name, constructor)` calls `constructor` one time, at once. The constructor must return a `Workflow`. The function registers that workflow under `name`. To get a `Workflow`, call `builder.add_task(...)` for each task (a task ID or the decorated function), then `builder.build()`, in the block after the task declarations. A `with` block that ends while `register_workflow_constructor` runs the constructor registers nothing itself, so the function registers the workflow once, under `name`. A `with` block that ends outside `register_workflow_constructor` registers the workflow under its own name, as any block does.
 
 ## Inspect a workflow
 
@@ -111,7 +111,7 @@ A `Workflow` object has the methods `topological_sort()`, `get_execution_levels(
 
 ## Build errors
 
-Each builder error is a `ValueError`. To keep one bad workflow from stopping the program, catch `ValueError` around the block.
+Each `WorkflowBuilder` error is a `ValueError`. To keep one bad workflow from stopping the program, catch `ValueError` around the block.
 
 | Cause | When | Message starts with |
 |---|---|---|
