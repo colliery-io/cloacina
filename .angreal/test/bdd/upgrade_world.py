@@ -1,0 +1,440 @@
+"""The world of the chapter "upgrade" (CLOACINA-T-1046).
+
+It is the world of the publishing chapter (`world.PublishWorld`) with two
+tenants, set up by `angreal test bdd upgrade` on a release before the build
+under test, and the actions of a rolling upgrade in the order of the
+compatibility promise (`reference/compatibility-promise`, "Upgrade order").
+
+The driver applies the agents and the compilers itself (as `bdd publish`
+without `--chart-actuator`), so it decides when each part rolls. The server
+chart is installed at the previous release and upgraded with `helm upgrade`
+and the same values file.
+
+What the upgrade scenario sees is kept in `observed`; the check scenarios
+judge it. A check whose evidence is not there raises `CannotJudge`.
+
+Nothing here runs against a cluster until a method is called.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from . import upgrade_plan
+from .world import PublishWorld
+
+TENANTS = ("team_a", "team_b")
+RUST_PACKAGE = "standing-rollup-rust"
+RUST_WORKFLOW = "standing_rollup"
+PY_PACKAGE = "standing-hold-py"
+PY_WORKFLOW = "standing_hold"
+PACKAGE_VERSION = "0.1.0"
+# The version the previous release's cloacinactl publishes after the roll.
+LATE_VERSION = "0.1.1"
+SCHEDULE_INSTANCE = "upgrade_every_minute"
+SCHEDULE_CRON = "* * * * *"
+# The long task holds an agent across the server roll. The fixture's task
+# times out at 900 s.
+LONG_HOLD_SECONDS = 600
+SHORT_HOLD_SECONDS = 15
+MARK = "STANDING_MARK "
+RUN_TAG_KEY = "run_once_tag"
+SERVER_SELECTOR = "app.kubernetes.io/name=cloacina-server"
+AGENT_SELECTOR = "app.kubernetes.io/name=cloacina-agent"
+PROBE_POD = "upgrade-api-probe"
+PROBE_IMAGE = "curlimages/curl:8.7.1"
+TERMINAL = ("Completed", "Failed", "Cancelled")
+
+
+def compiler_name(tenant):
+    # A Kubernetes name allows no underscore; a schema name allows no hyphen.
+    return "cloacina-compiler-" + tenant.replace("_", "-")
+
+
+class Release:
+    """One side of the upgrade: what runs it."""
+
+    def __init__(self, *, label, version, server_repository, server_tag, agent_ref,
+                 compiler_ref, compiler_dev_workspace, cloacinactl, chart):
+        self.label = label  # the tag or the ref, as the report names it
+        self.version = version  # the workspace version of that side
+        self.server_repository = server_repository
+        self.server_tag = server_tag
+        self.agent_ref = agent_ref
+        self.compiler_ref = compiler_ref
+        # True for a compiler image that bakes its source (docker/Dockerfile.compiler):
+        # the crates of a git ref are on no registry.
+        self.compiler_dev_workspace = compiler_dev_workspace
+        self.cloacinactl = Path(cloacinactl) if cloacinactl else None
+        # A chart folder, or `oci://...` plus a version: (reference, version or None).
+        self.chart = chart
+
+
+class UpgradeWorld(PublishWorld):
+    def __init__(self, *, previous, current, hostdir, values_path, plugin_interface,
+                 newest_migration, **kwargs):
+        super().__init__(**kwargs)
+        self.tenants = TENANTS
+        self.previous = previous
+        self.current = current
+        self.hostdir = Path(hostdir)
+        self.values_path = Path(values_path)
+        self.plugin_interface = plugin_interface
+        self.newest_migration = newest_migration
+        self.release_now = previous
+        self.cloacinactl = previous.cloacinactl
+        # tenant -> schedule id of the one-minute schedule
+        self.schedule_ids = {}
+        # tenant -> (execution id, tag) of the long task
+        self.long_runs = {}
+        # What the upgrade scenario saw, by check.
+        self.observed = {}
+        # The steps of the upgrade order, in the order they ran: (name, epoch).
+        self.order = []
+        self.workload_ready = False
+        self.upgraded = False
+
+    # -- small helpers --------------------------------------------------------
+
+    def rows(self, sql):
+        raw = self.psql(f"SELECT coalesce(json_agg(q), '[]'::json) FROM ({sql}) q")
+        try:
+            return json.loads(raw) if raw else []
+        except ValueError:
+            raise AssertionError(f"postgres did not answer with rows: {raw[:300]}") from None
+
+    def step_done(self, name):
+        self.order.append((name, time.time()))
+
+    def status(self, tenant, execution):
+        code, body = self.api("GET", f"/v1/tenants/{tenant}/executions/{execution}",
+                              key=self.keys[tenant], expect=None)
+        return body.get("status") if code == 200 and isinstance(body, dict) else None
+
+    def tasks(self, tenant, execution):
+        code, body = self.api("GET", f"/v1/tenants/{tenant}/executions/{execution}/tasks",
+                              key=self.keys[tenant], expect=None)
+        if code != 200:
+            return []
+        if isinstance(body, list):
+            return body
+        if isinstance(body, dict):
+            return body.get("items") or body.get("tasks") or []
+        return []
+
+    def start(self, tenant, workflow, **context):
+        """Start a run by hand with a new tag. Returns (execution id, tag)."""
+        tag = f"upgrade-{uuid.uuid4()}"
+        context[RUN_TAG_KEY] = tag
+        _, body = self.api("POST", f"/v1/tenants/{tenant}/workflows/{workflow}/execute",
+                           key=self.keys[tenant], body={"context": context},
+                           expect=(200, 201, 202))
+        execution = body.get("execution_id") if isinstance(body, dict) else None
+        assert execution, f"starting {workflow} in {tenant} gave no execution id: {str(body)[:200]}"
+        return execution, tag
+
+    def wait_ended(self, pairs, seconds):
+        """pairs: [(tenant, execution)]. Waits until each has ended; returns
+        {(tenant, execution): status}."""
+        deadline = time.time() + seconds
+        while True:
+            statuses = {(t, e): self.status(t, e) for t, e in pairs}
+            if all(s in TERMINAL for s in statuses.values()) or time.time() >= deadline:
+                return statuses
+            time.sleep(10)
+
+    def marks(self, tenant):
+        """tag -> [(pod, mark)] of the tenant's agent pods that run now."""
+        proc = self.kubectl("logs", "-n", self.tenant_namespace(tenant), "-l", AGENT_SELECTOR,
+                            "--all-containers=true", "--prefix", "--tail=-1",
+                            "--max-log-requests=20", check=False)
+        found = {}
+        for line in (proc.stdout or "").splitlines():
+            at = line.find(MARK)
+            if at < 0:
+                continue
+            pod = line[:at].strip().strip("[]").split("/")[1] if "/" in line[:at] else "?"
+            try:
+                mark = json.loads(line[at + len(MARK):].strip())
+            except ValueError:
+                continue
+            tag = mark.get(RUN_TAG_KEY)
+            if tag:
+                found.setdefault(tag, []).append((pod, mark))
+        return found
+
+    def server_pods(self):
+        data = self.kubectl_json("get", "pods", "-n", self.ns, "-l", SERVER_SELECTOR)
+        pods = []
+        for pod in (data or {}).get("items", []):
+            statuses = pod.get("status", {}).get("containerStatuses", [])
+            pods.append({
+                "name": pod["metadata"]["name"],
+                "image": pod["spec"]["containers"][0]["image"],
+                "ready": bool(statuses) and all(s.get("ready") for s in statuses),
+                "deleting": bool(pod["metadata"].get("deletionTimestamp")),
+                "restarts": sum(s.get("restartCount", 0) for s in statuses),
+            })
+        return pods
+
+    def live_agents(self):
+        """[(tenant, agent_version)] of the agents with a heartbeat in the
+        last minute, from the roster table (the API does not show the
+        release of an agent)."""
+        return [(row.get("tenant_id"), row.get("agent_version")) for row in self.rows(
+            "SELECT tenant_id, agent_version FROM cloacina_global.fleet_agents "
+            "WHERE last_heartbeat_at > now() - interval '60 seconds'")]
+
+    def health_version(self):
+        code, body = self.api("GET", "/health", key=self.bootstrap_key, expect=None)
+        return body.get("version") if code == 200 and isinstance(body, dict) else None
+
+    # -- the compilers ------------------------------------------------------------
+
+    def deploy_compiler(self, tenant, compiler_ref):
+        """A compiler Deployment scoped to the tenant's schema, on the image
+        of the release that runs now. With a published image it builds as a
+        team's build does: crates from crates.io, no `--dev-workspace`."""
+        release = self.release_now
+        dev = release.compiler_dev_workspace
+        target = "/workspace/target" if dev else "/cargo-target"
+        container = {
+            "name": "compiler",
+            "image": compiler_ref,
+            "imagePullPolicy": "IfNotPresent",
+            "args": ["--bind", "0.0.0.0:9000",
+                     "--database-url", self.db_url_incluster,
+                     "--poll-interval-ms", "1000",
+                     "--tenant-schema", tenant,
+                     "--cargo-target-dir", target,
+                     # Online: the default --frozen --offline needs a vendor dir.
+                     "--cargo-flags-replace=build",
+                     "--cargo-flags-replace=--release",
+                     "--cargo-flags-replace=--lib"],
+        }
+        volumes = []
+        if dev:
+            container["env"] = [{"name": "CLOACINA_COMPILER_DEV_WORKSPACE", "value": "/workspace"}]
+        else:
+            container["volumeMounts"] = [{"name": "cargo-target", "mountPath": target}]
+            volumes = [{"name": "cargo-target", "emptyDir": {}}]
+        name = compiler_name(tenant)
+        manifest = {
+            "apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": {"name": name, "namespace": self.ns},
+            "spec": {
+                "replicas": 1,
+                "selector": {"matchLabels": {"app": name}},
+                "template": {
+                    # k8s_fleet.E2E_CLIENT_LABEL: the values let it reach Postgres.
+                    "metadata": {"labels": {"app": name, "cloacina-e2e-client": "true"}},
+                    "spec": {"containers": [container], "volumes": volumes},
+                },
+            },
+        }
+        proc = subprocess.run(["kubectl", "apply", "-n", self.ns, "-f", "-"],
+                              input=json.dumps(manifest), env=self._kube_env(),
+                              text=True, capture_output=True, check=False)
+        if proc.returncode != 0:
+            raise AssertionError(f"failed to apply the compiler of {tenant}: {proc.stderr}")
+
+    def scale_compilers(self, replicas):
+        for tenant in self.tenants:
+            self.kubectl("scale", f"deploy/{compiler_name(tenant)}", "-n", self.ns,
+                         f"--replicas={replicas}")
+        if replicas == 0:
+            deadline = time.time() + 180
+            while time.time() < deadline:
+                data = self.kubectl_json("get", "pods", "-n", self.ns, "-l", "cloacina-e2e-client=true")
+                left = [p["metadata"]["name"] for p in (data or {}).get("items", [])
+                        if p["metadata"]["name"].startswith("cloacina-compiler-")]
+                if not left:
+                    return
+                time.sleep(3)
+            raise AssertionError(f"compiler pods still run after scaling to zero: {left}")
+
+    # -- the workload ---------------------------------------------------------------
+
+    def publish_previous_packages(self, tenant):
+        """The Rust and the Python package, published with the previous
+        release's cloacinactl and built by its compiler. The Rust package
+        pins the previous minor, as a team's package does."""
+        pin = upgrade_plan.minor_pin(self.previous.version)
+        rows = {}
+        for package, rust in ((RUST_PACKAGE, True), (PY_PACKAGE, False)):
+            existing = [r for r in (self.list_versions(tenant, package, key=self.keys[tenant]) or [])
+                        if r.get("version") == PACKAGE_VERSION and r.get("build_status") == "success"]
+            if existing:
+                rows[package] = existing[0]
+                continue
+            staged = self.stage_fixture(package)
+            if rust:
+                cargo = staged / "Cargo.toml"
+                cargo.write_text(upgrade_plan.rewrite_pins(cargo.read_text(), pin))
+            archive = self.pack(staged)
+            code, out, err = self.publish_archive(archive, tenant=tenant, key=self.keys[tenant])
+            assert code == 0, f"publishing {package} to {tenant} failed: {err or out}"
+            row = self.wait_build_status(tenant, package, {"success", "failed"},
+                                         key=self.keys[tenant], version=PACKAGE_VERSION,
+                                         timeout_s=1800)
+            assert row.get("build_status") == "success", (
+                f"{package} did not build in {tenant}: {str(row.get('build_error'))[-600:]}")
+            rows[package] = row
+        return rows
+
+    def make_schedule(self, tenant):
+        path = f"/v1/tenants/{tenant}/workflows/{RUST_WORKFLOW}/instances"
+        code, body = self.api("GET", f"{path}/{SCHEDULE_INSTANCE}", key=self.keys[tenant], expect=None)
+        if code != 200:
+            _, body = self.api("POST", path, key=self.keys[tenant],
+                               body={"instance_name": SCHEDULE_INSTANCE, "cron": SCHEDULE_CRON,
+                                     "params": {}},
+                               expect=(200, 201))
+        schedule_id = (body or {}).get("id") or (body or {}).get("schedule_id")
+        assert schedule_id, f"the schedule of {tenant} has no id: {str(body)[:200]}"
+        self.schedule_ids[tenant] = schedule_id
+        return schedule_id
+
+    def fires(self, tenant):
+        """The fire times (epoch seconds) the one-minute schedule recorded,
+        with the status of each run."""
+        return self.rows(
+            "SELECT extract(epoch FROM se.scheduled_time)::bigint AS fired, we.status "
+            f"FROM {tenant}.schedule_executions se "
+            f"LEFT JOIN {tenant}.workflow_executions we ON we.id = se.workflow_execution_id "
+            f"WHERE se.schedule_id = '{self.schedule_ids[tenant]}' ORDER BY se.scheduled_time")
+
+    # -- the upgrade order ----------------------------------------------------------
+
+    def backup(self):
+        """`pg_dump -Fc` of the deployment's database, to the run's folder."""
+        out = self.hostdir / "pre-upgrade.dump"
+        target = self._postgres_target()
+        with open(out, "wb") as handle:
+            proc = subprocess.run(["kubectl", "exec", target, "-n", self.ns, "--", "env",
+                                   "PGPASSWORD=cloacina", "pg_dump", "-Fc", "-U", "cloacina",
+                                   "-d", "cloacina"],
+                                  env=self._kube_env(), stdout=handle, stderr=subprocess.PIPE,
+                                  check=False)
+        size = out.stat().st_size
+        assert proc.returncode == 0 and size > 0, (
+            f"pg_dump exited {proc.returncode} with {size} bytes: {proc.stderr.decode()[:300]}")
+        self.observed["backup_bytes"] = size
+        return size
+
+    def start_probe(self):
+        """A pod that asks the server Service for /ready once a second and
+        prints `<epoch> <status>`, so the check sees whether the API answered
+        through the roll."""
+        url = f"http://{self.release}-cloacina-server:8080/ready"
+        script = ("while true; do echo \"$(date +%s) $(curl -s -o /dev/null -w '%{http_code}' "
+                  f"--max-time 2 {url})\"; sleep 1; done")
+        manifest = {
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": PROBE_POD, "namespace": self.ns,
+                         "labels": {"cloacina-e2e-client": "true"}},
+            "spec": {"restartPolicy": "Never", "containers": [{
+                "name": "probe", "image": PROBE_IMAGE, "command": ["sh", "-c", script]}]},
+        }
+        self.kubectl("delete", "pod", PROBE_POD, "-n", self.ns, "--ignore-not-found", "--wait=true",
+                     check=False)
+        proc = subprocess.run(["kubectl", "apply", "-f", "-"], input=json.dumps(manifest),
+                              env=self._kube_env(), text=True, capture_output=True, check=False)
+        if proc.returncode != 0:
+            raise AssertionError(f"failed to start the API probe: {proc.stderr}")
+        self.kubectl("wait", "--for=condition=Ready", f"pod/{PROBE_POD}", "-n", self.ns,
+                     "--timeout=120s")
+
+    def probe_lines(self):
+        proc = self.kubectl("logs", PROBE_POD, "-n", self.ns, "--tail=-1", check=False)
+        return (proc.stdout or "").splitlines()
+
+    def roll_servers(self):
+        """`helm upgrade` of the server chart of the build under test with the
+        values file of the install, the image of the build under test. The
+        chart rolls one replica at a time (maxSurge 1, maxUnavailable 0).
+        Watches the pods and keeps the log of each previous replica."""
+        old = [p["name"] for p in self.server_pods()]
+        assert len(old) >= 2, f"{len(old)} server replica(s) before the roll; the chapter needs 2"
+        logs = {}
+        followers = []
+        for pod in old:
+            path = self.hostdir / f"server-log-{pod}.txt"
+            handle = open(path, "w")
+            followers.append((subprocess.Popen(
+                ["kubectl", "logs", "-f", pod, "-n", self.ns, "--timestamps"], env=self._kube_env(),
+                stdout=handle, stderr=subprocess.STDOUT), handle))
+            logs[pod] = path
+        samples = []
+        stop = threading.Event()
+
+        def watch():
+            while not stop.is_set():
+                try:
+                    samples.append((time.time(), self.server_pods()))
+                except Exception as exc:  # noqa: BLE001 - a lost sample is noted, not fatal
+                    samples.append((time.time(), f"error: {exc}"))
+                stop.wait(2)
+
+        watcher = threading.Thread(target=watch, daemon=True)
+        started = time.time()
+        watcher.start()
+        try:
+            proc = subprocess.run(
+                ["helm", "upgrade", self.release, str(self.current.chart[0]), "-n", self.ns,
+                 "-f", str(self.values_path),
+                 "--set", f"image.repository={self.current.server_repository}",
+                 "--set", f"image.tag={self.current.server_tag}",
+                 "--wait", "--timeout=15m"],
+                env=self._kube_env(), capture_output=True, text=True, check=False)
+            self.kubectl("rollout", "status", f"deploy/{self.release}-cloacina-server", "-n",
+                         self.ns, "--timeout=10m", check=False)
+        finally:
+            stop.set()
+            watcher.join(timeout=10)
+            for follower, handle in followers:
+                if follower.poll() is None:
+                    follower.terminate()
+                handle.close()
+        ended = time.time()
+        self.observed["roll"] = {
+            "started": started, "ended": ended, "old_pods": old, "samples": samples,
+            "logs": {pod: Path(path).read_text(errors="replace") for pod, path in logs.items()},
+            "helm": (proc.returncode, (proc.stdout or "")[-1500:], (proc.stderr or "")[-1500:]),
+        }
+        assert proc.returncode == 0, f"helm upgrade failed: {proc.stderr[-1500:]}"
+        self.release_now = self.current
+
+    def start_new_compilers(self):
+        for tenant in self.tenants:
+            self.deploy_compiler(tenant, self.current.compiler_ref)
+        for tenant in self.tenants:
+            self.kubectl("rollout", "status", f"deploy/{compiler_name(tenant)}", "-n", self.ns,
+                         "--timeout=10m")
+
+    def roll_agents(self):
+        for tenant in self.tenants:
+            ns = self.tenant_namespace(tenant)
+            self.kubectl("set", "image", "deploy/cloacina-agent",
+                         f"cloacina-agent={self.current.agent_ref}", "-n", ns)
+        for tenant in self.tenants:
+            self.kubectl("rollout", "status", "deploy/cloacina-agent", "-n",
+                         self.tenant_namespace(tenant), "--timeout=10m")
+        deadline = time.time() + 300
+        live = []
+        while time.time() < deadline:
+            live = self.live_agents()
+            if all(any(t == tenant and v == self.current.version for t, v in live)
+                   for tenant in self.tenants):
+                return live
+            time.sleep(5)
+        raise AssertionError(f"not every tenant has an agent of {self.current.version} "
+                             f"with a heartbeat: {live}")
+
+    def stop_probe(self):
+        self.kubectl("delete", "pod", PROBE_POD, "-n", self.ns, "--ignore-not-found", check=False)

@@ -5,9 +5,19 @@ on:
   schedule:
     # Run at 3am UTC every day
     - cron: '0 3 * * *'
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      upgrade_previous_ref:
+        description: "Rolling upgrade: a git ref to upgrade from, in place of the last release tag (CLOACINA-T-1046)"
+        type: string
+        default: ''
   # Allow release workflow to trigger nightly as a prerequisite
-  workflow_call: {}
+  workflow_call:
+    inputs:
+      upgrade_previous_ref:
+        description: "Rolling upgrade: a git ref to upgrade from, in place of the last release tag (CLOACINA-T-1046)"
+        type: string
+        default: ''
 
 concurrency:
   group: nightly
@@ -568,6 +578,136 @@ jobs:
         run: cat "$SERVER_HOME/server.log" || true
 
   # -----------------------------------------------------------------------
+  # Rolling upgrade with runs in flight (CLOACINA-T-1046)
+  #
+  # On k3s in Docker: the previous release (its chart, its published
+  # server, agent and compiler images, its cloacinactl) with two server
+  # replicas and two teams at work, upgraded to this build in the order of
+  # the compatibility promise. `angreal test bdd upgrade` reports each check
+  # by name. The previous release is the last release tag before this build;
+  # while it is before 0.13.0 the job stops at the plan step with a notice
+  # (the upgrade to 0.13.0 is a full stop). A manual run can name any git
+  # ref as the previous side; the job then builds its images too.
+  # -----------------------------------------------------------------------
+
+  rolling-upgrade:
+    name: Rolling upgrade (previous release to this build, k3s)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: ./.github/actions/free-disk-space
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install angreal
+        uses: ./.github/actions/install-angreal
+
+      - name: Which release to upgrade from
+        id: plan
+        env:
+          PREVIOUS_REF: ${{ inputs.upgrade_previous_ref }}
+        run: |
+          set -euo pipefail
+          if [ -n "$PREVIOUS_REF" ]; then
+            angreal test bdd upgrade --plan --previous-ref "$PREVIOUS_REF"
+          else
+            angreal test bdd upgrade --plan
+          fi
+          if grep -q '^run=false' "$GITHUB_OUTPUT"; then
+            echo "::notice::rolling upgrade not checked: $(grep '^reason=' "$GITHUB_OUTPUT" | cut -d= -f2-)"
+          fi
+
+      - name: Set up Rust
+        if: steps.plan.outputs.run == 'true'
+        uses: dtolnay/rust-toolchain@1.99.0
+
+      - name: Cache Rust dependencies
+        if: steps.plan.outputs.run == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "cloacina-nightly-rolling-upgrade"
+
+      - name: Install libpq
+        if: steps.plan.outputs.run == 'true'
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libpq-dev
+
+      - name: kubectl and helm
+        if: steps.plan.outputs.run == 'true'
+        run: |
+          kubectl version --client
+          helm version
+
+      - name: Set up Buildx
+        if: steps.plan.outputs.run == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      # The images of this build, loaded into the runner's Docker under the
+      # names the driver pushes to the cluster's registry (--skip-build).
+      - name: Server image of this build
+        if: steps.plan.outputs.run == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          load: true
+          tags: localhost:5050/cloacina-server:bdd-upgrade
+          cache-from: type=gha,scope=server-image-amd64
+
+      - name: Agent image of this build
+        if: steps.plan.outputs.run == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.agent
+          load: true
+          tags: localhost:5050/cloacina-agent:bdd-upgrade
+
+      - name: Compiler image of this build
+        if: steps.plan.outputs.run == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/compiler.Dockerfile
+          load: true
+          tags: localhost:5050/cloacina-compiler:bdd-upgrade
+
+      - name: Free the build cache
+        if: steps.plan.outputs.run == 'true'
+        run: |
+          docker buildx prune --all --force
+          df -h /
+
+      - name: Rolling upgrade
+        if: steps.plan.outputs.run == 'true'
+        env:
+          PREVIOUS_REF: ${{ inputs.upgrade_previous_ref }}
+        run: |
+          set -euo pipefail
+          if [ -n "$PREVIOUS_REF" ]; then
+            angreal test bdd upgrade --skip-build --previous-ref "$PREVIOUS_REF"
+          else
+            angreal test bdd upgrade --skip-build
+          fi
+
+      - name: Upgrade report
+        if: always() && steps.plan.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rolling-upgrade-report
+          path: bdd-upgrade-report.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+  # -----------------------------------------------------------------------
   # UI acceptance e2e (CLOACI-I-0117 / T-0661)
   #
   # Full Playwright suite against the orchestrated stack (server + compiler +
@@ -763,7 +903,7 @@ jobs:
 
   notify-failure:
     name: Notify on Failure
-    needs: [cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, ui-e2e, signing-e2e, cli-e2e, nightly-docker-manifest]
+    needs: [cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, nightly-docker-manifest]
     if: failure()
     runs-on: ubuntu-latest
     permissions:
@@ -827,7 +967,7 @@ jobs:
 
   close-resolved:
     name: Close Resolved Issues
-    needs: [cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, ui-e2e, signing-e2e, cli-e2e, nightly-docker-manifest]
+    needs: [cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, nightly-docker-manifest]
     if: success()
     runs-on: ubuntu-latest
     permissions:
@@ -875,7 +1015,7 @@ jobs:
 
   prune-caches:
     name: Prune Stale Caches
-    needs: [cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, ui-e2e, signing-e2e, cli-e2e, nightly-docker-manifest]
+    needs: [cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, nightly-docker-manifest]
     if: always()
     runs-on: ubuntu-latest
     permissions:
