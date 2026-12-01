@@ -728,7 +728,10 @@ jobs:
       - name: The fleet actuator started
         run: |
           set -euo pipefail
-          kubectl logs deployment/cloacina-cloacina-server -n cloacina-e2e \
+          # The server's selector labels (name and instance) also match the
+          # compiler pods: select the server pods by excluding the compiler.
+          kubectl logs -n cloacina-e2e --tail=-1 \
+            -l 'app.kubernetes.io/instance=cloacina,app.kubernetes.io/name=cloacina-server,app.kubernetes.io/component!=compiler' \
             | tee /tmp/server.log | grep "fleet actuator initialized" | grep kubernetes
           if grep -q "panicked" /tmp/server.log; then
             echo "the server log has a panic" >&2
@@ -765,7 +768,13 @@ jobs:
       - name: Publish through the chart's compiler and run on an agent
         run: |
           set -euo pipefail
-          kubectl port-forward svc/cloacina-cloacina-server 18080:8080 \
+          # The Service also selects the compiler pods: forward to a server pod.
+          server_pod=$(kubectl get pods -n cloacina-e2e -o name \
+            -l 'app.kubernetes.io/instance=cloacina,app.kubernetes.io/name=cloacina-server,app.kubernetes.io/component!=compiler' \
+            | head -n 1)
+          echo "server pod: ${server_pod}"
+          [ -n "${server_pod}" ]
+          kubectl port-forward "${server_pod}" 18080:8080 \
             -n cloacina-e2e > /tmp/helm-e2e/port-forward.log 2>&1 &
           trap 'kill %1 2>/dev/null || true' EXIT
           API=http://127.0.0.1:18080
@@ -860,7 +869,8 @@ jobs:
           echo "=== events ==="
           kubectl get events -n cloacina-e2e --sort-by=.lastTimestamp
           echo "=== server logs ==="
-          kubectl logs -l app.kubernetes.io/instance=cloacina \
+          kubectl logs \
+            -l 'app.kubernetes.io/instance=cloacina,app.kubernetes.io/name=cloacina-server,app.kubernetes.io/component!=compiler' \
             -n cloacina-e2e --tail=200 || true
           echo "=== compiler logs ==="
           kubectl logs -l app.kubernetes.io/component=compiler \
