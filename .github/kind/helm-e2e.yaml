@@ -1,0 +1,13 @@
+# The kind cluster of the Helm chart e2e lane (CLOACINA-T-1127).
+#
+# On cgroup v2 the kubelet's default sets `memory.oom.group` on each
+# container: at its memory limit the kernel kills every process of the
+# container, the agent too. With `singleProcessOOMKill: true` (Kubernetes
+# 1.32 or later) the kernel kills one process, the one with the highest OOM
+# score: a worker of the agent, which sets its `oom_score_adj` to 1000.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+kubeadmConfigPatches:
+  - |
+    kind: KubeletConfiguration
+    singleProcessOOMKill: true
