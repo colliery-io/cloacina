@@ -7,14 +7,9 @@ sidebar:
 
 Local accounts give API keys to people without an identity provider (IdP). A
 tenant admin provisions accounts with a username and a password. A user signs
-in and gets a short-lived API key for that tenant. Use local accounts when you
-want sign-in for the UI and the API, but you do not operate an OpenID Connect
-(OIDC) provider. For the trust model of keys and authorization, see
-[Security Model](../../../explanation/service/security-model/). For OIDC, see
-[Configure OIDC Single Sign-On](../configure-oidc-sso/).
-
-Local accounts are a feature of `cloacina-server` only, with PostgreSQL. They
-have no meaning in embedded mode or daemon mode.
+in and gets a short-lived API key for that tenant. For OpenID Connect (OIDC),
+see [Configure OIDC Single Sign-On](../configure-oidc-sso/). Local accounts
+are a feature of `cloacina-server` with PostgreSQL only.
 
 ## Prerequisites
 
@@ -39,10 +34,8 @@ curl -X POST http://localhost:8080/v1/tenants/acme/accounts \
   -d '{"username": "alice", "password": "<initial-password>", "role": "write"}'
 ```
 
-A username is unique in a tenant. Different tenants can have the same
-username. Thus one person can have accounts in many tenants. See
-[People in many tenants](#people-in-many-tenants). The server keeps an
-argon2id hash of the password. It never stores or logs the password text.
+A username is unique in a tenant. The server keeps an argon2id hash of the
+password. It never stores or logs the password text.
 
 ## 2. Sign in to get an API key
 
@@ -67,19 +60,10 @@ same sign-in. The UI keeps the key and opens the signed-in session.
 ### Failed sign-in attempts
 
 The server counts failed sign-in attempts for each username and for each
-source address. When a count gets to its limit, the server locks that username
-or address. A locked sign-in gets `429` with a `Retry-After` header. For a
-username, each subsequent failure doubles the lock time, up to the maximum.
-For an address, the lock time is the maximum at once. The server keeps the
-counts in the database, so a lock applies on all replicas.
-
-| Env var | Default | Purpose |
-|---------|---------|---------|
-| `CLOACINA_LOGIN_THROTTLE_USER_THRESHOLD` | `5` | Failures for one username before the lock. |
-| `CLOACINA_LOGIN_THROTTLE_IP_THRESHOLD` | `50` | Failures from one source address before the lock. `0` turns off the address count. |
-| `CLOACINA_LOGIN_THROTTLE_BASE_LOCK_S` | `30` | The first lock time, in seconds. |
-| `CLOACINA_LOGIN_THROTTLE_MAX_LOCK_S` | `900` | The maximum lock time, in seconds. After this time with no failure, the server forgets a count. |
-| `CLOACINA_TRUST_PROXY_HEADERS` | off | Set to `1` to read the source address from `X-Forwarded-For`. |
+source address, in the database. At the limit, it locks that username or
+address on all replicas, and answers `429` with a `Retry-After` header. For
+the limits, see the `CLOACINA_LOGIN_THROTTLE_*` variables in
+[Environment Variables](../../../reference/environment-variables/).
 
 If the server is behind a reverse proxy, all users have the address of the
 proxy. In this case, do one of these steps:
@@ -128,19 +112,14 @@ curl -X POST -H "Authorization: Bearer $KEY" http://localhost:8080/v1/auth/refre
 curl -X POST -H "Authorization: Bearer $KEY" http://localhost:8080/v1/auth/logout
 ```
 
-The web UI refreshes the key of the active connection every 10 minutes. Thus
-the session of a signed-in user continues. The UI does not refresh a
-long-lived API key that a user pastes.
+The web UI refreshes the key of a signed-in session every 10 minutes. It does
+not refresh a long-lived API key that a user pastes.
 
 ## People in many tenants
 
-The tenant is the isolation boundary. A key always has one tenant. A person
-who works in many tenants has one account in each tenant, and one key for each
-tenant. The tenant switcher of the UI changes between them.
-
-For example, `alice` can have two separate accounts: `admin` in `acme`, and
-`read` in `public`. Each key can get to its own tenant only. A call to the other tenant
-gets `403`. For the reason that the subject has one tenant, see the
+A key always has one tenant. A person who works in many tenants has one
+account and one key in each tenant. The tenant switcher of the UI changes
+between them. See the
 [Security Model](../../../explanation/service/security-model/#multi-tenant-individuals).
 
 ## See also
