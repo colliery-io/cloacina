@@ -643,6 +643,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A pool sets the warm worker idle time of its agents** (CLOACINA-T-1291).
+  New pool setting `warm_worker_idle_seconds` (1 to 86400) in
+  `PUT /v1/tenants/{tenant_id}/pools/{pool}`, and `cloacinactl tenant pool
+  set --warm-worker-idle-seconds`. The Kubernetes and Docker actuators give
+  it to the pool's agents as `CLOACINA_AGENT_WARM_WORKER_IDLE_SECONDS`. With
+  no value, the agent's default (60 s) applies and the manifests do not
+  change. An idle worker keeps its memory for that time.
+
 - **A `cloacinactl` profile holds a tenant** (CLOACINA-T-1243).
   `config profile set ... --tenant <TENANT>` writes `tenant` to the profile.
   Each command that acts on a tenant uses it when the command has no

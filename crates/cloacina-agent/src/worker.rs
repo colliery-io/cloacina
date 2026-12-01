@@ -1043,6 +1043,23 @@ mod spawn {
     }
 
     impl WarmPool {
+        /// Make each idle worker look idle for `by` longer than it has been,
+        /// so a test need not wait out an idle time (CLOACINA-T-1291).
+        #[cfg(test)]
+        pub(crate) fn age_idle(&self, by: Duration) {
+            for worker in self
+                .idle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter_mut()
+            {
+                worker.idle_since = worker
+                    .idle_since
+                    .checked_sub(by)
+                    .expect("the clock is older than the age");
+            }
+        }
+
         /// An idle warm worker of `key`, the one used last. The workers of
         /// the key that are unfit are retired on the way.
         async fn take(
@@ -3374,6 +3391,44 @@ pub(crate) mod tests {
             (2, 2),
             "the job after the cap ran on the loaded replacement"
         );
+    }
+
+    /// CLOACINA-T-1291: a pool can set the idle time of its warm workers
+    /// (`CLOACINA_AGENT_WARM_WORKER_IDLE_SECONDS`). A worker idle for 61 s is
+    /// kept with a pool idle time of 600 s, and retired with the default 60 s.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pool_idle_time_keeps_a_warm_worker_past_the_default() {
+        let report = || TestAction::Report { secret: None };
+        let past_default = Duration::from_secs(DEFAULT_WARM_IDLE_SECONDS + 1);
+
+        let pool_says = warm_settings(
+            "warm-pool-idle",
+            WarmConfig {
+                idle_timeout: Duration::from_secs(600),
+                ..warm_config()
+            },
+        );
+        let first = pid_of(run_here_or_in_worker(job("p-1", report()), &pool_says).await);
+        pool_says.warm.age_idle(past_default);
+        let second = pid_of(run_here_or_in_worker(job("p-2", report()), &pool_says).await);
+        assert_eq!(second, first, "kept past 60 s idle: the pool says 600 s");
+        assert_eq!(counts(&pool_says).retired.get("idle"), None);
+
+        let default = warm_settings(
+            "warm-default-idle",
+            WarmConfig {
+                idle_timeout: Duration::from_secs(DEFAULT_WARM_IDLE_SECONDS),
+                ..warm_config()
+            },
+        );
+        let first = pid_of(run_here_or_in_worker(job("d-1", report()), &default).await);
+        default.warm.age_idle(past_default);
+        let second = pid_of(run_here_or_in_worker(job("d-2", report()), &default).await);
+        assert_ne!(second, first, "retired after the default 60 s idle");
+        assert_eq!(counts(&default).retired.get("idle"), Some(&1));
+        let gone = wait_for(|| !is_alive(first as u32)).await;
+        assert!(gone, "the idle worker has ended");
     }
 
     /// Wait up to 10 s for `done`.
