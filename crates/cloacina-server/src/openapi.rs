@@ -151,15 +151,15 @@ impl Modify for BodyErrorAddon {
                 responses.entry("400".to_string()).or_insert_with(|| {
                     answer(
                         "The body is not JSON of the route: bad JSON, a value of the \
-                         wrong type, a missing field or no JSON content type \
-                         (`invalid_request`)",
+                         wrong type, a missing field or no JSON content type. \
+                         Codes: `invalid_request`.",
                     )
                     .into()
                 });
                 responses.entry("413".to_string()).or_insert_with(|| {
                     answer(
-                        "The body is larger than the request body limit of the server \
-                         (`body_too_large`)",
+                        "The body is larger than the request body limit of the server. \
+                         Codes: `body_too_large`.",
                     )
                     .into()
                 });
