@@ -4555,7 +4555,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -4634,7 +4634,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -4853,7 +4853,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -4932,7 +4932,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -5070,7 +5070,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -5386,7 +5386,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -5505,7 +5505,7 @@ export interface operations {
                     "application/json": components["schemas"]["LocalLoginResponse"];
                 };
             };
-            /** @description The body is not JSON of the route: bad JSON, a value of the wrong type, a missing field or no JSON content type (`invalid_request`) */
+            /** @description The body is not JSON of the route: bad JSON, a value of the wrong type, a missing field or no JSON content type. Codes: `invalid_request`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5523,7 +5523,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -5949,7 +5949,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -6242,7 +6242,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -6591,7 +6591,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -6772,7 +6772,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -6925,7 +6925,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -7675,7 +7675,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -7828,7 +7828,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -7923,7 +7923,7 @@ export interface operations {
                     "application/json": components["schemas"]["TenantAgentLimitInfo"];
                 };
             };
-            /** @description The body is not JSON of the route: bad JSON, a value of the wrong type, a missing field or no JSON content type (`invalid_request`) */
+            /** @description The body is not JSON of the route: bad JSON, a value of the wrong type, a missing field or no JSON content type. Codes: `invalid_request`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7950,7 +7950,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -8185,7 +8185,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -8357,7 +8357,7 @@ export interface operations {
                     "application/json": components["schemas"]["SecretMetadataResponse"];
                 };
             };
-            /** @description The body is not JSON of the route: bad JSON, a value of the wrong type, a missing field or no JSON content type (`invalid_request`) */
+            /** @description The body is not JSON of the route: bad JSON, a value of the wrong type, a missing field or no JSON content type. Codes: `invalid_request`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -8393,7 +8393,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -8519,7 +8519,7 @@ export interface operations {
                     "application/json": components["schemas"]["SecretMetadataResponse"];
                 };
             };
-            /** @description The body is not JSON of the route: bad JSON, a value of the wrong type, a missing field or no JSON content type (`invalid_request`) */
+            /** @description The body is not JSON of the route: bad JSON, a value of the wrong type, a missing field or no JSON content type. Codes: `invalid_request`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -8555,7 +8555,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -8840,7 +8840,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -9145,7 +9145,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -9537,7 +9537,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -9775,7 +9775,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -9867,7 +9867,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -10014,7 +10014,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server (`body_too_large`) */
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
