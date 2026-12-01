@@ -1,5 +1,4 @@
 {
-  "contributing/release-gate.md": 1,
   "how-to/embed/invoke-computation-graph-from-workflow.md": 2,
   "how-to/embed/variable-registry.md": 1,
   "how-to/service/deploy-an-execution-agent-fleet.md": 10,
