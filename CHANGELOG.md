@@ -196,8 +196,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from file capabilities. Agent pods on Kubernetes already ran with
   `allowPrivilegeEscalation: false` and do not change. On Docker and for
   agents started by hand, a task that relies on a setuid helper (`sudo`,
-  `ping` on some images) now stops working. Inline tasks run in the agent
-  process, which does not set it.
+  `ping` on some images) now stops working.
+- **The agent process cannot gain privileges** (CLOACINA-T-1265, security).
+  On Linux the agent sets `no_new_privs` on itself first at start, as its
+  workers do, so an inline task and any program the agent starts get no
+  privilege from a setuid or setgid bit or from file capabilities. A
+  deployment where the agent or an inline task runs a setuid helper now
+  stops working. On other systems the agent logs at start that the setting
+  is not available.
 - **`TaskState` has a new variant `Cancelled`** (CLOACINA-T-1166).
   `TaskState::Cancelled { cancel_time }` is a terminal state, like `Completed`
   and `Failed`, with `is_cancelled()`. The embedded `WorkflowExecutionResult`
