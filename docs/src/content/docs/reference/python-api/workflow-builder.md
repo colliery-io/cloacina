@@ -104,7 +104,9 @@ the form `tenant_id::package_name::workflow_id::task_id`:
 Calls `constructor` one time, immediately. The constructor must return a
 `Workflow`. The function registers that workflow under `name`, so that a
 `DefaultRunner` can execute it. If the constructor raises an exception or
-does not return a `Workflow`, the function raises `ValueError`.
+does not return a `Workflow`, the function raises `ValueError`. A
+`with WorkflowBuilder(...)` block that ends in the constructor registers
+nothing itself, so the workflow is registered under `name` only.
 
 ```python
 workflow = builder.build()
