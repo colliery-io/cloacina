@@ -286,13 +286,21 @@ mod postgres_bindings {
     use pyo3::prelude::*;
     use serial_test::serial;
 
-    const TEST_PG_URL: &str = "postgres://cloacina:cloacina@localhost:15432/cloacina";
+    /// The database of these tests: `CLOACINA_PYTHON_TEST_DATABASE_URL` when
+    /// it is set (for example a scratch database made for one run), else the
+    /// dev database (CLOACINA-T-1266).
+    fn test_pg_url() -> String {
+        std::env::var("CLOACINA_PYTHON_TEST_DATABASE_URL")
+            .ok()
+            .filter(|url| !url.is_empty())
+            .unwrap_or_else(|| "postgres://cloacina:cloacina@localhost:15432/cloacina".to_string())
+    }
 
     #[test]
     #[serial]
     fn test_runner_postgres_construction_and_shutdown() {
         pyo3::Python::initialize();
-        let runner = Python::attach(|py| PyDefaultRunner::new(py, TEST_PG_URL))
+        let runner = Python::attach(|py| PyDefaultRunner::new(py, &test_pg_url()))
             .expect("Failed to create runner");
         Python::attach(|py| {
             runner.shutdown(py).expect("Shutdown should succeed");
@@ -307,7 +315,7 @@ mod postgres_bindings {
             "test_{}",
             uuid::Uuid::new_v4().to_string().replace('-', "_")
         );
-        let runner = Python::attach(|py| PyDefaultRunner::with_schema(py, TEST_PG_URL, &schema))
+        let runner = Python::attach(|py| PyDefaultRunner::with_schema(py, &test_pg_url(), &schema))
             .expect("with_schema should succeed");
         Python::attach(|py| {
             let schedules = runner
@@ -326,7 +334,7 @@ mod postgres_bindings {
             "test_{}",
             uuid::Uuid::new_v4().to_string().replace('-', "_")
         );
-        let runner = Python::attach(|py| PyDefaultRunner::with_schema(py, TEST_PG_URL, &schema))
+        let runner = Python::attach(|py| PyDefaultRunner::with_schema(py, &test_pg_url(), &schema))
             .expect("with_schema should succeed");
         Python::attach(|py| {
             let id = runner
@@ -351,7 +359,7 @@ mod postgres_bindings {
     #[test]
     #[serial]
     fn test_database_admin_creates_with_postgres_url() {
-        let result = PyDatabaseAdmin::new(TEST_PG_URL.to_string());
+        let result = PyDatabaseAdmin::new(test_pg_url());
         assert!(result.is_ok());
         assert_eq!(result.unwrap().__repr__(), "DatabaseAdmin()");
     }
