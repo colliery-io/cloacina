@@ -275,8 +275,8 @@ pub async fn upload_workflow(
             };
             let priority_limit =
                 crate::priority_authority::limit_now(&lookup, &tenant_id, &setter).await;
-            if let Some(package_name) = detail["package_name"].as_str() {
-                if let Err(e) = cloacina::dal::DAL::new(grants_db)
+            if let Some(package_name) = detail["package_name"].as_str()
+                && let Err(e) = cloacina::dal::DAL::new(grants_db)
                     .priority_grants()
                     .record(
                         cloacina::dal::unified::priority_grants::KIND_PACKAGE,
@@ -285,9 +285,8 @@ pub async fn upload_workflow(
                         None,
                     )
                     .await
-                {
-                    warn!(tenant = %tenant_id, package = %package_name, error = %e, "the publisher of the package was not recorded; its runs are held to the default of `write`");
-                }
+            {
+                warn!(tenant = %tenant_id, package = %package_name, error = %e, "the publisher of the package was not recorded; its runs are held to the default of `write`");
             }
             detail["published_by"] = setter.by.clone().into();
             detail["priority_limit"] = priority_limit.into();

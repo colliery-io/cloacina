@@ -94,6 +94,8 @@ fn record(declaration: cloacina_workflow_plugin::ConstructorPackageMetadata) {
 /// provider's runtime matches, naming both. Because `grants` are ENFORCED on wasm
 /// but only ADVISORY on native, passing `grants` for a provider that resolves
 /// NATIVE is a hard error unless acknowledged with `runtime="native"`.
+// The parameters are the keyword arguments of the Python function.
+#[allow(clippy::too_many_arguments)]
 #[pyfunction]
 #[pyo3(signature = (id, from_, constructor, config = None, grants = None, dependencies = None, runtime = None))]
 pub fn constructor(

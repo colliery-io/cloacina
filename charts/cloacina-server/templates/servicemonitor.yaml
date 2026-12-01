@@ -14,6 +14,9 @@ spec:
       {{- include "cloacina-server.selectorLabels" . | nindent 6 }}
       {{- if .Values.metrics.enabled }}
       app.kubernetes.io/component: metrics
+      {{- else }}
+      # The API Service only, not the headless one (CLOACINA-T-1285).
+      app.kubernetes.io/component: server
       {{- end }}
   endpoints:
     - port: {{ ternary "metrics" "http" .Values.metrics.enabled }}

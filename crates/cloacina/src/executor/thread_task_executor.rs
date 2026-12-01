@@ -832,19 +832,18 @@ impl TaskExecutor for ThreadTaskExecutor {
             .await);
 
         // Release runner claim (on success, failure, or retry)
-        if self.config.enable_claiming {
-            if let Err(e) = self
+        if self.config.enable_claiming
+            && let Err(e) = self
                 .dal
                 .task_execution()
                 .release_runner_claim(event.task_execution_id)
                 .await
-            {
-                tracing::warn!(
-                    task_id = %event.task_execution_id,
-                    error = %e,
-                    "Failed to release runner claim"
-                );
-            }
+        {
+            tracing::warn!(
+                task_id = %event.task_execution_id,
+                error = %e,
+                "Failed to release runner claim"
+            );
         }
 
         result

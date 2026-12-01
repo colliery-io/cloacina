@@ -546,8 +546,8 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
     /// `firing_id`.
     ///
     /// The count is per (subscription, firing): if `firing_id` differs
-    /// from the firing the stored count applies to, the count restarts at
-    /// 1. Because the watermark is held on error, the same firing stays
+    /// from the firing the stored count applies to, the count restarts at 1.
+    /// Because the watermark is held on error, the same firing stays
     /// head-of-line until it either evaluates cleanly or gets
     /// dead-lettered, so "consecutive errors on this firing" is exactly
     /// "attempts spent on this firing".

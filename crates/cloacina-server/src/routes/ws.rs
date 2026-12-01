@@ -237,19 +237,18 @@ pub async fn accumulator_ws(
     // Per-endpoint authorization check (skipped only when the connection is
     // already known-foreign and authorized above — there is no local policy to
     // consult for an endpoint this replica does not host).
-    if known_foreign.is_none() {
-        if let Err(_e) = state
+    if known_foreign.is_none()
+        && let Err(_e) = state
             .endpoint_registry
             .check_accumulator_auth(&name, &ctx)
             .await
-        {
-            record_ws_auth_failure("tenant_mismatch");
-            return ApiError::forbidden(
-                "endpoint_access_denied",
-                format!("not authorized for accumulator '{}'", name),
-            )
-            .into_response();
-        }
+    {
+        record_ws_auth_failure("tenant_mismatch");
+        return ApiError::forbidden(
+            "endpoint_access_denied",
+            format!("not authorized for accumulator '{}'", name),
+        )
+        .into_response();
     }
 
     info!(

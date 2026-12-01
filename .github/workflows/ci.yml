@@ -98,6 +98,8 @@ jobs:
               - 'deploy/docker/compiler.Dockerfile'
               - 'docker/Dockerfile.agent'
               - 'examples/fixtures/helm-e2e-*/**'
+              # CLOACINA-T-1127: the kind cluster of the e2e lane.
+              - '.github/kind/**'
             # Public API contract surface (CLOACI-T-0643): anything that can
             # change the OpenAPI document, the committed document itself, or
             # the generated SDK code derived from it (T-0645).
@@ -290,11 +292,13 @@ jobs:
       # clippy --all-targets is a superset of `cargo check` for the same
       # feature set (it type-checks everything check would, then lints), so
       # the separate check steps that used to follow compiled nothing new.
+      # -D warnings: a new clippy warning fails the pull request
+      # (CLOACINA-T-1138).
       - name: Clippy (SQLite)
-        run: cargo clippy --features sqlite --all-targets
+        run: cargo clippy --features sqlite --all-targets -- -D warnings
 
       - name: Clippy (PostgreSQL)
-        run: cargo clippy --features postgres --all-targets
+        run: cargo clippy --features postgres --all-targets -- -D warnings
 
   # OpenAPI spec drift gate (CLOACI-T-0643 / NFR-001): the committed
   # docs/public/openapi.json must match a fresh `emit-openapi` from the
@@ -689,9 +693,16 @@ jobs:
           done
           ls -l /tmp/helm-e2e/packages
 
+      # CLOACINA-T-1127: kind and its node image are pinned (the node image
+      # by the digest of the kind release notes), and the kubelet sets
+      # `singleProcessOOMKill: true` (Kubernetes 1.32 or later), so the
+      # kernel kills one process at a pod's memory limit, not the container.
       - name: Create kind cluster
         uses: helm/kind-action@v1
         with:
+          version: v0.33.0
+          node_image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+          config: .github/kind/helm-e2e.yaml
           cluster_name: cloacina-helm-e2e
           wait: 120s
 
@@ -766,10 +777,10 @@ jobs:
       - name: The fleet actuator started
         run: |
           set -euo pipefail
-          # The server's selector labels (name and instance) also match the
-          # compiler pods: select the server pods by excluding the compiler.
+          # The server pods carry the server component; the chart's compiler
+          # pods share the other selector labels (CLOACINA-T-1285).
           kubectl logs -n cloacina-e2e --tail=-1 \
-            -l 'app.kubernetes.io/instance=cloacina,app.kubernetes.io/name=cloacina-server,app.kubernetes.io/component!=compiler' \
+            -l 'app.kubernetes.io/instance=cloacina,app.kubernetes.io/name=cloacina-server,app.kubernetes.io/component=server' \
             | tee /tmp/server.log | grep "fleet actuator initialized" | grep kubernetes
           if grep -q "panicked" /tmp/server.log; then
             echo "the server log has a panic" >&2
@@ -806,13 +817,8 @@ jobs:
       - name: Publish through the chart's compiler and run on an agent
         run: |
           set -euo pipefail
-          # The Service also selects the compiler pods: forward to a server pod.
-          server_pod=$(kubectl get pods -n cloacina-e2e -o name \
-            -l 'app.kubernetes.io/instance=cloacina,app.kubernetes.io/name=cloacina-server,app.kubernetes.io/component!=compiler' \
-            | head -n 1)
-          echo "server pod: ${server_pod}"
-          [ -n "${server_pod}" ]
-          kubectl port-forward "${server_pod}" 18080:8080 \
+          # The Service selects the server pods only (CLOACINA-T-1285).
+          kubectl port-forward svc/cloacina-cloacina-server 18080:8080 \
             -n cloacina-e2e > /tmp/helm-e2e/port-forward.log 2>&1 &
           trap 'kill %1 2>/dev/null || true' EXIT
           API=http://127.0.0.1:18080
@@ -911,6 +917,338 @@ jobs:
           api "${API}/v1/tenants/public/executions/${execution}" | jq .
           [ "${status}" = Completed ]
 
+      # CLOACINA-T-1147: pool autoscaling (CLOACINA-T-1029, CLOACINA-T-1145)
+      # on the Kubernetes actuator. The sizes of the task text (2 Gi tasks on
+      # 8 Gi agents, max 3) are scaled down with the same ratio: 256Mi tasks
+      # on agents of 1Gi, which offer 1Gi less their 128Mi share, so three
+      # tasks fit on one. The fixture runs one task, then ten that wait for
+      # it. Expected time: about 4 to 5 minutes.
+      - name: A pool scales from zero, to its max in one tick, and back
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          # The autoscaler on, with a 5 s tick, 20 s idle time and a 10 s
+          # cooldown; the step above ran with it off. The server rolls.
+          server_pods=$(kubectl get pods -n cloacina-e2e -o name \
+            -l app.kubernetes.io/name=cloacina-server,app.kubernetes.io/instance=cloacina)
+          kubectl set env deployment/cloacina-cloacina-server -n cloacina-e2e \
+            CLOACINA_AUTOSCALE=true CLOACINA_AUTOSCALE_INTERVAL_S=5 \
+            CLOACINA_AUTOSCALE_IDLE_S=20 CLOACINA_AUTOSCALE_COOLDOWN_S=10
+          kubectl rollout status deployment/cloacina-cloacina-server \
+            -n cloacina-e2e --timeout=5m
+          # shellcheck disable=SC2086 # one name per word
+          kubectl wait --for=delete ${server_pods} -n cloacina-e2e --timeout=2m || true
+
+          kubectl port-forward svc/cloacina-cloacina-server 18081:8080 \
+            -n cloacina-e2e > /tmp/helm-e2e/port-forward-burst.log 2>&1 &
+          forward=$!
+          sampler=""
+          trap 'kill ${sampler} ${forward} 2>/dev/null || true' EXIT
+          API=http://127.0.0.1:18081
+          api() {
+            curl -sS -H "Authorization: Bearer $(cat /tmp/helm-e2e/bootstrap-key)" "$@"
+          }
+          for _ in $(seq 1 30); do
+            curl -sf "${API}/ready" > /dev/null && break
+            sleep 2
+          done
+          curl -sf "${API}/ready" > /dev/null
+
+          # The pool: min 0, max 3, agents of 1Gi with four slots.
+          code=$(api -X PUT -H 'Content-Type: application/json' \
+            -o /tmp/helm-e2e/pool-burst.json -w '%{http_code}' \
+            -d '{"cpu_request": "100m", "cpu_limit": "1", "memory_request": "256Mi",
+                 "memory_limit": "1Gi", "max_concurrency": 4,
+                 "min_agents": 0, "max_agents": 3}' \
+            "${API}/v1/tenants/public/pools/burst")
+          echo "pool burst: HTTP ${code}: $(cat /tmp/helm-e2e/pool-burst.json)"
+          case "${code}" in 2??) ;; *) exit 1 ;; esac
+
+          target/debug/cloacinactl package pack --home /tmp/helm-e2e/home \
+            examples/fixtures/helm-e2e-burst-py \
+            --out /tmp/helm-e2e/packages/helm-e2e-burst-py.cloacina
+          code=$(api -o /tmp/helm-e2e/upload-burst.json -w '%{http_code}' \
+            -F "file=@/tmp/helm-e2e/packages/helm-e2e-burst-py.cloacina;type=application/octet-stream" \
+            "${API}/v1/tenants/public/workflows")
+          echo "upload helm-e2e-burst-py: HTTP ${code}"
+          case "${code}" in 2??) ;; *) cat /tmp/helm-e2e/upload-burst.json; exit 1 ;; esac
+          status=""
+          for _ in $(seq 1 60); do
+            status=$(api "${API}/v1/tenants/public/workflows/helm-e2e-burst-py/versions" \
+              | jq -r '.items[0].build_status // ""' || true)
+            case "${status}" in success|failed) break ;; esac
+            sleep 5
+          done
+          echo "build of helm-e2e-burst-py: ${status}"
+          [ "${status}" = success ]
+
+          # The pool has no agent before the run.
+          pool=$(api "${API}/v1/tenants/public/pools/burst")
+          echo "pool before the run: $(jq -c '{desired_agents, live_agents}' <<<"${pool}")"
+          [ "$(jq '.desired_agents' <<<"${pool}")" = 0 ]
+          [ "$(jq '.live_agents' <<<"${pool}")" = 0 ]
+
+          # One line a second: time, desired agents, live agents.
+          samples=/tmp/helm-e2e/burst-samples.txt
+          : > "${samples}"
+          (
+            while true; do
+              line=$(api "${API}/v1/tenants/public/pools/burst" \
+                | jq -r '"\(.desired_agents) \(.live_agents)"' 2>/dev/null || echo "? ?")
+              echo "$(date +%s) ${line}" >> "${samples}"
+              sleep 1
+            done
+          ) &
+          sampler=$!
+
+          code=""
+          for _ in $(seq 1 30); do
+            code=$(api -X POST -H 'Content-Type: application/json' -d '{"context": {}}' \
+              -o /tmp/helm-e2e/execute-burst.json -w '%{http_code}' \
+              "${API}/v1/tenants/public/workflows/helm_e2e_burst_py/execute" || true)
+            case "${code}" in 2??) break ;; esac
+            sleep 5
+          done
+          echo "execute: HTTP ${code}: $(cat /tmp/helm-e2e/execute-burst.json)"
+          case "${code}" in 2??) ;; *) exit 1 ;; esac
+          execution=$(jq -r '.execution_id' /tmp/helm-e2e/execute-burst.json)
+          status=""
+          for _ in $(seq 1 72); do
+            status=$(api "${API}/v1/tenants/public/executions/${execution}" \
+              | jq -r '.status' || true)
+            case "${status}" in Completed|Failed|Cancelled) break ;; esac
+            sleep 5
+          done
+          echo "execution status: ${status}"
+          [ "${status}" = Completed ]
+
+          # Back to the min: no agent desired and none live.
+          back=no
+          for _ in $(seq 1 48); do
+            if [ "$(tail -n 1 "${samples}" | cut -d' ' -f2-)" = "0 0" ]; then
+              back=yes
+              break
+            fi
+            sleep 5
+          done
+          kill "${sampler}" 2>/dev/null || true
+          sampler=""
+          desired=$(awk '$2 != "?" {print $2}' "${samples}" | uniq | tr '\n' ' ')
+          echo "desired agents, in order: ${desired}"
+          echo "last samples (time desired live):"
+          tail -n 5 "${samples}"
+          if [ "${back}" != yes ]; then
+            echo "the pool is not back at 0 desired and 0 live agents" >&2
+            exit 1
+          fi
+          # From zero to one for the first task, then from one to three in
+          # one write: no count of 2 on the way up.
+          case "${desired}" in
+            "0 1 3 "*) ;;
+            *) echo "expected the desired count to go 0, 1, 3" >&2; exit 1 ;;
+          esac
+
+          # Every task completed on its first attempt.
+          api "${API}/v1/tenants/public/executions/${execution}/tasks" \
+            > /tmp/helm-e2e/burst-tasks.json
+          jq -r '.tasks[] | "\(.task_name) \(.status) attempt \(.attempt)"' \
+            /tmp/helm-e2e/burst-tasks.json
+          [ "$(jq '.tasks | length' /tmp/helm-e2e/burst-tasks.json)" = 11 ]
+          [ "$(jq '[.tasks[] | select(.status != "Completed" or .attempt != 1
+                    or (.attempt_errors | length) > 0)] | length' \
+                /tmp/helm-e2e/burst-tasks.json)" = 0 ]
+
+          # No agent with work in flight was removed: no task ran on a pod
+          # after the kubelet stopped that pod.
+          runs=/tmp/helm-e2e/burst-runs.txt
+          : > "${runs}"
+          for task in $(jq -r '.tasks[].id' /tmp/helm-e2e/burst-tasks.json); do
+            api "${API}/v1/tenants/public/executions/${execution}/tasks/${task}/output" \
+              | jq -r '.attempts[].output' \
+              | grep -o 'helm-e2e-burst task=[^ ]* host=[^ ]* start=[0-9.]* end=[0-9.]*' \
+              >> "${runs}" || true
+          done
+          cat "${runs}"
+          [ "$(wc -l < "${runs}")" -eq 11 ]
+          kubectl get events -n cloacina-tenant-public --field-selector reason=Killing -o json \
+            | jq -r '.items[]
+                | "\(.involvedObject.name) \((.lastTimestamp // .eventTime // .firstTimestamp)
+                    | sub("\\.[0-9]+"; "") | fromdateiso8601)"' \
+            > /tmp/helm-e2e/burst-kills.txt
+          echo "agent pods stopped (pod, time):"
+          cat /tmp/helm-e2e/burst-kills.txt
+          [ -s /tmp/helm-e2e/burst-kills.txt ] || exit 0
+          awk '
+            NR == FNR { killed[$1] = $2; next }
+            {
+              host = $3; sub("host=", "", host)
+              end = $5; sub("end=", "", end)
+              if ((host in killed) && end + 0 > killed[host] + 1) {
+                print "a task ran on " host " after it was stopped: " $0
+                bad = 1
+              }
+            }
+            END { exit bad }
+          ' /tmp/helm-e2e/burst-kills.txt "${runs}"
+
+      # CLOACINA-T-1127: a pod at its memory limit. The kubelet of the kind
+      # cluster sets `singleProcessOOMKill: true` (.github/kind/helm-e2e.yaml),
+      # so the kernel kills one process: the worker, by its OOM score. The
+      # task fills 1 GiB in one step on an agent of 512Mi, inside the 250 ms
+      # between two memory reads of the agent. A read can still fall in the
+      # short window between the task's 384Mi and the pod's limit: then the
+      # agent stops the task itself. Such a run is logged and run again, up
+      # to three runs. Expected time: about 2 minutes.
+      - name: A pod at its memory limit loses a worker, not the agent
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          kubectl port-forward svc/cloacina-cloacina-server 18082:8080 \
+            -n cloacina-e2e > /tmp/helm-e2e/port-forward-oom.log 2>&1 &
+          forward=$!
+          trap 'kill ${forward} 2>/dev/null || true' EXIT
+          API=http://127.0.0.1:18082
+          NS=cloacina-tenant-public
+          api() {
+            curl -sS -H "Authorization: Bearer $(cat /tmp/helm-e2e/bootstrap-key)" "$@"
+          }
+          for _ in $(seq 1 30); do
+            curl -sf "${API}/ready" > /dev/null && break
+            sleep 2
+          done
+          curl -sf "${API}/ready" > /dev/null
+
+          # The pool: one agent of 512Mi with one slot.
+          code=$(api -X PUT -H 'Content-Type: application/json' \
+            -o /tmp/helm-e2e/pool-oom.json -w '%{http_code}' \
+            -d '{"cpu_request": "100m", "cpu_limit": "1", "memory_request": "512Mi",
+                 "memory_limit": "512Mi", "max_concurrency": 1,
+                 "min_agents": 1, "max_agents": 1}' \
+            "${API}/v1/tenants/public/pools/oom")
+          echo "pool oom: HTTP ${code}: $(cat /tmp/helm-e2e/pool-oom.json)"
+          case "${code}" in 2??) ;; *) exit 1 ;; esac
+
+          target/debug/cloacinactl package pack --home /tmp/helm-e2e/home \
+            examples/fixtures/helm-e2e-oom-py \
+            --out /tmp/helm-e2e/packages/helm-e2e-oom-py.cloacina
+          code=$(api -o /tmp/helm-e2e/upload-oom.json -w '%{http_code}' \
+            -F "file=@/tmp/helm-e2e/packages/helm-e2e-oom-py.cloacina;type=application/octet-stream" \
+            "${API}/v1/tenants/public/workflows")
+          echo "upload helm-e2e-oom-py: HTTP ${code}"
+          case "${code}" in 2??) ;; *) cat /tmp/helm-e2e/upload-oom.json; exit 1 ;; esac
+          status=""
+          for _ in $(seq 1 60); do
+            status=$(api "${API}/v1/tenants/public/workflows/helm-e2e-oom-py/versions" \
+              | jq -r '.items[0].build_status // ""' || true)
+            case "${status}" in success|failed) break ;; esac
+            sleep 5
+          done
+          echo "build of helm-e2e-oom-py: ${status}"
+          [ "${status}" = success ]
+
+          # The agent of the pool: its pod runs and the agent is registered.
+          registered() {
+            api "${API}/v1/agents" \
+              | jq -e --arg id "$1" '.items[] | select(.agent_id == $id)' > /dev/null
+          }
+          pod=""
+          for _ in $(seq 1 60); do
+            pod=$(kubectl get pods -n "${NS}" -l cloacina.pool=oom \
+              --field-selector=status.phase=Running \
+              -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+            if [ -n "${pod}" ] && registered "${pod}"; then
+              break
+            fi
+            pod=""
+            sleep 5
+          done
+          echo "agent of the pool oom: ${pod}"
+          [ -n "${pod}" ]
+
+          # Which kill the cluster gives: 1 is the group kill of the
+          # container (the kubelet's default on cgroup v2), 0 one process.
+          oom_group=$(kubectl exec -n "${NS}" "${pod}" -- cat /sys/fs/cgroup/memory.oom.group)
+          echo "memory.oom.group of the agent container: ${oom_group}"
+          if [ "${oom_group}" != 0 ]; then
+            echo "the kubelet did not set singleProcessOOMKill: the kernel would kill the agent too" >&2
+            exit 1
+          fi
+          oom_kills() {
+            kubectl exec -n "${NS}" "${pod}" -- cat /sys/fs/cgroup/memory.events \
+              | awk '$1 == "oom_kill" {print $2}'
+          }
+
+          # Run the workflow with a context; print the execution's status.
+          execute() {
+            local out="$1" body="$2" code="" execution status=""
+            for _ in $(seq 1 30); do
+              code=$(api -X POST -H 'Content-Type: application/json' -d "${body}" \
+                -o "${out}" -w '%{http_code}' \
+                "${API}/v1/tenants/public/workflows/helm_e2e_oom_py/execute" || true)
+              case "${code}" in 2??) break ;; esac
+              sleep 5
+            done
+            echo "execute ${body}: HTTP ${code}: $(cat "${out}")" >&2
+            case "${code}" in 2??) ;; *) return 1 ;; esac
+            execution=$(jq -r '.execution_id' "${out}")
+            for _ in $(seq 1 60); do
+              status=$(api "${API}/v1/tenants/public/executions/${execution}" \
+                | jq -r '.status' || true)
+              case "${status}" in Completed|Failed|Cancelled) break ;; esac
+              sleep 5
+            done
+            api "${API}/v1/tenants/public/executions/${execution}/tasks" > "${out}.tasks"
+            jq -r '.tasks[] | "\(.task_name) \(.status) attempt \(.attempt)"' "${out}.tasks" >&2
+            echo "${execution} ${status}"
+          }
+
+          kernel=no
+          for run in 1 2 3; do
+            before=$(oom_kills)
+            read -r execution status < <(execute "/tmp/helm-e2e/oom-grow-${run}.json" '{"context": {"grow": true}}')
+            after=$(oom_kills)
+            echo "run ${run}: ${status}; oom_kill of the pod's cgroup ${before} -> ${after}"
+            jq . "/tmp/helm-e2e/oom-grow-${run}.json.tasks"
+            [ "${status}" = Failed ]
+            if grep -q "the agent ran out of memory: the kernel killed the task's worker" \
+                "/tmp/helm-e2e/oom-grow-${run}.json.tasks"; then
+              [ "${after}" -gt "${before}" ]
+              kernel=yes
+              break
+            fi
+            if grep -q -e "exceeded its memory limit" -e "it stopped this task" \
+                "/tmp/helm-e2e/oom-grow-${run}.json.tasks"; then
+              echo "run ${run}: the agent's own memory check stopped the task first; run again"
+              continue
+            fi
+            echo "run ${run} failed for another reason" >&2
+            exit 1
+          done
+          if [ "${kernel}" != yes ]; then
+            echo "in three runs the kernel never killed the worker" >&2
+            exit 1
+          fi
+
+          # The agent was not killed: its container never restarted, and it
+          # is still registered under the same pod.
+          restarts=$(kubectl get pod -n "${NS}" "${pod}" \
+            -o jsonpath='{.status.containerStatuses[0].restartCount}')
+          echo "restarts of the agent container: ${restarts}"
+          [ "${restarts}" = 0 ]
+          registered "${pod}"
+
+          # The next task on the same agent completes.
+          read -r execution status < <(execute /tmp/helm-e2e/oom-after.json '{"context": {"grow": false}}')
+          echo "the next run: ${status}"
+          [ "${status}" = Completed ]
+          task=$(jq -r '.tasks[0].id' /tmp/helm-e2e/oom-after.json.tasks)
+          api "${API}/v1/tenants/public/executions/${execution}/tasks/${task}/output" \
+            | jq -r '.attempts[].output' | tee /tmp/helm-e2e/oom-after-output.txt
+          grep -q "helm-e2e-oom host=${pod} grow=False" /tmp/helm-e2e/oom-after-output.txt
+          restarts=$(kubectl get pod -n "${NS}" "${pod}" \
+            -o jsonpath='{.status.containerStatuses[0].restartCount}')
+          [ "${restarts}" = 0 ]
+
       - name: Diagnostics on failure
         if: failure()
         run: |
@@ -920,14 +1258,14 @@ jobs:
           kubectl get events -n cloacina-e2e --sort-by=.lastTimestamp
           echo "=== server logs ==="
           kubectl logs \
-            -l 'app.kubernetes.io/instance=cloacina,app.kubernetes.io/name=cloacina-server,app.kubernetes.io/component!=compiler' \
+            -l 'app.kubernetes.io/instance=cloacina,app.kubernetes.io/name=cloacina-server,app.kubernetes.io/component=server' \
             -n cloacina-e2e --tail=200 || true
           echo "=== compiler logs ==="
           kubectl logs -l app.kubernetes.io/component=compiler \
             -n cloacina-e2e --tail=300 || true
           echo "=== agent logs ==="
-          kubectl logs -n cloacina-tenant-public \
-            -l app.kubernetes.io/name=cloacina-agent --tail=200 || true
+          kubectl logs -n cloacina-tenant-public --prefix \
+            -l cloacina.managed=true --tail=200 || true
           echo "=== describe ==="
           kubectl describe pods -l app.kubernetes.io/instance=cloacina \
             -n cloacina-e2e || true

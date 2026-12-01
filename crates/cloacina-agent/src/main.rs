@@ -322,6 +322,20 @@ fn resolve_api_key(args: &mut Args) -> Result<()> {
     Ok(())
 }
 
+/// The agent's own guards, first at start, while it is one thread and before
+/// it reads its key. The agent's workers run as the agent's user, so the agent
+/// turns non-dumpable: a worker then cannot open the agent's memory,
+/// environment or descriptors (CLOACINA-T-1252). Then it sets `no_new_privs`:
+/// no program the agent or an inline task starts gains privileges through a
+/// setuid or setgid bit or file capabilities. Its workers inherit the flag and
+/// set it again themselves (CLOACINA-T-1255, CLOACINA-T-1265).
+#[cfg(target_os = "linux")]
+fn guard_agent_process() -> Result<()> {
+    worker::refuse_same_user_access().context("make the agent non-dumpable")?;
+    worker::refuse_privilege_gain().context("set no_new_privs in the agent")?;
+    Ok(())
+}
+
 fn main() -> Result<()> {
     // CLOACINA-T-1028: the agent starts itself as `cloacina-agent __worker`
     // to run one task. A worker takes no flags; its job comes on stdin.
@@ -341,11 +355,9 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    // First: the agent's workers run as the agent's user, so the agent turns
-    // non-dumpable before it reads its key. A worker then cannot open the
-    // agent's memory, environment or descriptors (CLOACINA-T-1252).
+    // First, before the agent reads its key: the agent's own guards.
     #[cfg(target_os = "linux")]
-    worker::refuse_same_user_access().context("make the agent non-dumpable")?;
+    guard_agent_process()?;
 
     // Before anything else, while this is the only thread: read the key and
     // take it out of the environment (CLOACINA-T-1033).
@@ -381,6 +393,11 @@ async fn async_main(args: Args) -> Result<()> {
             .with_env_filter(filter)
             .init(),
     }
+    #[cfg(not(target_os = "linux"))]
+    info!(
+        "no_new_privs is not available on this system: a program the agent or a task starts \
+         can gain privileges through a setuid or setgid bit"
+    );
 
     if let Err(e) = run(args).await {
         error!(error = ?e, "agent exited with error");
@@ -3936,6 +3953,58 @@ const _: fn() = || {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The `NoNewPrivs:` value of this process's `/proc/self/status`.
+    #[cfg(target_os = "linux")]
+    fn no_new_privs_of_self() -> Option<String> {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()?
+            .lines()
+            .find_map(|line| line.strip_prefix("NoNewPrivs:"))
+            .map(|value| value.trim().to_string())
+    }
+
+    /// CLOACINA-T-1265: the agent sets `no_new_privs` on itself at start.
+    /// The flag cannot be unset, so the test runs itself again as a child
+    /// that plays the agent: the child runs the agent's start guards and
+    /// prints the flag from its process status. The control: this test
+    /// process does not have it; where it does (a container that sets it),
+    /// the test cannot tell and says so.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_agent_sets_no_new_privs_at_start() {
+        const AGENT: &str = "CLOACINA_AGENT_TEST_NO_NEW_PRIVS_AGENT";
+        const SAID: &str = "agent child: NoNewPrivs ";
+        if std::env::var_os(AGENT).is_some() {
+            guard_agent_process().expect("the agent's start guards");
+            println!("{SAID}{}", no_new_privs_of_self().unwrap_or_default());
+            return;
+        }
+        if no_new_privs_of_self().as_deref() != Some("0") {
+            println!(
+                "skipped: the test process already has NoNewPrivs {:?}",
+                no_new_privs_of_self()
+            );
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::the_agent_sets_no_new_privs_at_start",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env(AGENT, "1")
+            .output()
+            .expect("run the agent child");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains(&format!("{SAID}1")),
+            "agent child: {stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(no_new_privs_of_self().as_deref(), Some("0"));
+    }
 
     /// CLOACINA-T-1083: an agent logs its key's expiry at start, and warns
     /// when less than 10 days are left.

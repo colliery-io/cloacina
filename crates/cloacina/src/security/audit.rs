@@ -530,8 +530,7 @@ mod tests {
 
         tracing::subscriber::with_default(subscriber, f);
 
-        let result = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
-        result
+        String::from_utf8(buffer.lock().unwrap().clone()).unwrap()
     }
 
     #[test]

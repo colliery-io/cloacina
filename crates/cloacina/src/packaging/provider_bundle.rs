@@ -205,10 +205,10 @@ pub fn resolve_provider_crate_with(
             .get("manifest_path")
             .and_then(|v| v.as_str())
             .map(PathBuf::from);
-        if let Some(mp) = manifest_path {
-            if let Some(dir) = mp.parent() {
-                matches.push((version, dir.to_path_buf()));
-            }
+        if let Some(mp) = manifest_path
+            && let Some(dir) = mp.parent()
+        {
+            matches.push((version, dir.to_path_buf()));
         }
     }
 
@@ -564,13 +564,11 @@ fn extract_from_literal(window: &str) -> Option<String> {
                 b' ' | b'\t' | b'\n' | b'\r' | b',' | b'(' | b'{'
             );
         let after = search[idx + 4..].trim_start();
-        if boundary_ok {
-            if let Some(rest) = after.strip_prefix('=') {
-                let rest = rest.trim_start();
-                if let Some(rest) = rest.strip_prefix('"') {
-                    let end = rest.find('"')?;
-                    return Some(rest[..end].to_string());
-                }
+        if boundary_ok && let Some(rest) = after.strip_prefix('=') {
+            let rest = rest.trim_start();
+            if let Some(rest) = rest.strip_prefix('"') {
+                let end = rest.find('"')?;
+                return Some(rest[..end].to_string());
             }
         }
         search = &search[idx + 4..];

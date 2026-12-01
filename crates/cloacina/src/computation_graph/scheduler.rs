@@ -753,6 +753,8 @@ impl ComputationGraphScheduler {
         *self.graph_executor.write().await = executor;
     }
 
+    // A public method: a parameter struct would change its signature.
+    #[allow(clippy::too_many_arguments)]
     pub async fn load_reactor(
         &self,
         reactor_name: String,
@@ -854,7 +856,7 @@ impl ComputationGraphScheduler {
                     name: reactor_name.clone(),
                     accumulators: accumulators.clone(),
                     reactor: ReactorDeclaration {
-                        criteria: criteria.clone(),
+                        criteria,
                         strategy: strategy.clone(),
                         graph_fn: dummy_graph_fn(),
                         constructor: constructor.clone(),
@@ -1107,7 +1109,7 @@ impl ComputationGraphScheduler {
 
         let mut reactor = Reactor::new(
             dispatcher,
-            criteria.clone(),
+            criteria,
             strategy.clone(),
             boundary_rx,
             manual_rx,
@@ -1410,7 +1412,7 @@ impl ComputationGraphScheduler {
         self.load_reactor_in(
             reactor_name.clone(),
             decl.accumulators.clone(),
-            decl.reactor.criteria.clone(),
+            decl.reactor.criteria,
             decl.reactor.strategy.clone(),
             decl.tenant_id.clone(),
             vec![name.clone()],
@@ -1491,7 +1493,7 @@ impl ComputationGraphScheduler {
             name: graph_name,
             accumulators,
             reactor: ReactorDeclaration {
-                criteria: reactor.reaction_mode.into(),
+                criteria: reactor.reaction_mode,
                 strategy: InputStrategy::Latest,
                 graph_fn,
                 // Split-form (`#[computation_graph(trigger = reactor(T))]`) does
@@ -1659,10 +1661,10 @@ impl ComputationGraphScheduler {
         // events, which is worse than the outbox fallback.
         if scope.is_admin {
             let mut matches = fa.iter().filter(|(k, _)| k.name == accumulator);
-            if let Some((_, reactor_key)) = matches.next() {
-                if matches.next().is_none() {
-                    return Some(reactor_key.clone());
-                }
+            if let Some((_, reactor_key)) = matches.next()
+                && matches.next().is_none()
+            {
+                return Some(reactor_key.clone());
             }
         }
         None
@@ -2371,7 +2373,7 @@ impl ComputationGraphScheduler {
             make_subscriber_dispatcher(reactor_name.to_string(), running.subscribers.clone());
         let mut reactor = Reactor::new(
             restart_dispatcher,
-            running.declaration.reactor.criteria.clone(),
+            running.declaration.reactor.criteria,
             running.declaration.reactor.strategy.clone(),
             boundary_rx,
             manual_rx,

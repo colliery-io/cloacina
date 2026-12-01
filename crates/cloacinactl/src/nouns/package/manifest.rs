@@ -273,14 +273,14 @@ pub fn lint_footguns(
 }
 
 fn lint_rust_source(dir: &Path, meta: &CloacinaMetadata) -> Result<(), CliError> {
-    if let Ok(cargo) = fs::read_to_string(dir.join("Cargo.toml")) {
-        if cargo.contains("__WORKSPACE__") {
-            return Err(CliError::UserError(
-                "Cargo.toml contains an unrewritten `__WORKSPACE__` path placeholder — \
+    if let Ok(cargo) = fs::read_to_string(dir.join("Cargo.toml"))
+        && cargo.contains("__WORKSPACE__")
+    {
+        return Err(CliError::UserError(
+            "Cargo.toml contains an unrewritten `__WORKSPACE__` path placeholder — \
                  replace it with a published crate version (or a real path) before packing."
-                    .to_string(),
-            ));
-        }
+                .to_string(),
+        ));
     }
 
     let lib = match fs::read_to_string(dir.join("src/lib.rs")) {
@@ -429,14 +429,12 @@ fn kv_value(args: &str, key: &str) -> Option<String> {
                 .map(|c| c.is_alphanumeric() || c == '_')
                 .unwrap_or(false);
         let after = &args[idx + key.len()..];
-        if prev_ok {
-            if let Some(eq) = after.find('=') {
-                let tail = &after[eq + 1..];
-                if let Some(q1) = tail.find('"') {
-                    if let Some(q2) = tail[q1 + 1..].find('"') {
-                        return Some(tail[q1 + 1..q1 + 1 + q2].to_string());
-                    }
-                }
+        if prev_ok && let Some(eq) = after.find('=') {
+            let tail = &after[eq + 1..];
+            if let Some(q1) = tail.find('"')
+                && let Some(q2) = tail[q1 + 1..].find('"')
+            {
+                return Some(tail[q1 + 1..q1 + 1 + q2].to_string());
             }
         }
         from = idx + key.len();

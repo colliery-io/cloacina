@@ -105,10 +105,10 @@ fn surface_tenant(auth: &AuthenticatedKey, tenants_with_name: &[Option<String>])
     if !auth.is_admin {
         return auth.tenant_id.clone();
     }
-    if let Some(own) = auth.tenant_id.as_deref() {
-        if tenants_with_name.iter().any(|t| t.as_deref() == Some(own)) {
-            return Some(own.to_string());
-        }
+    if let Some(own) = auth.tenant_id.as_deref()
+        && tenants_with_name.iter().any(|t| t.as_deref() == Some(own))
+    {
+        return Some(own.to_string());
     }
     let mut tenants: Vec<&str> = tenants_with_name
         .iter()

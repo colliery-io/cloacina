@@ -134,10 +134,10 @@ pub fn Executions() -> impl IntoView {
         let q = query.read();
         let mut parts = Vec::new();
         for key in ["status", "workflow", "offset"] {
-            if let Some(v) = q.get(key) {
-                if !v.is_empty() {
-                    parts.push(format!("{key}={}", urlencoding::encode(&v)));
-                }
+            if let Some(v) = q.get(key)
+                && !v.is_empty()
+            {
+                parts.push(format!("{key}={}", urlencoding::encode(&v)));
             }
         }
         parts.join("&")
@@ -153,10 +153,10 @@ pub fn Executions() -> impl IntoView {
     // Push filter edits into the URL (replace).
     Effect::new(move |prev: Option<String>| {
         let v = filter_text.get();
-        if let Some(p) = prev {
-            if p != v {
-                navigate.with_value(|n| set_param(n, &current_qs(), "workflow", &v));
-            }
+        if let Some(p) = prev
+            && p != v
+        {
+            navigate.with_value(|n| set_param(n, &current_qs(), "workflow", &v));
         }
         v
     });

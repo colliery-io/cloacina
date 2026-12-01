@@ -1376,7 +1376,7 @@ pub async fn dispatch_runtime_reactors_into_scheduler_in(
             })
             .collect::<Result<_, String>>()?;
 
-        let criteria = registration.reaction_mode.into();
+        let criteria = registration.reaction_mode;
         let strategy = InputStrategy::Latest;
 
         scheduler
@@ -1517,8 +1517,8 @@ pub async fn dispatch_package_reactors_into_scheduler_with_polls(
             .collect();
 
         let criteria = match meta.reaction_mode.as_str() {
-            "when_all" => ReactionMode::WhenAll.into(),
-            _ => ReactionMode::WhenAny.into(),
+            "when_all" => ReactionMode::WhenAll,
+            _ => ReactionMode::WhenAny,
         };
         let strategy = match &graph_reactor {
             Some((name, strategy)) if *name == meta.name => strategy.clone(),

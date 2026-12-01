@@ -142,6 +142,39 @@ jobs:
           docker run --rm --entrypoint sh "${IMAGE}:dry-run" -ec \
             'cargo --version; cmake --version | head -n1; rustup target list --installed | grep -x wasm32-wasip2'
 
+      # CLOACINA-T-1154: the server chart runs this image as uid 10001 with a
+      # read-only root, no capabilities, and a writable volume at each folder
+      # the compiler writes (charts/cloacina-server/templates/
+      # compiler-deployment.yaml). Run it the same way and build a crate that
+      # fetches a dependency from crates.io. The helm e2e job in ci.yml runs
+      # the same image as the chart's compiler in kind.
+      - name: Check the compiler image under the chart's security context
+        if: ${{ !inputs.publish && matrix.image.name == 'cloacina-compiler' }}
+        env:
+          IMAGE: ${{ steps.img.outputs.image }}
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            --user 10001:10001 \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,exec,mode=1777 \
+            --tmpfs /home/cloacina:rw,exec,mode=1777 \
+            --tmpfs /var/cloacina/cargo:rw,exec,mode=1777 \
+            --tmpfs /workspace/target:rw,exec,mode=1777 \
+            -e HOME=/home/cloacina \
+            -e CARGO_HOME=/var/cloacina/cargo \
+            -e CLOACINA_HOME=/home/cloacina/.cloacina \
+            --entrypoint sh "${IMAGE}:dry-run" -ec '
+              cloacina-compiler --version
+              uv --version
+              cargo new --lib --vcs none /tmp/probe
+              cd /tmp/probe
+              cargo add itoa@1
+              cargo build --lib --target-dir /workspace/target
+            '
+
   manifest:
     name: ${{ matrix.image }} manifest
     needs: [build]

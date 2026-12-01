@@ -846,7 +846,7 @@ dependencies = [
 name = "cloacina-build"
 version = "0.12.0"
 dependencies = [
- "pyo3-build-config 0.29.3",
+ "pyo3-build-config",
 ]
 
 [[package]]
@@ -1074,7 +1074,9 @@ dependencies = [
  "clap",
  "clap_complete",
  "cloacina",
+ "cloacina-build",
  "cloacina-client",
+ "cloacina-python",
  "cloacina-workflow-plugin",
  "fidius-core",
  "fidius-host",
@@ -2073,9 +2075,9 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "fidius"
-version = "0.5.9"
+version = "0.5.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2acd9d95d1b410b4c658ae00b2115a9218ba68c5ce354398421af818e0576189"
+checksum = "aeba6b6ae827659b291532d7039d251129b72581918c0b3416bbd439d3c0987a"
 dependencies = [
  "fidius-core",
  "fidius-host",
@@ -2084,9 +2086,9 @@ dependencies = [
 
 [[package]]
 name = "fidius-core"
-version = "0.5.9"
+version = "0.5.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8757cd8fafcf940aac35e01f3602a4ce2d7da426e716e85554a587659bcf53f9"
+checksum = "3e69dc8caf6c8e6bcc319d7fdbea85629fdeed5bee1b999ba7d09741c62bb0c6"
 dependencies = [
  "bincode",
  "bzip2",
@@ -2104,9 +2106,9 @@ dependencies = [
 
 [[package]]
 name = "fidius-guest"
-version = "0.5.9"
+version = "0.5.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5edfc5f00b4215d4ada7ec9af18b102ae08f6f20888e716c39424daf6ab33100"
+checksum = "640b81fb0b19becab6d0a3089c3d357811bca6cc9298c6c18dd1cb30629866bf"
 dependencies = [
  "bincode",
  "serde",
@@ -2117,9 +2119,9 @@ dependencies = [
 
 [[package]]
 name = "fidius-host"
-version = "0.5.9"
+version = "0.5.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d8875d45e0b781acac9d9dd488183bc2d0900134d1d204427c36e7a9b09765a"
+checksum = "79f7948beaaa81d079c87a164acd87d8a426ce47e0d4d8a7c35cf6eb34cc8700"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2130,7 +2132,7 @@ dependencies = [
  "http-body",
  "http-body-util",
  "libloading 0.8.9",
- "pyo3-build-config 0.25.1",
+ "pyo3-build-config",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2143,9 +2145,9 @@ dependencies = [
 
 [[package]]
 name = "fidius-macro"
-version = "0.5.9"
+version = "0.5.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "691732a44ce219369c8c8ab0d25cdd9aa94a58f94290c27c2277b6424dc86730"
+checksum = "77a6cc41f301a55a1107a1d36e85a7f53cb7ac15840eae80993b9e2ce2b2a38d"
 dependencies = [
  "fidius-core",
  "fidius-wit",
@@ -2156,9 +2158,9 @@ dependencies = [
 
 [[package]]
 name = "fidius-wit"
-version = "0.5.9"
+version = "0.5.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e60362aae9ee7e2499e1cdc76650fe5858a7ff4fa796cb6c15b3c7eaf16b207d"
+checksum = "d4198fd6fd33ba35d7100315936068bdfff7888fd3fadf4e4935415f4799c9f1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4481,19 +4483,9 @@ dependencies = [
  "libc",
  "once_cell",
  "portable-atomic",
- "pyo3-build-config 0.29.3",
+ "pyo3-build-config",
  "pyo3-ffi",
  "pyo3-macros",
-]
-
-[[package]]
-name = "pyo3-build-config"
-version = "0.25.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "458eb0c55e7ece017adeba38f2248ff3ac615e53660d7c71a238d7d2a01c7598"
-dependencies = [
- "once_cell",
- "target-lexicon",
 ]
 
 [[package]]
@@ -4512,7 +4504,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dfc0b8e19df29aad7086cf977bb0c2a2f143e30567eb113e9cf72b62ca698330"
 dependencies = [
  "libc",
- "pyo3-build-config 0.29.3",
+ "pyo3-build-config",
 ]
 
 [[package]]

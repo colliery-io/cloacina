@@ -89,13 +89,6 @@ pub(crate) fn lookup(task_execution_id: &UniversalUuid) -> Option<DeferralEntry>
         .cloned()
 }
 
-/// How many tasks are currently registered. Test-facing: lets a test prove
-/// entries are cleaned up rather than leaked.
-#[cfg(test)]
-pub(crate) fn len() -> usize {
-    registry().lock().expect("poisoned").len()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

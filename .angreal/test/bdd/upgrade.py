@@ -1,0 +1,384 @@
+"""`angreal test bdd upgrade` — the rolling upgrade of the behaviour suite
+(CLOACINA-T-1046).
+
+Installs the previous release on k3s in Docker (its server chart and images,
+two server replicas), sets up two teams on it with the previous release's
+`cloacinactl`, upgrades to the build under test in the order of the
+compatibility promise, and runs `features/upgrade/rolling_upgrade.feature`:
+one scenario for each check, by name. The cluster is removed at the end.
+
+The previous version:
+
+- default: the newest `vX.Y.Z` tag of the same major below the build's
+  version, or equal to it when HEAD is past that tag. Its server, agent and
+  compiler images and its chart come from ghcr.io; its `cloacinactl` from the
+  release's tarball. Its compiler runs with no `--dev-workspace`, so the Rust
+  package resolves the previous minor from crates.io. When that release is
+  before 0.13.0 the run stops with exit 0: the upgrade to 0.13.0 is a full
+  stop, and the rolling promise starts there.
+- `--previous vX.Y.Z`: that release tag.
+- `--previous-ref REF`: any git ref. The driver builds its images and its
+  `cloacinactl` from a worktree of the ref, and its compiler is the dev image
+  (`docker/Dockerfile.compiler`) with `--dev-workspace`: the crates of a ref
+  are on no registry. For a run of the harness itself before a release
+  exists, for example `--previous-ref origin/main` on a branch.
+
+`--plan` prints the previous version and whether the run applies, writes
+`run`, `previous` and `reason` to `$GITHUB_OUTPUT` when it is set, and
+starts nothing. `--dry-run` parses the feature and resolves each step.
+
+The real run needs Docker, `kubectl` and `helm`, and the ports of the k3s
+substrate (6443, 5050): not on a host where another lane holds them.
+"""
+
+from __future__ import annotations
+
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+import uuid
+from pathlib import Path
+
+import angreal  # type: ignore
+
+from .._utils import print_section_header
+from ..e2e import k8s_fleet as k8s
+from . import gherkin, upgrade_plan
+from . import publish as publish_chapter
+from .standing import _Forward
+from .upgrade_world import Release, UpgradeWorld
+
+test = angreal.command_group(
+    name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
+)
+bdd = angreal.command_group(
+    name="bdd", about="behaviour specs driven against a live deployment"
+)
+
+PROJECT_ROOT = Path(angreal.get_root()).parent
+FEATURE = PROJECT_ROOT / "features" / "upgrade" / "rolling_upgrade.feature"
+REPORT_FILE = PROJECT_ROOT / "bdd-upgrade-report.txt"
+CHART_DIR = PROJECT_ROOT / "charts" / "cloacina-server"
+MIGRATIONS = PROJECT_ROOT / "crates" / "cloacina" / "src" / "database" / "migrations" / "postgres"
+PLUGIN_SOURCE = PROJECT_ROOT / "crates" / "cloacina-workflow-plugin" / "src" / "lib.rs"
+
+RELEASE = "bdd-upgrade"
+NS = "cloacina-bdd-upgrade"
+BOOTSTRAP_KEY = "bdd-upgrade-bootstrap-key"
+BOOTSTRAP_SECRET = "cloacina-bootstrap"
+FWD_PORT = 18101
+GHCR = "ghcr.io/colliery-io"
+RELEASES_URL = "https://github.com/colliery-io/cloacina/releases/download"
+PREVIOUS_TAG = "upgrade-previous"
+
+
+def _git(*args):
+    proc = subprocess.run(["git", "-C", str(PROJECT_ROOT), *args], capture_output=True, text=True,
+                          check=False)
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def _build_version():
+    return upgrade_plan.workspace_version((PROJECT_ROOT / "Cargo.toml").read_text())
+
+
+def _resolve(previous, previous_ref):
+    """What the run upgrades from: a dict with `mode` (tag or ref), `label`,
+    `run` and `reason`."""
+    build = _build_version()
+    if previous_ref:
+        return {"mode": "ref", "label": previous_ref, "run": True, "build": build,
+                "reason": f"the images of {previous_ref} are built by the run"}
+    tag = previous or upgrade_plan.default_previous(
+        _git("tag", "--list", "v*").splitlines(), build,
+        _git("tag", "--points-at", "HEAD").splitlines())
+    allowed, reason = upgrade_plan.rolling_allowed(tag, build)
+    return {"mode": "tag", "label": tag or "", "run": allowed, "build": build,
+            "reason": reason or f"rolling upgrade from {tag} to {build}"}
+
+
+def _write_github_output(plan):
+    path = os.environ.get("GITHUB_OUTPUT")
+    if not path:
+        return
+    with open(path, "a", encoding="utf-8") as out:
+        out.write(f"run={'true' if plan['run'] else 'false'}\n")
+        out.write(f"previous={plan['label']}\n")
+        out.write(f"reason={plan['reason']}\n")
+
+
+def _dry_run(feature, registry):
+    print_section_header("bdd upgrade — dry run (no cluster)")
+    print(f"feature: {feature.path}\nscenarios: {len(feature.scenarios)}")
+    problems, notes = gherkin.check(feature, registry)
+    for note in notes:
+        print(f"  note: {note}")
+    if problems:
+        print("\nDRY RUN FAILED:")
+        for problem in problems:
+            print(f"  {problem}")
+        return 1
+    for number, scenario in enumerate(feature.scenarios, start=1):
+        mark = f"  [gap {', '.join(scenario.gap_tasks)}]" if scenario.is_gap else ""
+        print(f"  {number}. {scenario.name}{mark}")
+    print("\nok: every step has exactly one definition.")
+    return 0
+
+
+def _values(previous):
+    """The server values of the install: the publishing chapter's (fleet
+    executor, a KEK, agents applied by the driver), with a kept database,
+    two replicas and the previous release's image. `helm upgrade` uses the
+    same file and sets only the image."""
+    base = publish_chapter._server_values_with_fleet(PREVIOUS_TAG, previous.agent_ref, False)
+    image = (f"  repository: {k8s.REGISTRY_K8S}/cloacina-server\n  tag: {PREVIOUS_TAG}\n")
+    assert image in base, "the e2e server values changed: the image block was not found"
+    base = base.replace(image, f"  repository: {previous.server_repository}\n"
+                               f"  tag: {previous.server_tag}\n")
+    kept = "  persistence:\n    enabled: false\n"
+    assert kept in base, "the e2e server values changed: postgres persistence not found"
+    assert "replicaCount" not in base, "the e2e server values set replicaCount themselves"
+    return base.replace(kept, "  persistence:\n    enabled: true\n") + "replicaCount: 2\n"
+
+
+def _image(dockerfile, ref, context):
+    k8s._run(["docker", "build", "-t", ref, "-f", str(context / dockerfile), str(context)])
+
+
+def _push(host_ref, skip_build, dockerfile, context):
+    if not (skip_build and k8s._image_exists(host_ref)):
+        if skip_build:
+            print(f"error: --skip-build but {host_ref} is not present", file=sys.stderr)
+            sys.exit(2)
+        _image(dockerfile, host_ref, context)
+    k8s._run(["docker", "push", host_ref])
+
+
+def _current_release(tag, skip_build, build):
+    """The build under test: its three images, built from this tree (or
+    taken as they are with --skip-build) and pushed to the local registry."""
+    refs = {}
+    for name, dockerfile in (("cloacina-server", "Dockerfile"),
+                             ("cloacina-agent", "docker/Dockerfile.agent"),
+                             ("cloacina-compiler", "deploy/docker/compiler.Dockerfile")):
+        _push(f"{k8s.REGISTRY_HOST}/{name}:{tag}", skip_build, dockerfile, PROJECT_ROOT)
+        refs[name] = f"{k8s.REGISTRY_K8S}/{name}:{tag}"
+    target = Path(os.environ.get("CARGO_TARGET_DIR") or (PROJECT_ROOT / "target"))
+    k8s._run(["cargo", "build", "-p", "cloacinactl"])
+    return Release(label="this tree", version=build,
+                   server_repository=f"{k8s.REGISTRY_K8S}/cloacina-server", server_tag=tag,
+                   agent_ref=refs["cloacina-agent"], compiler_ref=refs["cloacina-compiler"],
+                   compiler_dev_workspace=False, cloacinactl=target / "debug" / "cloacinactl",
+                   chart=(CHART_DIR, None))
+
+
+def _download_cloacinactl(tag, hostdir):
+    asset = upgrade_plan.cli_asset(tag, platform.system(), platform.machine())
+    folder = hostdir / "previous-cloacinactl"
+    folder.mkdir(exist_ok=True)
+    archive = folder / asset
+    print(f"downloading {RELEASES_URL}/{tag}/{asset}")
+    with urllib.request.urlopen(f"{RELEASES_URL}/{tag}/{asset}", timeout=120) as resp:
+        archive.write_bytes(resp.read())
+    with tarfile.open(archive) as tar:
+        member = tar.getmember("cloacinactl")
+        tar.extract(member, folder)
+    binary = folder / "cloacinactl"
+    binary.chmod(0o755)
+    return binary
+
+
+def _previous_from_tag(tag, hostdir):
+    version = tag.lstrip("v")
+    return Release(label=tag, version=version,
+                   server_repository=f"{GHCR}/cloacina-server", server_tag=version,
+                   agent_ref=f"{GHCR}/cloacina-agent:{version}",
+                   compiler_ref=f"{GHCR}/cloacina-compiler:{version}",
+                   compiler_dev_workspace=False,
+                   cloacinactl=_download_cloacinactl(tag, hostdir),
+                   chart=(f"oci://{GHCR}/charts/cloacina-server", version))
+
+
+def _previous_from_ref(ref, hostdir):
+    """The previous side from a git ref: its images (taken as they are when
+    already tagged for the local registry, else built from a worktree of the
+    ref) and its cloacinactl, built from the same worktree."""
+    source = hostdir / "previous-source"
+    k8s._run(["git", "-C", str(PROJECT_ROOT), "worktree", "add", "--detach", str(source), ref])
+    version = upgrade_plan.workspace_version((source / "Cargo.toml").read_text())
+    refs = {}
+    for name, dockerfile in (("cloacina-server", "Dockerfile"),
+                             ("cloacina-agent", "docker/Dockerfile.agent"),
+                             ("cloacina-compiler", "docker/Dockerfile.compiler")):
+        host_ref = f"{k8s.REGISTRY_HOST}/{name}:{PREVIOUS_TAG}"
+        _push(host_ref, k8s._image_exists(host_ref), dockerfile, source)
+        refs[name] = f"{k8s.REGISTRY_K8S}/{name}:{PREVIOUS_TAG}"
+    target = hostdir / "previous-target"
+    env = os.environ.copy()
+    env["CARGO_TARGET_DIR"] = str(target)
+    subprocess.run(["cargo", "build", "-p", "cloacinactl", "--manifest-path",
+                    str(source / "Cargo.toml")], env=env, check=True)
+    return Release(label=ref, version=version,
+                   server_repository=f"{k8s.REGISTRY_K8S}/cloacina-server", server_tag=PREVIOUS_TAG,
+                   agent_ref=refs["cloacina-agent"], compiler_ref=refs["cloacina-compiler"],
+                   compiler_dev_workspace=True, cloacinactl=target / "debug" / "cloacinactl",
+                   chart=(source / "charts" / "cloacina-server", None))
+
+
+def _install_previous(world, previous, kubeconfig):
+    k8s._kubectl(["create", "namespace", NS], kubeconfig)
+    k8s._kubectl(["create", "secret", "generic", BOOTSTRAP_SECRET, "-n", NS,
+                  f"--from-literal=bootstrap-key={BOOTSTRAP_KEY}"], kubeconfig)
+    chart, version = previous.chart
+    cmd = ["helm", "install", RELEASE, str(chart), "-n", NS, "-f", str(world.values_path),
+           "--wait", "--timeout=10m"]
+    if version:
+        cmd += ["--version", version]
+    try:
+        k8s._run(cmd, env=k8s._kube_env(kubeconfig))
+    except subprocess.CalledProcessError:
+        k8s._kubectl(["get", "pods", "-A"], kubeconfig, check=False)
+        raise
+    k8s._kubectl(["rollout", "status", f"deploy/{RELEASE}-cloacina-server", "-n", NS,
+                  "--timeout=5m"], kubeconfig)
+
+
+@test()
+@bdd()
+@angreal.command(
+    name="upgrade",
+    about="behaviour suite: a rolling upgrade from the previous release with runs in flight "
+          "(CLOACINA-T-1046)",
+    when_to_use=[
+        "checking a rolling upgrade from the previous release to this tree on k3s",
+        "parsing the upgrade feature and checking step coverage with --dry-run (no cluster)",
+        "printing which release the run upgrades from with --plan (no cluster)",
+    ],
+    when_not_to_use=["unit testing", "a host where the standing deployment holds ports 6443 and 5050"],
+)
+@angreal.argument(name="dry_run", long="dry-run", takes_value=False, is_flag=True,
+                  help="Parse the feature and check step coverage; start no containers")
+@angreal.argument(name="plan", long="plan", takes_value=False, is_flag=True,
+                  help="Print the previous version and whether the run applies; start nothing")
+@angreal.argument(name="previous", long="previous", default_value="",
+                  help="The release tag to upgrade from (default: the last release before this build)")
+@angreal.argument(name="previous_ref", long="previous-ref", default_value="",
+                  help="A git ref to upgrade from; its images are built by the run")
+@angreal.argument(name="skip_build", long="skip-build", takes_value=False, is_flag=True,
+                  help="Use the images of the build under test already tagged for the local "
+                       "registry; build none of them")
+@angreal.argument(name="no_cleanup", long="no-cleanup", takes_value=False, is_flag=True,
+                  help="Leave the k3s cluster up for inspection")
+@angreal.argument(name="only", long="only", default_value="",
+                  help="Run only these scenario numbers, comma-separated (the first two always run)")
+@angreal.argument(name="tag", long="tag", default_value="bdd-upgrade",
+                  help="Image tag of the build under test in the local registry")
+def upgrade(dry_run=False, plan=False, previous="", previous_ref="", skip_build=False,
+            no_cleanup=False, only="", tag="bdd-upgrade"):
+    from . import upgrade_steps
+
+    feature = gherkin.parse(FEATURE.read_text(), path=str(FEATURE.relative_to(PROJECT_ROOT)))
+    registry = upgrade_steps.steps
+    if dry_run:
+        code = _dry_run(feature, registry)
+        sys.stdout.flush()
+        sys.exit(code)
+
+    resolved = _resolve(previous, previous_ref)
+    print(f"build under test: {resolved['build']}; previous: {resolved['label'] or 'none'} "
+          f"({resolved['mode']}); run: {resolved['run']}; {resolved['reason']}")
+    if plan or not resolved["run"]:
+        _write_github_output(resolved)
+        if not resolved["run"]:
+            print(f"nothing to check: {resolved['reason']}")
+        sys.stdout.flush()
+        sys.exit(0)
+
+    problems, _ = gherkin.check(feature, registry)
+    if problems:
+        print("step coverage check failed — run with --dry-run for the list", file=sys.stderr)
+        for problem in problems:
+            print(f"  {problem}", file=sys.stderr)
+        sys.exit(1)
+    only_set = {1, 2} | {int(n) for n in only.split(",") if n.strip()} if only else None
+
+    k8s._check_tool("docker", "install Docker Desktop or colima")
+    k8s._check_tool("kubectl", "sudo port install kubectl")
+    k8s._check_tool("helm", k8s.HELM_HINT)
+
+    project = f"cloacina-k8s-bdd-upgrade-{uuid.uuid4().hex[:8]}"
+    hostdir = Path(tempfile.mkdtemp(prefix="cloacina-k8s-bdd-upgrade-"))
+    kubeconfig = hostdir / "kubeconfig.host.yaml"
+    compose_env = os.environ.copy()
+    compose_env["CLOACINA_K8S_E2E_HOSTDIR"] = str(hostdir)
+    print_section_header(f"cloacina rolling upgrade (project: {project})")
+
+    fwd = None
+    source = hostdir / "previous-source"
+    failed = False
+    try:
+        print("\n--- bring up k3s + registry ---\n")
+        k8s.bring_up_cluster(project, hostdir, compose_env, kubeconfig)
+
+        print("\n--- the build under test: images and cloacinactl ---\n")
+        current = _current_release(tag, skip_build, resolved["build"])
+        print(f"\n--- the previous release: {resolved['label']} ---\n")
+        if resolved["mode"] == "ref":
+            prior = _previous_from_ref(resolved["label"], hostdir)
+        else:
+            prior = _previous_from_tag(resolved["label"], hostdir)
+
+        values_path = hostdir / "values.yaml"
+        values_path.write_text(_values(prior))
+        world = UpgradeWorld(
+            previous=prior, current=current, hostdir=hostdir, values_path=values_path,
+            plugin_interface=upgrade_plan.plugin_interface_version(PLUGIN_SOURCE.read_text()),
+            newest_migration=upgrade_plan.newest_migration(os.listdir(MIGRATIONS)),
+            project_root=PROJECT_ROOT, kubeconfig=kubeconfig, release=RELEASE, namespace=NS,
+            bootstrap_key=BOOTSTRAP_KEY, secret_kek=publish_chapter.SECRET_KEK, tag=tag,
+        )
+
+        print("\n--- helm install the previous release (two replicas) ---\n")
+        _install_previous(world, prior, kubeconfig)
+
+        print("\n--- port-forward the server API ---\n")
+        # Started again when its pod is replaced: the roll replaces each one.
+        fwd = _Forward(kubeconfig, f"svc/{RELEASE}-cloacina-server", f"{FWD_PORT}:8080", NS)
+        world.base_url = f"http://127.0.0.1:{FWD_PORT}"
+        if not k8s._wait_http(f"{world.base_url}/ready", timeout_s=120):
+            raise AssertionError("server /ready never became healthy via port-forward")
+
+        print("\n--- the two teams: keys, compilers and agents of the previous release ---\n")
+        world.provision_tenants(prior.compiler_ref, agent_ref=prior.agent_ref)
+
+        results = gherkin.run(feature, registry, world, only=only_set)
+        text = gherkin.report(feature, results)
+        print("\n" + "=" * 64)
+        print(text)
+        REPORT_FILE.write_text(text)
+        print(f"(written to {REPORT_FILE})")
+        failed = gherkin.run_failed(results)
+    finally:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if fwd is not None:
+            fwd.close()
+        if no_cleanup:
+            print(f"\n--no-cleanup: cluster left up.\n  KUBECONFIG={kubeconfig}\n"
+                  f"  teardown: CLOACINA_K8S_E2E_HOSTDIR={hostdir} "
+                  f"docker compose -f {k8s.COMPOSE_FILE} -p {project} down -v")
+        else:
+            print(f"\n--- cleanup: docker compose -p {project} down -v ---\n")
+            k8s._compose(["down", "-v"], project, env=compose_env)
+            if source.exists():
+                k8s._run(["git", "-C", str(PROJECT_ROOT), "worktree", "remove", "--force",
+                          str(source)], check=False)
+            shutil.rmtree(hostdir, ignore_errors=True)
+        sys.stdout.flush()
+    if failed:
+        sys.exit(1)

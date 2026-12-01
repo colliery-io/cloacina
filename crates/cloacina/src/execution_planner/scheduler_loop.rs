@@ -881,32 +881,31 @@ impl<'a> SchedulerLoop<'a> {
 
         for task in all_tasks {
             // Only consider tasks that have finished execution and might have output context
-            if task.status == "Completed" || task.status == "Skipped" {
-                if let Some(completed_at) = task.completed_at {
-                    // Check if this task has a context stored
-                    let task_namespace = crate::task::TaskNamespace::from_string(&task.task_name)
-                        .map_err(|_| {
+            if (task.status == "Completed" || task.status == "Skipped")
+                && let Some(completed_at) = task.completed_at
+            {
+                // Check if this task has a context stored
+                let task_namespace = crate::task::TaskNamespace::from_string(&task.task_name)
+                    .map_err(|_| {
                         crate::error::ValidationError::InvalidTaskName(task.task_name.clone())
                     })?;
-                    if let Ok(task_metadata) = self
-                        .dal
-                        .task_execution_metadata()
-                        .get_by_workflow_and_task(workflow_execution_id, &task_namespace)
-                        .await
-                    {
-                        if let Some(context_id) = task_metadata.context_id {
-                            let candidate = (completed_at.0, task.task_name.clone());
-                            // Lexicographic compare on (completed_at, task_name) —
-                            // deterministic tiebreaker per COR-14.
-                            let should_update = match latest_key.as_ref() {
-                                None => true,
-                                Some(cur) => candidate > *cur,
-                            };
-                            if should_update {
-                                final_context_id = Some(context_id);
-                                latest_key = Some(candidate);
-                            }
-                        }
+                if let Ok(task_metadata) = self
+                    .dal
+                    .task_execution_metadata()
+                    .get_by_workflow_and_task(workflow_execution_id, &task_namespace)
+                    .await
+                    && let Some(context_id) = task_metadata.context_id
+                {
+                    let candidate = (completed_at.0, task.task_name.clone());
+                    // Lexicographic compare on (completed_at, task_name) —
+                    // deterministic tiebreaker per COR-14.
+                    let should_update = match latest_key.as_ref() {
+                        None => true,
+                        Some(cur) => candidate > *cur,
+                    };
+                    if should_update {
+                        final_context_id = Some(context_id);
+                        latest_key = Some(candidate);
                     }
                 }
             }

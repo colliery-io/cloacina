@@ -80,16 +80,15 @@ fn load_state() -> (Vec<Connection>, Option<String>) {
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default();
     // Migrate a pre-T-0779 single connection.
-    if connections.is_empty() {
-        if let Some(raw) = store.get_item(LEGACY_KEY).ok().flatten() {
-            if let Ok(mut c) = serde_json::from_str::<Connection>(&raw) {
-                if c.label.is_empty() {
-                    c.label = c.tenant.clone();
-                }
-                connections = vec![c];
-                let _ = store.remove_item(LEGACY_KEY);
-            }
+    if connections.is_empty()
+        && let Some(raw) = store.get_item(LEGACY_KEY).ok().flatten()
+        && let Ok(mut c) = serde_json::from_str::<Connection>(&raw)
+    {
+        if c.label.is_empty() {
+            c.label = c.tenant.clone();
         }
+        connections = vec![c];
+        let _ = store.remove_item(LEGACY_KEY);
     }
     let mut active = store.get_item(ACTIVE_KEY).ok().flatten();
     if active

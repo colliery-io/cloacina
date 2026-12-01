@@ -729,6 +729,8 @@ impl TaskScheduler {
 
     /// Creates workflow execution and tasks in PostgreSQL.
     #[cfg(feature = "postgres")]
+    // The columns of one insert; the SQLite twin takes the same list.
+    #[allow(clippy::too_many_arguments)]
     async fn create_workflow_execution_postgres(
         &self,
         workflow_execution_id: UniversalUuid,
@@ -830,6 +832,8 @@ impl TaskScheduler {
 
     /// Creates workflow execution and tasks in SQLite.
     #[cfg(feature = "sqlite")]
+    // The columns of one insert; the PostgreSQL twin takes the same list.
+    #[allow(clippy::too_many_arguments)]
     async fn create_workflow_execution_sqlite(
         &self,
         workflow_execution_id: UniversalUuid,

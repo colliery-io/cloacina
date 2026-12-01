@@ -244,18 +244,15 @@ impl Client {
     /// Reads the header `x-cloacina-version` of an answer; the first one
     /// that has it is kept and given to the hook.
     fn observe(&self, response: Response) -> Response {
-        if self.inner.server_version.get().is_none() {
-            if let Some(version) = response
+        if self.inner.server_version.get().is_none()
+            && let Some(version) = response
                 .headers()
                 .get(cloacina_api_types::version::VERSION_HEADER)
                 .and_then(|v| v.to_str().ok())
-            {
-                if self.inner.server_version.set(version.to_string()).is_ok() {
-                    if let Some(hook) = &self.inner.on_server_version {
-                        hook(version);
-                    }
-                }
-            }
+            && self.inner.server_version.set(version.to_string()).is_ok()
+            && let Some(hook) = &self.inner.on_server_version
+        {
+            hook(version);
         }
         response
     }

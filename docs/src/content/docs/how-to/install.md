@@ -10,6 +10,8 @@ sidebar:
 
 To embed the engine, you do not need `cloacinactl`. Add the `cloacina` crate, or install the Python package `cloaca` with `pip install cloaca` (see [tutorial 01](../../tutorials/embed/01-first-workflow/)). The Python wheels are for Linux on x86-64 and macOS on Apple silicon, CPython 3.9 or later.
 
+The release tarball is built without the `python` feature, so it does not need a Python library, and its daemon runs no packages. The daemon runs Python workflow packages in a build with the feature, which is on by default: `cargo install cloacinactl`. See [Running the Daemon](../embed/running-the-daemon/).
+
 ## Install with the script
 
 ```sh

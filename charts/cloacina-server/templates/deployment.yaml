@@ -10,13 +10,16 @@ spec:
   replicas: {{ .Values.replicaCount }}
   strategy:
     {{- toYaml .Values.updateStrategy | nindent 4 }}
+  # The selector stays the selector labels: a Deployment's selector cannot
+  # change on upgrade. The pods also carry the server component
+  # (CLOACINA-T-1285), which every other selector of the server pods uses.
   selector:
     matchLabels:
       {{- include "cloacina-server.selectorLabels" . | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "cloacina-server.selectorLabels" . | nindent 8 }}
+        {{- include "cloacina-server.serverSelectorLabels" . | nindent 8 }}
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -157,7 +160,7 @@ spec:
             # Per-tenant agent NetworkPolicy (CLOACI-T-0819, REQ-007). The actuator
             # needs the server's namespace + pod selector so its egress rule can
             # allow agents → server. The namespace is THIS release's namespace; the
-            # selector is the chart's selectorLabels (which the server pods carry).
+            # selector is the chart's serverSelectorLabels (the server pods only).
             - name: CLOACINA_FLEET_NETWORK_POLICY
               value: {{ .Values.fleet.networkPolicy.enabled | quote }}
             {{- if .Values.fleet.networkPolicy.enabled }}
@@ -407,5 +410,5 @@ spec:
                 topologyKey: kubernetes.io/hostname
                 labelSelector:
                   matchLabels:
-                    {{- include "cloacina-server.selectorLabels" . | nindent 20 }}
+                    {{- include "cloacina-server.serverSelectorLabels" . | nindent 20 }}
       {{- end }}

@@ -26,7 +26,7 @@ To see all the tasks, run `angreal tree`.
 ## Make your change
 
 1. Make a branch for your change.
-2. Write or update the tests. A `cloacina-server` test that makes Postgres roles must drop them with a `Cleanup` (`crates/cloacina-server/src/tests/role_cleanup.rs`).
+2. Write or update the tests. A `cloacina-server` test that makes Postgres roles must drop them with a `Cleanup` (`crates/cloacina-server/src/tests/role_cleanup.rs`). To run the Postgres tests of `cloacina-python` (`postgres_bindings` in `crates/cloacina-python/tests/python_package.rs`) on a scratch database, set `CLOACINA_PYTHON_TEST_DATABASE_URL` to its URL; without it they use the dev database `cloacina` on port 15432.
 3. Make sure that all the tests pass.
 4. Update the documentation.
 

@@ -785,8 +785,14 @@ mod tests {
     fn watchdog_streak_resets_on_a_definitive_loss() {
         let mut w = OwnershipWatchdog::new(2);
         let a = id(Some("t1"), "r1");
-        w.observe(OwnershipCheck::Indeterminate("1".into()), &[a.clone()]);
-        w.observe(OwnershipCheck::Lost(vec![a.clone()]), &[a.clone()]);
+        w.observe(
+            OwnershipCheck::Indeterminate("1".into()),
+            std::slice::from_ref(&a),
+        );
+        w.observe(
+            OwnershipCheck::Lost(vec![a.clone()]),
+            std::slice::from_ref(&a),
+        );
         assert_eq!(w.consecutive_indeterminate(), 0);
     }
 

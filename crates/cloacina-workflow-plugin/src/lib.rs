@@ -66,10 +66,9 @@
 //!   and it needs a new version unless no release shipped the current one.
 
 // The `#[fidius::plugin_interface]` macro on `CloacinaPlugin` emits a
-// `#[cfg(host)]` gate and produces methods whose arity exceeds clippy's
-// default 7-argument cap. Both warnings are internal to the fidius
-// macro and not actionable at our call site.
-#![allow(unexpected_cfgs, clippy::too_many_arguments)]
+// `#[cfg(host)]` gate that the check-cfg lint flags as unknown. The warning is
+// internal to the fidius macro and not actionable at our call site.
+#![allow(unexpected_cfgs)]
 
 /// Log lines of a packaged task go to the host's log (CLOACINA-T-1099).
 pub mod host_log;

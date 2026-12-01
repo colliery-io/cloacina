@@ -16,9 +16,13 @@ name = "cloacinactl"
 path = "src/main.rs"
 
 [features]
-default = ["postgres", "sqlite"]
+default = ["postgres", "sqlite", "python"]
 postgres = ["cloacina/postgres"]
 sqlite = ["cloacina/sqlite"]
+# CLOACINA-T-1230: the Python runtime, so `cloacinactl daemon` runs Python
+# packages. It links libpython. The release tarball is built without it; a
+# daemon built without it refuses Python packages.
+python = ["dep:cloacina-python"]
 
 [dependencies]
 # `constructor-packaging` gives `cloacinactl constructor package` the provider
@@ -27,6 +31,7 @@ sqlite = ["cloacina/sqlite"]
 cloacina = { workspace = true, default-features = false, features = ["constructor-packaging", "flag-reference"] }
 cloacina-client = { workspace = true }
 cloacina-workflow-plugin = { workspace = true }
+cloacina-python = { workspace = true, default-features = false, optional = true }
 clap.workspace = true
 clap_complete = "4"
 anyhow.workspace = true
@@ -52,3 +57,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] 
 # CLOACI-T-0629: WS client for `cloacinactl execution events --follow` (substrate consumer).
 futures-util = "0.3"
 serde_yaml = "0.9"
+
+[build-dependencies]
+# CLOACINA-T-1230: the libpython rpath, with the `python` feature.
+cloacina-build = { workspace = true }

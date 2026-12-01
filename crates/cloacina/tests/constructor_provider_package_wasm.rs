@@ -32,6 +32,7 @@
 //!      it → `Arc<dyn Task>`;
 //!   3. with an `fs` grant, `read_file` reads a file and `write_file` writes one —
 //!      proving the two members coexist and run independently from one package.
+//!
 //! Plus fail-closed paths: an unknown member, a wrong verifying key, a tampered
 //! package, and a missing `provider.json` are all rejected.
 //!

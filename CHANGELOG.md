@@ -123,6 +123,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   registers no workflow. A block that calls `add_task` registers a workflow
   with those tasks only; a block that does not call it takes every task of
   its namespace, as before.
+- **Python: a `WorkflowBuilder` block in a registered constructor registers
+  once** (CLOACINA-T-1267). Before, a `with WorkflowBuilder(...)` block in the
+  constructor that `register_workflow_constructor(name, ...)` calls also
+  registered the workflow under the builder's ID, so it was registered under
+  two names. Now a block that ends while the constructor runs registers
+  nothing, and the workflow is registered under `name` only. Code that looked
+  the workflow up by the builder's ID after it registered it under another
+  name no longer finds it: look it up by `name`, or end the block outside the
+  constructor.
 - **An embedded Python `@cloaca.trigger` with `on=` is polled**
   (CLOACINA-T-1236). Before, only the package loader read the triggers the
   decorator recorded, so in an embedded application the trigger never
@@ -159,6 +168,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `@cloaca.state_accumulator` of such a graph is now a state accumulator. A
   manifest entry still wins.
 
+- **An embedded Python `@cloaca.trigger(cron=..., on=...)` makes its cron
+  schedule** (CLOACINA-T-1268). Before, the Python `DefaultRunner` made no
+  schedule for a cron trigger, so it never fired. Now the runner registers
+  one cron schedule for the `on` workflow, with the trigger's `timezone`,
+  `catchup` and `max_active_runs`, as the package loader does. A runner
+  started again on the same database keeps that schedule and makes no second
+  one. A cron trigger declared after the runner is created makes no schedule
+  for that runner. A cron trigger the runner cannot register (cron
+  scheduling off, a wrong expression) is logged and the runner starts.
+- **`ReconcilerConfig` has new public fields `no_computation_graphs`,
+  `no_rust_packages` and `no_python_packages`** (CLOACINA-T-1229,
+  CLOACINA-T-1230). Code that builds the struct with every field named
+  needs them; `..ReconcilerConfig::default()` covers them.
 - **The runner and `RetryPolicy` have one rule for retry conditions and one
   list of transient words** (CLOACINA-T-1220).
   - Under `retry_condition = "transient"`, the runner now also retries a
@@ -196,8 +218,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from file capabilities. Agent pods on Kubernetes already ran with
   `allowPrivilegeEscalation: false` and do not change. On Docker and for
   agents started by hand, a task that relies on a setuid helper (`sudo`,
-  `ping` on some images) now stops working. Inline tasks run in the agent
-  process, which does not set it.
+  `ping` on some images) now stops working.
+- **The agent process cannot gain privileges** (CLOACINA-T-1265, security).
+  On Linux the agent sets `no_new_privs` on itself first at start, as its
+  workers do, so an inline task and any program the agent starts get no
+  privilege from a setuid or setgid bit or from file capabilities. A
+  deployment where the agent or an inline task runs a setuid helper now
+  stops working. On other systems the agent logs at start that the setting
+  is not available.
 - **`TaskState` has a new variant `Cancelled`** (CLOACINA-T-1166).
   `TaskState::Cancelled { cancel_time }` is a terminal state, like `Completed`
   and `Failed`, with `is_cancelled()`. The embedded `WorkflowExecutionResult`
@@ -712,6 +740,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **fidius 0.5.10** (CLOACINA-T-1286). The workspace fidius crates move from
+  0.5.7 to 0.5.10: one PyO3 version (0.29) in the lock. The plugin ABI is
+  unchanged, so packages built against fidius 0.5.x load as before.
+- **`cloacinactl daemon` refuses a package that declares a computation graph
+  or a reactor** (CLOACINA-T-1229). The daemon has no graph scheduler. Before,
+  such a package could load in part and its graph never ran. The log names
+  the graph or reactor and says the daemon has no computation graph support,
+  one time for each package version. `ReconcilerConfig` has a new field
+  `no_computation_graphs`; `None`, the default, keeps the server and embedded
+  behaviour.
+- **`cloacinactl daemon` runs Python workflow packages and refuses Rust
+  packages** (CLOACINA-T-1230). Before, the daemon loaded no package: a
+  Python package failed with "no PythonRuntime is attached", a Rust package
+  with "has no compiled_data", on each pass. `cloacinactl` has a new cargo
+  feature `python`, on by default, that links the Python runtime (libpython);
+  a build without it refuses Python packages with a message that names the
+  feature. The release tarball is built without it. The daemon now writes the
+  cron and poll triggers of a loaded package as schedules of its runner
+  (`DefaultRunner::cron_registrar`). A Rust package is refused with one
+  message: the daemon does not build Rust packages. A package of the
+  filesystem registry records no task version, so its executions are not
+  pinned (`WorkflowRegistry::keeps_package_rows`).
 - **`cloacina-compiler --home` reads `CLOACINA_HOME`** (CLOACINA-T-1088). The
   flag wins over the variable. The images set the variable, so a compiler in
   the published image keeps its logs and build scratch in
@@ -745,6 +795,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The server chart's selectors no longer match the chart's compiler pods**
+  (CLOACINA-T-1285). The compiler pods carry the server's selector labels, so
+  the PodDisruptionBudget could count a compiler pod as a server. The server
+  pods now carry `app.kubernetes.io/component: server`, and the
+  PodDisruptionBudget, the API, headless and metrics Services, the pod
+  anti-affinity and `CLOACINA_SERVER_POD_SELECTOR` select on it. With
+  `metrics.enabled=false`, the ServiceMonitor selects the API Service only.
 - **A task ID is unique per workflow, and the check always runs**
   (CLOACINA-T-1208). Before, `#[task]` refused an ID that another workflow
   of the same crate had, and skipped the check when its lock was busy; and
@@ -1018,6 +1075,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- **Server chart: the Services select the new server label**
+  (CLOACINA-T-1285). The server Deployment's own `selector` does not change,
+  so `helm upgrade` works. The Services change at once, and the server pods
+  of the last release lack `app.kubernetes.io/component: server`: the API
+  Service has no endpoints until the first new server pod is ready. Plan a
+  short API outage, as for a restart of a single replica. Once a new server
+  writes the agents' NetworkPolicy from `CLOACINA_SERVER_POD_SELECTOR`, it
+  allows the new server pods only.
 - **Each task code fingerprint changes once, and so each workflow version**
   (CLOACINA-T-1211). The `#[task]` fingerprint is now the first 8 bytes of
   SHA-256 of a defined input (the reference page "Code Fingerprinting" names

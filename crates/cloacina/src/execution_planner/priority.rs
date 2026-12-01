@@ -218,7 +218,8 @@ pub fn dispatch_order(
 
     // The tasks put off, for each pool: the pair as stored and the pair as
     // aged.
-    let mut put_off: HashMap<String, Vec<((u8, u8), (u8, u8))>> = HashMap::new();
+    type PutOff = HashMap<String, Vec<((u8, u8), (u8, u8))>>;
+    let mut put_off: PutOff = HashMap::new();
     for (order, due, task) in &keyed {
         if !*due {
             put_off

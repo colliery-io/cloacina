@@ -291,6 +291,12 @@ impl WorkflowRegistry for FilesystemWorkflowRegistry {
         }
     }
 
+    /// CLOACINA-T-1230: the packages are files; the runner's database holds
+    /// no row for them.
+    fn keeps_package_rows(&self) -> bool {
+        false
+    }
+
     async fn list_workflows(&self) -> Result<Vec<WorkflowMetadata>, RegistryError> {
         let packages = self.scan_packages();
         Ok(packages

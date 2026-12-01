@@ -156,10 +156,8 @@ static PYTHON_RUNTIME_WEDGED_REASON: Mutex<Option<String>> = Mutex::new(None);
 pub fn mark_python_runtime_wedged(reason: impl Into<String>) {
     let reason = reason.into();
     let first = !PYTHON_RUNTIME_WEDGED.swap(true, Ordering::SeqCst);
-    if first {
-        if let Ok(mut slot) = PYTHON_RUNTIME_WEDGED_REASON.lock() {
-            *slot = Some(reason.clone());
-        }
+    if first && let Ok(mut slot) = PYTHON_RUNTIME_WEDGED_REASON.lock() {
+        *slot = Some(reason.clone());
     }
     metrics::gauge!("cloacina_python_runtime_wedged").set(1.0);
     tracing::error!(
