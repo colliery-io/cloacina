@@ -356,6 +356,15 @@ the agent is above 80% of its memory. The `--warm-worker*` flags set these
 bounds; `--warm-workers 0` turns warm workers off. Idle warm workers hold no
 slot, but their memory counts for the agent.
 
+A pool sets the idle time of its agents' warm workers with
+`warm_worker_idle_seconds` (1 to 86400). With no value, the agent's
+`--warm-worker-idle-seconds` applies (60 s). A longer idle time helps a
+package that is slow to load and runs every few minutes. A Python task that
+imports pandas, pyarrow and duckdb took about 10.5 s on a new worker and
+2 ms on a warm worker. A longer idle time also keeps memory: one idle worker
+of that package held 78 MiB. The 80% check above still ends idle workers
+when the agent is short of memory.
+
 #### Graph firings
 
 `--fleet-graph-firings` is `inline` by default: the firing runs in the agent

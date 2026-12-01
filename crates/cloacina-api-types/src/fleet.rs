@@ -94,6 +94,11 @@ pub struct AgentPoolSettings {
     /// `--max-concurrency`). Absent: the agent's own default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrency: Option<u32>,
+    /// Seconds an idle warm worker stays alive before the agent ends it (the
+    /// agent's `--warm-worker-idle-seconds`), 1 to 86400. Absent: the agent's
+    /// own default, 60.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warm_worker_idle_seconds: Option<u32>,
     /// Agent image. Absent: the server-wide `CLOACINA_AGENT_IMAGE`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
@@ -185,6 +190,10 @@ pub struct AgentPoolSettingsInfo {
     /// own default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrency: Option<u32>,
+    /// Seconds an idle warm worker stays alive. Absent: the agent's own
+    /// default, 60.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warm_worker_idle_seconds: Option<u32>,
     /// Agent image. Absent: the server-wide `CLOACINA_AGENT_IMAGE`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
@@ -283,6 +292,7 @@ impl From<AgentPoolSettings> for AgentPoolSettingsInfo {
             cpu_limit: s.cpu_limit,
             memory_limit: s.memory_limit,
             max_concurrency: s.max_concurrency,
+            warm_worker_idle_seconds: s.warm_worker_idle_seconds,
             image: s.image,
             service_account_name: s.service_account_name,
             service_account_annotations: s.service_account_annotations,
@@ -306,6 +316,7 @@ impl From<AgentPoolSettingsInfo> for AgentPoolSettings {
             cpu_limit: s.cpu_limit,
             memory_limit: s.memory_limit,
             max_concurrency: s.max_concurrency,
+            warm_worker_idle_seconds: s.warm_worker_idle_seconds,
             image: s.image,
             service_account_name: s.service_account_name,
             service_account_annotations: s.service_account_annotations,

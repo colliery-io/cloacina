@@ -364,6 +364,10 @@ pub struct AgentDeployment {
     /// The agent's max concurrency (`CLOACINA_AGENT_MAX_CONCURRENCY`). `None`
     /// leaves the variable out: the agent uses its own default.
     pub max_concurrency: Option<u32>,
+    /// Seconds an idle warm worker stays alive
+    /// (`CLOACINA_AGENT_WARM_WORKER_IDLE_SECONDS`, CLOACINA-T-1291). `None`
+    /// leaves the variable out: the agent uses its own default.
+    pub warm_worker_idle_seconds: Option<u32>,
     /// The agent's total CPU and memory (`CLOACINA_AGENT_CPU`,
     /// `CLOACINA_AGENT_MEMORY`), which it reports at registration
     /// (CLOACINA-T-1027): the pool's own limit, or its request when it sets no
@@ -798,6 +802,7 @@ impl KubernetesActuator {
             tenant_id: tenant_id.to_string(),
             pool: pool.to_string(),
             max_concurrency: settings.max_concurrency,
+            warm_worker_idle_seconds: settings.warm_worker_idle_seconds,
             cpu_total: super::settings::pool_agent_totals(settings).0,
             memory_total: super::settings::pool_agent_totals(settings).1,
             service_account_name: settings.service_account_name.clone(),
@@ -1226,6 +1231,12 @@ fn agent_deployment_manifest(spec: &AgentDeployment) -> serde_json::Value {
         if let Some(n) = spec.max_concurrency {
             env.push(serde_json::json!({
                 "name": "CLOACINA_AGENT_MAX_CONCURRENCY",
+                "value": n.to_string(),
+            }));
+        }
+        if let Some(n) = spec.warm_worker_idle_seconds {
+            env.push(serde_json::json!({
+                "name": "CLOACINA_AGENT_WARM_WORKER_IDLE_SECONDS",
                 "value": n.to_string(),
             }));
         }
@@ -2390,6 +2401,7 @@ mod tests {
             tenant_id: "acme".to_string(),
             pool: DEFAULT_AGENT_POOL.to_string(),
             max_concurrency: None,
+            warm_worker_idle_seconds: None,
             cpu_total: None,
             memory_total: None,
             service_account_name: None,
@@ -2558,6 +2570,7 @@ mod tests {
             tenant_id: "acme".to_string(),
             pool: DEFAULT_AGENT_POOL.to_string(),
             max_concurrency: None,
+            warm_worker_idle_seconds: None,
             cpu_total: None,
             memory_total: None,
             service_account_name: None,
@@ -2784,6 +2797,23 @@ mod tests {
         assert_eq!(
             env_value(&m, "CLOACINA_AGENT_MAX_CONCURRENCY"),
             Some(&serde_json::json!("1"))
+        );
+    }
+
+    // CLOACINA-T-1291: the pool's warm worker idle time reaches its agents;
+    // with none set the agent keeps its own default and the manifest is as
+    // before.
+    #[test]
+    fn manifest_sets_the_warm_worker_idle_env_only_when_the_pool_sets_it() {
+        let m = agent_deployment_manifest(&default_spec());
+        assert!(env_value(&m, "CLOACINA_AGENT_WARM_WORKER_IDLE_SECONDS").is_none());
+
+        let mut spec = default_spec();
+        spec.warm_worker_idle_seconds = Some(600);
+        let m = agent_deployment_manifest(&spec);
+        assert_eq!(
+            env_value(&m, "CLOACINA_AGENT_WARM_WORKER_IDLE_SECONDS"),
+            Some(&serde_json::json!("600"))
         );
     }
 
@@ -3131,6 +3161,7 @@ mod tests {
         assert_eq!(specs[0].image, "cloacina-agent:latest");
         assert_eq!(specs[0].resources, AgentResources::default());
         assert_eq!(specs[0].max_concurrency, None);
+        assert_eq!(specs[0].warm_worker_idle_seconds, None);
         assert_eq!(specs[0].service_account_name, None);
         assert!(ops.service_accounts.lock().unwrap().is_empty());
         // The tenant policy is unchanged; the default pool's own policy has no
@@ -3151,6 +3182,7 @@ mod tests {
             memory_limit: Some("32Gi".into()),
             memory_request: Some("16Gi".into()),
             max_concurrency: Some(2),
+            warm_worker_idle_seconds: Some(600),
             image: Some("registry.example/cloacina-agent:1.2.3".into()),
             service_account_name: Some("team-data".into()),
             service_account_annotations: annotations.clone(),
@@ -3177,6 +3209,7 @@ mod tests {
         // Not set by the pool: the server-wide default.
         assert_eq!(specs[0].resources.cpu_limit, "1");
         assert_eq!(specs[0].max_concurrency, Some(2));
+        assert_eq!(specs[0].warm_worker_idle_seconds, Some(600));
         assert_eq!(specs[0].service_account_name.as_deref(), Some("team-data"));
         assert_eq!(
             ops.service_accounts.lock().unwrap().as_slice(),
@@ -3783,6 +3816,7 @@ mod tests {
             tenant_id: "acme".to_string(),
             pool: DEFAULT_AGENT_POOL.to_string(),
             max_concurrency: None,
+            warm_worker_idle_seconds: None,
             service_account_name: None,
             pod_labels: BTreeMap::new(),
             pod_annotations: string_map(&[(KEY_ID_ANNOTATION, "from-the-pool")]),

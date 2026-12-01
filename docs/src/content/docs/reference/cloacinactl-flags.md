@@ -577,6 +577,7 @@ Create a pool, or replace its settings with exactly what is given. A setting tha
 | <a id="cloacinactl-tenant-pool-set--cpu-limit"></a>`--cpu-limit <CPU_LIMIT>` | — | — | CPU limit of each agent, a Kubernetes quantity (`4`). |
 | <a id="cloacinactl-tenant-pool-set--memory-limit"></a>`--memory-limit <MEMORY_LIMIT>` | — | — | Memory limit of each agent, a Kubernetes quantity (`32Gi`). |
 | <a id="cloacinactl-tenant-pool-set--max-concurrency"></a>`--max-concurrency <MAX_CONCURRENCY>` | — | — | How many tasks one agent runs at the same time. |
+| <a id="cloacinactl-tenant-pool-set--warm-worker-idle-seconds"></a>`--warm-worker-idle-seconds <WARM_WORKER_IDLE_SECONDS>` | — | — | Seconds an idle warm worker stays alive on each agent, 1 to 86400. Not given: the agent's default, 60. |
 | <a id="cloacinactl-tenant-pool-set--image"></a>`--image <IMAGE>` | — | — | Agent image. |
 | <a id="cloacinactl-tenant-pool-set--service-account"></a>`--service-account <SERVICE_ACCOUNT>` | — | — | Kubernetes ServiceAccount the agents run as. |
 | <a id="cloacinactl-tenant-pool-set--service-account-annotation"></a>`--service-account-annotation <KEY=VALUE>` | — | — | Annotation for that ServiceAccount, `KEY=VALUE`. Repeat for more. |

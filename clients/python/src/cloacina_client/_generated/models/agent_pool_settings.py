@@ -70,6 +70,10 @@ class AgentPoolSettings:
             service_account_name (None | str | Unset): Name of the Kubernetes ServiceAccount the agent pods run as. The
                 actuator creates it in the tenant namespace. Absent: the namespace's
                 `default` ServiceAccount.
+            warm_worker_idle_seconds (int | None | Unset): Seconds an idle warm worker stays alive before the agent ends it
+                (the
+                agent's `--warm-worker-idle-seconds`), 1 to 86400. Absent: the agent's
+                own default, 60.
     """
 
     automount_service_account_token: bool | None | Unset = UNSET
@@ -88,6 +92,7 @@ class AgentPoolSettings:
         UNSET
     )
     service_account_name: None | str | Unset = UNSET
+    warm_worker_idle_seconds: int | None | Unset = UNSET
 
     def to_dict(self) -> dict[str, Any]:
         automount_service_account_token: bool | None | Unset
@@ -169,6 +174,12 @@ class AgentPoolSettings:
         else:
             service_account_name = self.service_account_name
 
+        warm_worker_idle_seconds: int | None | Unset
+        if isinstance(self.warm_worker_idle_seconds, Unset):
+            warm_worker_idle_seconds = UNSET
+        else:
+            warm_worker_idle_seconds = self.warm_worker_idle_seconds
+
         field_dict: dict[str, Any] = {}
 
         field_dict.update({})
@@ -202,6 +213,8 @@ class AgentPoolSettings:
             field_dict["service_account_annotations"] = service_account_annotations
         if service_account_name is not UNSET:
             field_dict["service_account_name"] = service_account_name
+        if warm_worker_idle_seconds is not UNSET:
+            field_dict["warm_worker_idle_seconds"] = warm_worker_idle_seconds
 
         return field_dict
 
@@ -348,6 +361,17 @@ class AgentPoolSettings:
             d.pop("service_account_name", UNSET)
         )
 
+        def _parse_warm_worker_idle_seconds(data: object) -> int | None | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(int | None | Unset, data)
+
+        warm_worker_idle_seconds = _parse_warm_worker_idle_seconds(
+            d.pop("warm_worker_idle_seconds", UNSET)
+        )
+
         agent_pool_settings = cls(
             automount_service_account_token=automount_service_account_token,
             cpu_limit=cpu_limit,
@@ -363,6 +387,7 @@ class AgentPoolSettings:
             pod_labels=pod_labels,
             service_account_annotations=service_account_annotations,
             service_account_name=service_account_name,
+            warm_worker_idle_seconds=warm_worker_idle_seconds,
         )
 
         return agent_pool_settings

@@ -96,6 +96,9 @@ pub struct DockerPoolSettings {
     pub nano_cpus: Option<i64>,
     /// The agent's max concurrency (`CLOACINA_AGENT_MAX_CONCURRENCY`).
     pub max_concurrency: Option<u32>,
+    /// Seconds an idle warm worker stays alive
+    /// (`CLOACINA_AGENT_WARM_WORKER_IDLE_SECONDS`, CLOACINA-T-1291).
+    pub warm_worker_idle_seconds: Option<u32>,
 }
 
 impl DockerPoolSettings {
@@ -123,6 +126,7 @@ impl DockerPoolSettings {
             memory_bytes,
             nano_cpus,
             max_concurrency: settings.max_concurrency,
+            warm_worker_idle_seconds: settings.warm_worker_idle_seconds,
         })
     }
 
@@ -142,6 +146,9 @@ impl DockerPoolSettings {
         }
         if let Some(n) = self.max_concurrency {
             parts.push(format!("max_concurrency={n}"));
+        }
+        if let Some(n) = self.warm_worker_idle_seconds {
+            parts.push(format!("warm_worker_idle_seconds={n}"));
         }
         parts.join(";")
     }
@@ -819,6 +826,9 @@ fn spawn_env(spec: &SpawnSpec) -> Vec<String> {
     if let Some(n) = spec.settings.max_concurrency {
         env.push(format!("CLOACINA_AGENT_MAX_CONCURRENCY={n}"));
     }
+    if let Some(n) = spec.settings.warm_worker_idle_seconds {
+        env.push(format!("CLOACINA_AGENT_WARM_WORKER_IDLE_SECONDS={n}"));
+    }
     // CLOACINA-T-1027: the totals the agent reports are the container's
     // limits. CPU in millicores, rounded up; memory in bytes.
     if let Some(nanos) = spec.settings.nano_cpus.filter(|n| *n > 0) {
@@ -1226,6 +1236,7 @@ mod tests {
             cpu_limit: Some("1500m".into()),
             memory_limit: Some("2Gi".into()),
             max_concurrency: Some(2),
+            warm_worker_idle_seconds: Some(600),
             image: Some("registry.example/cloacina-agent:1.2.3".into()),
             // No Docker counterpart: not in the applied settings or the label.
             cpu_request: Some("1".into()),
@@ -1240,7 +1251,7 @@ mod tests {
         assert_eq!(
             applied.label(),
             "image=registry.example/cloacina-agent:1.2.3;memory=2147483648;\
-             nano_cpus=1500000000;max_concurrency=2"
+             nano_cpus=1500000000;max_concurrency=2;warm_worker_idle_seconds=600"
         );
 
         assert!(matches!(
@@ -1258,6 +1269,7 @@ mod tests {
             cpu_limit: Some("2".into()),
             memory_limit: Some("512Mi".into()),
             max_concurrency: Some(1),
+            warm_worker_idle_seconds: Some(600),
             image: Some("registry.example/cloacina-agent:1.2.3".into()),
             ..Default::default()
         };
@@ -1275,6 +1287,8 @@ mod tests {
         assert_eq!(host.network_mode.as_deref(), Some("cloacina_net"));
         let env = spawn_env(&specs[0]);
         assert!(env.contains(&"CLOACINA_AGENT_MAX_CONCURRENCY=1".to_string()));
+        // CLOACINA-T-1291: the pool's warm worker idle time.
+        assert!(env.contains(&"CLOACINA_AGENT_WARM_WORKER_IDLE_SECONDS=600".to_string()));
         // CLOACINA-T-1027: the agent reports the container's limits.
         assert!(env.contains(&"CLOACINA_AGENT_CPU=2000m".to_string()));
         assert!(env.contains(&format!("CLOACINA_AGENT_MEMORY={}", 512 << 20)));
