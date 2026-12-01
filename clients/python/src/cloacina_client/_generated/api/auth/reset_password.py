@@ -49,6 +49,11 @@ def _parse_response(
 
         return response_400
 
+    if response.status_code == 401:
+        response_401 = ErrorBody.from_dict(response.json())
+
+        return response_401
+
     if response.status_code == 403:
         response_403 = ErrorBody.from_dict(response.json())
 
@@ -58,6 +63,11 @@ def _parse_response(
         response_404 = ErrorBody.from_dict(response.json())
 
         return response_404
+
+    if response.status_code == 500:
+        response_500 = ErrorBody.from_dict(response.json())
+
+        return response_500
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -83,12 +93,15 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: ResetPasswordRequest,
 ) -> Response[AccountActionResponse | ErrorBody]:
-    """`POST /v1/tenants/{tenant_id}/accounts/{account_id}/password` — admin reset.
+    """Reset the password of a local account
+
+     Sets a new password for the account.
 
     Args:
         tenant_id (str):
         account_id (str):
-        body (ResetPasswordRequest): Reset a local account's password (admin-reset-only, OQ-12).
+        body (ResetPasswordRequest): Reset the password of a local account. Only an admin resets a
+            password.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -118,12 +131,15 @@ def sync(
     client: AuthenticatedClient,
     body: ResetPasswordRequest,
 ) -> AccountActionResponse | ErrorBody | None:
-    """`POST /v1/tenants/{tenant_id}/accounts/{account_id}/password` — admin reset.
+    """Reset the password of a local account
+
+     Sets a new password for the account.
 
     Args:
         tenant_id (str):
         account_id (str):
-        body (ResetPasswordRequest): Reset a local account's password (admin-reset-only, OQ-12).
+        body (ResetPasswordRequest): Reset the password of a local account. Only an admin resets a
+            password.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -148,12 +164,15 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: ResetPasswordRequest,
 ) -> Response[AccountActionResponse | ErrorBody]:
-    """`POST /v1/tenants/{tenant_id}/accounts/{account_id}/password` — admin reset.
+    """Reset the password of a local account
+
+     Sets a new password for the account.
 
     Args:
         tenant_id (str):
         account_id (str):
-        body (ResetPasswordRequest): Reset a local account's password (admin-reset-only, OQ-12).
+        body (ResetPasswordRequest): Reset the password of a local account. Only an admin resets a
+            password.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -181,12 +200,15 @@ async def asyncio(
     client: AuthenticatedClient,
     body: ResetPasswordRequest,
 ) -> AccountActionResponse | ErrorBody | None:
-    """`POST /v1/tenants/{tenant_id}/accounts/{account_id}/password` — admin reset.
+    """Reset the password of a local account
+
+     Sets a new password for the account.
 
     Args:
         tenant_id (str):
         account_id (str):
-        body (ResetPasswordRequest): Reset a local account's password (admin-reset-only, OQ-12).
+        body (ResetPasswordRequest): Reset the password of a local account. Only an admin resets a
+            password.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

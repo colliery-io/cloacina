@@ -247,7 +247,7 @@ pub struct LogoutResponse {
     pub status: String,
 }
 
-/// The caller's own identity + role (CLOACI-T-0803) — lets the UI gate
+/// The caller's own identity and role. Lets the UI gate
 /// write/admin controls to the key's role instead of offering actions that
 /// would 403.
 #[derive(Debug, Serialize, ToSchema)]
@@ -267,10 +267,14 @@ pub struct WhoamiResponse {
 #[utoipa::path(
     get,
     path = "/v1/auth/whoami",
+    summary = "The caller's tenant and role",
+    description = "The tenant, the role and the admin flag of the caller's key. A UI uses it to show only the controls the key may use.",
     tag = "auth",
     responses(
         (status = 200, description = "The caller's identity + role", body = WhoamiResponse),
-        (status = 401, description = "Invalid or revoked key", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "Invalid or revoked key. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The role of the key lacks the permission. Codes: `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -287,12 +291,16 @@ pub async fn whoami(Extension(auth): Extension<AuthenticatedKey>) -> impl IntoRe
 #[utoipa::path(
     post,
     path = "/v1/auth/refresh",
+    summary = "Refresh a login key",
+    description = "Replaces the caller's login key with a new short-lived key of the same scope. Only a key that a login minted can be refreshed, and only until the login session ends.",
     tag = "auth",
     responses(
         (status = 200, description = "Re-minted key returned once", body = LocalLoginResponse),
-        (status = 400, description = "Key is not a refreshable login key", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Invalid key, the account is disabled, or the login session has passed its absolute deadline", body = cloacina_api_types::ErrorBody),
-        (status = 501, description = "Refresh for this provider not yet supported", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Key is not a refreshable login key. Codes: `not_refreshable`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "Invalid key, the account is disabled, or the login session has passed its absolute deadline. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The role of the key lacks the permission. Codes: `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
+        (status = 501, description = "The server cannot refresh a login key of this provider. Codes: `refresh_unsupported`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -484,10 +492,14 @@ pub(crate) async fn refresh_with(
 #[utoipa::path(
     post,
     path = "/v1/auth/logout",
+    summary = "Log out",
+    description = "Revokes the caller's key and forgets its refresh state.",
     tag = "auth",
     responses(
         (status = 200, description = "Logged out", body = LogoutResponse),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The role of the key lacks the permission. Codes: `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]

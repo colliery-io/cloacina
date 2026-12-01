@@ -99,11 +99,9 @@ def sync_detailed(
     limit: int | Unset = UNSET,
     offset: int | Unset = UNSET,
 ) -> Response[ErrorBody | TenantListResponseExecutionSummary]:
-    """GET /tenants/:tenant_id/executions — list workflow executions.
+    """List executions
 
-     **CLOACI-T-0594 / API-02:** accepts `?status=Failed` and
-    `?workflow_name=foo` and `?limit=N&offset=M`. Previously these
-    query params were silently discarded.
+     Filter with `status` and `workflow_name`; page with `limit` and `offset`.
 
     Args:
         tenant_id (str):
@@ -144,11 +142,9 @@ def sync(
     limit: int | Unset = UNSET,
     offset: int | Unset = UNSET,
 ) -> ErrorBody | TenantListResponseExecutionSummary | None:
-    """GET /tenants/:tenant_id/executions — list workflow executions.
+    """List executions
 
-     **CLOACI-T-0594 / API-02:** accepts `?status=Failed` and
-    `?workflow_name=foo` and `?limit=N&offset=M`. Previously these
-    query params were silently discarded.
+     Filter with `status` and `workflow_name`; page with `limit` and `offset`.
 
     Args:
         tenant_id (str):
@@ -184,11 +180,9 @@ async def asyncio_detailed(
     limit: int | Unset = UNSET,
     offset: int | Unset = UNSET,
 ) -> Response[ErrorBody | TenantListResponseExecutionSummary]:
-    """GET /tenants/:tenant_id/executions — list workflow executions.
+    """List executions
 
-     **CLOACI-T-0594 / API-02:** accepts `?status=Failed` and
-    `?workflow_name=foo` and `?limit=N&offset=M`. Previously these
-    query params were silently discarded.
+     Filter with `status` and `workflow_name`; page with `limit` and `offset`.
 
     Args:
         tenant_id (str):
@@ -227,11 +221,9 @@ async def asyncio(
     limit: int | Unset = UNSET,
     offset: int | Unset = UNSET,
 ) -> ErrorBody | TenantListResponseExecutionSummary | None:
-    """GET /tenants/:tenant_id/executions — list workflow executions.
+    """List executions
 
-     **CLOACI-T-0594 / API-02:** accepts `?status=Failed` and
-    `?workflow_name=foo` and `?limit=N&offset=M`. Previously these
-    query params were silently discarded.
+     Filter with `status` and `workflow_name`; page with `limit` and `offset`.
 
     Args:
         tenant_id (str):

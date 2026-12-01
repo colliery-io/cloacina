@@ -18,7 +18,7 @@ T = TypeVar("T", bound="TaskExecutionDetail")
 
 @_attrs_define
 class TaskExecutionDetail:
-    """One per-task row of an execution (CLOACI-I-0124 / WS-1).
+    """One per-task row of an execution.
 
     Attributes:
         attempt (int):
@@ -28,14 +28,14 @@ class TaskExecutionDetail:
         max_attempts (int):
         status (str): The task's status: `NotStarted`, `Ready`, `Running`, `Completed`,
             `Failed`, `Skipped` or `Cancelled` in this release (`Cancelled`: the
-            run was cancelled before the task ended, CLOACINA-T-1166). The set is
+            run was cancelled before the task ended). The set is
             open: a newer server may send another value, and a client shows it as
             it is.
         task_name (str): Task identifier within the workflow.
         updated_at (str): Row-updated timestamp (RFC 3339) — always present; a fallback "end".
         attempt_errors (list[TaskAttemptErrorDetail] | Unset): The error of each failed attempt, oldest first; empty
             when no attempt
-            failed (CLOACINA-T-1100). The last entry of a failed task is the
+            failed. The last entry of a failed task is the
             error in `last_error` and `error_details`.
         completed_at (None | str | Unset): RFC 3339 timestamp; `null` while still running.
         context_size_bytes (int | None | Unset): Serialized size in bytes of the context the task returned; `null`

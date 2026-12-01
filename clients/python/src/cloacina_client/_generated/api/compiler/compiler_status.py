@@ -64,7 +64,10 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[CompilerStatus | ErrorBody]:
-    """`GET /v1/compiler/status` — build-pipeline status (admin only).
+    """Build pipeline status
+
+     The number of packages waiting and building, the time since the compiler last claimed a build, and
+    the times of the last successful and failed builds.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -87,7 +90,10 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> CompilerStatus | ErrorBody | None:
-    """`GET /v1/compiler/status` — build-pipeline status (admin only).
+    """Build pipeline status
+
+     The number of packages waiting and building, the time since the compiler last claimed a build, and
+    the times of the last successful and failed builds.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -106,7 +112,10 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[CompilerStatus | ErrorBody]:
-    """`GET /v1/compiler/status` — build-pipeline status (admin only).
+    """Build pipeline status
+
+     The number of packages waiting and building, the time since the compiler last claimed a build, and
+    the times of the last successful and failed builds.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -127,7 +136,10 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> CompilerStatus | ErrorBody | None:
-    """`GET /v1/compiler/status` — build-pipeline status (admin only).
+    """Build pipeline status
+
+     The number of packages waiting and building, the time since the compiler last claimed a build, and
+    the times of the last successful and failed builds.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

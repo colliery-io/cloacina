@@ -11,15 +11,14 @@ T = TypeVar("T", bound="WorkflowPauseResponse")
 
 @_attrs_define
 class WorkflowPauseResponse:
-    """`POST /tenants/{tenant_id}/workflows/{name}/pause` and `/resume` response
-    (CLOACI-T-0749).
+    """`POST /tenants/{tenant_id}/workflows/{name}/pause` and `/resume` response.
 
-        Attributes:
-            id (str): Package UUID of the affected workflow.
-            name (str): The name the workflow was addressed by (workflow or package name).
-            paused (bool): Current paused state after the operation.
-            status (str): `"paused"` or `"resumed"`.
-            tenant_id (str):
+    Attributes:
+        id (str): Package UUID of the affected workflow.
+        name (str): The name the workflow was addressed by (workflow or package name).
+        paused (bool): Current paused state after the operation.
+        status (str): `"paused"` or `"resumed"`.
+        tenant_id (str):
     """
 
     id: str

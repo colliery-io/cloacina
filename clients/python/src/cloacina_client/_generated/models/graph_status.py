@@ -26,16 +26,16 @@ class GraphStatus:
                 detailed health is available. Free-form JSON for now.
             name (str):
             paused (bool): Pause state of the graph's reactor.
-            fires (int | Unset): Total graph fires since load — the reactor's live fire counter
-                (CLOACI-I-0124 / WS-10). The UI derives recent throughput from the delta
+            fires (int | Unset): Total graph fires since load — the reactor's live fire counter.
+                The UI derives recent throughput from the delta
                 across successive polls.
             input_strategy (None | str | Unset): Input strategy of the bound reactor: `"latest"` | `"sequential"`.
             last_fired_at (None | str | Unset): RFC 3339 timestamp of the last graph fire; `null` if it hasn't fired yet.
             reaction_mode (None | str | Unset): Reaction mode of the bound reactor: `"when_any"` | `"when_all"`.
             reactor (None | str | Unset): Name of the reactor this graph is bound to (the trigger that fires it).
             source_package (None | str | Unset): Package whose retained source defines this graph's nodes/reactor, so the
-                UI can fetch it via `GET /workflows/{package}/source` and show node code
-                (CLOACI-T-0773). `None` when the package can't be resolved (e.g. a graph
+                UI can fetch it via `GET /workflows/{package}/source` and show node code.
+                `None` when the package can't be resolved (e.g. a graph
                 declaring no typed surface). Populated on the single-graph detail endpoint
                 only; the list leaves it `None`.
             topology (GraphTopology | None | Unset):

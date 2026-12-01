@@ -13,7 +13,7 @@ T = TypeVar("T", bound="NeedsNewBuild")
 
 @_attrs_define
 class NeedsNewBuild:
-    """Why a package needs a new publish (CLOACINA-T-1085).
+    """Why a package needs a new publish.
 
     After a minor release that changes the plugin interface, a Rust package
     built for the old interface does not run on the new agents. The compiler

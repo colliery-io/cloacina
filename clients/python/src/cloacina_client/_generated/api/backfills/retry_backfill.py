@@ -101,12 +101,9 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: RetryBackfillRequest,
 ) -> Response[BackfillSummary | ErrorBody]:
-    """POST /tenants/:tenant_id/workflows/:name/backfills/:id/retry — run the
-    failed intervals of a backfill again.
+    """Retry the failed intervals of a backfill
 
-     Creates a new backfill of the intervals that failed in backfill `id`, as
-    they are at the time of the call, with the same cron expression, timezone
-    and params. The backfill `id` is not changed.
+     Creates a new backfill over the failed intervals of this one.
 
     Args:
         tenant_id (str):
@@ -145,12 +142,9 @@ def sync(
     client: AuthenticatedClient,
     body: RetryBackfillRequest,
 ) -> BackfillSummary | ErrorBody | None:
-    """POST /tenants/:tenant_id/workflows/:name/backfills/:id/retry — run the
-    failed intervals of a backfill again.
+    """Retry the failed intervals of a backfill
 
-     Creates a new backfill of the intervals that failed in backfill `id`, as
-    they are at the time of the call, with the same cron expression, timezone
-    and params. The backfill `id` is not changed.
+     Creates a new backfill over the failed intervals of this one.
 
     Args:
         tenant_id (str):
@@ -184,12 +178,9 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: RetryBackfillRequest,
 ) -> Response[BackfillSummary | ErrorBody]:
-    """POST /tenants/:tenant_id/workflows/:name/backfills/:id/retry — run the
-    failed intervals of a backfill again.
+    """Retry the failed intervals of a backfill
 
-     Creates a new backfill of the intervals that failed in backfill `id`, as
-    they are at the time of the call, with the same cron expression, timezone
-    and params. The backfill `id` is not changed.
+     Creates a new backfill over the failed intervals of this one.
 
     Args:
         tenant_id (str):
@@ -226,12 +217,9 @@ async def asyncio(
     client: AuthenticatedClient,
     body: RetryBackfillRequest,
 ) -> BackfillSummary | ErrorBody | None:
-    """POST /tenants/:tenant_id/workflows/:name/backfills/:id/retry — run the
-    failed intervals of a backfill again.
+    """Retry the failed intervals of a backfill
 
-     Creates a new backfill of the intervals that failed in backfill `id`, as
-    they are at the time of the call, with the same cron expression, timezone
-    and params. The backfill `id` is not changed.
+     Creates a new backfill over the failed intervals of this one.
 
     Args:
         tenant_id (str):

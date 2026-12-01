@@ -26,7 +26,7 @@ pub struct ExecuteRequest {
     #[serde(default)]
     pub context: Option<serde_json::Value>,
     /// The workflow priority this run asks for: an integer from 0 (the
-    /// highest) to 10 (CLOACINA-T-1045). With none, the run gets the
+    /// highest) to 10. With none, the run gets the
     /// priority the workflow declares, or 5. A priority above what the
     /// caller may set is not refused: the run gets the caller's limit, and
     /// the answer says so in `priority` and `priority_notice`.
@@ -45,7 +45,7 @@ pub struct ExecuteResponse {
     /// Always `"scheduled"` at accept time.
     pub status: String,
     /// The workflow priority of the run: the one asked for and the one
-    /// given (CLOACINA-T-1045). `null` from a server before priorities.
+    /// given. `null` from a server before priorities.
     #[serde(default)]
     pub priority: Option<crate::priority::PriorityGrant>,
     /// Set when the given priority is lower than the one asked for: one
@@ -54,8 +54,7 @@ pub struct ExecuteResponse {
     pub priority_notice: Option<String>,
 }
 
-/// Query string for `GET /tenants/{tenant_id}/executions`
-/// (CLOACI-T-0594 / API-02).
+/// Query string for `GET /tenants/{tenant_id}/executions`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema, utoipa::IntoParams))]
 #[cfg_attr(feature = "openapi", into_params(parameter_in = Query))]
@@ -78,13 +77,13 @@ pub struct ExecutionSummary {
     pub started_at: String,
     /// RFC 3339 timestamp; `null` while still running.
     pub completed_at: Option<String>,
-    /// How the run was triggered (CLOACI-T-0776): `"manual"` for an operator run
+    /// How the run was triggered: `"manual"` for an operator run
     /// via the REST execute endpoint; `null` for cron/trigger/reactor-driven runs.
     /// The UI marks manual runs with a "manual" pill.
     #[serde(default)]
     pub trigger_origin: Option<String>,
-    /// The workflow priority of the execution: asked and given
-    /// (CLOACINA-T-1045). `null` for an execution from before priorities.
+    /// The workflow priority of the execution: asked and given.
+    /// `null` for an execution from before priorities.
     #[serde(default)]
     pub priority: Option<crate::priority::PriorityGrant>,
 }
@@ -96,14 +95,13 @@ pub struct ExecutionDetail {
     pub tenant_id: String,
     pub execution_id: String,
     pub status: String,
-    /// The workflow priority of the execution: asked and given
-    /// (CLOACINA-T-1045). `null` for an execution from before priorities.
+    /// The workflow priority of the execution: asked and given.
+    /// `null` for an execution from before priorities.
     #[serde(default)]
     pub priority: Option<crate::priority::PriorityGrant>,
 }
 
-/// `POST /tenants/{tenant_id}/executions/{exec_id}/cancel` response
-/// (CLOACINA-T-1166).
+/// `POST /tenants/{tenant_id}/executions/{exec_id}/cancel` response.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CancelExecutionResponse {
@@ -133,8 +131,7 @@ pub struct ExecutionEvent {
     pub event_data: Option<String>,
     /// Local name of the task this event is about, resolved from the event's
     /// `task_execution_id`. `null` for workflow-scoped events (e.g.
-    /// `workflow_completed`) or when the task can't be resolved
-    /// (CLOACI-I-0124 / WS-9).
+    /// `workflow_completed`) or when the task can't be resolved.
     pub task_name: Option<String>,
     /// RFC 3339 timestamp.
     pub created_at: String,
@@ -150,7 +147,7 @@ pub struct ExecutionEventsResponse {
     pub events: Vec<ExecutionEvent>,
 }
 
-/// One per-task row of an execution (CLOACI-I-0124 / WS-1).
+/// One per-task row of an execution.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TaskExecutionDetail {
@@ -160,7 +157,7 @@ pub struct TaskExecutionDetail {
     pub task_name: String,
     /// The task's status: `NotStarted`, `Ready`, `Running`, `Completed`,
     /// `Failed`, `Skipped` or `Cancelled` in this release (`Cancelled`: the
-    /// run was cancelled before the task ended, CLOACINA-T-1166). The set is
+    /// run was cancelled before the task ended). The set is
     /// open: a newer server may send another value, and a client shows it as
     /// it is.
     pub status: String,
@@ -190,18 +187,18 @@ pub struct TaskExecutionDetail {
     /// server has a log URL template (`--task-log-url-template`).
     pub log_url: Option<String>,
     /// The error of each failed attempt, oldest first; empty when no attempt
-    /// failed (CLOACINA-T-1100). The last entry of a failed task is the
+    /// failed. The last entry of a failed task is the
     /// error in `last_error` and `error_details`.
     #[serde(default)]
     pub attempt_errors: Vec<TaskAttemptErrorDetail>,
-    /// Why the task waits, while the fleet puts it off (CLOACINA-T-1148);
+    /// Why the task waits, while the fleet puts it off;
     /// `null` when it does not wait, once it is placed on an agent or
     /// starts, and after it ends.
     #[serde(default)]
     pub wait_reason: Option<TaskWaitReason>,
 }
 
-/// Why a task waits (CLOACINA-T-1148): a short code and the same in words.
+/// Why a task waits: a short code and the same in words.
 ///
 /// The codes are an open set: a client shows an unknown code with its
 /// message. The codes of this release: `plugin_interface`, `no_agent`,
@@ -238,14 +235,13 @@ impl TaskWaitReason {
     /// it tries again.
     pub const DISPATCH_RETRY: &'static str = "dispatch_retry";
     /// The task's run binds a secret, and the agent it was placed on has no
-    /// one-time key left; the agent adds keys at its next heartbeat
-    /// (CLOACINA-T-1172).
+    /// one-time key left; the agent adds keys at its next heartbeat.
     pub const SECRET_KEYS: &'static str = "secret_keys";
     /// The task's pool is at its `max_agents`, and the autoscaler holds back
-    /// the agents its waiting work needs (CLOACINA-T-1167).
+    /// the agents its waiting work needs.
     pub const POOL_AT_MAX: &'static str = "pool_at_max";
     /// The task's tenant is at its agent limit, and the autoscaler holds back
-    /// the agents its pool `default` needs (CLOACINA-T-1167).
+    /// the agents its pool `default` needs.
     pub const TENANT_AGENT_LIMIT: &'static str = "tenant_agent_limit";
 
     /// Every code of this release.
@@ -280,7 +276,7 @@ impl TaskWaitReason {
     }
 }
 
-/// The error of one failed attempt of a task (CLOACINA-T-1100).
+/// The error of one failed attempt of a task.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TaskAttemptErrorDetail {
@@ -305,7 +301,7 @@ pub struct ExecutionTasksResponse {
 }
 
 /// The end of what one attempt of a task wrote on stdout and stderr, as one
-/// stream (CLOACINA-T-1091). Kept for tasks that ran in an agent's worker
+/// stream. Kept for tasks that ran in an agent's worker
 /// process.
 #[derive(Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -338,7 +334,7 @@ impl std::fmt::Debug for TaskAttemptOutputDetail {
 }
 
 /// `GET /tenants/{tenant_id}/executions/{id}/tasks/{task_id}/output`
-/// response (CLOACINA-T-1091): the stored output of each attempt of the
+/// response: the stored output of each attempt of the
 /// task, in attempt order. Empty for a task whose output was not kept.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -349,7 +345,7 @@ pub struct TaskOutputResponse {
     pub attempts: Vec<TaskAttemptOutputDetail>,
 }
 
-/// Query of the task output route (CLOACINA-T-1091).
+/// Query of the task output route.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
 #[cfg_attr(feature = "openapi", into_params(parameter_in = Query))]

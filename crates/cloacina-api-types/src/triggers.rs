@@ -47,7 +47,7 @@ pub struct TriggerScheduleSummary {
     pub last_run_at: Option<String>,
     /// RFC 3339 timestamp.
     pub created_at: String,
-    /// Whether the schedule is paused (CLOACI-T-0749). A paused schedule is not
+    /// Whether the schedule is paused. A paused schedule is not
     /// fired by the scheduler until resumed; distinct from `enabled`.
     #[serde(default)]
     pub paused: bool,
@@ -56,13 +56,13 @@ pub struct TriggerScheduleSummary {
     pub paused_at: Option<String>,
     /// RFC 3339 timestamp of the scheduler's last poll of this trigger
     /// (`trigger`-type schedules only; `None` for cron or never-polled).
-    /// The next poll is due `poll_interval_ms` after this (CLOACI-T-0938).
+    /// The next poll is due `poll_interval_ms` after this.
     #[serde(default)]
     pub last_poll_at: Option<String>,
     /// Why the last poll of this trigger gave no answer: no agent of the
     /// tenant could take it, no answer came in time, the agent refused it, or
     /// the trigger returned an error. Nothing fired for that poll. `None`
-    /// after a poll that answered fire or skip (CLOACINA-T-1077).
+    /// after a poll that answered fire or skip.
     #[serde(default)]
     pub last_poll_error: Option<String>,
 }
@@ -81,9 +81,9 @@ pub struct TriggerScheduleInfo {
     pub trigger_name: Option<String>,
     /// Poll interval in milliseconds for `trigger`-type schedules (the
     /// custom-poll cadence). `None` for cron schedules. Lets the Triggers
-    /// detail view show "polls every Ns" (CLOACI-I-0124 / WS-6).
+    /// detail view show "polls every Ns".
     pub poll_interval_ms: Option<i64>,
-    /// Whether the schedule is paused (CLOACI-T-0749).
+    /// Whether the schedule is paused.
     #[serde(default)]
     pub paused: bool,
     /// RFC 3339 timestamp of when it was paused, if paused.
@@ -92,13 +92,12 @@ pub struct TriggerScheduleInfo {
     /// Why the last poll of this trigger gave no answer: no agent of the
     /// tenant could take it, no answer came in time, the agent refused it, or
     /// the trigger returned an error. Nothing fired for that poll. `None`
-    /// after a poll that answered fire or skip (CLOACINA-T-1077).
+    /// after a poll that answered fire or skip.
     #[serde(default)]
     pub last_poll_error: Option<String>,
 }
 
-/// `POST /tenants/{tenant_id}/triggers/{name}/pause` and `/resume` response
-/// (CLOACI-T-0749).
+/// `POST /tenants/{tenant_id}/triggers/{name}/pause` and `/resume` response.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TriggerPauseResponse {
@@ -113,19 +112,19 @@ pub struct TriggerPauseResponse {
     pub paused: bool,
 }
 
-/// `POST /tenants/{tenant_id}/triggers/{name}/fire` request (CLOACI-T-0777).
+/// `POST /tenants/{tenant_id}/triggers/{name}/fire` request.
 /// Manually push an event to a trigger; it fans out to every subscribed workflow.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct FireTriggerRequest {
     /// Optional typed event merged into each fired workflow's context, validated
-    /// against the trigger's declared params (CLOACI-T-0777 P2). Omit to fire with
+    /// against the trigger's declared params. Omit to fire with
     /// just the trigger metadata.
     #[serde(default)]
     pub event: Option<serde_json::Value>,
 }
 
-/// `POST /tenants/{tenant_id}/triggers/{name}/fire` response (CLOACI-T-0777).
+/// `POST /tenants/{tenant_id}/triggers/{name}/fire` response.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct FireTriggerResponse {
@@ -139,7 +138,7 @@ pub struct FireTriggerResponse {
     pub executions: Vec<FiredExecution>,
 }
 
-/// One workflow fired by a manual trigger fire (CLOACI-T-0777).
+/// One workflow fired by a manual trigger fire.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct FiredExecution {

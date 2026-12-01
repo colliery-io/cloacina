@@ -5,7 +5,7 @@ sidebar:
   order: 10
 ---
 
-This guide shows how to make in-process Python workflows with `cloaca.WorkflowBuilder`, with dynamic or conditional task sets. For each method, its parameters and its errors, see the [WorkflowBuilder reference](../../../reference/python-api/workflow-builder/) and the [Workflow reference](../../../reference/python-api/workflow/).
+This guide shows how to make in-process Python workflows with `cloaca.WorkflowBuilder`, with dynamic or conditional task sets. For each method, its parameters and its errors, see the [WorkflowBuilder reference](../../../reference/python-api/workflow-builder/) and the [Workflow reference](../../../reference/python-api/workflow-builder/).
 
 :::note[Note]
 This guide is about **in-process** workflows. For a packaged `.cloacina` workflow, do not make a `WorkflowBuilder`. See [Packaging Python Workflows](../../embed/packaging-python-workflows/).

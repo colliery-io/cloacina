@@ -12,7 +12,7 @@ T = TypeVar("T", bound="TaskAttemptOutputDetail")
 @_attrs_define
 class TaskAttemptOutputDetail:
     """The end of what one attempt of a task wrote on stdout and stderr, as one
-    stream (CLOACINA-T-1091). Kept for tasks that ran in an agent's worker
+    stream. Kept for tasks that ran in an agent's worker
     process.
 
         Attributes:

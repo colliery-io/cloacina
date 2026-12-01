@@ -13,7 +13,7 @@ T = TypeVar("T", bound="GraphTopologyNode")
 
 @_attrs_define
 class GraphTopologyNode:
-    """One compute node in a computation graph (CLOACI-T-0673).
+    """One compute node in a computation graph.
 
     Attributes:
         id (str): Node id (the compute function name).

@@ -85,7 +85,9 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: CreateAccountRequest,
 ) -> Response[AccountInfo | ErrorBody]:
-    """`POST /v1/tenants/{tenant_id}/accounts` — create a tenant local account.
+    """Create a local account
+
+     A username and password that can log in to this tenant with the given role.
 
     Args:
         tenant_id (str):
@@ -117,7 +119,9 @@ def sync(
     client: AuthenticatedClient,
     body: CreateAccountRequest,
 ) -> AccountInfo | ErrorBody | None:
-    """`POST /v1/tenants/{tenant_id}/accounts` — create a tenant local account.
+    """Create a local account
+
+     A username and password that can log in to this tenant with the given role.
 
     Args:
         tenant_id (str):
@@ -144,7 +148,9 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: CreateAccountRequest,
 ) -> Response[AccountInfo | ErrorBody]:
-    """`POST /v1/tenants/{tenant_id}/accounts` — create a tenant local account.
+    """Create a local account
+
+     A username and password that can log in to this tenant with the given role.
 
     Args:
         tenant_id (str):
@@ -174,7 +180,9 @@ async def asyncio(
     client: AuthenticatedClient,
     body: CreateAccountRequest,
 ) -> AccountInfo | ErrorBody | None:
-    """`POST /v1/tenants/{tenant_id}/accounts` — create a tenant local account.
+    """Create a local account
+
+     A username and password that can log in to this tenant with the given role.
 
     Args:
         tenant_id (str):

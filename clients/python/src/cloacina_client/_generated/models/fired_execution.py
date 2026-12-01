@@ -11,7 +11,7 @@ T = TypeVar("T", bound="FiredExecution")
 
 @_attrs_define
 class FiredExecution:
-    """One workflow fired by a manual trigger fire (CLOACI-T-0777).
+    """One workflow fired by a manual trigger fire.
 
     Attributes:
         execution_id (str):

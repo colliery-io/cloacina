@@ -14,13 +14,13 @@ T = TypeVar("T", bound="TenantListResponseWorkflowVersionSummaryItemsItem")
 @_attrs_define
 class TenantListResponseWorkflowVersionSummaryItemsItem:
     """One stored version of a package, in
-    `GET /tenants/{tenant_id}/workflows/{name}/versions` (CLOACINA-T-1018).
+    `GET /tenants/{tenant_id}/workflows/{name}/versions`.
 
         Attributes:
             active (bool): `true` for the version in service: built and not superseded. At most
                 one version of a package is active.
-            build_status (str): `pending`, `building`, `success`, `failed` or `skipped`. `skipped`
-                (CLOACINA-T-1173): a newer version superseded this one before it was
+            build_status (str): `pending`, `building`, `success`, `failed` or `skipped`. `skipped`:
+                a newer version superseded this one before it was
                 built, or while it was building; it is final, the version is never
                 made active, and `build_error` says why. A later release can add a
                 value: a client shows a value it does not know as it is.
@@ -34,7 +34,7 @@ class TenantListResponseWorkflowVersionSummaryItemsItem:
             build_error (None | str | Unset):
             compiled_at (None | str | Unset): Time the build succeeded (RFC 3339).
             describe_error (None | str | Unset): Why the compiler could not write the metadata document of this built
-                version (CLOACINA-T-1074). Absent when the version is described, or
+                version. Absent when the version is described, or
                 has not been tried yet.
     """
 

@@ -19,7 +19,7 @@ T = TypeVar("T", bound="ListResponseReactorFireItemsItem")
 
 @_attrs_define
 class ListResponseReactorFireItemsItem:
-    """One recorded reactor fire (CLOACI-T-0766) — a row in
+    """One recorded reactor fire — a row in
     `GET /v1/health/reactors/{name}/fires`. Makes fires observable (outcome +
     duration), not just counted.
 
@@ -29,14 +29,14 @@ class ListResponseReactorFireItemsItem:
             ok (bool): Whether the graph execution completed (`false` = errored).
             error (None | str | Unset): Error detail for a failed fire.
             inputs (ListResponseReactorFireItemsItemInputs | Unset): Input boundary values that triggered this fire: source
-                name → value
-                (CLOACI-T-0775). The graph's I/O history, so a fire reads as more than
+                name → value.
+                The graph's I/O history, so a fire reads as more than
                 "ran in 0ms".
             manual (bool | Unset): Whether this fire was a manual operator intervention
                 (`force_fire`/`fire_with`) rather than a criteria-driven fire over real
-                boundary events (CLOACI-T-0776). The UI marks it with a "manual" pill.
-            outputs (list[Any] | Unset): Terminal outputs the graph produced for this fire, as JSON
-                (CLOACI-T-0775). Empty when the executor can't serialize them (e.g. the
+                boundary events. The UI marks it with a "manual" pill.
+            outputs (list[Any] | Unset): Terminal outputs the graph produced for this fire, as JSON.
+                Empty when the executor can't serialize them (e.g. the
                 Python reactor path) or on a failed fire.
     """
 

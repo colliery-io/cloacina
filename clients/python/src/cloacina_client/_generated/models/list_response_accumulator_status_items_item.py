@@ -21,25 +21,23 @@ class ListResponseAccumulatorStatusItemsItem:
             JSON for now; structured in a later contract revision.
         buffer_capacity (int | None | Unset): Declared buffer capacity for bounded kinds — state `capacity = N`, batch
             `max_buffer_size`. `None` when unbounded or not applicable. The UI
-            renders `buffer_depth/buffer_capacity` as fill (CLOACI-T-0744).
+            renders `buffer_depth/buffer_capacity` as fill.
         buffer_depth (int | None | Unset): Buffered-event count for buffering kinds — batch (events awaiting flush)
             and state (window entries). `None` for kinds that don't buffer
-            (passthrough/stream/polling) or runtimes predating the gauge
-            (CLOACI-T-0744).
+            (passthrough/stream/polling) or runtimes predating the gauge.
         error (None | str | Unset): Degradation detail when the source is unhealthy (e.g. connection error).
         events_total (int | None | Unset): Total boundaries emitted since load (monotonic). `None` when untracked.
         last_event_at (None | str | Unset): Wall-clock of the last boundary this accumulator emitted (RFC3339), or
             `None` if it hasn't emitted yet / the runtime predates freshness tracking.
-        last_operator_inject_at (None | str | Unset): RFC 3339 time of the last operator inject, or `None` if never
-            (CLOACI-T-0776).
+        last_operator_inject_at (None | str | Unset): RFC 3339 time of the last operator inject, or `None` if never.
         operator_injects (int | Unset): Number of operator injects into this accumulator since load
-            (CLOACI-T-0776) — manual interventions via the REST/WS inject paths. `0`
+            — manual interventions via the REST/WS inject paths. `0`
             when never injected. The UI marks injected accumulators with a "manual" pill.
         reactor (None | str | Unset): The reactor (graph) this accumulator feeds, self-registered by the graph
-            at load (CLOACI-I-0128 follow-up). `None` for older runtimes that didn't
+            at load. `None` for older runtimes that didn't
             register the descriptor. Lets an operator see what pushing to
             `/v1/ws/accumulator/{name}` actually drives.
-        state (None | str | Unset): Health state label (`live`/`socket_only`/`disconnected`/…), CLOACI-T-0765.
+        state (None | str | Unset): Health state label (`live`/`socket_only`/`disconnected`/…).
             Mirrors the `state` inside `status`; promoted to a typed field for the UI.
         tenant_id (None | str | Unset): Owning tenant, or `None` for untagged single-tenant graphs.
     """

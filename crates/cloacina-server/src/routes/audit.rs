@@ -454,6 +454,8 @@ async fn list_with(state: &AppState, filter: AuditEventFilter) -> axum::response
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/audit",
+    summary = "Read the audit record of a tenant",
+    description = "Newest first.",
     tag = "audit",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -461,10 +463,10 @@ async fn list_with(state: &AppState, filter: AuditEventFilter) -> axum::response
     ),
     responses(
         (status = 200, description = "A page of audit rows, newest first", body = AuditListResponse),
-        (status = 400, description = "Invalid limit or time", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or role denied", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid limit or time. Codes: `invalid_pagination`, `invalid_request`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -494,14 +496,16 @@ pub async fn list_tenant_audit(
 #[utoipa::path(
     get,
     path = "/v1/audit",
+    summary = "Read the audit record",
+    description = "The audit record of every tenant and of the platform, newest first.",
     tag = "audit",
     params(ListAuditQuery),
     responses(
         (status = 200, description = "A page of audit rows, newest first", body = AuditListResponse),
-        (status = 400, description = "Invalid limit or time", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Platform admin required", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid limit or time. Codes: `invalid_pagination`, `invalid_request`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]

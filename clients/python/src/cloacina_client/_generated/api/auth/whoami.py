@@ -33,6 +33,16 @@ def _parse_response(
 
         return response_401
 
+    if response.status_code == 403:
+        response_403 = ErrorBody.from_dict(response.json())
+
+        return response_403
+
+    if response.status_code == 500:
+        response_500 = ErrorBody.from_dict(response.json())
+
+        return response_500
+
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -54,8 +64,10 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | WhoamiResponse]:
-    """`GET /v1/auth/whoami` — return the caller's tenant, role, and admin flag.
-    Any authenticated key (read level); reads only the request's `AuthenticatedKey`.
+    """The caller's tenant and role
+
+     The tenant, the role and the admin flag of the caller's key. A UI uses it to show only the controls
+    the key may use.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -78,8 +90,10 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | WhoamiResponse | None:
-    """`GET /v1/auth/whoami` — return the caller's tenant, role, and admin flag.
-    Any authenticated key (read level); reads only the request's `AuthenticatedKey`.
+    """The caller's tenant and role
+
+     The tenant, the role and the admin flag of the caller's key. A UI uses it to show only the controls
+    the key may use.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -98,8 +112,10 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | WhoamiResponse]:
-    """`GET /v1/auth/whoami` — return the caller's tenant, role, and admin flag.
-    Any authenticated key (read level); reads only the request's `AuthenticatedKey`.
+    """The caller's tenant and role
+
+     The tenant, the role and the admin flag of the caller's key. A UI uses it to show only the controls
+    the key may use.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -120,8 +136,10 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | WhoamiResponse | None:
-    """`GET /v1/auth/whoami` — return the caller's tenant, role, and admin flag.
-    Any authenticated key (read level); reads only the request's `AuthenticatedKey`.
+    """The caller's tenant and role
+
+     The tenant, the role and the admin flag of the caller's key. A UI uses it to show only the controls
+    the key may use.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

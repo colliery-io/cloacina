@@ -141,6 +141,23 @@ async fn require_agent_owner(
 }
 
 /// `POST /v1/agent/register`
+#[utoipa::path(
+    post,
+    path = "/v1/agent/register",
+    summary = "Register an agent",
+    description = "An agent registers at start with its platform, its capacity and a pool of one-time keys. The server accepts an agent of its own minor release and of the one before.",
+    tag = "agents",
+    request_body(content = Object, description = "An `AgentRegisterRequest` of the agent protocol: `protocol_version`, `agent_id` (optional; the server makes one when it is absent), `max_concurrency`, `target_triple`, `capabilities`, `ephemeral_key_pool`, `cpu_millis`, `memory_bytes`, `agent_version`, `plugin_interface_version`"),
+    responses(
+        (status = 200, description = "Registered. An `AgentRegisterResponse`: `protocol_version`, `agent_id`, `heartbeat_interval_seconds`, `key_expires_at`", body = Object),
+        (status = 400, description = "The protocol version or the agent release is not supported. Codes: `protocol_version_mismatch`, `agent_version_unsupported`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not an agent key, or has no tenant. Codes: `insufficient_permissions`, `agent_no_tenant`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "Another tenant or another key holds this agent ID. Codes: `agent_id_taken`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
+    ),
+    security(("api_key" = []))
+)]
 pub async fn register_agent(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
@@ -311,6 +328,23 @@ fn retire_reason_label(reason: &str) -> &'static str {
 }
 
 /// `POST /v1/agent/heartbeat`
+#[utoipa::path(
+    post,
+    path = "/v1/agent/heartbeat",
+    summary = "Agent heartbeat",
+    description = "Sent every few seconds: the capacity of the agent and the pushes it works on. The answer can ask for more one-time keys.",
+    tag = "agents",
+    request_body(content = Object, description = "An `AgentHeartbeatRequest`: `protocol_version`, `agent_id`, `in_flight`, `available_capacity`, `in_flight_push_ids`, `worker_counts`"),
+    responses(
+        (status = 200, description = "Taken. An `AgentHeartbeatResponse`: `protocol_version`, and `replenish_keys`, the number of one-time keys the server asks the agent to add", body = Object),
+        (status = 400, description = "The protocol version is not one the server supports. Codes: `protocol_version_mismatch`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not an agent key, or another key holds the agent. Codes: `insufficient_permissions`, `agent_access_denied`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "The agent is not registered; register again. Codes: `agent_not_registered`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
+    ),
+    security(("api_key" = []))
+)]
 pub async fn heartbeat_agent(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
@@ -389,6 +423,23 @@ pub async fn heartbeat_agent(
 /// `key_id`. An unknown agent is rejected (it should re-register), and so is
 /// a key that does not hold the agent: the keys are what the server wraps
 /// the agent's secrets to.
+#[utoipa::path(
+    post,
+    path = "/v1/agent/keys",
+    summary = "Add one-time keys",
+    description = "Adds X25519 public keys to the pool of the agent. The server wraps the secrets of a task to one of them.",
+    tag = "agents",
+    request_body(content = Object, description = "An `AgentKeyReplenishRequest`: `protocol_version`, `agent_id`, and `keys`, a list of `{key_id, public_key_b64}` X25519 public keys"),
+    responses(
+        (status = 200, description = "Taken. An `AgentKeyReplenishResponse`: `protocol_version` and `accepted`, the number of keys added", body = Object),
+        (status = 400, description = "The protocol version is not one the server supports. Codes: `protocol_version_mismatch`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not an agent key, or another key holds the agent. Codes: `insufficient_permissions`, `agent_access_denied`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "The agent is not registered; register again. Codes: `agent_not_registered`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
+    ),
+    security(("api_key" = []))
+)]
 pub async fn replenish_keys(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
@@ -435,6 +486,23 @@ pub async fn replenish_keys(
 /// the report only if it comes from the tenant and the agent its packet went
 /// to, with the dispatch id of the packet
 /// ([`cloacina::security::ownership::DispatchTarget::check_report`]).
+#[utoipa::path(
+    post,
+    path = "/v1/agent/result",
+    summary = "Report a task result",
+    description = "The outcome of one work packet. A report nobody waits for (a stale duplicate) changes nothing. A 5xx answer means the report was not stored: send it again.",
+    tag = "agents",
+    request_body(content = Object, description = "An `AgentResultRequest`: `protocol_version`, `agent_id`, `task_execution_id`, `attempt`, `dispatch_id`, `duration_ms`, `outcome` (tagged by `kind`), `output`"),
+    responses(
+        (status = 200, description = "Taken. An `AgentResultResponse`: `protocol_version`", body = Object),
+        (status = 400, description = "The protocol version is not supported, or `task_execution_id` is not a UUID. Codes: `invalid_task_execution_id`, `protocol_version_mismatch`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not an agent key, or another key holds the agent. Codes: `insufficient_permissions`, `agent_access_denied`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "The agent is not registered; register again. Codes: `agent_not_registered`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
+    ),
+    security(("api_key" = []))
+)]
 pub async fn report_result(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
@@ -530,6 +598,23 @@ pub async fn report_result(
 /// recipient or tenant and an unknown row id get the same 404
 /// `delivery_row_not_found`, and nothing changes. A 5xx makes the agent send
 /// the message again.
+#[utoipa::path(
+    post,
+    path = "/v1/agent/undecodable",
+    summary = "Report an undecodable push",
+    description = "The agent could not decode a push, so it names the push by its delivery row. The dispatch ends with a failure that names a likely version mismatch.",
+    tag = "agents",
+    request_body(content = Object, description = "An `AgentUndecodableRequest`: `protocol_version`, `agent_id`, `push_id` (the delivery row of the push), `error`, `agent_version`"),
+    responses(
+        (status = 200, description = "Taken: the dispatch of the packet ends with a failure. An `AgentUndecodableResponse`: `protocol_version`", body = Object),
+        (status = 400, description = "The protocol version is not supported, or the delivery row holds no work packet. Codes: `not_a_work_packet`, `protocol_version_mismatch`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not an agent key, or another key holds the agent. Codes: `insufficient_permissions`, `agent_access_denied`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "The agent is not registered, or no delivery row with this ID is addressed to this agent. Codes: `agent_not_registered`, `delivery_row_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
+    ),
+    security(("api_key" = []))
+)]
 pub async fn report_undecodable(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
@@ -608,6 +693,24 @@ async fn caller_package_db(
 /// `content_hash == digest` and `build_status == 'success'`, read from the
 /// caller's tenant (see [`caller_package_db`]). A digest of another tenant is
 /// a 404, the same as an unknown digest.
+#[utoipa::path(
+    get,
+    path = "/v1/agent/artifact/{digest}",
+    summary = "Fetch a compiled package",
+    description = "The compiled library of the built package with this content hash, from the caller's tenant. A digest of another tenant is not found.",
+    tag = "agents",
+    params(
+        ("digest" = String, Path, description = "Content hash of the built package"),
+    ),
+    responses(
+        (status = 200, description = "The compiled library of the package", body = [u8], content_type = "application/octet-stream"),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not an agent key, or has no tenant and is not a platform admin key. Codes: `insufficient_permissions`, `tenant_access_denied`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "No built package of the caller's tenant has this digest. Codes: `artifact_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
+    ),
+    security(("api_key" = []))
+)]
 pub async fn fetch_artifact(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
@@ -650,6 +753,24 @@ pub async fn fetch_artifact(
 /// they have no cdylib (`/artifact/{digest}` is empty), so the agent fetches
 /// the archive and imports the `workflow/` + `vendor/` tree via PyO3. Reads
 /// the caller's tenant, as `fetch_artifact` does.
+#[utoipa::path(
+    get,
+    path = "/v1/agent/source/{digest}",
+    summary = "Fetch a package source",
+    description = "The uploaded `.cloacina` archive of the package with this content hash. A Python package has no compiled library, so the agent runs its source.",
+    tag = "agents",
+    params(
+        ("digest" = String, Path, description = "Content hash of the built package"),
+    ),
+    responses(
+        (status = 200, description = "The uploaded `.cloacina` archive of the package", body = [u8], content_type = "application/octet-stream"),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not an agent key, or has no tenant and is not a platform admin key. Codes: `insufficient_permissions`, `tenant_access_denied`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "No package of the caller's tenant has this digest. Codes: `source_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
+    ),
+    security(("api_key" = []))
+)]
 pub async fn fetch_source(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
@@ -688,6 +809,27 @@ pub async fn fetch_source(
 /// `vendor/` folder, has no dependencies, or the compiler did not vendor for
 /// this platform). 404: no such package for the caller's tenant. Reads the
 /// caller's tenant, as `fetch_artifact` does.
+#[utoipa::path(
+    get,
+    path = "/v1/agent/python-vendor/{digest}",
+    summary = "Fetch vendored Python dependencies",
+    description = "The dependencies the compiler vendored for the package, for the platform of the agent.",
+    tag = "agents",
+    params(
+        ("digest" = String, Path, description = "Content hash of the built package"),
+        ("platform" = String, Query, description = "The platform of the agent, `<arch>-<os>`"),
+    ),
+    responses(
+        (status = 200, description = "The archive of the vendored Python dependencies for the platform", body = [u8], content_type = "application/octet-stream"),
+        (status = 204, description = "The package has no vendored set for this platform"),
+        (status = 400, description = "No `platform` query parameter. Codes: `platform_required`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not an agent key, or has no tenant and is not a platform admin key. Codes: `insufficient_permissions`, `tenant_access_denied`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "No built package of the caller's tenant has this digest. Codes: `package_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
+    ),
+    security(("api_key" = []))
+)]
 pub async fn fetch_python_vendor(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
@@ -733,16 +875,17 @@ pub async fn fetch_python_vendor(
     Ok(resp)
 }
 
-/// One bundled constructor provider in a [`AgentProvidersResponse`]
-/// (CLOACI-T-0838). `data` is the packed provider archive, base64-encoded.
-#[derive(serde::Serialize)]
+/// One bundled constructor provider in a [`AgentProvidersResponse`].
+#[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct AgentProviderEntry {
+    /// The name of the provider.
     pub name: String,
+    /// The packed provider archive, base64-encoded.
     pub data: String,
 }
 
-/// Response body for `GET /v1/agent/providers/{digest}`.
-#[derive(serde::Serialize)]
+/// The constructor providers of a package, for an agent.
+#[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct AgentProvidersResponse {
     pub providers: Vec<AgentProviderEntry>,
 }
@@ -754,6 +897,25 @@ pub struct AgentProvidersResponse {
 /// Step 5b: unpack the bundles, set the provider search path, load each node.
 /// Empty list = the package uses no constructors. Reads the caller's tenant,
 /// as `fetch_artifact` does.
+#[utoipa::path(
+    get,
+    path = "/v1/agent/providers/{digest}",
+    summary = "Fetch constructor providers",
+    description = "The constructor providers bundled with the package, so the agent can load its `constructor!` nodes.",
+    tag = "agents",
+    params(
+        ("digest" = String, Path, description = "Content hash of the built package"),
+        ("target_triple" = Option<String>, Query, description = "The platform of the agent, `<arch>-<os>`. Absent: the primary rows"),
+    ),
+    responses(
+        (status = 200, description = "The constructor providers bundled with the package; an empty list when it uses none", body = AgentProvidersResponse),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not an agent key, or has no tenant and is not a platform admin key. Codes: `insufficient_permissions`, `tenant_access_denied`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "No built package of the caller's tenant has this digest. Codes: `package_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
+    ),
+    security(("api_key" = []))
+)]
 pub async fn fetch_providers(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
@@ -813,11 +975,14 @@ pub async fn fetch_providers(
 #[utoipa::path(
     get,
     path = "/v1/agents",
+    summary = "List execution agents",
+    description = "The live agents of the fleet, from the shared roster, so every replica answers the same. A platform admin sees every tenant; a tenant admin sees the agents of its tenant.",
     tag = "fleet",
     responses(
         (status = 200, description = "Fleet roster", body = cloacina_api_types::common::ListResponse<cloacina_api_types::AgentInfo>),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Admin required", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The role of the key lacks the permission. Codes: `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]

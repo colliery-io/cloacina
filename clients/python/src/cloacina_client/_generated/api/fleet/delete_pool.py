@@ -81,13 +81,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[Any | ErrorBody]:
-    """`DELETE /v1/tenants/{tenant_id}/pools/{pool}` — remove a pool. God-only.
+    """Delete an agent pool
 
-     A pool is removed only when it has no agents: its `max_agents` is 0 and no
-    agent of it is alive (`409` otherwise). Then its Deployment and its
-    NetworkPolicy are deleted and its row is removed. For `default` the call
-    clears the pool's settings (back to the server-wide defaults); the pool
-    itself stays.
+     Refused while the pool has agents.
 
     Args:
         tenant_id (str):
@@ -119,13 +115,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> Any | ErrorBody | None:
-    """`DELETE /v1/tenants/{tenant_id}/pools/{pool}` — remove a pool. God-only.
+    """Delete an agent pool
 
-     A pool is removed only when it has no agents: its `max_agents` is 0 and no
-    agent of it is alive (`409` otherwise). Then its Deployment and its
-    NetworkPolicy are deleted and its row is removed. For `default` the call
-    clears the pool's settings (back to the server-wide defaults); the pool
-    itself stays.
+     Refused while the pool has agents.
 
     Args:
         tenant_id (str):
@@ -152,13 +144,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[Any | ErrorBody]:
-    """`DELETE /v1/tenants/{tenant_id}/pools/{pool}` — remove a pool. God-only.
+    """Delete an agent pool
 
-     A pool is removed only when it has no agents: its `max_agents` is 0 and no
-    agent of it is alive (`409` otherwise). Then its Deployment and its
-    NetworkPolicy are deleted and its row is removed. For `default` the call
-    clears the pool's settings (back to the server-wide defaults); the pool
-    itself stays.
+     Refused while the pool has agents.
 
     Args:
         tenant_id (str):
@@ -188,13 +176,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> Any | ErrorBody | None:
-    """`DELETE /v1/tenants/{tenant_id}/pools/{pool}` — remove a pool. God-only.
+    """Delete an agent pool
 
-     A pool is removed only when it has no agents: its `max_agents` is 0 and no
-    agent of it is alive (`409` otherwise). Then its Deployment and its
-    NetworkPolicy are deleted and its row is removed. For `default` the call
-    clears the pool's settings (back to the server-wide defaults); the pool
-    itself stays.
+     Refused while the pool has agents.
 
     Args:
         tenant_id (str):

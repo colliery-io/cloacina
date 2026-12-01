@@ -1,45 +1,233 @@
 ---
 title: "Package Manifest Reference"
-description: "The package.toml manifest — moved to the Package Format reference"
+description: "The layout of a .cloacina archive and the package.toml manifest: the [package] and [metadata] tables, vendored dependencies, accumulator settings and the unpack limits"
 sidebar:
   order: 45
   label: "Package Manifest"
 ---
 
-:::caution[Moved: `manifest.json` is removed]
-Packages do **not use** the old `manifest.json` schema that this page described.
-A package has a top-level **`package.toml`** file: a `[package]` table for the identity and
-a closed `[metadata]` table. The server reads `package.toml` directly.
+A `.cloacina` package is a bzip2 tar archive of source. All files are under
+one top-level folder, `<name>-<version>/`, with a `package.toml` manifest and
+the source. [Package Format](../../explanation/engine/package-format/) tells
+why, and how a package loads.
+
+## Archive layout
+
+### Rust package
+
+```
+analytics-workflow-1.0.0.cloacina   (bzip2 tar)
+└── analytics-workflow-1.0.0/
+    ├── package.toml
+    ├── Cargo.toml
+    └── src/
+        └── lib.rs                   # #[task], cloacina_workflow_plugin::package!()
+```
+
+The archive holds no binary. After upload, the compiler builds the cdylib for
+each target platform and stores the artifacts with the package. A package
+needs no `build.rs`: see the [package! macro](../package-shell-macro/).
+
+### Python package
+
+```
+data-load-1.0.0.cloacina        (bzip2 tar)
+└── data-load-1.0.0/
+    ├── package.toml
+    ├── workflow/                    # REQUIRED: the module tree
+    │   └── data_load/
+    │       ├── __init__.py
+    │       └── tasks.py             # @cloaca.task, @cloaca.trigger
+    ├── pyproject.toml               # optional: declares the dependencies
+    ├── requirements.lock            # optional: the pinned versions and hashes
+    └── vendor/                      # optional: vendored dependencies
+        ├── aarch64-linux/           # one folder per platform, <arch>-<os>
+        └── x86_64-linux/
+```
+
+The module tree **must** be under `workflow/`. The loader refuses a top-level
+module with `Missing workflow source directory`. It adds `workflow/` and one
+vendor folder to `sys.path` before the import. See
+[Packaging Python Workflows](../../how-to/embed/packaging-python-workflows/).
+
+## Python dependencies
+
+`cloacinactl package build` reads `[project].dependencies` of
+`pyproject.toml` and writes `requirements.lock`: each dependency pinned to a
+version, with hashes. A package then gets its dependencies in one of two
+ways.
+
+**The compiler vendors.** For a package with a `requirements.lock` and no
+`vendor/` folder, the compiler installs the wheels that the lock names, for
+each platform of its settings. It stores one set per platform next to the
+package. A set is an archive in the package format: a `package.toml` whose
+`[metadata]` is the `[metadata.vendored]` record of one platform, and
+`vendor/<platform>/`. The uploaded archive does not change. A server or an
+agent that loads the package gets the set of its own platform only, and
+unpacks it into `vendor/<platform>/`.
+
+The compiler refuses a package that has dependencies and no lock file, and a
+lock file that holds more than pinned versions with hashes. The server
+refuses such an upload with the same checks, before it stores anything (code
+`python_dependencies_not_locked`), and so does `cloacinactl package validate`.
+
+**The package ships `vendor/`.** `cloacinactl package build --vendor` also
+writes `vendor/<platform>/` (the installed wheels for one platform) and
+`[metadata.vendored]` in `package.toml`. The name of a platform is
+`<arch>-<os>` (`x86_64-linux`, `aarch64-linux`, `aarch64-macos`,
+`x86_64-macos`, `x86_64-windows`): the name that an agent reports for
+itself. The compiler
+uses such a package as it is.
+
+The loader picks the vendor folder in this order:
+
+1. `vendor/<platform of the loading process>/`, when it exists.
+2. With a `[metadata.vendored]` table and no folder for the loading platform:
+   the folder of another platform, when no folder holds compiled code. The
+   loader refuses a package with compiled code.
+3. With no `[metadata.vendored]` table: `vendor/` itself (a folder that you
+   fill by hand). The loader refuses it when it holds a wheel or a compiled
+   file for another platform.
+
+## Unpack limits
+
+An archive unpacks to at most `--max-unpacked-bytes` /
+`CLOACINA_MAX_UNPACKED_BYTES` (500 MiB by default). It unpacks to at most
+10,000 files and folders, and to at most 10 times its own size. The server, the compiler,
+the agent, the daemon and `cloacinactl package validate` and `pack` each read
+the setting. An upload is at most the `--max-package-bytes` of the server
+(100 MiB by default).
+
+## `package.toml`
+
+The manifest has two tables: `[package]` (the identity) and `[metadata]`
+(the descriptor). A minimal manifest is `name`, `version` and, for a
+workflow, `workflow_name`. The resolver fills in the other values.
+
+### `[package]`
+
+```toml
+[package]
+name = "data-load"
+version = "1.0.0"
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `name` | string | yes | The package name |
+| `version` | string | yes | The semantic version |
+| `interface` | string | no | The plugin interface. The default is `"cloacina-workflow-plugin"` |
+| `interface_version` | integer | no | The manifest interface version. The default is `1` |
+| `extension` | string | no | The archive extension. The default is `"cloacina"` |
+
+### `[metadata]`
+
+`[metadata]` deserializes into `CloacinaMetadata`, a **closed schema**
+(`deny_unknown_fields`): the upload and the load refuse an unknown key.
+
+```toml
+# Rust
+[metadata]
+workflow_name = "analytics_workflow"
+description = "ETL workflow for analytics data"
+author = "you@example.com"
+```
+
+```toml
+# Python
+[metadata]
+language = "python"
+workflow_name = "data_load"
+entry_module = "data_load.tasks"
+requires_python = ">=3.10"
+
+# Written by `cloacinactl package build`: what is in vendor/. Do not edit.
+[metadata.vendored]
+python_version = "3.11"
+platforms = ["aarch64-linux", "x86_64-linux"]
+native = true
+lock_file = "requirements.lock"
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `language` | string | no | `"rust"` or `"python"`. Without it, the resolver reads the layout: `Cargo.toml` and `src/lib.rs` give `"rust"`, a `workflow/` folder gives `"python"`. Both, or neither, is an error |
+| `workflow_name` | string | for workflows | The workflow name. A Rust package can take it from `#[workflow(name = …)]` |
+| `graph_name` | string | for computation graphs | The graph name, in place of `workflow_name`. For Python, it marks a computation graph package |
+| `entry_module` | string | Python only | The dotted module path, relative to `workflow/`, that the loader imports. The default is `<name>.tasks`, with each `-` of the package name changed to `_` |
+| `requires_python` | string | no | A PEP 440 specifier, for example `">=3.10"` (Python only). The check uses the Python that runs the package: at `package validate`, at upload (the Python of the server) and at load (the loading interpreter) |
+| `vendored` | table | no | `[metadata.vendored]`, written by `cloacinactl package build` (Python only) |
+| `providers` | table | no | `[metadata.providers]`: the constructor providers that the package uses, keyed by the Cargo package name of the provider. Each value is a version string or a Cargo dependency table (`version`, `path`, `git`, `tag`, `branch`, `rev`). For a Python package, this is the list that the compiler resolves and bundles. A Rust package uses its `Cargo.toml` |
+| `description` | string | no | A description for persons |
+| `author` | string | no | The author or owner |
+| `reaction_mode` | string | computation graphs | `"when_any"` or `"when_all"` |
+| `input_strategy` | string | computation graphs | `"latest"` or `"sequential"`. The reconciler applies it when it loads the graph |
+| `accumulators` | array | computation graphs | `[[metadata.accumulators]]`: see below |
+
+`[metadata.vendored]` (Python only):
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `python_version` | string | **yes** | The Python `major.minor` for which the dependencies were installed, for example `"3.11"`. The package loads only on that `major.minor` |
+| `platforms` | array of strings | **yes** | The platforms that have a `vendor/<platform>/` folder |
+| `native` | bool | no (default `false`) | `true` when a folder holds compiled code: the package then loads on the listed platforms only. `false`: each dependency is pure Python, and the package runs on each platform |
+| `lock_file` | string | no | The lock file, relative to the package root |
+
+:::caution[Refused keys]
+The closed schema refuses `package_type` and `[[metadata.triggers]]`, and an
+old `[package] type = "computation_graph"` field or `[graph]` table. The FFI
+metadata (Rust) or `graph_name` (Python) tells if a package is a workflow or
+a computation graph. Declare the accumulator sources in the `#[reactor]`
+macro.
 :::
 
-The manifest schema is now with the archive format:
+### `[[metadata.accumulators]]`
 
-- **[Package Format](../../explanation/engine/package-format/)**: the layout of the
-  `.cloacina` archive (Rust and Python) and the full schema of the `[package]` and
-  `[metadata]` tables of `package.toml`. It also lists the keys that the
-  closed `[metadata]` table rejects (`package_type`, `[[metadata.triggers]]`).
-- **[Packaging Python Workflows](../../how-to/embed/packaging-python-workflows/)**:
-  the procedure to package a Python workflow.
+The manifest can change the type and the settings of each accumulator that
+the code declares, by name. The reconciler merges these entries with the
+declarations of the package. The same compiled graph can then use a
+passthrough accumulator in development (events pushed by hand) and a stream
+accumulator in production.
 
-## Triggers
+| Field | Required | Description |
+|-------|----------|-------------|
+| `name` | yes | The accumulator name in the graph code |
+| `accumulator_type` | no | `"passthrough"` (the default), `"stream"` (a source from a provider), `"batch"`, `"polling"` or `"state"` |
+| `config` | no | A table of string settings for the type, for example `provider`, `constructor`, `broker`, `topic` and `group` of a stream |
 
-The manifest does **not** declare triggers. The code declares them, with
-`#[trigger]` (Rust) or `@cloaca.trigger` (Python). Cloacina reads them from the
-package code when it loads the package. Refer to
-[Packaged Triggers](../../tutorials/embed/14-packaged-triggers/).
+```toml
+[[metadata.accumulators]]
+name = "orderbook"
+accumulator_type = "stream"
 
-## Declared params and task docs
+[metadata.accumulators.config]
+provider = "cloacina-provider-kafka"
+constructor = "kafka_source"
+broker = "{{ KAFKA_BROKER }}"
+topic = "prod.market.orderbook"
+group = "market-maker-prod"
 
-`package.toml` does not hold these facts. The compiler reads them from the code of
-the package and stores them in the metadata document of the package
-(`workflow_packages.metadata_document`):
+[metadata.providers]
+cloacina-provider-kafka = "0.1"
+```
 
-- **`declared_params`**: the JSON Schema input slots from
-  `#[workflow(params(...))]` or `@cloaca.workflow_params(...)`. These are the
-  typed inputs of the workflow at execute time. The web UI shows a typed
-  run form from them, and the execute API validates the context against them. Refer to
+The broker address is not in the package: `{{ KAFKA_BROKER }}` reads
+`CLOACINA_VAR_KAFKA_BROKER` at run time. See
+[Consume a Constructor Provider](../../how-to/constructors/consume-a-provider/).
+
+## What the manifest does not hold
+
+- **Triggers.** The code declares them, with `#[trigger]` (Rust) or
+  `@cloaca.trigger` (Python). See
+  [Packaged Triggers](../../tutorials/embed/14-packaged-triggers/).
+- **Declared params and task docs.** The compiler reads them from the code
+  and stores them in the metadata document of the package
+  (`workflow_packages.metadata_document`). `declared_params` holds the JSON
+  Schema input slots from `#[workflow(params(...))]` or
+  `@cloaca.workflow_params(...)`. The web UI shows a typed run form from
+  them, and the execute API checks the context against them. See
   [Declared params](../macros/#declared-params).
-- **Task `what` and `why` docs**: the structured task documentation from the
-  `#[task]` doc comments or the `@task` docstrings (the `what:` and `why:`
-  convention). Each `WorkflowTaskNode` of the API gives them as `doc_what` and
-  `doc_why`.
+
+  The `what` and `why` task
+  docs come from the `#[task]` doc comments or the `@task` docstrings. Each
+  `WorkflowTaskNode` of the API gives them as `doc_what` and `doc_why`.

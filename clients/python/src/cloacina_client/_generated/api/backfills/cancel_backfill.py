@@ -86,11 +86,10 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[BackfillSummary | ErrorBody]:
-    """POST /tenants/:tenant_id/workflows/:name/backfills/:id/cancel — stop a
-    backfill.
+    """Cancel a backfill
 
-     No new interval gets a run. The runs that are active end on their own.
-    Cancelling a backfill that is cancelled or completed changes nothing.
+     No new interval gets a run. Active runs end on their own. Cancelling a cancelled or completed
+    backfill changes nothing.
 
     Args:
         tenant_id (str):
@@ -125,11 +124,10 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> BackfillSummary | ErrorBody | None:
-    """POST /tenants/:tenant_id/workflows/:name/backfills/:id/cancel — stop a
-    backfill.
+    """Cancel a backfill
 
-     No new interval gets a run. The runs that are active end on their own.
-    Cancelling a backfill that is cancelled or completed changes nothing.
+     No new interval gets a run. Active runs end on their own. Cancelling a cancelled or completed
+    backfill changes nothing.
 
     Args:
         tenant_id (str):
@@ -159,11 +157,10 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[BackfillSummary | ErrorBody]:
-    """POST /tenants/:tenant_id/workflows/:name/backfills/:id/cancel — stop a
-    backfill.
+    """Cancel a backfill
 
-     No new interval gets a run. The runs that are active end on their own.
-    Cancelling a backfill that is cancelled or completed changes nothing.
+     No new interval gets a run. Active runs end on their own. Cancelling a cancelled or completed
+    backfill changes nothing.
 
     Args:
         tenant_id (str):
@@ -196,11 +193,10 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> BackfillSummary | ErrorBody | None:
-    """POST /tenants/:tenant_id/workflows/:name/backfills/:id/cancel — stop a
-    backfill.
+    """Cancel a backfill
 
-     No new interval gets a run. The runs that are active end on their own.
-    Cancelling a backfill that is cancelled or completed changes nothing.
+     No new interval gets a run. Active runs end on their own. Cancelling a cancelled or completed
+    backfill changes nothing.
 
     Args:
         tenant_id (str):

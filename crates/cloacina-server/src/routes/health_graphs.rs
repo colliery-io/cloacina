@@ -172,10 +172,14 @@ async fn accumulator_tenant(
 #[utoipa::path(
     get,
     path = "/v1/health/accumulators",
-    tag = "graph-health",
+    summary = "List accumulators",
+    description = "The registered accumulators the caller may see, with their health.",
+    tag = "graphs",
     responses(
         (status = 200, description = "Registered accumulators with health, filtered by authorization", body = ListResponse<AccumulatorStatus>),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The role of the key lacks the permission. Codes: `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -258,10 +262,14 @@ pub async fn list_accumulators(
 #[utoipa::path(
     get,
     path = "/v1/health/reactors",
-    tag = "graph-health",
+    summary = "List reactors",
+    description = "The loaded reactors the caller may see, with reactors that have no graph.",
+    tag = "graphs",
     responses(
         (status = 200, description = "Loaded reactors visible to the caller", body = ListResponse<ReactorStatus>),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The role of the key lacks the permission. Codes: `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -307,10 +315,14 @@ pub async fn list_reactors(
 #[utoipa::path(
     get,
     path = "/v1/health/graphs",
-    tag = "graph-health",
+    summary = "List computation graphs",
+    description = "The loaded graphs the caller may see, with their health.",
+    tag = "graphs",
     responses(
         (status = 200, description = "Loaded graphs visible to the caller", body = ListResponse<GraphStatus>),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The role of the key lacks the permission. Codes: `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -367,12 +379,16 @@ pub async fn list_graphs(
 #[utoipa::path(
     get,
     path = "/v1/health/graphs/{name}",
-    tag = "graph-health",
+    summary = "Read a computation graph",
+    description = "A graph of another tenant answers 404, not 403, so its name cannot be probed.",
+    tag = "graphs",
     params(("name" = String, Path, description = "Graph name")),
     responses(
         (status = 200, description = "Single graph health", body = GraphStatus),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Graph not found (or not visible to caller)", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The role of the key lacks the permission. Codes: `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "No loaded graph of this name is visible to the caller. Codes: `graph_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -502,15 +518,18 @@ fn encode_boundary_input(value: &serde_json::Value) -> Result<Vec<u8>, String> {
 #[utoipa::path(
     post,
     path = "/v1/health/reactors/{name}/fire",
-    tag = "graph-health",
+    summary = "Fire a reactor",
+    description = "Fires a running reactor by hand: `force_fire` with the cached inputs, or `fire_with` with the given inputs. The policy of the reactor decides who may fire it.",
+    tag = "graphs",
     params(("name" = String, Path, description = "Reactor name")),
     request_body = FireReactorRequest,
     responses(
         (status = 200, description = "Reactor fired", body = FireReactorResponse),
-        (status = 400, description = "Invalid input payload", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Operation not permitted on this reactor", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Reactor not found", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid input payload. Codes: `empty_inputs`, `invalid_input`, `reactor_input_invalid`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The role of the key lacks the permission, or the policy of the reactor does not allow this operation for the key. Codes: `insufficient_permissions`, `reactor_op_denied`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Reactor not found. Codes: `reactor_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -678,11 +697,16 @@ async fn reactor_visible(state: &AppState, auth: &AuthenticatedKey, name: &str) 
 #[utoipa::path(
     get,
     path = "/v1/health/reactors/{name}/fires",
-    tag = "graph-health",
+    summary = "List the recent fires of a reactor",
+    description = "Each fire with its outcome, its duration and its error.",
+    tag = "graphs",
     params(("name" = String, Path, description = "Reactor name")),
     responses(
         (status = 200, description = "Recent fires, newest first", body = ListResponse<ReactorFire>),
-        (status = 404, description = "Reactor not found / not visible", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The role of the key lacks the permission. Codes: `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "No loaded reactor of this name is visible to the caller. Codes: `reactor_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -728,11 +752,16 @@ pub async fn list_reactor_fires(
 #[utoipa::path(
     get,
     path = "/v1/health/reactors/{name}/fires/timeseries",
-    tag = "graph-health",
+    summary = "Fires of a reactor per minute",
+    description = "Counts for each of the last 60 minutes.",
+    tag = "graphs",
     params(("name" = String, Path, description = "Reactor name")),
     responses(
         (status = 200, description = "Per-minute fire counts (oldest first)", body = ReactorFireTimeseries),
-        (status = 404, description = "Reactor not found / not visible", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The role of the key lacks the permission. Codes: `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "No loaded reactor of this name is visible to the caller. Codes: `reactor_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -769,15 +798,18 @@ pub async fn reactor_fire_timeseries(
 #[utoipa::path(
     post,
     path = "/v1/health/accumulators/{name}/inject",
-    tag = "graph-health",
+    summary = "Push an event into an accumulator",
+    description = "One typed JSON event; the server encodes it to the wire format of the accumulator. The policy of the accumulator decides who may push.",
+    tag = "graphs",
     params(("name" = String, Path, description = "Accumulator name")),
     request_body = InjectAccumulatorRequest,
     responses(
         (status = 200, description = "Event injected", body = InjectAccumulatorResponse),
-        (status = 400, description = "Invalid event payload", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Not authorized for this accumulator", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Accumulator not found", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid event payload. Codes: `accumulator_input_invalid`, `invalid_input`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The role of the key lacks the permission, or the policy of the accumulator does not allow the key. Codes: `insufficient_permissions`, `accumulator_access_denied`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Accumulator not found. Codes: `accumulator_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -982,12 +1014,16 @@ pub async fn inject_accumulator(
 #[utoipa::path(
     get,
     path = "/v1/health/reactors/{name}/interface",
-    tag = "graph-health",
+    summary = "Read the input interface of a reactor",
+    description = "The typed slots of each source that `fire_with` takes. An empty `slots` list means the reactor takes free-form input.",
+    tag = "graphs",
     params(("name" = String, Path, description = "Reactor name")),
     responses(
         (status = 200, description = "Declared reactor input interface", body = DeclaredSurface),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Reactor not found / not visible", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The role of the key lacks the permission. Codes: `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "No loaded reactor of this name is visible to the caller. Codes: `reactor_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -1059,12 +1095,16 @@ async fn accumulator_visible(state: &AppState, auth: &AuthenticatedKey, name: &s
 #[utoipa::path(
     get,
     path = "/v1/health/accumulators/{name}/interface",
-    tag = "graph-health",
+    summary = "Read the input interface of an accumulator",
+    description = "The typed slot that `inject` takes. An empty `slots` list means the accumulator takes free-form input.",
+    tag = "graphs",
     params(("name" = String, Path, description = "Accumulator name")),
     responses(
         (status = 200, description = "Declared accumulator input interface", body = DeclaredSurface),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Accumulator not found / not visible", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The role of the key lacks the permission. Codes: `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "No loaded accumulator of this name is visible to the caller. Codes: `accumulator_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]

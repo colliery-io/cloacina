@@ -212,13 +212,15 @@ pub struct LocalLoginResponse {
 #[utoipa::path(
     post,
     path = "/v1/auth/local/login",
+    summary = "Log in with a password",
+    description = "Checks the username and password of a local account and mints a short-lived key for its tenant. After too many failed attempts the route answers 429 with a `Retry-After` header.",
     tag = "auth",
     request_body = LocalLoginRequest,
     responses(
-        (status = 200, description = "Logged in — minted key returned once", body = LocalLoginResponse),
-        (status = 401, description = "Invalid username or password", body = cloacina_api_types::ErrorBody),
-        (status = 429, description = "Too many failed attempts — throttled; see Retry-After", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 200, description = "Logged in. The minted key is in this answer only", body = LocalLoginResponse),
+        (status = 401, description = "Invalid username or password. Codes: `unauthorized`.", body = cloacina_api_types::ErrorBody),
+        (status = 429, description = "Too many failed attempts. The `Retry-After` header gives the wait in seconds. Codes: `login_throttled`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     )
 )]
 pub async fn local_login(
@@ -396,7 +398,7 @@ pub struct CreateAccountRequest {
     pub role: String,
 }
 
-/// Reset a local account's password (admin-reset-only, OQ-12).
+/// Reset the password of a local account. Only an admin resets a password.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct ResetPasswordRequest {
     pub password: String,
@@ -431,15 +433,17 @@ fn to_account_info(a: LocalAccount) -> AccountInfo {
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/accounts",
+    summary = "Create a local account",
+    description = "A username and password that can log in to this tenant with the given role.",
     tag = "auth",
     params(("tenant_id" = String, Path, description = "Tenant identifier")),
     request_body = CreateAccountRequest,
     responses(
         (status = 201, description = "Account created", body = AccountInfo),
-        (status = 400, description = "The role is not one of read, write, admin", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or admin role denied", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "The role is not one of read, write, admin. Codes: `invalid_request`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -480,13 +484,15 @@ pub async fn create_account(
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/accounts",
+    summary = "List the local accounts of a tenant",
+    description = "The ID, username, role and status of each account. No password hashes.",
     tag = "auth",
     params(("tenant_id" = String, Path, description = "Tenant identifier")),
     responses(
         (status = 200, description = "Tenant local accounts (no hashes)", body = ListResponse<AccountInfo>),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or admin role denied", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -513,6 +519,8 @@ pub async fn list_accounts(
 #[utoipa::path(
     delete,
     path = "/v1/tenants/{tenant_id}/accounts/{account_id}",
+    summary = "Disable a local account",
+    description = "The account can no longer log in. It is not deleted, so its history stays. Keys it already holds lapse at their expiry.",
     tag = "auth",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -520,9 +528,11 @@ pub async fn list_accounts(
     ),
     responses(
         (status = 200, description = "Account disabled", body = AccountActionResponse),
-        (status = 400, description = "Invalid account ID", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or admin role denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Account not found in this tenant", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid account ID. Codes: `invalid_account_id`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Account not found in this tenant. Codes: `account_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -568,6 +578,8 @@ pub async fn disable_account(
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/accounts/{account_id}/password",
+    summary = "Reset the password of a local account",
+    description = "Sets a new password for the account.",
     tag = "auth",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -576,9 +588,11 @@ pub async fn disable_account(
     request_body = ResetPasswordRequest,
     responses(
         (status = 200, description = "Password reset", body = AccountActionResponse),
-        (status = 400, description = "Invalid account ID", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or admin role denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Account not found in this tenant", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid account ID. Codes: `invalid_account_id`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Account not found in this tenant. Codes: `account_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]

@@ -85,9 +85,10 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: CreateKeyRequest,
 ) -> Response[ErrorBody | KeyCreatedResponse]:
-    """POST /tenants/:tenant_id/keys — create a key scoped to a tenant.
-    Needs `keys.manage` in the tenant: a tenant admin, or the platform admin.
-    The role is one of `read`, `write`, `admin`, `agent` and must be given.
+    """Create a key of a tenant
+
+     The role is one of `read`, `write`, `admin`, `agent`, and must be given. The answer holds the
+    plaintext key, once: it cannot be read again.
 
     Args:
         tenant_id (str):
@@ -120,9 +121,10 @@ def sync(
     client: AuthenticatedClient,
     body: CreateKeyRequest,
 ) -> ErrorBody | KeyCreatedResponse | None:
-    """POST /tenants/:tenant_id/keys — create a key scoped to a tenant.
-    Needs `keys.manage` in the tenant: a tenant admin, or the platform admin.
-    The role is one of `read`, `write`, `admin`, `agent` and must be given.
+    """Create a key of a tenant
+
+     The role is one of `read`, `write`, `admin`, `agent`, and must be given. The answer holds the
+    plaintext key, once: it cannot be read again.
 
     Args:
         tenant_id (str):
@@ -150,9 +152,10 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: CreateKeyRequest,
 ) -> Response[ErrorBody | KeyCreatedResponse]:
-    """POST /tenants/:tenant_id/keys — create a key scoped to a tenant.
-    Needs `keys.manage` in the tenant: a tenant admin, or the platform admin.
-    The role is one of `read`, `write`, `admin`, `agent` and must be given.
+    """Create a key of a tenant
+
+     The role is one of `read`, `write`, `admin`, `agent`, and must be given. The answer holds the
+    plaintext key, once: it cannot be read again.
 
     Args:
         tenant_id (str):
@@ -183,9 +186,10 @@ async def asyncio(
     client: AuthenticatedClient,
     body: CreateKeyRequest,
 ) -> ErrorBody | KeyCreatedResponse | None:
-    """POST /tenants/:tenant_id/keys — create a key scoped to a tenant.
-    Needs `keys.manage` in the tenant: a tenant admin, or the platform admin.
-    The role is one of `read`, `write`, `admin`, `agent` and must be given.
+    """Create a key of a tenant
+
+     The role is one of `read`, `write`, `admin`, `agent`, and must be given. The answer holds the
+    plaintext key, once: it cannot be read again.
 
     Args:
         tenant_id (str):

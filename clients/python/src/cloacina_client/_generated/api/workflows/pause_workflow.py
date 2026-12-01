@@ -78,11 +78,10 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | WorkflowPauseResponse]:
-    """POST /tenants/:tenant_id/workflows/:name/pause — pause a workflow (CLOACI-T-0749).
+    """Pause a workflow
 
-     Blocks new executions of the workflow (manual and triggered) until resumed.
-    In-flight executions are unaffected. `name` may be the workflow name or
-    package name.
+     New executions of the workflow are refused with `409 workflow_paused` until it is resumed. Running
+    executions go on.
 
     Args:
         tenant_id (str):
@@ -114,11 +113,10 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | WorkflowPauseResponse | None:
-    """POST /tenants/:tenant_id/workflows/:name/pause — pause a workflow (CLOACI-T-0749).
+    """Pause a workflow
 
-     Blocks new executions of the workflow (manual and triggered) until resumed.
-    In-flight executions are unaffected. `name` may be the workflow name or
-    package name.
+     New executions of the workflow are refused with `409 workflow_paused` until it is resumed. Running
+    executions go on.
 
     Args:
         tenant_id (str):
@@ -145,11 +143,10 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | WorkflowPauseResponse]:
-    """POST /tenants/:tenant_id/workflows/:name/pause — pause a workflow (CLOACI-T-0749).
+    """Pause a workflow
 
-     Blocks new executions of the workflow (manual and triggered) until resumed.
-    In-flight executions are unaffected. `name` may be the workflow name or
-    package name.
+     New executions of the workflow are refused with `409 workflow_paused` until it is resumed. Running
+    executions go on.
 
     Args:
         tenant_id (str):
@@ -179,11 +176,10 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | WorkflowPauseResponse | None:
-    """POST /tenants/:tenant_id/workflows/:name/pause — pause a workflow (CLOACI-T-0749).
+    """Pause a workflow
 
-     Blocks new executions of the workflow (manual and triggered) until resumed.
-    In-flight executions are unaffected. `name` may be the workflow name or
-    package name.
+     New executions of the workflow are refused with `409 workflow_paused` until it is resumed. Running
+    executions go on.
 
     Args:
         tenant_id (str):

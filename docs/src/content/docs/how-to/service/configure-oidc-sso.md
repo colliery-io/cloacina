@@ -6,15 +6,11 @@ sidebar:
 ---
 
 Your operators can sign in through an identity provider (IdP), for example
-Keycloak, Okta, Auth0 or Dex. Then Cloacina does not keep their credentials.
-For this, configure the server as an OpenID Connect (OIDC) relying party. An
-allowlist maps each sign-in to one or more `{tenant, role}` memberships. The
-platform operator owns the allowlist. For each tenant, the server makes an
-API key of the same type as all other API keys.
-
-OIDC is a feature of `cloacina-server` only. For sign-in without an IdP, see
-[Configure Local Accounts](../configure-local-accounts/). For the trust model,
-see [Security Model](../../../explanation/service/security-model/).
+Keycloak, Okta, Auth0 or Dex. For this, configure `cloacina-server` as an
+OpenID Connect (OIDC) relying party. An allowlist maps each sign-in to one or
+more `{tenant, role}` memberships. For each tenant, the server makes an API
+key. For sign-in without an IdP, see
+[Configure Local Accounts](../configure-local-accounts/).
 
 ## Prerequisites
 
@@ -25,35 +21,30 @@ see [Security Model](../../../explanation/service/security-model/).
   - A registered redirect URI `http(s)://<server>/v1/auth/callback`.
 - The provider must have standard discovery
   (`/.well-known/openid-configuration`) and a JSON Web Key Set (JWKS)
-  endpoint. Cloacina uses the `openidconnect` crate for discovery, Proof Key
-  for Code Exchange (PKCE) and ID token validation.
+  endpoint.
 
 ## 1. Configure the relying party
 
-Set these environment variables on the server. OIDC is on only when
-`CLOACINA_OIDC_ISSUER`, `CLOACINA_OIDC_CLIENT_ID` and
-`CLOACINA_OIDC_REDIRECT_URI` are all set.
+Set these environment variables on the server. OIDC is on only when the server
+has all three:
 
-| Variable | Purpose |
-| --- | --- |
-| `CLOACINA_OIDC_ISSUER` | The issuer URL of the provider. The server gets the discovery document from `<issuer>/.well-known/openid-configuration`. |
-| `CLOACINA_OIDC_CLIENT_ID` | The registered client ID. |
-| `CLOACINA_OIDC_CLIENT_SECRET` | The client secret. Optional. The default is empty. |
-| `CLOACINA_OIDC_REDIRECT_URI` | It must agree with a redirect URI that is registered at the provider, for example `https://cloacina.example.com/v1/auth/callback`. |
-| `CLOACINA_OIDC_SCOPES` | Optional, comma-separated. The default is `openid,email,profile,groups`. |
-| `CLOACINA_OIDC_MAP` | The allowlist from identity to tenant (see the next section). |
-| `CLOACINA_OIDC_SUCCESS_REDIRECT` | The URL for the browser after sign-in. Use the connect URL of the web UI, for example `https://cloacina.example.com/connect`. If you do not set it, the callback returns the memberships as JSON. |
-| `CLOACINA_OIDC_SESSION_MAX_AGE_S` | The absolute time limit of a sign-in session, in seconds. The default is `28800` (8 hours). |
-| `CLOACINA_OIDC_GROUP_CHECK_INTERVAL_S` | The interval of the group check at the IdP, in seconds. The default is `3600` (1 hour). |
+- `CLOACINA_OIDC_ISSUER`: the issuer URL of the provider.
+- `CLOACINA_OIDC_CLIENT_ID`: the registered client ID. Set
+  `CLOACINA_OIDC_CLIENT_SECRET` for a confidential client.
+- `CLOACINA_OIDC_REDIRECT_URI`: a redirect URI that you registered at the
+  provider, for example `https://cloacina.example.com/v1/auth/callback`.
 
-The server runs discovery one time at start. If discovery fails (for example,
-the issuer is not available), the server turns off OIDC and continues to
-start. Sign-in with API keys and local accounts continues to work. When OIDC
-is off, the OIDC routes return `501`.
+Also set `CLOACINA_OIDC_MAP` (the allowlist, next section) and
+`CLOACINA_OIDC_SUCCESS_REDIRECT`, the connect URL of the web UI (for example
+`https://cloacina.example.com/connect`). Without the redirect, the callback
+returns the memberships as JSON. For the scopes, the session time limit and
+the group check interval, see
+[Environment Variables](../../../reference/environment-variables/#authentication-oidc--sso).
 
-> **JWKS note:** the server keeps the signing keys of the provider from
-> discovery. If your IdP rotates its keys, or if you make a new test issuer,
-> restart the server. The server then runs discovery again.
+The server runs discovery one time at start. If discovery fails, the server
+turns off OIDC and continues to start, and the OIDC routes return `501`.
+API keys and local accounts continue to work. If your IdP rotates its signing
+keys, restart the server, so that it runs discovery again.
 
 ## 2. Map identities to tenants (the allowlist)
 
@@ -85,31 +76,15 @@ restart. You do not need to publish again.
 CLOACINA_OIDC_MAP="group:acme-oncall=acme:write:2;group:acme-eng=acme:write"
 ```
 
-The server does not start if one of these conditions is true:
-
-- A rule has no `=`, or no `<tenant>:<role>` after the `=`. The error quotes
-  the rule.
-- A rule has a match type that is not `group`, `domain` or `sub`, or a match
-  with no name. The error quotes the rule.
-- A third field is not a whole number from 0 to 10.
-- A rule has a role that is not `read`, `write` or `admin`.
+The server does not start if a rule does not have this shape, or has a role
+or a third field that is not valid. The error quotes the rule.
 
 ### What a `_` rule grants
 
-`<tenant>` can be `_`. The key of such a rule has **no tenant**. It is not a
-platform admin key: no OIDC rule sets `is_admin`, and "no tenant" gives no
-access by itself. For all roles, this key:
-
-- can sign in, read `GET /v1/auth/whoami`, refresh and sign out.
-- cannot use a tenant route (`/v1/tenants/{tenant}/...`) or a platform route.
-- cannot see a computation graph, reactor or accumulator. It cannot inject,
-  fire, pause or resume one.
-- gets `403` from the delivery WebSocket. Thus it gets no operations stream
-  and no execution events.
-
-To give a person access to the work of a tenant, map the person to that
-tenant. For the `public` tenant, write `public`, not `_`. Use the bootstrap
-key for platform administration. See
+`<tenant>` can be `_`. The key of such a rule has **no tenant**, and no OIDC
+rule sets `is_admin`. For all roles, this key can sign in, read
+`GET /v1/auth/whoami`, refresh and sign out, and nothing more. For the
+`public` tenant, write `public`, not `_`. See
 [A key with no tenant](../../../explanation/service/security-model/#a-key-with-no-tenant).
 
 The server rejects an identity that matches **no** rule (`403`). The server
@@ -130,8 +105,7 @@ server rejects the sign-in (`403 identity_not_mapped`). The server also logs a
 warning with the subject.
 
 Some providers let a person set an email address that the provider did not
-check. If Cloacina did not need `email_verified`, that person could select a
-domain and get the role of its rule. Before you write a `domain:` rule, make sure that your provider:
+check. Before you write a `domain:` rule, make sure that your provider:
 
 - sends the `email` and `email_verified` claims in the ID token for the
   `email` scope.
@@ -144,22 +118,13 @@ provider sends no `email_verified` claim, use `group:` or `sub:` rules.
 
 ## 3. The sign-in flow
 
-1. The user selects **SSO**, then **Continue with SSO**, in the web UI. The
-   user can also open `GET /v1/auth/oidc/login`. The server sends the browser
-   to the IdP with PKCE, a state and a nonce.
-2. The user signs in at the IdP.
-3. The IdP sends the browser to `/v1/auth/callback`. The server validates the
-   ID token: the JWKS signature, `iss`, `aud`, `exp` and the nonce. It finds
-   the memberships of the identity in the allowlist. It makes one key for
-   each membership. Then it sends the browser to
-   `CLOACINA_OIDC_SUCCESS_REDIRECT` with the keys in the URL **fragment**. A
-   browser never sends a fragment to a server, so no log contains it.
-4. The single-page application (SPA) reads the fragment and removes the keys
-   from the URL. The user is then signed in.
-
-The server keeps the state of a sign-in in progress (state, nonce and PKCE
-verifier) in PostgreSQL for 10 minutes. Thus the callback can go to **any
-replica**. You do not need sticky sessions.
+The user selects **Continue with SSO** in the web UI, or opens
+`GET /v1/auth/oidc/login`. After the sign-in at the IdP, the server validates
+the ID token and makes one key for each membership. It sends the browser to
+`CLOACINA_OIDC_SUCCESS_REDIRECT` with the keys in the URL fragment. A browser
+never sends a fragment to a server, so no log contains the keys. The server
+keeps the state of a sign-in in PostgreSQL for 10 minutes, so the callback can
+go to any replica. You do not need sticky sessions.
 
 ## 4. Refresh, group changes and map changes
 
@@ -186,11 +151,9 @@ from the new ID token or from the userinfo endpoint. If a person leaves a
 group, the person loses the role at the first refresh after the next check.
 This occurs in the interval plus 15 minutes.
 
-- If the IdP refuses the refresh token, the session ends. For example, the IdP
-  refuses the token when it disabled the person or revoked the token.
-- If the server cannot get to the IdP, the session keeps its last claims until
-  its time limit. The server logs a warning and tries again after the next
-  interval.
+- If the IdP refuses the refresh token, the session ends.
+- If the server cannot get to the IdP, the session keeps its last claims. The
+  server logs a warning and tries again after the next interval.
 - If the IdP gives no refresh token, or if you did not set `CLOACINA_SECRET_KEK`,
   the server reads the groups only at sign-in. Some IdPs give a refresh token
   only with the `offline_access` scope in `CLOACINA_OIDC_SCOPES`. Without the
@@ -203,23 +166,16 @@ that your IdP does this before you use the group check.
 **Changes to the allowlist.** The server reads `CLOACINA_OIDC_MAP` at start.
 To change it with no downtime, do a rolling restart. The live sessions use the
 new map at their next refresh (in 15 minutes at most). If the new map is not
-valid, the new server does not start, and the log gives the reason. During a
-rolling update, the old servers continue with the old map.
+valid, the new server does not start.
 
 Sessions that do not have stored claims keep their role until their time
 limit.
 
 ## Memberships in many tenants
 
-One sign-in can give access to many tenants. When the allowlist maps an
-identity to more than one tenant, the server makes **one key for each
-tenant**. The UI then shows a **tenant picker**. The user selects the first
-tenant. The tenant switcher gives the other tenants. An identity with one
-tenant does not see the picker.
-
-A key always has exactly one tenant. A person with many tenants has many
-keys, one for each tenant, and changes between them. The subject itself has
-one tenant. See the
+When the allowlist maps an identity to more than one tenant, the server makes
+one key for each tenant. The UI then shows a tenant picker, and the tenant
+switcher gives the other tenants. See the
 [Security Model](../../../explanation/service/security-model/#multi-tenant-individuals).
 
 ## Try it locally

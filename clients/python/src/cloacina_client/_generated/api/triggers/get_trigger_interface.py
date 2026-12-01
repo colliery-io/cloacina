@@ -40,6 +40,16 @@ def _parse_response(
 
         return response_401
 
+    if response.status_code == 403:
+        response_403 = ErrorBody.from_dict(response.json())
+
+        return response_403
+
+    if response.status_code == 500:
+        response_500 = ErrorBody.from_dict(response.json())
+
+        return response_500
+
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -63,11 +73,10 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[DeclaredSurface | ErrorBody]:
-    """GET /tenants/:tenant_id/triggers/:name/interface — the trigger's declared
-    pass-through schema (CLOACI-T-0777 P2): the union of the declared params of
-    every workflow subscribed to this trigger. Empty `slots` means an untyped
-    trigger (free-form event). Read-only discovery; the same slots back the
-    validation in `fire_trigger`, and the UI builds a typed fire form from them.
+    """Read the input interface of a trigger
+
+     The union of the declared params of every workflow subscribed to the trigger. An empty `slots` list
+    means the trigger takes a free-form event.
 
     Args:
         tenant_id (str):
@@ -99,11 +108,10 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> DeclaredSurface | ErrorBody | None:
-    """GET /tenants/:tenant_id/triggers/:name/interface — the trigger's declared
-    pass-through schema (CLOACI-T-0777 P2): the union of the declared params of
-    every workflow subscribed to this trigger. Empty `slots` means an untyped
-    trigger (free-form event). Read-only discovery; the same slots back the
-    validation in `fire_trigger`, and the UI builds a typed fire form from them.
+    """Read the input interface of a trigger
+
+     The union of the declared params of every workflow subscribed to the trigger. An empty `slots` list
+    means the trigger takes a free-form event.
 
     Args:
         tenant_id (str):
@@ -130,11 +138,10 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[DeclaredSurface | ErrorBody]:
-    """GET /tenants/:tenant_id/triggers/:name/interface — the trigger's declared
-    pass-through schema (CLOACI-T-0777 P2): the union of the declared params of
-    every workflow subscribed to this trigger. Empty `slots` means an untyped
-    trigger (free-form event). Read-only discovery; the same slots back the
-    validation in `fire_trigger`, and the UI builds a typed fire form from them.
+    """Read the input interface of a trigger
+
+     The union of the declared params of every workflow subscribed to the trigger. An empty `slots` list
+    means the trigger takes a free-form event.
 
     Args:
         tenant_id (str):
@@ -164,11 +171,10 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> DeclaredSurface | ErrorBody | None:
-    """GET /tenants/:tenant_id/triggers/:name/interface — the trigger's declared
-    pass-through schema (CLOACI-T-0777 P2): the union of the declared params of
-    every workflow subscribed to this trigger. Empty `slots` means an untyped
-    trigger (free-form event). Read-only discovery; the same slots back the
-    validation in `fire_trigger`, and the UI builds a typed fire form from them.
+    """Read the input interface of a trigger
+
+     The union of the declared params of every workflow subscribed to the trigger. An empty `slots` list
+    means the trigger takes a free-form event.
 
     Args:
         tenant_id (str):

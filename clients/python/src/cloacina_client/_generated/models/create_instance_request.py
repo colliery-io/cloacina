@@ -30,8 +30,8 @@ class CreateInstanceRequest:
             `skip` schedule has no limit. Needs `cron`.
         params (Any | Unset): Parameter values bound to this instance, validated against the
             workflow's declared `params(...)` slots.
-        priority (int | None | Unset): The workflow priority of each fire, 0 (the highest) to 10
-            (CLOACINA-T-1123). Each fire is held to the creator's limit at the
+        priority (int | None | Unset): The workflow priority of each fire, 0 (the highest) to 10.
+            Each fire is held to the creator's limit at the
             time of the fire; a priority above the limit is not refused. Not set:
             the priority the workflow declares.
         timezone (None | str | Unset): IANA timezone for `cron`. Defaults to `UTC`.

@@ -80,12 +80,10 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: CreateKeyRequest,
 ) -> Response[ErrorBody | KeyCreatedResponse]:
-    """POST /auth/keys — create a new API key.
+    """Create a key
 
-     Platform admin only (the route table). Without `platform_admin` the key
-    belongs to the tenant `public`. With `platform_admin: true` it is a
-    platform admin key: no tenant, role `admin`, the flag (CLOACINA-T-1065).
-    Returns the plaintext key exactly once. It cannot be retrieved again.
+     Creates a key of the `public` tenant, or a platform admin key with `platform_admin: true`. The
+    answer holds the plaintext key, once: it cannot be read again.
 
     Args:
         body (CreateKeyRequest): Request body for `POST /auth/keys` and `POST
@@ -115,12 +113,10 @@ def sync(
     client: AuthenticatedClient,
     body: CreateKeyRequest,
 ) -> ErrorBody | KeyCreatedResponse | None:
-    """POST /auth/keys — create a new API key.
+    """Create a key
 
-     Platform admin only (the route table). Without `platform_admin` the key
-    belongs to the tenant `public`. With `platform_admin: true` it is a
-    platform admin key: no tenant, role `admin`, the flag (CLOACINA-T-1065).
-    Returns the plaintext key exactly once. It cannot be retrieved again.
+     Creates a key of the `public` tenant, or a platform admin key with `platform_admin: true`. The
+    answer holds the plaintext key, once: it cannot be read again.
 
     Args:
         body (CreateKeyRequest): Request body for `POST /auth/keys` and `POST
@@ -145,12 +141,10 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: CreateKeyRequest,
 ) -> Response[ErrorBody | KeyCreatedResponse]:
-    """POST /auth/keys — create a new API key.
+    """Create a key
 
-     Platform admin only (the route table). Without `platform_admin` the key
-    belongs to the tenant `public`. With `platform_admin: true` it is a
-    platform admin key: no tenant, role `admin`, the flag (CLOACINA-T-1065).
-    Returns the plaintext key exactly once. It cannot be retrieved again.
+     Creates a key of the `public` tenant, or a platform admin key with `platform_admin: true`. The
+    answer holds the plaintext key, once: it cannot be read again.
 
     Args:
         body (CreateKeyRequest): Request body for `POST /auth/keys` and `POST
@@ -178,12 +172,10 @@ async def asyncio(
     client: AuthenticatedClient,
     body: CreateKeyRequest,
 ) -> ErrorBody | KeyCreatedResponse | None:
-    """POST /auth/keys — create a new API key.
+    """Create a key
 
-     Platform admin only (the route table). Without `platform_admin` the key
-    belongs to the tenant `public`. With `platform_admin: true` it is a
-    platform admin key: no tenant, role `admin`, the flag (CLOACINA-T-1065).
-    Returns the plaintext key exactly once. It cannot be retrieved again.
+     Creates a key of the `public` tenant, or a platform admin key with `platform_admin: true`. The
+    answer holds the plaintext key, once: it cannot be read again.
 
     Args:
         body (CreateKeyRequest): Request body for `POST /auth/keys` and `POST

@@ -49,10 +49,25 @@ def _parse_response(
 
         return response_400
 
+    if response.status_code == 401:
+        response_401 = ErrorBody.from_dict(response.json())
+
+        return response_401
+
+    if response.status_code == 403:
+        response_403 = ErrorBody.from_dict(response.json())
+
+        return response_403
+
     if response.status_code == 404:
         response_404 = ErrorBody.from_dict(response.json())
 
         return response_404
+
+    if response.status_code == 500:
+        response_500 = ErrorBody.from_dict(response.json())
+
+        return response_500
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -78,17 +93,15 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: FireTriggerRequest,
 ) -> Response[ErrorBody | FireTriggerResponse]:
-    """POST /tenants/:tenant_id/triggers/:name/fire — manually fire a trigger,
-    fanning out to every subscribed workflow (CLOACI-T-0777). One operator action
-    instead of running each workflow by hand. An optional `event` is merged into
-    each fired workflow's context (alongside trigger metadata). The started
-    executions are marked `manual` (CLOACI-T-0776).
+    """Fire a trigger
+
+     Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of
+    each run, with the trigger metadata. The runs are marked `manual`.
 
     Args:
         tenant_id (str):
         name (str):
-        body (FireTriggerRequest): `POST /tenants/{tenant_id}/triggers/{name}/fire` request
-            (CLOACI-T-0777).
+        body (FireTriggerRequest): `POST /tenants/{tenant_id}/triggers/{name}/fire` request.
             Manually push an event to a trigger; it fans out to every subscribed workflow.
 
     Raises:
@@ -119,17 +132,15 @@ def sync(
     client: AuthenticatedClient,
     body: FireTriggerRequest,
 ) -> ErrorBody | FireTriggerResponse | None:
-    """POST /tenants/:tenant_id/triggers/:name/fire — manually fire a trigger,
-    fanning out to every subscribed workflow (CLOACI-T-0777). One operator action
-    instead of running each workflow by hand. An optional `event` is merged into
-    each fired workflow's context (alongside trigger metadata). The started
-    executions are marked `manual` (CLOACI-T-0776).
+    """Fire a trigger
+
+     Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of
+    each run, with the trigger metadata. The runs are marked `manual`.
 
     Args:
         tenant_id (str):
         name (str):
-        body (FireTriggerRequest): `POST /tenants/{tenant_id}/triggers/{name}/fire` request
-            (CLOACI-T-0777).
+        body (FireTriggerRequest): `POST /tenants/{tenant_id}/triggers/{name}/fire` request.
             Manually push an event to a trigger; it fans out to every subscribed workflow.
 
     Raises:
@@ -155,17 +166,15 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: FireTriggerRequest,
 ) -> Response[ErrorBody | FireTriggerResponse]:
-    """POST /tenants/:tenant_id/triggers/:name/fire — manually fire a trigger,
-    fanning out to every subscribed workflow (CLOACI-T-0777). One operator action
-    instead of running each workflow by hand. An optional `event` is merged into
-    each fired workflow's context (alongside trigger metadata). The started
-    executions are marked `manual` (CLOACI-T-0776).
+    """Fire a trigger
+
+     Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of
+    each run, with the trigger metadata. The runs are marked `manual`.
 
     Args:
         tenant_id (str):
         name (str):
-        body (FireTriggerRequest): `POST /tenants/{tenant_id}/triggers/{name}/fire` request
-            (CLOACI-T-0777).
+        body (FireTriggerRequest): `POST /tenants/{tenant_id}/triggers/{name}/fire` request.
             Manually push an event to a trigger; it fans out to every subscribed workflow.
 
     Raises:
@@ -194,17 +203,15 @@ async def asyncio(
     client: AuthenticatedClient,
     body: FireTriggerRequest,
 ) -> ErrorBody | FireTriggerResponse | None:
-    """POST /tenants/:tenant_id/triggers/:name/fire — manually fire a trigger,
-    fanning out to every subscribed workflow (CLOACI-T-0777). One operator action
-    instead of running each workflow by hand. An optional `event` is merged into
-    each fired workflow's context (alongside trigger metadata). The started
-    executions are marked `manual` (CLOACI-T-0776).
+    """Fire a trigger
+
+     Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of
+    each run, with the trigger metadata. The runs are marked `manual`.
 
     Args:
         tenant_id (str):
         name (str):
-        body (FireTriggerRequest): `POST /tenants/{tenant_id}/triggers/{name}/fire` request
-            (CLOACI-T-0777).
+        body (FireTriggerRequest): `POST /tenants/{tenant_id}/triggers/{name}/fire` request.
             Manually push an event to a trigger; it fans out to every subscribed workflow.
 
     Raises:

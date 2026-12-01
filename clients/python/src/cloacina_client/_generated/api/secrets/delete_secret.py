@@ -50,6 +50,11 @@ def _parse_response(
 
         return response_404
 
+    if response.status_code == 500:
+        response_500 = ErrorBody.from_dict(response.json())
+
+        return response_500
+
     if response.status_code == 503:
         response_503 = ErrorBody.from_dict(response.json())
 
@@ -78,7 +83,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | SecretDeletedResponse]:
-    """`DELETE /v1/tenants/{tenant_id}/secrets/{name}` — delete a secret.
+    """Delete a secret
+
+     Deletes the secret and its values.
 
     Args:
         tenant_id (str):
@@ -110,7 +117,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | SecretDeletedResponse | None:
-    """`DELETE /v1/tenants/{tenant_id}/secrets/{name}` — delete a secret.
+    """Delete a secret
+
+     Deletes the secret and its values.
 
     Args:
         tenant_id (str):
@@ -137,7 +146,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | SecretDeletedResponse]:
-    """`DELETE /v1/tenants/{tenant_id}/secrets/{name}` — delete a secret.
+    """Delete a secret
+
+     Deletes the secret and its values.
 
     Args:
         tenant_id (str):
@@ -167,7 +178,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | SecretDeletedResponse | None:
-    """`DELETE /v1/tenants/{tenant_id}/secrets/{name}` — delete a secret.
+    """Delete a secret
+
+     Deletes the secret and its values.
 
     Args:
         tenant_id (str):
