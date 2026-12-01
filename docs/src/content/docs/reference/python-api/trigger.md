@@ -31,7 +31,7 @@ Rust's [`#[trigger]`](../../macros/) macro.
 | `name` (str) | The identifier of the trigger. The default is the name of the function. |
 | `poll_interval` (str) | The time between two polls (for example `"5s"`, `"100ms"` or `"1m"`). The default is `"30s"`. |
 | `cron` (str) | A cron expression. The framework does not poll: it schedules the `on` workflow on this expression, and does not use the function body. |
-| `timezone` (str) | The IANA timezone of the `cron` schedule (for example `"America/New_York"`). The default is UTC. A packaged cron trigger registers its schedule in this timezone. |
+| `timezone` (str) | The IANA timezone of the `cron` schedule (for example `"America/New_York"`). The default is UTC. A cron trigger registers its schedule in this timezone, in a package and in an embedded application. |
 | `catchup` (str) | The catch-up policy of the `cron` schedule: `"skip"` or `"run_all"`. With `"run_all"`, the schedule runs each fire time that it missed while no scheduler ran, the oldest first. If you do not give it, a new schedule gets `skip`, and a schedule that exists keeps its policy. |
 | `max_active_runs` (int) | The maximum number of runs of the `cron` schedule that can be active at the same time, 1 or more. At the limit, the scheduler starts no new run and keeps the schedule due. If you do not give it, a `"run_all"` schedule runs one fire time at a time, and a `"skip"` schedule has no limit. |
 | `allow_concurrent` (bool) | Whether the trigger can start an execution while another execution with the same context runs. The default is `False`. See [Deduplication](#deduplication). |
@@ -44,6 +44,14 @@ The decorator raises `ValueError` in these cases:
 - `catchup` is not one of the two values.
 - `max_active_runs` is 0.
 - `poll_interval` is not a valid duration.
+
+In an embedded application, declare the cron trigger before you create the
+`DefaultRunner`. The runner then registers one cron schedule for the `on`
+workflow. A runner started again on the same database keeps that schedule
+and makes no second one. A cron trigger declared after the runner is created
+gets no schedule from that runner. If the runner cannot register the
+schedule (for example, cron scheduling is off in its configuration), it logs
+a warning and starts without it.
 
 :::note[Make a cron package]
 `cloacinactl package new <name> --language python --kind cron` makes a
