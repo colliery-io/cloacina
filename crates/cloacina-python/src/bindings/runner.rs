@@ -696,14 +696,13 @@ async fn run_event_loop(
             } => {
                 let runner = runner.clone();
                 tokio::spawn(async move {
-                    let dal = runner.dal();
-                    let result = if enabled_only {
-                        dal.schedule().get_enabled_triggers().await
-                    } else {
-                        dal.schedule()
-                            .list(Some("trigger"), false, limit, offset)
-                            .await
-                    };
+                    // One query for both modes, so `limit` and `offset`
+                    // apply with `enabled_only` too (CLOACINA-T-1214).
+                    let result = runner
+                        .dal()
+                        .schedule()
+                        .list(Some("trigger"), enabled_only, limit, offset)
+                        .await;
                     let _ = response_tx.send(result.map_err(|e| {
                         cloacina::executor::WorkflowExecutionError::Configuration {
                             message: e.to_string(),
@@ -855,6 +854,74 @@ async fn run_event_loop(
     }
 }
 
+/// Make the `@cloaca.trigger` poll triggers of an embedded application poll
+/// (CLOACINA-T-1236).
+///
+/// The decorator records each trigger in `PYTHON_TRIGGER_REGISTRY`. The
+/// package loader drains it for a package; in an embedded application this
+/// runner does: each recorded trigger goes into the runner's runtime. Then
+/// each runtime trigger with a workflow (`on=`) and no cron expression gets a
+/// trigger schedule, which the scheduler polls. A schedule that exists keeps
+/// its `enabled` flag. A trigger declared after the runner is built is not
+/// seen by this runner.
+async fn register_embedded_python_triggers(
+    runner: &cloacina::DefaultRunner,
+) -> Result<(), cloacina::executor::WorkflowExecutionError> {
+    use cloacina::database::universal_types::UniversalBool;
+    use cloacina::models::schedule::NewSchedule;
+
+    let runtime = runner.runtime();
+    Python::attach(|_py| {
+        for def in crate::trigger::drain_python_triggers() {
+            let wrapper = Arc::new(crate::trigger::PythonTriggerWrapper::new(&def));
+            runtime.register_trigger(def.name.clone(), move || {
+                wrapper.clone() as Arc<dyn cloacina::Trigger>
+            });
+        }
+    });
+
+    let dal = runner.dal();
+    for name in runtime.trigger_names() {
+        let Some(trigger) = runtime.get_trigger(&name) else {
+            continue;
+        };
+        if trigger.cron_expression().is_some() || trigger.workflow_name().is_empty() {
+            continue;
+        }
+        let mut schedule =
+            NewSchedule::trigger(&name, trigger.workflow_name(), trigger.poll_interval());
+        schedule.allow_concurrent = Some(UniversalBool::new(trigger.allow_concurrent()));
+        let existing = dal
+            .schedule()
+            .get_by_trigger_name(&name)
+            .await
+            .map_err(
+                |e| cloacina::executor::WorkflowExecutionError::Configuration {
+                    message: format!("Failed to read trigger schedule '{}': {}", name, e),
+                },
+            )?;
+        if let Some(existing) = existing {
+            schedule.enabled = Some(existing.enabled);
+        }
+        dal.schedule().upsert_trigger(schedule).await.map_err(|e| {
+            cloacina::executor::WorkflowExecutionError::Configuration {
+                message: format!("Failed to register trigger '{}': {}", name, e),
+            }
+        })?;
+        info!("Registered embedded Python trigger schedule: {}", name);
+    }
+    Ok(())
+}
+
+/// Build a runner, then register the embedded Python triggers (CLOACINA-T-1236).
+async fn build_with_embedded_triggers(
+    builder: cloacina::DefaultRunnerBuilder,
+) -> Result<cloacina::DefaultRunner, cloacina::executor::WorkflowExecutionError> {
+    let runner = builder.build().await?;
+    register_embedded_python_triggers(&runner).await?;
+    Ok(runner)
+}
+
 /// Spawn a background thread running a Tokio runtime with a DefaultRunner
 /// and wire it to an mpsc event loop.
 ///
@@ -995,7 +1062,7 @@ impl PyDefaultRunner {
             if let Some(arc) = rt_arc {
                 builder = builder.runtime_arc(arc);
             }
-            rt.block_on(builder.build())
+            rt.block_on(build_with_embedded_triggers(builder))
         })
     }
 
@@ -1016,7 +1083,7 @@ impl PyDefaultRunner {
             if let Some(arc) = rt_arc {
                 builder = builder.runtime_arc(arc);
             }
-            rt.block_on(builder.build())
+            rt.block_on(build_with_embedded_triggers(builder))
         })
     }
 
@@ -1065,7 +1132,7 @@ impl PyDefaultRunner {
             if let Some(arc) = rt_arc {
                 builder = builder.runtime_arc(arc);
             }
-            rt.block_on(builder.build())
+            rt.block_on(build_with_embedded_triggers(builder))
         })
     }
 
@@ -1185,6 +1252,7 @@ impl PyDefaultRunner {
     /// * `enabled_only` - If True, only return enabled schedules
     /// * `limit` - Maximum number of schedules to return (default: 100)
     /// * `offset` - Number of schedules to skip (default: 0)
+    #[pyo3(signature = (enabled_only=None, limit=None, offset=None))]
     pub fn list_cron_schedules(
         &self,
         enabled_only: Option<bool>,
@@ -1264,6 +1332,11 @@ impl PyDefaultRunner {
     }
 
     /// Get execution history for a specific cron schedule
+    ///
+    /// # Arguments
+    /// * `limit` - Maximum number of executions to return (default: 100)
+    /// * `offset` - Number of executions to skip (default: 0)
+    #[pyo3(signature = (schedule_id, limit=None, offset=None))]
     pub fn get_cron_execution_history(
         &self,
         schedule_id: String,
@@ -1629,6 +1702,182 @@ mod tests {
                 .expect("Should return empty list");
             assert!(schedules.is_empty());
             runner.shutdown(py).unwrap();
+        });
+    }
+
+    /// CLOACINA-T-1214: `enabled_only=True` applies `limit` and `offset`.
+    #[test]
+    #[serial]
+    fn test_runner_list_trigger_schedules_enabled_only_pages() {
+        Python::initialize();
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}/triggers.db", dir.path().display());
+        let runner =
+            Python::attach(|py| PyDefaultRunner::new(py, &url)).expect("Failed to create runner");
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let db = cloacina::Database::new(&url, "", 2);
+            let dal = cloacina::dal::DAL::new(db);
+            for i in 0..5 {
+                dal.schedule()
+                    .create(cloacina::models::schedule::NewSchedule::trigger(
+                        &format!("page_trigger_{i}"),
+                        "page_wf",
+                        std::time::Duration::from_secs(3600),
+                    ))
+                    .await
+                    .unwrap();
+            }
+        });
+
+        Python::attach(|py| {
+            let all = runner
+                .list_trigger_schedules(Some(true), None, None, py)
+                .unwrap();
+            assert_eq!(all.len(), 5);
+            let page = runner
+                .list_trigger_schedules(Some(true), Some(2), Some(2), py)
+                .unwrap();
+            assert_eq!(page.len(), 2, "limit=2 must give 2 enabled schedules");
+            let tail = runner
+                .list_trigger_schedules(Some(true), Some(10), Some(4), py)
+                .unwrap();
+            assert_eq!(tail.len(), 1, "offset=4 of 5 must give 1");
+            runner.shutdown(py).unwrap();
+        });
+    }
+
+    /// CLOACINA-T-1236: a `@cloaca.trigger` declared in an embedded
+    /// application is polled by the runner and fires its workflow.
+    #[test]
+    #[serial]
+    fn test_embedded_python_trigger_polls_and_fires() {
+        use pyo3::ffi::c_str;
+
+        Python::initialize();
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}/embedded_trigger.db", dir.path().display());
+        let rt = std::sync::Arc::new(cloacina::Runtime::empty());
+        let _scope =
+            crate::runtime_scope::ScopedRuntime::new(rt.clone()).expect("ScopedRuntime install");
+
+        let (runner, globals) = Python::attach(|py| {
+            crate::trigger::drain_python_triggers();
+
+            // The workflow the trigger fires.
+            let builder = Py::new(
+                py,
+                crate::workflow::PyWorkflowBuilder::new("emb_wf", None, None, None),
+            )
+            .unwrap();
+            let bound = builder.bind(py);
+            bound.call_method0("__enter__").unwrap();
+            let decorator = crate::task::task(
+                py,
+                Some("emb_task".to_string()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+            )
+            .unwrap();
+            let func = py.eval(c_str!("lambda ctx: ctx"), None, None).unwrap();
+            decorator.__call__(py, func.into()).unwrap();
+            bound
+                .call_method1("__exit__", (py.None(), py.None(), py.None()))
+                .unwrap();
+
+            // The trigger, declared as an application declares it.
+            let globals = pyo3::types::PyDict::new(py);
+            py.run(
+                c_str!("polls = []\ndef emb_watch():\n    polls.append(1)\n    return True\n"),
+                Some(&globals),
+                None,
+            )
+            .unwrap();
+            let watch = globals.get_item("emb_watch").unwrap().unwrap();
+            crate::trigger::trigger(
+                None,
+                Some("emb_wf".to_string()),
+                Some("1s".to_string()),
+                None,
+                None,
+                false,
+                None,
+                None,
+            )
+            .unwrap()
+            .__call__(py, watch.unbind())
+            .unwrap();
+
+            let runner = PyDefaultRunner::new(py, &url).expect("Failed to create runner");
+            (runner, globals.unbind())
+        });
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let fired = loop {
+            let fired = Python::attach(|py| {
+                runner
+                    .get_trigger_execution_history("emb_watch".to_string(), None, None, py)
+                    .map(|rows| !rows.is_empty())
+                    .unwrap_or(false)
+            });
+            if fired || std::time::Instant::now() >= deadline {
+                break fired;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        };
+
+        Python::attach(|py| {
+            let polls = globals.bind(py).get_item("polls").unwrap().unwrap();
+            assert!(polls.len().unwrap() >= 1, "the trigger was never polled");
+            assert!(fired, "the trigger fired no execution");
+            runner.shutdown(py).unwrap();
+        });
+    }
+
+    /// CLOACINA-T-1219: the list and history methods take their optional
+    /// arguments as keyword defaults.
+    #[test]
+    #[serial]
+    fn test_runner_cron_methods_have_argument_defaults() {
+        Python::initialize();
+        let runner = Python::attach(|py| PyDefaultRunner::new(py, &unique_sqlite_url()))
+            .expect("Failed to create runner");
+        Python::attach(|py| {
+            let runner = Py::new(py, runner).unwrap();
+            let bound = runner.bind(py);
+            let listed = bound.call_method0("list_cron_schedules").unwrap();
+            assert_eq!(listed.len().unwrap(), 0);
+
+            let schedule_id: String = bound
+                .call_method1(
+                    "register_cron_workflow",
+                    ("defaults-wf", "0 0 * * *", "UTC"),
+                )
+                .unwrap()
+                .extract()
+                .unwrap();
+            let history = bound
+                .call_method1("get_cron_execution_history", (schedule_id,))
+                .unwrap();
+            assert_eq!(history.len().unwrap(), 0);
+            bound.call_method0("shutdown").unwrap();
         });
     }
 

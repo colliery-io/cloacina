@@ -242,7 +242,7 @@ The reconciler does not unload the reactor. The server log shows an error simila
 
 ```text
 package 'pricing-publisher' owns reactor 'PriceReactor' which has bound subscribers from another package:
-reactor 'PriceReactor' has 1 bound subscriber(s): ["price_consumer"]; unbind them first; unload subscribers first
+reactor 'PriceReactor' has 1 bound subscriber(s): ["price_consumer"]; unload subscribers first
 ```
 
 This is the bound-subscriber guard. If the reactor stopped while the graph of the subscriber still depends on it,

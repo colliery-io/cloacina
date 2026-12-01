@@ -97,6 +97,28 @@ it made are removed, so a failed load leaves no schedule firing. A row that
 existed before the load keeps its `next_run_at` and `last_run_at`. One
 package's load never changes what another package registered.
 
+A computation graph that does not load fails the package load, and the
+version is refused: its build status becomes `failed` with the reason in
+`build_error`, which `cloacinactl package versions` and the API show, as
+for a failed build. The version stays out of service. This covers a reactor
+that does not start, a graph library that cannot be read or opened, a
+package that declares more than one reactor-bound graph, a graph the graph
+scheduler does not take (for example a graph name already loaded, or a
+reactor of another package with another input strategy), a trigger-less
+graph that cannot be read or registered, and a Python graph that its import
+does not register. The reactors the refused load started are stopped.
+
+A graph that subscribes to the reactor of another package is checked against
+that reactor's contract, the accumulators it declares:
+
+- An accumulator of the graph that is not in the contract refuses the
+  version, with a reason that names the accumulator and the reactor. A
+  publisher whose new version changes its contract makes the next load of
+  each subscriber that names a removed accumulator refused, too.
+- In a Rust package, a publisher that is not loaded yet fails the load, and
+  the version is not refused: the reconciler tries it again on its next
+  pass, and it loads once the publishing package is loaded.
+
 The reconciler records what each load registered (task namespaces, workflow
 name, trigger names, schedule ids, reactor names, graph names), so unload
 undoes exactly that, also when the package file is gone or replaced.

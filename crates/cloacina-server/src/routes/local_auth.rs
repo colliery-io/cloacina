@@ -37,6 +37,8 @@
 
 use std::net::SocketAddr;
 
+use crate::routes::json_body::ApiJson;
+
 use axum::{
     Extension, Json,
     extract::{ConnectInfo, Path, State},
@@ -231,7 +233,7 @@ pub async fn local_login(
     // Absent peer just means the IP scope degrades to a single `unknown` key.
     extensions: Extensions,
     headers: HeaderMap,
-    Json(body): Json<LocalLoginRequest>,
+    ApiJson(body): ApiJson<LocalLoginRequest>,
 ) -> impl IntoResponse {
     let dal = cloacina::dal::DAL::new(state.database.clone());
     let cfg = state.login_throttle;
@@ -451,7 +453,7 @@ pub async fn create_account(
     State(state): State<AppState>,
     Extension(_auth): Extension<AuthenticatedKey>,
     Path(tenant_id): Path<String>,
-    Json(body): Json<CreateAccountRequest>,
+    ApiJson(body): ApiJson<CreateAccountRequest>,
 ) -> impl IntoResponse {
     // CLOACINA-T-1055: an account holds one of the roles a person may hold.
     // An unknown role would grant nothing; `agent` is for API keys only.
@@ -600,7 +602,7 @@ pub async fn reset_password(
     State(state): State<AppState>,
     Extension(_auth): Extension<AuthenticatedKey>,
     Path((tenant_id, account_id)): Path<(String, String)>,
-    Json(body): Json<ResetPasswordRequest>,
+    ApiJson(body): ApiJson<ResetPasswordRequest>,
 ) -> impl IntoResponse {
     let id = match uuid::Uuid::parse_str(&account_id) {
         Ok(i) => i,

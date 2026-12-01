@@ -43,6 +43,7 @@ use crate::AppState;
 use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
+use crate::routes::json_body::ApiJson;
 
 /// The longest name the `key_name` column holds.
 const MAX_NAME_LEN: usize = 255;
@@ -121,7 +122,7 @@ pub async fn add_trusted_key(
     State(state): State<AppState>,
     Extension(_auth): Extension<AuthenticatedKey>,
     Path(tenant_id): Path<String>,
-    Json(body): Json<AddTrustedKeyRequest>,
+    ApiJson(body): ApiJson<AddTrustedKeyRequest>,
 ) -> impl IntoResponse {
     let public_key = match public_key_of(&body) {
         Ok(k) => k,

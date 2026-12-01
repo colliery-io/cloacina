@@ -21,14 +21,27 @@ use crate::GlobalOpts;
 use crate::commands::config::CloacinaConfig;
 use crate::shared::client_ctx::ClientContext;
 
+/// `cloacinactl server status`: the probe, then exit code 2 when the server
+/// is not configured or not healthy.
 pub async fn run(globals: &GlobalOpts) -> Result<()> {
-    let config = CloacinaConfig::load(&globals.home.join("config.toml"));
+    if !probe(globals).await? {
+        std::process::exit(2);
+    }
+    Ok(())
+}
+
+/// Print the state of the server. `Ok(true)`: `/health` answered with a
+/// success status. `Ok(false)`: no server is configured, or it did not answer,
+/// or it answered with an error status. It does not exit, so the top-level
+/// `status` runs its other probes after it (CLOACINA-T-1203).
+pub async fn probe(globals: &GlobalOpts) -> Result<bool> {
+    let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
     let ctx = match ClientContext::resolve(globals, &config) {
         Ok(c) => c,
         Err(e) => {
             println!("server:     unconfigured");
             println!("  {e:#}");
-            std::process::exit(2);
+            return Ok(false);
         }
     };
 
@@ -48,17 +61,17 @@ pub async fn run(globals: &GlobalOpts) -> Result<()> {
             println!("server:     {}", ctx.server);
             println!("  reachable: yes (HTTP {})", r.status().as_u16());
             println!("  endpoint:  {health_url}");
-            Ok(())
+            Ok(true)
         }
         Ok(r) => {
             println!("server:     {}", ctx.server);
             println!("  reachable: yes, but status HTTP {}", r.status().as_u16());
-            std::process::exit(2);
+            Ok(false)
         }
         Err(e) => {
             println!("server:     {}", ctx.server);
             println!("  reachable: no ({e:#})");
-            std::process::exit(2);
+            Ok(false)
         }
     }
 }

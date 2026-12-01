@@ -57,14 +57,17 @@ register an agent, and the bootstrap key cannot.
      -d '{"name": "acme-agents", "role": "agent"}' | jq -r '.key'
    ```
 
-2. Start the agent with the key:
+2. Start the agent with the key in `CLOACINA_API_KEY`:
 
    ```bash
+   export CLOACINA_API_KEY=<the key>
    cloacina-agent \
      --server http://cloacina-server:8080 \
-     --api-key "$CLOACINA_API_KEY" \
      --max-concurrency 4
    ```
+
+   The agent refuses a key given with `--api-key` and stops at start. A key on
+   the command line is in `/proc/<pid>/cmdline`, which a task can read.
 
 On Kubernetes, run replicas of the published image
 `ghcr.io/colliery-io/cloacina-agent:X.Y.Z` (the version of the server). Set
@@ -100,9 +103,9 @@ For JSON log lines, see [Find a Task's Logs](../find-a-tasks-logs/). For an
 **The key and task code.** A task runs with the user ID of the agent. At
 start, the agent reads `CLOACINA_API_KEY`, writes over the value in its
 environment and removes the variable. A task then finds no key in `std::env`,
-`os.environ` or `/proc/self/environ`. A key that you give with `--api-key`
-stays in the argument list of the process. A key file stays readable by the
-user of the agent. For an agent that runs untrusted tasks, give the key in
+`os.environ` or `/proc/self/environ`. The agent refuses `--api-key`, so the
+key is never in its command line. A key file stays readable by the user of
+the agent. For an agent that runs untrusted tasks, give the key in
 `CLOACINA_API_KEY`. See
 [what a task can reach on its agent](../../../explanation/service/security-model/#what-a-task-can-reach-on-its-agent).
 

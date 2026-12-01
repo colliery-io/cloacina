@@ -130,6 +130,16 @@ pub enum DatabaseError {
     /// A session role name that is not a plain role name (CLOACINA-T-1080).
     #[error("Invalid session role '{0}': 1-63 characters, lower-case letters, digits, '_' and '$'")]
     InvalidRole(String),
+
+    /// A database URL of no backend of this build (CLOACINA-T-1206).
+    #[error("Unknown database URL: the scheme is {scheme}; expected {expected}")]
+    UnknownBackend {
+        /// The scheme of the URL, or `(none)`. Not the URL: it can hold a
+        /// password.
+        scheme: String,
+        /// The URLs that this build accepts.
+        expected: &'static str,
+    },
 }
 
 /// Checks a session role name (CLOACINA-T-1080): 1 to 63 bytes of lower-case
@@ -411,7 +421,7 @@ impl Database {
         max_size: u32,
         schema: Option<&str>,
     ) -> Result<Self, DatabaseError> {
-        let backend = BackendType::from_url(connection_string);
+        let backend = BackendType::from_url(connection_string)?;
 
         // Validate schema name at construction time to prevent SQL injection
         let validated_schema = schema
@@ -1538,50 +1548,61 @@ mod tests {
         }
     }
 
+    /// CLOACINA-T-1206: a URL of no known backend is an error, not a panic.
+    #[test]
+    fn an_unknown_database_url_is_an_error_not_a_panic() {
+        let result = Database::try_new_with_schema("mysql://x", "", 1, None);
+        assert!(
+            matches!(result, Err(DatabaseError::UnknownBackend { .. })),
+            "{:?}",
+            result.err()
+        );
+    }
+
+    /// CLOACINA-T-1206: `from_url` gives the error; it names the scheme and
+    /// never the rest of the URL.
+    #[test]
+    fn from_url_names_the_scheme_and_not_the_password() {
+        let err = BackendType::from_url("mysql://x").unwrap_err();
+        assert!(err.to_string().contains("mysql://"), "{err}");
+
+        let err = BackendType::from_url("mysql://robin:s3cret@db.example/x").unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains("mysql://"), "{text}");
+        assert!(!text.contains("s3cret"), "{text}");
+        assert!(!text.contains("robin"), "{text}");
+
+        let err = BackendType::from_url("robin:s3cret@db.example").unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains("(none)"), "{text}");
+        assert!(!text.contains("s3cret"), "{text}");
+    }
+
     #[test]
     fn test_backend_type_detection() {
+        let detect = |url: &str| BackendType::from_url(url).expect(url);
+
         #[cfg(feature = "postgres")]
         {
-            assert_eq!(
-                BackendType::from_url("postgres://localhost/db"),
-                BackendType::Postgres
-            );
-            assert_eq!(
-                BackendType::from_url("postgresql://localhost/db"),
-                BackendType::Postgres
-            );
+            assert_eq!(detect("postgres://localhost/db"), BackendType::Postgres);
+            assert_eq!(detect("postgresql://localhost/db"), BackendType::Postgres);
         }
 
         #[cfg(feature = "sqlite")]
         {
-            assert_eq!(
-                BackendType::from_url("sqlite:///path/to/db"),
-                BackendType::Sqlite
-            );
-            assert_eq!(
-                BackendType::from_url("/absolute/path.db"),
-                BackendType::Sqlite
-            );
-            assert_eq!(
-                BackendType::from_url("./relative/path.db"),
-                BackendType::Sqlite
-            );
-            assert_eq!(BackendType::from_url(":memory:"), BackendType::Sqlite);
-            assert_eq!(
-                BackendType::from_url("database.sqlite"),
-                BackendType::Sqlite
-            );
-            assert_eq!(
-                BackendType::from_url("database.sqlite3"),
-                BackendType::Sqlite
-            );
+            assert_eq!(detect("sqlite:///path/to/db"), BackendType::Sqlite);
+            assert_eq!(detect("/absolute/path.db"), BackendType::Sqlite);
+            assert_eq!(detect("./relative/path.db"), BackendType::Sqlite);
+            assert_eq!(detect(":memory:"), BackendType::Sqlite);
+            assert_eq!(detect("database.sqlite"), BackendType::Sqlite);
+            assert_eq!(detect("database.sqlite3"), BackendType::Sqlite);
             // SQLite URI format with mode and cache options
             assert_eq!(
-                BackendType::from_url("file:test?mode=memory&cache=shared"),
+                detect("file:test?mode=memory&cache=shared"),
                 BackendType::Sqlite
             );
             assert_eq!(
-                BackendType::from_url("file:cloacina_test?mode=memory&cache=shared"),
+                detect("file:cloacina_test?mode=memory&cache=shared"),
                 BackendType::Sqlite
             );
         }

@@ -1,0 +1,16 @@
+# Fixture of the helm e2e lane (CLOACINA-T-1250): a Python package with
+# dependencies and a lock file, and no vendor/ folder. The chart's compiler
+# installs the wheels that requirements.lock names; an agent runs the workflow.
+[package]
+name = "helm-e2e-deps-py"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "helm_e2e_deps_py"
+language = "python"
+description = "helm e2e fixture: a task that imports its locked dependencies"
+author = "helm-e2e"
+entry_module = "helm_e2e_deps_py.tasks"

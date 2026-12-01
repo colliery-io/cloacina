@@ -32,7 +32,7 @@ pub async fn run(
     file: &Path,
     signature: Option<UploadSignature>,
 ) -> Result<(), CliError> {
-    let config = CloacinaConfig::load(&globals.home.join("config.toml"));
+    let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
     let ctx = ClientContext::resolve(globals, &config).map_err(CliError::Other)?;
 
     let bytes = std::fs::read(file).map_err(CliError::Io)?;

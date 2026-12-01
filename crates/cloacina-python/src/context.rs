@@ -177,19 +177,16 @@ impl PyContext {
         }
     }
 
-    /// Dictionary-style item access
+    /// Dictionary-style item access. A key set to `None` gives `None`; only a
+    /// missing key raises `KeyError`.
     pub fn __getitem__(&self, key: &str) -> PyResult<Py<PyAny>> {
-        let result = self.get(key, None)?;
-        Python::attach(|py| {
-            if result.is_none(py) {
-                Err(PyErr::new::<pyo3::exceptions::PyKeyError, _>(format!(
-                    "Key not found: '{}'",
-                    key
-                )))
-            } else {
-                Ok(result)
-            }
-        })
+        match self.inner.get(key) {
+            Some(value) => Python::attach(|py| Ok(pythonize(py, value)?.into())),
+            None => Err(PyErr::new::<pyo3::exceptions::PyKeyError, _>(format!(
+                "Key not found: '{}'",
+                key
+            ))),
+        }
     }
 
     /// Dictionary-style item assignment
@@ -398,6 +395,20 @@ mod tests {
             let removed = ctx.remove("num").unwrap();
             assert!(removed.is_some());
             assert_eq!(ctx.__len__(), 0);
+        });
+    }
+
+    #[test]
+    fn test_getitem_null_value_returns_none() {
+        Python::initialize();
+        Python::attach(|py| {
+            let mut ctx = PyContext::new(None).unwrap();
+            ctx.__setitem__("k", &py.None().into_bound(py)).unwrap();
+            let value = ctx.__getitem__("k").unwrap();
+            assert!(value.is_none(py));
+
+            let err = ctx.__getitem__("missing").unwrap_err();
+            assert!(err.is_instance_of::<pyo3::exceptions::PyKeyError>(py));
         });
     }
 

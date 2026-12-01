@@ -105,13 +105,19 @@ struct Args {
     /// stops the agent at start.
     #[arg(long, env = "CLOACINA_AGENT_CA_FILE")]
     ca_file: Option<std::path::PathBuf>,
-    /// API key used for both REST and the WS ticket mint. Give it here, in
-    /// `CLOACINA_API_KEY`, or in a file with `--api-key-file`. The agent takes
-    /// the variable out of its environment at start.
-    #[arg(long, env = API_KEY_ENV, default_value = "", hide_default_value = true)]
+    /// Refused (CLOACINA-T-1256). A key on the command line is in
+    /// `/proc/<pid>/cmdline`, which every process of the host can read, a
+    /// task of the agent too. The flag stays only to name the replacement:
+    /// `CLOACINA_API_KEY`, or `--api-key-file`.
+    #[arg(long = "api-key", hide = true, value_name = "REFUSED")]
+    api_key_flag: Option<String>,
+    /// API key used for both REST and the WS ticket mint. It comes from
+    /// `CLOACINA_API_KEY`, which the agent reads once and takes out of its
+    /// environment at start (CLOACINA-T-1033), or from `--api-key-file`.
+    #[arg(skip)]
     api_key: String,
     /// File that holds the API key (surrounding whitespace is ignored). Use it
-    /// in place of `--api-key` / `CLOACINA_API_KEY`, not with them.
+    /// in place of `CLOACINA_API_KEY`, not with it.
     #[arg(long, env = "CLOACINA_API_KEY_FILE")]
     api_key_file: Option<std::path::PathBuf>,
     /// Optional caller-chosen agent id; server assigns one if omitted. The
@@ -268,13 +274,34 @@ unsafe fn remove_api_key_from_env() {
     unsafe { std::env::remove_var(API_KEY_ENV) };
 }
 
-/// Settle where the key comes from: `--api-key` / `CLOACINA_API_KEY`, or the
-/// file named by `--api-key-file` / `CLOACINA_API_KEY_FILE`. The file is not
-/// deleted: a restart of the agent reads it again.
+/// Read the key from `CLOACINA_API_KEY` once, then take it out of the
+/// environment (CLOACINA-T-1033). Empty when the variable is not set.
+///
+/// # Safety
+///
+/// As for [`remove_api_key_from_env`]: the process has one thread.
+unsafe fn take_api_key_from_env() -> String {
+    let key = std::env::var(API_KEY_ENV).unwrap_or_default();
+    // SAFETY: the caller's guarantee.
+    unsafe { remove_api_key_from_env() };
+    key
+}
+
+/// Settle where the key comes from: `CLOACINA_API_KEY`, or the file named by
+/// `--api-key-file` / `CLOACINA_API_KEY_FILE`. The file is not deleted: a
+/// restart of the agent reads it again. `--api-key` is refused
+/// (CLOACINA-T-1256).
 fn resolve_api_key(args: &mut Args) -> Result<()> {
+    if args.api_key_flag.is_some() {
+        bail!(
+            "--api-key is refused: a key on the command line can be read by any process of the \
+             host, a task of this agent too. Set {API_KEY_ENV}, or name a file with \
+             --api-key-file / CLOACINA_API_KEY_FILE"
+        );
+    }
     match (&args.api_key_file, args.api_key.is_empty()) {
         (Some(_), false) => bail!(
-            "give the API key one way: --api-key-file / CLOACINA_API_KEY_FILE, or --api-key / \
+            "give the API key one way: --api-key-file / CLOACINA_API_KEY_FILE, or \
              CLOACINA_API_KEY"
         ),
         (Some(path), true) => {
@@ -324,7 +351,7 @@ fn main() -> Result<()> {
     // take it out of the environment (CLOACINA-T-1033).
     let mut args = Args::parse();
     // SAFETY: no thread has been started yet.
-    unsafe { remove_api_key_from_env() };
+    args.api_key = unsafe { take_api_key_from_env() };
     resolve_api_key(&mut args)?;
     cloacina::cloacina_workflow_plugin::unpack_limit::set_max_unpacked_bytes(
         args.max_unpacked_bytes,
@@ -3716,8 +3743,9 @@ pub(crate) async fn run_job(
                 context: output_value,
             }
         }
+        // CLOACINA-T-1261: a context error from `?` names the task.
         Ok(Err(e)) => cloacina::fleet::AgentOutcome::Failure {
-            message: e.to_string(),
+            message: e.with_task_id(task.id()).to_string(),
             classification: cloacina::fleet::FailureClassification::TaskError,
         },
         Err(_) => cloacina::fleet::AgentOutcome::Failure {
@@ -3812,6 +3840,7 @@ fn synthetic_package_metadata(
         architecture: host_target_triple(),
         symbols: vec![],
         workflow_triggers: vec![],
+        workflow_reactor_subscriptions: vec![],
         // Agent synthesizes this for dynamic dispatch; no declared input
         // interface here (CLOACI-I-0128).
         declared_params: vec![],
@@ -4676,8 +4705,6 @@ mod tests {
             "cloacina-agent",
             "--server",
             "http://localhost:8080",
-            "--api-key",
-            "k",
             "--pool",
             "large",
             "--cpu",
@@ -4980,7 +5007,7 @@ mod tests {
 
         // The same three steps as `main`.
         let mut args = parse_args(&[]);
-        unsafe { remove_api_key_from_env() };
+        args.api_key = unsafe { take_api_key_from_env() };
         resolve_api_key(&mut args).expect("the key came from the environment");
 
         assert_eq!(args.api_key, "clk_test_environment_form");
@@ -5000,7 +5027,7 @@ mod tests {
         std::fs::write(&path, "clk_test_file_form\n").unwrap();
 
         let mut args = parse_args(&["--api-key-file", path.to_str().unwrap()]);
-        unsafe { remove_api_key_from_env() };
+        args.api_key = unsafe { take_api_key_from_env() };
         resolve_api_key(&mut args).expect("the key came from the file");
 
         assert_eq!(args.api_key, "clk_test_file_form");
@@ -5020,14 +5047,10 @@ mod tests {
         let err = resolve_api_key(&mut args).unwrap_err().to_string();
         assert!(err.contains("no API key"), "{err}");
 
-        // Both.
+        // Both: the variable, as `main` takes it, and a file.
         std::fs::write(&path, "clk_test_file_form").unwrap();
-        let mut args = parse_args(&[
-            "--api-key",
-            "clk_test_flag_form",
-            "--api-key-file",
-            path.to_str().unwrap(),
-        ]);
+        let mut args = parse_args(&["--api-key-file", path.to_str().unwrap()]);
+        args.api_key = "clk_test_environment_form".to_string();
         let err = resolve_api_key(&mut args).unwrap_err().to_string();
         assert!(err.contains("one way"), "{err}");
 
@@ -5037,6 +5060,25 @@ mod tests {
         let err = resolve_api_key(&mut args).unwrap_err().to_string();
         assert!(err.contains("is empty"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// CLOACINA-T-1256: `/proc/<pid>/cmdline` is world-readable, also by a
+    /// task in a worker, so a key on the command line is a key the task can
+    /// read. The agent refuses the flag, names the two ways that stay, and
+    /// does not repeat the key.
+    #[test]
+    fn the_api_key_flag_is_refused_and_the_message_names_the_replacement() {
+        let _guard = KEY_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe { std::env::remove_var(API_KEY_ENV) };
+        let mut args = parse_args(&["--api-key", "clk_test_flag_form"]);
+        let err = resolve_api_key(&mut args)
+            .expect_err("a key on the command line is refused")
+            .to_string();
+        assert!(err.contains("--api-key"), "{err}");
+        assert!(err.contains(API_KEY_ENV), "{err}");
+        assert!(err.contains("--api-key-file"), "{err}");
+        assert!(!err.contains("clk_test_flag_form"), "{err}");
+        assert!(args.api_key.is_empty(), "the flag's value is not taken");
     }
 
     /// `/proc/self/environ` shows the environment the process started with,
@@ -5122,11 +5164,16 @@ mod tests {
     /// A stand-in server for whole sessions. It takes a register (and
     /// records its body), gives a socket ticket, holds the delivery socket
     /// open until the agent closes it, and answers the first `lost_beats`
-    /// heartbeats with the server's 404 for an unknown agent, then 200.
+    /// heartbeats with the server's 404 for an unknown agent, then 200. A
+    /// 404 is sent only while a delivery socket is open.
     struct SessionServer {
         url: String,
         registers: Arc<std::sync::Mutex<Vec<String>>>,
         heartbeats: Arc<AtomicU32>,
+        /// Delivery socket requests (a GET) the server read.
+        socket_requests: Arc<AtomicU32>,
+        /// Delivery sockets whose handshake finished.
+        sockets_opened: Arc<AtomicU32>,
         sockets_closed: Arc<AtomicU32>,
     }
 
@@ -5142,12 +5189,19 @@ mod tests {
             heartbeats.clone(),
             sockets_closed.clone(),
         );
+        let socket_requests = Arc::new(AtomicU32::new(0));
+        let sockets_opened = Arc::new(AtomicU32::new(0));
+        let (gets, opened) = (socket_requests.clone(), sockets_opened.clone());
+        // CLOACINA-T-1264: the count of open sockets, for the heartbeats
+        // that wait for one.
+        let open_now = Arc::new(tokio::sync::watch::Sender::new(0u32));
         tokio::spawn(async move {
             loop {
                 let Ok((mut sock, _)) = listener.accept().await else {
                     break;
                 };
                 let (regs, beats, closed) = (regs.clone(), beats.clone(), closed.clone());
+                let (gets, opened, open_now) = (gets.clone(), opened.clone(), open_now.clone());
                 tokio::spawn(async move {
                     // The delivery socket is the one GET.
                     let mut first = [0u8; 4];
@@ -5159,11 +5213,15 @@ mod tests {
                         }
                     }
                     if &first == b"GET " {
+                        gets.fetch_add(1, Ordering::SeqCst);
                         let Ok(mut ws) = tokio_tungstenite::accept_async(sock).await else {
                             return;
                         };
+                        opened.fetch_add(1, Ordering::SeqCst);
+                        open_now.send_modify(|n| *n += 1);
                         while let Some(Ok(_)) = ws.next().await {}
                         closed.fetch_add(1, Ordering::SeqCst);
+                        open_now.send_modify(|n| *n -= 1);
                         return;
                     }
                     let request = read_request(&mut sock).await;
@@ -5184,6 +5242,12 @@ mod tests {
                         "/v1/auth/ws-ticket" => (200, r#"{"ticket":"t"}"#.to_string()),
                         "/v1/agent/heartbeat" => {
                             if beats.fetch_add(1, Ordering::SeqCst) < lost_beats {
+                                // The case under test: the server loses a
+                                // session whose delivery socket is open. The
+                                // agent's first heartbeat goes out before it
+                                // opens its socket, so the answer waits for
+                                // the socket (CLOACINA-T-1264).
+                                let _ = open_now.subscribe().wait_for(|n| *n > 0).await;
                                 (
                                     404,
                                     r#"{"error":"agent not registered: agent-1176 (re-register)","code":"agent_not_registered"}"#
@@ -5223,6 +5287,8 @@ mod tests {
             url,
             registers,
             heartbeats,
+            socket_requests,
+            sockets_opened,
             sockets_closed,
         }
     }
@@ -5293,14 +5359,9 @@ mod tests {
     #[tokio::test]
     async fn a_session_lost_by_the_server_ends_and_the_agent_registers_again() {
         let server = session_server(1).await;
-        let args = Args::try_parse_from([
-            "cloacina-agent",
-            "--server",
-            server.url.as_str(),
-            "--api-key",
-            "key",
-        ])
-        .expect("arguments parse");
+        let mut args = Args::try_parse_from(["cloacina-agent", "--server", server.url.as_str()])
+            .expect("arguments parse");
+        args.api_key = "key".to_string();
         let http = reqwest::Client::new();
         let in_flight = Arc::new(AtomicU32::new(0));
         let cache = Arc::new(tempdir());
@@ -5343,7 +5404,9 @@ mod tests {
         assert_eq!(
             server.sockets_closed.load(Ordering::SeqCst),
             1,
-            "the socket of the lost session is closed"
+            "the socket of the lost session is closed (socket requests {}, opened {})",
+            server.socket_requests.load(Ordering::SeqCst),
+            server.sockets_opened.load(Ordering::SeqCst),
         );
 
         // The next session: a new register under the same id; its heartbeat

@@ -231,13 +231,11 @@ impl TenantDatabaseCache {
         // at each checkout, so Postgres refuses a query outside the tenant's
         // tables. The role is made with the tenant and at each migration run
         // of its schema (the first open above included).
-        let db = Database::try_new_with_schema(
+        let db = cloacina::database::open_tenant_database(
             &self.database_url,
-            "cloacina",
+            tenant_id,
             TENANT_POOL_SIZE,
-            Some(tenant_id),
-        )?
-        .with_session_role(&cloacina::database::server_role_name(tenant_id))?;
+        )?;
 
         let mut cache = self.databases.write().await;
         // Double-check after acquiring write lock
@@ -767,7 +765,8 @@ pub async fn run(
     metrics::describe_counter!(
         "cloacina_scheduler_claim_attempts_total",
         "Total task claim attempts by the executor. outcome is `claimed` (claim succeeded), \
-         `contended` (another runner already held the claim), or `empty` (scheduler tick \
+         `contended` (another runner already held the claim), `error` (the claim query \
+         failed; the task stays Ready for the next tick), or `empty` (scheduler tick \
          found no ready tasks to dispatch)."
     );
     metrics::describe_counter!(
@@ -824,6 +823,12 @@ pub async fn run(
          increment this counter."
     );
     metrics::describe_counter!(
+        "cloacina_accumulator_events_dropped_total",
+        "Events an accumulator dropped because it could not read them as its \
+         event type (CLOACINA-T-1210). `kind` is `passthrough | stream | \
+         batch`; each drop also writes a warn log with the error."
+    );
+    metrics::describe_counter!(
         "cloacina_reactor_fires_total",
         "Total reactor fires (graph executions). `strategy` ∈ \
          `when_any | when_all | sequential` — projects the two-axis \
@@ -856,13 +861,6 @@ pub async fn run(
          increasing staleness). Sources that have never emitted are absent \
          from the gauge until their first boundary."
     );
-    metrics::describe_counter!(
-        "cloacina_reactor_deduped_events_total",
-        "Total boundary events the reactor rejected as duplicates of an \
-         already-seen emission sequence. Reserved for the reactor-side dedup \
-         path that follows T-0413's persistence work — see I-0099 / T-0587 \
-         for the rollout plan."
-    );
     metrics::describe_gauge!(
         "cloacina_ws_connections_active",
         "Currently open WebSocket connections by endpoint. `endpoint` is \
@@ -879,7 +877,7 @@ pub async fn run(
     metrics::describe_counter!(
         "cloacina_ws_auth_failures_total",
         "Total rejected WebSocket upgrade requests by bounded `reason`: \
-         `ticket_expired`, `invalid_signature`, `tenant_mismatch`, \
+         `ticket_expired`, `invalid_key`, `tenant_mismatch`, \
          `not_authorized`."
     );
     // Delivery substrate (CLOACI-I-0115 / T-0628). Backstop sweeper signals.
@@ -949,6 +947,14 @@ pub async fn run(
          seconds because the agent still held the packet: a finished result \
          it could not deliver yet, for example while the database was away \
          (CLOACINA-T-1251). The wait goes on for up to 15 minutes."
+    );
+    metrics::describe_counter!(
+        "cloacina_fleet_graph_late_report_waits_total",
+        "Graph firing result waits that went on past the firing's time limit \
+         plus 30 seconds because the agent still held the packet: a finished \
+         firing it could not report yet, for example while the database was \
+         away (CLOACINA-T-1258). The wait goes on for up to 15 minutes, and \
+         the reactor waits for its firing meanwhile."
     );
     metrics::describe_counter!(
         "cloacina_fleet_undecodable_packets_total",
@@ -1191,10 +1197,15 @@ pub async fn run(
     // fails closed with a clear error.
     // CLOACINA-T-1080: the admin pool finds the global tables in
     // `cloacina_global` first, then `public`.
-    let admin_database =
-        cloacina::Database::new(&database_url, "cloacina", runner_config.db_pool_size())
-            .with_search_path_head(cloacina::database::GLOBAL_SCHEMA)
-            .context("admin pool search path")?;
+    // CLOACINA-T-1206: an unknown database URL is an error, not a panic.
+    let admin_database = cloacina::Database::try_new_with_schema(
+        &database_url,
+        "cloacina",
+        runner_config.db_pool_size(),
+        None,
+    )
+    .and_then(|db| db.with_search_path_head(cloacina::database::GLOBAL_SCHEMA))
+    .context("admin pool")?;
     // CLOACINA-T-1035: on a fresh install Postgres can come up after the
     // server. Wait for a connection, with backoff, before the migrations.
     // The HTTP listener binds later, so nothing answers `/ready` meanwhile.
@@ -1264,11 +1275,15 @@ pub async fn run(
     // user, with `SET ROLE "public$server"` at each checkout. The global
     // runner runs on it; the admin pool stays for the global tables.
     // Its size is the global runner's pool size, as before the split.
-    let public_database =
-        cloacina::Database::new(&database_url, "cloacina", runner_config.db_pool_size())
-            .with_search_path_head("public")
-            .and_then(|db| db.with_session_role(&cloacina::database::server_role_name("public")))
-            .context("public pool")?;
+    let public_database = cloacina::Database::try_new_with_schema(
+        &database_url,
+        "cloacina",
+        runner_config.db_pool_size(),
+        None,
+    )
+    .and_then(|db| db.with_search_path_head("public"))
+    .and_then(|db| db.with_session_role(&cloacina::database::server_role_name("public")))
+    .context("public pool")?;
     let public_secret_resolver = secrets::runner_secret_resolver("public", &public_database);
     let runner = DefaultRunner::with_database_secrets(
         public_database.clone(),
@@ -3475,6 +3490,8 @@ mod tests {
     /// The one-time key pool is shared by the server replicas
     /// (CLOACINA-T-1172).
     mod fleet_key_pool;
+    /// A body the server cannot read gets the envelope (CLOACINA-T-1240).
+    mod json_body_routes;
     /// The package delete in each build state (CLOACINA-T-1122).
     mod package_delete;
     /// Who set a priority, and the limit that holds it (CLOACINA-T-1123).
@@ -3501,6 +3518,9 @@ mod tests {
 
     /// Two tenants never share a Kubernetes namespace (CLOACINA-T-1070).
     mod tenant_namespace;
+
+    /// The event clean-up of one tenant leaves the others (CLOACINA-T-1223).
+    mod tenant_event_cleanup;
 
     /// A graph firing with no agent fails; it does not run in the server
     /// (CLOACINA-T-1076).
@@ -4243,7 +4263,7 @@ mod tests {
         let posted = crate::routes::agent::report_result(
             axum::extract::State(replica_b.clone()),
             axum::Extension(auth.clone()),
-            axum::Json(report.clone()),
+            crate::routes::json_body::ApiJson(report.clone()),
         )
         .await;
         assert!(
@@ -4278,7 +4298,7 @@ mod tests {
         let again = crate::routes::agent::report_result(
             axum::extract::State(replica_b.clone()),
             axum::Extension(auth),
-            axum::Json(report),
+            crate::routes::json_body::ApiJson(report),
         )
         .await;
         assert!(again.is_ok());
@@ -5344,13 +5364,6 @@ mod tests {
             )
             .set(1.5);
         }
-        metrics::counter!(
-            "cloacina_reactor_deduped_events_total",
-            "graph" => "test_graph",
-            "reactor" => "test_reactor",
-            "source" => "src_a",
-        )
-        .increment(1);
 
         let app = build_router(state);
         let response = app
@@ -5389,11 +5402,6 @@ mod tests {
             "Missing cache_age gauge in /metrics output:\n{}",
             text
         );
-        assert!(
-            text.contains("cloacina_reactor_deduped_events_total"),
-            "Missing deduped_events counter in /metrics output:\n{}",
-            text
-        );
     }
 
     #[tokio::test]
@@ -5418,7 +5426,7 @@ mod tests {
         }
         for reason in [
             "ticket_expired",
-            "invalid_signature",
+            "invalid_key",
             "tenant_mismatch",
             "not_authorized",
         ] {
@@ -5466,7 +5474,7 @@ mod tests {
         }
         for reason in [
             "ticket_expired",
-            "invalid_signature",
+            "invalid_key",
             "tenant_mismatch",
             "not_authorized",
         ] {
@@ -5717,7 +5725,7 @@ mod tests {
 
         // Exercise every I-0099 metric at least once across the full label
         // domain so /metrics reflects realistic cardinality.
-        for outcome in ["claimed", "contended", "empty"] {
+        for outcome in ["claimed", "contended", "error", "empty"] {
             metrics::counter!(
                 "cloacina_scheduler_claim_attempts_total",
                 "outcome" => outcome,
@@ -5796,13 +5804,6 @@ mod tests {
             "source" => "src_a",
         )
         .set(1.0);
-        metrics::counter!(
-            "cloacina_reactor_deduped_events_total",
-            "graph" => "g0",
-            "reactor" => "r0",
-            "source" => "src_a",
-        )
-        .increment(1);
 
         for endpoint in ["accumulator", "reactor"] {
             metrics::gauge!(
@@ -5821,7 +5822,7 @@ mod tests {
         }
         for reason in [
             "ticket_expired",
-            "invalid_signature",
+            "invalid_key",
             "tenant_mismatch",
             "not_authorized",
         ] {
@@ -5901,7 +5902,7 @@ mod tests {
 
         // Documented ceilings — per-metric distinct label-set count.
         // Derived from the bounded enum products in I-0099:
-        //   scheduler_claim_attempts_total = 3 outcomes
+        //   scheduler_claim_attempts_total = 4 outcomes
         //   scheduler_heartbeat_writes_total = 1
         //   scheduler_stale_claims_swept_total = 1
         //   supervisor_restarts_total ≤ 3 reasons × small graph/component fan-out
@@ -5965,7 +5966,6 @@ mod tests {
             "cloacina_reactor_fires_total",
             "cloacina_reactor_fire_duration_seconds",
             "cloacina_reactor_cache_age_seconds",
-            "cloacina_reactor_deduped_events_total",
             "cloacina_ws_connections_active",
             "cloacina_ws_messages_total",
             "cloacina_ws_auth_failures_total",
@@ -7903,12 +7903,12 @@ mod tests {
 
     #[tokio::test]
     #[serial]
-    async fn test_create_tenant_missing_fields_returns_422() {
+    async fn test_create_tenant_missing_fields_returns_400() {
         let state = test_state().await;
         let token = create_test_api_key(&state).await;
         let app = build_router(state);
 
-        // Missing required schema_name and username
+        // Missing required name: 400 in the envelope (CLOACINA-T-1240).
         let req = axum::http::Request::builder()
             .method("POST")
             .uri("/v1/tenants")
@@ -7916,8 +7916,9 @@ mod tests {
             .header("Content-Type", "application/json")
             .body(Body::from(r#"{}"#))
             .unwrap();
-        let (status, _) = send_request(app, req).await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let (status, body) = send_request(app, req).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], "invalid_request");
     }
 
     // ── Workflows ────────────────────────────────────────────────────

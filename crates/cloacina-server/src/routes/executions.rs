@@ -39,6 +39,7 @@ use crate::AppState;
 use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
+use crate::routes::json_body::ApiJson;
 
 /// POST /tenants/:tenant_id/workflows/:name/execute — execute a workflow.
 ///
@@ -73,7 +74,7 @@ pub async fn execute_workflow(
     Extension(auth): Extension<AuthenticatedKey>,
     Extension(grant): Extension<crate::routes::authz::Grant>,
     Path((tenant_id, name)): Path<(String, String)>,
-    Json(body): Json<ExecuteRequest>,
+    ApiJson(body): ApiJson<ExecuteRequest>,
 ) -> impl IntoResponse {
     let mut context = Context::new();
 

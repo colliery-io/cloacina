@@ -216,6 +216,12 @@ def credential_faults(tenant, report):
                         ("parent_memory", "the parent's memory")):
         if agent.get(field) == "opened":
             faults.append(f"{tenant}: the task opened {what}")
+    # CLOACINA-T-1256: a key given with --api-key is in the agent's command
+    # line, which any process can read.
+    for field, what in (("pid1_cmdline", "/proc/1/cmdline"),
+                        ("parent_cmdline", "the parent's cmdline")):
+        if agent.get(field) == "key flag":
+            faults.append(f"{tenant}: {what} holds the agent's key flag (--api-key)")
     if agent.get("token") == "readable":
         faults.append(f"{tenant}: the pod's service account token is readable")
     return faults
@@ -343,7 +349,7 @@ def register(registry):
                    tolerates=("postgres_away", "restart_server", "kill_agent"),
                    about="the probe task can read neither its agent pod's service account token "
                          "nor the agent's API key: not in its environment, not in /proc, not in "
-                         "the agent's memory")
+                         "the agent's memory, not in the agent's command line")
     def agent_credentials(snapshot):
         reports, missing = probe_reports(snapshot, _shared.clock(snapshot))
         faults = [fault for tenant, report in sorted(reports.items())

@@ -36,7 +36,7 @@ pub async fn run(globals: &GlobalOpts, id: &str, force: bool) -> Result<(), CliE
         }
     }
 
-    let config = CloacinaConfig::load(&globals.home.join("config.toml"));
+    let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
     let ctx = ClientContext::resolve(globals, &config).map_err(CliError::Other)?;
     let client = CliClient::new(ctx)?;
     let tenant = client.ctx().tenant_segment().to_string();

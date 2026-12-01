@@ -44,11 +44,11 @@
         },
         {
           "default": null,
-          "env": "CLOACINA_API_KEY",
+          "env": null,
           "global": false,
-          "help": "API key used for both REST and the WS ticket mint. Give it here, in `CLOACINA_API_KEY`, or in a file with `--api-key-file`. The agent takes the variable out of its environment at start",
-          "hidden": false,
-          "id": "api_key",
+          "help": "Refused (CLOACINA-T-1256). A key on the command line is in `/proc/<pid>/cmdline`, which every process of the host can read, a task of the agent too. The flag stays only to name the replacement: `CLOACINA_API_KEY`, or `--api-key-file`",
+          "hidden": true,
+          "id": "api_key_flag",
           "long": "api-key",
           "multiple": false,
           "positional": false,
@@ -58,14 +58,14 @@
           "takes_value": true,
           "value_delimiter": null,
           "value_names": [
-            "API_KEY"
+            "REFUSED"
           ]
         },
         {
           "default": null,
           "env": "CLOACINA_API_KEY_FILE",
           "global": false,
-          "help": "File that holds the API key (surrounding whitespace is ignored). Use it in place of `--api-key` / `CLOACINA_API_KEY`, not with them",
+          "help": "File that holds the API key (surrounding whitespace is ignored). Use it in place of `CLOACINA_API_KEY`, not with it",
           "hidden": false,
           "id": "api_key_file",
           "long": "api-key-file",

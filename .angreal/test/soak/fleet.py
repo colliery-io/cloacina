@@ -224,11 +224,13 @@ def fleet():
         with urllib.request.urlopen(key_req, timeout=10) as resp:
             agent_key = json.loads(resp.read())["key"]
         for i in range(AGENTS):
+            # The agent refuses a key on its command line (CLOACINA-T-1256).
             p = subprocess.Popen(
                 ["target/debug/cloacina-agent", "--server", server_url,
-                 "--api-key", agent_key, "--max-concurrency", str(CONCURRENCY)],
+                 "--max-concurrency", str(CONCURRENCY)],
                 cwd=REPO_ROOT, stdout=open(home / f"agent-{i}.log", "w"),  # noqa: SIM115 - stays open for the subprocess
                 stderr=subprocess.STDOUT,
+                env={**os.environ, "CLOACINA_API_KEY": agent_key},
             )
             agent_procs.append(p)
         time.sleep(4.0)

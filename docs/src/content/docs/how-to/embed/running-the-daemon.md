@@ -37,7 +37,7 @@ This guide shows how to start and configure the Cloacina daemon. The daemon is a
 
 To remove a workflow, delete its `.cloacina` file from the watched directory. The daemon unloads it at the next reconciliation.
 
-`cloacinactl daemon stop`, `daemon status` and `daemon health` control a running daemon. The [CLI reference](../../../reference/cli/#daemon-start) gives the commands and the flags. `--poll-interval` (default 500 ms) sets the periodic reconciliation and the cron poll interval of the runner.
+`cloacinactl daemon stop`, `daemon status` and `daemon health` control a running daemon. The [CLI reference](../../../reference/cli/#daemon-start) gives the commands and the flags. `--poll-interval` sets the periodic reconciliation and the cron poll interval of the runner. It wins over `daemon.poll_interval_ms`; with neither, the interval is 500 ms.
 
 ## Configure with config.toml
 
@@ -45,21 +45,24 @@ At startup, the daemon reads `config.toml` in its home directory. Edit the file,
 
 ```toml
 [daemon]
+poll_interval_ms = 500           # reconciliation and cron poll interval (--poll-interval wins)
+log_level = "info"               # or a RUST_LOG filter (--verbose and RUST_LOG win)
 shutdown_timeout_s = 30          # graceful shutdown timeout, in seconds
 watcher_debounce_ms = 500        # filesystem watcher debounce, in milliseconds
 trigger_poll_interval_ms = 1000  # trigger scheduler base poll interval
 # cron_max_catchup = 10          # omit to use the runner default of 100
 cron_recovery_interval_s = 300   # cron recovery check interval, in seconds
+cron_lost_threshold_min = 10     # minutes after which cron recovery treats a started execution as lost
 
 [watch]
 directories = ["/opt/cloacina/workflows", "~/my-project/packages"]
 ```
 
-The `[daemon]` table also accepts `poll_interval_ms`, `log_level` and `cron_lost_threshold_min`, but the daemon does not use them. To set the reconciliation interval, use `--poll-interval`. To set the log level, use `RUST_LOG` or `--verbose`. The daemon replaces a `~/` at the start of a watch path with the home directory of the user.
+The daemon reads these keys at startup; `SIGHUP` reloads only the watch directories. The daemon replaces a `~/` at the start of a watch path with the home directory of the user.
 
 ## Logs
 
-The daemon writes lines for people to stderr, and JSON lines to `~/.cloacina/logs/cloacina.YYYY-MM-DD.log`. `RUST_LOG` sets the level (default `info`). `--verbose` sets `debug` and ignores `RUST_LOG`. The fields of a line are in [Observe Execution State](../../service/observe-execution-state/#structured-logs).
+The daemon writes lines for people to stderr, and JSON lines to `~/.cloacina/logs/cloacina.YYYY-MM-DD.log`. `RUST_LOG` sets the level; without it, `daemon.log_level` does (default `info`). `--verbose` sets `debug` and ignores both. The fields of a line are in [Observe Execution State](../../service/observe-execution-state/#structured-logs).
 
 ## Signals
 

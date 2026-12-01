@@ -1,0 +1,8 @@
+[project]
+name = "helm-e2e-deps-py"
+version = "0.1.0"
+requires-python = ">=3.11"
+# python-dateutil depends on tzdata: the lock pins both.
+dependencies = [
+    "python-dateutil>=2.9",
+]

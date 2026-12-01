@@ -72,9 +72,36 @@ let mut registry_dal = dal.workflow_registry(storage);
 let package_id = registry_dal.register_workflow_package(build_package().await?).await?;
 ```
 
-If the registry has the same package name and version, the call returns `RegistryError::PackageExists`.
+If the registry has the same package name and version, the call returns `RegistryError::PackageExists`. The package has the build status `pending`.
 
-Wait until the compiler sets the build status of the package to `success`.
+## Step 3b: Compile the package
+
+The registry lists a package, and the reconciler loads it, only after its build
+succeeds. On a server, `cloacina-compiler` builds each pending package. The
+`cloacina-compiler` binary of a release supports only PostgreSQL. With SQLite,
+the example builds the library itself and records the build on the registry:
+
+```rust
+println!("🔨 Compiling the package (cargo build)...");
+let library = compile_package()?;
+registry_dal
+    .claim_next_build()
+    .await?
+    .ok_or("no pending build to claim")?;
+registry_dal.mark_build_success(package_id, library).await?;
+```
+
+`compile_package` is a helper function in the example. It runs
+`cargo build --lib` on `simple-packaged` and returns the bytes of the library.
+`simple-packaged` names its cloacina dependencies by crates.io version. The
+helper patches them to the crates of the repository with
+`--config patch.crates-io.<crate>.path=...`, as the `--dev-workspace` option of
+the compiler does. `mark_build_success` opens the library, reads its workflow
+metadata, and sets the build status to `success`.
+
+The package then has the build status `success`. To build packages with the
+compiler service on PostgreSQL, see
+[Use cloacina-compiler Locally](../../../how-to/service/use-cloacina-compiler-locally/).
 
 ## Step 4: Make a runner with the registry reconciler
 

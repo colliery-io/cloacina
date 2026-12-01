@@ -876,13 +876,17 @@ impl DefaultRunnerBuilder {
             }
         }
 
-        // Create the database with schema support
-        let database = Database::new_with_schema(
+        // Create the database with schema support. An unknown URL is an
+        // error, not a panic (CLOACINA-T-1206).
+        let database = Database::try_new_with_schema(
             &database_url,
             "cloacina",
             self.config.db_pool_size(),
             self.schema.as_deref(),
-        );
+        )
+        .map_err(|e| WorkflowExecutionError::Configuration {
+            message: e.to_string(),
+        })?;
 
         // Set up schema if specified (PostgreSQL only)
         #[cfg(feature = "postgres")]
@@ -1004,6 +1008,31 @@ impl DefaultRunnerBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CLOACINA-T-1206: a runner with an unknown database URL is an error,
+    /// by the builder and by `with_config`.
+    #[tokio::test]
+    async fn a_runner_with_an_unknown_url_is_an_error() {
+        let built = DefaultRunner::builder()
+            .database_url("mysql://x")
+            .build()
+            .await;
+        assert!(
+            matches!(built, Err(WorkflowExecutionError::Configuration { .. })),
+            "{:?}",
+            built.err()
+        );
+        let with_config =
+            DefaultRunner::with_config("mysql://x", DefaultRunnerConfig::default()).await;
+        assert!(
+            matches!(
+                with_config,
+                Err(WorkflowExecutionError::Configuration { .. })
+            ),
+            "{:?}",
+            with_config.err()
+        );
+    }
 
     #[test]
     fn test_default_runner_config() {

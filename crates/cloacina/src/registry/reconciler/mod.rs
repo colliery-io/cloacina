@@ -297,6 +297,33 @@ pub trait CronWorkflowRegistrar: Send + Sync {
     }
 }
 
+/// What the reconciler uses to write the reactor subscriptions a workflow
+/// declares (CLOACINA-T-1224): `#[workflow(triggers = [reactor("name", when =
+/// "...")])]`.
+/// `DefaultRunner` wires an implementation on its database
+/// ([`crate::runner::DalReactorSubscriptionRegistrar`]). Without one, a
+/// declaration is logged and not written.
+#[async_trait::async_trait]
+pub trait ReactorSubscriptionRegistrar: Send + Sync {
+    /// Make the package rows of `workflow` in `tenant` exactly `declared`,
+    /// in one transaction. A condition that fails the check of `subscribe`
+    /// writes nothing and is the error.
+    async fn replace_package_subscriptions(
+        &self,
+        workflow: &str,
+        tenant: &str,
+        declared: &[cloacina_workflow_plugin::ReactorSubscriptionDecl],
+    ) -> Result<(), String>;
+
+    /// Remove the package rows of `workflow` in `tenant`. Rows made through
+    /// the API stay.
+    async fn remove_package_subscriptions(
+        &self,
+        workflow: &str,
+        tenant: &str,
+    ) -> Result<(), String>;
+}
+
 /// Status information about the reconciler
 #[derive(Debug, Clone)]
 pub struct ReconcilerStatus {
@@ -364,6 +391,16 @@ pub struct RegistryReconciler {
     /// where packaged cron triggers never fired under cloacina-server.
     pub(super) cron_registrar: Option<Arc<dyn CronWorkflowRegistrar>>,
 
+    /// CLOACINA-T-1224: writes the reactor subscriptions a workflow declares.
+    /// `None`: a declaration is logged and not written.
+    pub(super) subscription_registrar: Option<Arc<dyn ReactorSubscriptionRegistrar>>,
+
+    /// CLOACINA-T-1224: workflows of packages unloaded in this pass. At the
+    /// end of the pass, the package subscription rows of each one that no
+    /// loaded package holds are removed; an upgrade (unload of one version,
+    /// load of the next in the same pass) keeps its rows and their watermark.
+    pub(super) unloaded_subscription_workflows: tokio::sync::Mutex<Vec<String>>,
+
     /// CLOACINA-T-1027: the check of a package's task placements (agent pool,
     /// CPU and memory requests) at load. `None` loads every package. Taken
     /// from the process-wide registration
@@ -421,6 +458,8 @@ impl RegistryReconciler {
             interval,
             graph_scheduler: Arc::new(tokio::sync::RwLock::new(None)),
             cron_registrar: None,
+            subscription_registrar: None,
+            unloaded_subscription_workflows: tokio::sync::Mutex::new(Vec::new()),
             placement_check: crate::registry::task_placement_check(),
             poll_dispatcher: crate::trigger::empty_poll_dispatcher_slot(),
             loaded_signatures: tokio::sync::RwLock::new(HashMap::new()),
@@ -501,6 +540,22 @@ impl RegistryReconciler {
     /// resources).
     pub fn set_cron_registrar(&mut self, registrar: Arc<dyn CronWorkflowRegistrar>) {
         self.cron_registrar = Some(registrar);
+    }
+
+    /// Attach the writer of the reactor subscriptions workflows declare
+    /// (CLOACINA-T-1224). Builder-style.
+    pub fn with_subscription_registrar(
+        mut self,
+        registrar: Arc<dyn ReactorSubscriptionRegistrar>,
+    ) -> Self {
+        self.subscription_registrar = Some(registrar);
+        self
+    }
+
+    /// Attach the writer of the reactor subscriptions workflows declare
+    /// (CLOACINA-T-1224), after construction.
+    pub fn set_subscription_registrar(&mut self, registrar: Arc<dyn ReactorSubscriptionRegistrar>) {
+        self.subscription_registrar = Some(registrar);
     }
 
     /// Start the background reconciliation loop
@@ -760,6 +815,10 @@ impl RegistryReconciler {
             }
         }
 
+        // CLOACINA-T-1224: after the loads, so a workflow that a new version
+        // loaded in this pass keeps its subscription rows.
+        self.remove_subscriptions_of_unloaded_workflows().await;
+
         // Update total packages tracked
         let loaded_packages = self.loaded_packages.read().await;
         result.total_packages_tracked = loaded_packages.len();
@@ -768,6 +827,56 @@ impl RegistryReconciler {
         result.reconciliation_duration = start_time.elapsed();
 
         Ok(result)
+    }
+
+    /// Remove the package subscription rows of each workflow an unload
+    /// marked that no loaded package holds now (CLOACINA-T-1224). A failure
+    /// keeps the workflow marked, so the next pass tries again.
+    pub(super) async fn remove_subscriptions_of_unloaded_workflows(&self) {
+        let pending: Vec<String> =
+            std::mem::take(&mut *self.unloaded_subscription_workflows.lock().await);
+        if pending.is_empty() {
+            return;
+        }
+        let Some(registrar) = self.subscription_registrar.as_ref() else {
+            return;
+        };
+        let held: HashSet<String> = self
+            .loaded_packages
+            .read()
+            .await
+            .values()
+            .filter_map(|state| state.workflow_name.clone())
+            .collect();
+        let mut keep: Vec<String> = Vec::new();
+        for workflow in pending {
+            if held.contains(&workflow) || keep.contains(&workflow) {
+                continue;
+            }
+            match registrar
+                .remove_package_subscriptions(&workflow, &self.config.default_tenant_id)
+                .await
+            {
+                Ok(()) => debug!(
+                    "Removed the package reactor subscriptions of unloaded workflow '{}'",
+                    workflow
+                ),
+                Err(e) => {
+                    warn!(
+                        "Could not remove the reactor subscriptions of unloaded workflow '{}': {}; \
+                         tried again at the next pass",
+                        workflow, e
+                    );
+                    keep.push(workflow);
+                }
+            }
+        }
+        if !keep.is_empty() {
+            self.unloaded_subscription_workflows
+                .lock()
+                .await
+                .extend(keep);
+        }
     }
 
     /// Check the loaded packages again when a trusted key was revoked

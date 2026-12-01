@@ -46,6 +46,7 @@ use cloacina::dal::unified::FleetAgentRegistration;
 use crate::AppState;
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
+use crate::routes::json_body::ApiJson;
 
 /// CLOACI-T-0861 / D-5 — target size of an agent's server-side one-time key pool.
 /// The heartbeat response asks the agent to top up toward this whenever
@@ -161,7 +162,7 @@ async fn require_agent_owner(
 pub async fn register_agent(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
-    Json(req): Json<AgentRegisterRequest>,
+    ApiJson(req): ApiJson<AgentRegisterRequest>,
 ) -> Result<Json<AgentRegisterResponse>, ApiError> {
     require_protocol_version(req.protocol_version)?;
     if let Err(refused) = require_agent_release(req.agent_version.as_deref()) {
@@ -348,7 +349,7 @@ fn retire_reason_label(reason: &str) -> &'static str {
 pub async fn heartbeat_agent(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
-    Json(req): Json<AgentHeartbeatRequest>,
+    ApiJson(req): ApiJson<AgentHeartbeatRequest>,
 ) -> Result<Json<AgentHeartbeatResponse>, ApiError> {
     require_protocol_version(req.protocol_version)?;
     require_agent_owner(&state, &auth, &req.agent_id).await?;
@@ -443,7 +444,7 @@ pub async fn heartbeat_agent(
 pub async fn replenish_keys(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
-    Json(req): Json<AgentKeyReplenishRequest>,
+    ApiJson(req): ApiJson<AgentKeyReplenishRequest>,
 ) -> Result<Json<AgentKeyReplenishResponse>, ApiError> {
     require_protocol_version(req.protocol_version)?;
     // CLOACI-T-0916: registration is checked against the DB-backed roster (any
@@ -506,7 +507,7 @@ pub async fn replenish_keys(
 pub async fn report_result(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
-    Json(mut req): Json<AgentResultRequest>,
+    ApiJson(mut req): ApiJson<AgentResultRequest>,
 ) -> Result<Json<AgentResultResponse>, ApiError> {
     require_protocol_version(req.protocol_version)?;
     // CLOACINA-T-1091: the output is held to the server's cap here, before
@@ -618,7 +619,7 @@ pub async fn report_result(
 pub async fn report_undecodable(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
-    Json(req): Json<AgentUndecodableRequest>,
+    ApiJson(req): ApiJson<AgentUndecodableRequest>,
 ) -> Result<Json<AgentUndecodableResponse>, ApiError> {
     use crate::fleet_coordinator::Undecodable;
 

@@ -72,7 +72,7 @@ a `reason` label. The `reason` is not in the response body.
 | Response | `reason` label | Cause |
 |---|---|---|
 | `401 unauthorized` | `not_authorized` | No Bearer header and no `?token=` |
-| `401 unauthorized` (or `401 key_expired`) | `invalid_signature` | The Bearer API key is not known, is revoked or has expired |
+| `401 unauthorized` (or `401 key_expired`) | `invalid_key` | The Bearer API key is not known, is revoked or has expired |
 | `401 unauthorized` | `ticket_expired` | The ticket is used, expired or not known |
 | `403 insufficient_permissions` | `not_authorized` | The role of the key does not hold the permission of the route |
 | `403 endpoint_access_denied` | `tenant_mismatch` | The policy of the accumulator or the reactor does not allow the key |

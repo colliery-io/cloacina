@@ -459,10 +459,12 @@ services:
       # serves the public realm. The public key is seeded via
       # CLOACINA_DEMO_TENANT_KEYS with the role `agent`
       # (public:clk_demo_public_agent_key_0004:agent).
-      - "--api-key"
-      - *public_agent_key
       - "--max-concurrency"
       - "16"
+    # The key goes in the environment: the agent refuses it on its command
+    # line, which a task can read (CLOACINA-T-1256).
+    environment:
+      CLOACINA_API_KEY: *public_agent_key
     depends_on:
       server:
         condition: service_started
@@ -488,10 +490,10 @@ services:
     command:
       - "--server"
       - "http://server:8080"
-      - "--api-key"
-      - *acme_agent_key
       - "--max-concurrency"
       - "8"
+    environment:
+      CLOACINA_API_KEY: *acme_agent_key
     depends_on:
       server:
         condition: service_started
@@ -516,10 +518,10 @@ services:
     command:
       - "--server"
       - "http://server:8080"
-      - "--api-key"
-      - *public_agent_key
       - "--max-concurrency"
       - "32"
+    environment:
+      CLOACINA_API_KEY: *public_agent_key
     depends_on:
       server:
         condition: service_started

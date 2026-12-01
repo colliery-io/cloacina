@@ -4555,6 +4555,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
@@ -4618,6 +4627,15 @@ export interface operations {
             };
             /** @description The agent is not registered; register again. Codes: `agent_not_registered`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4835,6 +4853,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
@@ -4898,6 +4925,15 @@ export interface operations {
             };
             /** @description The agent is not registered; register again. Codes: `agent_not_registered`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5027,6 +5063,15 @@ export interface operations {
             };
             /** @description The agent is not registered, or no delivery row with this ID is addressed to this agent. Codes: `agent_not_registered`, `delivery_row_not_found`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5341,6 +5386,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
@@ -5451,8 +5505,26 @@ export interface operations {
                     "application/json": components["schemas"]["LocalLoginResponse"];
                 };
             };
+            /** @description The body is not JSON of the route: bad JSON, a value of the wrong type, a missing field or no JSON content type. Codes: `invalid_request`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Invalid username or password. Codes: `unauthorized`. */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5877,6 +5949,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
@@ -6154,6 +6235,15 @@ export interface operations {
             };
             /** @description Reactor not found. Codes: `reactor_not_found`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6501,6 +6591,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
@@ -6673,6 +6772,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
@@ -6810,6 +6918,15 @@ export interface operations {
             };
             /** @description Account not found in this tenant. Codes: `account_not_found`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7558,6 +7675,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
@@ -7702,6 +7828,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
@@ -7788,6 +7923,15 @@ export interface operations {
                     "application/json": components["schemas"]["TenantAgentLimitInfo"];
                 };
             };
+            /** @description The body is not JSON of the route: bad JSON, a value of the wrong type, a missing field or no JSON content type. Codes: `invalid_request`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
@@ -7799,6 +7943,15 @@ export interface operations {
             };
             /** @description The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8032,6 +8185,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
@@ -8195,6 +8357,15 @@ export interface operations {
                     "application/json": components["schemas"]["SecretMetadataResponse"];
                 };
             };
+            /** @description The body is not JSON of the route: bad JSON, a value of the wrong type, a missing field or no JSON content type. Codes: `invalid_request`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
@@ -8215,6 +8386,15 @@ export interface operations {
             };
             /** @description A secret of that name already exists. Codes: `secret_exists`. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8339,6 +8519,15 @@ export interface operations {
                     "application/json": components["schemas"]["SecretMetadataResponse"];
                 };
             };
+            /** @description The body is not JSON of the route: bad JSON, a value of the wrong type, a missing field or no JSON content type. Codes: `invalid_request`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
@@ -8359,6 +8548,15 @@ export interface operations {
             };
             /** @description Secret not found in this tenant. Codes: `secret_not_found`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8635,6 +8833,15 @@ export interface operations {
             };
             /** @description The trigger drives no workflow: no `on = ..` schedule and no subscriber. Codes: `trigger_not_found`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8931,6 +9138,15 @@ export interface operations {
             };
             /** @description The tenant already has this key, live or revoked. Codes: `trusted_key_exists`. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9321,6 +9537,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
@@ -9550,6 +9775,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
@@ -9626,6 +9860,15 @@ export interface operations {
             };
             /** @description The workflow or its schedule is paused. Codes: `workflow_paused`. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9764,6 +10007,15 @@ export interface operations {
             };
             /** @description Instance name already exists for this workflow. Codes: `instance_exists`. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };

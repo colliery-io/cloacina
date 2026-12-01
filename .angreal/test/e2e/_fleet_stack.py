@@ -175,12 +175,13 @@ class FleetStack:
         log_name = f"agent-{self._agents}.log"
         agent_env = os.environ.copy()
         agent_env.update(env or {})
+        # The agent refuses a key on its command line (CLOACINA-T-1256).
+        agent_env["CLOACINA_API_KEY"] = self.mint_agent_key(tenant)
         proc = self._spawn(
             log_name,
             [
                 "target/debug/cloacina-agent",
                 "--server", self.server_url,
-                "--api-key", self.mint_agent_key(tenant),
                 "--max-concurrency", str(max_concurrency),
                 *(["--pool", pool] if pool else []),
                 *(["--cpu", cpu] if cpu else []),

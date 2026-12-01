@@ -43,6 +43,12 @@
 //! the packet's time limit. When the result wait ends with no report the
 //! server sends a cancel that names the firing id, and the agent kills that
 //! worker (an inline firing is not stopped).
+//!
+//! CLOACINA-T-1258: after the cancel, the server waits on while the agent
+//! still holds the packet, as for a task (CLOACINA-T-1251): a firing the
+//! agent finished while the server or its database was away is reported
+//! late, and that report is the firing's result. The reactor waits for its
+//! firing meanwhile, up to 15 minutes more.
 
 use std::sync::Arc;
 
@@ -52,8 +58,8 @@ use cloacina::computation_graph::packaging_bridge::input_cache_to_ffi_cache;
 use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
 use cloacina::database::universal_types::UniversalUuid;
 use cloacina::fleet::{
-    AGENT_PROTOCOL_VERSION, AGENT_RECIPIENT_PREFIX, AgentOutcome, ArtifactRef, GRAPH_PACKET_KIND,
-    GraphWorkPacket,
+    AGENT_PROTOCOL_VERSION, AGENT_RECIPIENT_PREFIX, AgentOutcome, AgentResultRequest, ArtifactRef,
+    GRAPH_PACKET_KIND, GraphWorkPacket,
 };
 use cloacina::models::delivery_outbox::NewDeliveryOutbox;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
@@ -62,7 +68,9 @@ use tracing::{debug, info, warn};
 use crate::agent_registry::{AgentRegistry, FleetLoad, TaskDemand, select_fleet_agent};
 use crate::fleet_coordinator::FleetCoordinator;
 
-use crate::fleet_executor::{FleetTaskTimeLimits, TaskTimeLimit, send_cancel};
+use crate::fleet_executor::{
+    FleetTaskTimeLimits, LateWaitOf, TaskTimeLimit, send_cancel, wait_on_held_packet,
+};
 
 /// Where an agent runs a graph firing (CLOACINA-T-1125):
 /// `--fleet-graph-firings` / `CLOACINA_FLEET_GRAPH_FIRINGS`.
@@ -373,14 +381,70 @@ impl FleetGraphExecutor {
             "fleet: graph firing enqueued + relay woken"
         );
 
-        // 6. Await the agent's result. A failure after dispatch is the
-        //    firing's result (the agent may have run, or still be running,
-        //    the graph).
-        //    The wait is the firing's time limit plus the grace of the task
-        //    path (CLOACINA-T-1039).
+        // 6. Await the agent's result.
+        self.await_report(
+            &fire.graph_name,
+            firing_id,
+            packet_row_id,
+            &agent_id,
+            fire.tenant_id.clone(),
+            rx,
+        )
+        .await
+    }
+
+    /// Wait for the report of one dispatched firing (step 6 of
+    /// [`try_dispatch`](Self::try_dispatch)). A failure after dispatch is
+    /// the firing's result (the agent may have run, or still be running, the
+    /// graph). The wait is the firing's time limit plus the grace of the
+    /// task path (CLOACINA-T-1039).
+    ///
+    /// CLOACINA-T-1258: as for a task (CLOACINA-T-1251), at the end of the
+    /// result wait the server sends the cancel, then waits on while the
+    /// agent still holds the packet: a firing it finished but could not
+    /// report (the server or its database was away). A report that comes
+    /// then passes the same check of tenant and agent and is the firing's
+    /// result. No report: the firing fails, as before.
+    async fn await_report(
+        &self,
+        graph_name: &str,
+        firing_id: UniversalUuid,
+        packet_row_id: i64,
+        agent_id: &str,
+        tenant_id: Option<String>,
+        mut rx: tokio::sync::oneshot::Receiver<AgentResultRequest>,
+    ) -> Result<GraphResult, String> {
         let result_wait = self.time_limit.result_wait();
-        match tokio::time::timeout(result_wait, rx).await {
-            Ok(Ok(result)) => match result.outcome {
+        let waited = match tokio::time::timeout(result_wait, &mut rx).await {
+            Ok(got) => Some(got),
+            Err(_elapsed) => {
+                // CLOACINA-T-1125: the server gives up on this firing. Ask the
+                // agent that has the packet to stop its worker; a firing's
+                // cancel names its firing id.
+                let firing = firing_id.0.to_string();
+                send_cancel(
+                    &self.outbox_dal,
+                    &self.delivery_wake,
+                    &firing,
+                    Some(packet_row_id),
+                    agent_id,
+                    tenant_id,
+                    &firing,
+                    "the server's wait for the graph firing's result ended",
+                )
+                .await;
+                wait_on_held_packet(
+                    &self.outbox_dal,
+                    firing_id,
+                    Some(packet_row_id),
+                    &mut rx,
+                    LateWaitOf::GraphFiring,
+                )
+                .await
+            }
+        };
+        match waited {
+            Some(Ok(result)) => match result.outcome {
                 AgentOutcome::Success { context } => {
                     // The agent reports terminal outputs as a JSON array under
                     // "outputs" (may be empty — the reactor only logs them).
@@ -395,7 +459,7 @@ impl FleetGraphExecutor {
                         .map(|v| Box::new(v) as Box<dyn std::any::Any + Send>)
                         .collect();
                     info!(
-                        graph = %fire.graph_name,
+                        graph = %graph_name,
                         agent_id = %result.agent_id,
                         duration_ms = result.duration_ms,
                         "fleet: graph firing completed on agent"
@@ -418,26 +482,13 @@ impl FleetGraphExecutor {
                     ))
                 }
             },
-            Ok(Err(_canceled)) => Ok(GraphResult::error(GraphError::NodeExecution(
+            Some(Err(_canceled)) => Ok(GraphResult::error(GraphError::NodeExecution(
                 "fleet graph rendezvous canceled before the agent reported".to_string(),
             ))),
-            Err(_elapsed) => {
+            None => {
+                // No report in the late window either. Drop the rendezvous,
+                // so a later report is an orphan.
                 self.coordinator.cancel(firing_id);
-                // CLOACINA-T-1125: the server gives up on this firing. Ask the
-                // agent that has the packet to stop its worker; a firing's
-                // cancel names its firing id.
-                let firing = firing_id.0.to_string();
-                send_cancel(
-                    &self.outbox_dal,
-                    &self.delivery_wake,
-                    &firing,
-                    Some(packet_row_id),
-                    &agent_id,
-                    fire.tenant_id.clone(),
-                    &firing,
-                    "the server's wait for the graph firing's result ended",
-                )
-                .await;
                 Ok(GraphResult::error(GraphError::NodeExecution(format!(
                     "fleet graph result wait exceeded {}s (agent {}); the firing \
                      is not run again",
@@ -569,5 +620,250 @@ mod tests {
             graph_time_limit(&limits).result_wait(),
             Duration::from_secs(900) + RESULT_WAIT_GRACE
         );
+    }
+
+    // ── CLOACINA-T-1258: the late report wait of a graph firing ──────────────
+    //
+    // The executor on SQLite in memory, with the wait of one dispatched
+    // firing. The test plays the agent: it marks the packet pushed, renews
+    // its lease as the heartbeat does, and sends the report to the
+    // coordinator, as the result route does.
+
+    #[cfg(feature = "sqlite")]
+    mod late_reports {
+        use super::*;
+        use cloacina::database::Database;
+        use cloacina::fleet::CANCEL_PACKET_KIND;
+        use cloacina::security::ownership::DispatchTarget;
+        use std::time::Instant;
+
+        const AGENT: &str = "agent-1";
+
+        struct Stack {
+            dal: cloacina::dal::DAL,
+            coordinator: Arc<FleetCoordinator>,
+            executor: Arc<FleetGraphExecutor>,
+            limits: FleetTaskTimeLimits,
+        }
+
+        /// A graph executor whose firings have a time limit of 1 s.
+        async fn stack() -> Stack {
+            let url = format!(
+                "file:fleet_graph_executor_test_{}?mode=memory&cache=shared",
+                uuid::Uuid::new_v4()
+            );
+            let db = Database::new(&url, "", 5);
+            db.run_migrations()
+                .await
+                .expect("migrations should succeed");
+            let dal = cloacina::dal::DAL::new(db.clone());
+            let registry =
+                WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone())
+                    .expect("registry");
+            let coordinator = Arc::new(FleetCoordinator::new());
+            let limits = FleetTaskTimeLimits::from_seconds(1, 60).unwrap();
+            let executor = Arc::new(
+                FleetGraphExecutor::new(
+                    dal.clone(),
+                    dal.clone(),
+                    Arc::new(AgentRegistry::new(db.clone(), Duration::from_secs(60))),
+                    coordinator.clone(),
+                    cloacina::delivery::WakeHandle::default(),
+                    registry,
+                )
+                .with_task_time_limits(limits),
+            );
+            Stack {
+                dal,
+                coordinator,
+                executor,
+                limits,
+            }
+        }
+
+        /// One firing dispatched to [`AGENT`] in tenant `public`, its packet
+        /// pushed to the agent. Returns the firing id, the outbox row of the
+        /// packet, and the wait of the executor.
+        async fn dispatched(
+            stack: &Stack,
+        ) -> (
+            UniversalUuid,
+            i64,
+            tokio::task::JoinHandle<Result<GraphResult, String>>,
+        ) {
+            let firing_id = UniversalUuid::new_v4();
+            let rx = stack.coordinator.register_dispatch(
+                firing_id,
+                DispatchTarget {
+                    tenant_id: Some("public".to_string()),
+                    agent_id: AGENT.to_string(),
+                    dispatch_id: None,
+                },
+            );
+            let row = stack
+                .dal
+                .delivery_outbox()
+                .enqueue(NewDeliveryOutbox {
+                    recipient: format!("{}{}", AGENT_RECIPIENT_PREFIX, AGENT),
+                    kind: GRAPH_PACKET_KIND.to_string(),
+                    tenant_id: Some("public".to_string()),
+                    payload: b"{}".to_vec(),
+                })
+                .await
+                .unwrap();
+            stack.coordinator.packet_enqueued(firing_id, row.id);
+            stack
+                .dal
+                .delivery_outbox()
+                .mark_delivered(row.id)
+                .await
+                .unwrap();
+            let executor = stack.executor.clone();
+            let packet_row_id = row.id;
+            let wait = tokio::spawn(async move {
+                executor
+                    .await_report(
+                        "pricing",
+                        firing_id,
+                        packet_row_id,
+                        AGENT,
+                        Some("public".to_string()),
+                        rx,
+                    )
+                    .await
+            });
+            (firing_id, row.id, wait)
+        }
+
+        fn report_of(
+            agent_id: &str,
+            firing_id: UniversalUuid,
+        ) -> crate::fleet_coordinator::CheckedReport {
+            crate::fleet_coordinator::CheckedReport {
+                agent_tenant: Some("public".to_string()),
+                report: AgentResultRequest {
+                    protocol_version: AGENT_PROTOCOL_VERSION,
+                    agent_id: agent_id.to_string(),
+                    task_execution_id: firing_id.0.to_string(),
+                    attempt: 1,
+                    dispatch_id: None,
+                    duration_ms: 500,
+                    outcome: AgentOutcome::Success {
+                        context: serde_json::json!({ "outputs": [42] }),
+                    },
+                    output: None,
+                },
+            }
+        }
+
+        /// The cancel rows the server has sent to [`AGENT`].
+        async fn cancels_sent(stack: &Stack) -> usize {
+            let recipient = format!("{}{}", AGENT_RECIPIENT_PREFIX, AGENT);
+            stack
+                .dal
+                .delivery_outbox()
+                .list_open_for_recipient(&recipient, 50)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|push| push.kind == CANCEL_PACKET_KIND)
+                .count()
+        }
+
+        /// CLOACINA-T-1258: the agent finished the firing, but the server
+        /// could not take its report until after the result wait (the
+        /// database was away). The agent still holds the packet: its
+        /// heartbeat renews the lease. The server sends the cancel at the end
+        /// of the result wait, waits on, refuses a report from another agent
+        /// (the fence of CLOACINA-T-1013 and T-1050), and takes the report of
+        /// its agent: the firing completes.
+        #[tokio::test]
+        async fn a_firing_report_late_past_the_result_wait_of_a_held_packet_completes_the_firing() {
+            let stack = stack().await;
+            let (firing_id, row_id, wait) = dispatched(&stack).await;
+
+            let recipient = format!("{}{}", AGENT_RECIPIENT_PREFIX, AGENT);
+            let late = stack.limits.limit_for(None).result_wait() + Duration::from_secs(4);
+            let until = Instant::now() + late;
+            while Instant::now() < until {
+                stack
+                    .dal
+                    .delivery_outbox()
+                    .renew_delivered(&recipient, &[row_id])
+                    .await
+                    .unwrap();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            assert!(!wait.is_finished(), "the server still waits for the report");
+            assert_eq!(
+                cancels_sent(&stack).await,
+                1,
+                "the cancel went at the end of the result wait"
+            );
+
+            // A report from another agent is refused in the late wait too.
+            assert!(
+                matches!(
+                    stack
+                        .coordinator
+                        .accept(&stack.dal, firing_id, report_of("agent-2", firing_id))
+                        .await,
+                    Ok(crate::fleet_coordinator::Accepted::Refused(_))
+                ),
+                "a report from an agent the packet is not addressed to is refused"
+            );
+            assert!(!wait.is_finished(), "the refused report ends nothing");
+
+            assert_eq!(
+                stack
+                    .coordinator
+                    .accept(&stack.dal, firing_id, report_of(AGENT, firing_id))
+                    .await,
+                Ok(crate::fleet_coordinator::Accepted::Local),
+                "the late report of the firing is taken"
+            );
+            match wait.await.unwrap() {
+                Ok(GraphResult::Completed { .. }) => {}
+                Ok(GraphResult::Error(e)) => panic!("the firing failed: {e}"),
+                Err(reason) => panic!("the firing was not dispatched: {reason}"),
+            }
+        }
+
+        /// CLOACINA-T-1258: a packet the agent acked with no report (a
+        /// firing it stopped) ends the wait at the time limit plus the grace,
+        /// as before; the firing fails.
+        #[tokio::test]
+        async fn a_firing_wait_ends_at_its_time_when_the_agent_acked_the_packet() {
+            let stack = stack().await;
+            let started = Instant::now();
+            let (_firing_id, row_id, wait) = dispatched(&stack).await;
+            stack
+                .dal
+                .delivery_outbox()
+                .mark_acked(row_id)
+                .await
+                .unwrap();
+
+            let result = wait.await.unwrap();
+            let waited = started.elapsed();
+            let result_wait = stack.limits.limit_for(None).result_wait();
+            assert!(waited >= result_wait, "waited {waited:?}");
+            assert!(
+                waited < result_wait + Duration::from_secs(15),
+                "an acked packet is not waited for: {waited:?}"
+            );
+            match result {
+                Ok(GraphResult::Error(e)) => {
+                    assert!(e.to_string().contains("result wait exceeded"), "{e}")
+                }
+                Ok(GraphResult::Completed { .. }) => panic!("the firing completed"),
+                Err(reason) => panic!("the firing was not dispatched: {reason}"),
+            }
+            assert_eq!(
+                cancels_sent(&stack).await,
+                0,
+                "an acked packet needs no cancel"
+            );
+        }
     }
 }

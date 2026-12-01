@@ -24,7 +24,7 @@ Commands: [`daemon`](#cloacinactl-daemon), [`server`](#cloacinactl-server), [`co
 | <a id="cloacinactl--profile"></a>`--profile <PROFILE>` | — | — | Named profile from `~/.cloacina/config.toml`.<br><br>Global. |
 | <a id="cloacinactl--server"></a>`--server <SERVER>` | — | — | Override the profile's server URL.<br><br>Global. |
 | <a id="cloacinactl--api-key"></a>`--api-key <API_KEY>` | — | — | Override the profile's API key (accepts `env:VAR` or `file:PATH`).<br><br>Global. |
-| <a id="cloacinactl--tenant"></a>`--tenant <TENANT>` | — | — | Tenant to target (required for admin keys on tenant-scoped commands).<br><br>Global. |
+| <a id="cloacinactl--tenant"></a>`--tenant <TENANT>` | — | — | Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile.<br><br>Global. |
 | <a id="cloacinactl--json"></a>`--json` | — | — | Shortcut for `-o json`.<br><br>Global. |
 | <a id="cloacinactl--output"></a>`--output <OUTPUT>`, `-o` | — | — | Output format (default table).<br><br>Values: `table`, `json`, `yaml`, `id`. Global. |
 | <a id="cloacinactl--no-color"></a>`--no-color` | — | — | Disable ANSI colors.<br><br>Global. |
@@ -42,7 +42,7 @@ Run the daemon in the foreground.
 | Flag | Environment variable | Default | Description |
 |------|----------------------|---------|-------------|
 | <a id="cloacinactl-daemon-start--watch-dir"></a>`--watch-dir <WATCH_DIRS>` | — | — | Directories to watch for .cloacina packages (repeatable). |
-| <a id="cloacinactl-daemon-start--poll-interval"></a>`--poll-interval <POLL_INTERVAL>` | — | `500` | Reconciler poll interval in milliseconds. |
+| <a id="cloacinactl-daemon-start--poll-interval"></a>`--poll-interval <POLL_INTERVAL>` | — | — | Poll interval in milliseconds: the periodic reconcile and the cron poll interval. Not given: `daemon.poll_interval_ms` of config.toml, 500 by default (CLOACINA-T-1204). |
 | <a id="cloacinactl-daemon-start--log-retention-days"></a>`--log-retention-days <LOG_RETENTION_DAYS>` | — | `14` | Number of daily-rotated log files to retain on disk. `0` disables pruning entirely (unbounded — explicit opt-out). Default 14 days. |
 
 ## cloacinactl daemon stop
@@ -482,7 +482,7 @@ Event trail for an execution.
 | Flag | Environment variable | Default | Description |
 |------|----------------------|---------|-------------|
 | <a id="cloacinactl-execution-events-id"></a>`<ID>` | — | — | Required. |
-| <a id="cloacinactl-execution-events--follow"></a>`--follow` | — | — | Follow live events (SSE) until Ctrl-C. |
+| <a id="cloacinactl-execution-events--follow"></a>`--follow` | — | — | Follow live events over a WebSocket until Ctrl-C. |
 | <a id="cloacinactl-execution-events--since"></a>`--since <SINCE>` | — | — | Only events since this duration ago (e.g. "5m"). |
 
 ## cloacinactl execution output
@@ -921,7 +921,7 @@ Commands: [`set`](#cloacinactl-config-profile-set), [`list`](#cloacinactl-config
 
 ## cloacinactl config profile set
 
-Upsert a profile by name.
+Upsert a profile by name. The global `--tenant` stores a tenant in the profile.
 
 | Flag | Environment variable | Default | Description |
 |------|----------------------|---------|-------------|
@@ -960,7 +960,7 @@ Commands: [`cleanup-events`](#cloacinactl-admin-cleanup-events).
 
 ## cloacinactl admin cleanup-events
 
-Clean up old execution events from the database.
+Clean up old execution events from the database. With `--tenant`, the events of that tenant's schema.
 
 | Flag | Environment variable | Default | Description |
 |------|----------------------|---------|-------------|

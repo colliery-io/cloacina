@@ -56,7 +56,7 @@ enum ExecutionVerb {
     /// Event trail for an execution.
     Events {
         id: String,
-        /// Follow live events (SSE) until Ctrl-C.
+        /// Follow live events over a WebSocket until Ctrl-C.
         #[arg(long)]
         follow: bool,
         /// Only events since this duration ago (e.g. "5m").
@@ -80,7 +80,7 @@ enum ExecutionVerb {
 
 impl ExecutionCmd {
     pub async fn run(self, globals: &GlobalOpts) -> Result<(), CliError> {
-        let config = CloacinaConfig::load(&globals.home.join("config.toml"));
+        let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
         let ctx = ClientContext::resolve(globals, &config).map_err(CliError::Other)?;
         let output = ctx.output;
         let client = CliClient::new(ctx)?;

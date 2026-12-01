@@ -38,6 +38,7 @@ use crate::AppState;
 use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
+use crate::routes::json_body::ApiJson;
 
 /// CLOACI-T-0812: compute the initial `desired_count` to auto-provision for a
 /// freshly created tenant. The operator-configured `initial_agents`
@@ -114,7 +115,7 @@ pub(crate) fn namespace_conflict(tenant: &str, existing: &[String]) -> Option<Ap
 pub async fn create_tenant(
     State(state): State<AppState>,
     Extension(_auth): Extension<AuthenticatedKey>,
-    Json(body): Json<CreateTenantRequest>,
+    ApiJson(body): ApiJson<CreateTenantRequest>,
 ) -> impl IntoResponse {
     let admin = DatabaseAdmin::new(state.database.clone());
 

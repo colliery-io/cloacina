@@ -564,6 +564,91 @@ ComputationGraphBuilder("g", reactor=NotAReactor, graph={"x": {}})
         });
     }
 
+    /// CLOACINA-T-1213: a `next` or `routes` target that is not a node of the
+    /// topology is refused with a `ValueError` that names it, at build.
+    #[test]
+    #[serial]
+    fn test_unknown_next_or_route_target_is_refused() {
+        Python::initialize();
+        Python::attach(|py| {
+            let (_rt, _scope) = install_runtime_and_reactor(py);
+            define_graph_and_get_executor(
+                py,
+                "bad_targets",
+                c_str!(
+                    r#"
+try:
+    ComputationGraphBuilder("bad_next", graph={
+        "start": {"next": "finsh"},
+        "finish": {},
+    })
+    raise AssertionError("an unknown next target was accepted")
+except ValueError as e:
+    assert "finsh" in str(e), str(e)
+
+try:
+    ComputationGraphBuilder("bad_route", graph={
+        "decide": {"routes": {"Yes": "accept", "No": "rejct"}},
+        "accept": {},
+        "reject": {},
+    })
+    raise AssertionError("an unknown route target was accepted")
+except ValueError as e:
+    assert "rejct" in str(e), str(e)
+"#
+                ),
+            );
+        });
+    }
+
+    /// CLOACINA-T-1217: a node with two upstream nodes gets their outputs in
+    /// the order the upstream nodes are declared in the topology, on each
+    /// build and each run.
+    #[test]
+    #[serial]
+    fn test_upstream_arguments_follow_the_declared_order() {
+        Python::initialize();
+        Python::attach(|py| {
+            let (_rt, _scope) = install_runtime_and_reactor(py);
+            define_graph_and_get_executor(
+                py,
+                "arg_order",
+                c_str!(
+                    r#"
+@reactor(name="arg_order_rx", accumulators=["src"], mode="when_any")
+class ArgOrderRx: pass
+
+for i in range(24):
+    with ComputationGraphBuilder(f"arg_order_{i}",
+        reactor=ArgOrderRx,
+        graph={
+            "second": {"inputs": ["src"], "next": "join"},
+            "first": {"inputs": ["src"], "next": "join"},
+            "join": {},
+        }
+    ) as builder:
+
+        @node
+        def second(src):
+            return "second"
+
+        @node
+        def first(src):
+            return "first"
+
+        @node
+        def join(x, y):
+            return {"args": [x, y]}
+
+    for _ in range(5):
+        result = builder.execute({"src": {"v": 1}})
+        assert result == {"args": ["second", "first"]}, f"graph {i}: {result}"
+"#
+                ),
+            );
+        });
+    }
+
     // =========================================================================
     // Accumulator decorator tests
     // =========================================================================
@@ -671,6 +756,140 @@ assert result["bid"] == 100.0
             assert_eq!(ob_acc.accumulator_type, "stream");
             assert_eq!(ob_acc.config.get("type").unwrap(), "kafka");
             assert_eq!(ob_acc.config.get("topic").unwrap(), "market.orderbook");
+        });
+    }
+
+    /// CLOACINA-T-1218: the decorator names the provider (and its
+    /// constructor) of the stream source, which the packaging bridge reads
+    /// from the accumulator config.
+    #[test]
+    #[serial]
+    fn test_stream_accumulator_decorator_takes_provider() {
+        Python::initialize();
+        Python::attach(|py| {
+            let (rt, _scope) = install_runtime_and_reactor(py);
+            let globals = py.import("builtins").unwrap().dict();
+            let locals = setup_accumulator_env(py);
+            locals
+                .set_item(
+                    "reactor",
+                    pyo3::wrap_pyfunction!(reactor::reactor, py).unwrap(),
+                )
+                .unwrap();
+
+            py.run(
+                c_str!(
+                    r#"
+@stream_accumulator(type="kafka", topic="fills", provider="cloacina-provider-kafka@0.1.0", constructor="kafka_source")
+def provided_fills(event):
+    return event
+
+@reactor(name="provided_rx", accumulators=["provided_fills"], mode="when_any")
+class ProvidedRx: pass
+"#
+                ),
+                Some(&globals),
+                Some(&locals),
+            )
+            .unwrap();
+
+            let accumulators = computation_graph::get_registered_accumulators();
+            let acc = accumulators
+                .iter()
+                .find(|a| a.name == "provided_fills")
+                .expect("provided_fills accumulator should be registered");
+            assert_eq!(
+                acc.config.get("provider").map(String::as_str),
+                Some("cloacina-provider-kafka@0.1.0")
+            );
+            assert_eq!(
+                acc.config.get("constructor").map(String::as_str),
+                Some("kafka_source")
+            );
+
+            // The reactor registration carries it to the packaging path.
+            let registration = rt.get_reactor("provided_rx").expect("reactor registered");
+            let spec = registration
+                .accumulator_specs
+                .iter()
+                .find(|s| s.name == "provided_fills")
+                .expect("spec of provided_fills");
+            assert_eq!(spec.accumulator_type, "stream");
+            assert_eq!(
+                spec.config.get("provider").map(String::as_str),
+                Some("cloacina-provider-kafka@0.1.0")
+            );
+            let _ = computation_graph::drain_accumulators();
+        });
+    }
+
+    /// CLOACINA-T-1218: the packaged graph path takes the decorator's kind and
+    /// provider when the manifest has no entry for the accumulator; a manifest
+    /// entry still wins.
+    #[test]
+    #[serial]
+    fn test_graph_accumulator_kind_takes_the_decorator_provider() {
+        Python::initialize();
+        Python::attach(|py| {
+            let (_rt, _scope) = install_runtime_and_reactor(py);
+            let _ = computation_graph::drain_accumulators();
+            let globals = py.import("builtins").unwrap().dict();
+            let locals = build_test_locals(py);
+            locals
+                .set_item(
+                    "stream_accumulator",
+                    pyo3::wrap_pyfunction!(computation_graph::stream_accumulator_decorator, py)
+                        .unwrap(),
+                )
+                .unwrap();
+
+            py.run(
+                c_str!(
+                    r#"
+@stream_accumulator(type="kafka", topic="ticks", provider="cloacina-provider-kafka")
+def ticks(event):
+    return event
+
+@reactor(name="ticks_rx", accumulators=["ticks"], mode="when_any")
+class TicksRx: pass
+
+with ComputationGraphBuilder("ticks_graph", reactor=TicksRx, graph={
+    "price": {"inputs": ["ticks"]},
+}) as builder:
+
+    @node
+    def price(ticks):
+        return {"seen": ticks is not None}
+"#
+                ),
+                Some(&globals),
+                Some(&locals),
+            )
+            .unwrap();
+
+            let (kind, config) =
+                computation_graph::graph_accumulator_kind("ticks_graph", "ticks", &[]);
+            assert_eq!(kind, "stream");
+            assert_eq!(
+                config.get("provider").map(String::as_str),
+                Some("cloacina-provider-kafka")
+            );
+
+            let manifest = vec![cloacina_workflow_plugin::types::AccumulatorConfig {
+                name: "ticks".to_string(),
+                accumulator_type: "passthrough".to_string(),
+                config: Default::default(),
+            }];
+            let (kind, _) =
+                computation_graph::graph_accumulator_kind("ticks_graph", "ticks", &manifest);
+            assert_eq!(kind, "passthrough");
+
+            assert!(
+                computation_graph::build_python_graph_declaration("ticks_graph", None, &[])
+                    .is_some(),
+                "the graph declaration builds"
+            );
+            let _ = computation_graph::drain_accumulators();
         });
     }
 

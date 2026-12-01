@@ -209,6 +209,12 @@ pub enum GraphResult {
         /// when the executor can produce it — the FFI bridge always can; the
         /// Python reactor path leaves it empty. Powers per-fire output history.
         outputs_json: Vec<serde_json::Value>,
+        /// The name of the terminal node of each output, in the order of
+        /// `outputs` (CLOACINA-T-1263). A routing graph runs the terminals of
+        /// one branch only, so an output's position does not name its
+        /// terminal. `#[computation_graph]` fills it; empty when the graph
+        /// run does not give names.
+        terminal_names: Vec<String>,
     },
     /// Graph execution failed.
     Error(GraphError),
@@ -219,6 +225,7 @@ impl GraphResult {
         Self::Completed {
             outputs,
             outputs_json: Vec::new(),
+            terminal_names: Vec::new(),
         }
     }
 
@@ -230,6 +237,21 @@ impl GraphResult {
         Self::Completed {
             outputs,
             outputs_json,
+            terminal_names: Vec::new(),
+        }
+    }
+
+    /// Completed with the name of the terminal node of each output
+    /// (CLOACINA-T-1263). `terminal_names` is in the order of `outputs`.
+    pub fn completed_with_names(
+        outputs: Vec<Box<dyn Any + Send>>,
+        outputs_json: Vec<serde_json::Value>,
+        terminal_names: Vec<String>,
+    ) -> Self {
+        Self::Completed {
+            outputs,
+            outputs_json,
+            terminal_names,
         }
     }
 

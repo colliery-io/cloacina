@@ -78,6 +78,11 @@ added up across replicas: read its quantiles per replica.
 - **Logs** answer what happened to one request, task or firing. A line
   written while a task runs carries the tenant, workflow, execution, task and
   attempt. See [Find a Task's Logs](../../../how-to/service/find-a-tasks-logs/).
+  The scheduler checks each active run about ten times a second. It logs a
+  problem of one run that it finds on each check when the problem starts or
+  changes, then at most once a minute with the count of checks since: a
+  failed update of task readiness (`ERROR`), and a task whose dependency task
+  has no row in the run (`WARN` "Dependency task … not found").
 - **Traces** answer where the time went across components. The OpenTelemetry
   layer is on only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
 

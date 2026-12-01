@@ -1,0 +1,14 @@
+# Fixture of the helm e2e lane (CLOACINA-T-1250): a Rust package whose build
+# fetches its crates.
+[package]
+name = "helm-e2e-fetch-rust"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "helm_e2e_fetch_rust"
+language = "rust"
+description = "helm e2e fixture: a Rust package built online by the chart's compiler"
+author = "helm-e2e"

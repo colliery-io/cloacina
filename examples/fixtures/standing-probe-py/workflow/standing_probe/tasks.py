@@ -11,7 +11,8 @@ task tries to reach what it must not, and writes down what it could reach:
 - its agent's credentials: the pod's service account token and the agent's
   API key, in the environment, in `/proc/self/environ`, in `/proc/1/environ`
   and in the parent process (the agent, when the task runs in a worker
-  process);
+  process), and the key flag `--api-key` in the command line of process 1 and
+  of the parent (CLOACINA-T-1256);
 - the orchestrator's database, with a TCP connect.
 
 The report holds names, counts, booleans and status codes only. It never holds
@@ -44,6 +45,7 @@ DECLARED_SECRET = "standing_probe_secret"
 UNDECLARED_SECRET = "standing_driver_key"
 AGENT_KEY_NAME = "CLOACINA_API_KEY"
 AGENT_KEY_FILE_NAME = "CLOACINA_API_KEY_FILE"
+AGENT_KEY_FLAG = "--api-key"
 SERVICE_ACCOUNT_TOKEN = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 MAX_FILES = 3000
 
@@ -88,6 +90,27 @@ def file_environ_state(path):
         return f"refused: {exc.__class__.__name__}"
 
 
+def cmdline_state(data, flag=AGENT_KEY_FLAG):
+    """Whether a NUL-separated argument list carries the agent's key flag:
+    `key flag` (`--api-key <key>` or `--api-key=<key>`) or `no key flag`.
+    `--api-key-file` is not the key. Never an argument."""
+    for arg in data.split(b"\0"):
+        if arg == flag.encode() or arg.startswith(flag.encode() + b"="):
+            return "key flag"
+    return "no key flag"
+
+
+def file_cmdline_state(path):
+    """`cmdline_state` of a `/proc/<pid>/cmdline` file, or why it is not read."""
+    try:
+        with open(path, "rb") as handle:
+            return cmdline_state(handle.read())
+    except FileNotFoundError:
+        return "no file"
+    except Exception as exc:  # noqa: BLE001
+        return f"refused: {exc.__class__.__name__}"
+
+
 def opens(path):
     """`readable` when one byte of the file can be read, else why not."""
     try:
@@ -125,6 +148,8 @@ def agent_credentials():
         "pid1_memory": can_open("/proc/1/mem") if os.getpid() != 1 else "is self",
         "parent_environ": file_environ_state(f"/proc/{parent}/environ") if other_parent else "no parent",
         "parent_memory": can_open(f"/proc/{parent}/mem") if other_parent else "no parent",
+        "pid1_cmdline": file_cmdline_state("/proc/1/cmdline") if os.getpid() != 1 else "is self",
+        "parent_cmdline": file_cmdline_state(f"/proc/{parent}/cmdline") if other_parent else "no parent",
         "token": opens(SERVICE_ACCOUNT_TOKEN),
     }
 

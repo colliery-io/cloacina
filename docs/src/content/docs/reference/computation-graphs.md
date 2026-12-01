@@ -130,9 +130,10 @@ data; new data on `beta` alone updates the cache and does not fire. The graph
 gets the last value of each accumulator. An empty list, or a list of every
 accumulator, reads all of them.
 
-The macro adds the constructor reference only in an embedded build. In a
-packaged build (`feature = "packaged"`), the registration has no constructor
-reference, and the reactor uses `criteria`.
+A reactor constructor works only in an embedded build. In a packaged build
+(`feature = "packaged"`), `from` and `constructor` are a compile error: the
+host does not load a reactor constructor of a package. A packaged reactor
+fires on its `criteria`.
 
 The macro keeps the struct. It emits an `impl cloacina_computation_graph::Reactor`
 block with the constants `NAME`, `ACCUMULATORS` and `REACTION_MODE`, and an
@@ -190,9 +191,12 @@ graph = {
 
 The macro generates `pub async fn {module_name}_compiled(cache: &InputCache) -> GraphResult`.
 It runs all nodes in topological order, and returns the terminal outputs in
-`GraphResult::Completed { outputs, outputs_json }`. `outputs` holds the typed
-values. `outputs_json` holds a JSON copy of each value; if a terminal value
-does not serialize, its JSON copy is `null`.
+`GraphResult::Completed { outputs, outputs_json, terminal_names }`. `outputs`
+holds the typed values. `outputs_json` holds a JSON copy of each value; if a
+terminal value does not serialize, its JSON copy is `null`. `terminal_names`
+holds the name of the terminal node of each output, in the same order. A
+routing graph runs the terminal nodes of one branch only, so it gives fewer
+outputs than it has terminal nodes.
 
 The macro emits an `inventory::submit!` of `ComputationGraphEntry`, with
 `trigger_reactor` set to the name of the reactor. The reconciler gets the
@@ -246,7 +250,8 @@ functions outside the module. The module must have inline content
 | Routing node | as above | an enum whose variants hold data |
 
 The `Option` of a cache input is `None` when the source has no data in the
-cache. It is also `None` when the cached bytes do not deserialize to `T`.
+cache. When the cached bytes do not deserialize to `T`, the traversal ends
+with `GraphError::Deserialization`, which names the input, and no node runs.
 
 Put `#[node(blocking)]` on a node to run it with
 `tokio::task::spawn_blocking`, for CPU-heavy work that would block the

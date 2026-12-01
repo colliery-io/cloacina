@@ -17,18 +17,14 @@
 //! Compile-time task registry for dependency management and validation.
 //!
 //! This module provides a registry system that tracks tasks and their dependencies
-//! during compilation. It ensures that:
-//! - Task IDs are unique (except in test environments)
-//! - All dependencies exist
-//! - No circular dependencies exist
-//! - Provides helpful error messages with suggestions for typos
+//! during compilation. `#[workflow]` looks here for a dependency that is not in its own module.
+//! Task IDs are unique per workflow, and `#[workflow]` checks that in its own
+//! module, not here (CLOACINA-T-1208).
 //!
 //! The registry is implemented as a global singleton using `once_cell` and `Mutex`
 //! for thread-safe access during compilation.
 
 use once_cell::sync::Lazy;
-use proc_macro2::TokenStream;
-use quote::quote;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -43,8 +39,6 @@ pub struct TaskInfo {
     pub id: String,
     /// List of task IDs that this task depends on
     pub dependencies: Vec<String>,
-    /// Source file path where the task is defined
-    pub file_path: String,
 }
 
 /// Registry that maintains task information and dependency relationships
@@ -68,32 +62,17 @@ impl CompileTimeTaskRegistry {
 
     /// Register a task in the compile-time registry
     ///
+    /// The same ID may come more than once: two workflows in one crate may
+    /// each have a task `fetch`. A task ID is unique per workflow, and
+    /// `#[workflow]` checks that in its own module (CLOACINA-T-1208).
+    ///
     /// # Arguments
     /// * `task_info` - Information about the task to register
-    ///
-    /// # Returns
-    /// * `Ok(())` if registration was successful
-    /// * `Err(CompileTimeError::DuplicateTaskId)` if the task ID is already registered
-    pub fn register_task(&mut self, task_info: TaskInfo) -> Result<(), CompileTimeError> {
-        let task_id = &task_info.id;
-
-        // Check for duplicate task IDs
-        if let Some(existing) = self.tasks.get(task_id) {
-            return Err(CompileTimeError::DuplicateTaskId {
-                task_id: task_id.clone(),
-                existing_location: existing.file_path.clone(),
-                duplicate_location: task_info.file_path.clone(),
-            });
-        }
-
-        // Add to dependency graph
+    pub fn register_task(&mut self, task_info: TaskInfo) {
+        let task_id = task_info.id.clone();
         self.dependency_graph
             .insert(task_id.clone(), task_info.dependencies.clone());
-
-        // Store task info
-        self.tasks.insert(task_id.clone(), task_info);
-
-        Ok(())
+        self.tasks.insert(task_id, task_info);
     }
 
     /// Get all registered task IDs.
@@ -105,39 +84,36 @@ impl CompileTimeTaskRegistry {
     }
 }
 
-/// Errors that can occur during compile-time task validation
-#[derive(Debug)]
-pub enum CompileTimeError {
-    /// A task ID was defined multiple times
-    DuplicateTaskId {
-        /// The duplicate task ID
-        task_id: String,
-        /// Location of the first definition
-        existing_location: String,
-        /// Location of the duplicate definition
-        duplicate_location: String,
-    },
-}
-
-impl CompileTimeError {
-    /// Convert the error into a `compile_error!` token stream.
-    pub fn to_compile_error(&self) -> TokenStream {
-        let CompileTimeError::DuplicateTaskId {
-            task_id,
-            existing_location,
-            duplicate_location,
-        } = self;
-        let msg = format!(
-            "Duplicate task ID '{}'. Already defined at '{}', redefined at '{}'",
-            task_id, existing_location, duplicate_location
-        );
-        quote! { compile_error!(#msg); }
-    }
-}
-
-/// Get the global compile-time registry instance
+/// Run `f` with the global compile-time registry.
 ///
-/// This provides thread-safe access to the registry during compilation
-pub fn get_registry() -> &'static Lazy<Mutex<CompileTimeTaskRegistry>> {
-    &COMPILE_TIME_TASK_REGISTRY
+/// The lock is taken with `lock()`, never skipped: macro expansion calls
+/// this one call at a time, and the lock is not held between calls. A lock
+/// poisoned by a panic in an earlier call is read through (CLOACINA-T-1208).
+pub fn with_registry<R>(f: impl FnOnce(&mut CompileTimeTaskRegistry) -> R) -> R {
+    let mut guard = COMPILE_TIME_TASK_REGISTRY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    f(&mut guard)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(id: &str) -> TaskInfo {
+        TaskInfo {
+            id: id.to_string(),
+            dependencies: vec![],
+        }
+    }
+
+    // CLOACINA-T-1208: two workflows in one crate may each have a task
+    // `fetch`; `#[workflow]` checks the IDs of its own module.
+    #[test]
+    fn two_workflows_may_register_the_same_task_id() {
+        let mut registry = CompileTimeTaskRegistry::new();
+        registry.register_task(info("fetch"));
+        registry.register_task(info("fetch"));
+        assert_eq!(registry.get_all_task_ids(), vec!["fetch".to_string()]);
+    }
 }

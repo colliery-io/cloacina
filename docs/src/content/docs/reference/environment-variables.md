@@ -113,8 +113,10 @@ The rules of `CLOACINA_OIDC_MAP`:
 
 The [agent](../../explanation/service/execution-agent-fleet/)
 (`cloacina-agent`) reads a variable for each flag: see
-[cloacina-agent flags](../agent-flags/#cloacina-agent). The actuators set some
-of them on the agents that they start:
+[cloacina-agent flags](../agent-flags/#cloacina-agent). The API key has no
+flag: the agent reads `CLOACINA_API_KEY` once, removes it from its
+environment at start, and refuses `--api-key`. The actuators set some of the
+variables on the agents that they start:
 
 - `CLOACINA_SERVER` from `CLOACINA_AGENT_SERVER_URL`, and `CLOACINA_API_KEY`
   from a key that the actuator makes.

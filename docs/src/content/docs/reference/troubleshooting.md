@@ -334,7 +334,7 @@ set `OPENSSL_STATIC=1`.
 
 ### The wheel does not support a database URL
 
-**Symptom:** `Unable to detect database backend from URL '...'. Expected postgres:// or postgresql:// (sqlite feature not enabled).`
+**Symptom:** `Unknown database URL: the scheme is sqlite://; expected postgres:// or postgresql:// (this build has no sqlite backend)`. The message gives the scheme of the URL only. A URL of no backend, for example `mysql://`, gives the same error: correct the URL first.
 
 **Cause:** the wheel was built without the `postgres` (libpq) or the `sqlite`
 (bundled libsqlite3) feature. There is no `kafka` feature: event sources are
@@ -428,7 +428,8 @@ the work. `public` is a tenant too: its work needs agents with an API key of
 
 **Fix:** as an admin, read `GET /v1/agents` for a live agent of the tenant.
 Start one with an API key of that tenant
-(`cloacina-agent --server http://localhost:8080 --api-key <tenant-api-key>`).
+(`CLOACINA_API_KEY=<tenant-api-key> cloacina-agent --server http://localhost:8080`;
+the agent refuses `--api-key`).
 If each tenant has the same trust as the server, start the server with
 `--single-trust`; the tasks then run in the server process. See
 [Tenant code and the server process](../../explanation/service/security-model/#tenant-code-and-the-server-process).
@@ -517,21 +518,19 @@ the number of items on the returned page, not the number of rows.
 **Fix:** page with `limit` and `offset`. Stop when a page has fewer items
 than `limit`.
 
-### cloacinactl ignores a changed config.toml
+### cloacinactl refuses config.toml
 
-**Symptom:** you changed `~/.cloacina/config.toml`, but `cloacinactl` works
-as if the file does not exist; for example, it fails with
-`no server configured` although `default_profile` is set.
+**Symptom:** each `cloacinactl` command stops with an error such as
+`Error: config file ~/.cloacina/config.toml: TOML parse error at line 4, column 1`,
+then `unknown field ...` with the valid keys.
 
-**Cause:** the configuration schema refuses unknown fields. One unknown key
-makes the whole file fail to parse. The loader then writes a warning and uses
-the defaults. Most client commands do not start logging, so you do not see
-the warning.
+**Cause:** the configuration schema refuses unknown fields. One unknown or
+misspelled key, a value of the wrong type, or bad TOML makes the file fail to
+parse. The command then stops. It does not use the defaults.
 
-**Fix:** check each key against the [CLI Reference](../cli/) (the sections
-are `[daemon]`, `[compiler]`, `[watch]`, `[server]` and
-`[profiles.<name>]`). Run the command with `-v` to see the warning
-(`cloacinactl -v status`). `cloacinactl config set` and
+**Fix:** open the file at the line that the error names, and correct or
+remove the key. The error lists the valid keys of the section; the
+[CLI Reference](../cli/) gives each key. `cloacinactl config set` and
 `cloacinactl config profile set` write only known keys.
 
 ---

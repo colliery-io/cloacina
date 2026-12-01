@@ -690,6 +690,7 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
             architecture: std::env::consts::ARCH.to_string(),
             symbols: vec![],
             workflow_triggers: vec![],
+            workflow_reactor_subscriptions: vec![],
             // Filled at build success from the cdylib's input-interface
             // entrypoint (CLOACI-I-0128); empty at upload.
             declared_params: vec![],

@@ -65,7 +65,7 @@ stop `R`. It writes this error to the server log:
 ```text
 Failed to unload package <id>: ... package 'A' owns reactor 'R' which has bound
 subscribers from another package: reactor 'R' has 1 bound subscriber(s): ["bar"];
-unbind them first; unload subscribers first
+unload subscribers first
 ```
 
 This is the bound-subscriber guard: if the reconciler stopped `R`, the graph

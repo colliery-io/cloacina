@@ -17,15 +17,18 @@
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use syn::{
     Expr, FnArg, GenericArgument, Ident, ItemFn, LitStr, Pat, PathArguments, Result as SynResult,
     ReturnType, Token, Type,
     parse::{Parse, ParseStream},
 };
 
-use crate::registry::{TaskInfo, get_registry};
+use crate::registry::{TaskInfo, with_registry};
+
+/// The values of `retry_backoff` (CLOACINA-T-1221).
+const RETRY_BACKOFFS: [&str; 3] = ["fixed", "linear", "exponential"];
+/// The values of `retry_condition` (CLOACINA-T-1221).
+const RETRY_CONDITIONS: [&str; 3] = ["never", "all", "transient"];
 
 /// Attributes for the task macro that define task behavior and configuration
 ///
@@ -33,6 +36,7 @@ use crate::registry::{TaskInfo, get_registry};
 ///
 /// * `id` - Unique identifier for the task (required)
 /// * `dependencies` - List of task IDs this task depends on
+///
 /// The retry attributes that a task does not set take the values of
 /// `RetryPolicy::default()` (CLOACINA-T-1234).
 ///
@@ -40,7 +44,8 @@ use crate::registry::{TaskInfo, get_registry};
 /// * `retry_backoff` - Backoff strategy: "fixed", "linear", or "exponential" (default: "exponential")
 /// * `retry_delay_ms` - Initial delay between retries in milliseconds (default: 1000)
 /// * `retry_max_delay_ms` - Maximum delay between retries in milliseconds (default: 60000)
-/// * `retry_condition` - Condition for retrying: "never", "all", "transient", or error patterns
+/// * `retry_condition` - Condition for retrying: "never", "all" or "transient"
+/// * `retry_patterns` - Retry when the error message holds one of these strings, e.g. `["rate limit", "5xx"]`
 /// * `retry_jitter` - Whether to add random jitter to retry delays (default: true)
 /// * `timeout_seconds` - The task's own time limit in seconds (default: none, the executor's limit applies)
 /// * `pool` - The agent pool the task runs in on a fleet (default: the pool `default`)
@@ -59,6 +64,9 @@ pub struct TaskAttributes {
     pub retry_delay_ms: Option<i32>,
     pub retry_max_delay_ms: Option<i32>,
     pub retry_condition: Option<String>,
+    /// Error patterns: a retry happens when the error message holds one
+    /// (CLOACINA-T-1221). Not set together with `retry_condition`.
+    pub retry_patterns: Option<Vec<String>>,
     pub retry_jitter: Option<bool>,
     /// The task's own time limit in seconds (CLOACINA-T-1014). `None` = the
     /// executor's limit applies.
@@ -95,6 +103,7 @@ impl Parse for TaskAttributes {
         let mut retry_delay_ms = None;
         let mut retry_max_delay_ms = None;
         let mut retry_condition = None;
+        let mut retry_patterns: Option<Vec<String>> = None;
         let mut retry_jitter = None;
         let mut timeout_seconds = None;
         let mut placement = cloacina_api_types::TaskPlacement::default();
@@ -131,9 +140,20 @@ impl Parse for TaskAttributes {
                     let lit: syn::LitInt = input.parse()?;
                     retry_attempts = Some(lit.base10_parse()?);
                 }
+                // CLOACINA-T-1221: an unknown backoff is a compile error.
                 "retry_backoff" => {
                     let lit: LitStr = input.parse()?;
-                    retry_backoff = Some(lit.value());
+                    let value = lit.value();
+                    if !RETRY_BACKOFFS.contains(&value.as_str()) {
+                        return Err(syn::Error::new(
+                            lit.span(),
+                            format!(
+                                "unknown retry_backoff \"{value}\": use \"fixed\", \"linear\" \
+                                 or \"exponential\""
+                            ),
+                        ));
+                    }
+                    retry_backoff = Some(value);
                 }
                 "retry_delay_ms" => {
                     let lit: syn::LitInt = input.parse()?;
@@ -143,9 +163,54 @@ impl Parse for TaskAttributes {
                     let lit: syn::LitInt = input.parse()?;
                     retry_max_delay_ms = Some(lit.base10_parse()?);
                 }
+                // CLOACINA-T-1221: `retry_condition` takes a keyword only;
+                // error patterns go in `retry_patterns`. The two do not go
+                // together.
                 "retry_condition" => {
                     let lit: LitStr = input.parse()?;
-                    retry_condition = Some(lit.value());
+                    let value = lit.value();
+                    if !RETRY_CONDITIONS.contains(&value.as_str()) {
+                        return Err(syn::Error::new(
+                            lit.span(),
+                            format!(
+                                "unknown retry_condition \"{value}\": use \"never\", \"all\" or \
+                                 \"transient\"; for error patterns use \
+                                 retry_patterns = [\"pattern\", ...]"
+                            ),
+                        ));
+                    }
+                    if retry_patterns.is_some() {
+                        return Err(syn::Error::new(
+                            name.span(),
+                            "retry_condition and retry_patterns do not go together: \
+                             retry_patterns already gives the condition",
+                        ));
+                    }
+                    retry_condition = Some(value);
+                }
+                "retry_patterns" => {
+                    let message = "retry_patterns must be a list of one or more strings, \
+                                   e.g. retry_patterns = [\"rate limit\", \"5xx\"]";
+                    if retry_condition.is_some() {
+                        return Err(syn::Error::new(
+                            name.span(),
+                            "retry_patterns and retry_condition do not go together: \
+                             retry_condition already gives the condition",
+                        ));
+                    }
+                    if !input.peek(syn::token::Bracket) {
+                        return Err(syn::Error::new(input.span(), message));
+                    }
+                    let content;
+                    syn::bracketed!(content in input);
+                    let list = syn::punctuated::Punctuated::<LitStr, Token![,]>::parse_terminated(
+                        &content,
+                    )
+                    .map_err(|e| syn::Error::new(e.span(), message))?;
+                    if list.is_empty() {
+                        return Err(syn::Error::new(name.span(), message));
+                    }
+                    retry_patterns = Some(list.iter().map(LitStr::value).collect());
                 }
                 "retry_jitter" => {
                     let lit: syn::LitBool = input.parse()?;
@@ -295,6 +360,7 @@ impl Parse for TaskAttributes {
             retry_delay_ms,
             retry_max_delay_ms,
             retry_condition,
+            retry_patterns,
             retry_jitter,
             timeout_seconds,
             placement,
@@ -309,8 +375,15 @@ impl Parse for TaskAttributes {
 
 /// Calculate code fingerprint from function
 ///
-/// Generates a unique hash based on the function's signature and body.
-/// This is used for detecting changes in task implementations.
+/// Generates a hash of the function's signature and body, used to detect
+/// changes in task implementations.
+///
+/// CLOACINA-T-1211: the hash is SHA-256, not `DefaultHasher`, whose algorithm
+/// can change between Rust releases. The input is defined text: the line
+/// `cloacina-task-fingerprint-v1`, then each part as `<tag> <byte length>\n
+/// <bytes>\n`, in this order: each typed parameter (`param`), the return type
+/// (`return`), the body (`body`) and the async mark (`async`, `true` or
+/// `false`). Each part is the token text that `quote` gives.
 ///
 /// # Arguments
 ///
@@ -318,30 +391,41 @@ impl Parse for TaskAttributes {
 ///
 /// # Returns
 ///
-/// A hexadecimal string representing the function's fingerprint
+/// The first 8 bytes of the SHA-256 digest, as 16 hexadecimal characters
 pub fn calculate_function_fingerprint(func: &ItemFn) -> String {
-    let mut hasher = DefaultHasher::new();
+    use sha2::{Digest, Sha256};
 
-    // Hash function signature (excluding name)
-    func.sig.inputs.iter().for_each(|input| {
+    fn part(hasher: &mut Sha256, tag: &str, text: &str) {
+        hasher.update(format!("{tag} {}\n", text.len()).as_bytes());
+        hasher.update(text.as_bytes());
+        hasher.update(b"\n");
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"cloacina-task-fingerprint-v1\n");
+
+    // Signature, without the function name
+    for input in &func.sig.inputs {
         if let syn::FnArg::Typed(pat_type) = input {
-            quote::quote!(#pat_type).to_string().hash(&mut hasher);
+            part(&mut hasher, "param", &quote!(#pat_type).to_string());
         }
-    });
+    }
 
-    // Hash return type
-    quote::quote!(#(&func.sig.output))
-        .to_string()
-        .hash(&mut hasher);
+    let output = &func.sig.output;
+    part(&mut hasher, "return", &quote!(#output).to_string());
 
-    // Hash function body (this is the key part for detecting changes)
-    let body_tokens = quote::quote!(#(&func.block)).to_string();
-    body_tokens.hash(&mut hasher);
+    let block = &func.block;
+    part(&mut hasher, "body", &quote!(#block).to_string());
 
-    // Include async info
-    func.sig.asyncness.is_some().hash(&mut hasher);
+    let is_async = if func.sig.asyncness.is_some() {
+        "true"
+    } else {
+        "false"
+    };
+    part(&mut hasher, "async", is_async);
 
-    format!("{:016x}", hasher.finish())
+    let digest = hasher.finalize();
+    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Generate retry policy creation code based on task attributes
@@ -386,38 +470,33 @@ pub fn generate_retry_policy_code(attrs: &TaskAttributes) -> TokenStream2 {
         Some("linear") => Some(quote! {
             ::cloacina_workflow::BackoffStrategy::Linear { multiplier: 1.0 }
         }),
-        Some(_) => {
-            // "exponential", and for now each other string
-            Some(quote! {
-                ::cloacina_workflow::BackoffStrategy::Exponential { base: 2.0, multiplier: 1.0 }
-            })
-        }
+        // "exponential": the parser refuses each other value (CLOACINA-T-1221)
+        Some(_) => Some(quote! {
+            ::cloacina_workflow::BackoffStrategy::Exponential { base: 2.0, multiplier: 1.0 }
+        }),
     };
     if let Some(strategy) = backoff_strategy {
         sets.push(quote! { policy.backoff_strategy = #strategy; });
     }
 
-    // Generate retry condition
-    let retry_condition = match attrs.retry_condition.as_deref() {
-        None => None,
-        Some("never") => Some(quote! {
+    // Generate retry condition. The parser lets through only the three
+    // keywords of `retry_condition`, and not both attributes (CLOACINA-T-1221).
+    let retry_condition = match (attrs.retry_condition.as_deref(), &attrs.retry_patterns) {
+        (Some("never"), _) => Some(quote! {
             vec![::cloacina_workflow::RetryCondition::Never]
         }),
-        Some("all") => Some(quote! {
+        (Some("all"), _) => Some(quote! {
             vec![::cloacina_workflow::RetryCondition::AllErrors]
         }),
-        Some("transient") => Some(quote! {
+        (Some(_), _) => Some(quote! {
             vec![::cloacina_workflow::RetryCondition::TransientOnly]
         }),
-        Some(patterns) => {
-            // Parse comma-separated patterns
-            let pattern_list: Vec<&str> = patterns.split(',').map(|s| s.trim()).collect();
-            Some(quote! {
-                vec![::cloacina_workflow::RetryCondition::ErrorPattern {
-                    patterns: vec![#(#pattern_list.to_string()),*]
-                }]
-            })
-        }
+        (None, Some(patterns)) => Some(quote! {
+            vec![::cloacina_workflow::RetryCondition::ErrorPattern {
+                patterns: vec![#(#patterns.to_string()),*]
+            }]
+        }),
+        (None, None) => None,
     };
     if let Some(conditions) = retry_condition {
         sets.push(quote! { policy.retry_conditions = #conditions; });
@@ -1038,18 +1117,45 @@ pub fn generate_task_impl(attrs: TaskAttributes, input: ItemFn) -> TokenStream2 
                     #[cfg(feature = "packaged")]
                     use ::cloacina_computation_graph::GraphResult as __CgGraphResult;
                     match __graph_result {
-                        __CgGraphResult::Completed { outputs, .. } => {
-                            for (idx, name) in __terminal_names.iter().enumerate() {
-                                if let Some(boxed) = outputs.get(idx) {
-                                    if let Some(value) =
-                                        boxed.downcast_ref::<::serde_json::Value>()
-                                    {
-                                        if context.get(name.as_str()).is_some() {
-                                            let _ = context.update(name.as_str(), value.clone());
-                                        } else {
-                                            let _ = context.insert(name.as_str(), value.clone());
-                                        }
+                        __CgGraphResult::Completed { outputs, terminal_names, .. } => {
+                            // CLOACINA-T-1263: each output goes under the name
+                            // of the terminal that gave it. A routing graph
+                            // runs the terminals of one branch only, so a
+                            // terminal that did not run gets no key. A graph
+                            // run that gives no names (a hand-made
+                            // registration) is matched by position.
+                            let __named: Vec<(&String, &Box<dyn ::std::any::Any + Send>)> =
+                                if terminal_names.is_empty() {
+                                    __terminal_names.iter().zip(outputs.iter()).collect()
+                                } else {
+                                    terminal_names.iter().zip(outputs.iter()).collect()
+                                };
+                            for (name, boxed) in __named {
+                                if let Some(value) =
+                                    boxed.downcast_ref::<::serde_json::Value>()
+                                {
+                                    if context.get(name.as_str()).is_some() {
+                                        let _ = context.update(name.as_str(), value.clone());
+                                    } else {
+                                        let _ = context.insert(name.as_str(), value.clone());
                                     }
+                                } else {
+                                    // CLOACINA-T-1222: an output the task
+                                    // cannot put in its context fails the
+                                    // task, not dropped with no sign.
+                                    let task_error = ::cloacina_workflow::TaskError::ExecutionFailed {
+                                        message: format!(
+                                            "computation_graph '{}': terminal node '{}' gave \
+                                             an output that is not a JSON value, so the \
+                                             task cannot put it in its context",
+                                            #graph_name_lit,
+                                            name,
+                                        ),
+                                        task_id: #task_id.to_string(),
+                                        timestamp: ::cloacina_workflow::__private::chrono::Utc::now(),
+                                    };
+                                    #on_failure_call
+                                    return Err(task_error);
                                 }
                             }
                         }
@@ -1131,7 +1237,15 @@ pub fn generate_task_impl(attrs: TaskAttributes, input: ItemFn) -> TokenStream2 
                         #on_success_call
                         Ok(context)
                     },
-                    Err(e) => {
+                    Err(mut e) => {
+                        // CLOACINA-T-1261: a `TaskError` of the body (a context
+                        // error from `?`) gets this task's id in place of
+                        // "unknown"; an error of another type is unchanged.
+                        {
+                            #[allow(unused_imports)]
+                            use ::cloacina_workflow::__private::{FillNoTaskId as _, FillTaskId as _};
+                            (&mut ::cloacina_workflow::__private::TaskIdFill(&mut e)).fill_task_id(#task_id);
+                        }
                         let task_error = ::cloacina_workflow::TaskError::ExecutionFailed {
                             message: format!("{:?}", e),
                             task_id: #task_id.to_string(),
@@ -1239,41 +1353,18 @@ pub fn task(args: TokenStream, input: TokenStream) -> TokenStream {
         attrs
     };
 
-    // PHASE 1: Register task in compile-time registry and validate
-    // Use a timeout to avoid hanging if there are mutex issues
-    let file_path = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| "unknown".to_string());
+    // Record the task in the compile-time registry, where `#[workflow]` looks
+    // for a dependency outside its own module. A task ID is unique per
+    // workflow, and `#[workflow]` checks that in its module; there is no
+    // check across the crate here (CLOACINA-T-1208).
+    with_registry(|registry| {
+        registry.register_task(TaskInfo {
+            id: attrs.id.clone(),
+            dependencies: attrs.dependencies.clone(),
+        })
+    });
 
-    // Note: We no longer need to check if we're in a workflow package context
-    // since validation is deferred for all tasks
-
-    let task_info = TaskInfo {
-        id: attrs.id.clone(),
-        dependencies: attrs.dependencies.clone(),
-        file_path: file_path.clone(),
-    };
-
-    // PHASE 2: Register task and check for duplicate IDs
-    let registration_result = {
-        // Try to acquire the lock with a timeout approach
-        match get_registry().try_lock() {
-            Ok(mut registry) => {
-                // Register this task - duplicate ID detection happens here
-                registry.register_task(task_info)
-            }
-            Err(_) => {
-                // If we can't acquire the lock, skip registration to avoid hanging
-                // This can happen during parallel compilation
-                Ok(())
-            }
-        }
-    };
-
-    // Emit compile error if registration failed (e.g., duplicate task ID)
-    if let Err(e) = registration_result {
-        return e.to_compile_error().into();
-    }
-
-    // PHASE 3: Generate the task implementation
+    // Generate the task implementation
     generate_task_impl(attrs, input_fn).into()
 }
 
@@ -1431,6 +1522,111 @@ mod tests {
             ),
             "generated code: {code}"
         );
+    }
+
+    // CLOACINA-T-1211: the fingerprint is the first 8 bytes of SHA-256 of a
+    // defined input, so a new toolchain gives the same value. The pinned value
+    // is `shasum -a 256` of this input:
+    //   "cloacina-task-fingerprint-v1\nparam 7\nx : i32\nreturn 6\n-> i32\n\
+    //    body 9\n{ x + 1 }\nasync 4\ntrue\n"
+    #[test]
+    fn the_fingerprint_of_a_fixed_task_is_pinned() {
+        let func: ItemFn =
+            syn::parse_str("async fn add(x: i32) -> i32 { x + 1 }").expect("fn parses");
+        assert_eq!(calculate_function_fingerprint(&func), "418ace07e60378c3");
+    }
+
+    #[test]
+    fn the_fingerprint_ignores_the_function_name() {
+        let a: ItemFn = syn::parse_str("fn a(x: i32) -> i32 { x + 1 }").expect("fn parses");
+        let b: ItemFn = syn::parse_str("fn b(x: i32) -> i32 { x + 1 }").expect("fn parses");
+        let c: ItemFn = syn::parse_str("fn c(x: i32) -> i32 { x + 2 }").expect("fn parses");
+        assert_eq!(
+            calculate_function_fingerprint(&a),
+            calculate_function_fingerprint(&b)
+        );
+        assert_ne!(
+            calculate_function_fingerprint(&a),
+            calculate_function_fingerprint(&c)
+        );
+    }
+
+    // CLOACINA-T-1221: an unknown `retry_backoff` or `retry_condition` is a
+    // compile error that lists the valid values; error patterns go in
+    // `retry_patterns`.
+    #[test]
+    fn an_unknown_retry_backoff_is_refused_with_the_valid_values() {
+        let err = syn::parse_str::<TaskAttributes>(r#"retry_backoff = "expnential""#)
+            .err()
+            .expect("an unknown backoff is refused");
+        let text = err.to_string();
+        for value in ["fixed", "linear", "exponential"] {
+            assert!(text.contains(value), "{text}");
+        }
+        for value in ["fixed", "linear", "exponential"] {
+            let attrs: TaskAttributes = syn::parse_str(&format!(r#"retry_backoff = "{value}""#))
+                .expect("a valid backoff parses");
+            assert_eq!(attrs.retry_backoff.as_deref(), Some(value));
+        }
+    }
+
+    #[test]
+    fn an_unknown_retry_condition_is_refused_with_the_valid_values() {
+        for text in [
+            r#"retry_condition = "trnsient""#,
+            r#"retry_condition = "rate limit,5xx""#,
+        ] {
+            let err = syn::parse_str::<TaskAttributes>(text)
+                .err()
+                .unwrap_or_else(|| panic!("`{text}` should be refused"));
+            let message = err.to_string();
+            for value in ["never", "all", "transient", "retry_patterns"] {
+                assert!(message.contains(value), "`{text}`: {message}");
+            }
+        }
+        for value in ["never", "all", "transient"] {
+            let attrs: TaskAttributes = syn::parse_str(&format!(r#"retry_condition = "{value}""#))
+                .expect("a valid condition parses");
+            assert_eq!(attrs.retry_condition.as_deref(), Some(value));
+        }
+    }
+
+    #[test]
+    fn retry_patterns_give_an_error_pattern_condition() {
+        let attrs: TaskAttributes =
+            syn::parse_str(r#"retry_patterns = ["rate limit", "5xx, then more"]"#)
+                .expect("attributes parse");
+        let code: String = generate_retry_policy_code(&attrs)
+            .to_string()
+            .split_whitespace()
+            .collect();
+        assert!(
+            code.contains(
+                "RetryCondition::ErrorPattern{patterns:vec![\"ratelimit\".to_string(),\"5xx,thenmore\".to_string()]}"
+            ),
+            "generated code: {code}"
+        );
+    }
+
+    #[test]
+    fn retry_patterns_must_be_a_non_empty_list_and_not_beside_retry_condition() {
+        for (text, needle) in [
+            (r#"retry_patterns = []"#, "retry_patterns"),
+            (r#"retry_patterns = "5xx""#, "retry_patterns"),
+            (
+                r#"retry_condition = "all", retry_patterns = ["5xx"]"#,
+                "retry_condition",
+            ),
+            (
+                r#"retry_patterns = ["5xx"], retry_condition = "never""#,
+                "retry_patterns",
+            ),
+        ] {
+            let err = syn::parse_str::<TaskAttributes>(text)
+                .err()
+                .unwrap_or_else(|| panic!("`{text}` should be refused"));
+            assert!(err.to_string().contains(needle), "`{text}`: {err}");
+        }
     }
 
     #[test]

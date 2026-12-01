@@ -16,6 +16,8 @@
 
 //! Database backend types and runtime backend selection.
 
+use super::DatabaseError;
+
 // Conditional imports based on enabled features
 #[cfg(feature = "postgres")]
 use deadpool_diesel::postgres::{Manager as PgManager, Pool as PgPool};
@@ -51,13 +53,15 @@ impl BackendType {
     /// # Returns
     /// The detected `BackendType`
     ///
-    /// # Panics
-    /// Panics if the URL scheme doesn't match any enabled backend.
+    /// # Errors
+    /// [`DatabaseError::UnknownBackend`] if the URL matches no enabled
+    /// backend (CLOACINA-T-1206). The error names the scheme of the URL, not
+    /// the URL, so a password in the URL does not reach a log.
     #[allow(unused_variables)]
-    pub fn from_url(url: &str) -> Self {
+    pub fn from_url(url: &str) -> Result<Self, DatabaseError> {
         #[cfg(feature = "postgres")]
         if url.starts_with("postgres://") || url.starts_with("postgresql://") {
-            return BackendType::Postgres;
+            return Ok(BackendType::Postgres);
         }
 
         // SQLite URLs can be:
@@ -76,32 +80,34 @@ impl BackendType {
             || url.ends_with(".sqlite")
             || url.ends_with(".sqlite3")
         {
-            return BackendType::Sqlite;
+            return Ok(BackendType::Sqlite);
         }
 
         #[cfg(all(feature = "postgres", feature = "sqlite"))]
-        panic!(
-            "Unable to detect database backend from URL '{}'. \
-             Expected postgres://, postgresql://, sqlite://, or a file path.",
-            url
-        );
-
+        let expected = "postgres://, postgresql://, sqlite://, file:, a file path or :memory:";
         #[cfg(all(feature = "postgres", not(feature = "sqlite")))]
-        panic!(
-            "Unable to detect database backend from URL '{}'. \
-             Expected postgres:// or postgresql:// (sqlite feature not enabled).",
-            url
-        );
-
+        let expected = "postgres:// or postgresql:// (this build has no sqlite backend)";
         #[cfg(all(feature = "sqlite", not(feature = "postgres")))]
-        panic!(
-            "Unable to detect database backend from URL '{}'. \
-             Expected sqlite://, file path, or :memory: (postgres feature not enabled).",
-            url
-        );
-
+        let expected =
+            "sqlite://, file:, a file path or :memory: (this build has no postgres backend)";
         #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
-        panic!("No database backend enabled. Enable either 'postgres' or 'sqlite' feature.");
+        let expected = "nothing: this build has no database backend";
+
+        Err(DatabaseError::UnknownBackend {
+            scheme: url_scheme(url),
+            expected,
+        })
+    }
+}
+
+/// The scheme of a URL for an error message: the text before `://`, or
+/// `(none)`. Never the rest of the URL, which can hold a password.
+fn url_scheme(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, _)) if !scheme.is_empty() && !scheme.contains(['@', ':', '/']) => {
+            format!("{scheme}://")
+        }
+        _ => "(none)".to_string(),
     }
 }
 

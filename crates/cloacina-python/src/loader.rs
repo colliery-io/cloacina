@@ -366,6 +366,9 @@ pub fn import_and_register_python_workflow_named(
 
             // 3. Push workflow context for @task decorators
             let context = PyWorkflowContext::new(&tenant_id, &package_name, &workflow_name);
+            // CLOACINA-T-1224: drop subscriptions an earlier import left
+            // (one that failed, or a module imported outside a load).
+            let _ = crate::workflow::drain_workflow_reactor_subscriptions();
             push_workflow_context(context.clone());
 
             // 4. Import entry module — @task decorators fire, tasks registered
@@ -401,6 +404,11 @@ pub fn import_and_register_python_workflow_named(
                 tracing::info!("Registered Python trigger: {}", trigger_name);
             }
 
+            // 5c. CLOACINA-T-1224: the reactor subscriptions the module
+            //     declared with `cloaca.workflow(triggers=[...])`.
+            let reactor_subscriptions = crate::workflow::drain_workflow_reactor_subscriptions()
+                .map_err(PythonLoaderError::ValidationError)?;
+
             // 6. Collect registered tasks (from the scoped Runtime) and build workflow.
             let (t, p, w) = context.as_components();
 
@@ -408,6 +416,7 @@ pub fn import_and_register_python_workflow_named(
             let mut workflow = cloacina::Workflow::new(w);
             workflow.set_tenant(t);
             workflow.set_package(p);
+            workflow.set_reactor_subscriptions(reactor_subscriptions.clone());
 
             // Scan the Runtime's task namespaces for matches. We don't have a
             // filter API yet, so enumerate through known namespace prefixes by
@@ -460,6 +469,12 @@ pub fn import_and_register_python_workflow_named(
                     p,
                     w
                 );
+            } else if !reactor_subscriptions.is_empty() {
+                return Err(PythonLoaderError::ValidationError(format!(
+                    "'{}' declares reactor subscriptions with cloaca.workflow(triggers=[...]) \
+                     but has no @cloaca.task: a subscription starts a workflow",
+                    entry_module
+                )));
             } else {
                 tracing::info!(
                     "Python reactor-library package imported: {} reactors, no workflow tasks ({}::{}::{})",

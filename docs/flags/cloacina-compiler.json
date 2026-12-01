@@ -84,7 +84,7 @@
           "default": null,
           "env": "DATABASE_URL",
           "global": false,
-          "help": "Database URL (overrides CLOACINA_DATABASE_URL / DATABASE_URL env vars)",
+          "help": "Database URL. The flag wins over the DATABASE_URL env var",
           "hidden": false,
           "id": "database_url",
           "long": "database-url",

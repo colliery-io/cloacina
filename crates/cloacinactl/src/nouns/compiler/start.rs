@@ -326,7 +326,7 @@ pub async fn run(
     let config_path = globals.home.join("config.toml");
     let db_url = config::resolve_database_url(database_url.as_deref(), &config_path)?;
     let forwarded =
-        forwarded_compiler_settings(&settings, &CloacinaConfig::load(&config_path).compiler)?;
+        forwarded_compiler_settings(&settings, &CloacinaConfig::load(&config_path)?.compiler)?;
 
     // Write PID file before exec — we're the process about to become compiler.
     pid::write(&globals.home.join("compiler.pid"))?;
@@ -409,7 +409,7 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, toml).unwrap();
-        CloacinaConfig::load(&path).compiler
+        CloacinaConfig::load(&path).unwrap().compiler
     }
 
     const FULL_CONFIG: &str = r#"

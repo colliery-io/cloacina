@@ -652,7 +652,7 @@ fn generate_compiled_function(
     let cache_reads = if is_triggerless {
         TokenStream::new()
     } else {
-        generate_cache_reads(ir)
+        generate_cache_reads(ir, is_cloacina_crate)
     };
 
     // Generate the execution code starting from entry nodes
@@ -678,15 +678,19 @@ fn generate_compiled_function(
         exec_stmts.push(stmt);
     }
 
+    // CLOACINA-T-1263: each output carries the name of the terminal that
+    // gave it, so a routing graph's output is not matched to a name by its
+    // position.
     let graph_result_completed = if is_cloacina_crate {
-        quote! { crate::computation_graph::GraphResult::completed_with_json(__terminal_results, __terminal_results_json) }
+        quote! { crate::computation_graph::GraphResult::completed_with_names(__terminal_results, __terminal_results_json, __terminal_result_names) }
     } else {
-        quote! { cloacina_computation_graph::GraphResult::completed_with_json(__terminal_results, __terminal_results_json) }
+        quote! { cloacina_computation_graph::GraphResult::completed_with_names(__terminal_results, __terminal_results_json, __terminal_result_names) }
     };
 
     Ok(quote! {
         let mut __terminal_results: Vec<Box<dyn std::any::Any + Send>> = Vec::new();
         let mut __terminal_results_json: Vec<#sj::Value> = Vec::new();
+        let mut __terminal_result_names: Vec<String> = Vec::new();
         #cache_reads
         #(#exec_stmts)*
         #graph_result_completed
@@ -694,7 +698,17 @@ fn generate_compiled_function(
 }
 
 /// Generate `let` bindings for cache reads.
-fn generate_cache_reads(ir: &GraphIR) -> TokenStream {
+///
+/// CLOACINA-T-1212: an input in the cache that does not deserialize to the
+/// type its node takes fails the traversal with
+/// `GraphError::Deserialization`, which names the input. A missing input
+/// stays `None`.
+fn generate_cache_reads(ir: &GraphIR, is_cloacina_crate: bool) -> TokenStream {
+    let cg_root = if is_cloacina_crate {
+        quote! { crate::computation_graph }
+    } else {
+        quote! { cloacina_computation_graph }
+    };
     let mut reads = Vec::new();
     let mut seen_inputs: HashSet<String> = HashSet::new();
 
@@ -704,7 +718,17 @@ fn generate_cache_reads(ir: &GraphIR) -> TokenStream {
                 let var_name = format_ident!("__cache_{}", input);
                 let input_str = input.as_str();
                 reads.push(quote! {
-                    let #var_name = cache.get(#input_str);
+                    let #var_name = match cache.get(#input_str) {
+                        ::std::option::Option::Some(::std::result::Result::Err(e)) => {
+                            return #cg_root::GraphResult::error(
+                                #cg_root::GraphError::Deserialization(format!(
+                                    "cache input '{}' does not have the type its node takes: {}",
+                                    #input_str, e
+                                )),
+                            );
+                        }
+                        other => other,
+                    };
                 });
             }
         }
@@ -765,9 +789,10 @@ fn generate_node_execution(
         // terminal site so workflow tasks can route outputs back into the
         // context via a cheap downcast-to-Value (rather than relying on the
         // executor knowing every concrete terminal type).
+        let node_name_str = node.name.to_string();
         let terminal_push = if is_triggerless {
-            let node_name_str = node.name.to_string();
             quote! {
+                __terminal_result_names.push(#node_name_str.to_string());
                 let __serialized: #sj::Value =
                     #sj::to_value(&#result_var).unwrap_or_else(|e| {
                         panic!(
@@ -788,6 +813,7 @@ fn generate_node_execution(
             // if the terminal isn't Serialize — JSON capture is observability,
             // not a routed result.
             quote! {
+                __terminal_result_names.push(#node_name_str.to_string());
                 let __serialized: #sj::Value =
                     #sj::to_value(&#result_var).unwrap_or(#sj::Value::Null);
                 __terminal_results_json.push(__serialized);
