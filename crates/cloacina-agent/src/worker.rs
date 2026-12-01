@@ -4920,4 +4920,529 @@ pub(crate) mod tests {
             stats(label, times, counts(&settings).cold_starts - 1);
         }
     }
+
+    // ── CLOACINA-T-1157, CLOACINA-T-1160: where the time of a firing goes ─
+    //
+    // On the branch `measure-t-1160` only, which never merges (decision 10
+    // of CLOACINA-T-1157: the measurement is not kept in the repository).
+    // Ported from the local commit 9fc48427 of CLOACINA-T-1157; the source
+    // of the reactor is the bundled Kafka provider against a real broker.
+
+    fn t1157_stats_with(prefix: &str, label: &str, mut times: Vec<Duration>) {
+        times.sort();
+        let n = times.len();
+        let total: Duration = times.iter().sum();
+        println!(
+            "{prefix} {label} (n={n}): min {:?}, p50 {:?}, p90 {:?}, p99 {:?}, max {:?}, mean {:?}",
+            times[0],
+            times[n / 2],
+            times[n * 9 / 10],
+            times[(n * 99 / 100).min(n - 1)],
+            times[n - 1],
+            total / n as u32
+        );
+    }
+
+    fn t1157_stats(label: &str, times: Vec<Duration>) {
+        t1157_stats_with("T1157", label, times);
+    }
+
+    async fn t1157_measure<F, Fut>(label: &str, rounds: usize, mut one: F)
+    where
+        F: FnMut(usize) -> Fut,
+        Fut: std::future::Future<Output = PacketEnd>,
+    {
+        // The first run loads the package; it is not counted.
+        success(one(usize::MAX).await);
+        let mut times = Vec::with_capacity(rounds);
+        for n in 0..rounds {
+            let at = std::time::Instant::now();
+            let end = one(n).await;
+            times.push(at.elapsed());
+            success(end);
+        }
+        t1157_stats(label, times);
+    }
+
+    struct T1157Pass;
+
+    #[async_trait::async_trait]
+    impl cloacina::computation_graph::Accumulator for T1157Pass {
+        type Output = Vec<u8>;
+        fn process(&mut self, event: Vec<u8>) -> Option<Vec<u8>> {
+            Some(event)
+        }
+    }
+
+    /// A reactor and a passthrough accumulator `source_name` in this
+    /// process, as the embedded runtime has them, whose graph is `graph`.
+    /// With `source` the accumulator also drains that event source (the
+    /// Kafka provider). Returns the socket of the accumulator and the
+    /// shutdown sender.
+    fn t1157_pipeline(
+        graph: cloacina::computation_graph::reactor::CompiledGraphFn,
+        strategy: cloacina::computation_graph::reactor::InputStrategy,
+        source_name: &str,
+        source: Option<cloacina::registry::loader::constructor_loader::ProviderStreamSource>,
+    ) -> (
+        tokio::sync::mpsc::Sender<Vec<u8>>,
+        tokio::sync::watch::Sender<bool>,
+    ) {
+        use cloacina::computation_graph::accumulator::{
+            AccumulatorContext, AccumulatorRuntimeConfig, BoundarySender, accumulator_runtime,
+            accumulator_runtime_with_source, shutdown_signal,
+        };
+        use cloacina::computation_graph::reactor::{ReactionCriteria, Reactor};
+        use cloacina::computation_graph::types::SourceName;
+        let (boundary_tx, boundary_rx) = tokio::sync::mpsc::channel(256);
+        let (shutdown_tx, shutdown_rx) = shutdown_signal();
+        let (socket_tx, socket_rx) = tokio::sync::mpsc::channel(1024);
+        let context = AccumulatorContext {
+            output: BoundarySender::new(boundary_tx, SourceName::new(source_name)),
+            name: source_name.to_string(),
+            shutdown: shutdown_rx.clone(),
+            checkpoint: None,
+            health: None,
+        };
+        match source {
+            Some(source) => tokio::spawn(accumulator_runtime_with_source(
+                T1157Pass,
+                context,
+                socket_rx,
+                AccumulatorRuntimeConfig::default(),
+                source,
+            )),
+            None => tokio::spawn(accumulator_runtime(
+                T1157Pass,
+                context,
+                socket_rx,
+                AccumulatorRuntimeConfig::default(),
+            )),
+        };
+        let (manual_tx, manual_rx) = tokio::sync::mpsc::channel(10);
+        // The manual sender must live as long as the reactor.
+        std::mem::forget(manual_tx);
+        let reactor = Reactor::new(
+            graph,
+            ReactionCriteria::WhenAny,
+            strategy,
+            boundary_rx,
+            manual_rx,
+            shutdown_rx,
+        );
+        tokio::spawn(reactor.run());
+        (socket_tx, shutdown_tx)
+    }
+
+    /// The graph fn of a pipeline. With `ffi`, the package's graph runs
+    /// through its FFI. Each firing counts in `fires` (and in `failed` when
+    /// the package's graph fails) and sends `()` on `done`.
+    fn t1157_graph(
+        plugin: Arc<cloacina::computation_graph::packaging_bridge::LoadedGraphPlugin>,
+        ffi: bool,
+        done: tokio::sync::mpsc::UnboundedSender<()>,
+        fires: Arc<std::sync::atomic::AtomicU64>,
+        failed: Arc<std::sync::atomic::AtomicU64>,
+    ) -> cloacina::computation_graph::reactor::CompiledGraphFn {
+        Arc::new(move |cache| {
+            let done = done.clone();
+            let plugin = plugin.clone();
+            let fires = fires.clone();
+            let failed = failed.clone();
+            Box::pin(async move {
+                if ffi {
+                    let request = cloacina::cloacina_workflow_plugin::GraphExecutionRequest {
+                        cache:
+                            cloacina::computation_graph::packaging_bridge::input_cache_to_ffi_cache(
+                                &cache,
+                            )
+                            .unwrap(),
+                    };
+                    let result =
+                        tokio::task::spawn_blocking(move || plugin.execute_graph(request)).await;
+                    if !matches!(result, Ok(Ok(ref r)) if r.success) {
+                        failed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+                fires.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = done.send(());
+                cloacina::cloacina_computation_graph::GraphResult::completed(Vec::new())
+            })
+        })
+    }
+
+    type T1160Producer =
+        rdkafka::producer::ThreadedProducer<rdkafka::producer::DefaultProducerContext>;
+
+    /// A producer with no batching delay: each event goes out at once.
+    fn t1160_producer(broker: &str) -> T1160Producer {
+        rdkafka::config::ClientConfig::new()
+            .set("bootstrap.servers", broker)
+            .set("linger.ms", "0")
+            .set("queue.buffering.max.messages", "100000")
+            .create()
+            .expect("create the Kafka producer")
+    }
+
+    /// Queue one event; wait for room when the producer's queue is full.
+    fn t1160_send(producer: &T1160Producer, topic: &str, payload: &[u8]) {
+        use rdkafka::error::RDKafkaErrorCode;
+        let mut record = rdkafka::producer::BaseRecord::<(), [u8]>::to(topic).payload(payload);
+        loop {
+            match producer.send(record) {
+                Ok(()) => return,
+                Err((e, back)) if e.rdkafka_error_code() == Some(RDKafkaErrorCode::QueueFull) => {
+                    std::thread::sleep(Duration::from_millis(1));
+                    record = back;
+                }
+                Err((e, _)) => panic!("produce to {topic}: {e}"),
+            }
+        }
+    }
+
+    /// Wait until no firing has come for `quiet`.
+    async fn t1160_drain(done: &mut tokio::sync::mpsc::UnboundedReceiver<()>, quiet: Duration) {
+        while let Ok(Some(())) = tokio::time::timeout(quiet, done.recv()).await {}
+    }
+
+    /// A new topic with one event in it, and a pipeline whose source is the
+    /// bundled Kafka provider reading that topic with a new consumer group.
+    /// Returns once the first firing is done and the firings stopped.
+    #[allow(clippy::too_many_arguments)]
+    async fn t1160_kafka_pipeline(
+        label: &str,
+        providers: &std::path::Path,
+        broker: &str,
+        producer: &T1160Producer,
+        graph: cloacina::computation_graph::reactor::CompiledGraphFn,
+        strategy: cloacina::computation_graph::reactor::InputStrategy,
+        done: &mut tokio::sync::mpsc::UnboundedReceiver<()>,
+    ) -> (
+        tokio::sync::mpsc::Sender<Vec<u8>>,
+        tokio::sync::watch::Sender<bool>,
+        String,
+    ) {
+        use rdkafka::producer::Producer as _;
+        let topic = format!(
+            "measure-t1160-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        // The first event makes the topic.
+        t1160_send(producer, &topic, br#"{"value":0.0}"#);
+        producer
+            .flush(Duration::from_secs(30))
+            .expect("flush the first event");
+        let config: HashMap<String, String> = [
+            ("broker".to_string(), broker.to_string()),
+            ("topic".to_string(), topic.clone()),
+            ("group".to_string(), format!("{topic}-group")),
+        ]
+        .into_iter()
+        .collect();
+        let at = std::time::Instant::now();
+        let source =
+            cloacina::registry::loader::constructor_loader::load_stream_accumulator_source_from_config_in(
+                providers,
+                "cloacina-provider-kafka",
+                "kafka_source",
+                &config,
+            )
+            .await
+            .expect("load the bundled Kafka provider");
+        let loaded = at.elapsed();
+        let (socket, shutdown) = t1157_pipeline(graph, strategy, "kafka_alpha", Some(source));
+        tokio::time::timeout(Duration::from_secs(120), done.recv())
+            .await
+            .expect("the first event fired within 120 s")
+            .unwrap();
+        println!(
+            "T1160 {label}: provider loaded and source started in {loaded:?}, first event fired after {:?}",
+            at.elapsed()
+        );
+        t1160_drain(done, Duration::from_secs(1)).await;
+        (socket, shutdown, topic)
+    }
+
+    /// CLOACINA-T-1157 and CLOACINA-T-1160: the cost of one firing of a real
+    /// Rust graph package (the `demo-kafka-stream-rust` fixture) inline, in
+    /// a warm worker with and without a memory limit, the parts of the warm
+    /// path, and the cost of an event fed to a reactor and graph in this
+    /// process: from a socket, as T-1157 measured, and from the bundled
+    /// Kafka provider against a real broker. Run by the manual workflow
+    /// `measure.yml` with `measure_ref` naming this branch, or by hand:
+    /// `CLOACINA_AGENT_TEST_KAFKA_LIB=<lib> CLOACINA_AGENT_TEST_KAFKA_RX=<rx>
+    /// CLOACINA_AGENT_TEST_KAFKA_PROVIDERS=<staged providers>
+    /// CLOACINA_AGENT_TEST_KAFKA_BROKER=<host:port> cargo test --release -p
+    /// cloacina-agent -- --ignored --nocapture firing_paths_cost`.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "a measurement, run by hand"]
+    async fn firing_paths_cost() {
+        use cloacina::computation_graph::reactor::InputStrategy;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let rounds = 200;
+        let events = 1000;
+        let burst = 5000u64;
+        let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name}"));
+        let library = PathBuf::from(var("CLOACINA_AGENT_TEST_KAFKA_LIB"));
+        let reactor = var("CLOACINA_AGENT_TEST_KAFKA_RX");
+        let providers = PathBuf::from(var("CLOACINA_AGENT_TEST_KAFKA_PROVIDERS"));
+        let broker = var("CLOACINA_AGENT_TEST_KAFKA_BROKER");
+        let input = r#"{"value":1.0}"#;
+        let firing = |name: &str, inline: bool| {
+            let mut one = graph_job(name, None);
+            one.package.digest = format!("t1157-{}", std::process::id());
+            one.package.library = Some(library.clone());
+            one.packet.graph_name = reactor.clone();
+            one.packet.cache.insert("kafka_alpha".into(), input.into());
+            one.packet.inline = inline;
+            one
+        };
+        let cold = test_settings("t1157-inline", fast_watchdog(AgentMemory::Unknown));
+        std::fs::create_dir_all(&cold.work_root).unwrap();
+        let outputs = success(run_graph_here_or_in_worker(firing("out", true), &cold).await);
+        println!("\nT1157 outputs of one firing: {outputs}");
+
+        // 1. Inline: the agent process, the library loaded once.
+        t1157_measure("inline firing", rounds, |n| {
+            run_graph_here_or_in_worker(firing(&format!("in-{n}"), true), &cold)
+        })
+        .await;
+
+        // 2. Warm worker, no memory limit (as T-1126 measured).
+        let warm = warm_settings("t1157-warm", warm_config());
+        t1157_measure("warm worker firing, no memory limit", rounds, |n| {
+            run_graph_here_or_in_worker(firing(&format!("w-{n}"), false), &warm)
+        })
+        .await;
+
+        // 3. Warm worker with a memory limit: the agent reads the worker's
+        //    memory when it takes it and when it gives it back.
+        let mut limited = warm_settings("t1157-warm-limit", warm_config());
+        limited.default_memory_limit = Some(4 << 30);
+        t1157_measure("warm worker firing, 4Gi memory limit", rounds, |n| {
+            run_graph_here_or_in_worker(firing(&format!("wl-{n}"), false), &limited)
+        })
+        .await;
+
+        // 4. Warm worker, a job that does nothing: the cost of the hand-over.
+        let noop = warm_settings("t1157-noop", warm_config());
+        t1157_measure("warm worker, empty job", rounds, |n| {
+            let mut one = graph_job(&format!("e-{n}"), Some(TestAction::Block { ms: 0 }));
+            one.package.digest = "t1157-noop".into();
+            run_graph_here_or_in_worker(one, &noop)
+        })
+        .await;
+
+        // 5. Parts of the warm path, and what a memory read gives on this
+        //    machine (Linux: /proc).
+        let pid = std::process::id();
+        let read = crate::memory::worker_memory(&[pid]);
+        println!(
+            "T1160 memory read of this process ({pid}): {}",
+            read.get(&pid)
+                .map_or("nothing".to_string(), |b| crate::memory::format_bytes(*b))
+        );
+        let mut times = Vec::new();
+        for _ in 0..rounds {
+            let at = std::time::Instant::now();
+            let _ = crate::memory::worker_memory(&[pid]);
+            times.push(at.elapsed());
+        }
+        t1157_stats("part: one read of a worker's memory", times);
+        let tmp = noop.work_root.join("t1157-tmp");
+        let mut times = Vec::new();
+        for _ in 0..rounds {
+            let at = std::time::Instant::now();
+            let _ = tokio::fs::remove_dir_all(&tmp).await;
+            tokio::fs::create_dir_all(&tmp).await.unwrap();
+            times.push(at.elapsed());
+        }
+        t1157_stats("part: empty and make the worker's TMPDIR", times);
+        let mut times = Vec::new();
+        for n in 0..rounds {
+            let input = WorkerInput::Graph(firing(&format!("s-{n}"), false));
+            let at = std::time::Instant::now();
+            let line = serde_json::to_vec(&input).unwrap();
+            let _back: WorkerInput = serde_json::from_slice(&line).unwrap();
+            times.push(at.elapsed());
+        }
+        t1157_stats("part: job line to JSON and back", times);
+        let mut times = Vec::new();
+        for _ in 0..rounds {
+            let at = std::time::Instant::now();
+            let handle = tokio::task::spawn_blocking(|| 1u8);
+            let _ = handle.await;
+            times.push(at.elapsed());
+        }
+        t1157_stats("part: one spawn_blocking round", times);
+
+        let bytes = std::fs::read(&library).unwrap();
+        let plugin = Arc::new(
+            cloacina::computation_graph::packaging_bridge::LoadedGraphPlugin::load(&bytes).unwrap(),
+        );
+
+        // 6. An event fed to a reactor and graph in this process through the
+        //    accumulator's socket (as T-1157 measured): the graph is the same
+        //    library through its FFI, as an event-fed graph on the agent
+        //    would run it.
+        for (label, ffi) in [
+            ("event to firing done, empty graph fn", false),
+            (
+                "event to firing done, the package's graph through FFI",
+                true,
+            ),
+        ] {
+            let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+            let failed = Arc::new(AtomicU64::new(0));
+            let graph = t1157_graph(
+                plugin.clone(),
+                ffi,
+                done_tx,
+                Arc::new(AtomicU64::new(0)),
+                failed.clone(),
+            );
+            let (socket, shutdown) =
+                t1157_pipeline(graph, InputStrategy::Latest, "kafka_alpha", None);
+            let event = input.as_bytes().to_vec();
+            socket.send(event.clone()).await.unwrap();
+            done_rx.recv().await.unwrap();
+            let mut times = Vec::new();
+            for _ in 0..rounds {
+                let at = std::time::Instant::now();
+                socket.send(event.clone()).await.unwrap();
+                done_rx.recv().await.unwrap();
+                times.push(at.elapsed());
+            }
+            t1157_stats(label, times);
+            assert_eq!(failed.load(Ordering::SeqCst), 0, "{label}: graph failures");
+            let _ = shutdown.send(true);
+        }
+
+        // 7. The same with the bundled Kafka provider as the source: an
+        //    event produced to the broker to the firing done, one at a time.
+        let producer = t1160_producer(&broker);
+        for (label, ffi) in [
+            ("kafka event to firing done, empty graph fn", false),
+            (
+                "kafka event to firing done, the package's graph through FFI",
+                true,
+            ),
+        ] {
+            let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+            let failed = Arc::new(AtomicU64::new(0));
+            let graph = t1157_graph(
+                plugin.clone(),
+                ffi,
+                done_tx,
+                Arc::new(AtomicU64::new(0)),
+                failed.clone(),
+            );
+            let (_socket, shutdown, topic) = t1160_kafka_pipeline(
+                label,
+                &providers,
+                &broker,
+                &producer,
+                graph,
+                InputStrategy::Latest,
+                &mut done_rx,
+            )
+            .await;
+            let mut times = Vec::with_capacity(events);
+            for n in 0..events {
+                let event = format!(r#"{{"value":{n}.0}}"#);
+                let at = std::time::Instant::now();
+                t1160_send(&producer, &topic, event.as_bytes());
+                tokio::time::timeout(Duration::from_secs(30), done_rx.recv())
+                    .await
+                    .expect("the event fired within 30 s")
+                    .unwrap();
+                times.push(at.elapsed());
+            }
+            t1157_stats_with("T1160", label, times);
+            assert_eq!(failed.load(Ordering::SeqCst), 0, "{label}: graph failures");
+            let _ = shutdown.send(true);
+        }
+
+        // 8. A burst: events as fast as they go in, with Sequential (one
+        //    firing per event) and Latest (coalesced); through the socket
+        //    (as T-1157) and from the Kafka provider.
+        for (label, strategy, kafka) in [
+            (
+                "burst, Sequential, FFI graph, socket",
+                InputStrategy::Sequential,
+                false,
+            ),
+            (
+                "burst, Latest, FFI graph, socket",
+                InputStrategy::Latest,
+                false,
+            ),
+            (
+                "burst, Sequential, FFI graph, kafka",
+                InputStrategy::Sequential,
+                true,
+            ),
+            (
+                "burst, Latest, FFI graph, kafka",
+                InputStrategy::Latest,
+                true,
+            ),
+        ] {
+            use rdkafka::producer::Producer as _;
+            let fires = Arc::new(AtomicU64::new(0));
+            let failed = Arc::new(AtomicU64::new(0));
+            let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+            let graph = t1157_graph(plugin.clone(), true, done_tx, fires.clone(), failed.clone());
+            let (socket, shutdown, topic) = if kafka {
+                t1160_kafka_pipeline(
+                    label,
+                    &providers,
+                    &broker,
+                    &producer,
+                    graph,
+                    strategy,
+                    &mut done_rx,
+                )
+                .await
+            } else {
+                let (socket, shutdown) = t1157_pipeline(graph, strategy, "kafka_alpha", None);
+                (socket, shutdown, String::new())
+            };
+            fires.store(0, Ordering::SeqCst);
+            let at = std::time::Instant::now();
+            for n in 0..burst {
+                let event = format!(r#"{{"value":{n}.0}}"#).into_bytes();
+                if kafka {
+                    t1160_send(&producer, &topic, &event);
+                } else {
+                    socket.send(event).await.unwrap();
+                }
+            }
+            if kafka {
+                producer
+                    .flush(Duration::from_secs(60))
+                    .expect("flush the burst");
+            }
+            let sent = at.elapsed();
+            // Wait until the firings stop: a Kafka poll waits up to 2 s.
+            let quiet = Duration::from_secs(if kafka { 3 } else { 1 });
+            t1160_drain(&mut done_rx, quiet).await;
+            let fired = fires.load(Ordering::SeqCst);
+            let busy = at.elapsed() - quiet;
+            println!(
+                "{} {label}: {burst} events sent in {sent:?}, {fired} firings in {busy:?}, \
+                 {:.0} firings/s, {:.0} events/s, {} graph failures",
+                if kafka { "T1160" } else { "T1157" },
+                fired as f64 / busy.as_secs_f64(),
+                burst as f64 / busy.as_secs_f64(),
+                failed.load(Ordering::SeqCst),
+            );
+            let _ = shutdown.send(true);
+        }
+    }
 }

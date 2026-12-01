@@ -77,3 +77,6 @@ fidius-core = { workspace = true }
 async-trait.workspace = true
 # A TLS server for the `--ca-file` tests (CLOACINA-T-1069).
 tokio-rustls = { version = "0.26", default-features = false }
+# The producer of the graph runner measurement (CLOACINA-T-1160; this branch
+# never merges).
+rdkafka = "0.39"
