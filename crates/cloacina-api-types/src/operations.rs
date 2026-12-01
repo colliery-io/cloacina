@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Operational metrics event (CLOACI-T-0718).
+//! Operational metrics event.
 //!
 //! A single snapshot of the control plane's own health — server liveness/
 //! readiness, the build pipeline, the execution-agent fleet, and the registry
@@ -46,7 +46,7 @@ pub struct OpsMetricsEvent {
 
 /// Server liveness + health rollup for the operations UI. NOTE: richer than
 /// the LB probes — `GET /ready` itself is platform-scoped (DB reachability
-/// only, CLOACI-T-0916); this event additionally folds in crashed computation
+/// only); this event additionally folds in crashed computation
 /// graphs as an informational signal.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -59,7 +59,7 @@ pub struct ServerHealthLite {
     pub reason: Option<String>,
 }
 
-/// Registry reconciler status (absorbs CLOACI-T-0717). v1 reports the
+/// Registry reconciler status. v1 reports the
 /// DB-derivable package-availability signal: how many packages built
 /// successfully (available to load), how many failed to build, and when the
 /// most recent successful build landed.

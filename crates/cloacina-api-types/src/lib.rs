@@ -14,13 +14,13 @@
  *  limitations under the License.
  */
 
-//! Public API contract types for `cloacina-server` (CLOACI-I-0113 / T-0642).
+//! Public API contract types for `cloacina-server`.
 //!
 //! This crate is the single source of truth for every type that crosses the
 //! wire between `cloacina-server` and its clients: REST request/response
 //! DTOs and the WebSocket message protocols. The server consumes these types
 //! in its route handlers; the Rust client crate (`cloacina-client`) returns
-//! them; the OpenAPI document (T-0643) is generated from them.
+//! them; the OpenAPI document is generated from them.
 //!
 //! ## Design constraints
 //!

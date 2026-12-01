@@ -19,7 +19,7 @@
 //!
 //! The WS types moved here from `cloacina::computation_graph::reactor` in
 //! T-0642 — they are the client-facing operator commands, not engine
-//! internals. The REST request/response types (CLOACI-T-0751) wrap the same
+//! internals. The REST request/response types wrap the same
 //! `FireWith` / `ForceFire` mechanics in an operator-friendly, typed-JSON
 //! surface so operators never hand-craft raw boundary bytes.
 
@@ -53,7 +53,7 @@ pub enum ReactorResponse {
 
 /// How a manual REST fire should populate the reactor's input cache.
 ///
-/// CLOACI-T-0751. Mirrors the two WS write commands (`ForceFire` /
+/// Mirrors the two WS write commands (`ForceFire` /
 /// `FireWith`) but with operator-friendly, typed input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -73,7 +73,7 @@ pub enum FireMode {
 /// The mode of a manual fire, as an answer carries it
 /// ([`FireReactorResponse::mode`]). The values of [`FireMode`], and
 /// `Unknown` for a value this client does not know: a client reads an answer
-/// of a newer server (CLOACINA-T-1162). A request carries the strict
+/// of a newer server. A request carries the strict
 /// [`FireMode`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -94,7 +94,7 @@ impl From<FireMode> for FireModeInfo {
     }
 }
 
-/// Request body for `POST /v1/health/reactors/{name}/fire` (CLOACI-T-0751).
+/// Request body for `POST /v1/health/reactors/{name}/fire`.
 ///
 /// Operators supply typed JSON per source; the server serializes each value
 /// to the boundary wire encoding so callers never deal in raw `Vec<u8>`.
@@ -113,7 +113,7 @@ pub struct FireReactorRequest {
     pub inputs: HashMap<String, serde_json::Value>,
 }
 
-/// Response body for a successful manual reactor fire (CLOACI-T-0751).
+/// Response body for a successful manual reactor fire.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct FireReactorResponse {
@@ -121,14 +121,14 @@ pub struct FireReactorResponse {
     pub reactor: String,
     /// The mode that was applied: `force_fire` or `fire_with` in this
     /// release. A newer server may send another value; a client reads it
-    /// and does not fail (CLOACINA-T-1162).
+    /// and does not fail.
     #[cfg_attr(feature = "openapi", schema(value_type = String, example = "force_fire"))]
     pub mode: FireModeInfo,
     /// Source names whose values were injected (empty for `force_fire`).
     pub sources_injected: Vec<String>,
 }
 
-/// Request body for `POST /v1/health/accumulators/{name}/inject` (CLOACI-T-0753)
+/// Request body for `POST /v1/health/accumulators/{name}/inject`
 /// — push a single typed event into a running accumulator, the operator-facing
 /// REST analogue of the WS accumulator-push path. The JSON `event` is serialized
 /// to the boundary wire encoding server-side, so operators never craft raw
@@ -140,7 +140,7 @@ pub struct InjectAccumulatorRequest {
     pub event: serde_json::Value,
 }
 
-/// Response body for a successful accumulator inject (CLOACI-T-0753).
+/// Response body for a successful accumulator inject.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct InjectAccumulatorResponse {

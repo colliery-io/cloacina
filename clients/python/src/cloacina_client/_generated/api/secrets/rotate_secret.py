@@ -59,6 +59,11 @@ def _parse_response(
 
         return response_404
 
+    if response.status_code == 500:
+        response_500 = ErrorBody.from_dict(response.json())
+
+        return response_500
+
     if response.status_code == 503:
         response_503 = ErrorBody.from_dict(response.json())
 
@@ -88,16 +93,17 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: RotateSecretRequest,
 ) -> Response[ErrorBody | SecretMetadataResponse]:
-    """`PUT /v1/tenants/{tenant_id}/secrets/{name}` — rotate a secret's values in
-    place (D-8/OQ-5). Returns metadata only; the next fire sees the new value.
+    """Rotate a secret
+
+     Replaces the values of the secret in place. The next run that binds it reads the new values.
 
     Args:
         tenant_id (str):
         name (str):
-        body (RotateSecretRequest): Request body for `PUT|POST
-            /v1/tenants/{tenant_id}/secrets/{name}` — rotate.
+        body (RotateSecretRequest): Request body to rotate a secret: `PUT
+            /v1/tenants/{tenant_id}/secrets/{name}`.
 
-            Replaces the secret's field map in place (D-8/OQ-5: in-place, no versioning).
+            Replaces the field map of the secret in place. Secrets have no versions.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -127,16 +133,17 @@ def sync(
     client: AuthenticatedClient,
     body: RotateSecretRequest,
 ) -> ErrorBody | SecretMetadataResponse | None:
-    """`PUT /v1/tenants/{tenant_id}/secrets/{name}` — rotate a secret's values in
-    place (D-8/OQ-5). Returns metadata only; the next fire sees the new value.
+    """Rotate a secret
+
+     Replaces the values of the secret in place. The next run that binds it reads the new values.
 
     Args:
         tenant_id (str):
         name (str):
-        body (RotateSecretRequest): Request body for `PUT|POST
-            /v1/tenants/{tenant_id}/secrets/{name}` — rotate.
+        body (RotateSecretRequest): Request body to rotate a secret: `PUT
+            /v1/tenants/{tenant_id}/secrets/{name}`.
 
-            Replaces the secret's field map in place (D-8/OQ-5: in-place, no versioning).
+            Replaces the field map of the secret in place. Secrets have no versions.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -161,16 +168,17 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: RotateSecretRequest,
 ) -> Response[ErrorBody | SecretMetadataResponse]:
-    """`PUT /v1/tenants/{tenant_id}/secrets/{name}` — rotate a secret's values in
-    place (D-8/OQ-5). Returns metadata only; the next fire sees the new value.
+    """Rotate a secret
+
+     Replaces the values of the secret in place. The next run that binds it reads the new values.
 
     Args:
         tenant_id (str):
         name (str):
-        body (RotateSecretRequest): Request body for `PUT|POST
-            /v1/tenants/{tenant_id}/secrets/{name}` — rotate.
+        body (RotateSecretRequest): Request body to rotate a secret: `PUT
+            /v1/tenants/{tenant_id}/secrets/{name}`.
 
-            Replaces the secret's field map in place (D-8/OQ-5: in-place, no versioning).
+            Replaces the field map of the secret in place. Secrets have no versions.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -198,16 +206,17 @@ async def asyncio(
     client: AuthenticatedClient,
     body: RotateSecretRequest,
 ) -> ErrorBody | SecretMetadataResponse | None:
-    """`PUT /v1/tenants/{tenant_id}/secrets/{name}` — rotate a secret's values in
-    place (D-8/OQ-5). Returns metadata only; the next fire sees the new value.
+    """Rotate a secret
+
+     Replaces the values of the secret in place. The next run that binds it reads the new values.
 
     Args:
         tenant_id (str):
         name (str):
-        body (RotateSecretRequest): Request body for `PUT|POST
-            /v1/tenants/{tenant_id}/secrets/{name}` — rotate.
+        body (RotateSecretRequest): Request body to rotate a secret: `PUT
+            /v1/tenants/{tenant_id}/secrets/{name}`.
 
-            Replaces the secret's field map in place (D-8/OQ-5: in-place, no versioning).
+            Replaces the field map of the secret in place. Secrets have no versions.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

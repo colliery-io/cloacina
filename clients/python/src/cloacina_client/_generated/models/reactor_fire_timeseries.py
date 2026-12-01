@@ -11,7 +11,7 @@ T = TypeVar("T", bound="ReactorFireTimeseries")
 
 @_attrs_define
 class ReactorFireTimeseries:
-    """`GET /v1/health/reactors/{name}/fires/timeseries` (CLOACI-T-0766): fire counts
+    """`GET /v1/health/reactors/{name}/fires/timeseries`: fire counts
     per minute for the last 60 minutes, oldest → newest, gaps filled with 0.
 
         Attributes:

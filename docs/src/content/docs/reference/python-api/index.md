@@ -6,18 +6,11 @@ sidebar:
   label: "API Reference"
 ---
 
-This section is the reference for the classes, functions and decorators of the `cloaca` package.
-
-## Where each name is available
-
-The `cloaca` module has two forms. Both use one registration function
-(`register_authoring`, `crates/cloacina-python/src/lib.rs`):
-
-- The pip wheel (`pip install cloaca`).
-- The module that the server or the agent makes when it loads a packaged Python workflow.
-
-Each author symbol is in both forms.
-The wheel also has a **host surface**. Use it to run workflows in your own process.
+The `cloaca` module has two forms. One is the pip wheel (`pip install cloaca`).
+The other is the module that the server or the agent makes for a packaged
+Python workflow. One registration function (`register_authoring`) gives each author
+symbol to both. The wheel also has a **host surface**, to run workflows in
+your own process.
 
 **Author surface (in both forms):**
 
@@ -38,28 +31,13 @@ The wheel also has a **host surface**. Use it to run workflows in your own proce
 
 | Symbol | Notes |
 |--------|-------|
-| `DefaultRunner` | The runner that you embed in your process |
-| `WorkflowResult` | The return value of `DefaultRunner.execute()` |
-| `DefaultRunnerConfig` | The runner configuration |
+| `DefaultRunner`, `WorkflowResult`, `DefaultRunnerConfig` | The [runner](runner/) that you embed in your process, its result and its [configuration](configuration/) |
 | `_shutdown_all_runners` | Internal. The module registers it with `atexit`, so the runner threads stop before the interpreter shuts down |
 | `DatabaseAdmin`, `TenantConfig`, `TenantCredentials` | Tenant administration. The wheel has these classes only when its `postgres` feature is on. The published PyPI wheel turns it on |
 
-The server or the agent loads each packaged workflow.
-The server is the runner, so the host surface is not there.
+In a packaged workflow the server is the runner, so the host surface is not there.
 
-`@cloaca.boundary_schema` is a decorator for Python only.
-It declares the typed shape of the boundary of a Python accumulator.
-In Rust, you derive `schemars::JsonSchema` on the boundary type for the same result.
-Rust has no `boundary_schema` macro.
+`@cloaca.boundary_schema` is for Python only. It declares the typed shape of
+the boundary of a Python accumulator. In Rust, derive `schemars::JsonSchema`
+on the boundary type.
 
-- [Context](context/)
-- [DefaultRunner](runner/)
-- [WorkflowBuilder](workflow-builder/)
-- [Database Admin](database-admin/)
-- [Task Decorator](task/)
-- [Computation Graphs](computation-graphs/)
-- [Trigger Decorator](trigger/)
-- [Workflow](workflow/)
-- [Configuration](configuration/)
-- [WorkflowResult](pipeline-result/)
-- [Exceptions](exceptions/)

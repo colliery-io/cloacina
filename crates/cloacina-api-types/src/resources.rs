@@ -14,8 +14,7 @@
  *  limitations under the License.
  */
 
-//! Resource quantities, the pool name rule and a task's placement
-//! (CLOACINA-T-1021, CLOACINA-T-1027).
+//! Resource quantities, the pool name rule and a task's placement.
 //!
 //! One copy of the rules for everything that names a pool or a resource
 //! amount: the pool routes of the server, the `#[task]` macro, the Python
@@ -196,7 +195,7 @@ pub fn parse_memory_bytes(raw: &str) -> Result<u64, String> {
         .map_err(|_| format!("'{raw}' is not a valid amount: it is too large"))
 }
 
-/// Where a task wants to run and what it asks for (CLOACINA-T-1027).
+/// Where a task wants to run and what it asks for.
 ///
 /// Declared on the task: `#[task(pool = "large", cpu = "4", memory = "32Gi")]`
 /// in Rust, `@task(pool="large", cpu="4", memory="32Gi")` in Python. Every
@@ -219,12 +218,12 @@ pub struct TaskPlacement {
     /// yet (CLOACINA-T-1028 will).
     #[serde(default)]
     pub inline: bool,
-    /// The task's own priority, 0 (the highest) to 10 (CLOACINA-T-1045).
+    /// The task's own priority, 0 (the highest) to 10.
     /// `None` means the task takes the priority of its workflow. It orders
     /// the task among the waiting tasks of its workflow priority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<u8>,
-    /// The declared priority of the task's workflow (CLOACINA-T-1045). Set
+    /// The declared priority of the task's workflow. Set
     /// only on a task loaded from a package, where each task carries its
     /// workflow's priority across the plugin boundary. Elsewhere `None`: the
     /// workflow itself holds its priority.

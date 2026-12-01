@@ -236,7 +236,7 @@ curl -X POST \
 
 ## Package a computation graph
 
-A Python computation graph uses the same layout and steps. `workflow/market_maker/graph.py` holds the `@cloaca.reactor`, the accumulators, the `ComputationGraphBuilder` and the `@cloaca.node` functions (see the [Topology Dict Schema](../../../reference/topology-dict-schema/)). `cloacinactl package new <name> --lang python --kind graph` makes the files. In `package.toml`, set `graph_name` in place of `workflow_name`. This key tells the loader that the package is a graph:
+A Python computation graph uses the same layout and steps. `workflow/market_maker/graph.py` holds the `@cloaca.reactor`, the accumulators, the `ComputationGraphBuilder` and the `@cloaca.node` functions (see the [Topology Dict Schema](../../../reference/python-api/computation-graphs/)). `cloacinactl package new <name> --lang python --kind graph` makes the files. In `package.toml`, set `graph_name` in place of `workflow_name`. This key tells the loader that the package is a graph:
 
 ```toml
 [metadata]

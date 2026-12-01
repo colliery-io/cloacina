@@ -93,11 +93,9 @@ def sync_detailed(
     limit: int | Unset = UNSET,
     offset: int | Unset = UNSET,
 ) -> Response[ErrorBody | TenantListResponseTriggerScheduleSummary]:
-    """GET /tenants/:tenant_id/triggers — list all schedules (cron + trigger).
+    """List schedules
 
-     CLOACI-T-0579: routed through the tenant-scoped `Database` from
-    `TenantDatabaseCache` so the underlying `SELECT FROM schedules`
-    hits the tenant's schema, not the admin schema. Closes SEC-02.
+     Every cron and trigger schedule of the tenant.
 
     Args:
         tenant_id (str):
@@ -132,11 +130,9 @@ def sync(
     limit: int | Unset = UNSET,
     offset: int | Unset = UNSET,
 ) -> ErrorBody | TenantListResponseTriggerScheduleSummary | None:
-    """GET /tenants/:tenant_id/triggers — list all schedules (cron + trigger).
+    """List schedules
 
-     CLOACI-T-0579: routed through the tenant-scoped `Database` from
-    `TenantDatabaseCache` so the underlying `SELECT FROM schedules`
-    hits the tenant's schema, not the admin schema. Closes SEC-02.
+     Every cron and trigger schedule of the tenant.
 
     Args:
         tenant_id (str):
@@ -166,11 +162,9 @@ async def asyncio_detailed(
     limit: int | Unset = UNSET,
     offset: int | Unset = UNSET,
 ) -> Response[ErrorBody | TenantListResponseTriggerScheduleSummary]:
-    """GET /tenants/:tenant_id/triggers — list all schedules (cron + trigger).
+    """List schedules
 
-     CLOACI-T-0579: routed through the tenant-scoped `Database` from
-    `TenantDatabaseCache` so the underlying `SELECT FROM schedules`
-    hits the tenant's schema, not the admin schema. Closes SEC-02.
+     Every cron and trigger schedule of the tenant.
 
     Args:
         tenant_id (str):
@@ -203,11 +197,9 @@ async def asyncio(
     limit: int | Unset = UNSET,
     offset: int | Unset = UNSET,
 ) -> ErrorBody | TenantListResponseTriggerScheduleSummary | None:
-    """GET /tenants/:tenant_id/triggers — list all schedules (cron + trigger).
+    """List schedules
 
-     CLOACI-T-0579: routed through the tenant-scoped `Database` from
-    `TenantDatabaseCache` so the underlying `SELECT FROM schedules`
-    hits the tenant's schema, not the admin schema. Closes SEC-02.
+     Every cron and trigger schedule of the tenant.
 
     Args:
         tenant_id (str):

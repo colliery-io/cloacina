@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Compiler / build-pipeline status (CLOACI-I-0124 / WS-0b).
+//! Compiler / build-pipeline status.
 
 use serde::{Deserialize, Serialize};
 

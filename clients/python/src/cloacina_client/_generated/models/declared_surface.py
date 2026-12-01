@@ -16,7 +16,7 @@ T = TypeVar("T", bound="DeclaredSurface")
 @_attrs_define
 class DeclaredSurface:
     """A declared injectable surface other than the workflow itself — a computation
-    graph, reactor, or accumulator (CLOACI-I-0128 Task D). Carries the surface's
+    graph, reactor, or accumulator. Carries the surface's
     declared input slots so the server can validate operator injections
     (reactor fire / accumulator inject) and the UI can render typed forms.
 

@@ -28,7 +28,7 @@ T = TypeVar("T", bound="AgentPoolSettingsInfo")
 class AgentPoolSettingsInfo:
     """The settings of one agent pool, as the pool routes return them. The same
     fields and the same JSON as [`AgentPoolSettings`], but an unknown field is
-    ignored: a client reads an answer of a newer server (CLOACINA-T-1149).
+    ignored: a client reads an answer of a newer server.
 
         Attributes:
             automount_service_account_token (bool | None | Unset): The pod's `automountServiceAccountToken`. Absent means

@@ -61,6 +61,34 @@ WS_SOURCES = {
 }
 
 
+# Operations in the spec that are not client API. Each prefix names why.
+# The SDKs do not wrap them, and they are not checked.
+NOT_CLIENT_API = {
+    "/v1/agent/": "the agent protocol; cloacina-agent calls it, not a client",
+    "/v1/ws/": "WebSocket upgrades; each SDK's WS module connects them (see WS_SOURCES)",
+    "/v1/auth/oidc/login": "a browser redirect to the OIDC issuer",
+    "/v1/auth/callback": "the OIDC redirect back from the issuer, for a browser",
+    "/metrics": "the Prometheus scrape endpoint",
+    "/openapi.json": "the specification itself",
+}
+
+# Client API that the SDKs do not call yet. Remove an entry when the three
+# SDKs wrap it (CLOACINA-T-1287). A path here that the SDKs do cover fails
+# the check, so the list cannot go stale.
+KNOWN_GAPS = {
+    ("get", "/v1/tenants/{tenant_id}/fleet"),
+    ("post", "/v1/tenants/{tenant_id}/fleet/provision"),
+    ("post", "/v1/tenants/{tenant_id}/fleet/deprovision"),
+    ("get", "/v1/tenants/{tenant_id}/limits"),
+    ("post", "/v1/tenants/{tenant_id}/limits"),
+    ("delete", "/v1/tenants/{tenant_id}/limits"),
+}
+
+
+def not_client_api(path: str) -> bool:
+    return any(path == p or (p.endswith("/") and path.startswith(p)) for p in NOT_CLIENT_API)
+
+
 def skeleton(path: str) -> str:
     """Wildcard the parameter segments: /v1/tenants/{tenant_id}/x → /v1/tenants/*/x."""
     return re.sub(r"\{[^}]+\}", "*", path)
@@ -84,19 +112,35 @@ def main() -> int:
 
     failures = []
     operations = 0
+    skipped = 0
     for path, methods in spec["paths"].items():
         for method, op in methods.items():
+            if not_client_api(path):
+                skipped += 1
+                continue
             operations += 1
             op_id = op.get("operationId", "")
 
+            missing = []
             if path not in ts_src:
-                failures.append(f"typescript missing {method.upper()} {path}")
+                missing.append(f"typescript missing {method.upper()} {path}")
             if skeleton(path) not in rust_paths:
-                failures.append(f"rust missing {method.upper()} {path}")
+                missing.append(f"rust missing {method.upper()} {path}")
             if not re.search(rf"\b{re.escape(op_id)}\b", py_src):
-                failures.append(
+                missing.append(
                     f"python missing operation '{op_id}' ({method.upper()} {path})"
                 )
+            if (method, path) in KNOWN_GAPS:
+                if not missing:
+                    failures.append(
+                        f"{method.upper()} {path} is in KNOWN_GAPS but every SDK covers it: remove it"
+                    )
+                continue
+            failures.extend(missing)
+
+    spec_ops = {(m, p) for p, ms in spec["paths"].items() for m in ms}
+    for gap in sorted(KNOWN_GAPS - spec_ops):
+        failures.append(f"KNOWN_GAPS entry {gap[0].upper()} {gap[1]} is not in the spec: remove it")
 
     for sdk, ws_paths in WS_SOURCES.items():
         ws_src = "\n".join(p.read_text() for p in ws_paths).lower()
@@ -111,8 +155,9 @@ def main() -> int:
         return 1
 
     print(
-        f"Coverage rule satisfied: {operations} spec operations reachable from all "
-        f"3 SDKs; {len(DELIVERY_WS_VARIANTS)} delivery-WS variants present in all "
+        f"Coverage rule satisfied: {operations - len(KNOWN_GAPS)} spec operations reachable "
+        f"from all 3 SDKs ({len(KNOWN_GAPS)} known gaps, {skipped} not client API); "
+        f"{len(DELIVERY_WS_VARIANTS)} delivery-WS variants present in all "
         f"3 WS implementations."
     )
     return 0

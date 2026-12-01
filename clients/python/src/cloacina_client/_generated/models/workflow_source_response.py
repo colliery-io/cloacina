@@ -16,8 +16,8 @@ T = TypeVar("T", bound="WorkflowSourceResponse")
 @_attrs_define
 class WorkflowSourceResponse:
     """`GET /tenants/{tenant_id}/workflows/{name}/source` response — the original
-    source retained in the package's `.cloacina` archive, surfaced read-only
-    (CLOACI-T-0750). The source is independent of build state, so it is
+    source retained in the package's `.cloacina` archive, surfaced read-only.
+    The source is independent of build state, so it is
     available even for packages that are still building or failed to build.
 
         Attributes:

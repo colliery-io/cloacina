@@ -54,6 +54,25 @@ use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 
 /// `GET /v1/ws/delivery/{recipient}` — substrate delivery subscription.
+#[utoipa::path(
+    get,
+    path = "/v1/ws/delivery/{recipient}",
+    summary = "Open a delivery stream",
+    description = "Upgrades to a WebSocket that delivers the messages of one recipient: work for an agent (`agent:<id>`), the events of an execution (`exec_events:<id>`) or operations metrics (`ops_metrics:<scope>`). The kind of recipient decides the permission the key needs. Send the key as a bearer header, or a ticket in `?token=`. The frames are in the WebSocket Protocol reference.",
+    tag = "websockets",
+    params(
+        ("recipient" = String, Path, description = "The recipient: `agent:<agent_id>`, `exec_events:<execution_id>` or `ops_metrics:<scope>`"),
+        ("token" = Option<String>, Query, description = "A single-use ticket from `POST /v1/auth/ws-ticket`, for a client that cannot set the `Authorization` header"),
+    ),
+    responses(
+        (status = 101, description = "Switched to the WebSocket protocol. The server sends `welcome`, then `push` frames; the client acks each push"),
+        (status = 400, description = "Not a WebSocket upgrade request (plain text from the web framework, not the error envelope)"),
+        (status = 401, description = "No bearer key and no ticket, or the key or the ticket is not valid. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key may not open this recipient, or has no tenant and is not a platform admin key. Codes: `insufficient_permissions`, `recipient_access_denied`, `tenant_access_denied`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
+    ),
+    security(("api_key" = []))
+)]
 pub async fn delivery_ws(
     Path(recipient): Path<String>,
     State(state): State<AppState>,

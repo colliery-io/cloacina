@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Tenant secrets API types (CLOACI-I-0133 / T-0862).
+//! Tenant secrets API types.
 //!
 //! **Metadata-only reads (REQ-002 / NFR-001).** A secret's plaintext field
 //! *values* NEVER cross this wire on a read. The only place values appear is the
@@ -37,9 +37,9 @@ pub struct CreateSecretRequest {
     pub fields: BTreeMap<String, String>,
 }
 
-/// Request body for `PUT|POST /v1/tenants/{tenant_id}/secrets/{name}` — rotate.
+/// Request body to rotate a secret: `PUT /v1/tenants/{tenant_id}/secrets/{name}`.
 ///
-/// Replaces the secret's field map in place (D-8/OQ-5: in-place, no versioning).
+/// Replaces the field map of the secret in place. Secrets have no versions.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct RotateSecretRequest {

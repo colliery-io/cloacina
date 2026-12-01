@@ -11,7 +11,7 @@ T = TypeVar("T", bound="InjectAccumulatorRequest")
 
 @_attrs_define
 class InjectAccumulatorRequest:
-    """Request body for `POST /v1/health/accumulators/{name}/inject` (CLOACI-T-0753)
+    """Request body for `POST /v1/health/accumulators/{name}/inject`
     — push a single typed event into a running accumulator, the operator-facing
     REST analogue of the WS accumulator-push path. The JSON `event` is serialized
     to the boundary wire encoding server-side, so operators never craft raw

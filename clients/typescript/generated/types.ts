@@ -11,8 +11,51 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /health — liveness check (no auth, no DB) */
+        /**
+         * Liveness
+         * @description Answers 200 while the process runs. Reads no database.
+         */
         get: operations["health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Prometheus metrics
+         * @description The metrics of the server in the Prometheus text format. With `--metrics-bind`, the metrics are on that listener only and this route answers 404.
+         */
+        get: operations["metrics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/openapi.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * This API document
+         * @description The OpenAPI document of the server, the same one `cloacina-server emit-openapi` writes.
+         */
+        get: operations["openapi_document"];
         put?: never;
         post?: never;
         delete?: never;
@@ -29,24 +72,192 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /ready — readiness check, scoped to PLATFORM health only (DB
-         *     reachable, embedded Python interpreter usable). CLOACI-T-0916:
-         *     tenant-workload health is deliberately NOT part of readiness — one crashed
-         *     computation graph used to flip `/ready` false on EVERY replica
-         *     simultaneously, letting a single bad package eject the whole server fleet
-         *     from the load-balancer pool. Crashed graphs remain visible via
-         *     `GET /v1/health/graphs` (state `stopped`/`crashed`) and metrics.
-         * @description CLOACI-T-0919 adds one more PLATFORM predicate: a wedged Python runtime.
-         *     There is exactly one embedded CPython per process, so an uninterruptible
-         *     module-scope hang disables Python package loading process-wide until
-         *     restart. That is this replica being broken — not a tenant workload
-         *     misbehaving — so it belongs in readiness, and it is replica-local (the
-         *     wedge is set by THIS process's own import thread), which is precisely the
-         *     property #231 required.
+         * Readiness
+         * @description 200 when the database answers and the embedded Python runtime works, else 503. The health of tenant workloads is not part of it: a crashed graph shows in `GET /v1/health/graphs` and in the metrics, and does not take a replica out of the load balancer.
          */
         get: operations["ready"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agent/artifact/{digest}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fetch a compiled package
+         * @description The compiled library of the built package with this content hash, from the caller's tenant. A digest of another tenant is not found.
+         */
+        get: operations["fetch_artifact"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agent/heartbeat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Agent heartbeat
+         * @description Sent every few seconds: the capacity of the agent and the pushes it works on. The answer can ask for more one-time keys.
+         */
+        post: operations["heartbeat_agent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agent/keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add one-time keys
+         * @description Adds X25519 public keys to the pool of the agent. The server wraps the secrets of a task to one of them.
+         */
+        post: operations["replenish_keys"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agent/providers/{digest}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fetch constructor providers
+         * @description The constructor providers bundled with the package, so the agent can load its `constructor!` nodes.
+         */
+        get: operations["fetch_providers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agent/python-vendor/{digest}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fetch vendored Python dependencies
+         * @description The dependencies the compiler vendored for the package, for the platform of the agent.
+         */
+        get: operations["fetch_python_vendor"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agent/register": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Register an agent
+         * @description An agent registers at start with its platform, its capacity and a pool of one-time keys. The server accepts an agent of its own minor release and of the one before.
+         */
+        post: operations["register_agent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agent/result": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Report a task result
+         * @description The outcome of one work packet. A report nobody waits for (a stale duplicate) changes nothing. A 5xx answer means the report was not stored: send it again.
+         */
+        post: operations["report_result"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agent/source/{digest}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fetch a package source
+         * @description The uploaded `.cloacina` archive of the package with this content hash. A Python package has no compiled library, so the agent runs its source.
+         */
+        get: operations["fetch_source"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agent/undecodable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Report an undecodable push
+         * @description The agent could not decode a push, so it names the push by its delivery row. The dispatch ends with a failure that names a likely version mismatch.
+         */
+        post: operations["report_undecodable"];
         delete?: never;
         options?: never;
         head?: never;
@@ -61,10 +272,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * `GET /v1/agents` — operator-facing snapshot of the execution-agent fleet
-         *     roster (admin only). CLOACI-I-0124 / WS-0b. CLOACI-T-0916: read from the
-         *     DB-backed roster (heartbeat-recency-filtered), so the listing reflects the
-         *     WHOLE fleet regardless of which replica each agent registered against.
+         * List execution agents
+         * @description The live agents of the fleet, from the shared roster, so every replica answers the same. A platform admin sees every tenant; a tenant admin sees the agents of its tenant.
          */
         get: operations["list_agents"];
         put?: never;
@@ -83,10 +292,30 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /audit — the audit record of every tenant and of platform actions,
-         *     newest first. Platform admin.
+         * Read the audit record
+         * @description The audit record of every tenant and of the platform, newest first.
          */
         get: operations["list_audit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Finish an OIDC login
+         * @description The identity provider redirects here. The server checks the login, maps the identity to tenants with the allowlist (`CLOACINA_OIDC_MAP`) and mints one short-lived key for each tenant. With `CLOACINA_OIDC_SUCCESS_REDIRECT` set, it redirects there with the keys in the URL fragment; else it answers them as JSON.
+         */
+        get: operations["oidc_callback"];
         put?: never;
         post?: never;
         delete?: never;
@@ -103,17 +332,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /auth/keys — list all API keys (no hashes or plaintext).
-         *     Requires admin role.
+         * List all keys
+         * @description Every key of every tenant, without hashes or plaintext.
          */
         get: operations["list_keys"];
         put?: never;
         /**
-         * POST /auth/keys — create a new API key.
-         * @description Platform admin only (the route table). Without `platform_admin` the key
-         *     belongs to the tenant `public`. With `platform_admin: true` it is a
-         *     platform admin key: no tenant, role `admin`, the flag (CLOACINA-T-1065).
-         *     Returns the plaintext key exactly once. It cannot be retrieved again.
+         * Create a key
+         * @description Creates a key of the `public` tenant, or a platform admin key with `platform_admin: true`. The answer holds the plaintext key, once: it cannot be read again.
          */
         post: operations["create_key"];
         delete?: never;
@@ -133,8 +359,8 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * DELETE /auth/keys/:key_id — revoke an API key.
-         *     Requires admin role within tenant (or god mode).
+         * Revoke a key
+         * @description The server keeps the last live platform admin key: make another one first.
          */
         delete: operations["revoke_key"];
         options?: never;
@@ -151,7 +377,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** `POST /v1/auth/local/login` — verify a password, mint a short-TTL key. */
+        /**
+         * Log in with a password
+         * @description Checks the username and password of a local account and mints a short-lived key for its tenant. After too many failed attempts the route answers 429 with a `Retry-After` header.
+         */
         post: operations["local_login"];
         delete?: never;
         options?: never;
@@ -168,8 +397,31 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** `POST /v1/auth/logout` — revoke the caller's key + forget refresh state. */
+        /**
+         * Log out
+         * @description Revokes the caller's key and forgets its refresh state.
+         */
         post: operations["logout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/oidc/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Start an OIDC login
+         * @description Starts the authorization-code flow with PKCE and redirects the browser to the identity provider.
+         */
+        get: operations["oidc_login"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -185,7 +437,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** `POST /v1/auth/refresh` — silently re-mint the caller's short-TTL key. */
+        /**
+         * Refresh a login key
+         * @description Replaces the caller's login key with a new short-lived key of the same scope. Only a key that a login minted can be refreshed, and only until the login session ends.
+         */
         post: operations["refresh"];
         delete?: never;
         options?: never;
@@ -201,8 +456,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * `GET /v1/auth/whoami` — return the caller's tenant, role, and admin flag.
-         *     Any authenticated key (read level); reads only the request's `AuthenticatedKey`.
+         * The caller's tenant and role
+         * @description The tenant, the role and the admin flag of the caller's key. A UI uses it to show only the controls the key may use.
          */
         get: operations["whoami"];
         put?: never;
@@ -223,9 +478,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * POST /auth/ws-ticket — exchange a Bearer token for a single-use WebSocket ticket.
-         * @description Returns a short-lived ticket that can be used as a query parameter for
-         *     WebSocket upgrade requests, avoiding long-lived API keys in URLs.
+         * Get a WebSocket ticket
+         * @description Exchanges the caller's key for a single-use ticket that lives 60 seconds. A browser cannot set a header on a WebSocket upgrade, so it sends the ticket in `?token=`.
          */
         post: operations["create_ws_ticket"];
         delete?: never;
@@ -241,7 +495,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** `GET /v1/compiler/status` — build-pipeline status (admin only). */
+        /**
+         * Build pipeline status
+         * @description The number of packages waiting and building, the time since the compiler last claimed a build, and the times of the last successful and failed builds.
+         */
         get: operations["compiler_status"];
         put?: never;
         post?: never;
@@ -259,8 +516,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /v1/health/accumulators — list registered accumulators with health,
-         *     filtered by the caller's authorization. CLOACI-T-0579 / SEC-05.
+         * List accumulators
+         * @description The registered accumulators the caller may see, with their health.
          */
         get: operations["list_accumulators"];
         put?: never;
@@ -281,15 +538,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * POST /v1/health/accumulators/{name}/inject — push a single typed event into
-         *     a running accumulator (CLOACI-T-0753).
-         * @description Operator-facing REST analogue of the WS accumulator-push path. The typed JSON
-         *     `event` is serialized to the boundary wire encoding server-side (same framing
-         *     as the front-door accumulator socket), so operators never craft raw
-         *     `Vec<u8>`. Authorization reuses the accumulator endpoint policy — the same
-         *     gate the WS accumulator endpoint enforces. Successful injects are
-         *     audit-logged and marked `operator_injected` since they bypass the real event
-         *     source.
+         * Push an event into an accumulator
+         * @description One typed JSON event; the server encodes it to the wire format of the accumulator. The policy of the accumulator decides who may push.
          */
         post: operations["inject_accumulator"];
         delete?: never;
@@ -306,10 +556,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /v1/health/accumulators/{name}/interface — the accumulator's declared
-         *     input interface (CLOACI-I-0128 T-0758): the single boundary slot an operator
-         *     supplies to `inject`. Empty `slots` means undeclared/untyped. Read-only
-         *     discovery; the same slot backs the validation in `inject_accumulator`.
+         * Read the input interface of an accumulator
+         * @description The typed slot that `inject` takes. An empty `slots` list means the accumulator takes free-form input.
          */
         get: operations["get_accumulator_interface"];
         put?: never;
@@ -328,8 +576,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /v1/health/graphs — list loaded graphs visible to the caller.
-         *     CLOACI-T-0579 / SEC-05.
+         * List computation graphs
+         * @description The loaded graphs the caller may see, with their health.
          */
         get: operations["list_graphs"];
         put?: never;
@@ -348,9 +596,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /v1/health/graphs/{name} — single graph health, gated by caller
-         *     authorization. Cross-tenant requests 404 rather than 403 so an
-         *     adversary can't probe for tenant graph names. CLOACI-T-0579.
+         * Read a computation graph
+         * @description A graph of another tenant answers 404, not 403, so its name cannot be probed.
          */
         get: operations["get_graph"];
         put?: never;
@@ -369,9 +616,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /v1/health/reactors — list loaded reactors visible to the caller
-         *     (CLOACI-T-0742). Reactor-first: includes reactors with no graph bound, which
-         *     `list_graphs` omits. Visibility reuses the same tenant gate as graphs.
+         * List reactors
+         * @description The loaded reactors the caller may see, with reactors that have no graph.
          */
         get: operations["list_reactors"];
         put?: never;
@@ -392,27 +638,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * POST /v1/health/reactors/{name}/fire — manually fire a running reactor
-         *     (CLOACI-T-0751).
-         * @description Operator-facing REST surface over the existing reactor `ForceFire` /
-         *     `FireWith` mechanics (previously WebSocket-only). Two modes:
-         *
-         *     - `force_fire`: fire the graph with the reactor's current cache, untouched.
-         *     - `fire_with`: replace the reactor's cache with the supplied typed `inputs`
-         *       then fire. Full-replace only (mirrors the engine's `replace_all`); there
-         *       is no partial/merge mode in v1.
-         *
-         *     Typed JSON `inputs` are serialized to the boundary wire encoding
-         *     server-side so operators never deal in raw `Vec<u8>`. Each source value is
-         *     encoded exactly as the front-door accumulator path encodes it: the JSON is
-         *     rendered to UTF-8 bytes, then those bytes are bincode-wrapped
-         *     (`bincode(Vec<u8>)`) — the format the passthrough accumulator and the FFI
-         *     bridge expect.
-         *
-         *     Authorization reuses the existing per-op reactor policy
-         *     (`ReactorOp::ForceFire` / `ReactorOp::FireWith`), the same gate the WS
-         *     reactor endpoint enforces. Successful fires are audit-logged and marked
-         *     `operator_injected` since they bypass the real event source.
+         * Fire a reactor
+         * @description Fires a running reactor by hand: `force_fire` with the cached inputs, or `fire_with` with the given inputs. The policy of the reactor decides who may fire it.
          */
         post: operations["fire_reactor"];
         delete?: never;
@@ -429,9 +656,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /v1/health/reactors/{name}/fires — recent fires with outcome + duration
-         *     (CLOACI-T-0766). Makes the reactive layer observable: what fired, did it
-         *     complete, how long, and why it failed.
+         * List the recent fires of a reactor
+         * @description Each fire with its outcome, its duration and its error.
          */
         get: operations["list_reactor_fires"];
         put?: never;
@@ -450,8 +676,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /v1/health/reactors/{name}/fires/timeseries — fires per minute, last 60
-         *     minutes (CLOACI-T-0766), for the fire-activity heatmap.
+         * Fires of a reactor per minute
+         * @description Counts for each of the last 60 minutes.
          */
         get: operations["reactor_fire_timeseries"];
         put?: never;
@@ -470,11 +696,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /v1/health/reactors/{name}/interface — the reactor's declared input
-         *     interface (CLOACI-I-0128 T-0758): the per-source boundary slots an operator
-         *     supplies to `fire_with`. Empty `slots` means undeclared/untyped (the reactor
-         *     accepts free-form input). Read-only discovery so a UI can render a typed fire
-         *     form; the same slots back the server-side validation in `fire_reactor`.
+         * Read the input interface of a reactor
+         * @description The typed slots of each source that `fire_with` takes. An empty `slots` list means the reactor takes free-form input.
          */
         get: operations["get_reactor_interface"];
         put?: never;
@@ -493,13 +716,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /packages/needs-new-build — the packages of every tenant that need a
-         *     new publish (CLOACINA-T-1085).
-         * @description After a minor release that changes the plugin interface, each Rust package
-         *     built for the old interface gets one rebuild from its kept source. A
-         *     package that pins the old minor rebuilds with the old interface again and
-         *     is listed here, with its tenant, name, version, both interface versions
-         *     and the step. A platform admin reads it during an upgrade.
+         * List packages that need a new publish
+         * @description The Rust packages of every tenant that were built for an older plugin interface and that a rebuild cannot move, because they pin the old minor release. The team changes the pin and publishes again.
          */
         get: operations["list_packages_needing_new_build"];
         put?: never;
@@ -518,14 +736,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /tenants — list tenant schemas.
-         *     Requires admin role — only admins can enumerate tenants.
+         * List tenants
+         * @description Every tenant of the server.
          */
         get: operations["list_tenants"];
         put?: never;
         /**
-         * POST /tenants — create a new tenant (Postgres schema + user + migrations).
-         *     Admin-only: only is_admin keys can create tenants.
+         * Create a tenant
+         * @description Creates the database schema, the database user and the tables of a new tenant.
          */
         post: operations["create_tenant"];
         delete?: never;
@@ -545,30 +763,8 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * DELETE /tenants/:schema_name — remove a tenant via orchestrated teardown.
-         * @description CLOACI-T-0581, CLOACINA-T-1095: the steps, top-down:
-         *       1. Revoke every still-active API key for the tenant and delete its
-         *          WebSocket tickets (close the auth surface so new requests fail);
-         *          clear this server's key cache and send the revocation notice, on
-         *          which every other server clears its key cache.
-         *       2. Evict the tenant's `DefaultRunner` from `TenantRunnerCache`,
-         *          awaiting its graceful shutdown (drains in-flight executions,
-         *          stops scheduler loop, closes per-tenant DB pool).
-         *       3. Evict the tenant's `Database` from `TenantDatabaseCache`.
-         *       4. Holding the fleet lock (no fleet tick runs meanwhile): the actuator
-         *          removes the tenant's compiler (CLOACINA-T-1034) and its agents, then
-         *          the tenant's limit, desired count, pools and agent rows are deleted.
-         *          After this no fleet tick has a reason to start an agent for it.
-         *       5. `DatabaseAdmin::remove_tenant`: in one transaction, the tenant's
-         *          other rows in the admin schema, a `tenant.removed` audit row, the
-         *          schema and the user. The audit rows of the tenant stay.
-         *
-         *     Each step emits a structured audit event with duration. Per-step
-         *     failures bail out — but earlier steps stay committed, so a retry
-         *     picks up where the failure occurred. Each step is idempotent.
-         *
-         *     Closes SEC-14 (stale state after delete) and SEC-17 (unbounded
-         *     caches surviving delete).
+         * Remove a tenant
+         * @description Tears down the tenant step by step. Each step is idempotent: after a failure, call it again to continue.
          */
         delete: operations["remove_tenant"];
         options?: never;
@@ -583,10 +779,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** `GET /v1/tenants/{tenant_id}/accounts` — list a tenant's local accounts. */
+        /**
+         * List the local accounts of a tenant
+         * @description The ID, username, role and status of each account. No password hashes.
+         */
         get: operations["list_accounts"];
         put?: never;
-        /** `POST /v1/tenants/{tenant_id}/accounts` — create a tenant local account. */
+        /**
+         * Create a local account
+         * @description A username and password that can log in to this tenant with the given role.
+         */
         post: operations["create_account"];
         delete?: never;
         options?: never;
@@ -605,9 +807,8 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * `DELETE /v1/tenants/{tenant_id}/accounts/{account_id}` — disable an account.
-         *     Disable (not hard-delete) preserves history; already-minted keys lapse at
-         *     their TTL (deprovisioning latency bounded by the short TTL).
+         * Disable a local account
+         * @description The account can no longer log in. It is not deleted, so its history stays. Keys it already holds lapse at their expiry.
          */
         delete: operations["disable_account"];
         options?: never;
@@ -624,7 +825,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** `POST /v1/tenants/{tenant_id}/accounts/{account_id}/password` — admin reset. */
+        /**
+         * Reset the password of a local account
+         * @description Sets a new password for the account.
+         */
         post: operations["reset_password"];
         delete?: never;
         options?: never;
@@ -640,8 +844,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /tenants/:tenant_id/audit — the audit record of one tenant, newest
-         *     first. Tenant admin.
+         * Read the audit record of a tenant
+         * @description Newest first.
          */
         get: operations["list_tenant_audit"];
         put?: never;
@@ -660,10 +864,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /tenants/:tenant_id/executions — list workflow executions.
-         * @description **CLOACI-T-0594 / API-02:** accepts `?status=Failed` and
-         *     `?workflow_name=foo` and `?limit=N&offset=M`. Previously these
-         *     query params were silently discarded.
+         * List executions
+         * @description Filter with `status` and `workflow_name`; page with `limit` and `offset`.
          */
         get: operations["list_executions"];
         put?: never;
@@ -681,7 +883,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /tenants/:tenant_id/executions/:id — get execution details. */
+        /**
+         * Read an execution
+         * @description One execution and its status.
+         */
         get: operations["get_execution"];
         put?: never;
         post?: never;
@@ -701,14 +906,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * POST /tenants/:tenant_id/executions/:id/cancel — cancel a run
-         *     (CLOACINA-T-1166).
-         * @description The run goes `Cancelled`, and each of its tasks that has not ended goes
-         *     `Cancelled`: a waiting task never starts. A task that runs on an agent:
-         *     the server stops its wait at once and tells the agent to stop the task;
-         *     what the agent reports after changes nothing. A task that runs in the
-         *     server's process runs to its end; its result changes nothing. A run that
-         *     has ended is left as it is: the answer has `cancelled: false`.
+         * Cancel an execution
+         * @description The execution and each task that has not ended go `Cancelled`; a waiting task never starts. An agent running a task is told to stop it. A task running in the server process runs to its end, and its result changes nothing. An execution that has ended is left as it is: the answer has `cancelled: false`.
          */
         post: operations["cancel_execution"];
         delete?: never;
@@ -724,7 +923,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /tenants/:tenant_id/executions/:id/events — execution event log. */
+        /**
+         * Read the event log of an execution
+         * @description The events of the execution in order: each has a type, its data, the task it concerns and a sequence number.
+         */
         get: operations["get_execution_events"];
         put?: never;
         post?: never;
@@ -741,7 +943,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /tenants/:tenant_id/executions/:id/tasks — per-task rows for an execution. */
+        /**
+         * Read the tasks of an execution
+         * @description One row for each task: its status, attempts, times, errors, and why a waiting task waits.
+         */
         get: operations["get_execution_tasks"];
         put?: never;
         post?: never;
@@ -759,12 +964,72 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /tenants/:tenant_id/executions/:id/tasks/:task_id/output — the end of
-         *     the output of each attempt of a task (CLOACINA-T-1091).
+         * Read the output of a task
+         * @description The end of the output of each attempt of the task.
          */
         get: operations["get_task_output"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/tenants/{tenant_id}/fleet": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the fleet size of a tenant
+         * @description The desired count, the live count and the limit.
+         */
+        get: operations["get_fleet"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/tenants/{tenant_id}/fleet/deprovision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove an agent from a tenant
+         * @description Lowers the desired count by one. It does not go below zero.
+         */
+        post: operations["deprovision"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/tenants/{tenant_id}/fleet/provision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add an agent to a tenant
+         * @description Raises the desired count by one. Refused when the count is at the limit.
+         */
+        post: operations["provision"];
         delete?: never;
         options?: never;
         head?: never;
@@ -779,16 +1044,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /tenants/:tenant_id/keys — list keys scoped to one tenant (CLOACI-T-0784).
-         *     Tenant-admin self-service; authZ (`keys.manage` in the tenant of the path) is enforced by the
-         *     route-table middleware, so the caller is already confined to `tenant_id`.
+         * List the keys of a tenant
+         * @description The keys of this tenant, without hashes or plaintext.
          */
         get: operations["list_tenant_keys"];
         put?: never;
         /**
-         * POST /tenants/:tenant_id/keys — create a key scoped to a tenant.
-         *     Needs `keys.manage` in the tenant: a tenant admin, or the platform admin.
-         *     The role is one of `read`, `write`, `admin`, `agent` and must be given.
+         * Create a key of a tenant
+         * @description The role is one of `read`, `write`, `admin`, `agent`, and must be given. The answer holds the plaintext key, once: it cannot be read again.
          */
         post: operations["create_tenant_key"];
         delete?: never;
@@ -808,23 +1071,45 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * DELETE /tenants/:tenant_id/keys/:key_id — revoke a key owned by one tenant
-         *     (CLOACI-T-0784). The middleware confines the caller to `tenant_id`; this
-         *     handler additionally verifies the target key belongs to that tenant before
-         *     revoking. A cross-tenant or unknown id is reported as not-found (never
-         *     revoked) so a tenant-admin can't probe or touch another tenant's keys.
+         * Revoke a key of a tenant
+         * @description The key of another tenant, or an unknown ID, is not found and is not revoked.
          */
         delete: operations["revoke_tenant_key"];
         options?: never;
         head?: never;
         /**
-         * PATCH /tenants/:tenant_id/keys/:key_id — set or clear the highest priority
-         *     a key of the tenant may set (CLOACINA-T-1123). Needs `keys.manage` in the
-         *     tenant. The new limit applies to the key's next request, on every replica,
-         *     and to the next run of each package and schedule the key set a priority
-         *     for.
+         * Set the highest priority a key may set
+         * @description Sets or clears `max_priority` of a key of the tenant. The new limit applies to the next request of the key, on every replica, and to the next run of each package and schedule that the key gave a priority.
          */
         patch: operations["update_tenant_key"];
+        trace?: never;
+    };
+    "/v1/tenants/{tenant_id}/limits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the agent limit of a tenant
+         * @description The effective limit on the agents of the tenant, and whether it is the default or an exception.
+         */
+        get: operations["get_tenant_limit"];
+        put?: never;
+        /**
+         * Set the agent limit of a tenant
+         * @description Sets an exception to the default limit for this tenant.
+         */
+        post: operations["set_tenant_limit"];
+        /**
+         * Clear the agent limit of a tenant
+         * @description Removes the exception; the default limit applies again.
+         */
+        delete: operations["clear_tenant_limit"];
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/tenants/{tenant_id}/pools": {
@@ -835,8 +1120,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * `GET /v1/tenants/{tenant_id}/pools` — the tenant's agent pools. Always
-         *     includes `default`. Tenant-scoped read.
+         * List the agent pools of a tenant
+         * @description Always includes `default`.
          */
         get: operations["list_pools"];
         put?: never;
@@ -855,24 +1140,19 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * `GET /v1/tenants/{tenant_id}/pools/{pool}` — one agent pool. Tenant-scoped
-         *     read.
+         * Read an agent pool
+         * @description The settings and the size of one agent pool.
          */
         get: operations["get_pool"];
         /**
-         * `PUT /v1/tenants/{tenant_id}/pools/{pool}` — create a pool, or replace its
-         *     settings as a whole. God-only. The actuator applies the settings on its
-         *     next reconcile; a changed setting rolls the pool's agents.
+         * Create or replace an agent pool
+         * @description Sets the settings of the pool as a whole. The actuator applies them on its next pass; a changed setting rolls the agents of the pool.
          */
         put: operations["put_pool"];
         post?: never;
         /**
-         * `DELETE /v1/tenants/{tenant_id}/pools/{pool}` — remove a pool. God-only.
-         * @description A pool is removed only when it has no agents: its `max_agents` is 0 and no
-         *     agent of it is alive (`409` otherwise). Then its Deployment and its
-         *     NetworkPolicy are deleted and its row is removed. For `default` the call
-         *     clears the pool's settings (back to the server-wide defaults); the pool
-         *     itself stays.
+         * Delete an agent pool
+         * @description Refused while the pool has agents.
          */
         delete: operations["delete_pool"];
         options?: never;
@@ -887,12 +1167,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** `GET /v1/tenants/{tenant_id}/secrets` — list secret metadata. **No values.** */
+        /**
+         * List the secrets of a tenant
+         * @description The name, the field names and the times of each secret. No values.
+         */
         get: operations["list_secrets"];
         put?: never;
         /**
-         * `POST /v1/tenants/{tenant_id}/secrets` — create a secret from a field map.
-         *     Returns metadata only.
+         * Create a secret
+         * @description Stores a map of fields under a name. The answer holds the metadata only; no route returns a value.
          */
         post: operations["create_secret"];
         delete?: never;
@@ -908,15 +1191,21 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** `GET /v1/tenants/{tenant_id}/secrets/{name}` — one secret's metadata. **No values.** */
+        /**
+         * Read the metadata of a secret
+         * @description No values.
+         */
         get: operations["get_secret"];
         /**
-         * `PUT /v1/tenants/{tenant_id}/secrets/{name}` — rotate a secret's values in
-         *     place (D-8/OQ-5). Returns metadata only; the next fire sees the new value.
+         * Rotate a secret
+         * @description Replaces the values of the secret in place. The next run that binds it reads the new values.
          */
         put: operations["rotate_secret"];
         post?: never;
-        /** `DELETE /v1/tenants/{tenant_id}/secrets/{name}` — delete a secret. */
+        /**
+         * Delete a secret
+         * @description Deletes the secret and its values.
+         */
         delete: operations["delete_secret"];
         options?: never;
         head?: never;
@@ -931,10 +1220,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /tenants/:tenant_id/triggers — list all schedules (cron + trigger).
-         * @description CLOACI-T-0579: routed through the tenant-scoped `Database` from
-         *     `TenantDatabaseCache` so the underlying `SELECT FROM schedules`
-         *     hits the tenant's schema, not the admin schema. Closes SEC-02.
+         * List schedules
+         * @description Every cron and trigger schedule of the tenant.
          */
         get: operations["list_triggers"];
         put?: never;
@@ -953,11 +1240,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /tenants/:tenant_id/triggers/:name — trigger details + recent executions.
-         * @description CLOACI-T-0579: routed through the tenant-scoped `Database`. A request
-         *     for tenant B with a trigger id that belongs to tenant A naturally
-         *     404s — the row simply doesn't exist in tenant B's schema. No
-         *     info-disclosure via "not in your tenant" error code. Closes SEC-02.
+         * Read a schedule
+         * @description The schedule and its recent executions.
          */
         get: operations["get_trigger"];
         put?: never;
@@ -978,11 +1262,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * POST /tenants/:tenant_id/triggers/:name/fire — manually fire a trigger,
-         *     fanning out to every subscribed workflow (CLOACI-T-0777). One operator action
-         *     instead of running each workflow by hand. An optional `event` is merged into
-         *     each fired workflow's context (alongside trigger metadata). The started
-         *     executions are marked `manual` (CLOACI-T-0776).
+         * Fire a trigger
+         * @description Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of each run, with the trigger metadata. The runs are marked `manual`.
          */
         post: operations["fire_trigger"];
         delete?: never;
@@ -999,11 +1280,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /tenants/:tenant_id/triggers/:name/interface — the trigger's declared
-         *     pass-through schema (CLOACI-T-0777 P2): the union of the declared params of
-         *     every workflow subscribed to this trigger. Empty `slots` means an untyped
-         *     trigger (free-form event). Read-only discovery; the same slots back the
-         *     validation in `fire_trigger`, and the UI builds a typed fire form from them.
+         * Read the input interface of a trigger
+         * @description The union of the declared params of every workflow subscribed to the trigger. An empty `slots` list means the trigger takes a free-form event.
          */
         get: operations["get_trigger_interface"];
         put?: never;
@@ -1024,11 +1302,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * POST /tenants/:tenant_id/triggers/:name/pause — pause a schedule (CLOACI-T-0749).
-         * @description Resolves the schedule by trigger name or workflow name (same as
-         *     `get_trigger`) and sets it paused so the scheduler stops firing it. Works
-         *     for both `trigger` and `cron` schedules. In-flight executions are
-         *     unaffected; this only gates new ones.
+         * Pause a schedule
+         * @description The schedule stops firing until it is resumed.
          */
         post: operations["pause_trigger"];
         delete?: never;
@@ -1047,9 +1322,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * POST /tenants/:tenant_id/triggers/:name/resume — resume a paused schedule
-         *     (CLOACI-T-0749). Re-arms on the normal schedule; missed fires are not
-         *     caught up (skip policy).
+         * Resume a schedule
+         * @description The schedule fires again on its normal times. Fires missed while it was paused are skipped.
          */
         post: operations["resume_trigger"];
         delete?: never;
@@ -1066,14 +1340,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * `GET /v1/tenants/{tenant_id}/trusted-keys` — the tenant's trusted keys,
-         *     the revoked ones included and marked.
+         * List the trusted keys of a tenant
+         * @description Revoked keys are in the list, marked.
          */
         get: operations["list_trusted_keys"];
         put?: never;
         /**
-         * `POST /v1/tenants/{tenant_id}/trusted-keys` — add a public key to the
-         *     tenant's trusted keys.
+         * Trust a signing key
+         * @description Adds an Ed25519 public key to the keys the tenant trusts to sign packages.
          */
         post: operations["add_trusted_key"];
         delete?: never;
@@ -1093,9 +1367,8 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * `DELETE /v1/tenants/{tenant_id}/trusted-keys/{key_id}` — revoke a trusted
-         *     key of the tenant. The key of another tenant is not found, and is not
-         *     revoked.
+         * Revoke a trusted key
+         * @description The key of another tenant is not found, and is not revoked.
          */
         delete: operations["revoke_trusted_key"];
         options?: never;
@@ -1110,10 +1383,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /tenants/:tenant_id/workflows — list registered workflows. */
+        /**
+         * List the workflows of a tenant
+         * @description The registered workflow packages of the tenant.
+         */
         get: operations["list_workflows"];
         put?: never;
-        /** POST /tenants/:tenant_id/workflows — multipart upload of .cloacina source package. */
+        /**
+         * Upload a workflow package
+         * @description A multipart upload of a `.cloacina` package, with its detached signature when the server requires signed packages. The compiler builds it after the upload; the package runs once the build succeeds.
+         */
         post: operations["upload_workflow"];
         delete?: never;
         options?: never;
@@ -1128,7 +1407,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /tenants/:tenant_id/workflows/:name — get workflow details. */
+        /**
+         * Read a workflow
+         * @description The active version of the package: its tasks and their dependencies, and its build status.
+         */
         get: operations["get_workflow"];
         put?: never;
         post?: never;
@@ -1146,16 +1428,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /tenants/:tenant_id/workflows/:name/backfills — the backfills of a
-         *     workflow, newest first, each with its progress.
+         * List the backfills of a workflow
+         * @description Newest first, each with its progress.
          */
         get: operations["list_backfills"];
         put?: never;
         /**
-         * POST /tenants/:tenant_id/workflows/:name/backfills — create a backfill.
-         * @description The backfill takes each fire time `F` of the cron expression with
-         *     `start <= F <= end`, oldest first. It may cover fire times that the live
-         *     schedule of the workflow ran or will run: nothing checks for overlap.
+         * Create a backfill
+         * @description Runs the workflow once for each fire time of the cron expression from `start` to `end`, oldest first. Nothing checks for overlap with the runs of the live schedule.
          */
         post: operations["create_backfill"];
         delete?: never;
@@ -1172,8 +1452,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /tenants/:tenant_id/workflows/:name/backfills/:id — one backfill,
-         *     with its progress and its failed intervals.
+         * Read a backfill
+         * @description Its progress and its failed intervals.
          */
         get: operations["get_backfill"];
         put?: never;
@@ -1194,10 +1474,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * POST /tenants/:tenant_id/workflows/:name/backfills/:id/cancel — stop a
-         *     backfill.
-         * @description No new interval gets a run. The runs that are active end on their own.
-         *     Cancelling a backfill that is cancelled or completed changes nothing.
+         * Cancel a backfill
+         * @description No new interval gets a run. Active runs end on their own. Cancelling a cancelled or completed backfill changes nothing.
          */
         post: operations["cancel_backfill"];
         delete?: never;
@@ -1216,11 +1494,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * POST /tenants/:tenant_id/workflows/:name/backfills/:id/retry — run the
-         *     failed intervals of a backfill again.
-         * @description Creates a new backfill of the intervals that failed in backfill `id`, as
-         *     they are at the time of the call, with the same cron expression, timezone
-         *     and params. The backfill `id` is not changed.
+         * Retry the failed intervals of a backfill
+         * @description Creates a new backfill over the failed intervals of this one.
          */
         post: operations["retry_backfill"];
         delete?: never;
@@ -1239,11 +1514,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * POST /tenants/:tenant_id/workflows/:name/execute — execute a workflow.
-         * @description CLOACI-T-0580: execution is routed through `TenantRunnerCache`, which
-         *     returns (or constructs) a `DefaultRunner` bound to the tenant's
-         *     `Database`. The execution row + every event lands in the tenant's
-         *     schema, never the admin schema.
+         * Run a workflow
+         * @description Starts an execution with the given context. The answer comes when the execution is queued, not when it ends. A priority above the highest the key may set is lowered to that limit.
          */
         post: operations["execute_workflow"];
         delete?: never;
@@ -1260,24 +1532,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /tenants/:tenant_id/workflows/:name/instances — list a workflow's named
-         *     instances.
-         * @description Anonymous schedules (cron rows with no `instance_name`) are excluded — this
-         *     endpoint is about named bindings, and the trigger endpoints already cover
-         *     the general schedule listing.
+         * List the instances of a workflow
+         * @description The named instances of the workflow. Page with `limit` and `offset`.
          */
         get: operations["list_instances"];
         put?: never;
         /**
-         * POST /tenants/:tenant_id/workflows/:name/instances — create a named instance.
-         * @description Params are validated against the workflow's declared `params(...)` slots
-         *     using the same `validate_declared_params` the execute route uses, so a
-         *     scheduled instance cannot be created with a binding that would fail at every
-         *     fire — the failure surfaces at creation time instead of silently at 3am.
-         *
-         *     `cron` is optional. Without it the instance is created **unscheduled**: a
-         *     durable named param binding with `next_run_at = NULL`, which the scheduler's
-         *     due-query can never select (`NULL <= now` is never true).
+         * Create a named instance
+         * @description A named binding of the workflow with its own params and priority, and an optional cron schedule.
          */
         post: operations["create_instance"];
         delete?: never;
@@ -1293,15 +1555,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /tenants/:tenant_id/workflows/:name/instances/:instance — one instance. */
+        /**
+         * Read an instance
+         * @description One named instance of the workflow.
+         */
         get: operations["get_instance"];
         put?: never;
         post?: never;
         /**
-         * DELETE /tenants/:tenant_id/workflows/:name/instances/:instance — remove a
-         *     named instance.
-         * @description Deletes the binding and its schedule. In-flight executions already started
-         *     by this instance are unaffected; only future fires are prevented.
+         * Delete an instance
+         * @description Removes the instance and its schedule. Executions it started stay.
          */
         delete: operations["delete_instance"];
         options?: never;
@@ -1319,10 +1582,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * POST /tenants/:tenant_id/workflows/:name/pause — pause a workflow (CLOACI-T-0749).
-         * @description Blocks new executions of the workflow (manual and triggered) until resumed.
-         *     In-flight executions are unaffected. `name` may be the workflow name or
-         *     package name.
+         * Pause a workflow
+         * @description New executions of the workflow are refused with `409 workflow_paused` until it is resumed. Running executions go on.
          */
         post: operations["pause_workflow"];
         delete?: never;
@@ -1341,8 +1602,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * POST /tenants/:tenant_id/workflows/:name/resume — resume a paused workflow
-         *     (CLOACI-T-0749). New executions are accepted again.
+         * Resume a workflow
+         * @description New executions are accepted again.
          */
         post: operations["resume_workflow"];
         delete?: never;
@@ -1359,11 +1620,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /tenants/:tenant_id/workflows/:name/source — read-only source view.
-         * @description Surfaces the original source retained in the package's `.cloacina` archive
-         *     (CLOACI-T-0750). `name` may be a package name or a package UUID, matching
-         *     `get_workflow`. Source is independent of build state, so it is available
-         *     even while a package is building or after a failed build.
+         * Read the source of a workflow
+         * @description The source files of the active version, read-only.
          */
         get: operations["get_workflow_source"];
         put?: never;
@@ -1382,11 +1640,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /tenants/:tenant_id/workflows/:name/versions — every stored version of
-         *     a package (CLOACINA-T-1018).
-         * @description Newest upload first. Includes the active version, versions that wait for a
-         *     build or whose build failed, and superseded versions. `name` is the package
-         *     name.
+         * List the versions of a package
+         * @description Every stored version, with its build status. One of them is active.
          */
         get: operations["list_workflow_versions"];
         put?: never;
@@ -1407,12 +1662,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * POST /tenants/:tenant_id/workflows/:name/versions/:version/activate — make
-         *     an earlier built version the active one (CLOACINA-T-1018).
-         * @description No rebuild: the stored build of that version is put back in service and the
-         *     version that was active is superseded. A version that waits for a build is
-         *     abandoned. Executions that already run stay on the version they started
-         *     with. Idempotent for the version that is already active.
+         * Make a version active
+         * @description Makes an earlier version with a successful build the active one.
          */
         post: operations["activate_workflow_version"];
         delete?: never;
@@ -1431,8 +1682,71 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** DELETE /tenants/:tenant_id/workflows/:name/:version — unregister workflow. */
+        /**
+         * Delete a version of a package
+         * @description Removes the version from the registry. The server refuses while the compiler builds the version, or while an execution that has not finished is pinned to it.
+         */
         delete: operations["delete_workflow"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ws/accumulator/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Open an accumulator stream
+         * @description Upgrades to a WebSocket that pushes events into an accumulator. Send the key as a bearer header, or a ticket in `?token=`. When another replica runs the reactor of the accumulator, the server answers 307 to that replica before the upgrade. The frames are in the WebSocket Protocol reference.
+         */
+        get: operations["accumulator_ws"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ws/delivery/{recipient}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Open a delivery stream
+         * @description Upgrades to a WebSocket that delivers the messages of one recipient: work for an agent (`agent:<id>`), the events of an execution (`exec_events:<id>`) or operations metrics (`ops_metrics:<scope>`). The kind of recipient decides the permission the key needs. Send the key as a bearer header, or a ticket in `?token=`. The frames are in the WebSocket Protocol reference.
+         */
+        get: operations["delivery_ws"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ws/reactor/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Open a reactor stream
+         * @description Upgrades to a WebSocket that reads the state of a reactor and sends it commands. Send the key as a bearer header, or a ticket in `?token=`. The upgrade needs read access; each fire, pause or resume command is checked on its own. The frames are in the WebSocket Protocol reference.
+         */
+        get: operations["reactor_ws"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1460,15 +1774,14 @@ export interface components {
              * Format: int64
              * @description Declared buffer capacity for bounded kinds — state `capacity = N`, batch
              *     `max_buffer_size`. `None` when unbounded or not applicable. The UI
-             *     renders `buffer_depth/buffer_capacity` as fill (CLOACI-T-0744).
+             *     renders `buffer_depth/buffer_capacity` as fill.
              */
             buffer_capacity?: number | null;
             /**
              * Format: int64
              * @description Buffered-event count for buffering kinds — batch (events awaiting flush)
              *     and state (window entries). `None` for kinds that don't buffer
-             *     (passthrough/stream/polling) or runtimes predating the gauge
-             *     (CLOACI-T-0744).
+             *     (passthrough/stream/polling) or runtimes predating the gauge.
              */
             buffer_depth?: number | null;
             /** @description Degradation detail when the source is unhealthy (e.g. connection error). */
@@ -1483,28 +1796,25 @@ export interface components {
              *     `None` if it hasn't emitted yet / the runtime predates freshness tracking.
              */
             last_event_at?: string | null;
-            /**
-             * @description RFC 3339 time of the last operator inject, or `None` if never
-             *     (CLOACI-T-0776).
-             */
+            /** @description RFC 3339 time of the last operator inject, or `None` if never. */
             last_operator_inject_at?: string | null;
             name: string;
             /**
              * Format: int64
              * @description Number of operator injects into this accumulator since load
-             *     (CLOACI-T-0776) — manual interventions via the REST/WS inject paths. `0`
+             *     — manual interventions via the REST/WS inject paths. `0`
              *     when never injected. The UI marks injected accumulators with a "manual" pill.
              */
             operator_injects?: number;
             /**
              * @description The reactor (graph) this accumulator feeds, self-registered by the graph
-             *     at load (CLOACI-I-0128 follow-up). `None` for older runtimes that didn't
+             *     at load. `None` for older runtimes that didn't
              *     register the descriptor. Lets an operator see what pushing to
              *     `/v1/ws/accumulator/{name}` actually drives.
              */
             reactor?: string | null;
             /**
-             * @description Health state label (`live`/`socket_only`/`disconnected`/…), CLOACI-T-0765.
+             * @description Health state label (`live`/`socket_only`/`disconnected`/…).
              *     Mirrors the `state` inside `status`; promoted to a typed field for the UI.
              */
             state?: string | null;
@@ -1542,10 +1852,7 @@ export interface components {
             /** @description `TCP` (the default), `UDP` or `SCTP`. */
             protocol?: string | null;
         };
-        /**
-         * @description One port of an [`AgentEgressRuleInfo`]. An unknown field is ignored
-         *     (CLOACINA-T-1149).
-         */
+        /** @description One port of an [`AgentEgressRuleInfo`]. An unknown field is ignored. */
         AgentEgressPortInfo: {
             /**
              * Format: int32
@@ -1567,7 +1874,7 @@ export interface components {
         };
         /**
          * @description One extra egress rule, as the pool routes return it. An unknown field is
-         *     ignored (CLOACINA-T-1149).
+         *     ignored.
          */
         AgentEgressRuleInfo: {
             /** @description IPv4 or IPv6 CIDR block. */
@@ -1619,7 +1926,7 @@ export interface components {
             tenant_id: string;
         };
         /**
-         * @description Settings of one agent pool of a tenant (CLOACINA-T-1021), as a request
+         * @description Settings of one agent pool of a tenant, as a request
          *     sends them (`PUT /v1/tenants/{tenant_id}/pools/{pool}`).
          *
          *     Each field is optional. A field that is absent means the server-wide
@@ -1628,8 +1935,7 @@ export interface components {
          *
          *     A request with an unknown field is refused. The answers of the pool
          *     routes carry [`AgentPoolSettingsInfo`], which ignores an unknown field,
-         *     so that an older client reads an answer of a newer server
-         *     (CLOACINA-T-1149).
+         *     so that an older client reads an answer of a newer server.
          */
         AgentPoolSettings: {
             /**
@@ -1707,7 +2013,7 @@ export interface components {
         /**
          * @description The settings of one agent pool, as the pool routes return them. The same
          *     fields and the same JSON as [`AgentPoolSettings`], but an unknown field is
-         *     ignored: a client reads an answer of a newer server (CLOACINA-T-1149).
+         *     ignored: a client reads an answer of a newer server.
          */
         AgentPoolSettingsInfo: {
             /** @description The pod's `automountServiceAccountToken`. Absent means `false`. */
@@ -1760,6 +2066,17 @@ export interface components {
              *     the namespace's `default` ServiceAccount.
              */
             service_account_name?: string | null;
+        };
+        /** @description One bundled constructor provider in a [`AgentProvidersResponse`]. */
+        AgentProviderEntry: {
+            /** @description The packed provider archive, base64-encoded. */
+            data: string;
+            /** @description The name of the provider. */
+            name: string;
+        };
+        /** @description The constructor providers of a package, for an agent. */
+        AgentProvidersResponse: {
+            providers: components["schemas"]["AgentProviderEntry"][];
         };
         /** @description One audit row: who did what, when, in which tenant. */
         AuditEventInfo: {
@@ -1905,10 +2222,7 @@ export interface components {
             timezone: string;
             workflow_name: string;
         };
-        /**
-         * @description `POST /tenants/{tenant_id}/executions/{exec_id}/cancel` response
-         *     (CLOACINA-T-1166).
-         */
+        /** @description `POST /tenants/{tenant_id}/executions/{exec_id}/cancel` response. */
         CancelExecutionResponse: {
             /**
              * Format: int64
@@ -2000,8 +2314,8 @@ export interface components {
             params?: unknown;
             /**
              * Format: int32
-             * @description The workflow priority of each run, 0 (the highest) to 10
-             *     (CLOACINA-T-1123). Each run is held to the creator's limit when it
+             * @description The workflow priority of each run, 0 (the highest) to 10.
+             *     Each run is held to the creator's limit when it
              *     starts; a priority above the limit is not refused. Not set: the
              *     priority the workflow declares.
              */
@@ -2049,8 +2363,8 @@ export interface components {
             params?: unknown;
             /**
              * Format: int32
-             * @description The workflow priority of each fire, 0 (the highest) to 10
-             *     (CLOACINA-T-1123). Each fire is held to the creator's limit at the
+             * @description The workflow priority of each fire, 0 (the highest) to 10.
+             *     Each fire is held to the creator's limit at the
              *     time of the fire; a priority above the limit is not refused. Not set:
              *     the priority the workflow declares.
              */
@@ -2068,8 +2382,8 @@ export interface components {
             expires_at?: string | null;
             /**
              * Format: int32
-             * @description Optional. The highest priority the key may set, 0 (the highest) to 10
-             *     (CLOACINA-T-1123). Not set: the default of its role (`write` 5,
+             * @description Optional. The highest priority the key may set, 0 (the highest) to 10.
+             *     Not set: the default of its role (`write` 5,
              *     `admin` 0). Not better than the caller's own limit (403); refused on a
              *     `read` or `agent` key (400).
              */
@@ -2078,7 +2392,7 @@ export interface components {
             /**
              * @description `POST /auth/keys` only: make a platform admin key (no tenant, role
              *     `admin`, the platform admin flag). Needs `role: admin`. The tenant
-             *     route refuses `true` with 400 (CLOACINA-T-1065).
+             *     route refuses `true` with 400.
              */
             platform_admin?: boolean;
             /**
@@ -2115,7 +2429,7 @@ export interface components {
         };
         /**
          * @description A declared injectable surface other than the workflow itself — a computation
-         *     graph, reactor, or accumulator (CLOACI-I-0128 Task D). Carries the surface's
+         *     graph, reactor, or accumulator. Carries the surface's
          *     declared input slots so the server can validate operator injections
          *     (reactor fire / accumulator inject) and the UI can render typed forms.
          *
@@ -2159,7 +2473,7 @@ export interface components {
             /**
              * Format: int32
              * @description The workflow priority this run asks for: an integer from 0 (the
-             *     highest) to 10 (CLOACINA-T-1045). With none, the run gets the
+             *     highest) to 10. With none, the run gets the
              *     priority the workflow declares, or 5. A priority above what the
              *     caller may set is not refused: the run gets the caller's limit, and
              *     the answer says so in `priority` and `priority_notice`.
@@ -2202,8 +2516,7 @@ export interface components {
             /**
              * @description Local name of the task this event is about, resolved from the event's
              *     `task_execution_id`. `null` for workflow-scoped events (e.g.
-             *     `workflow_completed`) or when the task can't be resolved
-             *     (CLOACI-I-0124 / WS-9).
+             *     `workflow_completed`) or when the task can't be resolved.
              */
             task_name?: string | null;
         };
@@ -2224,7 +2537,7 @@ export interface components {
             started_at: string;
             status: string;
             /**
-             * @description How the run was triggered (CLOACI-T-0776): `"manual"` for an operator run
+             * @description How the run was triggered: `"manual"` for an operator run
              *     via the REST execute endpoint; `null` for cron/trigger/reactor-driven runs.
              *     The UI marks manual runs with a "manual" pill.
              */
@@ -2240,13 +2553,13 @@ export interface components {
         /**
          * @description How a manual REST fire should populate the reactor's input cache.
          *
-         *     CLOACI-T-0751. Mirrors the two WS write commands (`ForceFire` /
+         *     Mirrors the two WS write commands (`ForceFire` /
          *     `FireWith`) but with operator-friendly, typed input.
          * @enum {string}
          */
         FireMode: "force_fire" | "fire_with";
         /**
-         * @description Request body for `POST /v1/health/reactors/{name}/fire` (CLOACI-T-0751).
+         * @description Request body for `POST /v1/health/reactors/{name}/fire`.
          *
          *     Operators supply typed JSON per source; the server serializes each value
          *     to the boundary wire encoding so callers never deal in raw `Vec<u8>`.
@@ -2267,12 +2580,12 @@ export interface components {
              */
             mode?: components["schemas"]["FireMode"];
         };
-        /** @description Response body for a successful manual reactor fire (CLOACI-T-0751). */
+        /** @description Response body for a successful manual reactor fire. */
         FireReactorResponse: {
             /**
              * @description The mode that was applied: `force_fire` or `fire_with` in this
              *     release. A newer server may send another value; a client reads it
-             *     and does not fail (CLOACINA-T-1162).
+             *     and does not fail.
              * @example force_fire
              */
             mode: string;
@@ -2282,18 +2595,18 @@ export interface components {
             sources_injected: string[];
         };
         /**
-         * @description `POST /tenants/{tenant_id}/triggers/{name}/fire` request (CLOACI-T-0777).
+         * @description `POST /tenants/{tenant_id}/triggers/{name}/fire` request.
          *     Manually push an event to a trigger; it fans out to every subscribed workflow.
          */
         FireTriggerRequest: {
             /**
              * @description Optional typed event merged into each fired workflow's context, validated
-             *     against the trigger's declared params (CLOACI-T-0777 P2). Omit to fire with
+             *     against the trigger's declared params. Omit to fire with
              *     just the trigger metadata.
              */
             event?: unknown;
         };
-        /** @description `POST /tenants/{tenant_id}/triggers/{name}/fire` response (CLOACI-T-0777). */
+        /** @description `POST /tenants/{tenant_id}/triggers/{name}/fire` response. */
         FireTriggerResponse: {
             /** @description The started executions: `(workflow_name, execution_id)`. */
             executions: components["schemas"]["FiredExecution"][];
@@ -2307,10 +2620,37 @@ export interface components {
             /** @description The trigger name fired. */
             trigger: string;
         };
-        /** @description One workflow fired by a manual trigger fire (CLOACI-T-0777). */
+        /** @description One workflow fired by a manual trigger fire. */
         FiredExecution: {
             execution_id: string;
             workflow_name: string;
+        };
+        /** @description A tenant's fleet-scaling view: requested count, live count, and the ceiling. */
+        FleetScaleInfo: {
+            /**
+             * Format: int32
+             * @description Agents currently live (heartbeat-recent) for this tenant, read from the
+             *     DB-backed roster — the WHOLE fleet, regardless of which server replica
+             *     each agent registered against.
+             */
+            actual_count: number;
+            /**
+             * Format: int32
+             * @description Platform-wide default (`CLOACINA_DEFAULT_MAX_AGENTS`).
+             */
+            default_max_agents: number;
+            /**
+             * Format: int32
+             * @description The tenant's requested agent count (self-service provisioning target).
+             */
+            desired_count: number;
+            /**
+             * Format: int32
+             * @description The hard ceiling provisioning clamps to: the per-tenant override if set,
+             *     else the platform default.
+             */
+            effective_limit: number;
+            tenant_id: string;
         };
         /**
          * @description One row in `GET /v1/health/graphs`, and the `GET /v1/health/graphs/{name}`
@@ -2321,8 +2661,8 @@ export interface components {
             accumulators: string[];
             /**
              * Format: int64
-             * @description Total graph fires since load — the reactor's live fire counter
-             *     (CLOACI-I-0124 / WS-10). The UI derives recent throughput from the delta
+             * @description Total graph fires since load — the reactor's live fire counter.
+             *     The UI derives recent throughput from the delta
              *     across successive polls.
              */
             fires?: number;
@@ -2344,27 +2684,27 @@ export interface components {
             reactor?: string | null;
             /**
              * @description Package whose retained source defines this graph's nodes/reactor, so the
-             *     UI can fetch it via `GET /workflows/{package}/source` and show node code
-             *     (CLOACI-T-0773). `None` when the package can't be resolved (e.g. a graph
+             *     UI can fetch it via `GET /workflows/{package}/source` and show node code.
+             *     `None` when the package can't be resolved (e.g. a graph
              *     declaring no typed surface). Populated on the single-graph detail endpoint
              *     only; the list leaves it `None`.
              */
             source_package?: string | null;
             topology?: components["schemas"]["GraphTopology"] | null;
         };
-        /** @description Node/edge topology of a computation graph (CLOACI-T-0673). */
+        /** @description Node/edge topology of a computation graph. */
         GraphTopology: {
             edges: components["schemas"]["GraphTopologyEdge"][];
             nodes: components["schemas"]["GraphTopologyNode"][];
         };
-        /** @description One directed edge in a computation graph (CLOACI-T-0673). */
+        /** @description One directed edge in a computation graph. */
         GraphTopologyEdge: {
             from: string;
             /** @description Routing-variant label for conditional edges; `None` for linear edges. */
             label?: string | null;
             to: string;
         };
-        /** @description One compute node in a computation graph (CLOACI-T-0673). */
+        /** @description One compute node in a computation graph. */
         GraphTopologyNode: {
             /** @description Node id (the compute function name). */
             id: string;
@@ -2372,7 +2712,7 @@ export interface components {
             inputs?: string[];
         };
         /**
-         * @description Request body for `POST /v1/health/accumulators/{name}/inject` (CLOACI-T-0753)
+         * @description Request body for `POST /v1/health/accumulators/{name}/inject`
          *     — push a single typed event into a running accumulator, the operator-facing
          *     REST analogue of the WS accumulator-push path. The JSON `event` is serialized
          *     to the boundary wire encoding server-side, so operators never craft raw
@@ -2382,7 +2722,7 @@ export interface components {
             /** @description The event payload (any JSON) to push to the accumulator. */
             event: unknown;
         };
-        /** @description Response body for a successful accumulator inject (CLOACI-T-0753). */
+        /** @description Response body for a successful accumulator inject. */
         InjectAccumulatorResponse: {
             /** @description Echoes the accumulator name the event was pushed to. */
             accumulator: string;
@@ -2403,7 +2743,7 @@ export interface components {
             /** @description Optional default applied when the slot is omitted. */
             default?: Record<string, never> | null;
             /**
-             * @description CLOACI-I-0133 / T-0859: marks this slot as an **encrypted secret** rather
+             * @description marks this slot as an **encrypted secret** rather
              *     than a plaintext param. A secret slot is bound via a `{"$secret": name}`
              *     reference (never a literal value), resolved encrypted at fire time, and
              *     its resolved value never enters the durable `Context` (NFR-001). Defaults
@@ -2442,7 +2782,7 @@ export interface components {
             /**
              * Format: int32
              * @description The highest priority the key may set; `null`: the default of its
-             *     role (CLOACINA-T-1123).
+             *     role.
              */
             max_priority?: number | null;
             name: string;
@@ -2466,7 +2806,7 @@ export interface components {
             /**
              * Format: int32
              * @description The highest priority the key may set; `null`: the default of its
-             *     role (CLOACINA-T-1123).
+             *     role.
              */
             max_priority?: number | null;
             name: string;
@@ -2495,7 +2835,7 @@ export interface components {
          */
         KeyRole: "admin" | "write" | "read" | "agent";
         /**
-         * @description Unified list envelope (CLOACI-T-0594 / API-03): every list endpoint
+         * @description Unified list envelope: every list endpoint
          *     returns `{items, total}`. `total` is best-effort — it equals the
          *     returned page size when the server doesn't run a separate COUNT.
          */
@@ -2509,7 +2849,7 @@ export interface components {
             total: number;
         };
         /**
-         * @description Unified list envelope (CLOACI-T-0594 / API-03): every list endpoint
+         * @description Unified list envelope: every list endpoint
          *     returns `{items, total}`. `total` is best-effort — it equals the
          *     returned page size when the server doesn't run a separate COUNT.
          */
@@ -2519,15 +2859,14 @@ export interface components {
                  * Format: int64
                  * @description Declared buffer capacity for bounded kinds — state `capacity = N`, batch
                  *     `max_buffer_size`. `None` when unbounded or not applicable. The UI
-                 *     renders `buffer_depth/buffer_capacity` as fill (CLOACI-T-0744).
+                 *     renders `buffer_depth/buffer_capacity` as fill.
                  */
                 buffer_capacity?: number | null;
                 /**
                  * Format: int64
                  * @description Buffered-event count for buffering kinds — batch (events awaiting flush)
                  *     and state (window entries). `None` for kinds that don't buffer
-                 *     (passthrough/stream/polling) or runtimes predating the gauge
-                 *     (CLOACI-T-0744).
+                 *     (passthrough/stream/polling) or runtimes predating the gauge.
                  */
                 buffer_depth?: number | null;
                 /** @description Degradation detail when the source is unhealthy (e.g. connection error). */
@@ -2542,28 +2881,25 @@ export interface components {
                  *     `None` if it hasn't emitted yet / the runtime predates freshness tracking.
                  */
                 last_event_at?: string | null;
-                /**
-                 * @description RFC 3339 time of the last operator inject, or `None` if never
-                 *     (CLOACI-T-0776).
-                 */
+                /** @description RFC 3339 time of the last operator inject, or `None` if never. */
                 last_operator_inject_at?: string | null;
                 name: string;
                 /**
                  * Format: int64
                  * @description Number of operator injects into this accumulator since load
-                 *     (CLOACI-T-0776) — manual interventions via the REST/WS inject paths. `0`
+                 *     — manual interventions via the REST/WS inject paths. `0`
                  *     when never injected. The UI marks injected accumulators with a "manual" pill.
                  */
                 operator_injects?: number;
                 /**
                  * @description The reactor (graph) this accumulator feeds, self-registered by the graph
-                 *     at load (CLOACI-I-0128 follow-up). `None` for older runtimes that didn't
+                 *     at load. `None` for older runtimes that didn't
                  *     register the descriptor. Lets an operator see what pushing to
                  *     `/v1/ws/accumulator/{name}` actually drives.
                  */
                 reactor?: string | null;
                 /**
-                 * @description Health state label (`live`/`socket_only`/`disconnected`/…), CLOACI-T-0765.
+                 * @description Health state label (`live`/`socket_only`/`disconnected`/…).
                  *     Mirrors the `state` inside `status`; promoted to a typed field for the UI.
                  */
                 state?: string | null;
@@ -2578,7 +2914,7 @@ export interface components {
             total: number;
         };
         /**
-         * @description Unified list envelope (CLOACI-T-0594 / API-03): every list endpoint
+         * @description Unified list envelope: every list endpoint
          *     returns `{items, total}`. `total` is best-effort — it equals the
          *     returned page size when the server doesn't run a separate COUNT.
          */
@@ -2606,7 +2942,7 @@ export interface components {
             total: number;
         };
         /**
-         * @description Unified list envelope (CLOACI-T-0594 / API-03): every list endpoint
+         * @description Unified list envelope: every list endpoint
          *     returns `{items, total}`. `total` is best-effort — it equals the
          *     returned page size when the server doesn't run a separate COUNT.
          */
@@ -2635,7 +2971,7 @@ export interface components {
             total: number;
         };
         /**
-         * @description Unified list envelope (CLOACI-T-0594 / API-03): every list endpoint
+         * @description Unified list envelope: every list endpoint
          *     returns `{items, total}`. `total` is best-effort — it equals the
          *     returned page size when the server doesn't run a separate COUNT.
          */
@@ -2645,8 +2981,8 @@ export interface components {
                 accumulators: string[];
                 /**
                  * Format: int64
-                 * @description Total graph fires since load — the reactor's live fire counter
-                 *     (CLOACI-I-0124 / WS-10). The UI derives recent throughput from the delta
+                 * @description Total graph fires since load — the reactor's live fire counter.
+                 *     The UI derives recent throughput from the delta
                  *     across successive polls.
                  */
                 fires?: number;
@@ -2668,8 +3004,8 @@ export interface components {
                 reactor?: string | null;
                 /**
                  * @description Package whose retained source defines this graph's nodes/reactor, so the
-                 *     UI can fetch it via `GET /workflows/{package}/source` and show node code
-                 *     (CLOACI-T-0773). `None` when the package can't be resolved (e.g. a graph
+                 *     UI can fetch it via `GET /workflows/{package}/source` and show node code.
+                 *     `None` when the package can't be resolved (e.g. a graph
                  *     declaring no typed surface). Populated on the single-graph detail endpoint
                  *     only; the list leaves it `None`.
                  */
@@ -2679,7 +3015,7 @@ export interface components {
             total: number;
         };
         /**
-         * @description Unified list envelope (CLOACI-T-0594 / API-03): every list endpoint
+         * @description Unified list envelope: every list endpoint
          *     returns `{items, total}`. `total` is best-effort — it equals the
          *     returned page size when the server doesn't run a separate COUNT.
          */
@@ -2698,7 +3034,7 @@ export interface components {
                 /**
                  * Format: int32
                  * @description The highest priority the key may set; `null`: the default of its
-                 *     role (CLOACINA-T-1123).
+                 *     role.
                  */
                 max_priority?: number | null;
                 name: string;
@@ -2711,7 +3047,7 @@ export interface components {
             total: number;
         };
         /**
-         * @description Unified list envelope (CLOACI-T-0594 / API-03): every list endpoint
+         * @description Unified list envelope: every list endpoint
          *     returns `{items, total}`. `total` is best-effort — it equals the
          *     returned page size when the server doesn't run a separate COUNT.
          */
@@ -2739,7 +3075,7 @@ export interface components {
             total: number;
         };
         /**
-         * @description Unified list envelope (CLOACI-T-0594 / API-03): every list endpoint
+         * @description Unified list envelope: every list endpoint
          *     returns `{items, total}`. `total` is best-effort — it equals the
          *     returned page size when the server doesn't run a separate COUNT.
          */
@@ -2755,8 +3091,8 @@ export interface components {
                 /** @description RFC 3339 time the fire completed. */
                 fired_at: string;
                 /**
-                 * @description Input boundary values that triggered this fire: source name → value
-                 *     (CLOACI-T-0775). The graph's I/O history, so a fire reads as more than
+                 * @description Input boundary values that triggered this fire: source name → value.
+                 *     The graph's I/O history, so a fire reads as more than
                  *     "ran in 0ms".
                  */
                 inputs?: {
@@ -2765,14 +3101,14 @@ export interface components {
                 /**
                  * @description Whether this fire was a manual operator intervention
                  *     (`force_fire`/`fire_with`) rather than a criteria-driven fire over real
-                 *     boundary events (CLOACI-T-0776). The UI marks it with a "manual" pill.
+                 *     boundary events. The UI marks it with a "manual" pill.
                  */
                 manual?: boolean;
                 /** @description Whether the graph execution completed (`false` = errored). */
                 ok: boolean;
                 /**
-                 * @description Terminal outputs the graph produced for this fire, as JSON
-                 *     (CLOACI-T-0775). Empty when the executor can't serialize them (e.g. the
+                 * @description Terminal outputs the graph produced for this fire, as JSON.
+                 *     Empty when the executor can't serialize them (e.g. the
                  *     Python reactor path) or on a failed fire.
                  */
                 outputs?: unknown[];
@@ -2780,7 +3116,7 @@ export interface components {
             total: number;
         };
         /**
-         * @description Unified list envelope (CLOACI-T-0594 / API-03): every list endpoint
+         * @description Unified list envelope: every list endpoint
          *     returns `{items, total}`. `total` is best-effort — it equals the
          *     returned page size when the server doesn't run a separate COUNT.
          */
@@ -2792,7 +3128,7 @@ export interface components {
                 bound_graphs?: string[];
                 /**
                  * Format: int64
-                 * @description Total fires since load (the reactor's live fire counter, WS-10).
+                 * @description Total fires since load (the live fire counter of the reactor).
                  */
                 fires?: number;
                 /**
@@ -2813,7 +3149,7 @@ export interface components {
             total: number;
         };
         /**
-         * @description Unified list envelope (CLOACI-T-0594 / API-03): every list endpoint
+         * @description Unified list envelope: every list endpoint
          *     returns `{items, total}`. `total` is best-effort — it equals the
          *     returned page size when the server doesn't run a separate COUNT.
          */
@@ -2833,7 +3169,7 @@ export interface components {
             total: number;
         };
         /**
-         * @description Unified list envelope (CLOACI-T-0594 / API-03): every list endpoint
+         * @description Unified list envelope: every list endpoint
          *     returns `{items, total}`. `total` is best-effort — it equals the
          *     returned page size when the server doesn't run a separate COUNT.
          */
@@ -2844,7 +3180,7 @@ export interface components {
             total: number;
         };
         /**
-         * @description Unified list envelope (CLOACI-T-0594 / API-03): every list endpoint
+         * @description Unified list envelope: every list endpoint
          *     returns `{items, total}`. `total` is best-effort — it equals the
          *     returned page size when the server doesn't run a separate COUNT.
          */
@@ -2891,7 +3227,7 @@ export interface components {
             status: string;
         };
         /**
-         * @description Why a package needs a new publish (CLOACINA-T-1085).
+         * @description Why a package needs a new publish.
          *
          *     After a minor release that changes the plugin interface, a Rust package
          *     built for the old interface does not run on the new agents. The compiler
@@ -2917,8 +3253,20 @@ export interface components {
             reason: string;
         };
         /**
+         * @description One tenant membership of an OIDC login: a key minted for one tenant the
+         *     identity maps to.
+         */
+        OidcMembership: {
+            /** @description The plaintext key. It is shown this once. */
+            key: string;
+            /** @description The role of the key. */
+            role: string;
+            /** @description The tenant of the key. */
+            tenant: string;
+        };
+        /**
          * @description One package that needs a new publish, in the list across tenants
-         *     (`GET /v1/packages/needs-new-build`, platform admin, CLOACINA-T-1085).
+         *     (`GET /v1/packages/needs-new-build`, platform admin).
          */
         PackageNeedingNewBuild: {
             /**
@@ -2980,7 +3328,7 @@ export interface components {
             given: number;
         };
         /**
-         * @description One recorded reactor fire (CLOACI-T-0766) — a row in
+         * @description One recorded reactor fire — a row in
          *     `GET /v1/health/reactors/{name}/fires`. Makes fires observable (outcome +
          *     duration), not just counted.
          */
@@ -2995,8 +3343,8 @@ export interface components {
             /** @description RFC 3339 time the fire completed. */
             fired_at: string;
             /**
-             * @description Input boundary values that triggered this fire: source name → value
-             *     (CLOACI-T-0775). The graph's I/O history, so a fire reads as more than
+             * @description Input boundary values that triggered this fire: source name → value.
+             *     The graph's I/O history, so a fire reads as more than
              *     "ran in 0ms".
              */
             inputs?: {
@@ -3005,20 +3353,20 @@ export interface components {
             /**
              * @description Whether this fire was a manual operator intervention
              *     (`force_fire`/`fire_with`) rather than a criteria-driven fire over real
-             *     boundary events (CLOACI-T-0776). The UI marks it with a "manual" pill.
+             *     boundary events. The UI marks it with a "manual" pill.
              */
             manual?: boolean;
             /** @description Whether the graph execution completed (`false` = errored). */
             ok: boolean;
             /**
-             * @description Terminal outputs the graph produced for this fire, as JSON
-             *     (CLOACI-T-0775). Empty when the executor can't serialize them (e.g. the
+             * @description Terminal outputs the graph produced for this fire, as JSON.
+             *     Empty when the executor can't serialize them (e.g. the
              *     Python reactor path) or on a failed fire.
              */
             outputs?: unknown[];
         };
         /**
-         * @description `GET /v1/health/reactors/{name}/fires/timeseries` (CLOACI-T-0766): fire counts
+         * @description `GET /v1/health/reactors/{name}/fires/timeseries`: fire counts
          *     per minute for the last 60 minutes, oldest → newest, gaps filled with 0.
          */
         ReactorFireTimeseries: {
@@ -3026,7 +3374,7 @@ export interface components {
             buckets: number[];
         };
         /**
-         * @description One row in `GET /v1/health/reactors` (CLOACI-T-0742). Reactor-first view:
+         * @description One row in `GET /v1/health/reactors`. Reactor-first view:
          *     reactors are standalone (a graph binds to a reactor, not vice versa), so a
          *     reactor with no graph bound appears here but not in `GET /v1/health/graphs`.
          */
@@ -3037,7 +3385,7 @@ export interface components {
             bound_graphs?: string[];
             /**
              * Format: int64
-             * @description Total fires since load (the reactor's live fire counter, WS-10).
+             * @description Total fires since load (the live fire counter of the reactor).
              */
             fires?: number;
             /**
@@ -3055,7 +3403,7 @@ export interface components {
             /** @description Firing criteria: `"when_any"` | `"when_all"`. */
             reaction_mode?: string | null;
         };
-        /** @description Reset a local account's password (admin-reset-only, OQ-12). */
+        /** @description Reset the password of a local account. Only an admin resets a password. */
         ResetPasswordRequest: {
             password: string;
         };
@@ -3069,9 +3417,9 @@ export interface components {
             max_active_runs?: number | null;
         };
         /**
-         * @description Request body for `PUT|POST /v1/tenants/{tenant_id}/secrets/{name}` — rotate.
+         * @description Request body to rotate a secret: `PUT /v1/tenants/{tenant_id}/secrets/{name}`.
          *
-         *     Replaces the secret's field map in place (D-8/OQ-5: in-place, no versioning).
+         *     Replaces the field map of the secret in place. Secrets have no versions.
          */
         RotateSecretRequest: {
             /** @description The new `{field: value}` map. Values are write-only. */
@@ -3102,7 +3450,12 @@ export interface components {
             /** @description RFC 3339 timestamp. */
             updated_at: string;
         };
-        /** @description The error of one failed attempt of a task (CLOACINA-T-1100). */
+        /** @description Set (or replace) a tenant's agent-capacity exception. God-only. */
+        SetAgentLimitRequest: {
+            /** Format: int32 */
+            max_agents: number;
+        };
+        /** @description The error of one failed attempt of a task. */
         TaskAttemptErrorDetail: {
             /**
              * Format: int32
@@ -3121,7 +3474,7 @@ export interface components {
         };
         /**
          * @description The end of what one attempt of a task wrote on stdout and stderr, as one
-         *     stream (CLOACINA-T-1091). Kept for tasks that ran in an agent's worker
+         *     stream. Kept for tasks that ran in an agent's worker
          *     process.
          */
         TaskAttemptOutputDetail: {
@@ -3146,13 +3499,13 @@ export interface components {
              */
             total_bytes: number;
         };
-        /** @description One per-task row of an execution (CLOACI-I-0124 / WS-1). */
+        /** @description One per-task row of an execution. */
         TaskExecutionDetail: {
             /** Format: int32 */
             attempt: number;
             /**
              * @description The error of each failed attempt, oldest first; empty when no attempt
-             *     failed (CLOACINA-T-1100). The last entry of a failed task is the
+             *     failed. The last entry of a failed task is the
              *     error in `last_error` and `error_details`.
              */
             attempt_errors?: components["schemas"]["TaskAttemptErrorDetail"][];
@@ -3190,7 +3543,7 @@ export interface components {
             /**
              * @description The task's status: `NotStarted`, `Ready`, `Running`, `Completed`,
              *     `Failed`, `Skipped` or `Cancelled` in this release (`Cancelled`: the
-             *     run was cancelled before the task ended, CLOACINA-T-1166). The set is
+             *     run was cancelled before the task ended). The set is
              *     open: a newer server may send another value, and a client shows it as
              *     it is.
              */
@@ -3205,7 +3558,7 @@ export interface components {
         };
         /**
          * @description `GET /tenants/{tenant_id}/executions/{id}/tasks/{task_id}/output`
-         *     response (CLOACINA-T-1091): the stored output of each attempt of the
+         *     response: the stored output of each attempt of the
          *     task, in attempt order. Empty for a task whose output was not kept.
          */
         TaskOutputResponse: {
@@ -3215,7 +3568,7 @@ export interface components {
             tenant_id: string;
         };
         /**
-         * @description Why a task waits (CLOACINA-T-1148): a short code and the same in words.
+         * @description Why a task waits: a short code and the same in words.
          *
          *     The codes are an open set: a client shows an unknown code with its
          *     message. The codes of this release: `plugin_interface`, `no_agent`,
@@ -3229,9 +3582,28 @@ export interface components {
             /** @description The reason in words, with the tenant, the pool and the numbers. */
             message: string;
         };
+        /** @description A tenant's effective agent-capacity limit and how it was derived. */
+        TenantAgentLimitInfo: {
+            /**
+             * Format: int32
+             * @description Platform-wide default (`CLOACINA_DEFAULT_MAX_AGENTS`).
+             */
+            default_max_agents: number;
+            /**
+             * Format: int32
+             * @description The limit actually enforced: the override if set, else the default.
+             */
+            effective_limit: number;
+            tenant_id: string;
+            /**
+             * Format: int32
+             * @description Per-tenant exception, if one is set (else the default applies).
+             */
+            tenant_override?: number | null;
+        };
         /**
          * @description `201 Created` body for a new tenant. Password and connection string are
-         *     intentionally excluded to prevent credential leakage (SEC-08).
+         *     intentionally excluded to prevent credential leakage.
          */
         TenantCreatedResponse: {
             description?: string | null;
@@ -3298,7 +3670,7 @@ export interface components {
                 started_at: string;
                 status: string;
                 /**
-                 * @description How the run was triggered (CLOACI-T-0776): `"manual"` for an operator run
+                 * @description How the run was triggered: `"manual"` for an operator run
                  *     via the REST execute endpoint; `null` for cron/trigger/reactor-driven runs.
                  *     The UI marks manual runs with a "manual" pill.
                  */
@@ -3324,14 +3696,14 @@ export interface components {
                 /**
                  * @description RFC 3339 timestamp of the scheduler's last poll of this trigger
                  *     (`trigger`-type schedules only; `None` for cron or never-polled).
-                 *     The next poll is due `poll_interval_ms` after this (CLOACI-T-0938).
+                 *     The next poll is due `poll_interval_ms` after this.
                  */
                 last_poll_at?: string | null;
                 /**
                  * @description Why the last poll of this trigger gave no answer: no agent of the
                  *     tenant could take it, no answer came in time, the agent refused it, or
                  *     the trigger returned an error. Nothing fired for that poll. `None`
-                 *     after a poll that answered fire or skip (CLOACINA-T-1077).
+                 *     after a poll that answered fire or skip.
                  */
                 last_poll_error?: string | null;
                 /** @description RFC 3339 timestamp. */
@@ -3339,7 +3711,7 @@ export interface components {
                 /** @description RFC 3339 timestamp. */
                 next_run_at?: string | null;
                 /**
-                 * @description Whether the schedule is paused (CLOACI-T-0749). A paused schedule is not
+                 * @description Whether the schedule is paused. A paused schedule is not
                  *     fired by the scheduler until resumed; distinct from `enabled`.
                  */
                 paused?: boolean;
@@ -3411,21 +3783,21 @@ export interface components {
                 needs_new_build?: components["schemas"]["NeedsNewBuild"] | null;
                 package_name: string;
                 /**
-                 * @description Whether this workflow is paused (CLOACI-T-0749). Paused workflows refuse
+                 * @description Whether this workflow is paused. Paused workflows refuse
                  *     new executions until resumed.
                  */
                 paused?: boolean;
                 /**
                  * Format: int32
-                 * @description The plugin interface version of the package's Rust build
-                 *     (CLOACINA-T-1085). Absent for a Python package and for a build whose
+                 * @description The plugin interface version of the package's Rust build.
+                 *     Absent for a Python package and for a build whose
                  *     interface is not recorded yet.
                  */
                 plugin_interface_version?: number | null;
                 /** @description Task IDs included in this package. */
                 tasks: string[];
                 /**
-                 * @description Who uploaded the package (CLOACINA-T-1024): the login identity, or
+                 * @description Who uploaded the package: the login identity, or
                  *     the name of the API key. Read from the audit record; `null` for a
                  *     package uploaded before the audit record existed.
                  */
@@ -3435,7 +3807,7 @@ export interface components {
                  * @description Executable workflow name (the identifier to execute by). Differs from
                  *     `package_name` under the standard convention (package `demo-slow-rust`
                  *     → workflow `demo_slow_workflow`). Falls back to `package_name` for
-                 *     packages predating workflow-name persistence. (CLOACI-T-0671)
+                 *     packages predating workflow-name persistence.
                  */
                 workflow_name: string;
             }[];
@@ -3456,8 +3828,8 @@ export interface components {
                 active: boolean;
                 build_error?: string | null;
                 /**
-                 * @description `pending`, `building`, `success`, `failed` or `skipped`. `skipped`
-                 *     (CLOACINA-T-1173): a newer version superseded this one before it was
+                 * @description `pending`, `building`, `success`, `failed` or `skipped`. `skipped`:
+                 *     a newer version superseded this one before it was
                  *     built, or while it was building; it is final, the version is never
                  *     made active, and `build_error` says why. A later release can add a
                  *     value: a client shows a value it does not know as it is.
@@ -3471,7 +3843,7 @@ export interface components {
                 created_at: string;
                 /**
                  * @description Why the compiler could not write the metadata document of this built
-                 *     version (CLOACINA-T-1074). Absent when the version is described, or
+                 *     version. Absent when the version is described, or
                  *     has not been tried yet.
                  */
                 describe_error?: string | null;
@@ -3519,10 +3891,7 @@ export interface components {
             /** @description RFC 3339 timestamp. */
             started_at: string;
         };
-        /**
-         * @description `POST /tenants/{tenant_id}/triggers/{name}/pause` and `/resume` response
-         *     (CLOACI-T-0749).
-         */
+        /** @description `POST /tenants/{tenant_id}/triggers/{name}/pause` and `/resume` response. */
         TriggerPauseResponse: {
             /** @description Schedule UUID. */
             id: string;
@@ -3544,10 +3913,10 @@ export interface components {
              * @description Why the last poll of this trigger gave no answer: no agent of the
              *     tenant could take it, no answer came in time, the agent refused it, or
              *     the trigger returned an error. Nothing fired for that poll. `None`
-             *     after a poll that answered fire or skip (CLOACINA-T-1077).
+             *     after a poll that answered fire or skip.
              */
             last_poll_error?: string | null;
-            /** @description Whether the schedule is paused (CLOACI-T-0749). */
+            /** @description Whether the schedule is paused. */
             paused?: boolean;
             /** @description RFC 3339 timestamp of when it was paused, if paused. */
             paused_at?: string | null;
@@ -3555,7 +3924,7 @@ export interface components {
              * Format: int64
              * @description Poll interval in milliseconds for `trigger`-type schedules (the
              *     custom-poll cadence). `None` for cron schedules. Lets the Triggers
-             *     detail view show "polls every Ns" (CLOACI-I-0124 / WS-6).
+             *     detail view show "polls every Ns".
              */
             poll_interval_ms?: number | null;
             /** @description `cron` or `trigger`. */
@@ -3574,14 +3943,14 @@ export interface components {
             /**
              * @description RFC 3339 timestamp of the scheduler's last poll of this trigger
              *     (`trigger`-type schedules only; `None` for cron or never-polled).
-             *     The next poll is due `poll_interval_ms` after this (CLOACI-T-0938).
+             *     The next poll is due `poll_interval_ms` after this.
              */
             last_poll_at?: string | null;
             /**
              * @description Why the last poll of this trigger gave no answer: no agent of the
              *     tenant could take it, no answer came in time, the agent refused it, or
              *     the trigger returned an error. Nothing fired for that poll. `None`
-             *     after a poll that answered fire or skip (CLOACINA-T-1077).
+             *     after a poll that answered fire or skip.
              */
             last_poll_error?: string | null;
             /** @description RFC 3339 timestamp. */
@@ -3589,7 +3958,7 @@ export interface components {
             /** @description RFC 3339 timestamp. */
             next_run_at?: string | null;
             /**
-             * @description Whether the schedule is paused (CLOACI-T-0749). A paused schedule is not
+             * @description Whether the schedule is paused. A paused schedule is not
              *     fired by the scheduler until resumed; distinct from `enabled`.
              */
             paused?: boolean;
@@ -3628,8 +3997,8 @@ export interface components {
             trusted_at: string;
         };
         /**
-         * @description Request body for `PATCH /tenants/{tenant_id}/keys/{key_id}`
-         *     (CLOACINA-T-1123): the highest priority the key may set.
+         * @description Request body for `PATCH /tenants/{tenant_id}/keys/{key_id}`:
+         *     the highest priority the key may set.
          */
         UpdateKeyRequest: {
             /**
@@ -3641,7 +4010,7 @@ export interface components {
             max_priority?: number | null;
         };
         /**
-         * @description The caller's own identity + role (CLOACI-T-0803) — lets the UI gate
+         * @description The caller's own identity and role. Lets the UI gate
          *     write/admin controls to the key's role instead of offering actions that
          *     would 403.
          */
@@ -3672,14 +4041,14 @@ export interface components {
             /** @description RFC 3339 timestamp. */
             created_at: string;
             /**
-             * @description CLOACI-I-0128: declared input params (named, JSON-Schema-typed slots) the
+             * @description declared input params (named, JSON-Schema-typed slots) the
              *     workflow accepts at execute time. Empty when undeclared. Lets the UI
              *     render a typed execute form and the server validate context.
              */
             declared_params?: components["schemas"]["InputSlot"][];
             /**
              * @description Why the compiler could not write the metadata document of this built
-             *     package (CLOACINA-T-1074). Set for a package that was built before the
+             *     package. Set for a package that was built before the
              *     document existed and cannot be described from its stored build.
              *     Absent when the package is described, or has not been tried yet. A
              *     package whose describe fails during a build has `build_status`
@@ -3691,7 +4060,7 @@ export interface components {
             id: string;
             needs_new_build?: components["schemas"]["NeedsNewBuild"] | null;
             /**
-             * @description Why this built package is not loaded (CLOACINA-T-1075). A server that
+             * @description Why this built package is not loaded. A server that
              *     loads packages from their metadata only does not load a package that
              *     has no metadata document: it waits for the tenant's compiler to
              *     describe it, or the compiler could not (`describe_error`). Absent when
@@ -3702,13 +4071,13 @@ export interface components {
             not_loaded_reason?: string | null;
             package_name: string;
             /**
-             * @description Whether this workflow is paused (CLOACI-T-0749). Paused workflows refuse
+             * @description Whether this workflow is paused. Paused workflows refuse
              *     new executions until resumed.
              */
             paused?: boolean;
             /**
              * Format: int32
-             * @description As in [`WorkflowSummary::plugin_interface_version`] (CLOACINA-T-1085).
+             * @description As in [`WorkflowSummary::plugin_interface_version`].
              */
             plugin_interface_version?: number | null;
             priority?: components["schemas"]["PriorityGrant"] | null;
@@ -3720,14 +4089,14 @@ export interface components {
             /**
              * @description The task dependency graph (nodes + their upstream dependencies) for
              *     rendering the full workflow DAG. Empty for packages predating
-             *     task-graph persistence. (CLOACI-T-0663)
+             *     task-graph persistence.
              */
             task_graph?: components["schemas"]["WorkflowTaskNode"][];
             /** @description Task IDs included in this package. */
             tasks: string[];
             tenant_id: string;
             /**
-             * @description Who uploaded the package (CLOACINA-T-1024): the login identity, or
+             * @description Who uploaded the package: the login identity, or
              *     the name of the API key. Read from the audit record; `null` for a
              *     package uploaded before the audit record existed.
              */
@@ -3737,7 +4106,7 @@ export interface components {
              * @description Executable workflow name (the identifier to execute by). Differs from
              *     `package_name` under the standard convention (package `demo-slow-rust`
              *     → workflow `demo_slow_workflow`). Falls back to `package_name` for
-             *     packages predating workflow-name persistence. (CLOACI-T-0671)
+             *     packages predating workflow-name persistence.
              */
             workflow_name: string;
         };
@@ -3774,10 +4143,7 @@ export interface components {
             timezone?: string | null;
             workflow_name: string;
         };
-        /**
-         * @description `POST /tenants/{tenant_id}/workflows/{name}/pause` and `/resume` response
-         *     (CLOACI-T-0749).
-         */
+        /** @description `POST /tenants/{tenant_id}/workflows/{name}/pause` and `/resume` response. */
         WorkflowPauseResponse: {
             /** @description Package UUID of the affected workflow. */
             id: string;
@@ -3791,7 +4157,7 @@ export interface components {
         };
         /**
          * @description One source file from a workflow package's retained `.cloacina` archive,
-         *     surfaced read-only for display (CLOACI-T-0750).
+         *     surfaced read-only for display.
          */
         WorkflowSourceFile: {
             /** @description UTF-8 file contents. */
@@ -3809,8 +4175,8 @@ export interface components {
         };
         /**
          * @description `GET /tenants/{tenant_id}/workflows/{name}/source` response — the original
-         *     source retained in the package's `.cloacina` archive, surfaced read-only
-         *     (CLOACI-T-0750). The source is independent of build state, so it is
+         *     source retained in the package's `.cloacina` archive, surfaced read-only.
+         *     The source is independent of build state, so it is
          *     available even for packages that are still building or failed to build.
          */
         WorkflowSourceResponse: {
@@ -3837,21 +4203,21 @@ export interface components {
             needs_new_build?: components["schemas"]["NeedsNewBuild"] | null;
             package_name: string;
             /**
-             * @description Whether this workflow is paused (CLOACI-T-0749). Paused workflows refuse
+             * @description Whether this workflow is paused. Paused workflows refuse
              *     new executions until resumed.
              */
             paused?: boolean;
             /**
              * Format: int32
-             * @description The plugin interface version of the package's Rust build
-             *     (CLOACINA-T-1085). Absent for a Python package and for a build whose
+             * @description The plugin interface version of the package's Rust build.
+             *     Absent for a Python package and for a build whose
              *     interface is not recorded yet.
              */
             plugin_interface_version?: number | null;
             /** @description Task IDs included in this package. */
             tasks: string[];
             /**
-             * @description Who uploaded the package (CLOACINA-T-1024): the login identity, or
+             * @description Who uploaded the package: the login identity, or
              *     the name of the API key. Read from the audit record; `null` for a
              *     package uploaded before the audit record existed.
              */
@@ -3861,13 +4227,13 @@ export interface components {
              * @description Executable workflow name (the identifier to execute by). Differs from
              *     `package_name` under the standard convention (package `demo-slow-rust`
              *     → workflow `demo_slow_workflow`). Falls back to `package_name` for
-             *     packages predating workflow-name persistence. (CLOACI-T-0671)
+             *     packages predating workflow-name persistence.
              */
             workflow_name: string;
         };
         /**
          * @description One node in a workflow's task dependency graph — a task plus the ids of the
-         *     tasks it depends on. The UI renders these as a DAG. (CLOACI-T-0663)
+         *     tasks it depends on. The UI renders these as a DAG.
          */
         WorkflowTaskNode: {
             /** @description Local ids of the tasks this task depends on (its incoming edges). */
@@ -3875,12 +4241,12 @@ export interface components {
             /** @description Optional human-readable task description. */
             description?: string | null;
             /**
-             * @description CLOACI-T-0752 "what" — short summary parsed from the task's
+             * @description The "what": a short summary parsed from the task's
              *     doc-comment/docstring at build time. `None` when undocumented.
              */
             doc_what?: string | null;
             /**
-             * @description CLOACI-T-0752 "why" — rationale parsed from the doc-comment/docstring.
+             * @description The "why": the rationale parsed from the doc-comment/docstring.
              *     `None` when undocumented.
              */
             doc_why?: string | null;
@@ -3897,7 +4263,7 @@ export interface components {
             /**
              * Format: int32
              * @description The highest priority the runs of this package may get, as its
-             *     publisher may set now (CLOACINA-T-1123). A workflow or task that
+             *     publisher may set now. A workflow or task that
              *     declares a higher priority (a smaller number) in its code runs at
              *     this one. Absent in an answer from an older server.
              */
@@ -3911,7 +4277,7 @@ export interface components {
         };
         /**
          * @description `POST /tenants/{tenant_id}/workflows/{name}/versions/{version}/activate`
-         *     response (CLOACINA-T-1018).
+         *     response.
          */
         WorkflowVersionActivatedResponse: {
             /** @description Package UUID of the version that is now active. */
@@ -3924,7 +4290,7 @@ export interface components {
         };
         /**
          * @description One stored version of a package, in
-         *     `GET /tenants/{tenant_id}/workflows/{name}/versions` (CLOACINA-T-1018).
+         *     `GET /tenants/{tenant_id}/workflows/{name}/versions`.
          */
         WorkflowVersionSummary: {
             /**
@@ -3934,8 +4300,8 @@ export interface components {
             active: boolean;
             build_error?: string | null;
             /**
-             * @description `pending`, `building`, `success`, `failed` or `skipped`. `skipped`
-             *     (CLOACINA-T-1173): a newer version superseded this one before it was
+             * @description `pending`, `building`, `success`, `failed` or `skipped`. `skipped`:
+             *     a newer version superseded this one before it was
              *     built, or while it was building; it is final, the version is never
              *     made active, and `build_error` says why. A later release can add a
              *     value: a client shows a value it does not know as it is.
@@ -3949,7 +4315,7 @@ export interface components {
             created_at: string;
             /**
              * @description Why the compiler could not write the metadata document of this built
-             *     version (CLOACINA-T-1074). Absent when the version is described, or
+             *     version. Absent when the version is described, or
              *     has not been tried yet.
              */
             describe_error?: string | null;
@@ -3999,6 +4365,53 @@ export interface operations {
             };
         };
     };
+    metrics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Prometheus metrics in the text exposition format */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain; version=0.0.4": string;
+                };
+            };
+            /** @description The server serves metrics on a separate listener (`--metrics-bind`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    openapi_document: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description This document */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+        };
+    };
     ready: {
         parameters: {
             query?: never;
@@ -4008,19 +4421,627 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Ready — DB reachable and the embedded Python runtime is usable. Tenant-workload health (e.g. crashed computation graphs) does NOT affect readiness; see /v1/health/graphs. */
+            /** @description Ready: the database answers and the embedded Python runtime works */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Not ready — `reason` is one of two fixed strings: `database unreachable`, or `python runtime unavailable; restart required` (the embedded Python runtime is wedged and this process must be restarted). The package that wedged it is named in the server log only. */
+            /** @description Not ready. `reason` is one of two fixed strings: `database unreachable`, or `python runtime unavailable; restart required` (the embedded Python runtime is wedged and this process must be restarted). The package that wedged it is named in the server log only. */
             503: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    fetch_artifact: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Content hash of the built package */
+                digest: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The compiled library of the package */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": number[];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not an agent key, or has no tenant and is not a platform admin key. Codes: `insufficient_permissions`, `tenant_access_denied`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No built package of the caller's tenant has this digest. Codes: `artifact_not_found`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    heartbeat_agent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description An `AgentHeartbeatRequest`: `protocol_version`, `agent_id`, `in_flight`, `available_capacity`, `in_flight_push_ids`, `worker_counts` */
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Taken. An `AgentHeartbeatResponse`: `protocol_version`, and `replenish_keys`, the number of one-time keys the server asks the agent to add */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description The protocol version is not one the server supports. Codes: `protocol_version_mismatch`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not an agent key, or another key holds the agent. Codes: `insufficient_permissions`, `agent_access_denied`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The agent is not registered; register again. Codes: `agent_not_registered`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    replenish_keys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description An `AgentKeyReplenishRequest`: `protocol_version`, `agent_id`, and `keys`, a list of `{key_id, public_key_b64}` X25519 public keys */
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Taken. An `AgentKeyReplenishResponse`: `protocol_version` and `accepted`, the number of keys added */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description The protocol version is not one the server supports. Codes: `protocol_version_mismatch`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not an agent key, or another key holds the agent. Codes: `insufficient_permissions`, `agent_access_denied`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The agent is not registered; register again. Codes: `agent_not_registered`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    fetch_providers: {
+        parameters: {
+            query?: {
+                /** @description The platform of the agent, `<arch>-<os>`. Absent: the primary rows */
+                target_triple?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Content hash of the built package */
+                digest: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The constructor providers bundled with the package; an empty list when it uses none */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentProvidersResponse"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not an agent key, or has no tenant and is not a platform admin key. Codes: `insufficient_permissions`, `tenant_access_denied`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No built package of the caller's tenant has this digest. Codes: `package_not_found`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    fetch_python_vendor: {
+        parameters: {
+            query: {
+                /** @description The platform of the agent, `<arch>-<os>` */
+                platform: string;
+            };
+            header?: never;
+            path: {
+                /** @description Content hash of the built package */
+                digest: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The archive of the vendored Python dependencies for the platform */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": number[];
+                };
+            };
+            /** @description The package has no vendored set for this platform */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No `platform` query parameter. Codes: `platform_required`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not an agent key, or has no tenant and is not a platform admin key. Codes: `insufficient_permissions`, `tenant_access_denied`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No built package of the caller's tenant has this digest. Codes: `package_not_found`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    register_agent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description An `AgentRegisterRequest` of the agent protocol: `protocol_version`, `agent_id` (optional; the server makes one when it is absent), `max_concurrency`, `target_triple`, `capabilities`, `ephemeral_key_pool`, `cpu_millis`, `memory_bytes`, `agent_version`, `plugin_interface_version` */
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Registered. An `AgentRegisterResponse`: `protocol_version`, `agent_id`, `heartbeat_interval_seconds`, `key_expires_at` */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description The protocol version or the agent release is not supported. Codes: `protocol_version_mismatch`, `agent_version_unsupported`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not an agent key, or has no tenant. Codes: `insufficient_permissions`, `agent_no_tenant`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Another tenant or another key holds this agent ID. Codes: `agent_id_taken`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    report_result: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description An `AgentResultRequest`: `protocol_version`, `agent_id`, `task_execution_id`, `attempt`, `dispatch_id`, `duration_ms`, `outcome` (tagged by `kind`), `output` */
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Taken. An `AgentResultResponse`: `protocol_version` */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description The protocol version is not supported, or `task_execution_id` is not a UUID. Codes: `invalid_task_execution_id`, `protocol_version_mismatch`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not an agent key, or another key holds the agent. Codes: `insufficient_permissions`, `agent_access_denied`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The agent is not registered; register again. Codes: `agent_not_registered`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    fetch_source: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Content hash of the built package */
+                digest: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The uploaded `.cloacina` archive of the package */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": number[];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not an agent key, or has no tenant and is not a platform admin key. Codes: `insufficient_permissions`, `tenant_access_denied`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No package of the caller's tenant has this digest. Codes: `source_not_found`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    report_undecodable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description An `AgentUndecodableRequest`: `protocol_version`, `agent_id`, `push_id` (the delivery row of the push), `error`, `agent_version` */
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Taken: the dispatch of the packet ends with a failure. An `AgentUndecodableResponse`: `protocol_version` */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description The protocol version is not supported, or the delivery row holds no work packet. Codes: `not_a_work_packet`, `protocol_version_mismatch`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not an agent key, or another key holds the agent. Codes: `insufficient_permissions`, `agent_access_denied`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The agent is not registered, or no delivery row with this ID is addressed to this agent. Codes: `agent_not_registered`, `delivery_row_not_found`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
             };
         };
     };
@@ -4042,7 +5063,7 @@ export interface operations {
                     "application/json": components["schemas"]["ListResponse_AgentInfo"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4051,8 +5072,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Admin required */
+            /** @description The role of the key lacks the permission. Codes: `insufficient_permissions`. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4098,7 +5128,7 @@ export interface operations {
                     "application/json": components["schemas"]["AuditListResponse"];
                 };
             };
-            /** @description Invalid limit or time */
+            /** @description Invalid limit or time. Codes: `invalid_pagination`, `invalid_request`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -4107,7 +5137,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4116,7 +5146,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Platform admin required */
+            /** @description The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4125,8 +5155,87 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    oidc_callback: {
+        parameters: {
+            query?: {
+                /** @description The authorization code from the identity provider */
+                code?: string;
+                /** @description The state of the login that `/v1/auth/oidc/login` started */
+                state?: string;
+                /** @description The error from the identity provider, if any */
+                error?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One key for each tenant the identity maps to (when no success redirect is set) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OidcMembership"][];
+                };
+            };
+            /** @description Redirect to `CLOACINA_OIDC_SUCCESS_REDIRECT`, with the memberships in the URL fragment as `#memberships=<base64url JSON>` */
+            303: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The callback has no `code` or no `state`. Codes: `invalid_callback`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The identity provider sent an error, the login state is unknown, used or expired, or the login failed. Codes: `unauthorized`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The identity matches no rule of the tenant allowlist. Codes: `identity_not_mapped`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server has no OIDC login. Codes: `oidc_disabled`. */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4154,7 +5263,7 @@ export interface operations {
                     "application/json": components["schemas"]["ListResponse_KeyInfo"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4163,7 +5272,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Admin role required */
+            /** @description The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4172,7 +5281,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -4196,7 +5305,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Key created — plaintext returned exactly once */
+            /** @description Key created. The plaintext is in this answer only */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -4205,7 +5314,7 @@ export interface operations {
                     "application/json": components["schemas"]["KeyCreatedResponse"];
                 };
             };
-            /** @description No role, an unknown role, `platform_admin` with a role other than admin, an expires_at that is not a future RFC 3339 timestamp, or a body that is not a key request */
+            /** @description No role, an unknown role, `platform_admin` with a role other than admin, an expires_at that is not a future RFC 3339 timestamp, or a body that is not a key request. Codes: `invalid_expires_at`, `invalid_priority`, `invalid_request`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -4214,7 +5323,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4223,7 +5332,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Platform admin key required */
+            /** @description The key is not a platform admin key, or its role lacks the permission, or `max_priority` is above the highest priority the caller may set. Codes: `admin_required`, `insufficient_permissions`, `priority_above_limit`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4232,7 +5341,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -4264,7 +5373,7 @@ export interface operations {
                     "application/json": components["schemas"]["KeyRevokedResponse"];
                 };
             };
-            /** @description Invalid key ID format */
+            /** @description Invalid key ID format. Codes: `invalid_key_id`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -4273,7 +5382,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4282,7 +5391,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Admin role required */
+            /** @description The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4291,7 +5400,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Key not found or already revoked */
+            /** @description Key not found or already revoked. Codes: `key_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -4300,8 +5409,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The key is the last live platform admin key */
+            /** @description The key is the last live platform admin key. Codes: `last_platform_admin_key`. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4324,7 +5442,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Logged in — minted key returned once */
+            /** @description Logged in. The minted key is in this answer only */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -4333,7 +5451,7 @@ export interface operations {
                     "application/json": components["schemas"]["LocalLoginResponse"];
                 };
             };
-            /** @description Invalid username or password */
+            /** @description Invalid username or password. Codes: `unauthorized`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4342,7 +5460,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Too many failed attempts — throttled; see Retry-After */
+            /** @description Too many failed attempts. The `Retry-After` header gives the wait in seconds. Codes: `login_throttled`. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4351,7 +5469,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -4380,8 +5498,62 @@ export interface operations {
                     "application/json": components["schemas"]["LogoutResponse"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The role of the key lacks the permission. Codes: `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    oidc_login: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redirect to the authorization page of the identity provider */
+            303: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The login could not start. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server has no OIDC login. Codes: `oidc_disabled`. */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4409,7 +5581,7 @@ export interface operations {
                     "application/json": components["schemas"]["LocalLoginResponse"];
                 };
             };
-            /** @description Key is not a refreshable login key */
+            /** @description Key is not a refreshable login key. Codes: `not_refreshable`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -4418,7 +5590,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Invalid key, the account is disabled, or the login session has passed its absolute deadline */
+            /** @description Invalid key, the account is disabled, or the login session has passed its absolute deadline. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4427,7 +5599,25 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Refresh for this provider not yet supported */
+            /** @description The role of the key lacks the permission. Codes: `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server cannot refresh a login key of this provider. Codes: `refresh_unsupported`. */
             501: {
                 headers: {
                     [name: string]: unknown;
@@ -4456,8 +5646,26 @@ export interface operations {
                     "application/json": components["schemas"]["WhoamiResponse"];
                 };
             };
-            /** @description Invalid or revoked key */
+            /** @description Invalid or revoked key. Codes: `unauthorized`, `key_expired`. */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The role of the key lacks the permission. Codes: `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4485,8 +5693,26 @@ export interface operations {
                     "application/json": components["schemas"]["WsTicketResponse"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The role of the key lacks the permission. Codes: `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4514,7 +5740,7 @@ export interface operations {
                     "application/json": components["schemas"]["CompilerStatus"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4523,7 +5749,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Admin required */
+            /** @description The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4532,7 +5758,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -4561,8 +5787,26 @@ export interface operations {
                     "application/json": components["schemas"]["ListResponse_AccumulatorStatus"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The role of the key lacks the permission. Codes: `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4597,7 +5841,7 @@ export interface operations {
                     "application/json": components["schemas"]["InjectAccumulatorResponse"];
                 };
             };
-            /** @description Invalid event payload */
+            /** @description Invalid event payload. Codes: `accumulator_input_invalid`, `invalid_input`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -4606,7 +5850,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4615,7 +5859,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Not authorized for this accumulator */
+            /** @description The role of the key lacks the permission, or the policy of the accumulator does not allow the key. Codes: `insufficient_permissions`, `accumulator_access_denied`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4624,8 +5868,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Accumulator not found */
+            /** @description Accumulator not found. Codes: `accumulator_not_found`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4656,7 +5909,7 @@ export interface operations {
                     "application/json": components["schemas"]["DeclaredSurface"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4665,8 +5918,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Accumulator not found / not visible */
+            /** @description The role of the key lacks the permission. Codes: `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No loaded accumulator of this name is visible to the caller. Codes: `accumulator_not_found`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4694,8 +5965,26 @@ export interface operations {
                     "application/json": components["schemas"]["ListResponse_GraphStatus"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The role of the key lacks the permission. Codes: `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4726,7 +6015,7 @@ export interface operations {
                     "application/json": components["schemas"]["GraphStatus"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4735,8 +6024,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Graph not found (or not visible to caller) */
+            /** @description The role of the key lacks the permission. Codes: `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No loaded graph of this name is visible to the caller. Codes: `graph_not_found`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4764,8 +6071,26 @@ export interface operations {
                     "application/json": components["schemas"]["ListResponse_ReactorStatus"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The role of the key lacks the permission. Codes: `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4800,7 +6125,7 @@ export interface operations {
                     "application/json": components["schemas"]["FireReactorResponse"];
                 };
             };
-            /** @description Invalid input payload */
+            /** @description Invalid input payload. Codes: `empty_inputs`, `invalid_input`, `reactor_input_invalid`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -4809,7 +6134,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4818,7 +6143,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Operation not permitted on this reactor */
+            /** @description The role of the key lacks the permission, or the policy of the reactor does not allow this operation for the key. Codes: `insufficient_permissions`, `reactor_op_denied`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4827,8 +6152,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Reactor not found */
+            /** @description Reactor not found. Codes: `reactor_not_found`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4859,8 +6193,35 @@ export interface operations {
                     "application/json": components["schemas"]["ListResponse_ReactorFire"];
                 };
             };
-            /** @description Reactor not found / not visible */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The role of the key lacks the permission. Codes: `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No loaded reactor of this name is visible to the caller. Codes: `reactor_not_found`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4891,8 +6252,35 @@ export interface operations {
                     "application/json": components["schemas"]["ReactorFireTimeseries"];
                 };
             };
-            /** @description Reactor not found / not visible */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The role of the key lacks the permission. Codes: `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No loaded reactor of this name is visible to the caller. Codes: `reactor_not_found`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4923,7 +6311,7 @@ export interface operations {
                     "application/json": components["schemas"]["DeclaredSurface"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4932,8 +6320,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Reactor not found / not visible */
+            /** @description The role of the key lacks the permission. Codes: `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No loaded reactor of this name is visible to the caller. Codes: `reactor_not_found`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4961,7 +6367,7 @@ export interface operations {
                     "application/json": components["schemas"]["ListResponse_PackageNeedingNewBuild"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4970,7 +6376,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Platform admin required */
+            /** @description The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4979,7 +6385,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5008,7 +6414,7 @@ export interface operations {
                     "application/json": components["schemas"]["ListResponse_TenantSummary"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5017,7 +6423,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Admin (god-mode) key required */
+            /** @description The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5026,7 +6432,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5059,7 +6465,7 @@ export interface operations {
                     "application/json": components["schemas"]["TenantCreatedResponse"];
                 };
             };
-            /** @description Invalid tenant name */
+            /** @description Invalid tenant name. Codes: `tenant_creation_failed`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5068,7 +6474,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5077,7 +6483,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Admin (god-mode) key required */
+            /** @description The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5086,7 +6492,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description A tenant of this name exists (`tenant_exists`), or a tenant of another name has its Kubernetes namespace (`tenant_namespace_taken`) */
+            /** @description A tenant of this name exists, or a tenant of another name has its Kubernetes namespace. Codes: `tenant_exists`, `tenant_namespace_taken`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5095,7 +6501,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5118,7 +6524,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Tenant removed — teardown report */
+            /** @description Tenant removed, with a report of each teardown step */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -5127,7 +6533,7 @@ export interface operations {
                     "application/json": components["schemas"]["TenantRemovedResponse"];
                 };
             };
-            /** @description Invalid tenant name */
+            /** @description Invalid tenant name. Codes: `tenant_removal_failed`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5136,7 +6542,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5145,7 +6551,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Admin (god-mode) key required */
+            /** @description The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5154,7 +6560,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Teardown step failed (safe to retry) */
+            /** @description A teardown step failed. Call the route again to continue. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5186,7 +6592,7 @@ export interface operations {
                     "application/json": components["schemas"]["ListResponse_AccountInfo"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5195,7 +6601,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or admin role denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5204,7 +6610,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5240,7 +6646,7 @@ export interface operations {
                     "application/json": components["schemas"]["AccountInfo"];
                 };
             };
-            /** @description The role is not one of read, write, admin */
+            /** @description The role is not one of read, write, admin. Codes: `invalid_request`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5249,7 +6655,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5258,7 +6664,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or admin role denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5267,7 +6673,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5301,7 +6707,7 @@ export interface operations {
                     "application/json": components["schemas"]["AccountActionResponse"];
                 };
             };
-            /** @description Invalid account ID */
+            /** @description Invalid account ID. Codes: `invalid_account_id`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5310,7 +6716,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or admin role denied */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5319,8 +6734,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Account not found in this tenant */
+            /** @description Account not found in this tenant. Codes: `account_not_found`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5357,7 +6781,7 @@ export interface operations {
                     "application/json": components["schemas"]["AccountActionResponse"];
                 };
             };
-            /** @description Invalid account ID */
+            /** @description Invalid account ID. Codes: `invalid_account_id`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5366,7 +6790,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or admin role denied */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5375,8 +6808,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Account not found in this tenant */
+            /** @description Account not found in this tenant. Codes: `account_not_found`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5425,7 +6867,7 @@ export interface operations {
                     "application/json": components["schemas"]["AuditListResponse"];
                 };
             };
-            /** @description Invalid limit or time */
+            /** @description Invalid limit or time. Codes: `invalid_pagination`, `invalid_request`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5434,7 +6876,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5443,7 +6885,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or role denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5452,7 +6894,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5489,7 +6931,7 @@ export interface operations {
                     "application/json": components["schemas"]["TenantListResponse_ExecutionSummary"];
                 };
             };
-            /** @description Invalid pagination */
+            /** @description Invalid pagination. Codes: `invalid_pagination`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5498,7 +6940,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5507,7 +6949,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5516,7 +6958,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5550,7 +6992,7 @@ export interface operations {
                     "application/json": components["schemas"]["ExecutionDetail"];
                 };
             };
-            /** @description Invalid execution ID */
+            /** @description Invalid execution ID. Codes: `invalid_request`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5559,7 +7001,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5568,7 +7010,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5577,8 +7019,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Execution not found */
+            /** @description Execution not found. Codes: `execution_not_found`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5611,7 +7062,7 @@ export interface operations {
                     "application/json": components["schemas"]["CancelExecutionResponse"];
                 };
             };
-            /** @description Invalid execution ID */
+            /** @description Invalid execution ID. Codes: `invalid_request`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5620,7 +7071,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5629,7 +7080,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or role denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5638,7 +7089,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Execution not found in this tenant */
+            /** @description Execution not found in this tenant. Codes: `execution_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -5647,7 +7098,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5681,7 +7132,7 @@ export interface operations {
                     "application/json": components["schemas"]["ExecutionEventsResponse"];
                 };
             };
-            /** @description Invalid execution ID */
+            /** @description Invalid execution ID. Codes: `invalid_request`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5690,7 +7141,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5699,7 +7150,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5708,7 +7159,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5742,7 +7193,7 @@ export interface operations {
                     "application/json": components["schemas"]["ExecutionTasksResponse"];
                 };
             };
-            /** @description Invalid execution ID */
+            /** @description Invalid execution ID. Codes: `invalid_request`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5751,7 +7202,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5760,7 +7211,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5769,7 +7220,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5808,7 +7259,7 @@ export interface operations {
                     "application/json": components["schemas"]["TaskOutputResponse"];
                 };
             };
-            /** @description Invalid execution or task ID */
+            /** @description Invalid execution or task ID. Codes: `invalid_request`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5817,7 +7268,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5826,7 +7277,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5835,7 +7286,166 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_fleet: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant identifier */
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tenant's fleet-scaling view */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetScaleInfo"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deprovision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant identifier */
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deprovisioned; returns the updated fleet view */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetScaleInfo"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    provision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant identifier */
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Provisioned; returns the updated fleet view */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetScaleInfo"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description At capacity (desired count is at the effective limit). Codes: `at_capacity`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5867,7 +7477,7 @@ export interface operations {
                     "application/json": components["schemas"]["ListResponse_KeyInfo"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5876,7 +7486,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or admin role denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5885,7 +7495,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5912,7 +7522,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Tenant-scoped key created — plaintext returned exactly once */
+            /** @description Key created. The plaintext is in this answer only */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -5921,7 +7531,7 @@ export interface operations {
                     "application/json": components["schemas"]["KeyCreatedResponse"];
                 };
             };
-            /** @description No role, an unknown role, `platform_admin: true`, an expires_at that is not a future RFC 3339 timestamp, or a body that is not a key request */
+            /** @description No role, an unknown role, `platform_admin: true`, an expires_at that is not a future RFC 3339 timestamp, or a body that is not a key request. Codes: `invalid_expires_at`, `invalid_priority`, `invalid_request`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5930,7 +7540,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5939,7 +7549,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or admin role denied */
+            /** @description The key is not of this tenant, or its role lacks the permission, or `max_priority` is above the highest priority the caller may set. Codes: `tenant_access_denied`, `insufficient_permissions`, `priority_above_limit`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5948,7 +7558,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5982,7 +7592,7 @@ export interface operations {
                     "application/json": components["schemas"]["KeyRevokedResponse"];
                 };
             };
-            /** @description Invalid key ID format */
+            /** @description Invalid key ID format. Codes: `invalid_key_id`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5991,7 +7601,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -6000,7 +7610,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or admin role denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6009,8 +7619,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Key not found in this tenant */
+            /** @description Key not found in this tenant. Codes: `key_not_found`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6047,7 +7666,7 @@ export interface operations {
                     "application/json": components["schemas"]["KeyInfo"];
                 };
             };
-            /** @description Invalid key ID, a priority outside 0 to 10, a `read` or `agent` key, or a body that is not a key update */
+            /** @description Invalid key ID, a priority outside 0 to 10, a `read` or `agent` key, or a body that is not a key update. Codes: `invalid_key_id`, `invalid_priority`, `invalid_request`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -6056,7 +7675,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -6065,7 +7684,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or admin role denied, or a limit above the caller's own */
+            /** @description The key is not of this tenant, or its role lacks the permission, or `max_priority` is above the highest priority the caller may set. Codes: `tenant_access_denied`, `insufficient_permissions`, `priority_above_limit`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6074,8 +7693,171 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Key not found in this tenant, or revoked */
+            /** @description Key not found in this tenant, or revoked. Codes: `key_not_found`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_tenant_limit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant identifier */
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tenant's effective agent-capacity limit */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantAgentLimitInfo"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    set_tenant_limit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant identifier */
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetAgentLimitRequest"];
+            };
+        };
+        responses: {
+            /** @description Exception set; returns the effective limit */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantAgentLimitInfo"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    clear_tenant_limit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant identifier */
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Exception cleared; returns the effective (default) limit */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantAgentLimitInfo"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6106,7 +7888,7 @@ export interface operations {
                     "application/json": components["schemas"]["ListResponse_AgentPoolInfo"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -6115,7 +7897,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6124,7 +7906,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -6158,7 +7940,7 @@ export interface operations {
                     "application/json": components["schemas"]["AgentPoolInfo"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -6167,7 +7949,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6176,7 +7958,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The tenant has no such pool */
+            /** @description The tenant has no such pool. Codes: `pool_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -6185,7 +7967,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -6223,7 +8005,7 @@ export interface operations {
                     "application/json": components["schemas"]["AgentPoolInfo"];
                 };
             };
-            /** @description A setting or the pool name is not valid */
+            /** @description A setting or the pool name is not valid. Codes: `invalid_pool_settings`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -6232,7 +8014,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -6241,7 +8023,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Platform-admin required */
+            /** @description The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6250,7 +8032,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -6282,7 +8064,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -6291,7 +8073,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Platform-admin required */
+            /** @description The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6300,7 +8082,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The tenant has no such pool */
+            /** @description The tenant has no such pool. Codes: `pool_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -6309,7 +8091,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The pool still has agents */
+            /** @description The pool still has agents. Codes: `pool_has_agents`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6318,7 +8100,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -6350,7 +8132,7 @@ export interface operations {
                     "application/json": components["schemas"]["ListResponse_SecretMetadataResponse"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -6359,7 +8141,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or admin role denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6368,7 +8150,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Secrets not configured on this server */
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Secrets not configured on this server. Codes: `secrets_not_configured`. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -6395,7 +8186,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Secret created — metadata only (no values) */
+            /** @description Secret created. Metadata only, no values */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -6404,7 +8195,7 @@ export interface operations {
                     "application/json": components["schemas"]["SecretMetadataResponse"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -6413,7 +8204,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or admin role denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6422,7 +8213,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description A secret of that name already exists */
+            /** @description A secret of that name already exists. Codes: `secret_exists`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6431,7 +8222,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Secrets not configured on this server */
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Secrets not configured on this server. Codes: `secrets_not_configured`. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -6465,7 +8265,7 @@ export interface operations {
                     "application/json": components["schemas"]["SecretMetadataResponse"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -6474,7 +8274,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or admin role denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6483,7 +8283,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Secret not found in this tenant */
+            /** @description Secret not found in this tenant. Codes: `secret_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -6492,7 +8292,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Secrets not configured on this server */
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Secrets not configured on this server. Codes: `secrets_not_configured`. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -6521,7 +8330,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Secret rotated — metadata only (no values) */
+            /** @description Secret rotated. Metadata only, no values */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -6530,7 +8339,7 @@ export interface operations {
                     "application/json": components["schemas"]["SecretMetadataResponse"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -6539,7 +8348,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or admin role denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6548,7 +8357,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Secret not found in this tenant */
+            /** @description Secret not found in this tenant. Codes: `secret_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -6557,7 +8366,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Secrets not configured on this server */
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Secrets not configured on this server. Codes: `secrets_not_configured`. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -6591,7 +8409,7 @@ export interface operations {
                     "application/json": components["schemas"]["SecretDeletedResponse"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -6600,7 +8418,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or admin role denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6609,7 +8427,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Secret not found in this tenant */
+            /** @description Secret not found in this tenant. Codes: `secret_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -6618,7 +8436,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Secrets not configured on this server */
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Secrets not configured on this server. Codes: `secrets_not_configured`. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -6653,7 +8480,7 @@ export interface operations {
                     "application/json": components["schemas"]["TenantListResponse_TriggerScheduleSummary"];
                 };
             };
-            /** @description Invalid pagination */
+            /** @description Invalid pagination. Codes: `invalid_pagination`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -6662,7 +8489,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -6671,7 +8498,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6680,7 +8507,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -6714,7 +8541,7 @@ export interface operations {
                     "application/json": components["schemas"]["TriggerDetailResponse"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -6723,7 +8550,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6732,7 +8559,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Trigger not found */
+            /** @description Trigger not found. Codes: `trigger_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -6741,7 +8568,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -6779,7 +8606,7 @@ export interface operations {
                     "application/json": components["schemas"]["FireTriggerResponse"];
                 };
             };
-            /** @description Event does not match the trigger's declared pass-through schema */
+            /** @description Event does not match the trigger's declared pass-through schema. Codes: `trigger_event_invalid`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -6788,8 +8615,35 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The trigger drives no workflow: no `on = ..` schedule and no subscriber */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The role of the key lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The trigger drives no workflow: no `on = ..` schedule and no subscriber. Codes: `trigger_not_found`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6822,8 +8676,26 @@ export interface operations {
                     "application/json": components["schemas"]["DeclaredSurface"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The role of the key lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6856,7 +8728,7 @@ export interface operations {
                     "application/json": components["schemas"]["TriggerPauseResponse"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -6865,7 +8737,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or role denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6874,7 +8746,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Trigger not found */
+            /** @description Trigger not found. Codes: `trigger_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -6883,7 +8755,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -6917,7 +8789,7 @@ export interface operations {
                     "application/json": components["schemas"]["TriggerPauseResponse"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -6926,7 +8798,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or role denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6935,7 +8807,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Trigger not found */
+            /** @description Trigger not found. Codes: `trigger_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -6944,7 +8816,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -6976,7 +8848,7 @@ export interface operations {
                     "application/json": components["schemas"]["ListResponse_TrustedKeySummary"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -6985,8 +8857,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or admin role denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7021,7 +8902,7 @@ export interface operations {
                     "application/json": components["schemas"]["TrustedKeySummary"];
                 };
             };
-            /** @description No key, two keys, or a key that is not Ed25519 */
+            /** @description No key, two keys, or a key that is not Ed25519. Codes: `invalid_public_key`, `invalid_request`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7030,7 +8911,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -7039,7 +8920,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or admin role denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7048,8 +8929,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The tenant already has this key, live or revoked */
+            /** @description The tenant already has this key, live or revoked. Codes: `trusted_key_exists`. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7082,7 +8972,7 @@ export interface operations {
                     "application/json": components["schemas"]["TrustedKeyRevokedResponse"];
                 };
             };
-            /** @description Invalid key ID format */
+            /** @description Invalid key ID format. Codes: `invalid_key_id`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7091,7 +8981,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -7100,7 +8990,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or admin role denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7109,8 +8999,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description No such trusted key in this tenant */
+            /** @description No such trusted key in this tenant. Codes: `trusted_key_not_found`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7141,7 +9040,7 @@ export interface operations {
                     "application/json": components["schemas"]["TenantListResponse_WorkflowSummary"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -7150,7 +9049,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7159,7 +9058,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7196,7 +9095,7 @@ export interface operations {
                     "application/json": components["schemas"]["WorkflowUploadedResponse"];
                 };
             };
-            /** @description Invalid or empty package, or a `signature` field that is not a detached signature (`malformed_signature`) */
+            /** @description The package or the multipart body is not valid, the signature is not a detached signature, or the registry refused the package. Codes: `invalid_request`, `malformed_signature`, `python_dependencies_not_locked`, `upload_failed`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7205,7 +9104,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -7214,7 +9113,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant/role denied, or the signature check refused the upload: `signature_required`, `package_tampered`, `untrusted_signer`, `signer_revoked`, `invalid_signature` */
+            /** @description The key may not publish here, or the signature check refused the upload. Codes: `tenant_access_denied`, `insufficient_permissions`, `invalid_signature`, `package_tampered`, `signature_required`, `signature_verification_error`, `signer_revoked`, `untrusted_signer`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7223,7 +9122,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description The package is larger than the upload limit (`--max-package-bytes`). Codes: `package_too_large`. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7257,7 +9165,7 @@ export interface operations {
                     "application/json": components["schemas"]["WorkflowDetail"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -7266,7 +9174,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7275,7 +9183,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Workflow not found */
+            /** @description Workflow not found. Codes: `workflow_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -7284,7 +9192,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7321,7 +9229,7 @@ export interface operations {
                     "application/json": components["schemas"]["TenantListResponse_BackfillSummary"];
                 };
             };
-            /** @description Invalid pagination */
+            /** @description Invalid pagination. Codes: `invalid_pagination`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7330,7 +9238,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -7339,7 +9247,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7348,7 +9256,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7386,7 +9294,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackfillSummary"];
                 };
             };
-            /** @description Invalid range, cron expression, timezone, limit or params */
+            /** @description Invalid range, cron expression, timezone, limit or params. Codes: `backfill_params_invalid`, `invalid_backfill`, `invalid_cron`, `invalid_priority`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7395,7 +9303,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -7404,7 +9312,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7413,7 +9321,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7449,7 +9357,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackfillDetail"];
                 };
             };
-            /** @description Invalid backfill id */
+            /** @description Invalid backfill id. Codes: `invalid_request`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7458,7 +9366,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -7467,7 +9375,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7476,7 +9384,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Backfill not found */
+            /** @description Backfill not found. Codes: `backfill_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -7485,7 +9393,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7521,7 +9429,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackfillSummary"];
                 };
             };
-            /** @description Invalid backfill id */
+            /** @description Invalid backfill id. Codes: `invalid_request`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7530,7 +9438,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -7539,7 +9447,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7548,7 +9456,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Backfill not found */
+            /** @description Backfill not found. Codes: `backfill_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -7557,7 +9465,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7597,7 +9505,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackfillSummary"];
                 };
             };
-            /** @description Invalid backfill id or limit */
+            /** @description Invalid backfill id or limit. Codes: `invalid_backfill`, `invalid_request`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7606,7 +9514,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -7615,7 +9523,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7624,7 +9532,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Backfill not found */
+            /** @description Backfill not found. Codes: `backfill_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -7633,7 +9541,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The backfill has no failed interval */
+            /** @description The backfill has no failed interval. Codes: `backfill_has_no_failed_interval`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7642,7 +9550,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7680,7 +9588,7 @@ export interface operations {
                     "application/json": components["schemas"]["ExecuteResponse"];
                 };
             };
-            /** @description Execution failed */
+            /** @description A param, the interval, the priority or a secret binding is not valid, or the runner refused the execution. Codes: `execution_failed`, `invalid_interval`, `invalid_priority`, `secret_not_declared`, `workflow_input_invalid`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7689,7 +9597,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -7698,7 +9606,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or role denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7707,7 +9615,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Workflow not registered for this tenant (I-0138 cross-tenant gate; `public` is exempt) */
+            /** @description No workflow of this name is registered in this tenant. Codes: `workflow_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -7716,7 +9624,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description The workflow or its schedule is paused. Codes: `workflow_paused`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7753,7 +9670,7 @@ export interface operations {
                     "application/json": components["schemas"]["TenantListResponse_WorkflowInstanceSummary"];
                 };
             };
-            /** @description Invalid pagination */
+            /** @description Invalid pagination. Codes: `invalid_pagination`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7762,7 +9679,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -7771,7 +9688,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7780,7 +9697,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7818,7 +9735,7 @@ export interface operations {
                     "application/json": components["schemas"]["WorkflowInstanceSummary"];
                 };
             };
-            /** @description Invalid params, cron expression, or timezone */
+            /** @description The instance name, the params, the priority, the cron expression, the timezone or a schedule option is not valid. Codes: `instance_params_invalid`, `invalid_cron`, `invalid_instance_name`, `invalid_priority`, `invalid_schedule_options`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7827,7 +9744,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -7836,7 +9753,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7845,7 +9762,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Instance name already exists for this workflow */
+            /** @description Instance name already exists for this workflow. Codes: `instance_exists`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7854,7 +9771,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7890,7 +9807,7 @@ export interface operations {
                     "application/json": components["schemas"]["WorkflowInstanceSummary"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -7899,7 +9816,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7908,7 +9825,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Instance not found */
+            /** @description Instance not found. Codes: `instance_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -7917,7 +9834,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7953,7 +9870,7 @@ export interface operations {
                     "application/json": components["schemas"]["DeleteInstanceResponse"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -7962,7 +9879,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7971,7 +9888,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Instance not found */
+            /** @description Instance not found. Codes: `instance_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -7980,7 +9897,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -8014,7 +9931,7 @@ export interface operations {
                     "application/json": components["schemas"]["WorkflowPauseResponse"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -8023,7 +9940,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or role denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -8032,7 +9949,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Workflow not found */
+            /** @description Workflow not found. Codes: `workflow_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -8041,7 +9958,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -8075,7 +9992,7 @@ export interface operations {
                     "application/json": components["schemas"]["WorkflowPauseResponse"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -8084,7 +10001,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or role denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -8093,7 +10010,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Workflow not found */
+            /** @description Workflow not found. Codes: `workflow_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -8102,7 +10019,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -8136,7 +10053,7 @@ export interface operations {
                     "application/json": components["schemas"]["WorkflowSourceResponse"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -8145,7 +10062,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -8154,7 +10071,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Workflow not found */
+            /** @description Workflow not found. Codes: `workflow_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -8163,7 +10080,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -8197,7 +10114,7 @@ export interface operations {
                     "application/json": components["schemas"]["TenantListResponse_WorkflowVersionSummary"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -8206,7 +10123,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -8215,7 +10132,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description No version of this package exists */
+            /** @description No version of this package exists. Codes: `workflow_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -8224,7 +10141,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -8260,7 +10177,7 @@ export interface operations {
                     "application/json": components["schemas"]["WorkflowVersionActivatedResponse"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -8269,7 +10186,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or role denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -8278,7 +10195,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description No such version of the package */
+            /** @description No such version of the package. Codes: `workflow_version_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -8287,7 +10204,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The version has no successful build */
+            /** @description The version has no successful build. Codes: `workflow_version_not_built`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8296,7 +10213,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -8332,7 +10249,7 @@ export interface operations {
                     "application/json": components["schemas"]["WorkflowDeletedResponse"];
                 };
             };
-            /** @description Missing or invalid API key */
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -8341,7 +10258,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Tenant access or role denied */
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -8350,7 +10267,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `workflow_not_found`: no package of this name and version */
+            /** @description No package of this name and version. Codes: `workflow_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -8359,7 +10276,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `package_building`: the compiler is building the package; `package_in_use`: an execution that has not finished is pinned to this version. Nothing was removed */
+            /** @description The compiler is building the version, or an execution that has not finished is pinned to it. Nothing was removed. Codes: `package_building`, `package_in_use`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8368,7 +10285,188 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Internal error */
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    accumulator_ws: {
+        parameters: {
+            query?: {
+                /** @description A single-use ticket from `POST /v1/auth/ws-ticket`, for a client that cannot set the `Authorization` header */
+                token?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Accumulator name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Switched to the WebSocket protocol. The client sends events for the accumulator */
+            101: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Another replica runs the reactor of this accumulator. `Location` gives its URL; connect there */
+            307: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not a WebSocket upgrade request (plain text from the web framework, not the error envelope) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No bearer key and no ticket, or the key or the ticket is not valid. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The role of the key lacks the permission, or the policy of the accumulator does not allow the key. Codes: `insufficient_permissions`, `endpoint_access_denied`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delivery_ws: {
+        parameters: {
+            query?: {
+                /** @description A single-use ticket from `POST /v1/auth/ws-ticket`, for a client that cannot set the `Authorization` header */
+                token?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The recipient: `agent:<agent_id>`, `exec_events:<execution_id>` or `ops_metrics:<scope>` */
+                recipient: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Switched to the WebSocket protocol. The server sends `welcome`, then `push` frames; the client acks each push */
+            101: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not a WebSocket upgrade request (plain text from the web framework, not the error envelope) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No bearer key and no ticket, or the key or the ticket is not valid. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key may not open this recipient, or has no tenant and is not a platform admin key. Codes: `insufficient_permissions`, `recipient_access_denied`, `tenant_access_denied`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    reactor_ws: {
+        parameters: {
+            query?: {
+                /** @description A single-use ticket from `POST /v1/auth/ws-ticket`, for a client that cannot set the `Authorization` header */
+                token?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Reactor name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Switched to the WebSocket protocol. The client sends reactor commands and reads the state */
+            101: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not a WebSocket upgrade request (plain text from the web framework, not the error envelope) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No bearer key and no ticket, or the key or the ticket is not valid. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The role of the key lacks the permission, or the policy of the reactor does not allow the key. Codes: `insufficient_permissions`, `endpoint_access_denied`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
             500: {
                 headers: {
                     [name: string]: unknown;

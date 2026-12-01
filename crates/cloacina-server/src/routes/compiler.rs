@@ -35,12 +35,14 @@ use crate::routes::error::ApiError;
 #[utoipa::path(
     get,
     path = "/v1/compiler/status",
+    summary = "Build pipeline status",
+    description = "The number of packages waiting and building, the time since the compiler last claimed a build, and the times of the last successful and failed builds.",
     tag = "compiler",
     responses(
         (status = 200, description = "Build-pipeline status", body = CompilerStatus),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Admin required", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]

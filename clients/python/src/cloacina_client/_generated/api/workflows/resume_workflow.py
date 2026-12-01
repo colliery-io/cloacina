@@ -78,8 +78,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | WorkflowPauseResponse]:
-    """POST /tenants/:tenant_id/workflows/:name/resume — resume a paused workflow
-    (CLOACI-T-0749). New executions are accepted again.
+    """Resume a workflow
+
+     New executions are accepted again.
 
     Args:
         tenant_id (str):
@@ -111,8 +112,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | WorkflowPauseResponse | None:
-    """POST /tenants/:tenant_id/workflows/:name/resume — resume a paused workflow
-    (CLOACI-T-0749). New executions are accepted again.
+    """Resume a workflow
+
+     New executions are accepted again.
 
     Args:
         tenant_id (str):
@@ -139,8 +141,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | WorkflowPauseResponse]:
-    """POST /tenants/:tenant_id/workflows/:name/resume — resume a paused workflow
-    (CLOACI-T-0749). New executions are accepted again.
+    """Resume a workflow
+
+     New executions are accepted again.
 
     Args:
         tenant_id (str):
@@ -170,8 +173,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | WorkflowPauseResponse | None:
-    """POST /tenants/:tenant_id/workflows/:name/resume — resume a paused workflow
-    (CLOACI-T-0749). New executions are accepted again.
+    """Resume a workflow
+
+     New executions are accepted again.
 
     Args:
         tenant_id (str):

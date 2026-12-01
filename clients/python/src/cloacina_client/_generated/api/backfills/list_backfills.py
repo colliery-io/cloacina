@@ -94,8 +94,9 @@ def sync_detailed(
     limit: int | Unset = UNSET,
     offset: int | Unset = UNSET,
 ) -> Response[ErrorBody | TenantListResponseBackfillSummary]:
-    """GET /tenants/:tenant_id/workflows/:name/backfills — the backfills of a
-    workflow, newest first, each with its progress.
+    """List the backfills of a workflow
+
+     Newest first, each with its progress.
 
     Args:
         tenant_id (str):
@@ -133,8 +134,9 @@ def sync(
     limit: int | Unset = UNSET,
     offset: int | Unset = UNSET,
 ) -> ErrorBody | TenantListResponseBackfillSummary | None:
-    """GET /tenants/:tenant_id/workflows/:name/backfills — the backfills of a
-    workflow, newest first, each with its progress.
+    """List the backfills of a workflow
+
+     Newest first, each with its progress.
 
     Args:
         tenant_id (str):
@@ -167,8 +169,9 @@ async def asyncio_detailed(
     limit: int | Unset = UNSET,
     offset: int | Unset = UNSET,
 ) -> Response[ErrorBody | TenantListResponseBackfillSummary]:
-    """GET /tenants/:tenant_id/workflows/:name/backfills — the backfills of a
-    workflow, newest first, each with its progress.
+    """List the backfills of a workflow
+
+     Newest first, each with its progress.
 
     Args:
         tenant_id (str):
@@ -204,8 +207,9 @@ async def asyncio(
     limit: int | Unset = UNSET,
     offset: int | Unset = UNSET,
 ) -> ErrorBody | TenantListResponseBackfillSummary | None:
-    """GET /tenants/:tenant_id/workflows/:name/backfills — the backfills of a
-    workflow, newest first, each with its progress.
+    """List the backfills of a workflow
+
+     Newest first, each with its progress.
 
     Args:
         tenant_id (str):

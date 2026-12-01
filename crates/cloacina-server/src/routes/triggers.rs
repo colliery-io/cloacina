@@ -52,6 +52,8 @@ const MAX_TRIGGERS_LIMIT: i64 = 1000;
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/triggers",
+    summary = "List schedules",
+    description = "Every cron and trigger schedule of the tenant.",
     tag = "triggers",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -59,10 +61,10 @@ const MAX_TRIGGERS_LIMIT: i64 = 1000;
     ),
     responses(
         (status = 200, description = "Schedules page (cron + trigger)", body = TenantListResponse<TriggerScheduleSummary>),
-        (status = 400, description = "Invalid pagination", body = cloacina_api_types::ErrorBody),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid pagination. Codes: `invalid_pagination`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -147,6 +149,8 @@ pub async fn list_triggers(
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/triggers/{name}",
+    summary = "Read a schedule",
+    description = "The schedule and its recent executions.",
     tag = "triggers",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -154,10 +158,10 @@ pub async fn list_triggers(
     ),
     responses(
         (status = 200, description = "Trigger detail + recent executions", body = TriggerDetailResponse),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Trigger not found", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Trigger not found. Codes: `trigger_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -243,6 +247,8 @@ pub async fn get_trigger(
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/triggers/{name}/pause",
+    summary = "Pause a schedule",
+    description = "The schedule stops firing until it is resumed.",
     tag = "triggers",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -250,10 +256,10 @@ pub async fn get_trigger(
     ),
     responses(
         (status = 200, description = "Schedule paused", body = TriggerPauseResponse),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or role denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Trigger not found", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Trigger not found. Codes: `trigger_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -271,6 +277,8 @@ pub async fn pause_trigger(
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/triggers/{name}/resume",
+    summary = "Resume a schedule",
+    description = "The schedule fires again on its normal times. Fires missed while it was paused are skipped.",
     tag = "triggers",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -278,10 +286,10 @@ pub async fn pause_trigger(
     ),
     responses(
         (status = 200, description = "Schedule resumed", body = TriggerPauseResponse),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or role denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Trigger not found", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Trigger not found. Codes: `trigger_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -387,6 +395,8 @@ async fn set_trigger_paused(
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/triggers/{name}/fire",
+    summary = "Fire a trigger",
+    description = "Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of each run, with the trigger metadata. The runs are marked `manual`.",
     tag = "triggers",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -395,8 +405,11 @@ async fn set_trigger_paused(
     request_body = FireTriggerRequest,
     responses(
         (status = 200, description = "Trigger fired; fan-out result", body = FireTriggerResponse),
-        (status = 400, description = "Event does not match the trigger's declared pass-through schema", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "The trigger drives no workflow: no `on = ..` schedule and no subscriber", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Event does not match the trigger's declared pass-through schema. Codes: `trigger_event_invalid`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The role of the key lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "The trigger drives no workflow: no `on = ..` schedule and no subscriber. Codes: `trigger_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -592,6 +605,8 @@ async fn trigger_declared_slots(
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/triggers/{name}/interface",
+    summary = "Read the input interface of a trigger",
+    description = "The union of the declared params of every workflow subscribed to the trigger. An empty `slots` list means the trigger takes a free-form event.",
     tag = "triggers",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -599,7 +614,9 @@ async fn trigger_declared_slots(
     ),
     responses(
         (status = 200, description = "Trigger pass-through interface", body = DeclaredSurface),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The role of the key lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]

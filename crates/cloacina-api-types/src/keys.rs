@@ -56,7 +56,7 @@ pub struct CreateKeyRequest {
     pub role: KeyRole,
     /// `POST /auth/keys` only: make a platform admin key (no tenant, role
     /// `admin`, the platform admin flag). Needs `role: admin`. The tenant
-    /// route refuses `true` with 400 (CLOACINA-T-1065).
+    /// route refuses `true` with 400.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub platform_admin: bool,
     /// Optional. When the key expires, as an RFC 3339 timestamp in the
@@ -64,16 +64,16 @@ pub struct CreateKeyRequest {
     /// refused with 401 `key_expired`. Not set: the key does not expire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
-    /// Optional. The highest priority the key may set, 0 (the highest) to 10
-    /// (CLOACINA-T-1123). Not set: the default of its role (`write` 5,
+    /// Optional. The highest priority the key may set, 0 (the highest) to 10.
+    /// Not set: the default of its role (`write` 5,
     /// `admin` 0). Not better than the caller's own limit (403); refused on a
     /// `read` or `agent` key (400).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_priority: Option<u8>,
 }
 
-/// Request body for `PATCH /tenants/{tenant_id}/keys/{key_id}`
-/// (CLOACINA-T-1123): the highest priority the key may set.
+/// Request body for `PATCH /tenants/{tenant_id}/keys/{key_id}`:
+/// the highest priority the key may set.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct UpdateKeyRequest {
@@ -106,7 +106,7 @@ pub struct KeyCreatedResponse {
     #[serde(default)]
     pub expires_at: Option<String>,
     /// The highest priority the key may set; `null`: the default of its
-    /// role (CLOACINA-T-1123).
+    /// role.
     #[serde(default)]
     pub max_priority: Option<u8>,
 }
@@ -131,7 +131,7 @@ pub struct KeyInfo {
     #[serde(default)]
     pub expires_at: Option<String>,
     /// The highest priority the key may set; `null`: the default of its
-    /// role (CLOACINA-T-1123).
+    /// role.
     #[serde(default)]
     pub max_priority: Option<u8>,
 }

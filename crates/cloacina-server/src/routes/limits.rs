@@ -84,14 +84,16 @@ async fn limit_info(state: &AppState, tenant_id: &str) -> Result<TenantAgentLimi
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/limits",
+    summary = "Set the agent limit of a tenant",
+    description = "Sets an exception to the default limit for this tenant.",
     tag = "fleet",
     params(("tenant_id" = String, Path, description = "Tenant identifier")),
     request_body = SetAgentLimitRequest,
     responses(
         (status = 200, description = "Exception set; returns the effective limit", body = TenantAgentLimitInfo),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Platform-admin required", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -126,13 +128,15 @@ pub async fn set_tenant_limit(
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/limits",
+    summary = "Read the agent limit of a tenant",
+    description = "The effective limit on the agents of the tenant, and whether it is the default or an exception.",
     tag = "fleet",
     params(("tenant_id" = String, Path, description = "Tenant identifier")),
     responses(
         (status = 200, description = "The tenant's effective agent-capacity limit", body = TenantAgentLimitInfo),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access denied", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -151,13 +155,15 @@ pub async fn get_tenant_limit(
 #[utoipa::path(
     delete,
     path = "/v1/tenants/{tenant_id}/limits",
+    summary = "Clear the agent limit of a tenant",
+    description = "Removes the exception; the default limit applies again.",
     tag = "fleet",
     params(("tenant_id" = String, Path, description = "Tenant identifier")),
     responses(
         (status = 200, description = "Exception cleared; returns the effective (default) limit", body = TenantAgentLimitInfo),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Platform-admin required", body = cloacina_api_types::ErrorBody),
-        (status = 500, description = "Internal error", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]

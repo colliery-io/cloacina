@@ -78,8 +78,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[AgentPoolInfo | ErrorBody]:
-    """`GET /v1/tenants/{tenant_id}/pools/{pool}` — one agent pool. Tenant-scoped
-    read.
+    """Read an agent pool
+
+     The settings and the size of one agent pool.
 
     Args:
         tenant_id (str):
@@ -111,8 +112,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> AgentPoolInfo | ErrorBody | None:
-    """`GET /v1/tenants/{tenant_id}/pools/{pool}` — one agent pool. Tenant-scoped
-    read.
+    """Read an agent pool
+
+     The settings and the size of one agent pool.
 
     Args:
         tenant_id (str):
@@ -139,8 +141,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[AgentPoolInfo | ErrorBody]:
-    """`GET /v1/tenants/{tenant_id}/pools/{pool}` — one agent pool. Tenant-scoped
-    read.
+    """Read an agent pool
+
+     The settings and the size of one agent pool.
 
     Args:
         tenant_id (str):
@@ -170,8 +173,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> AgentPoolInfo | ErrorBody | None:
-    """`GET /v1/tenants/{tenant_id}/pools/{pool}` — one agent pool. Tenant-scoped
-    read.
+    """Read an agent pool
+
+     The settings and the size of one agent pool.
 
     Args:
         tenant_id (str):

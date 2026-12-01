@@ -78,9 +78,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | TriggerPauseResponse]:
-    """POST /tenants/:tenant_id/triggers/:name/resume — resume a paused schedule
-    (CLOACI-T-0749). Re-arms on the normal schedule; missed fires are not
-    caught up (skip policy).
+    """Resume a schedule
+
+     The schedule fires again on its normal times. Fires missed while it was paused are skipped.
 
     Args:
         tenant_id (str):
@@ -112,9 +112,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | TriggerPauseResponse | None:
-    """POST /tenants/:tenant_id/triggers/:name/resume — resume a paused schedule
-    (CLOACI-T-0749). Re-arms on the normal schedule; missed fires are not
-    caught up (skip policy).
+    """Resume a schedule
+
+     The schedule fires again on its normal times. Fires missed while it was paused are skipped.
 
     Args:
         tenant_id (str):
@@ -141,9 +141,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | TriggerPauseResponse]:
-    """POST /tenants/:tenant_id/triggers/:name/resume — resume a paused schedule
-    (CLOACI-T-0749). Re-arms on the normal schedule; missed fires are not
-    caught up (skip policy).
+    """Resume a schedule
+
+     The schedule fires again on its normal times. Fires missed while it was paused are skipped.
 
     Args:
         tenant_id (str):
@@ -173,9 +173,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | TriggerPauseResponse | None:
-    """POST /tenants/:tenant_id/triggers/:name/resume — resume a paused schedule
-    (CLOACI-T-0749). Re-arms on the normal schedule; missed fires are not
-    caught up (skip policy).
+    """Resume a schedule
+
+     The schedule fires again on its normal times. Fires missed while it was paused are skipped.
 
     Args:
         tenant_id (str):
