@@ -140,6 +140,63 @@ pub(crate) fn runner_config(
         .context("Invalid runner configuration")
 }
 
+/// Why the daemon refuses a package that declares a computation graph or a
+/// reactor (CLOACINA-T-1229): it has no graph scheduler.
+pub(crate) const NO_GRAPH_SUPPORT: &str = "cloacinactl daemon has no computation graph support \
+     (run graph packages on cloacina-server)";
+
+/// Why the daemon refuses a Rust package (CLOACINA-T-1230): it does not
+/// build Rust packages, and a package in a watch directory holds only source.
+pub(crate) const NO_RUST_PACKAGES: &str = "cloacinactl daemon runs only Python packages: it \
+     does not build Rust packages (run Rust packages on cloacina-server)";
+
+/// Why a daemon built without the `python` feature refuses a Python package
+/// (CLOACINA-T-1230).
+pub(crate) const NO_PYTHON_FEATURE: &str = "this cloacinactl is built without the `python` \
+     feature, so its daemon runs no Python packages (build it with the default features, for \
+     example `cargo install cloacinactl`)";
+
+/// The reconciler settings of the daemon: its interval, no computation
+/// graphs (CLOACINA-T-1229), no Rust packages, and Python packages only
+/// with the `python` feature (CLOACINA-T-1230).
+pub(crate) fn reconciler_config(poll_interval_ms: u64) -> ReconcilerConfig {
+    ReconcilerConfig {
+        reconcile_interval: Duration::from_millis(poll_interval_ms),
+        enable_startup_reconciliation: false, // The daemon runs the first pass itself.
+        no_computation_graphs: Some(NO_GRAPH_SUPPORT.to_string()),
+        no_rust_packages: Some(NO_RUST_PACKAGES.to_string()),
+        no_python_packages: (!cfg!(feature = "python")).then(|| NO_PYTHON_FEATURE.to_string()),
+        ..ReconcilerConfig::default()
+    }
+}
+
+/// The registry reconciler of the daemon (CLOACINA-T-1230). It loads into
+/// the runner's Runtime, so the runner runs the tasks of a loaded package,
+/// and it writes the cron and poll triggers of a package as schedules of the
+/// runner. With the `python` feature, the Python runtime is attached to the
+/// process first.
+pub(crate) fn build_reconciler(
+    runner: &DefaultRunner,
+    registry: Arc<FilesystemWorkflowRegistry>,
+    poll_interval_ms: u64,
+    shutdown_rx: watch::Receiver<bool>,
+) -> Result<RegistryReconciler> {
+    // As cloacina-server does at start (CLOACI-T-0529). Idempotent.
+    #[cfg(feature = "python")]
+    cloacina_python::install();
+    let mut reconciler =
+        RegistryReconciler::new(registry, reconciler_config(poll_interval_ms), shutdown_rx)
+            .context("Failed to create RegistryReconciler")?
+            .with_runtime(runner.runtime())
+            // CLOACINA-T-1224: the reactor subscriptions packaged workflows
+            // declare go to the daemon's database.
+            .with_subscription_registrar(Arc::new(
+                cloacina::runner::DalReactorSubscriptionRegistrar::new(runner.database().clone()),
+            ));
+    reconciler.set_cron_registrar(runner.cron_registrar());
+    Ok(reconciler)
+}
+
 /// Handle a reconciliation result: log changes/failures and register triggers.
 pub(crate) async fn handle_reconcile(
     runner: &DefaultRunner,
@@ -313,19 +370,7 @@ pub async fn run(
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
 
     // 7. Create RegistryReconciler (we drive it manually, not via its built-in loop)
-    let reconciler_config = ReconcilerConfig {
-        reconcile_interval: Duration::from_millis(poll_interval_ms),
-        enable_startup_reconciliation: false, // We do it ourselves below
-        ..ReconcilerConfig::default()
-    };
-
-    // CLOACINA-T-1224: the reactor subscriptions packaged workflows declare
-    // go to the daemon's database.
-    let reconciler = RegistryReconciler::new(registry, reconciler_config, shutdown_rx)
-        .context("Failed to create RegistryReconciler")?
-        .with_subscription_registrar(Arc::new(
-            cloacina::runner::DalReactorSubscriptionRegistrar::new(runner.database().clone()),
-        ));
+    let reconciler = build_reconciler(&runner, registry, poll_interval_ms, shutdown_rx)?;
 
     // 8. Perform initial reconciliation
     info!("Running initial reconciliation...");
@@ -778,6 +823,198 @@ mod tests {
             log_filter(false, None, &defaults).unwrap().to_string(),
             "info"
         );
+    }
+
+    // CLOACINA-T-1229: the daemon refuses a graph package, with the reason
+    // that it has no graph support.
+    #[tokio::test]
+    async fn the_daemon_refuses_a_graph_package_with_the_no_graph_message() {
+        let watch_dir = tempfile::TempDir::new().unwrap();
+        let src = tempfile::TempDir::new().unwrap();
+        let pkg = src.path().join("pygraph");
+        std::fs::create_dir_all(pkg.join("workflow/pygraph")).unwrap();
+        // The manifest of `cloacinactl package new --kind graph`, as
+        // `package pack` resolves it.
+        std::fs::write(
+            pkg.join("package.toml"),
+            "[package]\nname = \"pygraph\"\nversion = \"0.1.0\"\n\
+             interface = \"cloacina-workflow-plugin\"\ninterface_version = 1\n\
+             extension = \"cloacina\"\n\n[metadata]\nlanguage = \"python\"\n\
+             graph_name = \"pygraph\"\nentry_module = \"pygraph.graph\"\n",
+        )
+        .unwrap();
+        std::fs::write(pkg.join("workflow/pygraph/__init__.py"), "").unwrap();
+        std::fs::write(pkg.join("workflow/pygraph/graph.py"), "import cloaca\n").unwrap();
+        fidius_core::package::pack_package(&pkg, Some(&watch_dir.path().join("pygraph.cloacina")))
+            .unwrap();
+
+        let registry = Arc::new(FilesystemWorkflowRegistry::new(vec![
+            watch_dir.path().to_path_buf(),
+        ]));
+        let (_tx, rx) = watch::channel(false);
+        let reconciler = RegistryReconciler::new(registry, reconciler_config(500), rx).unwrap();
+        let result = reconciler.reconcile().await.unwrap();
+
+        assert_eq!(
+            result.packages_failed.len(),
+            1,
+            "{:?}",
+            result.packages_failed
+        );
+        let message = &result.packages_failed[0].1;
+        assert!(
+            message.contains("declares the computation graph 'pygraph'"),
+            "{message}"
+        );
+        assert!(
+            message.contains("cloacinactl daemon has no computation graph support"),
+            "{message}"
+        );
+    }
+
+    // CLOACINA-T-1230: the daemon's reconciler, as `run` makes it, over a
+    // watch directory with packages from `package new` + `package pack`.
+    struct DaemonUnderTest {
+        _home: tempfile::TempDir,
+        watch_dir: tempfile::TempDir,
+        runner: DefaultRunner,
+    }
+
+    impl DaemonUnderTest {
+        async fn new() -> Self {
+            let home = tempfile::TempDir::new().unwrap();
+            let db_url = format!("sqlite://{}", home.path().join("cloacina.db").display());
+            let config = runner_config(&DaemonSection::default(), 500).unwrap();
+            let runner = DefaultRunner::with_config(&db_url, config).await.unwrap();
+            Self {
+                _home: home,
+                watch_dir: tempfile::TempDir::new().unwrap(),
+                runner,
+            }
+        }
+
+        /// `cloacinactl package new <name> --lang <lang> --kind <kind>`,
+        /// then `package pack` into the watch directory.
+        fn add_package(
+            &self,
+            name: &str,
+            lang: crate::nouns::package::new::ScaffoldLang,
+            kind: crate::nouns::package::new::ScaffoldKind,
+        ) {
+            let src = tempfile::TempDir::new().unwrap();
+            let dir = src.path().join(name);
+            crate::nouns::package::new::run(name, lang, kind, Some(&dir)).unwrap();
+            let out = self.watch_dir.path().join(format!("{name}.cloacina"));
+            crate::nouns::package::pack::pack_to(&dir, Some(&out)).unwrap();
+        }
+
+        fn reconciler(&self) -> RegistryReconciler {
+            let registry = Arc::new(FilesystemWorkflowRegistry::new(vec![
+                self.watch_dir.path().to_path_buf(),
+            ]));
+            let (_tx, rx) = watch::channel(false);
+            build_reconciler(&self.runner, registry, 500, rx).unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_daemon_refuses_a_rust_package_with_one_message() {
+        use crate::nouns::package::new::{ScaffoldKind, ScaffoldLang};
+        let daemon = DaemonUnderTest::new().await;
+        daemon.add_package("rswf", ScaffoldLang::Rust, ScaffoldKind::Workflow);
+        let reconciler = daemon.reconciler();
+
+        let first = reconciler.reconcile().await.unwrap();
+        assert_eq!(
+            first.packages_failed.len(),
+            1,
+            "{:?}",
+            first.packages_failed
+        );
+        let message = &first.packages_failed[0].1;
+        assert!(
+            message.contains("package rswf v0.1.0 is refused: it is a Rust package"),
+            "{message}"
+        );
+        assert!(
+            message.contains("cloacinactl daemon runs only Python packages"),
+            "{message}"
+        );
+        // Once: the next pass does not try it again.
+        let second = reconciler.reconcile().await.unwrap();
+        assert!(
+            second.packages_failed.is_empty(),
+            "{:?}",
+            second.packages_failed
+        );
+        daemon.runner.shutdown().await.unwrap();
+    }
+
+    // A multi-thread runtime, as the daemon's. Before CLOACINA-T-1230 the
+    // load failed (no Python runtime); with the runtime attached but task
+    // versions recorded, the run waited forever on a package row the
+    // filesystem registry does not keep.
+    #[cfg(feature = "python")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_python_workflow_package_runs_to_completed_from_the_watch_directory() {
+        use crate::nouns::package::new::{ScaffoldKind, ScaffoldLang};
+        use cloacina::executor::WorkflowExecutor;
+        let daemon = DaemonUnderTest::new().await;
+        daemon.add_package("pycron", ScaffoldLang::Python, ScaffoldKind::Cron);
+        let reconciler = daemon.reconciler();
+
+        let result = reconciler.reconcile().await.unwrap();
+        assert!(
+            result.packages_failed.is_empty(),
+            "{:?}",
+            result.packages_failed
+        );
+        assert_eq!(result.packages_loaded.len(), 1);
+
+        // The cron trigger of the package is a schedule of the runner.
+        let schedules = daemon
+            .runner
+            .list_cron_schedules(false, 10, 0)
+            .await
+            .unwrap();
+        assert_eq!(schedules.len(), 1, "{schedules:?}");
+
+        // The runner runs the loaded workflow to Completed.
+        let run = tokio::time::timeout(
+            Duration::from_secs(60),
+            daemon.runner.execute("pycron", cloacina::Context::new()),
+        )
+        .await
+        .expect("the run ends within 60 s")
+        .unwrap();
+        assert!(
+            matches!(run.status, cloacina::WorkflowStatus::Completed),
+            "{run:?}"
+        );
+        daemon.runner.shutdown().await.unwrap();
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[tokio::test]
+    async fn without_the_python_feature_the_daemon_refuses_a_python_package() {
+        use crate::nouns::package::new::{ScaffoldKind, ScaffoldLang};
+        let daemon = DaemonUnderTest::new().await;
+        daemon.add_package("pywf", ScaffoldLang::Python, ScaffoldKind::Workflow);
+        let result = daemon.reconciler().reconcile().await.unwrap();
+        assert_eq!(
+            result.packages_failed.len(),
+            1,
+            "{:?}",
+            result.packages_failed
+        );
+        let message = &result.packages_failed[0].1;
+        assert!(
+            message.contains(
+                "it is a Python package, and this cloacinactl is built without the `python` feature"
+            ),
+            "{message}"
+        );
+        daemon.runner.shutdown().await.unwrap();
     }
 
     #[test]

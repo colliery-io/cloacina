@@ -415,6 +415,37 @@ impl RegistryReconciler {
             cloacina_manifest.metadata.language
         );
 
+        // CLOACINA-T-1229: a host that runs no computation graphs refuses a
+        // graph package here, before any code of the package runs.
+        if let Some(graph_name) = cloacina_manifest.metadata.graph_name.as_deref() {
+            if let Some(reason) = self.config.no_computation_graphs.as_deref() {
+                return Err(self
+                    .refuse_for_host(
+                        &metadata,
+                        &format!("declares the computation graph '{graph_name}'"),
+                        reason,
+                    )
+                    .await);
+            }
+        }
+        // CLOACINA-T-1230: a host that runs no packages of this language.
+        let language_refusal = match cloacina_manifest.metadata.language.as_str() {
+            "rust" => self
+                .config
+                .no_rust_packages
+                .as_deref()
+                .map(|r| ("is a Rust package", r)),
+            "python" => self
+                .config
+                .no_python_packages
+                .as_deref()
+                .map(|r| ("is a Python package", r)),
+            _ => None,
+        };
+        if let Some((what, reason)) = language_refusal {
+            return Err(self.refuse_for_host(&metadata, what, reason).await);
+        }
+
         // T-E / I-0102: deprecation warnings removed; `[[triggers]]` and
         // `package_type` are now hard-errored at deserialization via
         // `#[serde(deny_unknown_fields)]` on `CloacinaMetadata`. The
@@ -541,6 +572,12 @@ impl RegistryReconciler {
                         });
                     }
                 };
+                // CLOACINA-T-1229: a reactor or graph the manifest does not name.
+                if let Some(reason) = self.config.no_computation_graphs.as_deref()
+                    && let Some(what) = declared_graph_parts(&view)
+                {
+                    return Err(self.refuse_for_host(&metadata, &what, reason).await);
+                }
                 rust_reactor_names = view.reactors.iter().map(|r| r.name.clone()).collect();
 
                 // Step 0 (CLOACI-T-0907): stage the package's BUNDLED constructor
@@ -737,6 +774,23 @@ impl RegistryReconciler {
                     &py_pre_graph_names,
                     &cloacina_manifest.metadata.accumulators,
                 );
+                // CLOACINA-T-1229: a reactor that only the import declares. The
+                // package is refused and what its import registered is removed.
+                if let Some(reason) = self.config.no_computation_graphs.as_deref()
+                    && let Some(what) = declared_graph_parts(&py_view)
+                {
+                    for ns in &loaded.task_namespaces {
+                        cloacina_runtime.unregister_task(ns);
+                    }
+                    cloacina_runtime.unregister_workflow(&loaded.workflow_name);
+                    for reactor in &py_view.reactors {
+                        cloacina_runtime.unregister_reactor(&reactor.name);
+                    }
+                    for trigger in &py_view.triggers {
+                        cloacina_runtime.unregister_trigger(&trigger.name);
+                    }
+                    return Err(self.refuse_for_host(&metadata, &what, reason).await);
+                }
                 created_schedule_ids
                     .extend(self.step_load_cron_triggers(&metadata, &py_view).await?);
                 created_schedule_ids.extend(
@@ -1167,6 +1221,11 @@ impl RegistryReconciler {
         let Some(runtime) = &self.runtime else {
             return;
         };
+        // CLOACINA-T-1230: with no package row, no version is recorded, and
+        // an execution runs the loaded tasks unpinned.
+        if !self.registry.keeps_package_rows() {
+            return;
+        }
         for ns in &state.task_namespaces {
             runtime.set_task_version(
                 ns.clone(),
@@ -3176,6 +3235,24 @@ impl RegistryReconciler {
         }
     }
 
+    /// Refuse a package version that this host cannot run (CLOACINA-T-1229).
+    /// The version is remembered, so the next passes do not try it again
+    /// and the refusal is logged once.
+    pub(super) async fn refuse_for_host(
+        &self,
+        metadata: &WorkflowMetadata,
+        what: &str,
+        reason: &str,
+    ) -> RegistryError {
+        self.host_refused.write().await.insert(metadata.id);
+        RegistryError::ValidationError {
+            reason: format!(
+                "package {} v{} is refused: it {what}, and {reason}",
+                metadata.package_name, metadata.version
+            ),
+        }
+    }
+
     /// Returns the task namespaces, the workflow name and the reactors the
     /// workflow subscribes to (CLOACINA-T-1224).
     pub(super) async fn step_load_workflows(
@@ -3239,6 +3316,24 @@ pub(super) struct PackageLoadView {
     pub(super) triggers: Vec<cloacina_workflow_plugin::TriggerPackageMetadata>,
     pub(super) reactors: Vec<cloacina_workflow_plugin::ReactorPackageMetadata>,
     pub(super) graph: Option<cloacina_workflow_plugin::GraphPackageMetadata>,
+}
+
+/// What of a computation graph a package declares, in words for a refusal
+/// (CLOACINA-T-1229): its graph, else its reactors. `None` when it declares
+/// neither.
+fn declared_graph_parts(view: &PackageLoadView) -> Option<String> {
+    if let Some(graph) = &view.graph {
+        return Some(format!(
+            "declares the computation graph '{}'",
+            graph.graph_name
+        ));
+    }
+    let names: Vec<&str> = view.reactors.iter().map(|r| r.name.as_str()).collect();
+    match names.as_slice() {
+        [] => None,
+        [one] => Some(format!("declares the reactor '{one}'")),
+        many => Some(format!("declares the reactors '{}'", many.join("', '"))),
+    }
 }
 
 #[cfg(test)]
@@ -3523,6 +3618,159 @@ mod tests {
                 .await
                 .expect("the package loads");
             assert!(registry.refused.lock().unwrap().is_empty());
+        }
+    }
+
+    // ── CLOACINA-T-1229: a host that runs no computation graphs ──────────────
+
+    mod no_computation_graphs {
+        use super::*;
+
+        /// Pack a Python graph package, as `cloacinactl package new --kind
+        /// graph` lays it out, into `dir`.
+        fn write_graph_package(dir: &std::path::Path, name: &str) {
+            let src = tempfile::TempDir::new().unwrap();
+            let pkg = src.path().join(name);
+            std::fs::create_dir_all(pkg.join(format!("workflow/{name}"))).unwrap();
+            std::fs::write(
+                pkg.join("package.toml"),
+                format!(
+                    "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\
+                     interface = \"cloacina-workflow-plugin\"\ninterface_version = 1\n\
+                     extension = \"cloacina\"\n\n[metadata]\nlanguage = \"python\"\n\
+                     graph_name = \"{name}\"\nentry_module = \"{name}.graph\"\n"
+                ),
+            )
+            .unwrap();
+            std::fs::write(pkg.join(format!("workflow/{name}/__init__.py")), "").unwrap();
+            std::fs::write(
+                pkg.join(format!("workflow/{name}/graph.py")),
+                "raise RuntimeError('the package code must not run')\n",
+            )
+            .unwrap();
+            let out = dir.join(format!("{name}-0.1.0.cloacina"));
+            fidius_core::package::pack_package(&pkg, Some(&out)).unwrap();
+        }
+
+        fn reconciler(dir: &std::path::Path, no_graphs: Option<&str>) -> RegistryReconciler {
+            let registry = Arc::new(FilesystemWorkflowRegistry::new(vec![dir.to_path_buf()]));
+            let config = ReconcilerConfig {
+                no_computation_graphs: no_graphs.map(str::to_string),
+                ..ReconcilerConfig::default()
+            };
+            let (_tx, rx) = tokio::sync::watch::channel(false);
+            RegistryReconciler::new(registry, config, rx)
+                .expect("create reconciler")
+                .with_runtime(Arc::new(Runtime::empty()))
+        }
+
+        #[tokio::test]
+        async fn a_graph_package_is_refused_with_the_reason_and_not_tried_again() {
+            let dir = tempfile::TempDir::new().unwrap();
+            write_graph_package(dir.path(), "pygraph");
+            let reconciler = reconciler(dir.path(), Some("this host has no graph support"));
+
+            let first = reconciler.reconcile().await.expect("reconcile");
+            assert!(first.packages_loaded.is_empty());
+            assert_eq!(
+                first.packages_failed.len(),
+                1,
+                "{:?}",
+                first.packages_failed
+            );
+            let message = &first.packages_failed[0].1;
+            assert!(
+                message.contains(
+                    "package pygraph v0.1.0 is refused: it declares the computation graph \
+                     'pygraph', and this host has no graph support"
+                ),
+                "{message}"
+            );
+
+            // The next pass does not try the refused version again.
+            let second = reconciler.reconcile().await.expect("reconcile");
+            assert!(
+                second.packages_failed.is_empty(),
+                "{:?}",
+                second.packages_failed
+            );
+            assert!(second.packages_loaded.is_empty());
+
+            // A package that leaves the directory is forgotten: a new copy is
+            // tried, and refused, once more.
+            std::fs::remove_file(dir.path().join("pygraph-0.1.0.cloacina")).unwrap();
+            let gone = reconciler.reconcile().await.expect("reconcile");
+            assert!(gone.packages_failed.is_empty());
+            write_graph_package(dir.path(), "pygraph");
+            let again = reconciler.reconcile().await.expect("reconcile");
+            assert_eq!(
+                again.packages_failed.len(),
+                1,
+                "{:?}",
+                again.packages_failed
+            );
+        }
+
+        /// CLOACINA-T-1230: a host that runs no Rust packages refuses one
+        /// with the reason, before it looks for a library, and once.
+        #[tokio::test]
+        async fn a_rust_package_is_refused_with_the_reason_and_not_tried_again() {
+            let dir = tempfile::TempDir::new().unwrap();
+            let src = tempfile::TempDir::new().unwrap();
+            let pkg = src.path().join("rswf");
+            std::fs::create_dir_all(pkg.join("src")).unwrap();
+            std::fs::write(
+                pkg.join("package.toml"),
+                "[package]\nname = \"rswf\"\nversion = \"0.1.0\"\n\
+                 interface = \"cloacina-workflow-plugin\"\ninterface_version = 1\n\
+                 extension = \"cloacina\"\n\n[metadata]\nlanguage = \"rust\"\n\
+                 workflow_name = \"rswf\"\n",
+            )
+            .unwrap();
+            std::fs::write(pkg.join("src/lib.rs"), "// stub").unwrap();
+            fidius_core::package::pack_package(&pkg, Some(&dir.path().join("rswf.cloacina")))
+                .unwrap();
+            let registry = Arc::new(FilesystemWorkflowRegistry::new(vec![
+                dir.path().to_path_buf(),
+            ]));
+            let config = ReconcilerConfig {
+                no_rust_packages: Some("this host builds no Rust".to_string()),
+                ..ReconcilerConfig::default()
+            };
+            let (_tx, rx) = tokio::sync::watch::channel(false);
+            let reconciler = RegistryReconciler::new(registry, config, rx).unwrap();
+
+            let first = reconciler.reconcile().await.expect("reconcile");
+            assert_eq!(
+                first.packages_failed.len(),
+                1,
+                "{:?}",
+                first.packages_failed
+            );
+            let message = &first.packages_failed[0].1;
+            assert!(
+                message.contains(
+                    "package rswf v0.1.0 is refused: it is a Rust package, and this host \
+                     builds no Rust"
+                ),
+                "{message}"
+            );
+            let second = reconciler.reconcile().await.expect("reconcile");
+            assert!(second.packages_failed.is_empty());
+        }
+
+        /// The server and embedded rule (CLOACINA-T-1153) stays: with the
+        /// setting off, a graph package is not refused for its graph.
+        #[tokio::test]
+        async fn with_the_setting_off_a_graph_package_is_not_refused_for_its_graph() {
+            let dir = tempfile::TempDir::new().unwrap();
+            write_graph_package(dir.path(), "pygraph");
+            let reconciler = reconciler(dir.path(), None);
+
+            let result = reconciler.reconcile().await.expect("reconcile");
+            for (_, message) in &result.packages_failed {
+                assert!(!message.contains("is refused"), "{message}");
+            }
         }
     }
 

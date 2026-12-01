@@ -379,6 +379,16 @@ pub trait WorkflowRegistry: Send + Sync {
         Ok(false)
     }
 
+    /// CLOACINA-T-1230: whether each package this registry lists has a row
+    /// in the runner's `workflow_packages` table. The reconciler records the
+    /// package version of a loaded task only then: an execution is pinned to
+    /// that row (CLOACINA-T-1137), and a pin to a row that does not exist
+    /// stops the execution. Default: `true`. The filesystem registry of
+    /// `cloacinactl daemon` keeps no rows.
+    fn keeps_package_rows(&self) -> bool {
+        true
+    }
+
     /// CLOACINA-T-1075: the metadata document the compiler stored for a
     /// package row (CLOACINA-T-1074), with the reason of a failed describe.
     /// `None` when the row does not exist.

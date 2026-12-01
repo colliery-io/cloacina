@@ -115,6 +115,11 @@ schedules. Its state is in `~/.cloacina/cloacina.db` (SQLite, WAL mode). The
 daemon has no HTTP API and no `/metrics` endpoint. It has a Unix-domain health
 socket at `~/.cloacina/daemon.sock`.
 
+It runs Python workflow packages, in a build with the `python` feature (on
+by default; the release tarball is built without it). It refuses Rust
+packages and packages that declare a computation graph or a reactor. See
+[Running the Daemon](../../how-to/embed/running-the-daemon/).
+
 ### `daemon start`
 
 [Flags](../cloacinactl-flags/#cloacinactl-daemon-start).

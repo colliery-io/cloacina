@@ -177,6 +177,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one. A cron trigger declared after the runner is created makes no schedule
   for that runner. A cron trigger the runner cannot register (cron
   scheduling off, a wrong expression) is logged and the runner starts.
+- **`ReconcilerConfig` has new public fields `no_computation_graphs`,
+  `no_rust_packages` and `no_python_packages`** (CLOACINA-T-1229,
+  CLOACINA-T-1230). Code that builds the struct with every field named
+  needs them; `..ReconcilerConfig::default()` covers them.
 - **The runner and `RetryPolicy` have one rule for retry conditions and one
   list of transient words** (CLOACINA-T-1220).
   - Under `retry_condition = "transient"`, the runner now also retries a
@@ -739,6 +743,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fidius 0.5.10** (CLOACINA-T-1286). The workspace fidius crates move from
   0.5.7 to 0.5.10: one PyO3 version (0.29) in the lock. The plugin ABI is
   unchanged, so packages built against fidius 0.5.x load as before.
+- **`cloacinactl daemon` refuses a package that declares a computation graph
+  or a reactor** (CLOACINA-T-1229). The daemon has no graph scheduler. Before,
+  such a package could load in part and its graph never ran. The log names
+  the graph or reactor and says the daemon has no computation graph support,
+  one time for each package version. `ReconcilerConfig` has a new field
+  `no_computation_graphs`; `None`, the default, keeps the server and embedded
+  behaviour.
+- **`cloacinactl daemon` runs Python workflow packages and refuses Rust
+  packages** (CLOACINA-T-1230). Before, the daemon loaded no package: a
+  Python package failed with "no PythonRuntime is attached", a Rust package
+  with "has no compiled_data", on each pass. `cloacinactl` has a new cargo
+  feature `python`, on by default, that links the Python runtime (libpython);
+  a build without it refuses Python packages with a message that names the
+  feature. The release tarball is built without it. The daemon now writes the
+  cron and poll triggers of a loaded package as schedules of its runner
+  (`DefaultRunner::cron_registrar`). A Rust package is refused with one
+  message: the daemon does not build Rust packages. A package of the
+  filesystem registry records no task version, so its executions are not
+  pinned (`WorkflowRegistry::keeps_package_rows`).
 - **`cloacina-compiler --home` reads `CLOACINA_HOME`** (CLOACINA-T-1088). The
   flag wins over the variable. The images set the variable, so a compiler in
   the published image keeps its logs and build scratch in
