@@ -13,7 +13,7 @@ T = TypeVar("T", bound="TaskAttemptErrorDetail")
 
 @_attrs_define
 class TaskAttemptErrorDetail:
-    """The error of one failed attempt of a task (CLOACINA-T-1100).
+    """The error of one failed attempt of a task.
 
     Attributes:
         attempt (int): The attempt that failed, from 1.

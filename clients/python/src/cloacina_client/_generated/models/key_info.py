@@ -25,7 +25,7 @@ class KeyInfo:
         expires_at (None | str | Unset): When the key expires (RFC 3339); `null`: it does not expire. The
             keys the Kubernetes actuator mints for agents expire.
         max_priority (int | None | Unset): The highest priority the key may set; `null`: the default of its
-            role (CLOACINA-T-1123).
+            role.
         tenant_id (None | str | Unset): Tenant scope; `null` for global keys.
     """
 

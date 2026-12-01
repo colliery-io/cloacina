@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Priority of a workflow and of a task (CLOACINA-T-1045).
+//! Priority of a workflow and of a task.
 //!
 //! A priority is an integer from 0 to 10. 0 is the highest priority, 10 the
 //! lowest, 5 the default. Waiting work is dispatched in the order of

@@ -62,6 +62,11 @@ def _parse_response(
 
         return response_404
 
+    if response.status_code == 500:
+        response_500 = ErrorBody.from_dict(response.json())
+
+        return response_500
+
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -85,33 +90,14 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: FireReactorRequest,
 ) -> Response[ErrorBody | FireReactorResponse]:
-    """POST /v1/health/reactors/{name}/fire — manually fire a running reactor
-    (CLOACI-T-0751).
+    """Fire a reactor
 
-     Operator-facing REST surface over the existing reactor `ForceFire` /
-    `FireWith` mechanics (previously WebSocket-only). Two modes:
-
-    - `force_fire`: fire the graph with the reactor's current cache, untouched.
-    - `fire_with`: replace the reactor's cache with the supplied typed `inputs`
-      then fire. Full-replace only (mirrors the engine's `replace_all`); there
-      is no partial/merge mode in v1.
-
-    Typed JSON `inputs` are serialized to the boundary wire encoding
-    server-side so operators never deal in raw `Vec<u8>`. Each source value is
-    encoded exactly as the front-door accumulator path encodes it: the JSON is
-    rendered to UTF-8 bytes, then those bytes are bincode-wrapped
-    (`bincode(Vec<u8>)`) — the format the passthrough accumulator and the FFI
-    bridge expect.
-
-    Authorization reuses the existing per-op reactor policy
-    (`ReactorOp::ForceFire` / `ReactorOp::FireWith`), the same gate the WS
-    reactor endpoint enforces. Successful fires are audit-logged and marked
-    `operator_injected` since they bypass the real event source.
+     Fires a running reactor by hand: `force_fire` with the cached inputs, or `fire_with` with the given
+    inputs. The policy of the reactor decides who may fire it.
 
     Args:
         name (str):
-        body (FireReactorRequest): Request body for `POST /v1/health/reactors/{name}/fire`
-            (CLOACI-T-0751).
+        body (FireReactorRequest): Request body for `POST /v1/health/reactors/{name}/fire`.
 
             Operators supply typed JSON per source; the server serializes each value
             to the boundary wire encoding so callers never deal in raw `Vec<u8>`.
@@ -142,33 +128,14 @@ def sync(
     client: AuthenticatedClient,
     body: FireReactorRequest,
 ) -> ErrorBody | FireReactorResponse | None:
-    """POST /v1/health/reactors/{name}/fire — manually fire a running reactor
-    (CLOACI-T-0751).
+    """Fire a reactor
 
-     Operator-facing REST surface over the existing reactor `ForceFire` /
-    `FireWith` mechanics (previously WebSocket-only). Two modes:
-
-    - `force_fire`: fire the graph with the reactor's current cache, untouched.
-    - `fire_with`: replace the reactor's cache with the supplied typed `inputs`
-      then fire. Full-replace only (mirrors the engine's `replace_all`); there
-      is no partial/merge mode in v1.
-
-    Typed JSON `inputs` are serialized to the boundary wire encoding
-    server-side so operators never deal in raw `Vec<u8>`. Each source value is
-    encoded exactly as the front-door accumulator path encodes it: the JSON is
-    rendered to UTF-8 bytes, then those bytes are bincode-wrapped
-    (`bincode(Vec<u8>)`) — the format the passthrough accumulator and the FFI
-    bridge expect.
-
-    Authorization reuses the existing per-op reactor policy
-    (`ReactorOp::ForceFire` / `ReactorOp::FireWith`), the same gate the WS
-    reactor endpoint enforces. Successful fires are audit-logged and marked
-    `operator_injected` since they bypass the real event source.
+     Fires a running reactor by hand: `force_fire` with the cached inputs, or `fire_with` with the given
+    inputs. The policy of the reactor decides who may fire it.
 
     Args:
         name (str):
-        body (FireReactorRequest): Request body for `POST /v1/health/reactors/{name}/fire`
-            (CLOACI-T-0751).
+        body (FireReactorRequest): Request body for `POST /v1/health/reactors/{name}/fire`.
 
             Operators supply typed JSON per source; the server serializes each value
             to the boundary wire encoding so callers never deal in raw `Vec<u8>`.
@@ -194,33 +161,14 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: FireReactorRequest,
 ) -> Response[ErrorBody | FireReactorResponse]:
-    """POST /v1/health/reactors/{name}/fire — manually fire a running reactor
-    (CLOACI-T-0751).
+    """Fire a reactor
 
-     Operator-facing REST surface over the existing reactor `ForceFire` /
-    `FireWith` mechanics (previously WebSocket-only). Two modes:
-
-    - `force_fire`: fire the graph with the reactor's current cache, untouched.
-    - `fire_with`: replace the reactor's cache with the supplied typed `inputs`
-      then fire. Full-replace only (mirrors the engine's `replace_all`); there
-      is no partial/merge mode in v1.
-
-    Typed JSON `inputs` are serialized to the boundary wire encoding
-    server-side so operators never deal in raw `Vec<u8>`. Each source value is
-    encoded exactly as the front-door accumulator path encodes it: the JSON is
-    rendered to UTF-8 bytes, then those bytes are bincode-wrapped
-    (`bincode(Vec<u8>)`) — the format the passthrough accumulator and the FFI
-    bridge expect.
-
-    Authorization reuses the existing per-op reactor policy
-    (`ReactorOp::ForceFire` / `ReactorOp::FireWith`), the same gate the WS
-    reactor endpoint enforces. Successful fires are audit-logged and marked
-    `operator_injected` since they bypass the real event source.
+     Fires a running reactor by hand: `force_fire` with the cached inputs, or `fire_with` with the given
+    inputs. The policy of the reactor decides who may fire it.
 
     Args:
         name (str):
-        body (FireReactorRequest): Request body for `POST /v1/health/reactors/{name}/fire`
-            (CLOACI-T-0751).
+        body (FireReactorRequest): Request body for `POST /v1/health/reactors/{name}/fire`.
 
             Operators supply typed JSON per source; the server serializes each value
             to the boundary wire encoding so callers never deal in raw `Vec<u8>`.
@@ -249,33 +197,14 @@ async def asyncio(
     client: AuthenticatedClient,
     body: FireReactorRequest,
 ) -> ErrorBody | FireReactorResponse | None:
-    """POST /v1/health/reactors/{name}/fire — manually fire a running reactor
-    (CLOACI-T-0751).
+    """Fire a reactor
 
-     Operator-facing REST surface over the existing reactor `ForceFire` /
-    `FireWith` mechanics (previously WebSocket-only). Two modes:
-
-    - `force_fire`: fire the graph with the reactor's current cache, untouched.
-    - `fire_with`: replace the reactor's cache with the supplied typed `inputs`
-      then fire. Full-replace only (mirrors the engine's `replace_all`); there
-      is no partial/merge mode in v1.
-
-    Typed JSON `inputs` are serialized to the boundary wire encoding
-    server-side so operators never deal in raw `Vec<u8>`. Each source value is
-    encoded exactly as the front-door accumulator path encodes it: the JSON is
-    rendered to UTF-8 bytes, then those bytes are bincode-wrapped
-    (`bincode(Vec<u8>)`) — the format the passthrough accumulator and the FFI
-    bridge expect.
-
-    Authorization reuses the existing per-op reactor policy
-    (`ReactorOp::ForceFire` / `ReactorOp::FireWith`), the same gate the WS
-    reactor endpoint enforces. Successful fires are audit-logged and marked
-    `operator_injected` since they bypass the real event source.
+     Fires a running reactor by hand: `force_fire` with the cached inputs, or `fire_with` with the given
+    inputs. The policy of the reactor decides who may fire it.
 
     Args:
         name (str):
-        body (FireReactorRequest): Request body for `POST /v1/health/reactors/{name}/fire`
-            (CLOACI-T-0751).
+        body (FireReactorRequest): Request body for `POST /v1/health/reactors/{name}/fire`.
 
             Operators supply typed JSON per source; the server serializes each value
             to the boundary wire encoding so callers never deal in raw `Vec<u8>`.

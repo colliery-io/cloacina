@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Audit record DTOs (CLOACINA-T-1024).
+//! Audit record DTOs.
 
 use serde::{Deserialize, Serialize};
 

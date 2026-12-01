@@ -24,6 +24,8 @@ from .agent_pool_settings_pod_labels import AgentPoolSettingsPodLabels
 from .agent_pool_settings_service_account_annotations import (
     AgentPoolSettingsServiceAccountAnnotations,
 )
+from .agent_provider_entry import AgentProviderEntry
+from .agent_providers_response import AgentProvidersResponse
 from .audit_event_info import AuditEventInfo
 from .audit_event_info_detail import AuditEventInfoDetail
 from .audit_list_response import AuditListResponse
@@ -57,10 +59,13 @@ from .fire_reactor_response import FireReactorResponse
 from .fire_trigger_request import FireTriggerRequest
 from .fire_trigger_response import FireTriggerResponse
 from .fired_execution import FiredExecution
+from .fleet_scale_info import FleetScaleInfo
 from .graph_status import GraphStatus
 from .graph_topology import GraphTopology
 from .graph_topology_edge import GraphTopologyEdge
 from .graph_topology_node import GraphTopologyNode
+from .heartbeat_agent_body import HeartbeatAgentBody
+from .heartbeat_agent_response_200 import HeartbeatAgentResponse200
 from .inject_accumulator_request import InjectAccumulatorRequest
 from .inject_accumulator_response import InjectAccumulatorResponse
 from .input_slot import InputSlot
@@ -109,6 +114,8 @@ from .local_login_request import LocalLoginRequest
 from .local_login_response import LocalLoginResponse
 from .logout_response import LogoutResponse
 from .needs_new_build import NeedsNewBuild
+from .oidc_membership import OidcMembership
+from .openapi_document_response_200 import OpenapiDocumentResponse200
 from .package_needing_new_build import PackageNeedingNewBuild
 from .package_upload_form import PackageUploadForm
 from .priority_grant import PriorityGrant
@@ -116,17 +123,27 @@ from .reactor_fire import ReactorFire
 from .reactor_fire_inputs import ReactorFireInputs
 from .reactor_fire_timeseries import ReactorFireTimeseries
 from .reactor_status import ReactorStatus
+from .register_agent_body import RegisterAgentBody
+from .register_agent_response_200 import RegisterAgentResponse200
+from .replenish_keys_body import ReplenishKeysBody
+from .replenish_keys_response_200 import ReplenishKeysResponse200
+from .report_result_body import ReportResultBody
+from .report_result_response_200 import ReportResultResponse200
+from .report_undecodable_body import ReportUndecodableBody
+from .report_undecodable_response_200 import ReportUndecodableResponse200
 from .reset_password_request import ResetPasswordRequest
 from .retry_backfill_request import RetryBackfillRequest
 from .rotate_secret_request import RotateSecretRequest
 from .rotate_secret_request_fields import RotateSecretRequestFields
 from .secret_deleted_response import SecretDeletedResponse
 from .secret_metadata_response import SecretMetadataResponse
+from .set_agent_limit_request import SetAgentLimitRequest
 from .task_attempt_error_detail import TaskAttemptErrorDetail
 from .task_attempt_output_detail import TaskAttemptOutputDetail
 from .task_execution_detail import TaskExecutionDetail
 from .task_output_response import TaskOutputResponse
 from .task_wait_reason import TaskWaitReason
+from .tenant_agent_limit_info import TenantAgentLimitInfo
 from .tenant_created_response import TenantCreatedResponse
 from .tenant_list_response_backfill_summary import TenantListResponseBackfillSummary
 from .tenant_list_response_backfill_summary_items_item import (
@@ -201,6 +218,8 @@ __all__ = (
     "AgentPoolSettingsPodAnnotations",
     "AgentPoolSettingsPodLabels",
     "AgentPoolSettingsServiceAccountAnnotations",
+    "AgentProviderEntry",
+    "AgentProvidersResponse",
     "AuditEventInfo",
     "AuditEventInfoDetail",
     "AuditListResponse",
@@ -234,10 +253,13 @@ __all__ = (
     "FireTriggerRequest",
     "FireTriggerResponse",
     "FiredExecution",
+    "FleetScaleInfo",
     "GraphStatus",
     "GraphTopology",
     "GraphTopologyEdge",
     "GraphTopologyNode",
+    "HeartbeatAgentBody",
+    "HeartbeatAgentResponse200",
     "InjectAccumulatorRequest",
     "InjectAccumulatorResponse",
     "InputSlot",
@@ -276,6 +298,8 @@ __all__ = (
     "LocalLoginResponse",
     "LogoutResponse",
     "NeedsNewBuild",
+    "OidcMembership",
+    "OpenapiDocumentResponse200",
     "PackageNeedingNewBuild",
     "PackageUploadForm",
     "PriorityGrant",
@@ -283,17 +307,27 @@ __all__ = (
     "ReactorFireInputs",
     "ReactorFireTimeseries",
     "ReactorStatus",
+    "RegisterAgentBody",
+    "RegisterAgentResponse200",
+    "ReplenishKeysBody",
+    "ReplenishKeysResponse200",
+    "ReportResultBody",
+    "ReportResultResponse200",
+    "ReportUndecodableBody",
+    "ReportUndecodableResponse200",
     "ResetPasswordRequest",
     "RetryBackfillRequest",
     "RotateSecretRequest",
     "RotateSecretRequestFields",
     "SecretDeletedResponse",
     "SecretMetadataResponse",
+    "SetAgentLimitRequest",
     "TaskAttemptErrorDetail",
     "TaskAttemptOutputDetail",
     "TaskExecutionDetail",
     "TaskOutputResponse",
     "TaskWaitReason",
+    "TenantAgentLimitInfo",
     "TenantCreatedResponse",
     "TenantListResponseBackfillSummary",
     "TenantListResponseBackfillSummaryItemsItem",

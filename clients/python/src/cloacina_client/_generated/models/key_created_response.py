@@ -26,7 +26,7 @@ class KeyCreatedResponse:
             permissions (str): Role string: `read` | `write` | `admin` | `agent`.
             expires_at (None | str | Unset): When the key expires (RFC 3339); `null`: it does not expire.
             max_priority (int | None | Unset): The highest priority the key may set; `null`: the default of its
-                role (CLOACINA-T-1123).
+                role.
             tenant_id (None | str | Unset): Tenant scope; `null` for global keys.
     """
 

@@ -13,8 +13,8 @@ T = TypeVar("T", bound="UpdateKeyRequest")
 
 @_attrs_define
 class UpdateKeyRequest:
-    """Request body for `PATCH /tenants/{tenant_id}/keys/{key_id}`
-    (CLOACINA-T-1123): the highest priority the key may set.
+    """Request body for `PATCH /tenants/{tenant_id}/keys/{key_id}`:
+    the highest priority the key may set.
 
         Attributes:
             max_priority (int | None | Unset): 0 (the highest) to 10; `null` clears it, and the key has the default

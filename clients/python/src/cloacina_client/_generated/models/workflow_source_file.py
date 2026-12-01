@@ -14,7 +14,7 @@ T = TypeVar("T", bound="WorkflowSourceFile")
 @_attrs_define
 class WorkflowSourceFile:
     """One source file from a workflow package's retained `.cloacina` archive,
-    surfaced read-only for display (CLOACI-T-0750).
+    surfaced read-only for display.
 
         Attributes:
             contents (str): UTF-8 file contents.

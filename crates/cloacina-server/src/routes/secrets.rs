@@ -107,15 +107,18 @@ fn map_secret_error(e: SecretError) -> ApiError {
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/secrets",
+    summary = "Create a secret",
+    description = "Stores a map of fields under a name. The answer holds the metadata only; no route returns a value.",
     tag = "secrets",
     params(("tenant_id" = String, Path, description = "Tenant identifier")),
     request_body = CreateSecretRequest,
     responses(
-        (status = 201, description = "Secret created — metadata only (no values)", body = SecretMetadataResponse),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or admin role denied", body = cloacina_api_types::ErrorBody),
-        (status = 409, description = "A secret of that name already exists", body = cloacina_api_types::ErrorBody),
-        (status = 503, description = "Secrets not configured on this server", body = cloacina_api_types::ErrorBody),
+        (status = 201, description = "Secret created. Metadata only, no values", body = SecretMetadataResponse),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "A secret of that name already exists. Codes: `secret_exists`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
+        (status = 503, description = "Secrets not configured on this server. Codes: `secrets_not_configured`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -156,6 +159,8 @@ pub async fn create_secret(
 #[utoipa::path(
     put,
     path = "/v1/tenants/{tenant_id}/secrets/{name}",
+    summary = "Rotate a secret",
+    description = "Replaces the values of the secret in place. The next run that binds it reads the new values.",
     tag = "secrets",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -163,11 +168,12 @@ pub async fn create_secret(
     ),
     request_body = RotateSecretRequest,
     responses(
-        (status = 200, description = "Secret rotated — metadata only (no values)", body = SecretMetadataResponse),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or admin role denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Secret not found in this tenant", body = cloacina_api_types::ErrorBody),
-        (status = 503, description = "Secrets not configured on this server", body = cloacina_api_types::ErrorBody),
+        (status = 200, description = "Secret rotated. Metadata only, no values", body = SecretMetadataResponse),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Secret not found in this tenant. Codes: `secret_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
+        (status = 503, description = "Secrets not configured on this server. Codes: `secrets_not_configured`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -203,13 +209,16 @@ pub async fn rotate_secret(
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/secrets",
+    summary = "List the secrets of a tenant",
+    description = "The name, the field names and the times of each secret. No values.",
     tag = "secrets",
     params(("tenant_id" = String, Path, description = "Tenant identifier")),
     responses(
         (status = 200, description = "Secret metadata (names + timestamps only)", body = ListResponse<SecretMetadataResponse>),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or admin role denied", body = cloacina_api_types::ErrorBody),
-        (status = 503, description = "Secrets not configured on this server", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
+        (status = 503, description = "Secrets not configured on this server. Codes: `secrets_not_configured`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -242,6 +251,8 @@ pub async fn list_secrets(
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/secrets/{name}",
+    summary = "Read the metadata of a secret",
+    description = "No values.",
     tag = "secrets",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -249,10 +260,11 @@ pub async fn list_secrets(
     ),
     responses(
         (status = 200, description = "Secret metadata (names + timestamps only)", body = SecretMetadataResponse),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or admin role denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Secret not found in this tenant", body = cloacina_api_types::ErrorBody),
-        (status = 503, description = "Secrets not configured on this server", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Secret not found in this tenant. Codes: `secret_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
+        (status = 503, description = "Secrets not configured on this server. Codes: `secrets_not_configured`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -279,6 +291,8 @@ pub async fn get_secret(
 #[utoipa::path(
     delete,
     path = "/v1/tenants/{tenant_id}/secrets/{name}",
+    summary = "Delete a secret",
+    description = "Deletes the secret and its values.",
     tag = "secrets",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -286,10 +300,11 @@ pub async fn get_secret(
     ),
     responses(
         (status = 200, description = "Secret deleted", body = SecretDeletedResponse),
-        (status = 401, description = "Missing or invalid API key", body = cloacina_api_types::ErrorBody),
-        (status = 403, description = "Tenant access or admin role denied", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "Secret not found in this tenant", body = cloacina_api_types::ErrorBody),
-        (status = 503, description = "Secrets not configured on this server", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "Secret not found in this tenant. Codes: `secret_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
+        (status = 503, description = "Secrets not configured on this server. Codes: `secrets_not_configured`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]

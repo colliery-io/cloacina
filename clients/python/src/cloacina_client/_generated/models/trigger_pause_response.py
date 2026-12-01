@@ -11,15 +11,14 @@ T = TypeVar("T", bound="TriggerPauseResponse")
 
 @_attrs_define
 class TriggerPauseResponse:
-    """`POST /tenants/{tenant_id}/triggers/{name}/pause` and `/resume` response
-    (CLOACI-T-0749).
+    """`POST /tenants/{tenant_id}/triggers/{name}/pause` and `/resume` response.
 
-        Attributes:
-            id (str): Schedule UUID.
-            name (str): The name the schedule was addressed by (trigger or workflow name).
-            paused (bool): Current paused state after the operation.
-            status (str): `"paused"` or `"resumed"`.
-            tenant_id (str):
+    Attributes:
+        id (str): Schedule UUID.
+        name (str): The name the schedule was addressed by (trigger or workflow name).
+        paused (bool): Current paused state after the operation.
+        status (str): `"paused"` or `"resumed"`.
+        tenant_id (str):
     """
 
     id: str

@@ -18,7 +18,7 @@ T = TypeVar("T", bound="AgentEgressRuleInfo")
 @_attrs_define
 class AgentEgressRuleInfo:
     """One extra egress rule, as the pool routes return it. An unknown field is
-    ignored (CLOACINA-T-1149).
+    ignored.
 
         Attributes:
             cidr (str): IPv4 or IPv6 CIDR block.

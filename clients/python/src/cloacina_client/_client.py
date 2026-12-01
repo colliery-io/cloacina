@@ -24,6 +24,7 @@ from ._generated import AuthenticatedClient
 from ._generated.api.audit import list_audit, list_tenant_audit
 from ._generated.api.auth import (
     create_account,
+    create_ws_ticket,
     disable_account,
     list_accounts,
     local_login,
@@ -56,7 +57,7 @@ from ._generated.api.fleet import (
     list_pools,
     put_pool,
 )
-from ._generated.api.graph_health import (
+from ._generated.api.graphs import (
     fire_reactor,
     get_accumulator_interface,
     get_graph,
@@ -77,14 +78,13 @@ from ._generated.api.instances import (
 from ._generated.api.keys import (
     create_key,
     create_tenant_key,
-    create_ws_ticket,
     list_keys,
     list_tenant_keys,
     revoke_key,
     revoke_tenant_key,
     update_tenant_key,
 )
-from ._generated.api.operational import health, ready
+from ._generated.api.health import health, ready
 from ._generated.api.secrets import (
     create_secret,
     delete_secret,

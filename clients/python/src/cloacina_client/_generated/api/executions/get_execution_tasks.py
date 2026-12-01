@@ -78,7 +78,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | ExecutionTasksResponse]:
-    """GET /tenants/:tenant_id/executions/:id/tasks — per-task rows for an execution.
+    """Read the tasks of an execution
+
+     One row for each task: its status, attempts, times, errors, and why a waiting task waits.
 
     Args:
         tenant_id (str):
@@ -110,7 +112,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | ExecutionTasksResponse | None:
-    """GET /tenants/:tenant_id/executions/:id/tasks — per-task rows for an execution.
+    """Read the tasks of an execution
+
+     One row for each task: its status, attempts, times, errors, and why a waiting task waits.
 
     Args:
         tenant_id (str):
@@ -137,7 +141,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | ExecutionTasksResponse]:
-    """GET /tenants/:tenant_id/executions/:id/tasks — per-task rows for an execution.
+    """Read the tasks of an execution
+
+     One row for each task: its status, attempts, times, errors, and why a waiting task waits.
 
     Args:
         tenant_id (str):
@@ -167,7 +173,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | ExecutionTasksResponse | None:
-    """GET /tenants/:tenant_id/executions/:id/tasks — per-task rows for an execution.
+    """Read the tasks of an execution
+
+     One row for each task: its status, attempts, times, errors, and why a waiting task waits.
 
     Args:
         tenant_id (str):

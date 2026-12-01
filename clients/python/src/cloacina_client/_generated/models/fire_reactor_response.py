@@ -11,12 +11,12 @@ T = TypeVar("T", bound="FireReactorResponse")
 
 @_attrs_define
 class FireReactorResponse:
-    """Response body for a successful manual reactor fire (CLOACI-T-0751).
+    """Response body for a successful manual reactor fire.
 
     Attributes:
         mode (str): The mode that was applied: `force_fire` or `fire_with` in this
             release. A newer server may send another value; a client reads it
-            and does not fail (CLOACINA-T-1162). Example: force_fire.
+            and does not fail. Example: force_fire.
         reactor (str): Echoes the reactor name that was fired.
         sources_injected (list[str]): Source names whose values were injected (empty for `force_fire`).
     """

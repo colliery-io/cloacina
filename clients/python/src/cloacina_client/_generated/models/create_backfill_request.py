@@ -28,8 +28,8 @@ class CreateBackfillRequest:
             schedule of the workflow.
         params (Any | Unset): Parameter values for each run, validated against the workflow's
             declared `params(...)` slots.
-        priority (int | None | Unset): The workflow priority of each run, 0 (the highest) to 10
-            (CLOACINA-T-1123). Each run is held to the creator's limit when it
+        priority (int | None | Unset): The workflow priority of each run, 0 (the highest) to 10.
+            Each run is held to the creator's limit when it
             starts; a priority above the limit is not refused. Not set: the
             priority the workflow declares.
         timezone (None | str | Unset): IANA timezone for `cron`. Defaults to `UTC` when `cron` is given.

@@ -12,7 +12,7 @@ T = TypeVar("T", bound="WorkflowVersionActivatedResponse")
 @_attrs_define
 class WorkflowVersionActivatedResponse:
     """`POST /tenants/{tenant_id}/workflows/{name}/versions/{version}/activate`
-    response (CLOACINA-T-1018).
+    response.
 
         Attributes:
             id (str): Package UUID of the version that is now active.

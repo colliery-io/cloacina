@@ -23,8 +23,7 @@ class ExecutionEvent:
         event_data (None | str | Unset): JSON-encoded additional data for the event; `null` when absent.
         task_name (None | str | Unset): Local name of the task this event is about, resolved from the event's
             `task_execution_id`. `null` for workflow-scoped events (e.g.
-            `workflow_completed`) or when the task can't be resolved
-            (CLOACI-I-0124 / WS-9).
+            `workflow_completed`) or when the task can't be resolved.
     """
 
     created_at: str

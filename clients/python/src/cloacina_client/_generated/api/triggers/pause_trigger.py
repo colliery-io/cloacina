@@ -78,12 +78,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | TriggerPauseResponse]:
-    """POST /tenants/:tenant_id/triggers/:name/pause — pause a schedule (CLOACI-T-0749).
+    """Pause a schedule
 
-     Resolves the schedule by trigger name or workflow name (same as
-    `get_trigger`) and sets it paused so the scheduler stops firing it. Works
-    for both `trigger` and `cron` schedules. In-flight executions are
-    unaffected; this only gates new ones.
+     The schedule stops firing until it is resumed.
 
     Args:
         tenant_id (str):
@@ -115,12 +112,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | TriggerPauseResponse | None:
-    """POST /tenants/:tenant_id/triggers/:name/pause — pause a schedule (CLOACI-T-0749).
+    """Pause a schedule
 
-     Resolves the schedule by trigger name or workflow name (same as
-    `get_trigger`) and sets it paused so the scheduler stops firing it. Works
-    for both `trigger` and `cron` schedules. In-flight executions are
-    unaffected; this only gates new ones.
+     The schedule stops firing until it is resumed.
 
     Args:
         tenant_id (str):
@@ -147,12 +141,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | TriggerPauseResponse]:
-    """POST /tenants/:tenant_id/triggers/:name/pause — pause a schedule (CLOACI-T-0749).
+    """Pause a schedule
 
-     Resolves the schedule by trigger name or workflow name (same as
-    `get_trigger`) and sets it paused so the scheduler stops firing it. Works
-    for both `trigger` and `cron` schedules. In-flight executions are
-    unaffected; this only gates new ones.
+     The schedule stops firing until it is resumed.
 
     Args:
         tenant_id (str):
@@ -182,12 +173,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | TriggerPauseResponse | None:
-    """POST /tenants/:tenant_id/triggers/:name/pause — pause a schedule (CLOACI-T-0749).
+    """Pause a schedule
 
-     Resolves the schedule by trigger name or workflow name (same as
-    `get_trigger`) and sets it paused so the scheduler stops firing it. Works
-    for both `trigger` and `cron` schedules. In-flight executions are
-    unaffected; this only gates new ones.
+     The schedule stops firing until it is resumed.
 
     Args:
         tenant_id (str):

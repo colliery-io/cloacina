@@ -14,8 +14,7 @@
  *  limitations under the License.
  */
 
-//! Release versions between a server, its agents and its clients
-//! (CLOACINA-T-1086).
+//! Release versions between a server, its agents and its clients.
 //!
 //! - An agent registers with its release. The server accepts an agent of its
 //!   own minor (not a newer patch) and of the minor before; it refuses an

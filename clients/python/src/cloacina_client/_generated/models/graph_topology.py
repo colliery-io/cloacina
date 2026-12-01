@@ -16,7 +16,7 @@ T = TypeVar("T", bound="GraphTopology")
 
 @_attrs_define
 class GraphTopology:
-    """Node/edge topology of a computation graph (CLOACI-T-0673).
+    """Node/edge topology of a computation graph.
 
     Attributes:
         edges (list[GraphTopologyEdge]):

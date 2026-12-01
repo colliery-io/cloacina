@@ -64,8 +64,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | ListResponseKeyInfo]:
-    """GET /auth/keys — list all API keys (no hashes or plaintext).
-    Requires admin role.
+    """List all keys
+
+     Every key of every tenant, without hashes or plaintext.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -88,8 +89,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | ListResponseKeyInfo | None:
-    """GET /auth/keys — list all API keys (no hashes or plaintext).
-    Requires admin role.
+    """List all keys
+
+     Every key of every tenant, without hashes or plaintext.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -108,8 +110,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[ErrorBody | ListResponseKeyInfo]:
-    """GET /auth/keys — list all API keys (no hashes or plaintext).
-    Requires admin role.
+    """List all keys
+
+     Every key of every tenant, without hashes or plaintext.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -130,8 +133,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> ErrorBody | ListResponseKeyInfo | None:
-    """GET /auth/keys — list all API keys (no hashes or plaintext).
-    Requires admin role.
+    """List all keys
+
+     Every key of every tenant, without hashes or plaintext.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

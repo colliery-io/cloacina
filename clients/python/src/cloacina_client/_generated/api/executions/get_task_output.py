@@ -91,8 +91,9 @@ def sync_detailed(
     client: AuthenticatedClient,
     attempt: int | Unset = UNSET,
 ) -> Response[ErrorBody | TaskOutputResponse]:
-    """GET /tenants/:tenant_id/executions/:id/tasks/:task_id/output — the end of
-    the output of each attempt of a task (CLOACINA-T-1091).
+    """Read the output of a task
+
+     The end of the output of each attempt of the task.
 
     Args:
         tenant_id (str):
@@ -130,8 +131,9 @@ def sync(
     client: AuthenticatedClient,
     attempt: int | Unset = UNSET,
 ) -> ErrorBody | TaskOutputResponse | None:
-    """GET /tenants/:tenant_id/executions/:id/tasks/:task_id/output — the end of
-    the output of each attempt of a task (CLOACINA-T-1091).
+    """Read the output of a task
+
+     The end of the output of each attempt of the task.
 
     Args:
         tenant_id (str):
@@ -164,8 +166,9 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     attempt: int | Unset = UNSET,
 ) -> Response[ErrorBody | TaskOutputResponse]:
-    """GET /tenants/:tenant_id/executions/:id/tasks/:task_id/output — the end of
-    the output of each attempt of a task (CLOACINA-T-1091).
+    """Read the output of a task
+
+     The end of the output of each attempt of the task.
 
     Args:
         tenant_id (str):
@@ -201,8 +204,9 @@ async def asyncio(
     client: AuthenticatedClient,
     attempt: int | Unset = UNSET,
 ) -> ErrorBody | TaskOutputResponse | None:
-    """GET /tenants/:tenant_id/executions/:id/tasks/:task_id/output — the end of
-    the output of each attempt of a task (CLOACINA-T-1091).
+    """Read the output of a task
+
+     The end of the output of each attempt of the task.
 
     Args:
         tenant_id (str):

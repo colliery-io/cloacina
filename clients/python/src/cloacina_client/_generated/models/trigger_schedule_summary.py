@@ -24,14 +24,14 @@ class TriggerScheduleSummary:
         cron_expression (None | str | Unset):
         last_poll_at (None | str | Unset): RFC 3339 timestamp of the scheduler's last poll of this trigger
             (`trigger`-type schedules only; `None` for cron or never-polled).
-            The next poll is due `poll_interval_ms` after this (CLOACI-T-0938).
+            The next poll is due `poll_interval_ms` after this.
         last_poll_error (None | str | Unset): Why the last poll of this trigger gave no answer: no agent of the
             tenant could take it, no answer came in time, the agent refused it, or
             the trigger returned an error. Nothing fired for that poll. `None`
-            after a poll that answered fire or skip (CLOACINA-T-1077).
+            after a poll that answered fire or skip.
         last_run_at (None | str | Unset): RFC 3339 timestamp.
         next_run_at (None | str | Unset): RFC 3339 timestamp.
-        paused (bool | Unset): Whether the schedule is paused (CLOACI-T-0749). A paused schedule is not
+        paused (bool | Unset): Whether the schedule is paused. A paused schedule is not
             fired by the scheduler until resumed; distinct from `enabled`.
         paused_at (None | str | Unset): RFC 3339 timestamp of when it was paused, if paused.
         poll_interval_ms (int | None | Unset):

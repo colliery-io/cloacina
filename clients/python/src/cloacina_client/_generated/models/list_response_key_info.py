@@ -15,7 +15,7 @@ T = TypeVar("T", bound="ListResponseKeyInfo")
 
 @_attrs_define
 class ListResponseKeyInfo:
-    """Unified list envelope (CLOACI-T-0594 / API-03): every list endpoint
+    """Unified list envelope: every list endpoint
     returns `{items, total}`. `total` is best-effort — it equals the
     returned page size when the server doesn't run a separate COUNT.
 

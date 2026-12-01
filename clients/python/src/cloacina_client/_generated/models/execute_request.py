@@ -18,7 +18,7 @@ class ExecuteRequest:
     Attributes:
         context (Any | Unset): Optional JSON context to pass to the workflow.
         priority (int | None | Unset): The workflow priority this run asks for: an integer from 0 (the
-            highest) to 10 (CLOACINA-T-1045). With none, the run gets the
+            highest) to 10. With none, the run gets the
             priority the workflow declares, or 5. A priority above what the
             caller may set is not refused: the run gets the caller's limit, and
             the answer says so in `priority` and `priority_notice`.

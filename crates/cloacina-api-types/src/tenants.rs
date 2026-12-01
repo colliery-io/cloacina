@@ -34,7 +34,7 @@ pub struct CreateTenantRequest {
 }
 
 /// `201 Created` body for a new tenant. Password and connection string are
-/// intentionally excluded to prevent credential leakage (SEC-08).
+/// intentionally excluded to prevent credential leakage.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TenantCreatedResponse {

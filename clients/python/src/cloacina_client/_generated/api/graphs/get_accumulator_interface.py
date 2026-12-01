@@ -6,8 +6,8 @@ import httpx
 
 from ... import errors
 from ...client import AuthenticatedClient, Client
+from ...models.declared_surface import DeclaredSurface
 from ...models.error_body import ErrorBody
-from ...models.list_response_reactor_fire import ListResponseReactorFire
 from ...types import Response
 
 
@@ -17,7 +17,7 @@ def _get_kwargs(
 
     _kwargs: dict[str, Any] = {
         "method": "get",
-        "url": "/v1/health/reactors/{name}/fires".format(
+        "url": "/v1/health/accumulators/{name}/interface".format(
             name=quote(str(name), safe=""),
         ),
     }
@@ -27,16 +27,31 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> ErrorBody | ListResponseReactorFire | None:
+) -> DeclaredSurface | ErrorBody | None:
     if response.status_code == 200:
-        response_200 = ListResponseReactorFire.from_dict(response.json())
+        response_200 = DeclaredSurface.from_dict(response.json())
 
         return response_200
+
+    if response.status_code == 401:
+        response_401 = ErrorBody.from_dict(response.json())
+
+        return response_401
+
+    if response.status_code == 403:
+        response_403 = ErrorBody.from_dict(response.json())
+
+        return response_403
 
     if response.status_code == 404:
         response_404 = ErrorBody.from_dict(response.json())
 
         return response_404
+
+    if response.status_code == 500:
+        response_500 = ErrorBody.from_dict(response.json())
+
+        return response_500
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -46,7 +61,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[ErrorBody | ListResponseReactorFire]:
+) -> Response[DeclaredSurface | ErrorBody]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -59,10 +74,11 @@ def sync_detailed(
     name: str,
     *,
     client: AuthenticatedClient,
-) -> Response[ErrorBody | ListResponseReactorFire]:
-    """GET /v1/health/reactors/{name}/fires — recent fires with outcome + duration
-    (CLOACI-T-0766). Makes the reactive layer observable: what fired, did it
-    complete, how long, and why it failed.
+) -> Response[DeclaredSurface | ErrorBody]:
+    """Read the input interface of an accumulator
+
+     The typed slot that `inject` takes. An empty `slots` list means the accumulator takes free-form
+    input.
 
     Args:
         name (str):
@@ -72,7 +88,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[ErrorBody | ListResponseReactorFire]
+        Response[DeclaredSurface | ErrorBody]
     """
 
     kwargs = _get_kwargs(
@@ -90,10 +106,11 @@ def sync(
     name: str,
     *,
     client: AuthenticatedClient,
-) -> ErrorBody | ListResponseReactorFire | None:
-    """GET /v1/health/reactors/{name}/fires — recent fires with outcome + duration
-    (CLOACI-T-0766). Makes the reactive layer observable: what fired, did it
-    complete, how long, and why it failed.
+) -> DeclaredSurface | ErrorBody | None:
+    """Read the input interface of an accumulator
+
+     The typed slot that `inject` takes. An empty `slots` list means the accumulator takes free-form
+    input.
 
     Args:
         name (str):
@@ -103,7 +120,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        ErrorBody | ListResponseReactorFire
+        DeclaredSurface | ErrorBody
     """
 
     return sync_detailed(
@@ -116,10 +133,11 @@ async def asyncio_detailed(
     name: str,
     *,
     client: AuthenticatedClient,
-) -> Response[ErrorBody | ListResponseReactorFire]:
-    """GET /v1/health/reactors/{name}/fires — recent fires with outcome + duration
-    (CLOACI-T-0766). Makes the reactive layer observable: what fired, did it
-    complete, how long, and why it failed.
+) -> Response[DeclaredSurface | ErrorBody]:
+    """Read the input interface of an accumulator
+
+     The typed slot that `inject` takes. An empty `slots` list means the accumulator takes free-form
+    input.
 
     Args:
         name (str):
@@ -129,7 +147,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[ErrorBody | ListResponseReactorFire]
+        Response[DeclaredSurface | ErrorBody]
     """
 
     kwargs = _get_kwargs(
@@ -145,10 +163,11 @@ async def asyncio(
     name: str,
     *,
     client: AuthenticatedClient,
-) -> ErrorBody | ListResponseReactorFire | None:
-    """GET /v1/health/reactors/{name}/fires — recent fires with outcome + duration
-    (CLOACI-T-0766). Makes the reactive layer observable: what fired, did it
-    complete, how long, and why it failed.
+) -> DeclaredSurface | ErrorBody | None:
+    """Read the input interface of an accumulator
+
+     The typed slot that `inject` takes. An empty `slots` list means the accumulator takes free-form
+    input.
 
     Args:
         name (str):
@@ -158,7 +177,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        ErrorBody | ListResponseReactorFire
+        DeclaredSurface | ErrorBody
     """
 
     return (

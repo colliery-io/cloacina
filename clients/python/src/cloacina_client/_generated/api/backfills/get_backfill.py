@@ -86,8 +86,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[BackfillDetail | ErrorBody]:
-    """GET /tenants/:tenant_id/workflows/:name/backfills/:id — one backfill,
-    with its progress and its failed intervals.
+    """Read a backfill
+
+     Its progress and its failed intervals.
 
     Args:
         tenant_id (str):
@@ -122,8 +123,9 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> BackfillDetail | ErrorBody | None:
-    """GET /tenants/:tenant_id/workflows/:name/backfills/:id — one backfill,
-    with its progress and its failed intervals.
+    """Read a backfill
+
+     Its progress and its failed intervals.
 
     Args:
         tenant_id (str):
@@ -153,8 +155,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[BackfillDetail | ErrorBody]:
-    """GET /tenants/:tenant_id/workflows/:name/backfills/:id — one backfill,
-    with its progress and its failed intervals.
+    """Read a backfill
+
+     Its progress and its failed intervals.
 
     Args:
         tenant_id (str):
@@ -187,8 +190,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> BackfillDetail | ErrorBody | None:
-    """GET /tenants/:tenant_id/workflows/:name/backfills/:id — one backfill,
-    with its progress and its failed intervals.
+    """Read a backfill
+
+     Its progress and its failed intervals.
 
     Args:
         tenant_id (str):

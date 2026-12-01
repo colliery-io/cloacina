@@ -33,7 +33,7 @@ class InputSlot:
             required (bool): Whether this slot must be supplied for the injection to be accepted.
             schema (InputSlotSchema): JSON Schema fragment describing the accepted value's type.
             default (InputSlotDefaultType0 | None | Unset): Optional default applied when the slot is omitted.
-            encrypted (bool | Unset): CLOACI-I-0133 / T-0859: marks this slot as an **encrypted secret** rather
+            encrypted (bool | Unset): marks this slot as an **encrypted secret** rather
                 than a plaintext param. A secret slot is bound via a `{"$secret": name}`
                 reference (never a literal value), resolved encrypted at fire time, and
                 its resolved value never enters the durable `Context` (NFR-001). Defaults

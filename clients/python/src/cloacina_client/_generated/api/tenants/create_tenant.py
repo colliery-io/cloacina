@@ -85,8 +85,9 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: CreateTenantRequest,
 ) -> Response[ErrorBody | TenantCreatedResponse]:
-    """POST /tenants — create a new tenant (Postgres schema + user + migrations).
-    Admin-only: only is_admin keys can create tenants.
+    """Create a tenant
+
+     Creates the database schema, the database user and the tables of a new tenant.
 
     Args:
         body (CreateTenantRequest): Request body for `POST /tenants`.
@@ -115,8 +116,9 @@ def sync(
     client: AuthenticatedClient,
     body: CreateTenantRequest,
 ) -> ErrorBody | TenantCreatedResponse | None:
-    """POST /tenants — create a new tenant (Postgres schema + user + migrations).
-    Admin-only: only is_admin keys can create tenants.
+    """Create a tenant
+
+     Creates the database schema, the database user and the tables of a new tenant.
 
     Args:
         body (CreateTenantRequest): Request body for `POST /tenants`.
@@ -140,8 +142,9 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: CreateTenantRequest,
 ) -> Response[ErrorBody | TenantCreatedResponse]:
-    """POST /tenants — create a new tenant (Postgres schema + user + migrations).
-    Admin-only: only is_admin keys can create tenants.
+    """Create a tenant
+
+     Creates the database schema, the database user and the tables of a new tenant.
 
     Args:
         body (CreateTenantRequest): Request body for `POST /tenants`.
@@ -168,8 +171,9 @@ async def asyncio(
     client: AuthenticatedClient,
     body: CreateTenantRequest,
 ) -> ErrorBody | TenantCreatedResponse | None:
-    """POST /tenants — create a new tenant (Postgres schema + user + migrations).
-    Admin-only: only is_admin keys can create tenants.
+    """Create a tenant
+
+     Creates the database schema, the database user and the tables of a new tenant.
 
     Args:
         body (CreateTenantRequest): Request body for `POST /tenants`.

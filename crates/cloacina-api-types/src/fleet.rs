@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Execution-agent fleet API types (CLOACI-I-0124 / WS-0b).
+//! Execution-agent fleet API types.
 
 use serde::{Deserialize, Serialize};
 
@@ -40,7 +40,7 @@ pub struct AgentInfo {
 /// in it, and a task that names no pool runs in it.
 pub const DEFAULT_AGENT_POOL: &str = "default";
 
-/// The default of an agent's own share of its memory (CLOACINA-T-1028), as
+/// The default of an agent's own share of its memory, as
 /// the agent's `--reserved-memory` reads it: `128Mi`. The agent keeps this
 /// much for itself and offers the rest of its memory to tasks. The server
 /// uses the same value when it checks, at publish, that a task fits one
@@ -64,7 +64,7 @@ pub fn agent_pool_of(capabilities: &[String]) -> &str {
         .unwrap_or(DEFAULT_AGENT_POOL)
 }
 
-/// Settings of one agent pool of a tenant (CLOACINA-T-1021), as a request
+/// Settings of one agent pool of a tenant, as a request
 /// sends them (`PUT /v1/tenants/{tenant_id}/pools/{pool}`).
 ///
 /// Each field is optional. A field that is absent means the server-wide
@@ -73,8 +73,7 @@ pub fn agent_pool_of(capabilities: &[String]) -> &str {
 ///
 /// A request with an unknown field is refused. The answers of the pool
 /// routes carry [`AgentPoolSettingsInfo`], which ignores an unknown field,
-/// so that an older client reads an answer of a newer server
-/// (CLOACINA-T-1149).
+/// so that an older client reads an answer of a newer server.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
@@ -166,7 +165,7 @@ pub struct AgentEgressPort {
 
 /// The settings of one agent pool, as the pool routes return them. The same
 /// fields and the same JSON as [`AgentPoolSettings`], but an unknown field is
-/// ignored: a client reads an answer of a newer server (CLOACINA-T-1149).
+/// ignored: a client reads an answer of a newer server.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AgentPoolSettingsInfo {
@@ -218,7 +217,7 @@ pub struct AgentPoolSettingsInfo {
 }
 
 /// One extra egress rule, as the pool routes return it. An unknown field is
-/// ignored (CLOACINA-T-1149).
+/// ignored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AgentEgressRuleInfo {
@@ -229,8 +228,7 @@ pub struct AgentEgressRuleInfo {
     pub ports: Vec<AgentEgressPortInfo>,
 }
 
-/// One port of an [`AgentEgressRuleInfo`]. An unknown field is ignored
-/// (CLOACINA-T-1149).
+/// One port of an [`AgentEgressRuleInfo`]. An unknown field is ignored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AgentEgressPortInfo {

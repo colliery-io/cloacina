@@ -11,7 +11,7 @@ T = TypeVar("T", bound="InjectAccumulatorResponse")
 
 @_attrs_define
 class InjectAccumulatorResponse:
-    """Response body for a successful accumulator inject (CLOACI-T-0753).
+    """Response body for a successful accumulator inject.
 
     Attributes:
         accumulator (str): Echoes the accumulator name the event was pushed to.

@@ -24,12 +24,12 @@ class TriggerScheduleInfo:
         last_poll_error (None | str | Unset): Why the last poll of this trigger gave no answer: no agent of the
             tenant could take it, no answer came in time, the agent refused it, or
             the trigger returned an error. Nothing fired for that poll. `None`
-            after a poll that answered fire or skip (CLOACINA-T-1077).
-        paused (bool | Unset): Whether the schedule is paused (CLOACI-T-0749).
+            after a poll that answered fire or skip.
+        paused (bool | Unset): Whether the schedule is paused.
         paused_at (None | str | Unset): RFC 3339 timestamp of when it was paused, if paused.
         poll_interval_ms (int | None | Unset): Poll interval in milliseconds for `trigger`-type schedules (the
             custom-poll cadence). `None` for cron schedules. Lets the Triggers
-            detail view show "polls every Ns" (CLOACI-I-0124 / WS-6).
+            detail view show "polls every Ns".
         trigger_name (None | str | Unset):
     """
 

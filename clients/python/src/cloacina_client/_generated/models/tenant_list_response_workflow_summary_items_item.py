@@ -28,15 +28,15 @@ class TenantListResponseWorkflowSummaryItemsItem:
         workflow_name (str): Executable workflow name (the identifier to execute by). Differs from
             `package_name` under the standard convention (package `demo-slow-rust`
             → workflow `demo_slow_workflow`). Falls back to `package_name` for
-            packages predating workflow-name persistence. (CLOACI-T-0671)
+            packages predating workflow-name persistence.
         description (None | str | Unset):
         needs_new_build (NeedsNewBuild | None | Unset):
-        paused (bool | Unset): Whether this workflow is paused (CLOACI-T-0749). Paused workflows refuse
+        paused (bool | Unset): Whether this workflow is paused. Paused workflows refuse
             new executions until resumed.
-        plugin_interface_version (int | None | Unset): The plugin interface version of the package's Rust build
-            (CLOACINA-T-1085). Absent for a Python package and for a build whose
+        plugin_interface_version (int | None | Unset): The plugin interface version of the package's Rust build.
+            Absent for a Python package and for a build whose
             interface is not recorded yet.
-        uploaded_by (None | str | Unset): Who uploaded the package (CLOACINA-T-1024): the login identity, or
+        uploaded_by (None | str | Unset): Who uploaded the package: the login identity, or
             the name of the API key. Read from the audit record; `null` for a
             package uploaded before the audit record existed.
     """

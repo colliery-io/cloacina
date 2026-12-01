@@ -27,7 +27,7 @@ pub struct WorkflowUploadedResponse {
     pub package_id: String,
     pub tenant_id: String,
     /// The highest priority the runs of this package may get, as its
-    /// publisher may set now (CLOACINA-T-1123). A workflow or task that
+    /// publisher may set now. A workflow or task that
     /// declares a higher priority (a smaller number) in its code runs at
     /// this one. Absent in an answer from an older server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48,7 +48,7 @@ pub struct WorkflowSummary {
     /// Executable workflow name (the identifier to execute by). Differs from
     /// `package_name` under the standard convention (package `demo-slow-rust`
     /// → workflow `demo_slow_workflow`). Falls back to `package_name` for
-    /// packages predating workflow-name persistence. (CLOACI-T-0671)
+    /// packages predating workflow-name persistence.
     pub workflow_name: String,
     pub version: String,
     pub description: Option<String>,
@@ -56,29 +56,29 @@ pub struct WorkflowSummary {
     pub tasks: Vec<String>,
     /// RFC 3339 timestamp.
     pub created_at: String,
-    /// Whether this workflow is paused (CLOACI-T-0749). Paused workflows refuse
+    /// Whether this workflow is paused. Paused workflows refuse
     /// new executions until resumed.
     #[serde(default)]
     pub paused: bool,
-    /// Who uploaded the package (CLOACINA-T-1024): the login identity, or
+    /// Who uploaded the package: the login identity, or
     /// the name of the API key. Read from the audit record; `null` for a
     /// package uploaded before the audit record existed.
     #[serde(default)]
     pub uploaded_by: Option<String>,
-    /// The plugin interface version of the package's Rust build
-    /// (CLOACINA-T-1085). Absent for a Python package and for a build whose
+    /// The plugin interface version of the package's Rust build.
+    /// Absent for a Python package and for a build whose
     /// interface is not recorded yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_interface_version: Option<u32>,
     /// Set when the package needs a new publish: it was built for another
     /// plugin interface than this release loads, and its rebuild from kept
-    /// source did not change that (CLOACINA-T-1085). Absent when it needs
+    /// source did not change that. Absent when it needs
     /// nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_new_build: Option<NeedsNewBuild>,
 }
 
-/// Why a package needs a new publish (CLOACINA-T-1085).
+/// Why a package needs a new publish.
 ///
 /// After a minor release that changes the plugin interface, a Rust package
 /// built for the old interface does not run on the new agents. The compiler
@@ -101,7 +101,7 @@ pub struct NeedsNewBuild {
 }
 
 /// One package that needs a new publish, in the list across tenants
-/// (`GET /v1/packages/needs-new-build`, platform admin, CLOACINA-T-1085).
+/// (`GET /v1/packages/needs-new-build`, platform admin).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PackageNeedingNewBuild {
@@ -131,7 +131,7 @@ pub struct WorkflowDeletedResponse {
 }
 
 /// One node in a workflow's task dependency graph — a task plus the ids of the
-/// tasks it depends on. The UI renders these as a DAG. (CLOACI-T-0663)
+/// tasks it depends on. The UI renders these as a DAG.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WorkflowTaskNode {
@@ -141,18 +141,18 @@ pub struct WorkflowTaskNode {
     pub dependencies: Vec<String>,
     /// Optional human-readable task description.
     pub description: Option<String>,
-    /// CLOACI-T-0752 "what" — short summary parsed from the task's
+    /// The "what": a short summary parsed from the task's
     /// doc-comment/docstring at build time. `None` when undocumented.
     #[serde(default)]
     pub doc_what: Option<String>,
-    /// CLOACI-T-0752 "why" — rationale parsed from the doc-comment/docstring.
+    /// The "why": the rationale parsed from the doc-comment/docstring.
     /// `None` when undocumented.
     #[serde(default)]
     pub doc_why: Option<String>,
 }
 
 /// One source file from a workflow package's retained `.cloacina` archive,
-/// surfaced read-only for display (CLOACI-T-0750).
+/// surfaced read-only for display.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WorkflowSourceFile {
@@ -167,8 +167,8 @@ pub struct WorkflowSourceFile {
 }
 
 /// `GET /tenants/{tenant_id}/workflows/{name}/source` response — the original
-/// source retained in the package's `.cloacina` archive, surfaced read-only
-/// (CLOACI-T-0750). The source is independent of build state, so it is
+/// source retained in the package's `.cloacina` archive, surfaced read-only.
+/// The source is independent of build state, so it is
 /// available even for packages that are still building or failed to build.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -197,7 +197,7 @@ pub struct WorkflowDetail {
     /// Executable workflow name (the identifier to execute by). Differs from
     /// `package_name` under the standard convention (package `demo-slow-rust`
     /// → workflow `demo_slow_workflow`). Falls back to `package_name` for
-    /// packages predating workflow-name persistence. (CLOACI-T-0671)
+    /// packages predating workflow-name persistence.
     pub workflow_name: String,
     pub version: String,
     pub description: Option<String>,
@@ -205,7 +205,7 @@ pub struct WorkflowDetail {
     pub tasks: Vec<String>,
     /// The task dependency graph (nodes + their upstream dependencies) for
     /// rendering the full workflow DAG. Empty for packages predating
-    /// task-graph persistence. (CLOACI-T-0663)
+    /// task-graph persistence.
     #[serde(default)]
     pub task_graph: Vec<WorkflowTaskNode>,
     /// RFC 3339 timestamp.
@@ -213,14 +213,14 @@ pub struct WorkflowDetail {
     pub build_status: String,
     pub build_error: Option<String>,
     /// Why the compiler could not write the metadata document of this built
-    /// package (CLOACINA-T-1074). Set for a package that was built before the
+    /// package. Set for a package that was built before the
     /// document existed and cannot be described from its stored build.
     /// Absent when the package is described, or has not been tried yet. A
     /// package whose describe fails during a build has `build_status`
     /// `failed` and the reason in `build_error`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub describe_error: Option<String>,
-    /// Why this built package is not loaded (CLOACINA-T-1075). A server that
+    /// Why this built package is not loaded. A server that
     /// loads packages from their metadata only does not load a package that
     /// has no metadata document: it waits for the tenant's compiler to
     /// describe it, or the compiler could not (`describe_error`). Absent when
@@ -229,29 +229,29 @@ pub struct WorkflowDetail {
     /// `failed` and the reason in `build_error`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_loaded_reason: Option<String>,
-    /// Whether this workflow is paused (CLOACI-T-0749). Paused workflows refuse
+    /// Whether this workflow is paused. Paused workflows refuse
     /// new executions until resumed.
     #[serde(default)]
     pub paused: bool,
-    /// CLOACI-I-0128: declared input params (named, JSON-Schema-typed slots) the
+    /// declared input params (named, JSON-Schema-typed slots) the
     /// workflow accepts at execute time. Empty when undeclared. Lets the UI
     /// render a typed execute form and the server validate context.
     #[serde(default)]
     pub declared_params: Vec<crate::InputSlot>,
-    /// Who uploaded the package (CLOACINA-T-1024): the login identity, or
+    /// Who uploaded the package: the login identity, or
     /// the name of the API key. Read from the audit record; `null` for a
     /// package uploaded before the audit record existed.
     #[serde(default)]
     pub uploaded_by: Option<String>,
-    /// As in [`WorkflowSummary::plugin_interface_version`] (CLOACINA-T-1085).
+    /// As in [`WorkflowSummary::plugin_interface_version`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_interface_version: Option<u32>,
-    /// As in [`WorkflowSummary::needs_new_build`] (CLOACINA-T-1085).
+    /// As in [`WorkflowSummary::needs_new_build`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_new_build: Option<NeedsNewBuild>,
     /// The workflow priority its code declares (`asked`, 5 when it declares
     /// none) and the one its runs get now (`given`): the asked one held to
-    /// the limit of the publisher at this time (CLOACINA-T-1123). Absent for
+    /// the limit of the publisher at this time. Absent for
     /// a package that is not built yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<crate::priority::PriorityGrant>,
@@ -261,8 +261,7 @@ pub struct WorkflowDetail {
     pub priority_notice: Option<String>,
 }
 
-/// `POST /tenants/{tenant_id}/workflows/{name}/pause` and `/resume` response
-/// (CLOACI-T-0749).
+/// `POST /tenants/{tenant_id}/workflows/{name}/pause` and `/resume` response.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WorkflowPauseResponse {
@@ -278,7 +277,7 @@ pub struct WorkflowPauseResponse {
 }
 
 /// One stored version of a package, in
-/// `GET /tenants/{tenant_id}/workflows/{name}/versions` (CLOACINA-T-1018).
+/// `GET /tenants/{tenant_id}/workflows/{name}/versions`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WorkflowVersionSummary {
@@ -292,8 +291,8 @@ pub struct WorkflowVersionSummary {
     /// `true` once another version replaced this one, or a newer upload
     /// replaced it before it was built.
     pub superseded: bool,
-    /// `pending`, `building`, `success`, `failed` or `skipped`. `skipped`
-    /// (CLOACINA-T-1173): a newer version superseded this one before it was
+    /// `pending`, `building`, `success`, `failed` or `skipped`. `skipped`:
+    /// a newer version superseded this one before it was
     /// built, or while it was building; it is final, the version is never
     /// made active, and `build_error` says why. A later release can add a
     /// value: a client shows a value it does not know as it is.
@@ -301,7 +300,7 @@ pub struct WorkflowVersionSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_error: Option<String>,
     /// Why the compiler could not write the metadata document of this built
-    /// version (CLOACINA-T-1074). Absent when the version is described, or
+    /// version. Absent when the version is described, or
     /// has not been tried yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub describe_error: Option<String>,
@@ -315,7 +314,7 @@ pub struct WorkflowVersionSummary {
 }
 
 /// `POST /tenants/{tenant_id}/workflows/{name}/versions/{version}/activate`
-/// response (CLOACINA-T-1018).
+/// response.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WorkflowVersionActivatedResponse {

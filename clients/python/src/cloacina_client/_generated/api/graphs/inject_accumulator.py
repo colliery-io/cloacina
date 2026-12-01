@@ -62,6 +62,11 @@ def _parse_response(
 
         return response_404
 
+    if response.status_code == 500:
+        response_500 = ErrorBody.from_dict(response.json())
+
+        return response_500
+
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -85,21 +90,15 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: InjectAccumulatorRequest,
 ) -> Response[ErrorBody | InjectAccumulatorResponse]:
-    """POST /v1/health/accumulators/{name}/inject — push a single typed event into
-    a running accumulator (CLOACI-T-0753).
+    """Push an event into an accumulator
 
-     Operator-facing REST analogue of the WS accumulator-push path. The typed JSON
-    `event` is serialized to the boundary wire encoding server-side (same framing
-    as the front-door accumulator socket), so operators never craft raw
-    `Vec<u8>`. Authorization reuses the accumulator endpoint policy — the same
-    gate the WS accumulator endpoint enforces. Successful injects are
-    audit-logged and marked `operator_injected` since they bypass the real event
-    source.
+     One typed JSON event; the server encodes it to the wire format of the accumulator. The policy of the
+    accumulator decides who may push.
 
     Args:
         name (str):
         body (InjectAccumulatorRequest): Request body for `POST
-            /v1/health/accumulators/{name}/inject` (CLOACI-T-0753)
+            /v1/health/accumulators/{name}/inject`
             — push a single typed event into a running accumulator, the operator-facing
             REST analogue of the WS accumulator-push path. The JSON `event` is serialized
             to the boundary wire encoding server-side, so operators never craft raw
@@ -131,21 +130,15 @@ def sync(
     client: AuthenticatedClient,
     body: InjectAccumulatorRequest,
 ) -> ErrorBody | InjectAccumulatorResponse | None:
-    """POST /v1/health/accumulators/{name}/inject — push a single typed event into
-    a running accumulator (CLOACI-T-0753).
+    """Push an event into an accumulator
 
-     Operator-facing REST analogue of the WS accumulator-push path. The typed JSON
-    `event` is serialized to the boundary wire encoding server-side (same framing
-    as the front-door accumulator socket), so operators never craft raw
-    `Vec<u8>`. Authorization reuses the accumulator endpoint policy — the same
-    gate the WS accumulator endpoint enforces. Successful injects are
-    audit-logged and marked `operator_injected` since they bypass the real event
-    source.
+     One typed JSON event; the server encodes it to the wire format of the accumulator. The policy of the
+    accumulator decides who may push.
 
     Args:
         name (str):
         body (InjectAccumulatorRequest): Request body for `POST
-            /v1/health/accumulators/{name}/inject` (CLOACI-T-0753)
+            /v1/health/accumulators/{name}/inject`
             — push a single typed event into a running accumulator, the operator-facing
             REST analogue of the WS accumulator-push path. The JSON `event` is serialized
             to the boundary wire encoding server-side, so operators never craft raw
@@ -172,21 +165,15 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: InjectAccumulatorRequest,
 ) -> Response[ErrorBody | InjectAccumulatorResponse]:
-    """POST /v1/health/accumulators/{name}/inject — push a single typed event into
-    a running accumulator (CLOACI-T-0753).
+    """Push an event into an accumulator
 
-     Operator-facing REST analogue of the WS accumulator-push path. The typed JSON
-    `event` is serialized to the boundary wire encoding server-side (same framing
-    as the front-door accumulator socket), so operators never craft raw
-    `Vec<u8>`. Authorization reuses the accumulator endpoint policy — the same
-    gate the WS accumulator endpoint enforces. Successful injects are
-    audit-logged and marked `operator_injected` since they bypass the real event
-    source.
+     One typed JSON event; the server encodes it to the wire format of the accumulator. The policy of the
+    accumulator decides who may push.
 
     Args:
         name (str):
         body (InjectAccumulatorRequest): Request body for `POST
-            /v1/health/accumulators/{name}/inject` (CLOACI-T-0753)
+            /v1/health/accumulators/{name}/inject`
             — push a single typed event into a running accumulator, the operator-facing
             REST analogue of the WS accumulator-push path. The JSON `event` is serialized
             to the boundary wire encoding server-side, so operators never craft raw
@@ -216,21 +203,15 @@ async def asyncio(
     client: AuthenticatedClient,
     body: InjectAccumulatorRequest,
 ) -> ErrorBody | InjectAccumulatorResponse | None:
-    """POST /v1/health/accumulators/{name}/inject — push a single typed event into
-    a running accumulator (CLOACI-T-0753).
+    """Push an event into an accumulator
 
-     Operator-facing REST analogue of the WS accumulator-push path. The typed JSON
-    `event` is serialized to the boundary wire encoding server-side (same framing
-    as the front-door accumulator socket), so operators never craft raw
-    `Vec<u8>`. Authorization reuses the accumulator endpoint policy — the same
-    gate the WS accumulator endpoint enforces. Successful injects are
-    audit-logged and marked `operator_injected` since they bypass the real event
-    source.
+     One typed JSON event; the server encodes it to the wire format of the accumulator. The policy of the
+    accumulator decides who may push.
 
     Args:
         name (str):
         body (InjectAccumulatorRequest): Request body for `POST
-            /v1/health/accumulators/{name}/inject` (CLOACI-T-0753)
+            /v1/health/accumulators/{name}/inject`
             — push a single typed event into a running accumulator, the operator-facing
             REST analogue of the WS accumulator-push path. The JSON `event` is serialized
             to the boundary wire encoding server-side, so operators never craft raw
