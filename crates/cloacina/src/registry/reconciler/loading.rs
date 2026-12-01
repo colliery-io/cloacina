@@ -5728,8 +5728,14 @@ mod tests {
                 }
                 std::fs::copy(fixture.join("src/lib.rs"), stage.join("src/lib.rs")).unwrap();
 
+                // The inner build gets its own target folder, so a
+                // `CARGO_TARGET_DIR` set for the outer build does not move the
+                // library away from where it is read.
+                let target_dir = stage.join("target");
                 let status = std::process::Command::new("cargo")
-                    .args(["build", "--lib"])
+                    .args(["build", "--lib", "--target-dir"])
+                    .arg(&target_dir)
+                    .env_remove("CARGO_TARGET_DIR")
                     .current_dir(&stage)
                     .status()
                     .expect("spawn cargo build for packaged-consumer-fixture");
@@ -5741,8 +5747,8 @@ mod tests {
                     "so"
                 };
                 std::fs::read(
-                    stage
-                        .join("target/debug")
+                    target_dir
+                        .join("debug")
                         .join(format!("libpackaged_consumer_fixture.{ext}")),
                 )
                 .expect("read built consumer cdylib")
