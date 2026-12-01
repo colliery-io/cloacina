@@ -49,7 +49,5 @@ registration: a trigger-less graph has no running task to stop.
 A graph that fails gives `GraphResult::Error`; the task fails with
 `computation_graph '<name>' invocation failed: ...`, `on_failure` runs, and the
 retry policy of the task applies. The host adapter of method 8 adds two
-messages: `Graph '<name>' returned !success without an error message` (the
-panic details are in the plugin's log), and
-`FFI invoke_triggerless_graph for '<name>' failed: ...`, an infrastructure fault
-fixed by a reload of the package.
+messages of its own; see
+[Troubleshooting](../../../reference/troubleshooting/#a-task-that-invokes-a-graph-fails).

@@ -5,11 +5,7 @@ sidebar:
   order: 21
 ---
 
-The `cloacina::security` module signs packages with Ed25519, manages keys, and verifies signatures. This page lists the API only. For the concepts (keys, trust, access control lists), refer to [Security Model](../../explanation/service/security-model/#signing-keys-and-the-trust-model). For the procedures, refer to [Package signing](../../how-to/service/security/package-signing/).
-
-```rust
-use cloacina::security::{DbKeyManager, KeyManager, DbPackageSigner, PackageSigner};
-```
+The `cloacina::security` module signs packages with Ed25519, manages keys, and verifies signatures. The [generated API reference](../api/rust/cloacina/security/) gives its traits (`KeyManager`, `PackageSigner`), their database implementations, the free verification functions, the types, `SecurityConfig` and the error enums. The signing primitives are in [`cloacina::crypto`](../api/rust/cloacina/crypto/signing/). This page gives the facts that an operator needs. For the concepts (keys, trust, access control lists), refer to [Security Model](../../explanation/service/security-model/#signing-keys-and-the-trust-model). For the procedures, refer to [Package signing](../../how-to/service/security/package-signing/).
 
 In this API, an `org_id` is the owner of keys and signatures. On a server, each tenant has its own `org_id`.
 
@@ -33,89 +29,18 @@ If the server has `--require-signatures`, it refuses an upload with no signature
 |---|---|
 | `tenant_org_id(tenant: &str) -> UniversalUuid` | The `org_id` of a tenant: the UUIDv5 of the tenant name under a fixed namespace. The same name gives the same ID in each process. The secrets of the tenant use the same ID. |
 
-## KeyManager
+## Key and signature rows
 
-`KeyManager` is the trait that manages signing keys, trusted keys, and trust grants. Its implementations (for example `DbKeyManager`) are `Send + Sync`. They do not cache results, thus a revocation has an immediate effect.
+`trusted_keys` holds one row for each key in an `org_id`
+(`UNIQUE(org_id, key_fingerprint)`), revoked or not. Thus you cannot trust a
+revoked key again in the same `org_id`. `KeyManager` implementations do not
+cache results, thus a revocation has an immediate effect.
 
-| Method | Signature | Description |
-|---|---|---|
-| `create_signing_key` | `(org_id, name: &str, master_key: &[u8]) -> SigningKeyInfo` | Make a new Ed25519 signing key pair. Store the private key, encrypted with `master_key`. `name` must be unique for the `org_id`. |
-| `get_signing_key_info` | `(org_id, key_id) -> SigningKeyInfo` | The metadata of a signing key, without the private key. The key must belong to `org_id`. For a key of a different `org_id`, the result is `KeyError::NotFound`. |
-| `get_signing_key` | `(org_id, key_id, master_key: &[u8]) -> (Vec<u8>, Vec<u8>)` | Decrypt the key and return the raw bytes `(public_key, private_key)` for signing. The key must belong to `org_id`. For a key of a different `org_id`, the result is `KeyError::NotFound`. |
-| `export_public_key` | `(org_id, key_id) -> PublicKeyExport` | Export a public key (fingerprint, PEM, raw bytes) to give to others. The key must belong to `org_id`. For a key of a different `org_id`, the result is `KeyError::NotFound`. |
-| `trust_public_key` | `(org_id, public_key: &[u8], name: Option<&str>) -> TrustedKeyInfo` | Trust a raw 32-byte Ed25519 public key for verification. |
-| `trust_public_key_pem` | `(org_id, pem: &str, name: Option<&str>) -> TrustedKeyInfo` | Trust a public key in PEM form. |
-| `revoke_signing_key` | `(org_id, key_id) -> ()` | Stop all future signatures with this key. The key must belong to `org_id`. For a key of a different `org_id`, the result is `KeyError::NotFound`. |
-| `revoke_trusted_key` | `(org_id, key_id) -> ()` | Stop all future verifications with this trusted key. `org_id` must trust the key directly. For a key of a different `org_id`, the result is `KeyError::NotFound`. |
-| `grant_trust` | `(parent_org, child_org) -> ()` | Let `parent_org` trust all the keys that `child_org` trusts. |
-| `revoke_trust` | `(parent_org, child_org) -> ()` | Remove a trust grant. |
-| `list_signing_keys` | `(org_id) -> Vec<SigningKeyInfo>` | All signing keys of `org_id`, with the revoked keys. |
-| `list_trusted_keys` | `(org_id) -> Vec<TrustedKeyInfo>` | The live keys that a verification for `org_id` accepts: its own keys and the keys that it gets through a trust grant. |
-| `find_trusted_key` | `(org_id, fingerprint: &str) -> Option<TrustedKeyInfo>` | The live key with this fingerprint that `org_id` trusts, directly or through a trust grant. |
-
-All methods are `async` and return `Result<_, KeyError>`.
-
-`DbKeyManager` has three more functions:
-
-| Function | Signature | Description |
-|---|---|---|
-| `list_org_trusted_keys` | `(org_id) -> Vec<TrustedKeyInfo>` | The keys that `org_id` trusts directly, with the revoked keys, oldest first. No key from a trust grant. `async`. |
-| `revoked_key_marker` | `(org_ids: &[UniversalUuid]) -> (usize, Option<UniversalTimestamp>)` | The number of revoked trusted keys of `org_ids`, and the latest `revoked_at`. A reconciler reads it on each pass to find a new revocation. `async`. |
-| `decode_public_key_pem` | `(pem: &str) -> Result<Vec<u8>, KeyError>` | The raw 32 bytes of an Ed25519 public key in PEM form. |
-
-`trusted_keys` holds one row for each key in an `org_id` (`UNIQUE(org_id, key_fingerprint)`), revoked or not. Thus you cannot trust a revoked key again in the same `org_id`.
-
-## PackageSigner
-
-`PackageSigner` is the trait that signs packages and manages signatures. `DbPackageSigner` is the implementation that uses the database.
-
-| Method | Signature | Description |
-|---|---|---|
-| `sign_package_with_db_key` | `(package_path, org_id, key_id, master_key: &[u8], store_signature: bool) -> PackageSignatureInfo` | Sign a package with a key from the database. If `store_signature` is true, store the signature for `org_id`. The key must belong to `org_id`. For a key of a different `org_id`, the result is `PackageSignError::KeyNotFound`. `async`. |
-| `sign_package_with_raw_key` | `(package_path, private_key: &[u8], public_key: &[u8]) -> PackageSignatureInfo` | Sign offline with raw key bytes. |
-| `sign_package_data` | `(package_data: &[u8], private_key: &[u8], public_key: &[u8]) -> PackageSignatureInfo` | Sign package bytes in memory. |
-| `store_signature` | `(&PackageSignatureInfo) -> UniversalUuid` | Store a signature with no `org_id`. A check that filters on the `org_id` (the load check of a runner) does not count such a row. `async`. |
-| `find_signature` | `(package_hash: &str) -> Option<PackageSignatureInfo>` | Find a stored signature by its package hash. `async`. |
-| `find_signatures` | `(package_hash: &str) -> Vec<PackageSignatureInfo>` | All stored signatures of a package hash. `async`. |
-| `verify_package` | `(package_path, org_id) -> PackageSignatureInfo` | Verify a package against a stored signature, with the trusted keys of `org_id`. `async`. |
-| `verify_package_with_detached_signature` | `(package_path, &DetachedSignature, public_key: &[u8]) -> ()` | Verify a package against a detached `.sig` file and a given public key. |
-
-The signing and verification methods return `Result<_, PackageSignError>`.
-
-`DbPackageSigner` also has two methods that are not on the trait:
-
-| Method | Signature | Description |
-|---|---|---|
-| `store_signature_for_org` | `(org_id, &PackageSignatureInfo) -> UniversalUuid` | Store a signature with the `org_id` whose trusted keys accepted its signer. This replaces a row for the same package hash and key. The upload route of the server uses it, in the schema of the tenant. `async`. |
-| `find_signatures_for_orgs` | `(package_hash: &str, org_ids: &[UniversalUuid]) -> Vec<(PackageSignatureInfo, UniversalUuid)>` | The signatures of a package hash that were stored for one of `org_ids`, each with its `org_id`. The result does not include a row with no `org_id`. `async`. |
-
-`package_signatures` holds one row for each package hash and key (`UNIQUE(package_hash, key_fingerprint)`), with a nullable `org_id`. On a server, the rows of each tenant are in the schema of that tenant.
-
-## Free functions
-
-| Function | Description |
-|---|---|
-| `verify_package(package_path, org_id, SignatureSource, &package_signer, &key_manager)` | Online verification. `SignatureSource::Auto` tries the `<package>.sig` file first, then the database. The result holds the `signer_fingerprint`. `async`. |
-| `verify_package_offline(package_path, signature_path, public_key: &[u8])` | Verify with only a detached signature file and a public key. It needs no database. |
-| `verify_package_bytes(package_data, org_id, SignatureSource, &package_signer, &key_manager)` | Verify package bytes in memory against the trusted keys of one `org_id`. `async`. |
-| `verify_package_bytes_for_orgs(package_data, org_ids: &[UniversalUuid], SignatureSource, &package_signer, &key_manager)` | Verify package bytes in memory. The function looks for the signer in each `org_id` of `org_ids`, in order. It returns the result and the `org_id` that trusted the key. An empty list trusts no key. With bytes there is no file path, thus `SignatureSource::Auto` reads only the database. `async`. |
-| `verify_detached_signature_for_orgs(package_data, &DetachedSignature, org_ids: &[UniversalUuid], &key_manager)` | Verify a signature that came with the bytes (the `signature` field of an upload). It reads no signature store. It looks for the signer in each `org_id` of `org_ids`, in order. It returns the result and the `org_id` that trusted the key. `async`. |
-| `verify_stored_signature_for_orgs(package_data, org_ids: &[UniversalUuid], &package_signer, &key_manager)` | The load check: verify the signature rows stored for one of `org_ids`. `package_signer` reads the rows, and `key_manager` reads the trusted keys. The two can use different databases. The package passes if one row passes. `async`. |
-| `verify_stored_signature_hash_for_orgs(package_hash: &str, org_ids: &[UniversalUuid], &package_signer, &key_manager)` | The same check for a package with a known hash. The reconciler uses it to check a loaded package again after a key revocation. It does not read the bytes again. `async`. |
-
-The `cloacina::crypto` module has these signing functions:
-
-| Function | Description |
-|---|---|
-| `generate_signing_keypair() -> GeneratedKeypair` | A new Ed25519 key pair: the private key, the public key, and the fingerprint. |
-| `compute_key_fingerprint(public_key: &[u8]) -> String` | The SHA-256 hex fingerprint of a public key. |
-| `sign_package(package_hash: &[u8], private_key: &[u8]) -> Vec<u8>` | The 64-byte Ed25519 signature of a package hash. |
-| `verify_signature(package_hash, signature, public_key) -> ()` | Verify an Ed25519 signature of a package hash. |
-| `decode_private_key_pem(pem: &str) -> Vec<u8>` | The 32-byte seed of an unencrypted Ed25519 private key in PKCS#8 PEM (`-----BEGIN PRIVATE KEY-----`). `openssl genpkey -algorithm ed25519` writes this format. |
-| `encode_private_key_pem(private_key: &[u8]) -> String` | The same PEM from a 32-byte seed. |
-| `public_key_of(private_key: &[u8]) -> Vec<u8>` | The 32-byte public key of a 32-byte seed. |
-
-The functions that can fail return `Result<_, SigningError>`.
+`package_signatures` holds one row for each package hash and key
+(`UNIQUE(package_hash, key_fingerprint)`), with a nullable `org_id`. The
+upload route stores each row with the `org_id` whose trusted keys accepted
+its signer. On a server, the rows of each tenant are in the schema of that
+tenant. The load check does not count a row with no `org_id`.
 
 ## The load check of a runner
 
@@ -135,37 +60,10 @@ The `org_id` values that count are `tenant_org_id(<the tenant of the runner>)`, 
 
 If a package does not pass, the reconciler does not load it. The load error and the `package.load.failure` audit event hold one of these codes: `missing_signature`, `untrusted_signer`, `revoked_signer`, `invalid_signature`. A tampered package or a malformed signature also gives `invalid_signature`. If the check cannot run (a database or key store error), the load fails with an internal error.
 
-## SecurityConfig
-
-`SecurityConfig` holds the signature settings of a server:
-
-| Field | Meaning |
-|---|---|
-| `require_signatures: bool` | Refuse a package without a valid signature. Default `false`. |
-| `key_encryption_key: Option<[u8; 32]>` | The master key that decrypts the signing keys in the database. Verification does not need it. |
-| `verification_org_id: Option<UniversalUuid>` | The verification org. A key in it is trusted for each tenant. |
-
-`SecurityConfig::require_signatures()` turns on the check. `SecurityConfig::development()` gives the default. `with_encryption_key(key)` sets `key_encryption_key`.
-
-## Types
-
-- **`SigningKeyInfo`**: `id`, `org_id`, `key_name`, `fingerprint` (SHA-256 hex of
-  the public key), `public_key` (32-byte Ed25519), `created_at`, `revoked_at`.
-  `is_active()` returns `revoked_at.is_none()`.
-- **`TrustedKeyInfo`**: `id`, `org_id`, `fingerprint`, `public_key`, optional
-  `key_name`, `trusted_at`, `revoked_at`. `is_active()` is the same as above.
-- **`PublicKeyExport`**: `fingerprint`, `public_key_pem` (Ed25519
-  SubjectPublicKeyInfo PEM), `public_key_raw` (32 bytes).
-- **`PackageSignatureInfo`**: `package_hash` (SHA-256 hex of the archive),
-  `key_fingerprint`, `signature` (64 bytes), `signed_at`.
-- **`VerificationResult`**: `package_hash`, `signer_fingerprint`, optional `signer_name`.
-- **`SignatureSource`**: `Database`, `DetachedFile { path }`, or `Auto` (the default).
-- **`DetachedSignature`**: the `.sig` file that you can serialize. It has
-  `from_signature_info`, `write_to_file`, `read_from_file`, `from_json`,
-  `to_json` and `signature_bytes`. `DetachedSignature::sign(package_data, private_key)`
-  signs bytes in memory with a 32-byte seed and needs no database.
-  `is_for(package_data)` tells if the signature is for these bytes.
-  `to_signature_info()` gives the row to store.
+`SecurityConfig` holds the same settings for a server. `require_signatures`
+is `false` by default. Each tenant trusts the keys of `verification_org_id`.
+`key_encryption_key` is the master key that decrypts the signing keys in the
+database; verification does not need it.
 
 ## Detached signature file format
 
@@ -196,26 +94,14 @@ Security operations emit structured `tracing` events for a security information 
 - `key.trust_acl.granted` / `key.trust_acl.revoked`
 - `verification.success` / `verification.failure`
 
-## Verification errors
-
-The verification functions return these `VerificationError` variants:
-
-| Error | Meaning |
-|-------|---------|
-| `TamperedPackage` | The package content does not agree with the hash in the signature. |
-| `UntrustedSigner` | No `org_id` in the lookup knows the key of the signature. |
-| `RevokedSigner` | An `org_id` in the lookup holds the key as revoked, and no `org_id` holds it as live. |
-| `InvalidSignature` | The cryptographic verification failed. |
-| `SignatureNotFound` | The package has no signature. |
-| `MalformedSignature` | The signature file is not correct, or its version or algorithm is unknown to this build. |
-| `FileReadError` | The package file cannot be read. |
-| `HashError` | The package hash cannot be computed. |
-| `DatabaseError` | A database call failed. |
-| `KeyManagerError` | A key manager call failed. |
+## Upload error codes
 
 The upload route of `cloacina-server` gives these codes: `package_tampered`, `untrusted_signer`, `signer_revoked` and `invalid_signature` (403), and `malformed_signature` (400). Each other verification error gives `signature_verification_error` (403). If the server requires signatures and an upload has no signature, the code is `signature_required` (403).
 
-Key management operations return `KeyError` (`NotFound`, `Revoked`, `DuplicateName`, `InvalidFormat`, `InvalidPem`, `Encryption`, `Decryption`, `TrustAlreadyExists`, `TrustNotFound`, `Database`). Signing operations return `PackageSignError` (`FileReadError`, `SigningFailed`, `KeyNotFound`, `KeyRevoked`, `Database`, `SignatureNotFound`, `VerificationFailed`, `InvalidSignatureFile`).
+`untrusted_signer`: no `org_id` of the lookup knows the key of the signer.
+`signer_revoked`: an `org_id` of the lookup holds the key as revoked, and no
+`org_id` holds it as live. `malformed_signature`: the signature file is not
+correct, or this build does not know its version or algorithm.
 
 ## See Also
 

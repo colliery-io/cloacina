@@ -51,37 +51,9 @@ let client = cloacina_client::ClientBuilder::from_cloacinactl_profile(None, Some
     .build()?;
 ```
 
-**List executions.** The Rust SDK has no iterator for all pages. Set `limit` and `offset` in the query.
+**List executions.** The Rust SDK has no iterator for all pages. Set `limit` and `offset` in the `ListExecutionsQuery` of `list_executions`.
 
-```rust
-use cloacina_client::types::ListExecutionsQuery;
-
-let page = client
-    .list_executions(
-        &ListExecutionsQuery { status: Some("Failed".into()), limit: Some(100), ..Default::default() },
-        None,
-    )
-    .await?;
-```
-
-**Read the audit record.** Use `list_tenant_audit` with a tenant admin key to read one tenant. Use `list_audit` with a platform admin key to read all tenants.
-
-```rust
-use cloacina_client::types::ListAuditQuery;
-
-let page = client
-    .list_tenant_audit(
-        &ListAuditQuery { action: Some("package.upload".into()), limit: Some(50), ..Default::default() },
-        None,
-    )
-    .await?;
-// page.next_cursor is the `cursor` of the next (older) page.
-let every_tenant = client
-    .list_audit(&ListAuditQuery { tenant: Some("acme".into()), ..Default::default() })
-    .await?;
-```
-
-The filters are `action`, `actor`, `since`, `until`, `limit` and `cursor`. Refer to [Read the Audit Record](../../../how-to/service/security/audit-record/).
+**Read the audit record.** Use `list_tenant_audit` with a tenant admin key (one tenant), or `list_audit` with a platform admin key (all tenants). Both take a `ListAuditQuery`, with the filters `action`, `actor`, `since`, `until`, `limit` and `cursor`. The `next_cursor` of a page is the `cursor` of the next (older) page. Refer to [Read the Audit Record](../../../how-to/service/security/audit-record/).
 
 **Handle errors by kind.** `ClientError` maps the HTTP status and the `{error, code}` envelope to a variant:
 
