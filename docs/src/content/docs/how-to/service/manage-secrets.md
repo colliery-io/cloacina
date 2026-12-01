@@ -110,18 +110,10 @@ you create it.
 
 ## REST equivalents
 
-The CLI calls these tenant endpoints. For the full details, see the
-[HTTP API Reference](../../../reference/http-api/). All of them need a tenant
-**admin** key. All of them return `503` when `CLOACINA_SECRET_KEK` is
-missing. The reads return metadata only.
-
-| Action | Method + path |
-|--------|---------------|
-| Create | `POST /v1/tenants/{tenant_id}/secrets` |
-| List | `GET /v1/tenants/{tenant_id}/secrets` |
-| Get metadata | `GET /v1/tenants/{tenant_id}/secrets/{name}` |
-| Rotate | `PUT /v1/tenants/{tenant_id}/secrets/{name}` |
-| Delete | `DELETE /v1/tenants/{tenant_id}/secrets/{name}` |
+The CLI calls `/v1/tenants/{tenant_id}/secrets` and
+`/v1/tenants/{tenant_id}/secrets/{name}` (`POST`, `GET`, `PUT`, `DELETE`).
+All need a tenant **admin** key, and return `503` when `CLOACINA_SECRET_KEK`
+is missing. See the [HTTP API Reference](../../../reference/http-api/).
 
 ## See also
 
