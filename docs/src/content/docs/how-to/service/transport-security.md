@@ -106,7 +106,9 @@ so they show a new value.
 
 With `fleet.actuator=kubernetes` and `fleet.networkPolicy.enabled` (the
 default), the server writes a NetworkPolicy in each tenant namespace. The
-server does not start if it cannot. It needs `CLOACINA_SERVER_NAMESPACE` and
+server does not start if it cannot.
+
+It needs `CLOACINA_SERVER_NAMESPACE` and
 `CLOACINA_SERVER_POD_SELECTOR`, which the chart sets. It also needs the permission to
 `create`, `patch` and `delete` `networkpolicies` in all namespaces (the
 ClusterRole of the chart). It checks the permission with a
