@@ -417,16 +417,16 @@ impl RegistryReconciler {
 
         // CLOACINA-T-1229: a host that runs no computation graphs refuses a
         // graph package here, before any code of the package runs.
-        if let Some(graph_name) = cloacina_manifest.metadata.graph_name.as_deref() {
-            if let Some(reason) = self.config.no_computation_graphs.as_deref() {
-                return Err(self
-                    .refuse_for_host(
-                        &metadata,
-                        &format!("declares the computation graph '{graph_name}'"),
-                        reason,
-                    )
-                    .await);
-            }
+        if let Some(graph_name) = cloacina_manifest.metadata.graph_name.as_deref()
+            && let Some(reason) = self.config.no_computation_graphs.as_deref()
+        {
+            return Err(self
+                .refuse_for_host(
+                    &metadata,
+                    &format!("declares the computation graph '{graph_name}'"),
+                    reason,
+                )
+                .await);
         }
         // CLOACINA-T-1230: a host that runs no packages of this language.
         let language_refusal = match cloacina_manifest.metadata.language.as_str() {
