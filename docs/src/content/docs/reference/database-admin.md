@@ -474,6 +474,6 @@ runner = cloaca.DefaultRunner.with_schema(
 
 - [Python Database Admin API](../python-api/database-admin/)
 - [Multi-Tenancy Architecture](../../explanation/service/multi-tenancy/)
-- [Multi-Tenant Setup Guide](../../how-to/service/multi-tenant-setup/)
+- [Multi-Tenant Setup Guide](../../how-to/embed/multi-tenant-setup/)
 - [Python Multi-Tenancy Tutorial](../../tutorials/embed/06-multi-tenancy/)
 - [Per-Tenant Credentials Example](https://github.com/colliery-io/cloacina/tree/main/examples/features/workflows/per-tenant-credentials)

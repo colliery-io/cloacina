@@ -6,22 +6,13 @@ sidebar:
 ---
 
 Cloacina is one engine that runs in three hosts: an application that embeds the
-library, the local daemon, and the multi-tenant server. This page explains the
-parts of the engine, how an execution moves through them, and why the crates are
-split as they are.
+library, the local daemon, and the multi-tenant server.
 
 ## Three hosts, one engine
 
 **Embedded library.** You link the `cloacina` crate (or the `cloaca` Python
-module) into your application and drive it through the runner
-(`DefaultRunner`). There is no separate process. Your application owns the
-runner and calls `shutdown()` when it is done. The database URL picks the
-backend: SQLite for one process, PostgreSQL for shared state and tenants.
-
-```rust
-let runner = DefaultRunner::new("sqlite://./app.db").await?;
-let result = runner.execute("etl", Context::new()).await?;
-```
+module) into your application and drive it through the
+[runner](../../primitives/workflows/runner/). There is no separate process.
 
 **Daemon (`cloacinactl daemon`).** A local process that watches directories for
 `.cloacina` packages, loads them, and runs their cron schedules and triggers. It
@@ -72,10 +63,9 @@ graph TB
   transaction. Its loop then finds tasks whose dependencies are done, evaluates
   their [trigger rules](../trigger-rules/), marks them `Ready` or `Skipped`, and
   sends a `TaskReadyEvent` for each ready task.
-- **DefaultDispatcher** hands each event to the one configured executor. See
+- **DefaultDispatcher** hands each event to the one configured executor, by
+  default **ThreadTaskExecutor**, which runs tasks in this process. See
   [Task execution](../dispatcher-architecture/).
-- **ThreadTaskExecutor** runs tasks in this process, with a semaphore for
-  concurrency, a time limit per task, retries and context persistence.
 - **Scheduler** (cron and triggers) fires workflows from cron schedules and
   trigger polls. See [Cron scheduling](../cron-scheduling/).
 - **RegistryReconciler** loads and unloads packages so the runtime matches the
@@ -130,61 +120,16 @@ task, and the sweeper frees the claim of a runner that died.
 
 ## Background services
 
-`DefaultRunner` starts these as Tokio tasks. Each one stops on the shared
-shutdown signal, and `shutdown()` waits for them before it closes the pool.
-
-| Service | Runs when | Default |
-|---|---|---|
-| Task scheduler loop | always | on |
-| Cron and trigger scheduler | `enable_cron_scheduling` or `enable_trigger_scheduling` | on |
-| Cron recovery | cron scheduling and `cron_enable_recovery` | on |
-| Registry reconciler | `enable_registry_reconciler` | on |
-| Stale claim sweeper | `enable_claiming` | on |
-
-The options are on `DefaultRunnerConfig`; see the
+`DefaultRunner` starts the scheduler loop, the cron and trigger scheduler, cron
+recovery, the reconciler and the stale-claim sweeper as Tokio tasks. Each stops
+on the shared shutdown signal, and `shutdown()` waits for them before it closes
+the pool. The switches are on `DefaultRunnerConfig`; see the
 [configuration reference](../../../reference/configuration/).
 
 ## Crate structure
 
-The workspace has fifteen crates.
-
-| Crate | Holds |
-|---|---|
-| `cloacina` | The engine: runner, schedulers, executor, dispatcher, DAL, registry, reconciler, packaging, security, the computation-graph runtime |
-| `cloacina-workflow` | The author types: `Task`, `Trigger`, `Context`, `TaskNamespace`, retry policies, the cron evaluator |
-| `cloacina-macros` | The procedural macros: `#[task]`, `#[workflow]`, `#[trigger]`, `#[reactor]`, `#[computation_graph]`, the accumulator macros, the constructor macros |
-| `cloacina-computation-graph` | The graph types: `InputCache`, `GraphResult`, the graph and reactor traits, the bincode helpers |
-| `cloacina-workflow-plugin` | The FFI interface of a package (`CloacinaPlugin`), the `package!()` shell, the manifest types, the inventory entry types |
-| `cloacina-python` | The PyO3 bindings behind the `cloaca` module |
-| `cloacina-api-types` | Wire types shared by the HTTP and WebSocket APIs |
-| `cloacina-client` | The Rust client for the HTTP API |
-| `cloacina-constructor-contract` | The constructor and provider contract types; builds for host targets and `wasm32-wasip2` |
-| `cloacina-testing` | `TestRunner`, assertions and boundary emitters for tests without a database |
-| `cloacina-build` | A `build.rs` helper for binaries that link PyO3 (the libpython rpath) |
-| `cloacinactl` | The operator CLI |
-| `cloacina-server` | The server |
-| `cloacina-agent` | The agent |
-| `cloacina-compiler` | The compiler, which builds uploaded package source into artifacts |
-
-```mermaid
-graph LR
-    CM[cloacina-macros] -.generated code uses.-> CW[cloacina-workflow]
-    CM -.-> CWP[cloacina-workflow-plugin]
-    CW --> C[cloacina]
-    CCG[cloacina-computation-graph] --> C
-    CWP --> C
-    C --> CPY[cloacina-python]
-    C --> CS[cloacina-server]
-    C --> CAG[cloacina-agent]
-    C --> CC[cloacina-compiler]
-    C --> CTL[cloacinactl]
-    CAT[cloacina-api-types] --> CCL[cloacina-client]
-    CCL --> CTL
-    CAT --> CS
-    CW --> CT[cloacina-testing]
-```
-
-Two splits matter:
+The crates are listed in
+[Repository structure](../../../reference/repository-structure/). Two splits matter:
 
 - **`cloacina-workflow` breaks a cycle.** Code that the macros generate needs
   the `Task` trait and `Context`, and `cloacina` depends on the macros. With the
@@ -198,8 +143,4 @@ Two splits matter:
 
 ## See also
 
-- [Task execution](../dispatcher-architecture/): the dispatcher, the executor
-  and the task states.
-- [Context](../context-management/): how data moves between tasks.
-- [Packages and the FFI boundary](../packaging/): how packaged code is loaded.
-- [Computation graph architecture](../architecture/): the other execution model.
+- [Task execution](../dispatcher-architecture/) · [Context](../context-management/) · [Packages and the FFI boundary](../packaging/) · [Computation graph architecture](../architecture/)

@@ -7,7 +7,15 @@ promise. Nothing here talks to a server.
 The self-driving workflow runs on an agent and cannot import this module. The
 few values it shares with the checker (the cycle, the package names, the key
 of its action list) are also in its own source, and a unit test compares the
-two copies.
+two copies. What it does on each run is in the docstring of
+`examples/fixtures/standing-driver-py/workflow/standing_driver/tasks.py`.
+
+The server runs `SERVER_REPLICAS` replicas, so the result of a task can reach
+a replica that did not dispatch it. The server counts each such result in
+`cloacina_fleet_results_stored_for_replica_total`, by tenant; the checker
+adds the values of each ready replica (`sources.ReplicaMetrics`). The checker
+calculates the fire times of each schedule from its cron expression here
+(`cron.py`), not from the next fire time of the server.
 """
 
 from __future__ import annotations

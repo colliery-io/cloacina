@@ -354,5 +354,5 @@ If you remove a name or a label from this page after a release, add a
 ## Related
 
 - [Compiler and Server Deployment Runbook](../../how-to/service/compiler-deployment-runbook/): deploy and operate the binaries that give these metrics.
-- [Performance Tuning](../../how-to/service/performance-tuning/): use these metrics to tune the system.
-- [Observe Execution State](../../how-to/embed/observe-execution-state/): the metrics that matter to a workflow author.
+- [Performance Tuning](../../how-to/embed/running-embedded-in-production/): use these metrics to tune the system.
+- [Observe Execution State](../../how-to/service/observe-execution-state/): the metrics that matter to a workflow author.

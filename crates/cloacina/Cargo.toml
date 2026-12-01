@@ -53,6 +53,9 @@ constructors-wasm = [
     "fidius-host/streaming",
     "constructor-packaging",
 ]
+# The flag reference of a clap command, as JSON (`flag_reference`): the hidden
+# `emit-flags` command of the four binaries. Off by default.
+flag-reference = ["dep:clap"]
 
 [dependencies]
 # Workspace dependencies
@@ -85,6 +88,7 @@ fidius-core = { workspace = true }
 # the shared constructor contract). Default builds pull neither.
 fidius-macro = { workspace = true, optional = true }
 cloacina-constructor-contract = { workspace = true, optional = true }
+clap = { workspace = true, optional = true }
 libloading = { version = "0.9" }
 parking_lot = { version = "0.12" }
 petgraph = { version = "0.8" }

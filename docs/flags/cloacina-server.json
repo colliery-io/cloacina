@@ -1,0 +1,866 @@
+{
+  "binary": "cloacina-server",
+  "commands": [
+    {
+      "about": "HTTP API server for Cloacina task orchestration engine.",
+      "args": [
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "Enable verbose logging",
+          "hidden": false,
+          "id": "verbose",
+          "long": "verbose",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "v",
+          "takes_value": false,
+          "value_delimiter": null,
+          "value_names": [
+            "VERBOSE"
+          ]
+        },
+        {
+          "default": "~/.cloacina",
+          "env": "CLOACINA_HOME",
+          "global": false,
+          "help": "Cloacina home directory. The images set it with `CLOACINA_HOME`; the flag wins over the variable",
+          "hidden": false,
+          "id": "home",
+          "long": "home",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "HOME"
+          ]
+        },
+        {
+          "default": "127.0.0.1:8080",
+          "env": null,
+          "global": false,
+          "help": "Address to bind the HTTP server to",
+          "hidden": false,
+          "id": "bind",
+          "long": "bind",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "BIND"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_METRICS_BIND",
+          "global": false,
+          "help": "Address of a separate listener for `/metrics` (for example `0.0.0.0:9090`). When set, `/metrics` is served only there and the main listener answers 404 for it. When not set, `/metrics` stays on `--bind` with no authentication",
+          "hidden": false,
+          "id": "metrics_bind",
+          "long": "metrics-bind",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "METRICS_BIND"
+          ]
+        },
+        {
+          "default": null,
+          "env": "DATABASE_URL",
+          "global": false,
+          "help": "Database URL (overrides DATABASE_URL env var). Required to run the server; not needed for `emit-openapi`",
+          "hidden": false,
+          "id": "database_url",
+          "long": "database-url",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "DATABASE_URL"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_BOOTSTRAP_KEY",
+          "global": false,
+          "help": "Bootstrap API key (used instead of auto-generating on first startup)",
+          "hidden": false,
+          "id": "bootstrap_key",
+          "long": "bootstrap-key",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "BOOTSTRAP_KEY"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_REQUIRE_SIGNATURES",
+          "global": false,
+          "help": "Require package signatures for workflow uploads. The signer must be a trusted key of the tenant, or of `--verification-org-id` if one is set",
+          "hidden": false,
+          "id": "require_signatures",
+          "long": "require-signatures",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_delimiter": null,
+          "value_names": [
+            "REQUIRE_SIGNATURES"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_VERIFICATION_ORG_ID",
+          "global": false,
+          "help": "Server-wide trusted organization id (UUID). With `--require-signatures`, an upload is checked against the trusted keys of its tenant first, then against the keys of this organization: a key in it is trusted for every tenant. Optional: with none, each tenant trusts only its own keys",
+          "hidden": false,
+          "id": "verification_org_id",
+          "long": "verification-org-id",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "VERIFICATION_ORG_ID"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "Interval (seconds) between reconciler passes that sync the in-runner workflow registry with the DB. Default matches the cloacina runtime default; override upward for quiet prod, downward for fast e2e",
+          "hidden": false,
+          "id": "reconcile_interval_s",
+          "long": "reconcile-interval-s",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "RECONCILE_INTERVAL_S"
+          ]
+        },
+        {
+          "default": "256",
+          "env": "CLOACINA_TENANT_RUNNER_CACHE_SIZE",
+          "global": false,
+          "help": "Warning limit on per-tenant `DefaultRunner` instances. Every tenant has a runner from server start until the tenant is deleted; none is stopped at this limit. Above it the server logs a warning. Default 256",
+          "hidden": false,
+          "id": "tenant_runner_cache_size",
+          "long": "tenant-runner-cache-size",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TENANT_RUNNER_CACHE_SIZE"
+          ]
+        },
+        {
+          "default": "30",
+          "env": "CLOACINA_TENANT_DELETION_DRAIN_TIMEOUT_S",
+          "global": false,
+          "help": "Max seconds to wait for in-flight workflows to drain during tenant teardown. Past this, the runner is hard-evicted — any task that ignored cooperative cancellation will error on its next DB write once the schema is dropped in step 4. Default 30s",
+          "hidden": false,
+          "id": "tenant_deletion_drain_timeout_s",
+          "long": "tenant-deletion-drain-timeout-s",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TENANT_DELETION_DRAIN_TIMEOUT_S"
+          ]
+        },
+        {
+          "default": "14",
+          "env": null,
+          "global": false,
+          "help": "Number of daily-rotated log files to retain on disk. `0` disables pruning entirely (unbounded — explicit opt-out). Default 14 days",
+          "hidden": false,
+          "id": "log_retention_days",
+          "long": "log-retention-days",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "LOG_RETENTION_DAYS"
+          ]
+        },
+        {
+          "default": "text",
+          "env": "CLOACINA_LOG_FORMAT",
+          "global": false,
+          "help": "Format of the server's log lines on stderr: `text`, or `json` (one JSON object per line, for a log stack). The log file under `--home` is JSON in both. In `json`, a line written while a task runs in the server has the task's ids under `span`",
+          "hidden": false,
+          "id": "log_format",
+          "long": "log-format",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "LOG_FORMAT"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_TASK_LOG_URL_TEMPLATE",
+          "global": false,
+          "help": "Template of the URL of a task's logs in your log stack. The placeholders `{tenant}`, `{execution_id}`, `{task}` and `{attempt}` are filled in for each task, URL-encoded. The task API then gives `log_url`, and the UI shows a link. Not set = no link",
+          "hidden": false,
+          "id": "task_log_url_template",
+          "long": "task-log-url-template",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TASK_LOG_URL_TEMPLATE"
+          ]
+        },
+        {
+          "default": "0",
+          "env": "CLOACINA_RUN_HISTORY_RETENTION_DAYS",
+          "global": false,
+          "help": "Days to keep a finished workflow run (status Completed, Failed or Cancelled) in the database, counted from when it finished. A background job then deletes the run with its task executions, task metadata, contexts, execution events, recovery events and schedule executions. Runs that are not finished are never deleted. `0` (the default) keeps run history for ever: an operator must set a period to turn the deletes on. Not related to `--log-retention-days`, which is about log files",
+          "hidden": false,
+          "id": "run_history_retention_days",
+          "long": "run-history-retention-days",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "RUN_HISTORY_RETENTION_DAYS"
+          ]
+        },
+        {
+          "default": "0",
+          "env": "CLOACINA_OUTBOX_ACKED_RETENTION_S",
+          "global": false,
+          "help": "Seconds to keep a `delivery_outbox` row after it was acked. A background job then deletes the row. `0` (the default) keeps acked rows for ever: an operator must set a period to turn the deletes on, and until then `delivery_outbox` grows with each delivered message",
+          "hidden": false,
+          "id": "outbox_acked_retention_s",
+          "long": "outbox-acked-retention-s",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "OUTBOX_ACKED_RETENTION_S"
+          ]
+        },
+        {
+          "default": "262144",
+          "env": "CLOACINA_TASK_OUTPUT_MAX_BYTES",
+          "global": false,
+          "help": "Bytes of the end of each fleet task attempt's output (stdout and stderr, as one stream) that the agent keeps and the server stores with the result. Longer output is cut at its start and stored with a \"cut\" flag and its total size. `0` keeps no output. Default 262144 (256 KiB)",
+          "hidden": false,
+          "id": "task_output_max_bytes",
+          "long": "task-output-max-bytes",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TASK_OUTPUT_MAX_BYTES"
+          ]
+        },
+        {
+          "default": "30",
+          "env": "CLOACINA_TASK_OUTPUT_RETENTION_DAYS",
+          "global": false,
+          "help": "Days to keep the stored output of a task attempt, counted from when it was stored. A background job then deletes it, whether `--run-history-retention-days` is set or not. `0` keeps it for ever. Default 30",
+          "hidden": false,
+          "id": "task_output_retention_days",
+          "long": "task-output-retention-days",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TASK_OUTPUT_RETENTION_DAYS"
+          ]
+        },
+        {
+          "default": "300",
+          "env": "CLOACINA_RETENTION_INTERVAL_S",
+          "global": false,
+          "help": "Seconds between passes of the retention job. Default 300",
+          "hidden": false,
+          "id": "retention_interval_s",
+          "long": "retention-interval-s",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "RETENTION_INTERVAL_S"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_DEFAULT_EXECUTOR",
+          "global": false,
+          "help": "Executor every task is dispatched to. Not set: `fleet` (the execution-agent fleet), or `default` (the in-process thread executor) with `--single-trust`. `default` needs `--single-trust`: the server does not start with it otherwise. The key must match a registered executor or the server fails fast at startup. `cloacinactl server start` forwards `[server].default_executor` of `config.toml` when it is set",
+          "hidden": false,
+          "id": "default_executor",
+          "long": "default-executor",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "DEFAULT_EXECUTOR"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_SINGLE_TRUST",
+          "global": false,
+          "help": "Single trust: every tenant of this server is trusted as much as the server itself. Turns on the two things that run tenant code in the server process: packages are loaded in process (their libraries opened, their Python modules imported), and `--default-executor default` is allowed. Off by default: the server loads each package from the metadata document its compiler stored and sends every task to the agent fleet. The server logs a warning at start when it is on",
+          "hidden": false,
+          "id": "single_trust",
+          "long": "single-trust",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_delimiter": null,
+          "value_names": [
+            "SINGLE_TRUST"
+          ]
+        },
+        {
+          "default": "15",
+          "env": "CLOACINA_AGENT_HEARTBEAT_INTERVAL_S",
+          "global": false,
+          "help": "Heartbeat interval (seconds) the server advertises to fleet agents and uses as its liveness sweep cadence. Lower = faster dead-agent detection + in-flight reclaim, at the cost of more heartbeat traffic. Default 15",
+          "hidden": false,
+          "id": "agent_heartbeat_interval_s",
+          "long": "agent-heartbeat-interval-s",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "AGENT_HEARTBEAT_INTERVAL_S"
+          ]
+        },
+        {
+          "default": "3",
+          "env": "CLOACINA_AGENT_LIVENESS_MISSES",
+          "global": false,
+          "help": "Consecutive missed heartbeats before the server marks a fleet agent dead and reclaims its in-flight work. Effective dead-after = interval × misses (default 15s × 3 = 45s). Lower = more aggressive failover, higher chance of evicting a briefly-slow agent. Default 3",
+          "hidden": false,
+          "id": "agent_liveness_misses",
+          "long": "agent-liveness-misses",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "AGENT_LIVENESS_MISSES"
+          ]
+        },
+        {
+          "default": "300",
+          "env": "CLOACINA_FLEET_TASK_TIMEOUT_S",
+          "global": false,
+          "help": "Time limit (seconds) of a fleet task that sets none of its own. The agent stops waiting for the task after this long and the attempt fails as a timeout. A task sets its own limit with `#[task(timeout_seconds = N)]` or `@task(timeout_seconds=N)`. Default 300",
+          "hidden": false,
+          "id": "fleet_task_timeout_s",
+          "long": "fleet-task-timeout-s",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "FLEET_TASK_TIMEOUT_S"
+          ]
+        },
+        {
+          "default": "86400",
+          "env": "CLOACINA_FLEET_TASK_TIMEOUT_MAX_S",
+          "global": false,
+          "help": "Longest time limit (seconds) a fleet task can get. A task that asks for more gets this value, with a warning in the log. Must not be below `--fleet-task-timeout-s`. Default 86400 (24 hours)",
+          "hidden": false,
+          "id": "fleet_task_timeout_max_s",
+          "long": "fleet-task-timeout-max-s",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "FLEET_TASK_TIMEOUT_MAX_S"
+          ]
+        },
+        {
+          "default": "inline",
+          "env": "CLOACINA_FLEET_GRAPH_FIRINGS",
+          "global": false,
+          "help": "Where an execution agent runs a computation-graph firing: `inline` (in the agent process: no worker start per firing, and no memory limit, kill or cancel) or `worker` (a worker process with the limits, time limit and cancel of a task). Default `inline`",
+          "hidden": false,
+          "id": "fleet_graph_firings",
+          "long": "fleet-graph-firings",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [
+            "inline",
+            "worker"
+          ],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "FLEET_GRAPH_FIRINGS"
+          ]
+        },
+        {
+          "default": "300",
+          "env": "CLOACINA_FLEET_ARTIFACT_FETCH_WAIT_S",
+          "global": false,
+          "help": "How long (seconds) a fleet task waits, per attempt, while agents cannot fetch its package artifact. The time counts from the first refused fetch of the attempt; the task is dispatched again after a delay (2 s, growing to 30 s) and uses no retry attempt. After the limit the attempt fails with an error that names the artifact fetch. 0: the first failed fetch fails the attempt. Default 300",
+          "hidden": false,
+          "id": "fleet_artifact_fetch_wait_s",
+          "long": "fleet-artifact-fetch-wait-s",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "FLEET_ARTIFACT_FETCH_WAIT_S"
+          ]
+        },
+        {
+          "default": "30",
+          "env": "CLOACINA_FLEET_POLL_TIMEOUT_S",
+          "global": false,
+          "help": "Time limit (seconds) of one poll of a poll trigger on an agent. The agent stops the poll after this long; the server waits this plus 10 s for the answer, then records the poll as missed and fires nothing. Default 30",
+          "hidden": false,
+          "id": "fleet_poll_timeout_s",
+          "long": "fleet-poll-timeout-s",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "FLEET_POLL_TIMEOUT_S"
+          ]
+        },
+        {
+          "default": "120",
+          "env": "CLOACINA_PRIORITY_AGING_INTERVAL_SECONDS",
+          "global": false,
+          "help": "The ageing interval of waiting work, in whole seconds. For each interval a task has waited, its priority in the order of waiting work improves by one, never past 0. `0` switches ageing off. Default 120",
+          "hidden": false,
+          "id": "priority_aging_interval_s",
+          "long": "priority-aging-interval-s",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "PRIORITY_AGING_INTERVAL_S"
+          ]
+        },
+        {
+          "default": "1048576",
+          "env": "CLOACINA_CONTEXT_WARN_BYTES",
+          "global": false,
+          "help": "Size in bytes above which the context a task returns, or the context built for a task, is logged as a warning and counted in `cloacina_context_size_warnings_total`. 0 turns the warning off. Default 1048576 (1 MiB)",
+          "hidden": false,
+          "id": "context_warn_bytes",
+          "long": "context-warn-bytes",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "CONTEXT_WARN_BYTES"
+          ]
+        },
+        {
+          "default": "16777216",
+          "env": "CLOACINA_CONTEXT_MAX_BYTES",
+          "global": false,
+          "help": "Largest size in bytes of a task context. A task whose result context or input context is larger fails with the size, the limit and the largest keys in the error, and is not retried. One setting for the whole server. 0 turns the limit off. Default 16777216 (16 MiB)",
+          "hidden": false,
+          "id": "context_max_bytes",
+          "long": "context-max-bytes",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "CONTEXT_MAX_BYTES"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_CORS_ALLOWED_ORIGINS",
+          "global": false,
+          "help": "CORS allowed origins, comma-separated (e.g. `https://ops.example.com,https://ui.example.com`, or `*` for any). CORS is DISABLED unless this is set — browser consumers require an explicit opt-in",
+          "hidden": false,
+          "id": "cors_allowed_origins",
+          "long": "cors-allowed-origins",
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": ",",
+          "value_names": [
+            "CORS_ALLOWED_ORIGINS"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_CORS_ALLOWED_METHODS",
+          "global": false,
+          "help": "CORS allowed methods, comma-separated. Defaults to GET,POST,DELETE,OPTIONS when CORS is enabled",
+          "hidden": false,
+          "id": "cors_allowed_methods",
+          "long": "cors-allowed-methods",
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": ",",
+          "value_names": [
+            "CORS_ALLOWED_METHODS"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_CORS_ALLOWED_HEADERS",
+          "global": false,
+          "help": "CORS allowed request headers, comma-separated. Defaults to authorization,content-type when CORS is enabled",
+          "hidden": false,
+          "id": "cors_allowed_headers",
+          "long": "cors-allowed-headers",
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": ",",
+          "value_names": [
+            "CORS_ALLOWED_HEADERS"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_ALERT_WEBHOOK_URL",
+          "global": false,
+          "help": "Alert webhook: a URL that gets a JSON POST when a run ends. Not set = off. The URL can hold a token, so it is never logged. To sign each request, set `CLOACINA_ALERT_WEBHOOK_SECRET` (environment only): the header `X-Cloacina-Signature` then holds `t=<unix seconds>,v1=<hex HMAC-SHA256 of \"<t>.<body>\">`",
+          "hidden": false,
+          "id": "alert_webhook_url",
+          "long": "alert-webhook-url",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "ALERT_WEBHOOK_URL"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_ALERT_WEBHOOK_EVENTS",
+          "global": false,
+          "help": "Which run outcomes send an alert, comma-separated: `failed`, `completed`, `cancelled`, or `all`. Default `failed`",
+          "hidden": false,
+          "id": "alert_webhook_events",
+          "long": "alert-webhook-events",
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": ",",
+          "value_names": [
+            "ALERT_WEBHOOK_EVENTS"
+          ]
+        },
+        {
+          "default": "10",
+          "env": "CLOACINA_ALERT_WEBHOOK_TIMEOUT_S",
+          "global": false,
+          "help": "Seconds allowed for one alert webhook request. Default 10",
+          "hidden": false,
+          "id": "alert_webhook_timeout_s",
+          "long": "alert-webhook-timeout-s",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "ALERT_WEBHOOK_TIMEOUT_S"
+          ]
+        },
+        {
+          "default": "8",
+          "env": "CLOACINA_ALERT_WEBHOOK_MAX_ATTEMPTS",
+          "global": false,
+          "help": "The most sends of one alert before it is dropped. The wait between sends doubles from 30 seconds to 15 minutes. Default 8",
+          "hidden": false,
+          "id": "alert_webhook_max_attempts",
+          "long": "alert-webhook-max-attempts",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "ALERT_WEBHOOK_MAX_ATTEMPTS"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_PUBLIC_BASE_URL",
+          "global": false,
+          "help": "The public URL of this server (for example `https://cloacina.example.com`). Used for the absolute links in an alert. Not set = the alert holds paths only",
+          "hidden": false,
+          "id": "public_base_url",
+          "long": "public-base-url",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "PUBLIC_BASE_URL"
+          ]
+        },
+        {
+          "default": "60",
+          "env": "CLOACINA_DATABASE_WAIT_TIMEOUT_S",
+          "global": false,
+          "help": "Seconds to wait at start for the database to accept a connection. The server tries again with a growing delay (0.5 s, doubling, at most 5 s) and logs each wait. After this time it exits with an error. `0` means one try and no wait. The migrations run after the first connection",
+          "hidden": false,
+          "id": "database_wait_timeout_s",
+          "long": "database-wait-timeout-s",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "DATABASE_WAIT_TIMEOUT_S"
+          ]
+        },
+        {
+          "default": "104857600",
+          "env": "CLOACINA_MAX_PACKAGE_BYTES",
+          "global": false,
+          "help": "The largest package archive, in bytes, that an upload accepts. A larger upload is refused with status 413 and an error that names the size and this limit. Default: 104857600 (100 MiB). A Python package carries its vendored dependencies, one folder per platform",
+          "hidden": false,
+          "id": "max_package_bytes",
+          "long": "max-package-bytes",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "MAX_PACKAGE_BYTES"
+          ]
+        },
+        {
+          "default": "524288000",
+          "env": "CLOACINA_MAX_UNPACKED_BYTES",
+          "global": false,
+          "help": "The largest size, in bytes, that a package archive may unpack to. The server refuses an upload that unpacks to more, and so does its package loader. Default: 524288000 (500 MiB). The limits of 10,000 entries and of 10 times the archive size stay",
+          "hidden": false,
+          "id": "max_unpacked_bytes",
+          "long": "max-unpacked-bytes",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "MAX_UNPACKED_BYTES"
+          ]
+        },
+        {
+          "default": "30",
+          "env": "CLOACINA_AGENT_KEY_LIFETIME_DAYS",
+          "global": false,
+          "help": "Days an agent key that the Kubernetes actuator mints stays valid. After it the key is refused with 401 `key_expired`. Default 30. Docker actuator keys do not expire",
+          "hidden": false,
+          "id": "agent_key_lifetime_days",
+          "long": "agent-key-lifetime-days",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "AGENT_KEY_LIFETIME_DAYS"
+          ]
+        },
+        {
+          "default": "10",
+          "env": "CLOACINA_AGENT_KEY_ROTATE_DAYS",
+          "global": false,
+          "help": "Days left on an agent key at which the Kubernetes actuator replaces it: a new key in the Secret, and the pods roll onto it. The old key is revoked when every pool's rollout is complete. Must be at least 1 and less than `--agent-key-lifetime-days`. Default 10",
+          "hidden": false,
+          "id": "agent_key_rotate_days",
+          "long": "agent-key-rotate-days",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "AGENT_KEY_ROTATE_DAYS"
+          ]
+        }
+      ],
+      "hidden": false,
+      "name": "cloacina-server",
+      "path": "cloacina-server"
+    },
+    {
+      "about": "Print the OpenAPI 3.1 document for the REST API to stdout and exit. No database or network access. The committed copy lives at `docs/public/openapi.json`; `angreal docs spec-check` diffs the two",
+      "args": [],
+      "hidden": false,
+      "name": "emit-openapi",
+      "path": "cloacina-server emit-openapi"
+    },
+    {
+      "about": "Print the flag reference of this command as JSON and exit. `angreal docs flags` writes the reference pages of the docs from it",
+      "args": [],
+      "hidden": true,
+      "name": "emit-flags",
+      "path": "cloacina-server emit-flags"
+    }
+  ]
+}

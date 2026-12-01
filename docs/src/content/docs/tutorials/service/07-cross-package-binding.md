@@ -11,28 +11,12 @@ In this tutorial, you build two packaged crates that work together across the FF
 You deploy them to a `cloacina-server`, and watch the reconciler load the two packages and connect them.
 Then you unload them in the safe order.
 
-You learn how separate reactor and graph declarations make a binding across packages possible.
-You also learn what the bound-subscriber guard prevents.
-
-## What you learn
-
-- How `#[reactor(...)]` declares a reactor as a unit struct.
-- How `#[computation_graph(trigger = reactor(...))]` binds a graph in *one* cdylib to a reactor in a different cdylib.
-- How the reconciler finds the reactor of a different package, and the load order that it needs.
-- How the bound-subscriber guard stops an unsafe unload, and the correct unload order.
-
 ## Prerequisites
 
 - You completed [04 - Packaging a Computation Graph](../04-packaging/).
   You must know the flow for a packaged computation graph before you bind across packages.
 - A `cloacina-server` and a `cloacina-compiler` from [01 - Deploy a Server](../01-deploy-a-server/).
 - A tenant and a tenant API key, for example the `acme-prod` profile from tutorial 01, with the key in `$ACME_KEY`.
-
-## Time estimate
-
-30–45 minutes.
-
----
 
 ## Background: separate reactors and graphs
 
@@ -72,9 +56,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 ```
 
-The file has no `[lib] crate-type`, no `[features]` and no `build.rs`.
-At build time, the `cloacina-compiler` service adds the cdylib crate-type and the `packaged` feature.
-See [03 — Packaged Workflows](../03-packaged-workflows/).
+The compiler adds the build settings, as in [03 — Packaged Workflows](../03-packaged-workflows/).
 
 ### `package.toml`
 
@@ -94,11 +76,8 @@ description = "Publishes a normalized price stream through a standalone reactor"
 ```rust
 use cloacina_macros::{passthrough_accumulator, reactor};
 
-// The plugin shell. It makes the FFI vtable that the server loads at runtime.
 cloacina_workflow_plugin::package!();
 
-// The reactor declaration. The macro adds a ReactorEntry to the inventory,
-// so that the reconciler can find it.
 #[reactor(
     name = "PriceReactor",
     accumulators = [raw_prices, normalized_prices],
@@ -106,9 +85,6 @@ cloacina_workflow_plugin::package!();
 )]
 pub struct PriceReactor;
 
-// The accumulators of the reactor. Both are passthrough accumulators: an
-// upstream producer (a Kafka stream or a WebSocket client) sends to them,
-// and the reactor fires when a new boundary arrives.
 #[passthrough_accumulator]
 pub fn raw_prices(value: serde_json::Value) -> serde_json::Value {
     value
@@ -172,13 +148,8 @@ pub struct ScoreOutput {
     pub ratio: f64,
 }
 
-// This is the binding across packages. The macro refers to
-// `reactor("PriceReactor")` by name, but the publisher package declares
-// PriceReactor, not this package. At load time, the reconciler finds
-// "PriceReactor" in the reactor registry of the tenant.
-//
-// The accumulator names ("raw_prices", "normalized_prices") must be
-// accumulators that the reactor declares.
+// The binding across packages: the publisher package declares PriceReactor.
+// The accumulator names must be accumulators that the reactor declares.
 #[cloacina_macros::computation_graph(
     trigger = reactor("PriceReactor"),
     graph = {
@@ -213,20 +184,13 @@ cloacinactl package pack .
 cloacinactl package upload pricing-subscriber-0.1.0.cloacina --tenant acme
 ```
 
-When the reconciler loads the subscriber package, it does the reactor-bound graph step.
-The macro made metadata that binds the graph to `PriceReactor`.
-The `load_graph()` function of the scheduler finds the reactor by name in the registry of the tenant.
+When the reconciler loads the subscriber package, the `load_graph()` function of the scheduler finds `PriceReactor` by name in the registry of the tenant.
 It finds the reactor because the publisher package loaded it. Then it binds the new graph to that reactor.
 
-If the publisher is not loaded, the load of the graph fails with an error that contains this text:
+If the server has not loaded the publisher, the load of the graph fails with an error that contains `reactor 'PriceReactor' is not loaded`.
+Load the publisher first.
 
-```text
-reactor 'PriceReactor' is not loaded
-```
-
-The reconciler does not bind a graph to a reactor that is not there. Load the publisher first.
-
-To make sure that the subscriber is bound, read the reactors list. Its `bound_graphs` field now has the graph,
+To make sure that the reconciler bound the subscriber, read the reactors list. Its `bound_graphs` field now has the graph,
 and the graph is in the graphs list:
 
 ```bash
@@ -244,7 +208,7 @@ For the full WebSocket protocol, see [Tutorial 05](../05-websocket-events/).
 
 The commands below use [`websocat`](https://github.com/vi/websocat) and `jq`.
 To install `websocat`, run `cargo install websocat`.
-If you do not have these tools, tutorial 05 shows a Python client.
+The accumulator endpoint accepts only binary frames, so give `websocat` the `-b` flag.
 
 ```bash
 # Get a single-use WebSocket ticket.
@@ -254,7 +218,7 @@ TICKET=$(curl -s -X POST http://127.0.0.1:8080/v1/auth/ws-ticket \
 
 # Connect to raw_prices and send an event.
 echo '{"symbol":"BTCUSD","price":42000}' | \
-    websocat "ws://127.0.0.1:8080/v1/ws/accumulator/raw_prices?token=$TICKET"
+    websocat -b "ws://127.0.0.1:8080/v1/ws/accumulator/raw_prices?token=$TICKET"
 ```
 
 The reactor fires on `when_any`, at the moment one of the accumulators gets a new boundary.
@@ -291,26 +255,11 @@ cloacinactl package delete <subscriber-id> --tenant acme --force
 cloacinactl package delete <publisher-id> --tenant acme --force
 ```
 
-The reconciler does **not** unload the subscribers for you.
-It shows the refusal, so that an operator can decide.
-Maybe the operator must unload the subscribers, or maybe the unload of the publisher was a mistake.
-
-For the full unload order, and for recovery after a partial unload, see [Safely Unload a Package](../../../how-to/service/safely-unload-a-package/).
-
-## What you built
-
-- Two packages: a graph in one package uses a reactor in a different package.
-- Knowledge of how you declare reactors and graphs separately, and bind them by name.
-- Practice with the reactor lookup across packages and with the bound-subscriber guard.
-- A model for a Cloacina deployment around shared upstream signals.
+The reconciler does **not** unload the subscribers for you. It shows the refusal, so that an operator can decide.
 
 ## Where to go next
 
-- [Reactor Lifecycle](../../../explanation/engine/reactor-lifecycle/):
-  how a reactor stops in the scheduler and in the Runtime, and why it needs both.
-- [Reconciler Pipeline](../../../explanation/service/reconciler-pipeline/):
-  the order of the load steps, and why reactors must load before the graphs that bind to them.
-- [Trigger-less Computation Graphs](../../../explanation/engine/trigger-less-graphs/):
-  the *other* graph model. Workflow tasks call these graphs, not reactor events.
 - [Safely Unload a Package](../../../how-to/service/safely-unload-a-package/):
   the full unload order, and recovery after a partial unload.
+- [Reactor Lifecycle](../../../explanation/service/reconciler-pipeline/):
+  how a reactor stops in the scheduler and in the Runtime.

@@ -18,3 +18,6 @@
 
 # Keep CI helpers out of the packaged chart
 ci/
+
+# The helm-docs template of README.md
+README.md.gotmpl

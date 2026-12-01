@@ -7,19 +7,7 @@ sidebar:
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-This guide shows how to monitor executions **from inside your own process** when you embed the Cloacina runner. It shows how to:
-
-- get the status of one execution
-- list recent executions
-- get a callback at each status change
-- read the history of cron schedules and triggers
-
-If you run the server, use HTTP to monitor executions. The [HTTP API Reference](../../../reference/http-api/) gives the execution and trigger routes. The [service SDKs](../../../reference/sdks/) (`cloacina-client` for Python, `@cloacina/client` for TypeScript) wrap these routes. For the `/metrics` endpoint, the logs and the traces of the server, see [Observe Execution State](../observe-execution-state/).
-
-## Prerequisites
-
-- An embedded `DefaultRunner`: Rust (the `cloacina` crate) or Python (`pip install cloaca`). The Python package is `cloaca`. `cloacina-client` is a different package, the HTTP SDK of the server. This guide does not use it.
-- Workflows that you registered with the runner (see [Tutorial 01](../../../tutorials/embed/01-first-workflow/)).
+This guide shows how to monitor executions from inside your own process when you embed the runner. For the server, use the [HTTP API](../../../reference/http-api/) or the [service SDKs](../../../reference/sdks/), and see [Observe Execution State](../../service/observe-execution-state/).
 
 ## Get the status of one execution
 
@@ -30,60 +18,42 @@ use cloacina::prelude::*;
 
 let execution = runner.execute_async("data-ingest", context).await?;
 
-// Non-blocking status check
-let status = execution.get_status().await?;   // Pending | Running | Completed | Failed | Cancelled | Paused
+// Pending | Running | Completed | Failed | Cancelled | Paused
+let status = execution.get_status().await?;
 println!("status: {:?}, terminal: {}", status, status.is_terminal());
 
-// Or wait until it finishes (with an optional timeout)
 let result = execution
     .wait_for_completion_with_timeout(Some(std::time::Duration::from_secs(600)))
     .await?;
-println!("{} finished as {:?} in {:?}", result.workflow_name, result.status, result.duration);
 for task in &result.task_results {
     println!("  {}: {:?} ({} attempt(s))", task.task_name, task.status, task.attempt_count);
 }
 ```
 
-If you have only an execution ID (for example, an ID that you stored before), query the runner with it:
-
-```rust
-let status = runner.get_execution_status(execution_id).await?;
-let result = runner.get_execution_result(execution_id).await?;
-```
-
-`WorkflowExecutionResult` carries `execution_id`, `workflow_name`, `status`, `start_time`, `end_time`, `duration`, `final_context`, `task_results`, and `error_message`.
+With only an execution ID, use `runner.get_execution_status(execution_id)` and `runner.get_execution_result(execution_id)`. `WorkflowExecutionResult` carries `execution_id`, `workflow_name`, `status`, `start_time`, `end_time`, `duration`, `final_context`, `task_results` and `error_message`.
 
 In Python, `execute` waits until the execution finishes. It returns a `WorkflowResult` with `status`, `start_time`, `end_time`, `final_context` and `error_message`:
 
 ```python
-import cloaca
-
-runner = cloaca.DefaultRunner("sqlite://app.db")
 result = runner.execute("data_ingest", cloaca.Context({"date": "2026-08-02"}))
 print(result.status, result.error_message)
 ```
 
 ## List recent executions
 
+`runner.list_executions()` returns the 100 most recent executions, not more:
+
 ```rust
-// Returns the 100 most recent executions, not more
 let recent = runner.list_executions().await?;
-let failed: Vec<_> = recent
-    .iter()
-    .filter(|r| r.status == WorkflowStatus::Failed)
-    .collect();
-for r in &failed {
-    println!("[ALERT] {} ({}) failed: {:?}", r.workflow_name, r.execution_id, r.error_message);
-}
+let failed = recent.iter().filter(|r| r.status == WorkflowStatus::Failed);
 ```
 
 ## Get a callback at each status change
 
-To act on each status change when it occurs (for example, to show progress or to send an alert), implement `StatusCallback`. Then use `execute_with_callback`. `StatusCallback` is in `cloacina::executor`, not in the prelude:
+To act on each status change when it occurs, implement `StatusCallback` and use `execute_with_callback`. `StatusCallback` is in `cloacina::executor`, not in the prelude:
 
 ```rust
 use cloacina::executor::StatusCallback;
-use cloacina::prelude::*;
 
 struct LogCallback;
 
@@ -100,49 +70,26 @@ let result = runner
 
 ## Monitor cron schedules
 
-The cron API of the runner gives the schedules, the history of each schedule, and totals. If `enable_cron_scheduling` is false, each of these methods returns an error. The default value is true.
+The cron API of the runner gives the schedules, the history of each schedule, and totals. If `enable_cron_scheduling` is false, each of these methods returns an error. The default value is true. The keys of the Python dicts are in the [runner reference](../../../reference/python-api/runner/).
 
 <Tabs>
 <TabItem label="Rust">
 ```rust
-// Schedules
 let schedules = runner.list_cron_schedules(true /* enabled_only */, 50, 0).await?;
-
-// Execution history of one schedule
 let history = runner.get_cron_execution_history(schedule_id, 10, 0).await?;
-
-// Totals since a point in time
 let since = chrono::Utc::now() - chrono::Duration::hours(24);
 let stats = runner.get_cron_execution_stats(since).await?;
 ```
 </TabItem>
 <TabItem label="Python">
 ```python
-from datetime import datetime, timedelta, timezone
-import cloaca
-
-runner = cloaca.DefaultRunner("sqlite://app.db")
-
-# Schedules: a list of dicts with keys: id, workflow_name, cron_expression,
-# timezone, enabled, catchup_policy, max_active_runs, next_run_at, last_run_at,
-# created_at, updated_at
 schedules = runner.list_cron_schedules(enabled_only=True, limit=50, offset=0)
-for s in schedules:
-    print(f"{s['workflow_name']}: {s['cron_expression']} (next: {s['next_run_at']})")
+history = runner.get_cron_execution_history(schedules[0]["id"], limit=10, offset=0)
 
-# Execution history of one schedule: dicts with keys: id, schedule_id,
-# scheduled_time, claimed_at, workflow_execution_id, created_at, updated_at
-schedule_id = schedules[0]["id"]
-for h in runner.get_cron_execution_history(schedule_id, limit=10, offset=0):
-    print(f"  {h['scheduled_time']} -> execution {h['workflow_execution_id']}")
-
-# Totals: `since` is an ISO 8601 / RFC 3339 string
+# `since` is an ISO 8601 / RFC 3339 string
 since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
 stats = runner.get_cron_execution_stats(since)
-print(f"Total: {stats['total_executions']}, "
-      f"OK: {stats['successful_executions']}, "
-      f"Lost: {stats['lost_executions']}, "
-      f"Success rate: {stats['success_rate']}")
+print(stats["total_executions"], stats["lost_executions"], stats["success_rate"])
 ```
 </TabItem>
 </Tabs>
@@ -152,50 +99,14 @@ print(f"Total: {stats['total_executions']}, "
 The Python runner gives the trigger schedules and the history of their firings:
 
 ```python
-# Trigger schedules: dicts with keys: id, trigger_name, workflow_name,
-# poll_interval_ms, allow_concurrent, enabled, last_poll_at, created_at, updated_at
 for t in runner.list_trigger_schedules(enabled_only=True, limit=50, offset=0):
-    print(f"{t['trigger_name']}: polling every {t['poll_interval_ms']}ms "
-          f"(last poll: {t['last_poll_at']})")
+    print(t["trigger_name"], t["poll_interval_ms"], t["last_poll_at"])
 
-# One trigger by name (returns None if unknown)
-schedule = runner.get_trigger_schedule("check_s3_bucket")
-
-# Firing history: dicts with keys: id, schedule_id, context_hash,
-# workflow_execution_id, started_at, completed_at, created_at
+schedule = runner.get_trigger_schedule("check_s3_bucket")   # None if unknown
 history = runner.get_trigger_execution_history("check_s3_bucket", limit=10, offset=0)
-
-# Pause / resume a trigger
-runner.set_trigger_enabled("check_s3_bucket", False)
+runner.set_trigger_enabled("check_s3_bucket", False)        # pause
 ```
 
-In Rust, `DefaultRunner` has no method to monitor triggers. Use the data access layer from `runner.dal()` to read the schedule rows. The Python methods read the same rows. If you do not need access from Rust code, use the Python methods or the logs.
+In Rust, `DefaultRunner` has no method to monitor triggers. Use the data access layer from `runner.dal()` to read the schedule rows. The Python methods read the same rows.
 
-## Make a simple watchdog
-
-This watchdog runs in your process. It writes a warning for each schedule or trigger that has not run:
-
-```python
-import time
-import cloaca
-
-runner = cloaca.DefaultRunner("sqlite://app.db")
-
-while True:
-    for t in runner.list_trigger_schedules(enabled_only=True):
-        if t["last_poll_at"] is None:
-            print(f"[WARN] trigger '{t['trigger_name']}' has never polled")
-    for s in runner.list_cron_schedules(enabled_only=True, limit=100, offset=0):
-        if s["last_run_at"] is None:
-            print(f"[WARN] schedule for '{s['workflow_name']}' has never fired")
-    time.sleep(60)
-```
-
-For alerts in production, send these values to your monitoring system. For the metrics, logs and traces of the server and the daemon, see [Observe Execution State](../observe-execution-state/).
-
-## See Also
-
-- [Observe Execution State](../observe-execution-state/) — metrics, logs, and tracing for server/daemon deployments.
-- [HTTP API Reference](../../../reference/http-api/) — monitoring the standalone server over HTTP.
-- [Service SDKs](../../../reference/sdks/) — `cloacina-client` / `@cloacina/client` for HTTP monitoring from code.
-- [Tutorial 05 — Cron Scheduling](../../../tutorials/embed/05-cron-scheduling/) — how to register the schedules that this guide monitors.
+A schedule with no `last_run_at`, or a trigger with no `last_poll_at`, has not run yet. Send these values to your monitoring system.

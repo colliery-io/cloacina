@@ -195,25 +195,72 @@ def spec_check():
     return 1
 
 
-AUTHZ_DOC_TEST = "routes::authz::tests::the_security_model_page_holds_the_generated_tables"
+def _flag_reference():
+    """The module scripts/flag_reference.py (standard library only)."""
+    scripts = str(PROJECT_ROOT / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import flag_reference  # noqa: E402
+
+    return flag_reference
+
+
+@docs()
+@angreal.command(
+    name="flags",
+    about="write the flag reference pages from the clap commands of the four binaries",
+    when_to_use=["after changing a flag, its help text or its default", "CI (with --check)"],
+    when_not_to_use=["editing the hand-written CLI or configuration pages"],
+)
+@angreal.argument(name="check", long="check", is_flag=True, takes_value=False,
+                  help="write nothing; fail when a JSON file or a page differs from the code")
+def flags(check=False):
+    """Build cloacina-server, cloacinactl, cloacina-agent and cloacina-compiler
+    (debug, one cargo run), run `<binary> emit-flags` of each, and write
+    docs/flags/<binary>.json and the pages server-flags.md, cloacinactl-flags.md,
+    agent-flags.md and compiler-flags.md of docs/src/content/docs/reference/.
+    The release gate reads docs/flags/cloacina-server.json.
+    """
+    fr = _flag_reference()
+    root = str(PROJECT_ROOT)
+    try:
+        texts = fr.emit_all(root)
+    except (RuntimeError, subprocess.CalledProcessError) as e:
+        print(f"emit-flags failed: {e}", file=sys.stderr)
+        return 1
+    if not check:
+        for path in fr.write(root, texts):
+            print(f"wrote {path}")
+        return 0
+    bad = fr.differences(root, texts)
+    if not bad:
+        print("The flag reference is in sync with the code.")
+        return 0
+    for path in bad:
+        print(f"differs from the code: {path}", file=sys.stderr)
+    print(f"\nWrite them again with:\n  {fr.REGENERATE}", file=sys.stderr)
+    return 1
+
+
+AUTHZ_DOC_TEST = "routes::authz::tests::the_authorization_reference_page_holds_the_generated_tables"
 
 
 @docs()
 @angreal.command(
     name="authz-table-check",
-    about="verify the security model page holds the route and role tables generated from the code",
+    about="verify the authorization reference page holds the route and role tables generated from the code",
     when_to_use=["CI", "after changing the authorization table (routes/authz.rs)"],
     when_not_to_use=["rewriting the page — run the test with CLOACINA_UPDATE_AUTHZ_DOC=1 and commit"]
 )
 def authz_table_check():
     """Run the test that compares the tables of
-    docs/src/content/docs/explanation/service/security-model.md with the
+    docs/src/content/docs/reference/authorization.md with the
     authorization table of cloacina-server (CLOACINA-T-1055).
 
     To rewrite the page after a change to the table:
 
         CLOACINA_UPDATE_AUTHZ_DOC=1 cargo test -p cloacina-server --lib \\
-            the_security_model_page
+            the_authorization_reference_page
     """
     result = subprocess.run(
         ["cargo", "test", "-p", "cloacina-server", "--lib", "--", "--exact", AUTHZ_DOC_TEST],
@@ -224,12 +271,12 @@ def authz_table_check():
     )
     # A renamed test would match nothing and exit 0: ask for the one pass.
     if result.returncode == 0 and "1 passed" in result.stdout:
-        print("The security model page is in sync with the authorization table.")
+        print("The authorization reference page is in sync with the authorization table.")
         return 0
     print(result.stdout, file=sys.stderr)
     print(result.stderr, file=sys.stderr)
-    print("\nThe security model page and the authorization table differ. Rewrite the page with:\n"
-          "  CLOACINA_UPDATE_AUTHZ_DOC=1 cargo test -p cloacina-server --lib the_security_model_page",
+    print("\nThe authorization reference page and the authorization table differ. Rewrite the page with:\n"
+          "  CLOACINA_UPDATE_AUTHZ_DOC=1 cargo test -p cloacina-server --lib the_authorization_reference_page",
           file=sys.stderr)
     return 1
 
@@ -254,6 +301,20 @@ def ste(report=None, update=False):
         args += ["--report", report]
     if update:
         args.append("--update")
+    return subprocess.run(args, cwd=str(PROJECT_ROOT), check=False).returncode
+
+
+@docs()
+@angreal.command(
+    name="coverage",
+    about="check that each env variable, audit action and API error code has a docs row",
+    when_to_use=["CI", "after adding an env variable, an audit action or an error code"],
+    when_not_to_use=["checking page style (use docs ste)"],
+)
+def coverage():
+    """Run scripts/check_docs_coverage.py (CLOACINA-T-1275). It fails when a
+    name in the code has no row in its reference page."""
+    args = [sys.executable, str(PROJECT_ROOT / "scripts" / "check_docs_coverage.py")]
     return subprocess.run(args, cwd=str(PROJECT_ROOT), check=False).returncode
 
 

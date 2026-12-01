@@ -24,7 +24,7 @@ sqlite = ["cloacina/sqlite"]
 # `constructor-packaging` gives `cloacinactl constructor package` the provider
 # assembly/sign/pack path (CLOACI-T-0827). It is wasmtime-free (serde-only
 # contract crate) — it does NOT pull `constructors-wasm`, so the CLI stays light.
-cloacina = { workspace = true, default-features = false, features = ["constructor-packaging"] }
+cloacina = { workspace = true, default-features = false, features = ["constructor-packaging", "flag-reference"] }
 cloacina-client = { workspace = true }
 cloacina-workflow-plugin = { workspace = true }
 clap.workspace = true

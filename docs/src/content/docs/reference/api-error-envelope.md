@@ -78,6 +78,7 @@ The tables group the codes by HTTP status. A client can match `code` to retry or
 | `invalid_callback` | `GET /v1/auth/callback` | The OpenID Connect (OIDC) callback has no `code` or no `state`. |
 | `not_refreshable` | `POST /v1/auth/refresh` | The key is not a login key. Only a key that a login made can be refreshed. |
 | `protocol_version_mismatch` | The `POST /v1/agent/*` routes | The agent sends a `protocol_version` that the server does not support. |
+| `agent_version_unsupported` | `POST /v1/agent/register` | The `agent_version` cannot be read, is newer than the server, or is older than the minor release before the server. An agent with no `agent_version` counts as `0.12.0`. The server does not register the agent. |
 | `invalid_task_execution_id` | `POST /v1/agent/result` | `task_execution_id` is not a UUID. |
 | `not_a_work_packet` | `POST /v1/agent/undecodable` | The delivery row holds no work packet. |
 | `platform_required` | `GET /v1/agent/python-vendor/{digest}` | The request has no `?platform=`. |

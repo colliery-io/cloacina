@@ -70,9 +70,9 @@ enum ConstructorVerb {
         #[arg(long)]
         debug: bool,
         /// Package a NATIVE host cdylib provider (loaded in-process, trusted)
-        /// instead of a sandboxed `wasm32-wasip2` component (CLOACI-T-0903). The
-        /// crate must declare a `native` cargo feature + `fidius-core`/`fidius-macro`
-        /// host deps.
+        /// instead of a sandboxed `wasm32-wasip2` component. The crate must
+        /// declare a `native` cargo feature + `fidius-core`/`fidius-macro` host
+        /// deps.
         #[arg(long)]
         native: bool,
     },

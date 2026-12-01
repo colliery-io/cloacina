@@ -756,6 +756,7 @@ dependencies = [
  "cel-interpreter",
  "cel-parser",
  "chrono",
+ "clap",
  "cloacina-api-types",
  "cloacina-computation-graph",
  "cloacina-constructor-contract",

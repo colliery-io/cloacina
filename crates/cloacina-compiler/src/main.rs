@@ -40,7 +40,7 @@ struct Cli {
     verbose: bool,
 
     /// Cloacina home directory (logs + tmp scratch space). The images set it
-    /// with `CLOACINA_HOME` (CLOACINA-T-1088).
+    /// with `CLOACINA_HOME`.
     #[arg(long, env = "CLOACINA_HOME", default_value_os_t = default_home())]
     home: PathBuf,
 
@@ -50,7 +50,7 @@ struct Cli {
 
     /// Address of a separate listener for `/metrics`. When set, `/metrics` is
     /// served only there and `--bind` answers 404 for it. When not set,
-    /// `/metrics` stays on `--bind`. CLOACINA-T-1025.
+    /// `/metrics` stays on `--bind`.
     #[arg(long, env = "CLOACINA_COMPILER_METRICS_BIND")]
     metrics_bind: Option<SocketAddr>,
 
@@ -58,24 +58,24 @@ struct Cli {
     #[arg(long, env = "DATABASE_URL")]
     database_url: String,
 
-    /// CLOACI-T-0779: scope this compiler to a single tenant's Postgres schema
-    /// for build ISOLATION. When set, the compiler claims and builds ONLY that
-    /// tenant's pending packages (separate source, logs, and target dir per
-    /// tenant — no cross-tenant leakage). Omit for the default (public) schema.
-    /// Run one compiler per tenant, mirroring the tenant-scoped agent fleet.
+    /// Scope this compiler to a single tenant's Postgres schema for build
+    /// ISOLATION. When set, the compiler claims and builds ONLY that tenant's
+    /// pending packages (separate source, logs, and target dir per tenant — no
+    /// cross-tenant leakage). Omit for the default (public) schema. Run one
+    /// compiler per tenant, mirroring the tenant-scoped agent fleet.
     #[arg(long, env = "CLOACINA_TENANT_SCHEMA")]
     tenant_schema: Option<String>,
 
-    /// CLOACI-T-0780: run as a PER-TARGET compiler producing cdylibs for this
-    /// triple (e.g. "x86_64-linux"). Scan-and-fills `package_artifacts` for
-    /// success packages lacking this arch, building natively — run the container
-    /// on that arch (e.g. docker `platform: linux/amd64`). Omit for the primary
-    /// host compiler (which claims pending rows into `workflow_packages`).
+    /// Run as a PER-TARGET compiler producing cdylibs for this triple (e.g.
+    /// "x86_64-linux"). Scan-and-fills `package_artifacts` for success packages
+    /// lacking this arch, building natively — run the container on that arch
+    /// (e.g. docker `platform: linux/amd64`). Omit for the primary host
+    /// compiler (which claims pending rows into `workflow_packages`).
     #[arg(long, env = "CLOACINA_BUILD_TARGET")]
     build_target: Option<String>,
 
-    /// CLOACI-T-0780: restrict the per-target scan to one package name (keeps an
-    /// emulated build cheap). Only meaningful with --build-target.
+    /// Restrict the per-target scan to one package name (keeps an emulated
+    /// build cheap). Only meaningful with --build-target.
     #[arg(long, env = "CLOACINA_BUILD_TARGET_PACKAGE")]
     build_target_package: Option<String>,
 
@@ -96,20 +96,18 @@ struct Cli {
     #[arg(long, default_value_t = 30)]
     sweep_interval_s: u64,
 
-    /// Extra cargo build flags APPENDED to the default list
-    /// (`build --release --lib --frozen --offline`). Repeatable. Appending
-    /// keeps the `--frozen --offline` posture intact (CLOACI-T-0574 /
-    /// SEC-06); to replace the whole list — e.g. to deliberately drop the
-    /// offline posture — use `--cargo-flags-replace`. CLOACI-T-0918.
+    /// Extra cargo build flags APPENDED to the default list (`build --release
+    /// --lib --frozen --offline`). Repeatable. Appending keeps the `--frozen
+    /// --offline` posture intact; to replace the whole list — e.g. to
+    /// deliberately drop the offline posture — use `--cargo-flags-replace`.
     #[arg(long = "cargo-flag")]
     cargo_flags: Vec<String>,
 
     /// FULL OVERRIDE: replace the entire cargo flag list, defaults included.
     /// Repeatable; the list you supply must start with the cargo subcommand
     /// (usually `build`). Dropping `--frozen --offline` this way re-enables
-    /// network access during the compile phase — that is the point of making
-    /// it an explicit escape hatch. Conflicts with `--cargo-flag`.
-    /// CLOACI-T-0918.
+    /// network access during the compile phase — that is the point of making it
+    /// an explicit escape hatch. Conflicts with `--cargo-flag`.
     #[arg(long = "cargo-flags-replace", conflicts_with = "cargo_flags")]
     cargo_flags_replace: Vec<String>,
 
@@ -122,15 +120,14 @@ struct Cli {
 
     /// Maximum wall-clock time for a single cargo build (seconds). Builds
     /// exceeding this are killed (SIGKILL) and the row is left for the
-    /// stale-build sweeper to reset. Default 600s (10 min). Closes
-    /// CLOACI-T-0573 / OPS-10.
+    /// stale-build sweeper to reset. Default 600s (10 min).
     #[arg(long, env = "CLOACINA_COMPILER_BUILD_TIMEOUT_S", default_value_t = 600)]
     build_timeout_s: u64,
 
     /// Maximum wall-clock time of the describe step (seconds): the child
-    /// process that opens a built library, or imports a Python package, to
-    /// read its metadata. A describe past the limit is killed and the build
-    /// fails with that reason. Default 120. CLOACINA-T-1074.
+    /// process that opens a built library, or imports a Python package, to read
+    /// its metadata. A describe past the limit is killed and the build fails
+    /// with that reason. Default 120.
     #[arg(
         long,
         env = "CLOACINA_COMPILER_DESCRIBE_TIMEOUT_S",
@@ -138,32 +135,31 @@ struct Cli {
     )]
     describe_timeout_s: u64,
 
-    /// Override `CARGO_HOME` for the cargo subprocess. Operator-managed:
-    /// run `cargo vendor` against a known-good source tree, point this at
-    /// the resulting cargo home. The compiler combines this with
-    /// `--frozen --offline` so package builds resolve only what the
-    /// operator has explicitly allowed. Unset means cargo uses its usual
-    /// `~/.cargo`. Closes CLOACI-T-0574 / SEC-06 (network half).
+    /// Override `CARGO_HOME` for the cargo subprocess. Operator-managed: run
+    /// `cargo vendor` against a known-good source tree, point this at the
+    /// resulting cargo home. The compiler combines this with `--frozen
+    /// --offline` so package builds resolve only what the operator has
+    /// explicitly allowed. Unset means cargo uses its usual `~/.cargo`.
     #[arg(long, env = "CLOACINA_COMPILER_VENDOR_DIR")]
     vendor_dir: Option<PathBuf>,
 
-    /// DEV ESCAPE HATCH (CLOACI-T-0887): local cloacina workspace root. When set,
-    /// each build injects `[patch.crates-io]` mapping `<root>/crates/*` to their
-    /// paths, so packages that ship crates.io version
-    /// deps resolve against the UNPUBLISHED local crates during dev cycles. NOT
-    /// for production; only dev/e2e stacks (e.g. the demo compiler) set this.
+    /// DEV ESCAPE HATCH: local cloacina workspace root. When set, each build
+    /// injects `[patch.crates-io]` mapping `<root>/crates/*` to their paths, so
+    /// packages that ship crates.io version deps resolve against the
+    /// UNPUBLISHED local crates during dev cycles. NOT for production; only
+    /// dev/e2e stacks (e.g. the demo compiler) set this.
     #[arg(long, env = "CLOACINA_COMPILER_DEV_WORKSPACE")]
     dev_workspace: Option<PathBuf>,
 
-    /// `RLIMIT_CPU` (CPU-seconds) for the cargo subprocess. Linux-only.
-    /// Default matches `--build-timeout-s` as a generous upper bound; the
-    /// wall-clock timeout (T-0573) is the real bound. CLOACI-T-0575.
+    /// `RLIMIT_CPU` (CPU-seconds) for the cargo subprocess. Linux-only. Default
+    /// matches `--build-timeout-s` as a generous upper bound; the wall-clock
+    /// timeout is the real bound.
     #[arg(long, env = "CLOACINA_COMPILER_BUILD_RLIMIT_CPU")]
     build_rlimit_cpu: Option<u64>,
 
-    /// `RLIMIT_AS` (virtual address space) for the cargo subprocess. Linux-only.
-    /// Accepts plain bytes or human-readable suffixes (`K`, `M`, `G`).
-    /// Default 4 GiB. CLOACI-T-0575.
+    /// `RLIMIT_AS` (virtual address space) for the cargo subprocess.
+    /// Linux-only. Accepts plain bytes or human-readable suffixes (`K`, `M`,
+    /// `G`). Default 4 GiB.
     #[arg(
         long,
         env = "CLOACINA_COMPILER_BUILD_RLIMIT_MEM",
@@ -173,7 +169,7 @@ struct Cli {
     build_rlimit_mem: u64,
 
     /// `RLIMIT_NOFILE` (max open fds) for the cargo subprocess. Linux-only.
-    /// Default 1024. CLOACI-T-0575.
+    /// Default 1024.
     #[arg(
         long,
         env = "CLOACINA_COMPILER_BUILD_RLIMIT_FILES",
@@ -181,8 +177,8 @@ struct Cli {
     )]
     build_rlimit_files: u64,
 
-    /// `RLIMIT_NPROC` (max user processes — bounds fork bombs) for the
-    /// cargo subprocess. Linux-only. Default 256. CLOACI-T-0575.
+    /// `RLIMIT_NPROC` (max user processes — bounds fork bombs) for the cargo
+    /// subprocess. Linux-only. Default 256.
     #[arg(
         long,
         env = "CLOACINA_COMPILER_BUILD_RLIMIT_PROCS",
@@ -192,14 +188,13 @@ struct Cli {
 
     /// Number of daily-rotated log files to retain on disk. `0` disables
     /// pruning entirely (unbounded — explicit opt-out). Default 14 days.
-    /// CLOACI-I-0109 / T-0592.
     #[arg(long, default_value_t = 14)]
     log_retention_days: u64,
 
-    /// The largest size, in bytes, that a package archive may unpack to.
-    /// The compiler refuses
-    /// to build a package that unpacks to more. Default: 524288000 (500 MiB). The limits of 10,000 entries and
-    /// of 10 times the archive size stay. CLOACINA-T-1048.
+    /// The largest size, in bytes, that a package archive may unpack to. The
+    /// compiler refuses to build a package that unpacks to more. Default:
+    /// 524288000 (500 MiB). The limits of 10,000 entries and of 10 times the
+    /// archive size stay.
     #[arg(
         long,
         env = "CLOACINA_MAX_UNPACKED_BYTES",
@@ -212,7 +207,6 @@ struct Cli {
     /// two platforms of the official agent image, `aarch64-linux` and
     /// `x86_64-linux`. A server or an agent on another platform gets no
     /// dependencies for a package that the compiler vendored.
-    /// CLOACINA-T-1073.
     #[arg(
         long = "python-platform",
         env = "CLOACINA_COMPILER_PYTHON_PLATFORMS",
@@ -222,8 +216,8 @@ struct Cli {
     python_platform: Vec<String>,
 
     /// Python packages: the Python version to vendor dependencies for, as
-    /// `major.minor`. It must be the Python of the servers and agents.
-    /// Default 3.11, the Python of the official images. CLOACINA-T-1073.
+    /// `major.minor`. It must be the Python of the servers and agents. Default
+    /// 3.11, the Python of the official images.
     #[arg(
         long,
         env = "CLOACINA_COMPILER_PYTHON_VERSION",
@@ -233,22 +227,19 @@ struct Cli {
     python_version: String,
 
     /// Python packages: the package index that wheels are downloaded from.
-    /// Default: PyPI. Not used with `--python-offline` and a wheel folder.
-    /// Set it through the environment when the URL holds a password.
-    /// CLOACINA-T-1073.
+    /// Default: PyPI. Not used with `--python-offline` and a wheel folder. Set
+    /// it through the environment when the URL holds a password.
     #[arg(long, env = "CLOACINA_COMPILER_PYTHON_INDEX_URL", value_name = "URL")]
     python_index_url: Option<String>,
 
-    /// Python packages: a folder of wheel files, for example one baked into
-    /// the compiler image. It is one more place to find wheels, next to the
-    /// index; the index is still read. With `--python-offline` it is the
-    /// only source. CLOACINA-T-1073.
+    /// Python packages: a folder of wheel files, for example one baked into the
+    /// compiler image. It is one more place to find wheels, next to the index;
+    /// the index is still read. With `--python-offline` it is the only source.
     #[arg(long, env = "CLOACINA_COMPILER_PYTHON_WHEEL_DIR", value_name = "DIR")]
     python_wheel_dir: Option<PathBuf>,
 
     /// Python packages: the cache folder of `uv`. Default: `uv`'s own, under
     /// the home folder. The compiler's user must be able to write to it.
-    /// CLOACINA-T-1073.
     #[arg(
         long,
         env = "CLOACINA_COMPILER_PYTHON_UV_CACHE_DIR",
@@ -258,13 +249,12 @@ struct Cli {
 
     /// Python packages: vendor with no network. Every wheel must be in the
     /// wheel folder (`--python-wheel-dir`), or else in the `uv` cache
-    /// (`--python-uv-cache-dir`). A build that needs a wheel that is not
-    /// there fails and names it. CLOACINA-T-1073.
+    /// (`--python-uv-cache-dir`). A build that needs a wheel that is not there
+    /// fails and names it.
     #[arg(long, env = "CLOACINA_COMPILER_PYTHON_OFFLINE")]
     python_offline: bool,
 
     /// Python packages: the `uv` program. Default: `uv` on `PATH`.
-    /// CLOACINA-T-1073.
     #[arg(long, env = "CLOACINA_UV", value_name = "PATH", default_value = "uv")]
     uv: PathBuf,
 }
@@ -315,10 +305,19 @@ fn main() -> Result<()> {
     // arguments are parsed: the child gets no database URL.
     let mut args = std::env::args_os();
     let _program = args.next();
-    if args.next().as_deref() == Some(std::ffi::OsStr::new(cloacina_compiler::DESCRIBE_MODE)) {
+    let first = args.next();
+    if first.as_deref() == Some(std::ffi::OsStr::new(cloacina_compiler::DESCRIBE_MODE)) {
         let code = cloacina_compiler::run_describe_child(args.collect());
         // Leave at once: the package's code may have started threads.
         std::process::exit(code);
+    }
+    // `cloacina-compiler emit-flags`: print the flag reference as JSON and
+    // exit. It needs no database URL. `angreal docs flags` writes the
+    // reference pages of the docs from it.
+    if first.as_deref() == Some(std::ffi::OsStr::new(cloacina::flag_reference::EMIT_FLAGS)) {
+        use clap::CommandFactory as _;
+        cloacina::flag_reference::print_flag_reference(&Cli::command());
+        return Ok(());
     }
 
     tokio::runtime::Builder::new_multi_thread()

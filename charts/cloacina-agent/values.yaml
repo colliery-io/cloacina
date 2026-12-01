@@ -6,47 +6,62 @@
 # NO database connection, exposes NO HTTP surface, and scales by replica count.
 # At minimum you must set `server.url` and an API key (`apiKey` or
 # `apiKeySecretRef`).
+#
+# A comment that starts with `# --` describes the key below it; helm-docs
+# writes the values table of README.md from these comments
+# (`angreal helm docs`).
 
-# Number of agents in the fleet. Scale up for more execution capacity; the
+# -- Number of agents in the fleet. Scale up for more execution capacity; the
 # server spreads work across live agents by free capacity.
 replicaCount: 2
 
 image:
+  # -- Agent image, published at each release.
   repository: ghcr.io/colliery-io/cloacina-agent
-  # Defaults to the chart's appVersion when empty. Pin with --set image.tag=X.Y.Z.
+  # -- Image tag. Empty: the chart's appVersion. Pin with
+  # `--set image.tag=X.Y.Z`.
+  # @default -- the chart's appVersion
   tag: ""
+  # -- Image pull policy.
   pullPolicy: IfNotPresent
 
+# -- Image pull secrets of the pods.
 imagePullSecrets: []
+# -- Override of the chart name in resource names.
 nameOverride: ""
+# -- Override of the full resource name.
 fullnameOverride: ""
 
 server:
-  # REQUIRED. Base URL of the cloacina-server to register with (REST + WS).
-  # Typically the in-cluster Service DNS of your server release, e.g.
-  # http://my-release-cloacina-server:8080
+  # -- Required. Base URL of the cloacina-server to register with (REST + WS).
+  # Typically the in-cluster Service DNS of your server release, for example
+  # `http://my-release-cloacina-server:8080`.
   url: ""
-  # Max work packets each agent runs concurrently (--max-concurrency).
+  # -- Work packets each agent runs concurrently (`--max-concurrency`).
   maxConcurrency: 4
-  # Free-form capability tags advertised at registration (--capabilities).
+  # -- Free-form capability tags advertised at registration (`--capabilities`).
   capabilities: []
-  # Override the advertised host target triple (--target-triple-override).
-  # Leave empty unless you know you need it (OQ-6 fail-closed matching).
+  # -- Override the advertised host target triple
+  # (`--target-triple-override`). Leave empty unless you know you need it
+  # (OQ-6 fail-closed matching).
   targetTripleOverride: ""
   # A private CA for an `https://` server URL (CLOACINA-T-1069): for a mesh or
-  # gateway whose certificate a private CA signs. The agent trusts the PEM
-  # certificates of the file in addition to the system roots (--ca-file).
-  # Name a ConfigMap or a Secret (not both) in the release namespace that
-  # holds the file under `key`; the chart mounts it read-only. Both empty: no
-  # extra CA.
+  # gateway whose certificate a private CA signs. Both empty: no extra CA.
   ca:
+    # -- A ConfigMap in the release namespace that holds a PEM CA file under
+    # `server.ca.key`. The chart mounts it read-only and sets
+    # `CLOACINA_AGENT_CA_FILE` (`--ca-file`); the agent trusts the CA in
+    # addition to the system roots. Set this or `server.ca.secret`, not both.
     configMap: ""
+    # -- A Secret in the release namespace that holds the CA file; in place of
+    # `server.ca.configMap`.
     secret: ""
+    # -- Key of the CA file in the ConfigMap or Secret.
     key: ca.crt
 
-# Format of the agent's log lines on stdout: text or json (one JSON object per
-# line, for a log stack). In json, a line written while a task runs has the
-# task's ids under `span` (--log-format).
+# -- Format of the agent's log lines on stdout: `text` or `json` (one JSON
+# object per line, for a log stack). In json, a line written while a task runs
+# has the task's ids under `span` (`--log-format`).
 logFormat: text
 
 # API key the agent authenticates with. Its tenant scope decides which tenants'
@@ -54,59 +69,71 @@ logFormat: text
 #   1. apiKey (inline): this chart renders a Secret. Convenient for dev; the
 #      plaintext lives in your release values, so prefer option 2 in prod.
 #   2. apiKeySecretRef: bring your own Secret (recommended for production).
+# -- Inline API key of role `agent`; the chart renders a Secret. For dev: the
+# plaintext lives in your release values. Set this or `apiKeySecretRef.name`.
 apiKey: ""
 apiKeySecretRef:
+  # -- Existing Secret that holds the API key of role `agent` (recommended
+  # for production). Its tenant scope decides which tenants' work the agent
+  # receives; the server refuses an agent on a key of any other role.
   name: ""
+  # -- Key inside that Secret.
   key: "api-key"
 
 # Artifact cache: agents cache fetched cdylibs by digest to skip re-fetching.
 # With readOnlyRootFilesystem the cache + home must be writable mounts; an
-# emptyDir is provided below. Set `cache.persistent` + a PVC for cache that
-# survives restarts (optional; the cache is just an optimization).
+# emptyDir is provided. The cache is just an optimization.
 cache:
-  # Mount path inside the container (matches the image's CLOACINA_AGENT_CACHE_DIR
-  # default). The agent home is mounted writable so this path is writable.
+  # -- Size limit of the emptyDir that holds the agent home and its artifact
+  # cache (the image's `CLOACINA_AGENT_CACHE_DIR`). Empty: no limit.
   emptyDirSizeLimit: ""
 
-# Extra environment variables appended verbatim to the container.
+# -- Extra environment variables appended verbatim to the container.
 extraEnv: []
 
-# Per-agent CPU/memory requests + limits. Empty = unset. Example:
+# Example:
 #   requests: {cpu: 250m, memory: 256Mi}
 #   limits: {cpu: "1", memory: 512Mi}
+# -- Per-agent CPU/memory requests and limits. Empty: unset.
 resources: {}
 
-# Service account token in the pod. Off: the agent never calls the Kubernetes
-# API, and task code runs in the agent process and could read a mounted token.
-# Turn it on only for an identity system that needs the token in the pod.
+# -- Mount a service account token in the pod. Off: the agent never calls the
+# Kubernetes API, and task code runs in the agent process and could read a
+# mounted token. Turn it on only for an identity system that needs the token
+# in the pod.
 automountServiceAccountToken: false
 
-# Pod-level security context. Agents run as a non-root user (uid 10001) baked
-# into the image.
+# -- Pod-level security context. Agents run as a non-root user (uid 10001)
+# baked into the image.
 podSecurityContext:
   runAsNonRoot: true
   runAsUser: 10001
   runAsGroup: 10001
   fsGroup: 10001
 
-# Container-level security context. readOnlyRootFilesystem is on; the home +
-# /tmp emptyDirs below provide the only writable paths (cache + scratch).
+# -- Container-level security context. readOnlyRootFilesystem is on; the home
+# and /tmp emptyDirs provide the only writable paths (cache + scratch).
 securityContext:
   allowPrivilegeEscalation: false
   readOnlyRootFilesystem: true
   capabilities:
     drop: ["ALL"]
 
-# Update strategy. RollingUpdate is safe: losing an agent mid-task triggers the
-# server's dead-agent reclaim onto a survivor.
+# -- Update strategy. RollingUpdate is safe: losing an agent mid-task triggers
+# the server's dead-agent reclaim onto a survivor.
 updateStrategy:
   type: RollingUpdate
   rollingUpdate:
     maxUnavailable: 1
     maxSurge: 1
 
+# -- Labels of the agent pods.
 podLabels: {}
+# -- Annotations of the agent pods.
 podAnnotations: {}
+# -- Node selector of the agent pods.
 nodeSelector: {}
+# -- Tolerations of the agent pods.
 tolerations: []
+# -- Affinity of the agent pods.
 affinity: {}

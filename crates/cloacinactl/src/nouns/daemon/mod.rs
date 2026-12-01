@@ -45,9 +45,8 @@ enum DaemonVerb {
         #[arg(long, default_value = "500")]
         poll_interval: u64,
 
-        /// Number of daily-rotated log files to retain on disk. `0`
-        /// disables pruning entirely (unbounded — explicit opt-out).
-        /// Default 14 days. CLOACI-I-0109 / T-0592.
+        /// Number of daily-rotated log files to retain on disk. `0` disables
+        /// pruning entirely (unbounded — explicit opt-out). Default 14 days.
         #[arg(long, default_value_t = 14)]
         log_retention_days: u64,
     },

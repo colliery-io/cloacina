@@ -23,6 +23,17 @@ use indexmap::IndexMap;
 ///
 /// Contains the final context after all tasks have executed, plus
 /// per-task outcomes preserving execution order.
+///
+/// Index a result by task ID to get its outcome. The index panics if the
+/// task ID is not in the result.
+///
+/// ```rust,ignore
+/// assert!(result["my_task"].is_completed());
+/// ```
+///
+/// The assertion helpers (`assert_all_completed`, `assert_task_completed`,
+/// `assert_task_failed`, `assert_task_skipped`) panic with a message that
+/// names the task and its outcome.
 #[derive(Debug)]
 pub struct TestResult {
     /// The final context after all tasks have executed.

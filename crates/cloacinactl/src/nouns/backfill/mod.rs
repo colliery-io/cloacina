@@ -86,9 +86,9 @@ enum BackfillVerb {
         /// Merged under `--param`.
         #[arg(long = "params", value_name = "FILE")]
         params_file: Option<String>,
-        /// The workflow priority of each run, 0 (the highest) to 10
-        /// (CLOACINA-T-1123). Each run is held to your limit when it starts.
-        /// Not set: the priority the workflow declares.
+        /// The workflow priority of each run, 0 (the highest) to 10. Each run
+        /// is held to your limit when it starts. Not set: the priority the
+        /// workflow declares.
         #[arg(long, value_parser = clap::value_parser!(u8).range(0..=10))]
         priority: Option<u8>,
     },

@@ -14,111 +14,40 @@ To use tenants, you change only the runner constructor. The workflow code stays 
 :::note[Prerequisite: a running PostgreSQL]
 Multi-tenancy with schemas works only on PostgreSQL. SQLite, which the earlier tutorials use, has no schemas.
 This tutorial uses the URL `postgresql://cloacina:cloacina@localhost:5432/cloacina`. Change the URL to your database.
-For the Database Admin API section, you also need a role that can `CREATE SCHEMA` and `CREATE ROLE`.
-See [Database Backends](../../../explanation/service/database-backends/).
+For step 2, you also need a role that can `CREATE SCHEMA` and `CREATE ROLE`.
 :::
 
 ## Step 1 — Make a runner for each tenant
 
 `with_schema` creates the schema of the tenant, or uses the schema if it exists.
 It runs the migrations in the schema. All reads and writes of the runner then go to that schema.
-You execute the same workflow for each tenant, and the data of each tenant stays apart.
 A schema name starts with a letter or `_`, and contains only letters, digits and `_`.
+
+Define a workflow with the name `customer_processing`, as in [tutorial 01](../01-first-workflow/). Then execute it for each tenant:
 
 <Tabs>
 <TabItem label="Rust">
 ```rust
-use cloacina::runner::DefaultRunner;
-use cloacina::executor::{WorkflowExecutor, WorkflowStatus}; // WorkflowExecutor brings `execute` into scope
-use cloacina::{task, workflow, Context, TaskError};
-use serde_json::json;
-use std::collections::HashMap;
+let database_url = "postgresql://cloacina:cloacina@localhost:5432/cloacina";
 
-#[workflow(
-    name = "customer_processing",
-    description = "Process customer data in isolated tenant environment"
-)]
-pub mod customer_processing {
-    use super::*;
-
-    #[task]
-    pub async fn process_customer_data(
-        context: &mut Context<serde_json::Value>,
-    ) -> Result<(), TaskError> {
-        let _tenant_id = context
-            .get("tenant_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("default")
-            .to_string();
-
-        context.insert("processed_records", json!(1250))?;
-        context.insert("processing_completed", json!(true))?;
-        Ok(())
-    }
-}
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let database_url = "postgresql://cloacina:cloacina@localhost:5432/cloacina";
-
-    let mut tenant_runners = HashMap::new();
-    for tenant_id in ["acme_corp", "globex_inc", "initech"] {
-        // One schema per tenant — created on first use.
-        let runner = DefaultRunner::with_schema(database_url, tenant_id).await?;
-        tenant_runners.insert(tenant_id.to_string(), runner);
-    }
-
-    for (tenant_id, runner) in &tenant_runners {
-        let mut context = Context::new();
-        context.insert("tenant_id", json!(tenant_id))?;
-
-        let result = runner.execute("customer_processing", context).await?;
-        if matches!(result.status, WorkflowStatus::Completed) {
-            let records = result
-                .final_context
-                .get("processed_records")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0);
-            println!("Tenant {} completed: {} records", tenant_id, records);
-        }
-    }
-
-    for (_tenant_id, runner) in tenant_runners {
-        runner.shutdown().await?;
-    }
-    Ok(())
+for tenant_id in ["acme_corp", "globex_inc", "initech"] {
+    // One schema per tenant, created on first use.
+    let runner = DefaultRunner::with_schema(database_url, tenant_id).await?;
+    let result = runner.execute("customer_processing", Context::new()).await?;
+    println!("Tenant {tenant_id}: {:?}", result.status);
+    runner.shutdown().await?;
 }
 ```
 </TabItem>
 <TabItem label="Python">
 ```python
-import cloaca
-
 database_url = "postgresql://cloacina:cloacina@localhost:5432/cloacina"
 
-with cloaca.WorkflowBuilder("customer_processing") as builder:
-    builder.description("Process customer data in isolated tenant environment")
-
-    @cloaca.task()
-    def process_customer_data(context):
-        context.set("processed_records", 1250)
-        context.set("processing_completed", True)
-        return context
-
-# One schema per tenant — created on first use.
-tenant_runners = {
-    tid: cloaca.DefaultRunner.with_schema(database_url, tid)
-    for tid in ["acme_corp", "globex_inc", "initech"]
-}
-
-for tenant_id, runner in tenant_runners.items():
-    context = cloaca.Context({"tenant_id": tenant_id})
-    result = runner.execute("customer_processing", context)
-    if result.status == "Completed":
-        records = result.final_context.get("processed_records")
-        print(f"Tenant {tenant_id} completed: {records} records")
-
-for runner in tenant_runners.values():
+for tenant_id in ["acme_corp", "globex_inc", "initech"]:
+    # One schema per tenant, created on first use.
+    runner = cloaca.DefaultRunner.with_schema(database_url, tenant_id)
+    result = runner.execute("customer_processing", cloaca.Context())
+    print(f"Tenant {tenant_id}: {result.status}")
     runner.shutdown()
 ```
 </TabItem>
@@ -129,48 +58,39 @@ The tables of each tenant are in the schema of the tenant (`acme_corp.task_execu
 
 ## Step 2 — Provision a tenant with its own database user
 
-For stronger isolation, use the **Database Admin API**. It provisions a tenant with its
+For stronger isolation, use the [Database Admin API](../../../reference/database-admin/). It provisions a tenant with its
 own PostgreSQL user, and that user can see only its own schema.
 If you give an empty password, the API makes a random password.
-Connect a runner with the connection string that the API returns.
+Connect a runner to the schema with the connection string that the API returns.
 
 <Tabs>
 <TabItem label="Rust">
 ```rust
 use cloacina::database::{Database, DatabaseAdmin, TenantConfig};
-use cloacina::runner::DefaultRunner;
 
-let admin_db = Database::new(admin_database_url, "cloacina", 10);
-let admin = DatabaseAdmin::new(admin_db);
-
-let tenant_config = TenantConfig {
+let admin = DatabaseAdmin::new(Database::new(admin_database_url, "cloacina", 10));
+let credentials = admin.create_tenant(TenantConfig {
     schema_name: "tenant_demo".to_string(),
     username: "demo_user".to_string(),
-    password: String::new(), // Auto-generate secure password
-};
+    password: String::new(), // make a password
+}).await?;
 
-let credentials = admin.create_tenant(tenant_config).await?;
-
-// Runner scoped to the tenant's dedicated credentials.
-let tenant_runner = DefaultRunner::new(&credentials.connection_string).await?;
+let tenant_runner =
+    DefaultRunner::with_schema(&credentials.connection_string, &credentials.schema_name).await?;
 ```
 </TabItem>
 <TabItem label="Python">
 ```python
-import cloaca
-
 admin = cloaca.DatabaseAdmin("postgresql://admin:admin_password@localhost:5432/myapp")
-
-tenant_config = cloaca.TenantConfig(
+credentials = admin.create_tenant(cloaca.TenantConfig(
     schema_name="tenant_acme_corp",
     username="acme_corp_user",
-    password=""  # Auto-generate secure password
+    password="",  # make a password
+))
+
+tenant_runner = cloaca.DefaultRunner.with_schema(
+    credentials.connection_string, credentials.schema_name
 )
-
-credentials = admin.create_tenant(tenant_config)
-
-# Runner scoped to the tenant's dedicated credentials.
-tenant_runner = cloaca.DefaultRunner(credentials.connection_string)
 ```
 </TabItem>
 </Tabs>
@@ -178,12 +98,4 @@ tenant_runner = cloaca.DefaultRunner(credentials.connection_string)
 With a database user for each tenant, PostgreSQL itself controls the access of each tenant.
 For the full design, see [Multi-tenancy](../../../explanation/service/multi-tenancy/).
 
-## What you learned
-
-One `with_schema` call gives each tenant its own PostgreSQL schema.
-The Database Admin API also gives each tenant its own database user.
-The next tutorial starts workflows from external events.
-
-- Previous: [05 — Cron scheduling](../05-cron-scheduling/)
-- Next: [07 — Event triggers](../07-event-triggers/)
-- Deep dive: [Multi-tenancy](../../../explanation/service/multi-tenancy/)
+Next: **[07 — Event triggers](../07-event-triggers/)**

@@ -20,14 +20,13 @@ it explicitly and make the poll interval shorter. The default poll interval is 3
 
 <Tabs>
 <TabItem label="Rust">
-This example also uses `chrono`, `tracing` and `tracing-subscriber`. Add them to your dependencies.
+This example also uses `chrono`. Add it to your dependencies.
 
 ```rust
 use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
 use cloacina::{task, workflow, Context, TaskError};
 use serde_json::{json, Value};
 use std::time::Duration;
-use tracing::info;
 
 #[workflow(name = "report_workflow", description = "Daily report generation")]
 pub mod report_workflow {
@@ -35,18 +34,15 @@ pub mod report_workflow {
 
     #[task]
     pub async fn generate_report(context: &mut Context<Value>) -> Result<(), TaskError> {
-        info!("Generating report...");
         let report_id = format!("report_{}", chrono::Utc::now().format("%Y%m%d_%H%M%S"));
+        println!("Report generated: {report_id}");
         context.insert("report_id", json!(report_id))?;
-        info!("Report generated: {}", report_id);
         Ok(())
     }
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt().init();
-
     let config = DefaultRunnerConfig::builder()
         .enable_cron_scheduling(true)
         .cron_poll_interval(Duration::from_secs(5)) // look for due schedules every 5s
@@ -55,12 +51,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let runner = DefaultRunner::with_config("sqlite://cron.db", config).await?;
 
     // "*/2 * * * *" is a 5-field cron: every 2 minutes.
-    let schedule_id = runner
+    runner
         .register_cron_workflow("report_workflow", "*/2 * * * *", "UTC")
         .await?;
-    info!("Schedule created (ID: {}) - runs every 2 minutes", schedule_id);
 
-    // Let it run, then shut down.
     tokio::time::sleep(Duration::from_secs(300)).await;
     runner.shutdown().await?;
     Ok(())
@@ -71,16 +65,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```python
 import cloaca
 import time
+from datetime import datetime
 
 with cloaca.WorkflowBuilder("daily_report") as builder:
-    builder.description("Daily business analytics report")
-
     @cloaca.task()
     def daily_report(context):
-        from datetime import datetime
-        report_data = {"generated_at": datetime.now().isoformat(), "total_orders": 150}
-        print(f"Daily report generated: {report_data}")
-        context.set("report_data", report_data)
+        print(f"Daily report generated at {datetime.now().isoformat()}")
         return context
 
 config = cloaca.DefaultRunnerConfig(
@@ -92,9 +82,7 @@ runner = cloaca.DefaultRunner.with_config("sqlite://:memory:", config)
 # "*/30 * * * * *" is a 6-field cron (leading seconds): every 30 seconds.
 # The call returns the ID of the new schedule.
 schedule_id = runner.register_cron_workflow("daily_report", "*/30 * * * * *", "UTC")
-print(f"Cron schedule registered (ID: {schedule_id})")
 
-# Let it run, then shut down.
 time.sleep(65)
 runner.shutdown()
 ```
@@ -103,7 +91,7 @@ runner.shutdown()
 
 ## Step 2 — Run the program
 
-Run the program. The runner fires the workflow at each interval, and the log line of
+Run the program. The runner fires the workflow at each interval, and the output of
 the task shows each time. Nothing else starts the workflow.
 
 ## Cron expressions
@@ -115,61 +103,12 @@ A Cloacina cron expression has an **optional seconds field** at the start. Thus 
 - **6 fields**: `seconds minute hour day-of-month month day-of-week`.
   `*/30 * * * * *` is every 30 seconds.
 
-The Rust example uses 5 fields and fires every two minutes. The Python example uses 6 fields and fires every 30 seconds.
 Use `"UTC"` as the time zone, unless your task needs a local time zone.
 
-## Missed fire times
-
-Two settings control the fire times that the scheduler misses:
-
-- The **catch-up policy** of the schedule. If no scheduler ran at some fire times,
-  `skip` (the default) fires the workflow one time. `run_all` fires it one time for each
-  missed fire time, oldest first.
-- **Cron recovery**. Sometimes a scheduler claims a fire time but does not start an execution for it.
-  Recovery fires the workflow again for that fire time. Recovery is on by default.
-
-In Python, set the catch-up policy when you register the schedule:
-
-```python
-runner.register_cron_workflow("daily_report", "0 6 * * *", "UTC", catchup_policy="run_all")
-```
-
-In Rust, use `register_cron_workflow_with_options` with a `CronScheduleOptions` value.
-
-These runner settings control recovery and catch-up:
-
-<Tabs>
-<TabItem label="Rust">
-```rust
-let config = DefaultRunnerConfig::builder()
-    .cron_enable_recovery(true)                       // default: true
-    .cron_recovery_interval(Duration::from_secs(30))  // default: 300 s
-    .cron_max_catchup_executions(50)                  // missed fire times per pass; default: 100
-    .build()?;
-```
-</TabItem>
-<TabItem label="Python">
-```python
-config = cloaca.DefaultRunnerConfig(
-    cron_enable_recovery=True,            # default: True
-    cron_recovery_interval_seconds=30,    # default: 300
-    cron_max_catchup_executions=50,       # missed fire times per pass; default: 100
-)
-```
-</TabItem>
-</Tabs>
-
-For the full model of recovery and catch-up, see
+If no scheduler runs at a fire time, the catch-up policy of the schedule (`skip` by default, or
+`run_all`) and cron recovery decide what happens. See
 [Cron Scheduling](../../../explanation/engine/cron-scheduling/).
 
-Scheduled executions are at-least-once. Thus make scheduled tasks idempotent. See
-[04 — Error handling](../04-error-handling/).
+Scheduled executions are at-least-once. Thus make scheduled tasks idempotent.
 
-## What you learned
-
-You registered a workflow with a cron expression and a time zone. The runner in your process fired it.
-You also set how the scheduler handles missed fire times.
-
-- **Next:** [06 — Multi-tenancy](../06-multi-tenancy/)
-- How the scheduler works: [Cron Scheduling](../../../explanation/engine/cron-scheduling/)
-- API: [Reference](../../../reference/)
+Next: **[06 — Multi-tenancy](../06-multi-tenancy/)**

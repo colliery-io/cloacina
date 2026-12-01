@@ -33,7 +33,7 @@ cloacina-workflow-plugin = { workspace = true }
 # `constructors-wasm` (CLOACINA-T-1074): the describe child imports a Python
 # package the way a server does, and `cloaca.constructor(...)` resolves a
 # bundled provider during that import.
-cloacina = { workspace = true, default-features = false, features = ["constructor-packaging", "constructors-wasm"] }
+cloacina = { workspace = true, default-features = false, features = ["constructor-packaging", "constructors-wasm", "flag-reference"] }
 # CLOACINA-T-1074: the describe child (this binary, started again in describe
 # mode) imports a Python package to read its tasks, triggers, reactors and
 # graph. `default-features = false` (not `extension-module`) embeds the

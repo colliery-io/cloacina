@@ -20,8 +20,8 @@ from . import _shared
 
 CHAPTER = "tenant_code"
 
-# The tables a tenant's build role holds rights on (security-model.md, "What
-# a tenant's build can reach"; `BUILD_ROLE_GRANTS` in `database/admin.rs`),
+# The tables a tenant's build role holds rights on (running-the-compiler.md, "The
+# build role of a tenant"; `BUILD_ROLE_GRANTS` in `database/admin.rs`),
 # all in the tenant's own schema. The last two are read by the compiler's
 # schema check at start (CLOACINA-T-1087).
 BUILD_TABLES = ("package_artifacts", "package_providers", "workflow_packages", "workflow_registry",

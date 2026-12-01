@@ -529,6 +529,8 @@ pub mod error;
 /// For cron and trigger scheduling, see [`cron_trigger_scheduler`].
 pub mod execution_planner;
 pub mod executor;
+#[cfg(feature = "flag-reference")]
+pub mod flag_reference;
 pub mod fleet;
 pub mod graph;
 pub mod input_interface;

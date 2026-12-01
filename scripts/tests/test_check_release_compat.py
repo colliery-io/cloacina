@@ -10,6 +10,7 @@ Rust and Cargo tooling does not read it.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -24,6 +25,7 @@ sys.path.insert(0, SCRIPTS)
 sys.path.insert(0, os.path.join(ROOT, ".angreal"))
 
 import check_release_compat as gate  # noqa: E402
+import flag_reference  # noqa: E402
 import version_lockstep  # noqa: E402
 
 FIXTURES = os.path.join(HERE, "fixtures", "release_compat")
@@ -275,6 +277,98 @@ struct Cli {
         self.assertEqual(kinds.get("flag `--drain-s` removed or renamed"), gate.BREAK)
         self.assertEqual(kinds.get('default of `--mode` changed from `"inline"` to `"worker"`'),
                          gate.NOTE)
+
+    # The output of `cloacina-server emit-flags` (cloacina::flag_reference).
+    @staticmethod
+    def emitted(drain_default="30", mode_default="inline", drain_long="drain-s"):
+        def arg(id_, long, env=None, default=None, short=None, help_=None, takes_value=True):
+            return {"id": id_, "long": long, "short": short, "env": env, "default": default,
+                    "value_names": [id_.upper()] if takes_value else [],
+                    "possible_values": [], "takes_value": takes_value, "multiple": False,
+                    "value_delimiter": None, "positional": False, "required": False,
+                    "global": False, "hidden": False, "help": help_}
+        return {"binary": "cloacina-server", "commands": [
+            {"path": "cloacina-server", "name": "cloacina-server", "about": "The server.",
+             "hidden": False, "args": [
+                 arg("verbose", "verbose", short="v", help_="Verbose.", takes_value=False),
+                 arg("drain_s", drain_long, env="CLOACINA_DRAIN_S", default=drain_default,
+                     help_="Seconds to drain.\n\nA | pipe and a <tag>."),
+                 arg("mode", "mode", env="CLOACINA_MODE", default=mode_default),
+             ]},
+            {"path": "cloacina-server emit-flags", "name": "emit-flags", "about": None,
+             "hidden": True, "args": []},
+        ]}
+
+    class JsonSrc:
+        def __init__(self, data=None, code=None):
+            self.data, self.code = data, code
+
+        def read(self, path):
+            if path == gate.SERVER_FLAGS_JSON and self.data is not None:
+                return json.dumps(self.data)
+            if path == gate.SERVER_MAIN:
+                return self.code
+            return None
+
+        def files(self, prefix, suffix):
+            return []
+
+    def test_the_emitted_json_is_read(self):
+        flags, from_json = gate.read_server_flags(self.JsonSrc(self.emitted()))
+        self.assertTrue(from_json)
+        self.assertEqual(sorted(flags), ["--drain-s", "--mode", "--verbose"])
+        self.assertEqual(flags["--drain-s"]["env"], "CLOACINA_DRAIN_S")
+        self.assertEqual(flags["--mode"]["default"], "inline")
+        self.assertEqual(flags["--verbose"]["short"], "v")
+
+    def test_two_json_releases_compare_names_and_values(self):
+        old = self.JsonSrc(self.emitted())
+        new = self.JsonSrc(self.emitted(drain_long="drain-seconds", mode_default="worker"))
+        kinds = {f.change: f.kind for f in gate.compare_flags(old, new)}
+        self.assertEqual(kinds.get("flag `--drain-s` removed or renamed"), gate.BREAK)
+        self.assertEqual(kinds.get("default of `--mode` changed from `inline` to `worker`"),
+                         gate.NOTE)
+
+    def test_a_release_with_no_json_is_read_from_its_code(self):
+        # The release has only the code; the head has the JSON. A literal
+        # default compares by value, a constant of the code is not compared.
+        code = self.OLD.replace("default_value_t = 30", "default_value_t = crate::DRAIN")
+        old = self.JsonSrc(code=code)
+        same = gate.compare_flags(old, self.JsonSrc(self.emitted(drain_default="45")))
+        self.assertEqual(changes(same), [])
+        changed = gate.compare_flags(old, self.JsonSrc(self.emitted(mode_default="worker")))
+        self.assertEqual(changes(changed), ["default of `--mode` changed from `inline` to `worker`"])
+
+    def test_the_page_is_the_render_of_the_json(self):
+        page = flag_reference.render_page("cloacina-server", self.emitted(), ["CLOACINA_X"])
+        self.assertTrue(page.startswith('---\ntitle: "Server Flags"\n'))
+        self.assertIn("`angreal docs flags`", page)
+        self.assertIn("## cloacina-server\n", page)
+        self.assertNotIn("emit-flags\n", page, "a hidden command is left out")
+        self.assertIn('<a id="cloacina-server--drain-s"></a>`--drain-s <DRAIN_S>`', page)
+        self.assertIn("| `CLOACINA_DRAIN_S` | `30` | Seconds to drain.<br><br>"
+                      "A \\| pipe and a &lt;tag&gt;. |", page)
+        self.assertIn("`--verbose`, `-v`", page)
+        self.assertIn("- `CLOACINA_X`", page)
+
+    def test_the_gate_fails_when_a_page_differs_from_its_json(self):
+        data = self.emitted()
+
+        class Head(self.JsonSrc):
+            def __init__(self, page):
+                super().__init__(data)
+                self.page = page
+
+            def read(self, path):
+                if path == gate.FLAGS_PAGE:
+                    return self.page
+                return super().read(path)
+
+        good = flag_reference.render_page("cloacina-server", data, [])
+        self.assertEqual(gate.check_flags_page(Head(good)), [])
+        bad = gate.check_flags_page(Head(good + "edited\n"))
+        self.assertEqual([f.file for f in bad], [gate.FLAGS_PAGE])
+        self.assertEqual(bad[0].kind, gate.ERROR)
 
 
 class ChangelogBumpTests(unittest.TestCase):

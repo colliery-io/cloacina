@@ -29,6 +29,21 @@ use std::sync::Arc;
 /// Runs tasks sequentially in dependency order without any scheduler,
 /// dispatcher, or database. Designed for deterministic task logic testing.
 ///
+/// # Behavior
+///
+/// - The runner runs the tasks one at a time, in topological order.
+/// - Each task gets the context of the last task that completed. If a task
+///   fails, the runner keeps the context from before that task.
+/// - If a task fails, the runner marks each transitive dependent `Skipped`
+///   and does not run it.
+/// - The runner ignores a dependency that is not registered. Thus a test
+///   can run a subset of a workflow.
+/// - If the dependencies make a cycle, `run` returns
+///   [`TestRunnerError::CyclicDependency`].
+/// - The task ID is the key. A second task with the same ID replaces the
+///   first.
+/// - With no tasks, `run` returns the initial context and no outcomes.
+///
 /// # Example
 ///
 /// ```rust,ignore

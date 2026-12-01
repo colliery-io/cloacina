@@ -38,9 +38,11 @@ PAGES = ROOT / "docs" / "src" / "content" / "docs"
 BASELINE = ROOT / "docs" / "ste-baseline.json"
 
 # Folders in scope, relative to PAGES. explanation/ is not in scope, and
-# reference/api/ is generated.
+# reference/api/ and the flag pages are generated (the flag pages from the
+# help text of the commands: `angreal docs flags`).
 SCOPE = ["tutorials", "how-to", "reference", "start", "embed", "service", "engine", "contributing"]
-EXCLUDE = ["reference/api"]
+EXCLUDE = ["reference/api", "reference/server-flags.md", "reference/cloacinactl-flags.md",
+           "reference/agent-flags.md", "reference/compiler-flags.md"]
 
 MAX_SENTENCE_WORDS = 25
 MAX_PARAGRAPH_SENTENCES = 6
