@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Tutorial 08: Accumulators
+//! Tutorial 11: Accumulators
 //!
 //! This tutorial introduces accumulators — the data sources that feed computation
 //! graphs. You'll implement a passthrough accumulator, create the runtime with
@@ -44,7 +44,7 @@ use cloacina::computation_graph::types::{GraphResult, InputCache, SourceName, se
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
-// Step 1: Define boundary types (same as Tutorial 07)
+// Step 1: Define boundary types (same as Tutorial 10)
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,7 +65,7 @@ pub struct SignalOutput {
 }
 
 // ---------------------------------------------------------------------------
-// Step 2: Define the computation graph (reuses Tutorial 07 pattern)
+// Step 2: Define the computation graph (reuses Tutorial 10 pattern)
 // ---------------------------------------------------------------------------
 
 #[cloacina_macros::reactor(
@@ -157,7 +157,7 @@ impl cloacina::computation_graph::Accumulator for PricingAccumulator {
 async fn main() {
     tracing_subscriber::fmt::init();
 
-    println!("=== Tutorial 08: Accumulators ===\n");
+    println!("=== Tutorial 11: Accumulators ===\n");
 
     // --- Channel plumbing ---
 
@@ -262,5 +262,5 @@ async fn main() {
         "\nTotal graph executions: {}",
         fire_count.load(Ordering::SeqCst)
     );
-    println!("\n=== Tutorial 08 Complete ===");
+    println!("\n=== Tutorial 11 Complete ===");
 }

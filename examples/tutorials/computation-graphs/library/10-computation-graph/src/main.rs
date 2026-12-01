@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Tutorial 07: Your First Computation Graph
+//! Tutorial 10: Your First Computation Graph
 //!
 //! This tutorial introduces Cloacina's computation graph system. You'll define
 //! a simple pricing pipeline using the `#[computation_graph]` macro, then call
@@ -131,7 +131,7 @@ pub mod pricing_pipeline {
 async fn main() {
     tracing_subscriber::fmt::init();
 
-    println!("=== Tutorial 07: Your First Computation Graph ===\n");
+    println!("=== Tutorial 10: Your First Computation Graph ===\n");
 
     // Build an InputCache with our order book data
     let mut cache = InputCache::new();
@@ -172,5 +172,5 @@ async fn main() {
         }
     }
 
-    println!("\n=== Tutorial 07 Complete ===");
+    println!("\n=== Tutorial 10 Complete ===");
 }

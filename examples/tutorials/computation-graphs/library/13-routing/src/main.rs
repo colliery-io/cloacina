@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Tutorial 10: Routing and Enum Dispatch
+//! Tutorial 13: Routing and Enum Dispatch
 //!
 //! This tutorial introduces routing — the `=>` syntax that sends data down
 //! conditional paths based on a decision function's return value. This is the
@@ -190,7 +190,7 @@ pub mod market_maker {
 }
 
 // ---------------------------------------------------------------------------
-// Accumulators + reactor wiring (same pattern as Tutorial 09)
+// Accumulators + reactor wiring (same pattern as Tutorial 12)
 // ---------------------------------------------------------------------------
 
 struct OrderBookAccumulator;
@@ -217,7 +217,7 @@ impl cloacina::computation_graph::Accumulator for PricingAccumulator {
 async fn main() {
     tracing_subscriber::fmt::init();
 
-    println!("=== Tutorial 10: Routing and Enum Dispatch ===\n");
+    println!("=== Tutorial 13: Routing and Enum Dispatch ===\n");
 
     let (boundary_tx, boundary_rx) = tokio::sync::mpsc::channel(32);
     let (shutdown_tx, shutdown_rx) = shutdown_signal();
@@ -367,5 +367,5 @@ async fn main() {
     shutdown_tx.send(true).unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     println!("Total fires: {}", fire_count.load(Ordering::SeqCst));
-    println!("\n=== Tutorial 10 Complete ===");
+    println!("\n=== Tutorial 13 Complete ===");
 }

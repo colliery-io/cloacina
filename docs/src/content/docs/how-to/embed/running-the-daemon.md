@@ -17,7 +17,7 @@ The daemon runs **Python workflow packages**. It refuses the other packages with
 | Rust package | Refuses it. The daemon does not build Rust packages, and a package in a watch directory holds only source. Run Rust packages on `cloacina-server`. |
 | Package that declares a computation graph or a reactor (`--kind graph`) | Refuses it. The daemon has no computation graph support. Run graph packages on `cloacina-server`. |
 
-The daemon runs Python packages only when `cloacinactl` is built with the `python` feature. The feature is on by default, so `cargo install cloacinactl` and a build from source have it. It links the Python library (libpython) into `cloacinactl`. The `cloacinactl` release tarball that `install.sh` installs is built without the feature: its daemon refuses Python packages too.
+The daemon runs Python packages only in a `cloacinactl` build with the `python` feature. The feature is on by default, so `cargo install cloacinactl` and a build from source have it. It links the Python library (libpython) into `cloacinactl`. The release workflow builds the `cloacinactl` tarball that `install.sh` installs without the feature, so its daemon refuses Python packages too.
 
 ## Prerequisites
 
@@ -53,7 +53,7 @@ To remove a workflow, delete its `.cloacina` file from the watched directory. Th
 
 ## Refused packages
 
-The daemon refuses a Rust package, a package that declares a computation graph (`graph_name` in `package.toml`) or a reactor, and, in a build without the `python` feature, a Python package. It refuses the package before any code of the package runs. The log shows the reason one time for each package version:
+The daemon refuses these packages: a Rust package, a package that declares a computation graph (`graph_name` in `package.toml`) or a reactor. A build without the `python` feature also refuses a Python package. It refuses the package before any code of the package runs. The log shows the reason one time for each package version:
 
 ```
 package my-graph v0.1.0 is refused: it declares the computation graph 'my_graph', and cloacinactl daemon has no computation graph support (run graph packages on cloacina-server)

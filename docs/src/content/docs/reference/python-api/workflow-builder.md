@@ -106,7 +106,7 @@ Calls `constructor` one time, immediately. The constructor must return a
 `DefaultRunner` can execute it. If the constructor raises an exception or
 does not return a `Workflow`, the function raises `ValueError`. A
 `with WorkflowBuilder(...)` block that ends in the constructor registers
-nothing itself, so the workflow is registered under `name` only.
+nothing itself, so the function registers the workflow under `name` only.
 
 ```python
 workflow = builder.build()

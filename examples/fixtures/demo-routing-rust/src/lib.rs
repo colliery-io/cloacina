@@ -16,7 +16,7 @@
 
 //! Demo routing computation-graph fixture (CLOACI-I-0124 / WS-8).
 //!
-//! Ported from the `10-routing` tutorial: a `decision` node returns a Rust
+//! Ported from the `13-routing` tutorial: a `decision` node returns a Rust
 //! enum and the graph's `=>` routing syntax dispatches each variant to a
 //! different downstream branch — `Trade -> signal_handler` or
 //! `NoAction -> audit_logger`. Gives the UI's Graphs view real branching

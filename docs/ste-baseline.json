@@ -6,12 +6,11 @@
   "how-to/service/production-deployment.md": 3,
   "how-to/service/safely-unload-a-package.md": 1,
   "how-to/service/security/package-signing.md": 6,
-  "how-to/workflows/build-workflows-with-the-builder.md": 4,
-  "reference/cli.md": 2,
+  "reference/cli.md": 1,
   "reference/compatibility-promise.md": 1,
   "reference/environment-variables.md": 1,
   "reference/ffi-vtable.md": 2,
   "reference/glossary.md": 2,
   "reference/python-api/task.md": 2,
-  "reference/troubleshooting.md": 4
+  "reference/troubleshooting.md": 3
 }

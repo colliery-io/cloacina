@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Tutorial 09: Full Reactive Pipeline
+//! Tutorial 12: Full Reactive Pipeline
 //!
 //! This tutorial wires the full reactive pipeline: two accumulators feeding one
 //! reactor. One is a passthrough accumulator (pricing updates via socket), the
@@ -170,7 +170,7 @@ impl cloacina::computation_graph::Accumulator for PricingAccumulator {
 async fn main() {
     tracing_subscriber::fmt::init();
 
-    println!("=== Tutorial 09: Full Reactive Pipeline ===\n");
+    println!("=== Tutorial 12: Full Reactive Pipeline ===\n");
 
     // Shared boundary channel — both accumulators send to the same reactor
     let (boundary_tx, boundary_rx) = tokio::sync::mpsc::channel(32);
@@ -305,5 +305,5 @@ async fn main() {
     shutdown_tx.send(true).unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     println!("Total fires: {}", fire_count.load(Ordering::SeqCst));
-    println!("\n=== Tutorial 09 Complete ===");
+    println!("\n=== Tutorial 12 Complete ===");
 }

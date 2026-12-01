@@ -1,5 +1,5 @@
 [package]
-name = "tutorial-07"
+name = "tutorial-11"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
@@ -17,6 +17,7 @@ cloacina-macros = { path = "../../../../../crates/cloacina-macros" }
 tokio = { version = "1.0", features = ["full"] }
 serde = { version = "1.0", features = ["derive"] }
 tracing-subscriber = "0.3"
+async-trait = "0.1"
 
 [build-dependencies]
 cloacina-build = { path = "../../../../../crates/cloacina-build" }

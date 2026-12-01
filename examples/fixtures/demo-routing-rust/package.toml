@@ -1,7 +1,7 @@
 # Demo routing computation-graph fixture (CLOACI-I-0124 / WS-8). A reactor-
 # bound CG whose decision node uses enum dispatch (`=>` routing) to send data
 # down one of two conditional branches: a trade signal handler or an audit
-# logger. Ported from examples/tutorials/computation-graphs/library/10-routing
+# logger. Ported from examples/tutorials/computation-graphs/library/13-routing
 # so the Graphs view has real branching structure to render. Plain (socket)
 # accumulators — no external infrastructure needed in the demo.
 [package]

@@ -116,7 +116,7 @@ daemon has no HTTP API and no `/metrics` endpoint. It has a Unix-domain health
 socket at `~/.cloacina/daemon.sock`.
 
 It runs Python workflow packages, in a build with the `python` feature (on
-by default; the release tarball is built without it). It refuses Rust
+by default; the release tarball does not have it). It refuses Rust
 packages and packages that declare a computation graph or a reactor. See
 [Running the Daemon](../../how-to/embed/running-the-daemon/).
 
@@ -265,15 +265,15 @@ into cdylib artifacts, and stores them back in the database.
   binary from `PATH`**, after it writes `<home>/compiler.pid`.
 - `--bind`, `--metrics-bind`, `--database-url` and the four intervals are
   flags only. `compiler start` forwards `--metrics-bind` only when you set it.
-- Each other setting has a `[compiler]` key. The keys are
-  `max_unpacked_bytes`, `python_platforms` (the flag `--python-platform`),
-  `python_version`,
-  `python_index_url`, `python_wheel_dir`, `python_uv_cache_dir`,
-  `python_offline`, `uv`, `tenant_schema`, `build_target`,
-  `build_target_package`, `cargo_flags` (the flag `--cargo-flag`),
-  `cargo_flags_replace`, `cargo_target_dir`, `vendor_dir`, `dev_workspace`,
-  `build_rlimit_cpu`, `build_rlimit_mem`, `build_rlimit_files`,
-  `build_rlimit_procs` and `log_retention_days`.
+- Each other setting has a `[compiler]` key:
+  - Python: `python_platforms` (the flag `--python-platform`),
+    `python_version`, `python_index_url`, `python_wheel_dir`,
+    `python_uv_cache_dir`, `python_offline`, `uv`.
+  - Build: `max_unpacked_bytes`, `tenant_schema`, `build_target`,
+    `build_target_package`, `cargo_flags` (the flag `--cargo-flag`),
+    `cargo_flags_replace`, `cargo_target_dir`, `vendor_dir`, `dev_workspace`.
+  - Limits: `build_rlimit_cpu`, `build_rlimit_mem`, `build_rlimit_files`,
+    `build_rlimit_procs`, `log_retention_days`.
 - `compiler start` gives the package index to `cloacina-compiler` as the
   variable `CLOACINA_COMPILER_PYTHON_INDEX_URL`, not as an argument, because
   the URL can hold a password.
@@ -480,8 +480,8 @@ Sends a `.cloacina` archive as a multipart POST to
   `active`, `pending`, `building`, `failed`, `superseded`, `skipped` or
   `abandoned`. The `build_error` of a `skipped` row gives the reason. A row
   with a `build_error` has a `reason:` line under it. The line gives the error
-  of a failed build, or the reason the server refused the version at load,
-  for example a computation graph that does not load. A refused version has
+  of a failed build. Or it gives the reason that the server refused the
+  version at load, for example a computation graph that does not load. A refused version has
   build status `failed` and stays out of service.
 - `package activate` makes an earlier built version active, with no rebuild.
   Use it to go back after a bad release. Running executions stay on their
