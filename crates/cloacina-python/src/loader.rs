@@ -394,8 +394,9 @@ pub fn import_and_register_python_workflow_named(
             let python_triggers = crate::trigger::drain_python_triggers();
             for trigger_def in python_triggers {
                 let trigger_name = trigger_def.name.clone();
-                let wrapper =
-                    std::sync::Arc::new(crate::trigger::PythonTriggerWrapper::new(&trigger_def));
+                // CLOACINA-T-1292: the provider member, when the decorator
+                // names one, else the decorated function.
+                let wrapper = trigger_def.to_trigger();
                 // The constructor returns the same Arc'd wrapper each time — the
                 // PythonTriggerWrapper is Send+Sync and holds a PyObject that's
                 // accessed only under the GIL.

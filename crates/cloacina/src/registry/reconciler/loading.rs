@@ -601,8 +601,13 @@ impl RegistryReconciler {
                 created_schedule_ids
                     .extend(self.step_persist_poll_schedules(&metadata, &view).await?);
                 // Step 2: custom triggers (validated against runtime).
-                let trigger_names =
+                let mut trigger_names =
                     self.step_load_custom_triggers(&metadata, &view, Some(&library_data))?;
+                // Step 2b: triggers that a provider member runs (CLOACINA-T-1292).
+                trigger_names.extend(
+                    self.step_load_member_triggers(&metadata, &view, provider_root.as_deref())
+                        .await?,
+                );
                 // Step 3: reactors → graph scheduler.
                 self.step_load_reactors(
                     &metadata,
@@ -2212,10 +2217,12 @@ impl RegistryReconciler {
         view: &PackageLoadView,
         library_data: Option<&[u8]>,
     ) -> Result<Vec<String>, RegistryError> {
+        // CLOACINA-T-1292: a trigger that a provider member runs loads in
+        // `step_load_member_triggers`, not through the cdylib.
         let custom: Vec<&cloacina_workflow_plugin::TriggerPackageMetadata> = view
             .triggers
             .iter()
-            .filter(|t| t.cron_expression.is_none())
+            .filter(|t| t.cron_expression.is_none() && t.member.is_none())
             .collect();
         if custom.is_empty() {
             return Ok(Vec::new());
@@ -2311,6 +2318,104 @@ impl RegistryReconciler {
             }
         }
         Ok(tracked)
+    }
+
+    /// Pipeline step 2b (CLOACINA-T-1292): the triggers of the package that a
+    /// provider member runs. Each loads from the package's staged providers on
+    /// a blocking thread and registers into the runtime under its declared
+    /// name. A trigger that cannot load fails the package load.
+    pub(super) async fn step_load_member_triggers(
+        &self,
+        metadata: &WorkflowMetadata,
+        view: &PackageLoadView,
+        provider_root: Option<&std::path::Path>,
+    ) -> Result<Vec<String>, RegistryError> {
+        let members: Vec<cloacina_workflow_plugin::TriggerPackageMetadata> = view
+            .triggers
+            .iter()
+            .filter(|t| t.member.is_some())
+            .cloned()
+            .collect();
+        if members.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        #[cfg(not(feature = "constructors-wasm"))]
+        {
+            let _ = provider_root;
+            return Err(RegistryError::RegistrationFailed {
+                message: format!(
+                    "package {} v{} declares {} trigger(s) from a provider member, but this \
+                     host was built without the `constructors-wasm` feature",
+                    metadata.package_name,
+                    metadata.version,
+                    members.len()
+                ),
+            });
+        }
+
+        #[cfg(feature = "constructors-wasm")]
+        {
+            let Some(root) = provider_root else {
+                return Err(RegistryError::RegistrationFailed {
+                    message: format!(
+                        "package {} v{} declares {} trigger(s) from a provider member but has \
+                         no bundled providers",
+                        metadata.package_name,
+                        metadata.version,
+                        members.len()
+                    ),
+                });
+            };
+            let Some(runtime) = self.runtime.as_ref() else {
+                warn!(
+                    "Package {} v{}: {} member trigger(s) declared but no Runtime is attached",
+                    metadata.package_name,
+                    metadata.version,
+                    members.len()
+                );
+                return Ok(Vec::new());
+            };
+            let owner = crate::tenant_scope::TenantOwner::package(&metadata.package_name);
+            let mut tracked = Vec::new();
+            for t in members {
+                let free = runtime.may_claim_trigger(&owner, &t.name).map_err(|e| {
+                    RegistryError::RegistrationFailed {
+                        message: e.to_string(),
+                    }
+                })?;
+                if !free {
+                    tracked.push(t.name.clone());
+                    continue;
+                }
+                let root = root.to_path_buf();
+                let name = t.name.clone();
+                let trigger = tokio::task::spawn_blocking(move || {
+                    crate::registry::loader::load_packaged_member_trigger_in(&root, &t)
+                })
+                .await
+                .map_err(|e| RegistryError::RegistrationFailed {
+                    message: format!("trigger '{name}': load join: {e}"),
+                })?
+                .map_err(|e| RegistryError::RegistrationFailed {
+                    message: format!(
+                        "package {} v{}: trigger '{name}': {e}",
+                        metadata.package_name, metadata.version
+                    ),
+                })?;
+                runtime
+                    .try_register_trigger(&owner, name.clone(), move || trigger.clone())
+                    .map_err(|e| RegistryError::RegistrationFailed {
+                        message: e.to_string(),
+                    })?;
+                info!(
+                    "Package {} v{}: registered provider member trigger '{}'",
+                    metadata.package_name, metadata.version, name
+                );
+                tracked.push(name);
+            }
+            Ok(tracked)
+        }
     }
 
     /// Pipeline step 3: reactors. Dispatches each reactor entry into the

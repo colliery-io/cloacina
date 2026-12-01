@@ -2867,6 +2867,73 @@ pub fn load_trigger_constructor_node_pinned_in(
     }) as Arc<dyn Trigger>)
 }
 
+/// Load the provider member of a packaged trigger from the package's staged
+/// providers (CLOACINA-T-1292). The server's in-process load and the agent's
+/// poll path both call this with the trigger's package metadata. Fails when the
+/// trigger has no member, a config value is not JSON, or the load fails.
+pub fn load_packaged_member_trigger_in(
+    provider_root: &Path,
+    trigger: &cloacina_workflow_plugin::TriggerPackageMetadata,
+) -> Result<Arc<dyn Trigger>, LoaderError> {
+    let member = trigger
+        .member
+        .as_ref()
+        .ok_or_else(|| LoaderError::Validation {
+            reason: format!("trigger '{}' names no provider member", trigger.name),
+        })?;
+    let config = member
+        .config
+        .iter()
+        .map(|(k, v)| {
+            serde_json::from_str(v)
+                .map(|value| (k.clone(), value))
+                .map_err(|e| LoaderError::Validation {
+                    reason: format!("trigger '{}': config '{k}' is not JSON: {e}", trigger.name),
+                })
+        })
+        .collect::<Result<Vec<_>, LoaderError>>()?;
+    let workflow_name = if trigger.workflow_name.is_empty() {
+        trigger.name.clone()
+    } else {
+        trigger.workflow_name.clone()
+    };
+    load_trigger_constructor_node_pinned_in(
+        provider_root,
+        &trigger.name,
+        &member.from,
+        &member.constructor,
+        config,
+        GrantSpec::from_pairs(member.grants.clone()),
+        None,
+        TriggerBinding {
+            poll_interval: packaged_poll_interval(&trigger.poll_interval),
+            allow_concurrent: trigger.allow_concurrent,
+            workflow_name,
+            cron_expression: None,
+        },
+    )
+}
+
+/// The poll interval of a packaged trigger: `"<n>ms"`, `"<n>s"`, `"<n>m"` or
+/// `"<n>h"`, as the package shell writes it. Anything else is 60 s, as for an
+/// FFI trigger.
+fn packaged_poll_interval(s: &str) -> Duration {
+    let s = s.trim();
+    let parse = |n: &str| n.trim().parse::<u64>().ok();
+    let parsed = if let Some(n) = s.strip_suffix("ms") {
+        parse(n).map(Duration::from_millis)
+    } else if let Some(n) = s.strip_suffix('s') {
+        parse(n).map(Duration::from_secs)
+    } else if let Some(n) = s.strip_suffix('m') {
+        parse(n).map(|m| Duration::from_secs(m * 60))
+    } else if let Some(n) = s.strip_suffix('h') {
+        parse(n).map(|h| Duration::from_secs(h * 3600))
+    } else {
+        None
+    };
+    parsed.unwrap_or_else(|| Duration::from_secs(60))
+}
+
 /// CLOACI-T-0925: the precedence contract between the per-load scope and the
 /// embedded process-wide override. These pin the two properties the fix rests on:
 /// a scope ALWAYS wins (so no tenant can be resolved against another's tree), and

@@ -92,7 +92,8 @@ impl PyReactorSubscription {
 /// - `@cloaca.reactor(name=..., accumulators=[...], mode="when_any"|"when_all")`,
 ///   keywords only, gives the class decorator of [`reactor_decorator`].
 #[pyfunction]
-#[pyo3(name = "reactor", signature = (*args, name = None, accumulators = None, mode = None, when = None))]
+#[pyo3(name = "reactor", signature = (*args, name = None, accumulators = None, mode = None, when = None, from_ = None, constructor = None, config = None, grants = None, runtime = None))]
+#[allow(clippy::too_many_arguments)]
 pub fn reactor(
     py: Python<'_>,
     args: &Bound<'_, PyTuple>,
@@ -100,7 +101,26 @@ pub fn reactor(
     accumulators: Option<Vec<String>>,
     mode: Option<String>,
     when: Option<String>,
+    from_: Option<String>,
+    constructor: Option<String>,
+    config: Option<Bound<'_, pyo3::types::PyDict>>,
+    grants: Option<Bound<'_, pyo3::types::PyDict>>,
+    runtime: Option<String>,
 ) -> PyResult<Py<PyAny>> {
+    // CLOACINA-T-1292: the provider member that decides when the reactor
+    // fires, as `#[reactor(from = .., constructor = ..)]` in Rust.
+    let has_member_keys = from_.is_some()
+        || constructor.is_some()
+        || config.is_some()
+        || grants.is_some()
+        || runtime.is_some();
+    if args.len() == 1 && has_member_keys {
+        return Err(PyTypeError::new_err(
+            "cloaca.reactor(\"name\") is a subscription; 'from_', 'constructor', 'config', \
+             'grants' and 'runtime' belong to @cloaca.reactor(name=..., accumulators=[...])",
+        ));
+    }
+    let member = reactor_member(from_, constructor, config, grants, runtime)?;
     match args.len() {
         0 => {
             if when.is_some() {
@@ -122,6 +142,7 @@ pub fn reactor(
                 name,
                 accumulators,
                 mode.unwrap_or_else(|| "when_any".to_string()),
+                member,
             )
         }
         1 => {
@@ -156,6 +177,78 @@ pub fn reactor(
     }
 }
 
+/// The provider member of `@cloaca.reactor(from_=..., constructor=...)`
+/// (CLOACINA-T-1292), with the rules of the Rust `#[reactor]`.
+fn reactor_member(
+    from_: Option<String>,
+    constructor: Option<String>,
+    config: Option<Bound<'_, pyo3::types::PyDict>>,
+    grants: Option<Bound<'_, pyo3::types::PyDict>>,
+    runtime: Option<String>,
+) -> PyResult<Option<cloacina_computation_graph::ReactorConstructorRef>> {
+    let (from, constructor) = match (from_, constructor) {
+        (Some(f), Some(c)) => (f, c),
+        (None, None) => {
+            if config.is_some() || grants.is_some() || runtime.is_some() {
+                return Err(PyValueError::new_err(
+                    "@cloaca.reactor 'config', 'grants' and 'runtime' are only valid with 'from_' and 'constructor'",
+                ));
+            }
+            return Ok(None);
+        }
+        _ => {
+            return Err(PyValueError::new_err(
+                "@cloaca.reactor needs both 'from_' and 'constructor' to use a provider member",
+            ));
+        }
+    };
+    if let Some(r) = runtime
+        .as_deref()
+        .filter(|r| !matches!(*r, "wasm" | "native"))
+    {
+        return Err(PyValueError::new_err(format!(
+            "@cloaca.reactor: unknown runtime '{r}'; valid values are \"wasm\" and \"native\""
+        )));
+    }
+    let mut config_pairs = Vec::new();
+    if let Some(cfg) = &config {
+        for (k, v) in cfg.iter() {
+            let key: String = k.extract().map_err(|_| {
+                PyValueError::new_err("@cloaca.reactor: config keys must be strings")
+            })?;
+            let value: serde_json::Value = pythonize::depythonize(&v).map_err(|e| {
+                PyValueError::new_err(format!(
+                    "@cloaca.reactor: config value for '{key}' is not JSON-convertible: {e}"
+                ))
+            })?;
+            config_pairs.push((key, value));
+        }
+    }
+    let mut grant_pairs = Vec::new();
+    if let Some(g) = &grants {
+        for (k, v) in g.iter() {
+            let kind: String = k.extract().map_err(|_| {
+                PyValueError::new_err(
+                    "@cloaca.reactor: grant keys must be strings (http/tcp/fs/env)",
+                )
+            })?;
+            let patterns: Vec<String> = v.extract().map_err(|_| {
+                PyValueError::new_err(format!(
+                    "@cloaca.reactor: grants['{kind}'] must be a list of strings"
+                ))
+            })?;
+            grant_pairs.push((kind, patterns));
+        }
+    }
+    Ok(Some(cloacina_computation_graph::ReactorConstructorRef {
+        from,
+        constructor,
+        config: config_pairs,
+        grants: grant_pairs,
+        runtime,
+    }))
+}
+
 /// `@cloaca.reactor(name=..., accumulators=[...], mode="when_any"|"when_all")`.
 ///
 /// Returns a decorator that, when applied to a class, validates the inputs,
@@ -166,6 +259,7 @@ fn reactor_decorator(
     name: String,
     accumulators: Vec<String>,
     mode: String,
+    member: Option<cloacina_computation_graph::ReactorConstructorRef>,
 ) -> PyResult<Py<PyAny>> {
     if name.is_empty() {
         return Err(PyValueError::new_err(
@@ -235,6 +329,7 @@ fn reactor_decorator(
             let reg_name = name_clone.clone();
             let reg_accs = accumulators_clone.clone();
             let reg_mode = reaction_mode;
+            let member = member.clone();
             rt.register_reactor(reg_name.clone(), move || {
                 // CLOACI-T-0839: carry the module's authored accumulator kinds
                 // (`@cloaca.state_accumulator(capacity=N)` etc.) on the
@@ -270,9 +365,9 @@ fn reactor_decorator(
                     // `@cloaca.reactor` names no criteria list: every
                     // accumulator (CLOACINA-T-1189).
                     criteria_accumulators: Vec::new(),
-                    // CLOACI-T-0830: the Python reactor path doesn't (yet) author
-                    // WASM reactor constructors — native dirty-flag firing only.
-                    constructor: None,
+                    // CLOACINA-T-1292: the provider member, if the decorator
+                    // names one; the scheduler resolves it at load.
+                    constructor: member.clone(),
                 }
             });
 

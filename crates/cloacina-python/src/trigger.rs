@@ -59,6 +59,32 @@ pub struct PythonTriggerDef {
     /// Limit on active runs of the cron schedule
     /// (`@cloaca.trigger(max_active_runs=…)`), 1 or more (CLOACINA-T-1020).
     pub max_active_runs: Option<u32>,
+    /// The loaded provider member when the decorator names one
+    /// (`from_=…`, `constructor=…`; CLOACINA-T-1292). It runs the trigger in
+    /// place of the decorated function.
+    pub member: Option<std::sync::Arc<dyn Trigger>>,
+}
+
+impl PythonTriggerDef {
+    /// The trigger to register: the provider member when the decorator names
+    /// one, else a wrapper that calls the decorated function.
+    pub fn to_trigger(&self) -> std::sync::Arc<dyn Trigger> {
+        match &self.member {
+            Some(member) => member.clone(),
+            None => std::sync::Arc::new(PythonTriggerWrapper::new(self)),
+        }
+    }
+}
+
+/// The provider member of a `@cloaca.trigger(from_=…)` declaration
+/// (CLOACINA-T-1292).
+#[derive(Clone)]
+struct MemberDecl {
+    from: String,
+    constructor: String,
+    config: Vec<(String, serde_json::Value)>,
+    grants: Vec<(String, Vec<String>)>,
+    runtime: Option<cloacina::registry::loader::ProviderRuntime>,
 }
 
 /// Collect all registered Python triggers and clear the registry.
@@ -85,6 +111,7 @@ pub struct TriggerDecorator {
     timezone: Option<String>,
     catchup_policy: Option<String>,
     max_active_runs: Option<u32>,
+    member: Option<MemberDecl>,
 }
 
 #[pymethods]
@@ -106,7 +133,41 @@ impl TriggerDecorator {
             timezone: self.timezone.clone(),
             catchup_policy: self.catchup_policy.clone(),
             max_active_runs: self.max_active_runs,
+            member: None,
         };
+        let mut def = def;
+        if let Some(m) = self.member.clone() {
+            // CLOACINA-T-1292: load the member now, against the provider search
+            // path of this import (the package's staged providers), as
+            // `cloaca.constructor` does. The decorated function is not called.
+            let binding = cloacina::registry::loader::TriggerBinding {
+                poll_interval: self.poll_interval,
+                allow_concurrent: self.allow_concurrent,
+                workflow_name: self.workflow_name.clone(),
+                cron_expression: None,
+            };
+            let name = trigger_name.clone();
+            let loaded = py
+                .detach(|| {
+                    cloacina::registry::loader::load_trigger_constructor_node_pinned_in(
+                        &cloacina::registry::loader::provider_search_path(),
+                        &name,
+                        &m.from,
+                        &m.constructor,
+                        m.config.clone(),
+                        cloacina::registry::loader::grants::GrantSpec::from_pairs(m.grants.clone()),
+                        m.runtime,
+                        binding,
+                    )
+                })
+                .map_err(|e| {
+                    PyValueError::new_err(format!(
+                        "cloaca.trigger '{}': resolve '{}' from provider '{}': {e}",
+                        trigger_name, m.constructor, m.from
+                    ))
+                })?;
+            def.member = Some(loaded);
+        }
 
         PYTHON_TRIGGER_REGISTRY.lock().push(def);
 
@@ -138,7 +199,7 @@ impl TriggerDecorator {
 /// fire and leaves the schedule due. Not given: a `"run_all"` schedule runs
 /// one fire at a time, a `"skip"` schedule has no limit.
 #[pyfunction]
-#[pyo3(signature = (*, name = None, on = None, poll_interval = None, cron = None, timezone = None, allow_concurrent = false, catchup = None, max_active_runs = None))]
+#[pyo3(signature = (*, name = None, on = None, poll_interval = None, cron = None, timezone = None, allow_concurrent = false, catchup = None, max_active_runs = None, from_ = None, constructor = None, config = None, grants = None, runtime = None))]
 #[allow(clippy::too_many_arguments)]
 pub fn trigger(
     name: Option<String>,
@@ -149,7 +210,13 @@ pub fn trigger(
     allow_concurrent: bool,
     catchup: Option<String>,
     max_active_runs: Option<u32>,
+    from_: Option<String>,
+    constructor: Option<String>,
+    config: Option<Bound<'_, pyo3::types::PyDict>>,
+    grants: Option<Bound<'_, pyo3::types::PyDict>>,
+    runtime: Option<String>,
 ) -> PyResult<TriggerDecorator> {
+    let member = member_decl(from_, constructor, config, grants, runtime, cron.is_some())?;
     // Mirror the Rust macro's validation.
     if cron.is_some() && poll_interval.is_some() {
         return Err(PyValueError::new_err(
@@ -203,7 +270,88 @@ pub fn trigger(
         timezone,
         catchup_policy: catchup,
         max_active_runs,
+        member,
     })
+}
+
+/// Check and convert the provider-member keywords of `@cloaca.trigger`
+/// (CLOACINA-T-1292), with the rules of the Rust `#[trigger]`.
+fn member_decl(
+    from_: Option<String>,
+    constructor: Option<String>,
+    config: Option<Bound<'_, pyo3::types::PyDict>>,
+    grants: Option<Bound<'_, pyo3::types::PyDict>>,
+    runtime: Option<String>,
+    has_cron: bool,
+) -> PyResult<Option<MemberDecl>> {
+    let (from, constructor) = match (from_, constructor) {
+        (Some(f), Some(c)) => (f, c),
+        (None, None) => {
+            if config.is_some() || grants.is_some() || runtime.is_some() {
+                return Err(PyValueError::new_err(
+                    "@cloaca.trigger 'config', 'grants' and 'runtime' are only valid with 'from_' and 'constructor'",
+                ));
+            }
+            return Ok(None);
+        }
+        _ => {
+            return Err(PyValueError::new_err(
+                "@cloaca.trigger needs both 'from_' and 'constructor' to use a provider member",
+            ));
+        }
+    };
+    if has_cron {
+        return Err(PyValueError::new_err(
+            "@cloaca.trigger with a provider member needs 'poll_interval', not 'cron': a cron schedule has no poll",
+        ));
+    }
+    let mut config_pairs = Vec::new();
+    if let Some(cfg) = &config {
+        for (k, v) in cfg.iter() {
+            let key: String = k.extract().map_err(|_| {
+                PyValueError::new_err("@cloaca.trigger: config keys must be strings")
+            })?;
+            let value: serde_json::Value = pythonize::depythonize(&v).map_err(|e| {
+                PyValueError::new_err(format!(
+                    "@cloaca.trigger: config value for '{key}' is not JSON-convertible: {e}"
+                ))
+            })?;
+            config_pairs.push((key, value));
+        }
+    }
+    let mut grant_pairs = Vec::new();
+    if let Some(g) = &grants {
+        for (k, v) in g.iter() {
+            let kind: String = k.extract().map_err(|_| {
+                PyValueError::new_err(
+                    "@cloaca.trigger: grant keys must be strings (http/tcp/fs/env)",
+                )
+            })?;
+            let patterns: Vec<String> = v.extract().map_err(|_| {
+                PyValueError::new_err(format!(
+                    "@cloaca.trigger: grants['{kind}'] must be a list of strings"
+                ))
+            })?;
+            grant_pairs.push((kind, patterns));
+        }
+    }
+    let runtime = match runtime.as_deref() {
+        None => None,
+        Some("wasm") => Some(cloacina::registry::loader::ProviderRuntime::Wasm),
+        Some("native") => Some(cloacina::registry::loader::ProviderRuntime::Native),
+        Some(other) => {
+            return Err(PyValueError::new_err(format!(
+                "@cloaca.trigger: unknown runtime '{other}'; valid values are \"wasm\" and \"native\""
+            )));
+        }
+    };
+    Ok(Some(MemberDecl {
+        from,
+        constructor,
+        config: config_pairs,
+        grants: grant_pairs,
+        runtime,
+    }))
 }
 
 /// Rust wrapper that implements the `Trigger` trait by calling a Python function.
@@ -354,6 +502,11 @@ mod tests {
                 false,
                 None,
                 None,
+                None,
+                None,
+                None,
+                None,
+                None,
             )
             .unwrap();
 
@@ -381,6 +534,11 @@ mod tests {
                 None,
                 None,
                 false,
+                None,
+                None,
+                None,
+                None,
+                None,
                 None,
                 None,
             )
@@ -417,6 +575,11 @@ mod tests {
                 false,
                 Some("run_all".to_string()),
                 Some(4),
+                None,
+                None,
+                None,
+                None,
+                None,
             )
             .unwrap();
 
@@ -456,7 +619,12 @@ mod tests {
                 None,
                 false,
                 None,
-                None
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
             )
             .is_err()
         );
@@ -470,7 +638,12 @@ mod tests {
                 None,
                 false,
                 None,
-                None
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
             )
             .is_err()
         );
@@ -484,6 +657,11 @@ mod tests {
                 None,
                 false,
                 Some(catchup.to_string()),
+                None,
+                None,
+                None,
+                None,
+                None,
                 None,
             )
         };
@@ -499,7 +677,12 @@ mod tests {
                 None,
                 false,
                 Some("run_all".to_string()),
-                None
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
             )
             .is_err()
         );
@@ -514,6 +697,11 @@ mod tests {
                 false,
                 None,
                 Some(max_active_runs),
+                None,
+                None,
+                None,
+                None,
+                None,
             )
         };
         assert!(cron(1).is_ok());
@@ -527,7 +715,12 @@ mod tests {
                 None,
                 false,
                 None,
-                Some(2)
+                Some(2),
+                None,
+                None,
+                None,
+                None,
+                None,
             )
             .is_err()
         );
@@ -549,6 +742,7 @@ mod tests {
                 timezone: None,
                 catchup_policy: None,
                 max_active_runs: None,
+                member: None,
             }
         });
 
@@ -575,6 +769,7 @@ mod tests {
                 timezone: None,
                 catchup_policy: None,
                 max_active_runs: None,
+                member: None,
             }
         });
 
@@ -605,6 +800,7 @@ mod tests {
                 timezone: None,
                 catchup_policy: None,
                 max_active_runs: None,
+                member: None,
             }
         });
 
