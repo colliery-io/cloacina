@@ -6154,13 +6154,13 @@ mod tests {
                 .await
                 .expect_err("no providers: no member");
             assert!(err.to_string().contains("no bundled providers"), "{err}");
-            let err = crate::registry::loader::ffi_trigger::FfiTriggerImpl::open_poll_trigger(
+            let Err(err) = crate::registry::loader::ffi_trigger::FfiTriggerImpl::open_poll_trigger(
                 member_cdylib_path(),
                 "FixtureReady",
                 None,
-            )
-            .err()
-            .expect("no providers on the agent: no member");
+            ) else {
+                panic!("no providers on the agent: no member");
+            };
             assert!(err.contains("FixtureReady"), "{err}");
             let _ = std::fs::remove_dir_all(data_dir);
         }

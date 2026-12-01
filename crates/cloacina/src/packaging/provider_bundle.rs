@@ -538,10 +538,10 @@ pub fn discover_provider_refs(source_dir: &Path) -> Vec<ProviderRef> {
                         // no `from` and sit on a function body, so the window ends
                         // at the attribute's `)]`: a `from = ".."` further down must
                         // not count.
-                        if anchor == "#[trigger(" {
-                            if let Some(end) = window.find(")]") {
-                                window = &window[..end];
-                            }
+                        if anchor == "#[trigger("
+                            && let Some(end) = window.find(")]")
+                        {
+                            window = &window[..end];
                         }
                         if let Some(from) = extract_from_literal(window) {
                             let parsed = ProviderRef::parse(&from);

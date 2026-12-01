@@ -809,4 +809,45 @@ mod tests {
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("boom"));
     }
+
+    /// CLOACINA-T-1292: the provider-member keywords follow the rules of the
+    /// Rust `#[trigger]`.
+    #[test]
+    fn member_keywords_are_checked() {
+        Python::initialize();
+        Python::attach(|py| {
+            let call = |from_: Option<&str>,
+                        constructor: Option<&str>,
+                        cron: Option<&str>,
+                        runtime: Option<&str>| {
+                trigger(
+                    Some("t".to_string()),
+                    Some("wf".to_string()),
+                    cron.is_none().then(|| "5s".to_string()),
+                    cron.map(str::to_string),
+                    None,
+                    false,
+                    None,
+                    None,
+                    from_.map(str::to_string),
+                    constructor.map(str::to_string),
+                    None,
+                    None,
+                    runtime.map(str::to_string),
+                )
+                .err()
+                .map(|e| e.value(py).to_string())
+            };
+            let err = call(Some("p@0.1.0"), None, None, None).expect("from_ alone");
+            assert!(err.contains("both 'from_' and 'constructor'"), "{err}");
+            let err = call(None, None, None, Some("wasm")).expect("runtime alone");
+            assert!(err.contains("only valid with 'from_'"), "{err}");
+            let err =
+                call(Some("p@0.1.0"), Some("c"), Some("0 * * * *"), None).expect("cron member");
+            assert!(err.contains("needs 'poll_interval'"), "{err}");
+            let err = call(Some("p@0.1.0"), Some("c"), None, Some("jvm")).expect("bad runtime");
+            assert!(err.contains("unknown runtime 'jvm'"), "{err}");
+            assert!(call(Some("p@0.1.0"), Some("c"), None, None).is_none());
+        });
+    }
 }

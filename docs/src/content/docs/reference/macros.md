@@ -145,6 +145,13 @@ cron trigger (`cron`) fires the workflow on the schedule, and the macro
 ignores the function body. `max_active_runs` is from 1 to 2147483647. The
 generated reference gives the attributes and the validation rules.
 
+A provider member can run a poll trigger. Put `#[trigger]` on a unit struct
+and name the member with `from` and `constructor`. `config`, `grants` and
+`runtime` have the grammar of `constructor!`. The trigger name is the struct
+name, or `name`. A member trigger needs `poll_interval`; `cron` with a member
+is a compile error. See
+[A trigger or a reactor from a provider](../../how-to/constructors/consume-a-provider/#a-trigger-or-a-reactor-from-a-provider).
+
 On a server, a poll runs on an agent of the tenant of the package. See
 [Poll triggers on agents](../../explanation/service/execution-agent-fleet/#poll-triggers-on-agents)
 and [missed fire times](../../explanation/engine/cron-scheduling/#missed-execution-handling).
