@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Cloacina Python Tutorial 09: Your First Computation Graph
+Cloacina Python Tutorial 10: Your First Computation Graph
 
-This tutorial mirrors Rust Tutorial 07. Define a computation graph using
+This tutorial mirrors Rust Tutorial 10. Define a computation graph using
 the ComputationGraphBuilder context manager and @cloaca.node decorator,
 then execute it.
 
@@ -75,7 +75,7 @@ with cloaca.ComputationGraphBuilder(
         }
 
 
-print("=== Python Tutorial 09: Your First Computation Graph ===\n")
+print("=== Python Tutorial 10: Your First Computation Graph ===\n")
 
 # Execute the graph with input data
 orderbook = {"best_bid": 100.50, "best_ask": 100.55}
@@ -87,4 +87,4 @@ print(f"  Message: {result.get('message', 'N/A')}")
 print(f"  Mid price: {result.get('mid_price', 'N/A')}")
 print(f"  Spread: {result.get('spread_bps', 'N/A')} bps")
 
-print("\n=== Tutorial 09 Complete ===")
+print("\n=== Tutorial 10 Complete ===")

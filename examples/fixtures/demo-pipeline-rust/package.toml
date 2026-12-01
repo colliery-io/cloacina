@@ -2,7 +2,7 @@
 # reactor-bound CG with TWO accumulators feeding one reactor on `when_any`
 # (multi-source fan-in), then a three-node pipeline combine → evaluate →
 # signal. Ported from examples/tutorials/computation-graphs/library/
-# 09-full-pipeline so the Graphs view has real fan-in structure to render.
+# 12-full-pipeline so the Graphs view has real fan-in structure to render.
 # The accumulators are plain (socket) sources — no external broker config —
 # so the graph loads cleanly in the demo without extra infrastructure.
 [package]

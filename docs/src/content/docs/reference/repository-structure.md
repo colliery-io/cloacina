@@ -249,10 +249,10 @@ The tutorials. Each track has the code of a tutorial under
 `docs/src/content/docs/tutorials/`.
 
 - **`workflows/library/`**: Rust embedded tutorials 01 to 06.
-- **`computation-graphs/library/`**: Rust computation graph tutorials 07 to
-  10.
+- **`computation-graphs/library/`**: Rust computation graph tutorials 10, 11
+  and 13, and the example `12-full-pipeline`.
 - **`python/{workflows,computation-graphs}/`**: Python tutorials 01 to 08 for
-  workflows, and 09 to 11 for computation graphs.
+  workflows, and 10, 11 and 13 for computation graphs.
 
 To run a tutorial, use `angreal demos tutorials rust NN` or
 `angreal demos tutorials python NN`.

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Cloacina Python Tutorial 11: Routing and Conditional Paths
+Cloacina Python Tutorial 13: Routing and Conditional Paths
 
-This tutorial mirrors Rust Tutorial 10. Define a computation graph with
+This tutorial mirrors Rust Tutorial 13. Define a computation graph with
 enum-style routing using tuple returns: ("VariantName", data).
 
 Learning objectives:
@@ -89,7 +89,7 @@ with cloaca.ComputationGraphBuilder(
         }
 
 
-print("=== Python Tutorial 11: Routing and Conditional Paths ===\n")
+print("=== Python Tutorial 13: Routing and Conditional Paths ===\n")
 
 # Scenario 1: No order book → NoAction
 print("1. Pricing only (no order book):")
@@ -128,4 +128,4 @@ result = builder.execute({
 })
 print(f"   Result: {result}\n")
 
-print("=== Tutorial 11 Complete ===")
+print("=== Tutorial 13 Complete ===")

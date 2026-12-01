@@ -16,7 +16,7 @@
 
 //! Demo full-pipeline computation-graph fixture (CLOACI-I-0124 / WS-8).
 //!
-//! Ported from the `09-full-pipeline` tutorial: two accumulators (`orderbook`,
+//! Ported from the `12-full-pipeline` tutorial: two accumulators (`orderbook`,
 //! `pricing`) feed one reactor that fires on `when_any`, then a three-node
 //! pipeline `combine → evaluate → signal`. Gives the UI's Graphs view real
 //! multi-source fan-in structure to render. The standalone tutorial's

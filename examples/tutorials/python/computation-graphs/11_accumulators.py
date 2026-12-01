@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Cloacina Python Tutorial 10: Accumulators
+Cloacina Python Tutorial 11: Accumulators
 
-This tutorial mirrors Rust Tutorial 08. Define a passthrough accumulator
+This tutorial mirrors Rust Tutorial 11. Define a passthrough accumulator
 using the @cloaca.passthrough_accumulator decorator and wire it into a
 computation graph.
 
@@ -75,7 +75,7 @@ with cloaca.ComputationGraphBuilder(
         }
 
 
-print("=== Python Tutorial 10: Accumulators ===\n")
+print("=== Python Tutorial 11: Accumulators ===\n")
 
 # Simulate pushing events through the accumulator → graph pipeline
 events = [
@@ -93,4 +93,4 @@ for i, event in enumerate(events, 1):
     result = builder.execute({"pricing": processed})
     print(f"  Graph result: {result.get('message', 'N/A')}\n")
 
-print("=== Tutorial 10 Complete ===")
+print("=== Tutorial 11 Complete ===")

@@ -16,7 +16,7 @@ def get_rust_tutorial_directories():
     Scans the hierarchical structure:
       tutorials/workflows/library/01-basic-workflow/
       tutorials/workflows/service/07-packaged-workflows/
-      tutorials/computation-graphs/library/01-computation-graph/
+      tutorials/computation-graphs/library/10-computation-graph/
       tutorials/computation-graphs/service/...
 
     Returns (dir_name, relative_path) tuples.
