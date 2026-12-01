@@ -278,7 +278,7 @@ Key points:
 - Single-tenant and multi-tenant runners can run together.
 
 To move the existing data into a named schema, see
-[Configure PostgreSQL Schema-Based Multi-Tenancy](../multi-tenant-setup/#migrate-an-existing-single-tenant-deployment).
+[Configure PostgreSQL Schema-Based Multi-Tenancy](../../embed/multi-tenant-setup/#migrate-an-existing-single-tenant-deployment).
 
 ## Common Patterns
 

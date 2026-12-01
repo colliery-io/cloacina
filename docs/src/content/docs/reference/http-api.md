@@ -92,7 +92,7 @@ Authorization: Bearer clk_a1b2c3d4e5f6...
 6. If the checks pass, it gives the key to the handler.
 
 The roles and the permission of each route are in
-[Authorization: permissions, roles and the route table](../../explanation/service/security-model/#authorization-permissions-roles-and-the-route-table).
+[Authorization: Routes and Roles](../authorization/).
 A key of a tenant gets `403 tenant_access_denied` on a route of another tenant.
 A key whose role does not hold the permission gets `403 insufficient_permissions`.
 A platform route gets `403 admin_required` for a key that is not a platform

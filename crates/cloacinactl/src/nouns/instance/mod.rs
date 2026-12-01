@@ -71,9 +71,9 @@ enum InstanceVerb {
         /// Needs `--cron`.
         #[arg(long, value_name = "N", requires = "cron", value_parser = clap::value_parser!(u32).range(1..))]
         max_active_runs: Option<u32>,
-        /// The workflow priority of each fire, 0 (the highest) to 10
-        /// (CLOACINA-T-1123). Each fire is held to your limit at the time of
-        /// the fire. Not set: the priority the workflow declares.
+        /// The workflow priority of each fire, 0 (the highest) to 10. Each fire
+        /// is held to your limit at the time of the fire. Not set: the priority
+        /// the workflow declares.
         #[arg(long, value_parser = clap::value_parser!(u8).range(0..=10))]
         priority: Option<u8>,
         /// Create the schedule disabled.

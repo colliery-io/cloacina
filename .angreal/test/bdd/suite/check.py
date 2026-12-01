@@ -37,11 +37,25 @@ one: `--server`, `--keys` (a JSON file, tenant to key), and the environment
 variable `CLOACINA_SUITE_DATABASE_URL` or `--database-url`. Prefer the file or
 the variable for the database URL: a command line is visible to other users.
 
-It runs until stopped. `--once` makes one pass. `--replay FILE...` judges
+It runs until stopped. `--once` makes one pass; its exit code is 1 when a
+promise with no owner task does not hold. `--replay FILE...` judges
 snapshots that `--record` kept, with no server. `--list` prints the rules and
 the promises that have no rule yet.
 
-Standard library only. The database is read with the `psql` program.
+What it needs: one key for each tenant with the `read` role, and a database
+user that can read the schema of each tenant and `cloacina_global`. It never
+writes a key or the database password to the report or to a snapshot.
+
+What it keeps in `--out`: the state of each rule in `state.json`, so a
+restart of the checker does not reset "held since"; the pods' output lines
+in `logs/`, for three hours, so the lines of a pod that a disturbance deleted
+stay in later passes; the snapshots of `--record` in `snapshots/`.
+
+A source that is not available does not stop the checker: the rules that
+need it answer "cannot judge" on that pass, and the next pass tries again.
+
+Standard library only. The database is read with the `psql` program; without
+`--psql`, it looks for `psql`, `psql17`, `psql16` and `psql15` on the path.
 """
 
 from __future__ import annotations

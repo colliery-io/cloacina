@@ -1,3 +1,4 @@
+<!-- Written by helm-docs from README.md.gotmpl and values.yaml: edit those, then run `angreal helm docs`. -->
 # cloacina-agent Helm chart
 
 Deploys a fleet of [execution agents](https://cloacina.dev/platform/explanation/execution-agent-fleet/)
@@ -38,26 +39,47 @@ helm install fleet charts/cloacina-agent \
   --set apiKey=sk-dev-key
 ```
 
-## Required values
+## Values
 
-| Value | Description |
-|---|---|
-| `server.url` | Base URL of the cloacina-server to register with. |
-| `apiKey` *or* `apiKeySecretRef.name` | API key of role `agent` (its tenant scope decides which tenants' work the agent receives). The server refuses an agent on a key of any other role. |
+An install must set:
 
-## Common values
+- `server.url`: base URL of the cloacina-server to register with;
+- `apiKey` or `apiKeySecretRef.name`: an API key of role `agent`.
 
-| Value | Default | Description |
-|---|---|---|
-| `replicaCount` | `2` | Number of agents. |
-| `server.maxConcurrency` | `4` | Concurrent work packets per agent. |
-| `logFormat` | `text` | Format of the agent's log lines on stdout: `text` or `json` (`--log-format`). |
-| `server.capabilities` | `[]` | Capability tags advertised at registration. |
-| `image.repository` / `image.tag` | `ghcr.io/colliery-io/cloacina-agent` / appVersion | Agent image, published at each release. |
-| `automountServiceAccountToken` | `false` | Mount a service account token in the pod. The agent does not use one. |
-| `server.ca.configMap` / `server.ca.secret` | `""` | A ConfigMap or a Secret (one of the two) holding a PEM CA file under `server.ca.key` (`ca.crt`). The chart mounts it and sets `CLOACINA_AGENT_CA_FILE`; the agent trusts the CA in addition to the system roots. |
+Each value of [`values.yaml`](./values.yaml), with its default:
 
-See `values.yaml` for the full set (resources, security context, scheduling).
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| replicaCount | int | `2` | Number of agents in the fleet. Scale up for more execution capacity; the server spreads work across live agents by free capacity. |
+| image.repository | string | `"ghcr.io/colliery-io/cloacina-agent"` | Agent image, published at each release. |
+| image.tag | string | the chart's appVersion | Image tag. Empty: the chart's appVersion. Pin with `--set image.tag=X.Y.Z`. |
+| image.pullPolicy | string | `"IfNotPresent"` | Image pull policy. |
+| imagePullSecrets | list | `[]` | Image pull secrets of the pods. |
+| nameOverride | string | `""` | Override of the chart name in resource names. |
+| fullnameOverride | string | `""` | Override of the full resource name. |
+| server.url | string | `""` | Required. Base URL of the cloacina-server to register with (REST + WS). Typically the in-cluster Service DNS of your server release, for example `http://my-release-cloacina-server:8080`. |
+| server.maxConcurrency | int | `4` | Work packets each agent runs concurrently (`--max-concurrency`). |
+| server.capabilities | list | `[]` | Free-form capability tags advertised at registration (`--capabilities`). |
+| server.targetTripleOverride | string | `""` | Override the advertised host target triple (`--target-triple-override`). Leave empty unless you know you need it (OQ-6 fail-closed matching). |
+| server.ca.configMap | string | `""` | A ConfigMap in the release namespace that holds a PEM CA file under `server.ca.key`. The chart mounts it read-only and sets `CLOACINA_AGENT_CA_FILE` (`--ca-file`); the agent trusts the CA in addition to the system roots. Set this or `server.ca.secret`, not both. |
+| server.ca.secret | string | `""` | A Secret in the release namespace that holds the CA file; in place of `server.ca.configMap`. |
+| server.ca.key | string | `"ca.crt"` | Key of the CA file in the ConfigMap or Secret. |
+| logFormat | string | `"text"` | Format of the agent's log lines on stdout: `text` or `json` (one JSON object per line, for a log stack). In json, a line written while a task runs has the task's ids under `span` (`--log-format`). |
+| apiKey | string | `""` | Inline API key of role `agent`; the chart renders a Secret. For dev: the plaintext lives in your release values. Set this or `apiKeySecretRef.name`. |
+| apiKeySecretRef.name | string | `""` | Existing Secret that holds the API key of role `agent` (recommended for production). Its tenant scope decides which tenants' work the agent receives; the server refuses an agent on a key of any other role. |
+| apiKeySecretRef.key | string | `"api-key"` | Key inside that Secret. |
+| cache.emptyDirSizeLimit | string | `""` | Size limit of the emptyDir that holds the agent home and its artifact cache (the image's `CLOACINA_AGENT_CACHE_DIR`). Empty: no limit. |
+| extraEnv | list | `[]` | Extra environment variables appended verbatim to the container. |
+| resources | object | `{}` | Per-agent CPU/memory requests and limits. Empty: unset. |
+| automountServiceAccountToken | bool | `false` | Mount a service account token in the pod. Off: the agent never calls the Kubernetes API, and task code runs in the agent process and could read a mounted token. Turn it on only for an identity system that needs the token in the pod. |
+| podSecurityContext | object | `{"fsGroup":10001,"runAsGroup":10001,"runAsNonRoot":true,"runAsUser":10001}` | Pod-level security context. Agents run as a non-root user (uid 10001) baked into the image. |
+| securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"readOnlyRootFilesystem":true}` | Container-level security context. readOnlyRootFilesystem is on; the home and /tmp emptyDirs provide the only writable paths (cache + scratch). |
+| updateStrategy | object | `{"rollingUpdate":{"maxSurge":1,"maxUnavailable":1},"type":"RollingUpdate"}` | Update strategy. RollingUpdate is safe: losing an agent mid-task triggers the server's dead-agent reclaim onto a survivor. |
+| podLabels | object | `{}` | Labels of the agent pods. |
+| podAnnotations | object | `{}` | Annotations of the agent pods. |
+| nodeSelector | object | `{}` | Node selector of the agent pods. |
+| tolerations | list | `[]` | Tolerations of the agent pods. |
+| affinity | object | `{}` | Affinity of the agent pods. |
 
 ## TLS and the server's NetworkPolicy
 

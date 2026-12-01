@@ -55,15 +55,13 @@ pub struct ServerSettingArgs {
     #[arg(long, env = "CLOACINA_RETENTION_INTERVAL_S")]
     pub retention_interval_s: Option<u64>,
 
-    /// Bytes of the end of each fleet task attempt's output that are kept;
-    /// `0` keeps none. Overrides `[server].task_output_max_bytes`.
-    /// CLOACINA-T-1091.
+    /// Bytes of the end of each fleet task attempt's output that are kept; `0`
+    /// keeps none. Overrides `[server].task_output_max_bytes`.
     #[arg(long, env = "CLOACINA_TASK_OUTPUT_MAX_BYTES")]
     pub task_output_max_bytes: Option<u64>,
 
-    /// Days to keep the stored output of a task attempt; `0` keeps it for
-    /// ever. Overrides `[server].task_output_retention_days`.
-    /// CLOACINA-T-1091.
+    /// Days to keep the stored output of a task attempt; `0` keeps it for ever.
+    /// Overrides `[server].task_output_retention_days`.
     #[arg(long, env = "CLOACINA_TASK_OUTPUT_RETENTION_DAYS")]
     pub task_output_retention_days: Option<u64>,
 
@@ -105,9 +103,9 @@ pub struct ServerSettingArgs {
     pub public_base_url: Option<String>,
 
     /// Template of the URL of a task's logs in your log stack, with the
-    /// placeholders `{tenant}`, `{execution_id}`, `{task}` and `{attempt}`.
-    /// The UI then shows a log link on each task. Overrides
-    /// `[server].task_log_url_template`. CLOACINA-T-1024.
+    /// placeholders `{tenant}`, `{execution_id}`, `{task}` and `{attempt}`. The
+    /// UI then shows a log link on each task. Overrides
+    /// `[server].task_log_url_template`.
     #[arg(long, env = "CLOACINA_TASK_LOG_URL_TEMPLATE")]
     pub task_log_url_template: Option<String>,
 
@@ -159,19 +157,19 @@ pub struct ServerSettingArgs {
     #[arg(long, env = "CLOACINA_FLEET_ARTIFACT_FETCH_WAIT_S")]
     pub fleet_artifact_fetch_wait_s: Option<u64>,
 
-    /// Where an agent runs a computation-graph firing: `inline` (in the
-    /// agent process) or `worker` (in a worker process, with the limits of a
-    /// task). Overrides `[server].fleet_graph_firings`. CLOACINA-T-1125.
+    /// Where an agent runs a computation-graph firing: `inline` (in the agent
+    /// process) or `worker` (in a worker process, with the limits of a task).
+    /// Overrides `[server].fleet_graph_firings`.
     #[arg(long, env = "CLOACINA_FLEET_GRAPH_FIRINGS")]
     pub fleet_graph_firings: Option<String>,
 
     /// Time limit (seconds) of one poll of a poll trigger on an agent.
-    /// Overrides `[server].fleet_poll_timeout_s`. CLOACINA-T-1077.
+    /// Overrides `[server].fleet_poll_timeout_s`.
     #[arg(long, env = "CLOACINA_FLEET_POLL_TIMEOUT_S")]
     pub fleet_poll_timeout_s: Option<u64>,
 
     /// The ageing interval of waiting work, in seconds; `0` = no ageing.
-    /// Overrides `[server].priority_aging_interval_s`. CLOACINA-T-1123.
+    /// Overrides `[server].priority_aging_interval_s`.
     #[arg(long, env = "CLOACINA_PRIORITY_AGING_INTERVAL_SECONDS")]
     pub priority_aging_interval_s: Option<u64>,
 
@@ -211,12 +209,12 @@ pub struct ServerSettingArgs {
     pub max_unpacked_bytes: Option<u64>,
 
     /// Days an agent key that the Kubernetes actuator mints stays valid.
-    /// Overrides `[server].agent_key_lifetime_days`. CLOACINA-T-1083.
+    /// Overrides `[server].agent_key_lifetime_days`.
     #[arg(long, env = "CLOACINA_AGENT_KEY_LIFETIME_DAYS")]
     pub agent_key_lifetime_days: Option<u32>,
 
-    /// Days left on an agent key at which the Kubernetes actuator replaces
-    /// it. Overrides `[server].agent_key_rotate_days`. CLOACINA-T-1083.
+    /// Days left on an agent key at which the Kubernetes actuator replaces it.
+    /// Overrides `[server].agent_key_rotate_days`.
     #[arg(long, env = "CLOACINA_AGENT_KEY_ROTATE_DAYS")]
     pub agent_key_rotate_days: Option<u32>,
 }

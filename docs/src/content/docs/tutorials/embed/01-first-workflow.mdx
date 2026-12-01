@@ -7,14 +7,9 @@ sidebar:
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-In this tutorial, you build and run a workflow with one task in your own process.
-The engine is the same in the two languages. Select your tab.
-
-## What you build
-
-You build a workflow with the name `greeting`. Its one task writes a message into the
-[context](../../../explanation/primitives/workflows/context/). A
-[runner](../../../explanation/primitives/workflows/runner/) executes the workflow on SQLite.
+This tutorial is also the quick start of the embedded engine. You build and run a
+workflow with one task in your own process. The engine is the same in the two
+languages. Select your tab.
 
 ## Step 1 — Add Cloacina
 
@@ -44,6 +39,7 @@ The wheels use the stable Python ABI (application binary interface) and work on 
 
 A [task](../../../explanation/primitives/workflows/task/) is a function with an `id`.
 A [workflow](../../../explanation/primitives/workflows/workflow/) names a set of tasks.
+The task `hello` writes a message into the [context](../../../explanation/primitives/workflows/context/).
 
 <Tabs>
 <TabItem label="Rust">
@@ -122,15 +118,8 @@ runner.shutdown()
 </Tabs>
 
 The output shows a completed status and the `message` value in the final context.
-The URL `sqlite://app.db` makes the file `app.db` in the current directory.
+The URL `sqlite://app.db` makes the file `app.db` in the current directory. The runner
+keeps its state there after the process stops.
 
-## What you learned
-
-- A **task** is a function with an `id`. A **workflow** names a set of tasks.
-- A **runner** executes a workflow and keeps its state in a database (SQLite here).
-  The state stays in the database after the process stops.
-
-## Next
-
-- **[02 — Passing data with Context](../02-context/)**
-- Reference: [Workflow](../../../explanation/primitives/workflows/workflow/) · [Task](../../../explanation/primitives/workflows/task/) · [Context](../../../explanation/primitives/workflows/context/) · [Runner](../../../explanation/primitives/workflows/runner/)
+Next: **[02 — Passing data with Context](../02-context/)**. Before you use the embedded
+engine in production, read [Running embedded in production](../../../how-to/embed/running-embedded-in-production/).

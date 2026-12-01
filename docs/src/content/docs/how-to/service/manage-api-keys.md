@@ -41,7 +41,7 @@ because you cannot get it again.
 The API needs the role in the request. `POST /v1/auth/keys` and
 `POST /v1/tenants/{tenant_id}/keys` answer `400` when the body has no `role`.
 For the full list of permissions of each role, see the
-[Security Model](../../../explanation/service/security-model/#authorization-permissions-roles-and-the-route-table).
+[Authorization: Routes and Roles](../../../reference/authorization/).
 
 The tenant of a command is `--tenant`, or else the tenant of the profile.
 

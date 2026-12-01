@@ -9,49 +9,49 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 A **Trigger** starts one or more [Workflows](../../workflows/workflow/)
 without a manual call. It is a *named fan-out point*: it has a firing rule and a
-primary workflow (`on`), and any number of workflows — across packages — can
-subscribe to its name. Two kinds of firing rule:
+primary workflow (`on`), and any number of workflows, in any package, can
+subscribe to its name. There are two kinds of firing rule:
 
-- **Poll** — a function the scheduler runs on an interval; it decides whether to
-  fire (and with what context).
-- **Cron** — fires on a [cron schedule](../cron-schedule/)
-  (expression + timezone).
+- **Poll**: a function the scheduler runs on an interval; it decides whether to
+  fire, and with what context.
+- **Cron**: fires on a [cron schedule](../cron-schedule/).
 
-## Mental model
+## Poll rules
 
-- A trigger is registered with the runner's scheduler, which polls it on its
-  interval and fires when the rule says so.
-- Firing is deduplicated (a context hash) so the same fire doesn't double-run.
-  With `allow_concurrent = false`, a fire is skipped while a run with the same
-  context hash is in flight; when that run ends, the same context can fire
-  again.
-- The scheduler hands a fired workflow off and does not wait for it to end, so
-  a long run does not delay other trigger polls or cron schedules.
-- Each poll runs off the scheduler loop. A trigger whose last poll still runs
-  at its next interval is not polled again; that interval is skipped. Of
-  several schedulers on one database, one takes each poll.
-- **On a server** a poll trigger's code runs on an agent of the tenant, not in
-  the server: the server sends each poll to an agent, which calls the trigger in
-  a worker process, with a memory limit and a kill at the poll time limit, and
-  answers fire or skip. A poll trigger needs a running
-  agent and costs one dispatch per poll; a tenant with a poll trigger keeps one
-  agent. A poll that gets no answer fires nothing and its reason is in
-  `last_poll_error` of the trigger. See
+- Firing is deduplicated by a context hash. With `allow_concurrent = false`, a
+  fire is skipped while a run with the same context hash is in flight.
+- The scheduler hands a fired workflow off and does not wait for it, so a long
+  run does not delay other polls or cron schedules.
+- Each poll runs off the scheduler loop. If the last poll still runs at the
+  next interval, that interval is skipped. Of several schedulers on one
+  database, one takes each poll.
+- **On a server** a poll trigger's code runs on an agent of the tenant, in a
+  worker process with a memory limit and a kill at the poll time limit. A poll
+  trigger needs a running agent and costs one dispatch per poll; a tenant with
+  a poll trigger keeps one agent. A poll with no answer fires nothing and sets
+  `last_poll_error`. See
   [Poll triggers on agents](../../../service/execution-agent-fleet/#poll-triggers-on-agents).
-- **Fan-out.** When a trigger fires, *every* workflow
-  subscribed to it runs, not just the primary `on` workflow. A workflow
-  subscribes by naming the trigger in `#[workflow(triggers = ["my_trigger"])]`,
-  and subscribers may live in other packages; they're resolved from registry
-  workflow metadata. The **primary** workflow drives the audit record, return
-  value, and error propagation; **secondary** subscribers are best-effort (a
-  secondary failure is logged, never fails the primary). A plain cron schedule
-  (no trigger name) still binds exactly one workflow. The scheduler's auto-poll
-  and a manual fire (`POST /v1/tenants/{t}/triggers/{name}/fire`, server mode)
-  fan out the same way.
-- **Operator controls** (server mode): triggers can be paused and resumed over
-  REST — `POST /v1/tenants/{t}/triggers/{name}/pause` and `.../resume` — and
-  listed/inspected via `GET /v1/tenants/{t}/triggers[/{name}]`. (Reactors, by
-  contrast, are paused/resumed over their WebSocket channel only.)
+
+On a server, triggers can be paused, resumed, listed and fired over the
+[HTTP API](../../../../reference/http-api/).
+
+## Fan-out
+
+When a trigger fires, by poll or by a manual fire, *every* workflow subscribed
+to it runs, not only the primary `on` workflow. A workflow subscribes with
+`#[workflow(triggers = ["my_trigger"])]`. Subscribers come from the workflow
+metadata of the registry, not the schedule table, so a workflow in another
+package needs no schedule row of its own.
+
+The primary workflow gives the audit record, the return value and the error;
+if it fails, the fire fails. Each other subscriber runs on its own, and its
+failure is only logged. Each subscriber gets its own `Context`, built from one
+JSON copy of the input, so none can change another's. A cron schedule with no
+trigger name binds one workflow and fans out to no one.
+
+This is not reactor
+[subscription fan-out](../../../engine/subscription-fan-out/), which has a
+durable firing log and at-least-once delivery.
 
 ## Interfaces
 
@@ -70,8 +70,6 @@ struct DailyTrigger;
 ```
 </TabItem>
 <TabItem label="Python">
-Both kinds are decorators in Python too:
-
 ```python
 import cloaca
 
@@ -87,23 +85,8 @@ def daily():
     pass
 ```
 
-The reconciler routes a trigger with `cron` to the cron scheduler. Python also
-has the runtime cron API (`register_cron_workflow`, …); see
-[Cron schedule](../cron-schedule/). `cloacinactl package new` scaffolds cron
-packages for Rust only; write the decorator by hand in Python.
+The reconciler routes a trigger with `cron` to the cron scheduler.
+`cloacinactl package new` scaffolds cron packages for Rust only; write the
+decorator by hand in Python.
 </TabItem>
 </Tabs>
-
-:::note[Not the same as reactor subscription fan-out]
-Trigger-name fan-out (one trigger *name*, many subscribing workflows) is a
-different primitive from the DB-backed **reactor → workflow** subscription
-fan-out. The latter has a reactor publisher, a durable `reactor_firings` log, and
-at-least-once delivery; this has none of those. See
-[Trigger-name fan-out vs reactor subscription fan-out](../../../engine/subscription-fan-out/#trigger-name-fan-out-vs-reactor-subscription-fan-out)
-for the side-by-side.
-:::
-
-## See also
-
-- [Cron schedule](../cron-schedule/) · [Workflow](../../workflows/workflow/)
-- [Subscription fan-out](../../../engine/subscription-fan-out/) — the *other* fan-out (reactor → workflow)

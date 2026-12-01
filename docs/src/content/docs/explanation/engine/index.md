@@ -22,7 +22,7 @@ How the engine works, whichever way you run it, and why it is built that way.
 
 - [Computation graph architecture](architecture/)
 - [Accumulator design](accumulator-design/)
-- [Reactor lifecycle](reactor-lifecycle/)
+- [Reactor load and unload](../service/reconciler-pipeline/)
 - [Trigger-less graphs](trigger-less-graphs/)
 - [Subscription fan-out](subscription-fan-out/)
 

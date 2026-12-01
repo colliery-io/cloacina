@@ -49,20 +49,11 @@ PostgreSQL admin classes.
 
 ## Rust and Python track each other
 
-The two surfaces cover the same features. A Rust feature that Python lacks
-is a gap to close, not a design choice.
-
-| Rust | Python |
-|---|---|
-| `#[task(...)]` | `@cloaca.task(...)` |
-| `#[workflow(...)]` | `cloaca.WorkflowBuilder` context manager (in a package, `workflow_name` in `package.toml` names it) |
-| `#[trigger(...)]` | `@cloaca.trigger(...)` |
-| `#[reactor(...)]` | `@cloaca.reactor(...)` |
-| `#[computation_graph(...)]` | `ComputationGraphBuilder` context manager |
-| `DefaultRunner` | `cloaca.DefaultRunner` |
+The two surfaces cover the same features: each Rust macro has a Python
+decorator or builder, listed in the
+[Python API Reference](../../../reference/python-api/). A Rust feature that
+Python lacks is a gap to close, not a design choice.
 
 ## See also
 
 - [Architecture Overview](../../engine/architecture-overview/)
-- [Macros and Runtime Seeding](../../engine/inventory-and-runtime-seeding/)
-- [Python API Reference](../../../reference/python-api/)

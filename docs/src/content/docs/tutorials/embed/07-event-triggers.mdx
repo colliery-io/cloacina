@@ -8,22 +8,19 @@ sidebar:
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 Cron fires a workflow at set times. A [trigger](../../../explanation/engine/trigger-rules/)
-fires a workflow when a condition that you define becomes true. For example, a file arrives,
-a queue fills, or a service stops. The runner polls your trigger at an interval.
-The trigger returns `Fire` to run the workflow, with an optional context. It returns `Skip` to wait for the next poll.
+fires a workflow when a condition that you define becomes true, for example when a file arrives.
+The runner polls your trigger at an interval.
 
 ## Step 1 — Define the workflow
 
-The trigger fires this workflow. The tasks read the `filename` that the trigger
-puts in the context.
+The tasks read the `filename` that the trigger puts in the context.
 
 <Tabs>
 <TabItem label="Rust">
-The Rust code uses `tracing` and `chrono`. Add them to your dependencies.
+The Rust code uses `chrono`. Add it to your dependencies.
 
 ```rust
 use cloacina::{task, workflow, Context, TaskError};
-use tracing::info;
 
 #[workflow(name = "file_processing", description = "Process incoming files")]
 pub mod file_processing {
@@ -32,16 +29,14 @@ pub mod file_processing {
     #[task]
     pub async fn validate_file(ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
         let filename = ctx.get("filename").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
+        println!("Validated: {filename}");
         ctx.insert("validated", serde_json::json!(true))?;
-        info!("File '{}' validated", filename);
         Ok(())
     }
 
     #[task(dependencies = ["validate_file"])]
     pub async fn process_file(ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
-        let filename = ctx.get("filename").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
         ctx.insert("processed", serde_json::json!(true))?;
-        info!("File '{}' processed", filename);
         Ok(())
     }
 }
@@ -50,19 +45,14 @@ pub mod file_processing {
 <TabItem label="Python">
 ```python
 with cloaca.WorkflowBuilder("file_processing") as builder:
-    builder.description("Process incoming files")
-
     @cloaca.task()
     def validate_file(context):
-        filename = context.get("filename", "unknown")
+        print(f"Validated: {context.get('filename', 'unknown')}")
         context.set("validated", True)
-        print(f"Validated: {filename}")
         return context
 
     @cloaca.task(dependencies=["validate_file"])
     def process_file(context):
-        filename = context.get("filename", "unknown")
-        print(f"Processing: {filename}")
         context.set("processed", True)
         return context
 ```
@@ -82,15 +72,9 @@ use cloacina::trigger;
 use cloacina::{Context, TriggerError, TriggerResult};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-// The poll fn has no `self`, so polling state lives in a module-level static.
+// The poll fn has no `self`, so the state is in a static.
 static FILE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-// `#[trigger]` generates the `Trigger` impl and a constructor, and adds them
-// to the runtime inventory at compile time. `DefaultRunner` registers the
-// trigger from the inventory. `on = "..."` names the workflow that it fires.
-//
-// The runner does not yet bind the trigger to a workflow schedule. Step 3
-// does that with `register_trigger`.
 #[trigger(
     name = "file_watcher",
     on = "file_processing",
@@ -98,8 +82,7 @@ static FILE_COUNTER: AtomicUsize = AtomicUsize::new(0);
     allow_concurrent = false
 )]
 async fn file_watcher() -> Result<TriggerResult, TriggerError> {
-    // Pretend a new file lands on disk every fifth poll. Real code would
-    // `std::fs::read_dir` or call an object-storage API.
+    // Simulate a new file on each fifth poll.
     let count = FILE_COUNTER.fetch_add(1, Ordering::SeqCst);
     if count % 5 != 4 {
         return Ok(TriggerResult::Skip);
@@ -127,7 +110,6 @@ import random
     allow_concurrent=False
 )
 def file_watcher():
-    # Check for new files (simulated)
     if random.randint(1, 10) == 5:
         ctx = cloaca.Context({"filename": "data_123.csv"})
         return cloaca.TriggerResult.fire(ctx)
@@ -136,7 +118,8 @@ def file_watcher():
 </TabItem>
 </Tabs>
 
-In Python, `on=` names the workflow that the trigger fires, as `on` does in Rust.
+`#[trigger]` generates the `Trigger` implementation and adds it to the runtime inventory at
+compile time. `on` names the workflow that the trigger fires, in Rust and in Python.
 Always set `on` to the name of the workflow. If a package trigger has no `on`,
 the reconciler uses the name of the trigger as the workflow name.
 
@@ -160,10 +143,7 @@ and writes its trigger schedule. Then the scheduler polls the trigger and dispat
 Declare the triggers before you create the runner: the runner does not see a trigger
 declared after it. If the schedule exists, the runner keeps its enabled or disabled state.
 For triggers in a package, see [14 — Packaged Triggers](../14-packaged-triggers/).
-The runner methods below manage the trigger schedules.
 
-<Tabs>
-<TabItem label="Rust">
 ```rust
 use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
 use std::time::Duration;
@@ -179,15 +159,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let runner = DefaultRunner::with_config("sqlite://triggers.db", config).await?;
 
-    // `#[trigger]` already auto-registered `file_watcher` into the runtime
-    // inventory, so look it up by name rather than constructing it.
+    // Get the trigger from the runtime inventory.
     let trigger = runner
         .runtime()
         .get_trigger("file_watcher")
         .ok_or("trigger 'file_watcher' not in runtime inventory")?;
 
-    // Persist the trigger -> workflow schedule row so the unified scheduler
-    // dispatches `file_processing` whenever the trigger fires.
+    // Write the schedule row of the trigger and its workflow.
     let scheduler = runner
         .unified_scheduler()
         .await
@@ -196,62 +174,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .register_trigger(trigger.as_ref(), "file_processing")
         .await?;
 
-    info!("Trigger registered. Running for 30 seconds...");
     tokio::time::sleep(Duration::from_secs(30)).await;
 
     runner.shutdown().await?;
     Ok(())
 }
 ```
-</TabItem>
-<TabItem label="Python">
-```python
-import time
 
-import cloaca
+The runner polls `file_watcher` every 2 seconds. On the fifth poll, the trigger fires
+`file_processing` with the new filename in the context. Then `validate_file` and
+`process_file` run. [Monitoring Executions](../../../how-to/embed/monitoring-executions/#monitor-poll-triggers)
+shows the runner methods that list, pause and show the history of trigger schedules.
 
-# The workflow of Step 1 and the trigger of Step 2 are declared above.
-runner = cloaca.DefaultRunner("sqlite://triggers.db")
-
-# The runner polls file_watcher every 5 seconds. Let it run for 30 seconds.
-time.sleep(30)
-
-# List the registered trigger schedules
-for schedule in runner.list_trigger_schedules():
-    print(f"{schedule['trigger_name']} -> {schedule['workflow_name']}")
-
-# Enable or disable a trigger at runtime
-runner.set_trigger_enabled("file_watcher", False)
-runner.set_trigger_enabled("file_watcher", True)
-
-# Inspect execution history
-for execution in runner.get_trigger_execution_history("file_watcher"):
-    print(f"Started: {execution['started_at']}")
-
-runner.shutdown()
-```
-</TabItem>
-</Tabs>
-
-In the Rust example, the runner polls `file_watcher` every 2 seconds. On the fifth poll,
-the trigger fires `file_processing` with the new filename in the context.
-Then `validate_file` and `process_file` run. In the Python example, the runner
-polls `file_watcher` every 5 seconds, and the trigger fires `file_processing`
-when its random number is 5.
-
-In Python, `list_trigger_schedules`, `set_trigger_enabled` and `get_trigger_execution_history`
-show and control the trigger schedules.
-
-## Next
-
-- Back: **[06 — Multi-tenancy](../06-multi-tenancy/)**
-- Next: **[08 — Task deferral](../08-task-deferral/)**
-- A trigger fires one workflow on a condition. A computation graph runs in your
-  process when events arrive. See the computation graph tutorials:
-  [10](../10-computation-graph/),
-  [11](../11-accumulators/),
-  [12](../12-full-pipeline/),
-  [13](../13-routing/).
-- Concepts: [Trigger Rules](../../../explanation/engine/trigger-rules/),
-  [Reactor](../../../explanation/primitives/computation-graphs/reactor/),
-  [Boundary](../../../explanation/primitives/computation-graphs/boundary/)
+Next: **[08 — Task deferral](../08-task-deferral/)**

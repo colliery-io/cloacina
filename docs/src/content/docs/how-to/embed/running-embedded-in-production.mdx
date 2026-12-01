@@ -1,34 +1,53 @@
 ---
 title: "Running embedded in production"
-description: "Operate the embedded engine as a long-lived production component: backend, runner sizing, recovery, observability, and shutdown."
+description: "Operate the embedded engine as a long-lived production component: backend, connection URLs, runner sizing, recovery, observability, and shutdown."
 sidebar:
   order: 11
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-You can embed Cloacina in production. It is a complete deployment model, not
-only a first step. This guide shows how to run the library as a long-lived
-component of your own service. The other model is the server, a standalone
-service: see the [service door](../../../service/). The two models are
-different choices, and the server is not the next level.
+This guide shows how to run the embedded library as a long-lived component of your own service. The other deployment model is the server: see the [service door](../../../tutorials/service/).
 
 ## Choose the backend
 
-- **SQLite** is for one process. Use it in an application with one instance,
-  in a CLI (command-line interface) tool, and for local development. SQLite
-  gives no coordination between replicas.
-- **PostgreSQL** is necessary if more than one replica of your application
-  shares the state. It is also necessary for multi-tenancy with one schema for
-  each tenant. See
-  [Database Backends](../../../explanation/service/database-backends/).
+- **SQLite** is for one process. Use it in an application with one instance, in a command-line tool, and for local development. SQLite allows one writer at a time and gives no coordination between replicas.
+- **PostgreSQL** is necessary if more than one replica of your application shares the state. It is also necessary for multi-tenancy with one schema for each tenant. See [Database Backends](../../../explanation/service/database-backends/).
 
 The connection URL selects the backend at runtime. You do not compile again.
 
+## Set the connection URL
+
+### SQLite
+
+The runner uses the text after `sqlite://` as the database file path. A bare path with no prefix also works. If the file does not exist, SQLite makes it.
+
+```python
+runner = cloaca.DefaultRunner("sqlite://./data/workflows.db")
+runner = cloaca.DefaultRunner("sqlite://:memory:")   # testing only
+```
+
+For `:memory:`, the runner makes a temporary file for each runner, so that all the connections in the pool share one database. The runner deletes the file when you drop it.
+
+The runner sets `PRAGMA journal_mode=WAL` and `PRAGMA busy_timeout=30000` on each SQLite connection. In WAL mode, readers can read while a writer writes. The busy timeout (30 seconds) prevents an immediate `SQLITE_BUSY` error when connections compete. You cannot change these values. If a `sqlite://` URL has query parameters, the runner ignores them and logs a warning.
+
+The SQLite connection pool always has 4 connections. The runner ignores `db_pool_size` for SQLite.
+
+### PostgreSQL
+
+```python
+runner = cloaca.DefaultRunner(
+    "postgresql://user:pass@host:5432/cloacina?sslmode=require&connect_timeout=10"
+)
+```
+
+The runner gives the query parameters of a PostgreSQL URL to libpq, so the standard libpq connection parameters work. Examples are `sslmode`, `connect_timeout` and `application_name`. If the URL has no `gssencmode` parameter, the runner adds `gssencmode=disable`. To use GSSAPI encryption, set `gssencmode` in the URL.
+
+The size of the connection pool is not a URL parameter. It is the `db_pool_size` field of `DefaultRunnerConfig` (default 10). `DefaultRunner.with_schema(url, schema)` takes no config, so each schema runner uses a pool of 10. In a multi-tenant deployment, plan `max_connections` of the database for 10 connections for each tenant runner.
+
 ## Set the size of the runner
 
-`DefaultRunnerConfig` has the settings that are important under load. The
-defaults are correct for a small embedded use. Increase them when necessary:
+`DefaultRunnerConfig` has the settings that are important under load. The defaults are correct for a small embedded use:
 
 | Field | Default | Increase it when |
 |-------|---------|----------------|
@@ -38,8 +57,7 @@ defaults are correct for a small embedded use. Increase them when necessary:
 | `workflow_timeout` (Python: `workflow_timeout_seconds`) | 3600 s | correct executions run for a longer time |
 | `enable_recovery` | true | keep it on in production: it recovers stalled work |
 
-The Rust struct is `#[non_exhaustive]` and its fields are private. Use its
-builder to make it:
+The Rust struct is `#[non_exhaustive]` and its fields are private. Make it with `DefaultRunnerConfig::builder()`. `build()` returns an error if a value is out of bounds. The [Configuration Reference](../../../reference/configuration/) gives all the fields, their defaults and their bounds.
 
 <Tabs>
 <TabItem label="Rust">
@@ -48,7 +66,7 @@ use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
 
 let config = DefaultRunnerConfig::builder()
     .max_concurrent_tasks(16)
-    .db_pool_size(24)
+    .db_pool_size(25)
     .build()?;
 let runner = DefaultRunner::with_config(
     "postgresql://user:pass@db:5432/app",
@@ -60,7 +78,7 @@ let runner = DefaultRunner::with_config(
 ```python
 import cloaca
 
-config = cloaca.DefaultRunnerConfig(max_concurrent_tasks=16, db_pool_size=24)
+config = cloaca.DefaultRunnerConfig(max_concurrent_tasks=16, db_pool_size=25)
 runner = cloaca.DefaultRunner.with_config(
     "postgresql://user:pass@db:5432/app", config,
 )
@@ -68,74 +86,95 @@ runner = cloaca.DefaultRunner.with_config(
 </TabItem>
 </Tabs>
 
-The [Configuration Reference](../../../reference/configuration/) gives all the
-fields.
+### Concurrency
+
+`max_concurrent_tasks` sets how many tasks can run at the same time, across all active executions. For throughput, it is the most important setting. Use these values to start:
+
+| Kind of work | Value to start with |
+|--------------|---------------------|
+| CPU-bound (inference, image processing) | the number of CPU cores |
+| I/O-bound (API calls, database queries) | the number of CPU cores × 2 |
+| Mixed | the number of CPU cores × 1.5 |
+
+A task releases its slot when it ends. A chain of tasks (A → B → C) uses only one slot at a time. More concurrency helps when many executions run at the same time, or when a workflow has parallel stages.
+
+### Connection pool
+
+Each task and each background service of the runner uses a connection. Use this rule:
+
+```
+db_pool_size >= max_concurrent_tasks + background_services + headroom
+```
+
+The background services are the scheduler loop, the cron scheduler, the registry reconciler, the stale claim sweeper and the cron recovery service. For 16 concurrent tasks, set `db_pool_size` to about 25. When the pool has no free connection, the caller waits. If the log shows that the pool has no free connections, increase `db_pool_size` or decrease `max_concurrent_tasks`.
+
+### Scheduler poll interval
+
+`scheduler_poll_interval` (default 100 ms, minimum 10 ms) sets how often the scheduler looks for ready tasks. Each poll reads the active executions and their pending tasks, so a shorter interval gives a lower latency and more database queries:
+
+| Interval | Use |
+|----------|-----|
+| 10–50 ms | interactive workflows |
+| 100 ms (default) | general use |
+| 250–1000 ms | batch work and background maintenance |
+
+On an error, the scheduler waits longer before the next try, up to 30 seconds. After 5 errors in sequence, it logs a warning.
+
+### Time limits and retries
+
+`task_timeout` is the longest time of one task. A task can set its own limit with `#[task(timeout_seconds = 1800)]` or `@cloaca.task(timeout_seconds=1800)`. On an [agent fleet](../../../explanation/service/execution-agent-fleet/#time-limits-and-retries), the server flags `--fleet-task-timeout-s` and `--fleet-task-timeout-max-s` set the limits.
+
+`workflow_timeout` is the longest time of one execution. Set it to `None` for no limit.
+
+When a task passes its limit, the runner sets it to `Failed`. If its retry policy allows, the task goes back to `Ready` after a backoff delay. Each retry counts toward the limit of the execution. If `workflow_timeout` expires while a task waits for a retry, the execution fails. Make the limit of the execution large enough for the worst case:
+
+```
+workflow_timeout >= task_timeout * max_attempts * sequential_tasks + scheduling overhead
+```
 
 ## Design for at-least-once execution
 
-Cloacina runs each task **at least once**. After a crash, recovery claims the
-work that was in progress, and the task can run again. Thus each task must be
-**idempotent**. For example, a second write of the same row, or a second send
-of the same message, must be safe. This is the most important property of a
-production design.
-
-## Observe the runner
-
-The embedded runner records the same execution state that the server reads.
-You can poll it, get status callbacks, and query the cron and trigger history
-in the process. [Monitoring Executions](../monitoring-executions/) shows the
-embedded observation APIs.
-[Observe Execution State](../observe-execution-state/) shows the metrics, logs
-and traces of the server and the daemon.
-
-## Shut down cleanly
-
-Always call `shutdown()`. In Rust, call `.shutdown().await?`. In Python, call
-`runner.shutdown()` or use the `DefaultRunner` as a context manager. Then the
-connection pool closes, and the runner completes its records of the work in
-progress. Call it from the graceful shutdown path of your service.
-
-## If you load packaged workflows
-
-Two registry defaults are correct for development and incorrect for
-production:
-
-- **Set a registry path.** The default storage backend is `"filesystem"`. If
-  `registry_storage_path` is not set, the runner keeps packages in
-  `std::env::temp_dir()/cloacina_registry`. The operating system or a cleanup
-  tool can delete this temporary directory, and then your registered packages
-  are gone. Set
-  `.registry_storage_path(Some("/var/lib/myapp/cloacina_registry".into()))` on
-  the config builder. Or keep packages in the database: set
-  `.registry_storage_backend("sqlite")`, `"postgres"` or `"database"`.
-- **A registry failure does not stop the runner.** At startup, the runner can
-  fail to make the registry: for example, a bad path, no permission, or an
-  unknown backend name. Then the runner logs
-  `Failed to create workflow registry: ...` at ERROR level and continues
-  without a registry. Packaged workflows do not load, and no other error
-  occurs. If you use packaged workflows, set an alert on that log line. Or,
-  after startup, make sure that `runner.get_workflow_registry().await` returns
-  `Some`.
-
-## If you register cron schedules in code
-
-`runner.register_cron_workflow(name, expr, tz)` keeps one schedule for each
-set of workflow name, cron expression and timezone. If a schedule with the
-same three values exists, the call returns that schedule and keeps its run
-times. Thus you can call it at each startup of your service. A call with a
-different expression or timezone adds a second schedule. To change a
-schedule, use `update_cron_schedule` or delete the old schedule.
+Cloacina runs each task **at least once**. After a crash, recovery claims the work that was in progress, and the task can run again. Thus each task must be **idempotent**. For example, a second write of the same row, or a second send of the same message, must be safe.
 
 ## Multiple replicas
 
-You can run more than one instance of your application on **one PostgreSQL
-database**. The runners coordinate through the database: each runner claims
-work atomically. Use PostgreSQL, not SQLite. Keep `enable_recovery` on, and
-make sure that the tasks are idempotent. See
-[Horizontal Scaling](../../../explanation/service/horizontal-scaling/) for the
-coordination model.
+You can run more than one instance of your application on **one PostgreSQL database**. The runners coordinate through the database: each runner claims work atomically. Use PostgreSQL, not SQLite. Keep `enable_recovery` on, and make sure that the tasks are idempotent. See [Horizontal Scaling](../../../explanation/service/horizontal-scaling/) for the coordination model.
 
-## See also
+The claim settings control the failover:
 
-- [Runner](../../../explanation/primitives/workflows/runner/) · [Configuration Reference](../../../reference/configuration/)
-- [Database Backends](../../../explanation/service/database-backends/)
+| Setting | Default | Effect |
+|---|---|---|
+| `enable_claiming` | true | Keep it on for more than one runner |
+| `heartbeat_interval` | 10 s | How often a runner shows that it is alive |
+| `stale_claim_threshold` | 60 s | The heartbeat age at which another runner can claim the task. It must be greater than `heartbeat_interval` |
+| `stale_claim_sweep_interval` | 30 s | How often a runner looks for stale claims |
+| `runner_id`, `runner_name` | | The name of the runner in the claims |
+
+Set `stale_claim_threshold` from your longest expected network partition or pause. If it is too short, a task can run twice. If it is too long, failover is slow. The connection limit of the database must be at least the number of runners × `db_pool_size`, plus the connections of other applications.
+
+:::caution[PgBouncer]
+When a pool gives out a PostgreSQL connection, the runner runs `SET search_path`, and `SET ROLE` for a tenant pool. These are session settings. In PgBouncer `transaction` mode, a later query can run with a different schema. Use `pool_mode = session`.
+:::
+
+## Observe the runner
+
+The embedded runner records the same execution state that the server reads. [Monitoring Executions](../monitoring-executions/) shows how to poll it, get status callbacks, and query the cron and trigger history in the process. [Observe Execution State](../../service/observe-execution-state/) shows the metrics, logs and traces. To find the cause of scheduling delays, set `RUST_LOG=cloacina::execution_planner=debug`. For task problems, set `RUST_LOG=cloacina::executor=debug`.
+
+## Shut down cleanly
+
+Always call `shutdown()`. In Rust, call `.shutdown().await?`. In Python, call `runner.shutdown()` or use the `DefaultRunner` as a context manager. Then the connection pool closes, and the runner completes its records of the work in progress. Call it from the graceful shutdown path of your service.
+
+## If you load packaged workflows
+
+Two registry defaults are correct for development and incorrect for production:
+
+- **Set a registry path.** The default storage backend is `"filesystem"`. With no `registry_storage_path`, the runner keeps packages in `std::env::temp_dir()/cloacina_registry`. The operating system or a cleanup tool can delete this temporary directory, and your registered packages with it. Set `.registry_storage_path(Some("/var/lib/myapp/cloacina_registry".into()))` on a fast local disk, not a network mount. Or keep packages in the database: set `.registry_storage_backend("sqlite")`, `"postgres"` or `"database"`.
+- **A registry failure does not stop the runner.** At startup, the runner can fail to make the registry: for example, a bad path, no permission, or an unknown backend name. Then the runner logs `Failed to create workflow registry: ...` at ERROR level and continues without a registry. Packaged workflows do not load, and no other error occurs. Set an alert on that log line. Or, after startup, make sure that `runner.get_workflow_registry().await` returns `Some`.
+
+`registry_reconcile_interval` (default 5 s) sets how often the reconciler looks for new or changed packages. In production, where packages do not change often, a longer interval gives less load. With `registry_enable_startup_reconciliation` (default true), the runner loads all packages at start. Set it to `false` for a shorter start.
+
+## If you register cron schedules in code
+
+`runner.register_cron_workflow(name, expr, tz)` keeps one schedule for each set of workflow name, cron expression and timezone. If a schedule with the same three values exists, the call returns that schedule and keeps its run times. Thus you can call it at each startup of your service. A call with a different expression or timezone adds a second schedule. To change a schedule, use `update_cron_schedule` or delete the old schedule.
+
+`cron_poll_interval` (default 30 s) sets how often the cron scheduler checks the schedules. For schedules that fire every minute or more often, set `cron_lost_threshold_minutes` above the expected duration of an execution. Otherwise cron recovery can treat a running execution as lost. [Cron scheduling](../../../explanation/engine/cron-scheduling/) explains the catch-up policies.

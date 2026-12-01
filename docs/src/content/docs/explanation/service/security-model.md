@@ -11,91 +11,41 @@ Cloacina's trust model is set by how it runs, not by configuration. Embedded and
 
 ### Embedded library (in-process)
 
-The `cloacina` crate linked into a Rust binary inherits that binary's trust boundary entirely. There is no auth layer, no signature verification, no multi-tenant isolation surface — the workflows are *the host application's code*. A workflow author here is the same person as the application author; an attacker who can replace a workflow can also replace the binary.
-
-Threat-model posture:
-
-- **In scope:** correctness and durability: workflow restarts, deferred tasks, atomic completes, claims and heartbeats, deterministic finalization.
-- **Out of scope:** authentication, package authenticity, tenant isolation, signed-binary attestation.
-
-Configuration is by API surface (`DefaultRunnerConfigBuilder`), not by privilege boundary. There is no "admin" vs "user" in embedded mode.
+The `cloacina` crate linked into a Rust binary inherits that binary's trust boundary. There is no auth layer, no signature verification and no tenant isolation: the workflows are the host application's code, and an attacker who can replace a workflow can also replace the binary. What Cloacina owns here is correctness and durability: restarts, deferred tasks, atomic completes, claims and heartbeats.
 
 ### Local daemon (`cloacinactl daemon`)
 
-The daemon adds *packaging* (`.cloacina` cdylibs loaded from a watch directory) but is still single-operator. The operator owns the host, owns the watch directory, and owns the cdylibs. There is no remote upload surface; the daemon does not expose an HTTP API; the only external surface is a Unix-domain health socket on `~/.cloacina/daemon.sock`.
-
-Threat-model posture:
-
-- **In scope:** same as embedded, plus FFI-vtable invariants (`cloacina-workflow-plugin` magic-byte ABI hash check rejects mismatched cdylibs at load).
-- **Out of scope:** untrusted package authors. The daemon assumes everything in the watch directory was put there by the operator.
-
-The daemon does not require `/metrics`, does not require auth, and does not enforce signature verification — those are server concerns.
+The daemon adds packages loaded from a watch directory, but is still single-operator: the operator owns the host, the directory and the libraries. Its only external surface is a Unix-domain health socket, `~/.cloacina/daemon.sock`. It checks the plugin ABI of each library at load, and asks for no auth and checks no signatures.
 
 ### Server (`cloacina-server` + `cloacina-compiler`)
 
-The server is the **only** Cloacina mode with a low-trust posture. It assumes:
-
-- Multiple independent tenants share the same Postgres instance.
-- Multiple operators authenticate via API keys, self-managed local accounts, or OIDC single sign-on, at different privilege levels.
-- Package authors may not be the same people as server operators.
-- Package code is not trusted: the compiler bounds each build, and signatures can be required at upload.
-
-The rest of this page is about what the server does to enforce this.
+The server is the only mode with a low-trust posture. It assumes that several tenants share one Postgres instance, that operators sign in at different privilege levels, and that package authors and their code are not trusted.
 
 ### Tenant code and the server process
 
 On a server, tenant code runs only on the tenant's agents and in the tenant's compiler. The server process holds the admin database URL, the key that wraps every tenant's secrets, the bootstrap key, the OIDC client secret and, with the Kubernetes actuator, a service account that can create namespaces, Secrets and Deployments. So it runs no tenant code:
 
-- **Packages load from their metadata document.** The tenant's compiler describes each package in a child process and stores the document ([the describe step](#the-describe-step-reading-a-packages-metadata)). The server registers the package's tasks, workflow, cron schedules, reactors and graph from that document. It opens no tenant library and imports no tenant Python module, so no load-time code and no module top level runs in it.
-- **Every task goes to the agent fleet.** The executor is `fleet`. A task registered from the document has no code in the server: if anything asks the server to run it, it fails with a reason that names where it runs.
-- **A graph firing runs on an agent.** The graph registered from the document has no code in the server. A firing that cannot be sent to an agent fails with a reason; the server does not run it.
-- **`public` is a tenant like the others.** Its packages load the same way.
-- **A package with no document does not load.** A package that is not described yet waits for its compiler; the workflow detail gives `not_loaded_reason`. A package its compiler could not describe has `describe_error` and does not load until it is built again.
-- **Reactors and accumulators are mostly data.** A reactor is a name, accumulators and a mode. An accumulator is code of the server picked by its type (`passthrough`, `batch`, `state`); the function an author decorates is not called. So reactors and graphs load from the document, Python ones too, and each graph firing goes to an agent.
-- **A poll trigger's code runs on an agent of its tenant.** The server's scheduler decides a poll is due and sends a poll packet to an agent of the tenant; a worker process of the agent loads the package and calls the trigger, held to a memory limit and killed at the poll time limit, and the agent answers fire, with the trigger's context, or skip. The server fires the workflow on a fire. The server never calls the trigger. Each poll is one dispatch, and a tenant with a poll trigger keeps one agent running (see [the fleet page](../execution-agent-fleet/#poll-triggers-on-agents)).
-- **A Python polling accumulator's poll function runs on an agent of its tenant.** The server keeps the accumulator: its timer, its last-output checkpoint and the send of each value to its reactor, on the replica that owns the reactor. At each interval it sends a poll packet to an agent of the tenant; a worker process of the agent imports the package and calls the poll function, and the agent answers its JSON value or no change. The server never calls the function. A poll with no answer emits nothing that interval. Each poll is one dispatch and needs a running agent (see [the fleet page](../execution-agent-fleet/#polling-accumulators-on-agents)).
-- **A package whose code would have to run in the server is refused.** The compiler records the list in the document, and the server checks it again at load:
-  - a stream accumulator whose provider is native: the provider is a library opened by the process that runs the accumulator;
-  - a Python stream accumulator: its source runs where the accumulator runs;
-  - a polling accumulator of a Rust package: it has no poll code in a package and would never emit.
+- **Packages load from their metadata document.** The tenant's compiler describes each package in a child process and stores the document (see [The describe step](#the-compiler-threat-model)). The server registers the package's tasks, workflow, cron schedules, reactors and graph from it, and opens no tenant library and imports no tenant Python module. A package with no document waits for its compiler (`not_loaded_reason`), or does not load until it is built again (`describe_error`).
+- **Every task, graph firing and poll runs on an agent** of the tenant (see [the fleet page](../execution-agent-fleet/#poll-triggers-on-agents)). Reactors, accumulators and cron schedules are data: an accumulator is server code picked by its type, and the function an author decorates is not called. `public` is a tenant like the others.
+- **A package whose code would have to run in the server is refused**, at build and again at load: a stream accumulator on a native provider, a Python stream accumulator, or a polling accumulator of a Rust package. A native provider that only a constructor-node task uses is not refused, nor is a WASM provider. See [Troubleshooting](../../../reference/troubleshooting/) for the messages.
 
-  Such a package gets `build_status` `failed` with a reason that names the kind and the names, in `build_error`. It stays refused until a new version is uploaded. A native provider that only a constructor-node task uses is not refused: that task runs on the tenant's agents, where the provider's grants are advisory. WASM providers are not refused.
-- **Packages described by an earlier compiler** have a document of format 1. Their refusals are those of format 1: any bundled native provider, and any Python reactor, graph or accumulator. The compiler describes each one again on its pass (format 2), unless the server has refused it already.
-- **Cron schedules** need no tenant code: the expression, the timezone and the policy are data.
-
-The single-trust setting (`--single-trust`, `CLOACINA_SINGLE_TRUST`, chart `server.singleTrust`) turns this off, for a server whose every tenant is trusted as much as the server itself. With it the server opens each package's library and imports its Python module in its own process, as the daemon does, and `--default-executor default` runs tasks there. Every tenant's code then reaches what the server process holds. The server logs a warning at start when the setting is on. Without it the server refuses to start with `--default-executor default`. With single trust, a task that runs in the server process still reads only the secrets its package declares through `context.secret(...)`, but its code shares the process and the key that wraps every tenant's secrets, so that rule does not hold against code that reads the process memory.
+The single-trust setting (`--single-trust`, `CLOACINA_SINGLE_TRUST`, chart `server.singleTrust`) turns this off, for a server whose every tenant is trusted as much as the server itself. The server then opens each package's library and imports its Python module in its own process, as the daemon does, and `--default-executor default` runs tasks there. Every tenant's code then reaches what the server process holds. The server logs a warning at start when the setting is on, and without it refuses to start with `--default-executor default`. With single trust, a task still reads only the secrets its package declares, but its code shares the process and the key-encryption key, so that rule does not hold against code that reads the process memory.
 
 ## Server auth model
 
 ### API keys and the key cache
 
-Every authenticated route under `/v1/*` needs an `Authorization: Bearer <key>` header. The check:
+Every authenticated route under `/v1/*` needs an `Authorization: Bearer <key>` header. The server hashes the key (SHA-256), looks it up in an LRU cache (256 entries, 30-second TTL), and on a miss validates it against the database. The request then carries the key's role and tenant.
 
-1. Read the key from the header.
-2. SHA-256 hash it.
-3. Check the LRU auth cache (256 entries, 30-second TTL).
-4. On miss, validate against the database; insert on success.
-5. Inject an `AuthenticatedKey` into request extensions, carrying the key's `role` and tenant scope.
-
-The cache is small and short-lived deliberately: it shaves the per-request DB hit at high throughput, but the 30-second TTL bounds how long a revoked key can keep working. A revocation clears the *entire* cache (not just the revoked entry), at the cost of a brief revalidation spike.
+The cache is small and short-lived on purpose: it saves a database read per request at high throughput, and the 30-second TTL bounds how long a revoked key can keep working. A revocation clears the whole cache, not just the revoked entry, at the cost of a brief revalidation spike.
 
 #### How fast a revocation reaches every replica
 
-The cache is **per replica**. Each way a key is revoked sends a revocation notice (Postgres `NOTIFY cloacina_api_keys_revoked`):
-
-- `DELETE /v1/auth/keys/{key_id}` and `DELETE /v1/tenants/{tenant_id}/keys/{key_id}`
-- `POST /v1/auth/logout`
-- `POST /v1/auth/refresh`: the rotated-out key, and the key it revokes when the account is no longer active or the login session is over
-- tenant delete, `DELETE /v1/tenants/{name}`: every key of the tenant
-- the fleet actuator, when it revokes agent keys: a stopped Docker container's key, and on Kubernetes the tenant's old key after a rotation or a replacement
-
-Every server listens and clears its whole key cache when a notice arrives, and again each time its listener connects. So:
+The cache is per replica. Each way a key is revoked (a key delete, logout, refresh, tenant delete, and the fleet actuator's revoke of agent keys) sends a Postgres notice, `cloacina_api_keys_revoked`. Every server clears its whole cache when a notice arrives, and again each time its listener connects. So:
 
 > On the replica that handled the revocation, the key fails at once. On every other replica it fails as soon as the notice arrives. A replica whose listener is down refuses it after at most **30 seconds** (the TTL).
 
-A notice that cannot be sent does not fail a key revoke, a logout or a refresh: the key is revoked in the database, a warning is logged, and other replicas refuse it within the TTL. Tenant delete answers `500` in that case, and a second delete sends it again.
-
-An expiry sends no notice and needs none: each replica's key cache drops an entry whose `expires_at` has passed, so an expired key is refused on every replica at once. It is answered `401` with the code `key_expired`; an unknown or revoked key is answered `401` with the code `unauthorized`.
+A notice that cannot be sent does not fail a revoke: the key is revoked in the database, and other replicas refuse it within the TTL. Only tenant delete answers `500` then, and a second delete sends it again. An expiry needs no notice: each cache drops an entry whose `expires_at` has passed.
 
 Why a TTL and a notice:
 
@@ -103,58 +53,30 @@ Why a TTL and a notice:
 - Checking every request against the database would put the database on the busiest path of the server.
 - A notice alone would fail open: if the channel broke, revocations would stop spreading with no bound. So the notice comes in addition to the TTL, never in place of it.
 
-When you revoke a key after a confirmed compromise and need a hard cut-off that does not depend on the notice, wait 30 seconds, or restart the replicas (a new process has an empty cache).
+After a confirmed compromise, for a hard cut-off that does not depend on the notice, wait 30 seconds or restart the replicas.
 
 #### Key expiry
 
-A key can have an expiry (`expires_at`). After it the key is refused on every route.
+A key can have an expiry (`expires_at`); after it the key is refused on every route. A key a person creates has none unless its creator gives one, and the bootstrap key has none. Login keys expire after the session TTL. The Kubernetes actuator's agent keys expire and are rotated by the actuator; hand-started agents need a new key before theirs expires. See [Manage API Keys](../../../how-to/service/manage-api-keys/#keys-that-expire).
 
-- **Keys a person creates.** `POST /v1/auth/keys` and `POST /v1/tenants/{tenant_id}/keys` take an optional `expires_at`, an RFC 3339 time in the future. There is no default: a key created with no `expires_at` does not expire. This holds for every role. The bootstrap key has no expiry.
-- **Login keys** (local accounts and OIDC) expire after the session TTL; see [Session lifecycle](#session-lifecycle-mint-refresh-logout).
-- **Agent keys of the Kubernetes actuator** expire 30 days after they are minted (`--agent-key-lifetime-days`). When 10 days are left (`--agent-key-rotate-days`), the next reconcile mints a new key for the tenant, writes it to the Secret `cloacina-agent-key`, and names it on every pool's pod template, so every pool's pods roll onto it. The agent does not ask for a key: the actuator rotates.
-- **The old agent key is revoked only after the rollout.** The old pods hold the old key until Kubernetes replaces them. The actuator revokes it on the first reconcile after which every pool's rollout is complete: every replica runs the new pod template and is available, and no pod of the old template is left. Until then the old key stays valid; if a rollout never completes, the old key expires. This holds for every key replacement, also one for a key that was revoked or of the wrong role.
-- **Agent keys of the Docker actuator** have no expiry. Each container has its own key, revoked when the container stops; the Docker actuator is for a single user.
-- **Hand-started agents.** An agent logs the expiry of its key when it registers, and a warning when less than 10 days are left. The operator creates a new key of role `agent` before then and restarts the agent with it; see [Manage API Keys](../../../how-to/service/manage-api-keys/#keys-that-expire).
-
-To create, list, and revoke keys in practice, see [Manage API Keys](../../../how-to/service/manage-api-keys/).
+The actuator revokes an old agent key only after the rollout: on the first reconcile after which every pool runs the new pod template, is available, and has no pod of the old template left. Until then the old pods hold a key that still works; if a rollout never completes, the old key expires.
 
 ### Roles and the platform admin flag
 
 A key carries two pieces of authority: a **role** inside one tenant, and the **platform admin flag** (`is_admin`).
 
-- A **role** is a named set of permissions. There are four, fixed in the server: `read`, `write`, `admin` and `agent`. The table below lists what each one holds.
+- A **role** is a named set of permissions. There are four, fixed in the server:
   - `read`: list and inspect.
   - `write`: `read`, plus upload packages, run workflows, operate triggers, fire and pause reactors, inject into accumulators.
   - `admin`: `write`, plus the keys, local accounts, secrets, audit record and fleet size of its tenant.
   - `agent`: act as an agent (`cloacina-agent`), and nothing else. It cannot read the tenant's workflows, executions or events.
-- The **platform admin flag** passes every tenant check and every platform route: create and delete tenants, the global key routes, agent limits, agent pools. It grants every permission except `agent.act`: a key with the flag cannot register as an agent or take an agent's stream. The bootstrap key made on first start has the flag. A platform admin makes another key with the flag through `POST /v1/auth/keys` with `"platform_admin": true` (`cloacinactl key create --platform-admin`): no tenant, role `admin`, no expiry. No other route makes one. The server refuses to revoke the last live platform admin key (`409`).
+- The **platform admin flag** passes every tenant check and every platform route: create and delete tenants, the global key routes, agent limits, agent pools. It grants every permission except `agent.act`. The bootstrap key has the flag; another is made only with `POST /v1/auth/keys` and `"platform_admin": true`. The server refuses to revoke the last live platform admin key.
 
-A key's role string that is not one of the four holds no permission: the key authenticates and every route answers `403`. The server logs each such key at start.
-
-A key request names its role. `POST /v1/tenants/{tenant_id}/keys` and `POST /v1/auth/keys` answer `400` when the body has no `role` or an unknown one. A tenant `admin` can create a key of any of the four roles in its own tenant.
-
-A local account and an OIDC mapping rule take `read`, `write` or `admin`. `agent` is for API keys only. The server does not start when a rule of `CLOACINA_OIDC_MAP` names another role.
-
-`is_admin = false` with role `admin` is the key of a tenant's operator. Keep `is_admin = true` for the team that runs the platform.
+A role string that is not one of the four holds no permission. `agent` is for API keys only. `is_admin = false` with role `admin` is the key of a tenant's operator; keep `is_admin = true` for the team that runs the platform.
 
 ### A key with no tenant
 
-"No tenant" is not "admin". The all-tenant view comes from the `is_admin` flag only.
-
-- The **bootstrap key** has no tenant and `is_admin = true`. It passes every check.
-- `public` is a **tenant** like any other. A key of `public` carries the tenant `public`.
-- A key with **no tenant and `is_admin = false`** is made only by an OIDC mapping rule for the tenant `_` (see [Configure OIDC SSO](../../../how-to/service/configure-oidc-sso/#what-a-_-rule-grants)). It has its session and no tenant's data:
-
-| It can | It cannot |
-|---|---|
-| `GET /v1/auth/whoami` | reach a tenant route or a platform route |
-| `POST /v1/auth/refresh`, `POST /v1/auth/logout` | see a computation graph, reactor or accumulator |
-| `POST /v1/auth/ws-ticket` (the ticket carries the same scope) | inject into an accumulator; fire, pause or resume a reactor, over REST or WebSocket |
-| | open the delivery WebSocket: `403`, so no operations stream (`ops_metrics:global`) and no execution events |
-
-Its role (`read` / `write` / `admin`) does not change this. The agent routes (`/v1/agent/*`) need the role `agent`, so such a key gets `403` there. No route makes a key of role `agent` with no tenant: the server refuses to write one. A key row with no tenant and the role `agent` written straight into the database gets `403` `agent_no_tenant` from `POST /v1/agent/register`.
-
-On the delivery WebSocket a connection belongs to the key's tenant. Only an `is_admin` key connects with no tenant, and only that connection receives the all-tenant operations snapshot.
+"No tenant" is not "admin". The all-tenant view comes from the `is_admin` flag only. The bootstrap key has no tenant and the flag; a key of `public` carries the tenant `public`. A key with no tenant and no flag is made only by an OIDC mapping rule for the tenant `_`: it has its session and no tenant's data, whatever its role ([What a `_` rule grants](../../../how-to/service/configure-oidc-sso/#what-a-_-rule-grants)). No route makes a key of role `agent` with no tenant. On the delivery WebSocket only an `is_admin` key connects with no tenant and receives the all-tenant operations snapshot.
 
 ### Authorization: permissions, roles and the route table
 
@@ -165,538 +87,161 @@ Authorization is one middleware in `cloacina-server`. The embedded library and t
 - **The scope** is one of: `public` (no key), `platform` (the platform admin flag), `tenant in the path` (the key belongs to the tenant named by `{tenant_id}`, or has the flag), `caller's key` (the handler reads the tenant from the key).
 - **The matcher** `evaluate(principal, scope, permission) -> Permit | Deny` runs on every request after authentication. It tests the scope, then whether the key's role holds the permission.
 
-The WebSocket routes have rows like the REST routes. The upgrade request goes through the same middleware; it accepts a bearer key or a single-use ticket from `POST /v1/auth/ws-ticket`. No REST route accepts a ticket.
-
-- `/v1/ws/accumulator/{name}` needs `accumulators.inject`: every frame is an inject.
-- `/v1/ws/reactor/{name}` needs `graphs.read` to connect and read the state. A fire, pause or resume command needs `reactors.operate`; it is checked and audited when it arrives.
-- `/v1/ws/delivery/{recipient}` needs the permission of the recipient's kind: `agent:<id>` needs `agent.act`, `exec_events:<id>` needs `executions.read`, `ops_metrics:global` needs `ops.read`. Any other kind is refused.
+The WebSocket routes have rows like the REST routes, and the upgrade goes through the same middleware with a bearer key or a single-use ticket; no REST route accepts a ticket. Each command on a reactor socket is checked and audited when it arrives.
 
 **A route with no row stops the server.** At start the server compares the routes it registered with the table, both ways. A route with no row, a row with no route, or a state-changing route whose row names no audit action is an error, and the server exits before it listens.
 
-**The middleware writes the audit row** of a state-changing route after the handler answers, under the action its row names. A handler adds the target and the facts of the action; it cannot leave the row out. A refusal on an audited route writes a row with the outcome `denied`. The rows marked "none:" below write no audit row, for the reason given.
+**The middleware writes the audit row** of a state-changing route after the handler answers, under the action its row names. A handler adds the target and the facts of the action; it cannot leave the row out. A refusal on an audited route writes a row with the outcome `denied`.
 
-A principal also carries a numeric limit: the highest [priority](../../priority/) it may set (0 is the highest). `write` may set 5 to 10, `admin` and the platform admin flag 0 to 10, `read` and `agent` none; a key or an OIDC rule can carry its own limit. The run route (`POST .../workflows/{name}/execute`) holds the priority a run asks for to the caller's limit: a run that asks for more runs at the limit, and the answer, the server log, the audit event and `cloacina_priority_held_total` say so. A priority that a package declares in its code is held, at each run start, to the limit of the principal that published the package (see [Priority](../../priority/#the-limit-of-a-publisher-and-of-a-creator)).
-
-Tenant-scoped keys' single permitted tenant is set at key creation and cannot be changed; cross-tenant access requires a separate key.
-
-The two tables below are generated from the code (`crates/cloacina-server/src/routes/authz.rs`). A test fails when this page and the code differ.
-
-<!-- authz-table:start (generated from crates/cloacina-server/src/routes/authz.rs; do not edit) -->
-
-#### Permissions and roles
-
-| Permission | Allows | `read` | `write` | `admin` | `agent` | Platform admin flag |
-|---|---|---|---|---|---|---|
-| `session.self` | Refresh, log out and read the role of the caller's own key | yes | yes | yes |  | yes |
-| `ws.ticket` | Get a WebSocket ticket | yes | yes | yes | yes | yes |
-| `workflows.read` | List and read packages, their source, versions, instances and backfills | yes | yes | yes |  | yes |
-| `packages.publish` | Upload a package, activate a version, delete a version |  | yes | yes |  | yes |
-| `workflows.operate` | Pause and resume a workflow; create and delete an instance |  | yes | yes |  | yes |
-| `workflows.run` | Run a workflow by hand; create, cancel and retry a backfill |  | yes | yes |  | yes |
-| `triggers.read` | List and read schedules and triggers | yes | yes | yes |  | yes |
-| `triggers.operate` | Pause, resume and fire a trigger |  | yes | yes |  | yes |
-| `executions.read` | List and read executions, their events and tasks; the `exec_events:<id>` stream | yes | yes | yes |  | yes |
-| `graphs.read` | Read graphs, reactors and accumulators; connect to a reactor's WebSocket and read its state | yes | yes | yes |  | yes |
-| `reactors.operate` | Fire, pause and resume a reactor |  | yes | yes |  | yes |
-| `accumulators.inject` | Inject an event into an accumulator |  | yes | yes |  | yes |
-| `ops.read` | The `ops_metrics:global` stream | yes | yes | yes |  | yes |
-| `limits.read` | Read the tenant's agent limit | yes | yes | yes |  | yes |
-| `pools.read` | Read the tenant's agent pools | yes | yes | yes |  | yes |
-| `fleet.read` | Read the tenant's fleet view | yes | yes | yes |  | yes |
-| `fleet.scale` | Provision and deprovision agents |  |  | yes |  | yes |
-| `agents.read` | Read the agent roster |  |  | yes |  | yes |
-| `keys.manage` | Create, list and revoke API keys |  |  | yes |  | yes |
-| `accounts.manage` | Create, list and disable local accounts; reset a password |  |  | yes |  | yes |
-| `secrets.manage` | Read secret metadata; create, rotate and delete secrets |  |  | yes |  | yes |
-| `trusted_keys.manage` | Add, list and revoke the tenant's trusted package-signing keys |  |  | yes |  | yes |
-| `audit.read` | Read the audit record |  |  | yes |  | yes |
-| `agent.act` | Act as an agent: register, heartbeat, top up one-time keys, report a result, fetch packages; the `agent:<id>` stream |  |  |  | yes | no |
-| `tenants.manage` | Create, list and delete tenants |  |  |  |  | yes |
-| `compiler.read` | Read the compiler's status |  |  |  |  | yes |
-| `limits.manage` | Set and clear a tenant's agent limit |  |  |  |  | yes |
-| `pools.manage` | Set and delete an agent pool |  |  |  |  | yes |
-
-#### Every route
-
-| Method | Path | Scope | Permission | Audit |
-|---|---|---|---|---|
-| GET | `/health` | public | none | none (read) |
-| GET | `/ready` | public | none | none (read) |
-| GET | `/metrics` | public | none | none (read) |
-| GET | `/openapi.json` | public | none | none (read) |
-| POST | `/v1/auth/local/login` | public | none | `auth.login` |
-| GET | `/v1/auth/oidc/login` | public | none | none (read) |
-| GET | `/v1/auth/callback` | public | none | `auth.login` |
-| POST | `/v1/auth/ws-ticket` | caller's key | `ws.ticket` | none: a ticket lives 60 seconds and changes nothing that lasts |
-| POST | `/v1/auth/refresh` | caller's key | `session.self` | none: a refresh replaces the caller's key with one of the same scope |
-| POST | `/v1/auth/logout` | caller's key | `session.self` | `auth.logout` |
-| GET | `/v1/auth/whoami` | caller's key | `session.self` | none (read) |
-| POST | `/v1/tenants` | platform | `tenants.manage` | `tenant.create` |
-| GET | `/v1/tenants` | platform | `tenants.manage` | none (read) |
-| DELETE | `/v1/tenants/{schema_name}` | platform | `tenants.manage` | `tenant.delete` |
-| GET | `/v1/compiler/status` | platform | `compiler.read` | none (read) |
-| GET | `/v1/audit` | platform | `audit.read` | none (read) |
-| GET | `/v1/packages/needs-new-build` | platform | `workflows.read` | none (read) |
-| POST | `/v1/auth/keys` | platform | `keys.manage` | `key.create` |
-| GET | `/v1/auth/keys` | platform | `keys.manage` | none (read) |
-| DELETE | `/v1/auth/keys/{key_id}` | platform | `keys.manage` | `key.revoke` |
-| POST | `/v1/tenants/{tenant_id}/limits` | platform | `limits.manage` | `limit.set` |
-| DELETE | `/v1/tenants/{tenant_id}/limits` | platform | `limits.manage` | `limit.clear` |
-| PUT | `/v1/tenants/{tenant_id}/pools/{pool}` | platform | `pools.manage` | `pool.set` |
-| DELETE | `/v1/tenants/{tenant_id}/pools/{pool}` | platform | `pools.manage` | `pool.delete` |
-| GET | `/v1/tenants/{tenant_id}/audit` | tenant in the path | `audit.read` | none (read) |
-| POST | `/v1/tenants/{tenant_id}/keys` | tenant in the path | `keys.manage` | `key.create` |
-| GET | `/v1/tenants/{tenant_id}/keys` | tenant in the path | `keys.manage` | none (read) |
-| DELETE | `/v1/tenants/{tenant_id}/keys/{key_id}` | tenant in the path | `keys.manage` | `key.revoke` |
-| PATCH | `/v1/tenants/{tenant_id}/keys/{key_id}` | tenant in the path | `keys.manage` | `key.update` |
-| POST | `/v1/tenants/{tenant_id}/accounts` | tenant in the path | `accounts.manage` | `account.create` |
-| GET | `/v1/tenants/{tenant_id}/accounts` | tenant in the path | `accounts.manage` | none (read) |
-| DELETE | `/v1/tenants/{tenant_id}/accounts/{account_id}` | tenant in the path | `accounts.manage` | `account.disable` |
-| POST | `/v1/tenants/{tenant_id}/accounts/{account_id}/password` | tenant in the path | `accounts.manage` | `account.password_reset` |
-| POST | `/v1/tenants/{tenant_id}/secrets` | tenant in the path | `secrets.manage` | `secret.create` |
-| GET | `/v1/tenants/{tenant_id}/secrets` | tenant in the path | `secrets.manage` | none (read) |
-| GET | `/v1/tenants/{tenant_id}/secrets/{name}` | tenant in the path | `secrets.manage` | none (read) |
-| PUT | `/v1/tenants/{tenant_id}/secrets/{name}` | tenant in the path | `secrets.manage` | `secret.rotate` |
-| DELETE | `/v1/tenants/{tenant_id}/secrets/{name}` | tenant in the path | `secrets.manage` | `secret.delete` |
-| POST | `/v1/tenants/{tenant_id}/trusted-keys` | tenant in the path | `trusted_keys.manage` | `trusted_key.add` |
-| GET | `/v1/tenants/{tenant_id}/trusted-keys` | tenant in the path | `trusted_keys.manage` | none (read) |
-| DELETE | `/v1/tenants/{tenant_id}/trusted-keys/{key_id}` | tenant in the path | `trusted_keys.manage` | `trusted_key.revoke` |
-| POST | `/v1/tenants/{tenant_id}/fleet/provision` | tenant in the path | `fleet.scale` | `fleet.provision` |
-| POST | `/v1/tenants/{tenant_id}/fleet/deprovision` | tenant in the path | `fleet.scale` | `fleet.deprovision` |
-| GET | `/v1/agents` | caller's key | `agents.read` | none (read) |
-| GET | `/v1/tenants/{tenant_id}/limits` | tenant in the path | `limits.read` | none (read) |
-| GET | `/v1/tenants/{tenant_id}/pools` | tenant in the path | `pools.read` | none (read) |
-| GET | `/v1/tenants/{tenant_id}/pools/{pool}` | tenant in the path | `pools.read` | none (read) |
-| GET | `/v1/tenants/{tenant_id}/fleet` | tenant in the path | `fleet.read` | none (read) |
-| GET | `/v1/tenants/{tenant_id}/workflows` | tenant in the path | `workflows.read` | none (read) |
-| GET | `/v1/tenants/{tenant_id}/workflows/{name}` | tenant in the path | `workflows.read` | none (read) |
-| GET | `/v1/tenants/{tenant_id}/workflows/{name}/source` | tenant in the path | `workflows.read` | none (read) |
-| GET | `/v1/tenants/{tenant_id}/workflows/{name}/versions` | tenant in the path | `workflows.read` | none (read) |
-| GET | `/v1/tenants/{tenant_id}/workflows/{name}/instances` | tenant in the path | `workflows.read` | none (read) |
-| GET | `/v1/tenants/{tenant_id}/workflows/{name}/instances/{instance}` | tenant in the path | `workflows.read` | none (read) |
-| GET | `/v1/tenants/{tenant_id}/workflows/{name}/backfills` | tenant in the path | `workflows.read` | none (read) |
-| GET | `/v1/tenants/{tenant_id}/workflows/{name}/backfills/{id}` | tenant in the path | `workflows.read` | none (read) |
-| GET | `/v1/tenants/{tenant_id}/triggers` | tenant in the path | `triggers.read` | none (read) |
-| GET | `/v1/tenants/{tenant_id}/triggers/{name}` | tenant in the path | `triggers.read` | none (read) |
-| GET | `/v1/tenants/{tenant_id}/triggers/{name}/interface` | tenant in the path | `triggers.read` | none (read) |
-| GET | `/v1/tenants/{tenant_id}/executions` | tenant in the path | `executions.read` | none (read) |
-| GET | `/v1/tenants/{tenant_id}/executions/{exec_id}` | tenant in the path | `executions.read` | none (read) |
-| GET | `/v1/tenants/{tenant_id}/executions/{exec_id}/events` | tenant in the path | `executions.read` | none (read) |
-| GET | `/v1/tenants/{tenant_id}/executions/{exec_id}/tasks` | tenant in the path | `executions.read` | none (read) |
-| GET | `/v1/tenants/{tenant_id}/executions/{exec_id}/tasks/{task_id}/output` | tenant in the path | `executions.read` | none (read) |
-| POST | `/v1/tenants/{tenant_id}/workflows` | tenant in the path | `packages.publish` | `package.upload` |
-| POST | `/v1/tenants/{tenant_id}/workflows/{name}/versions/{version}/activate` | tenant in the path | `packages.publish` | `package.activate` |
-| DELETE | `/v1/tenants/{tenant_id}/workflows/{name}/{version}` | tenant in the path | `packages.publish` | `package.delete` |
-| POST | `/v1/tenants/{tenant_id}/workflows/{name}/pause` | tenant in the path | `workflows.operate` | `workflow.pause` |
-| POST | `/v1/tenants/{tenant_id}/workflows/{name}/resume` | tenant in the path | `workflows.operate` | `workflow.resume` |
-| POST | `/v1/tenants/{tenant_id}/workflows/{name}/instances` | tenant in the path | `workflows.operate` | `instance.create` |
-| DELETE | `/v1/tenants/{tenant_id}/workflows/{name}/instances/{instance}` | tenant in the path | `workflows.operate` | `instance.delete` |
-| POST | `/v1/tenants/{tenant_id}/workflows/{name}/execute` | tenant in the path | `workflows.run` | `workflow.run` |
-| POST | `/v1/tenants/{tenant_id}/workflows/{name}/backfills` | tenant in the path | `workflows.run` | `backfill.create` |
-| POST | `/v1/tenants/{tenant_id}/workflows/{name}/backfills/{id}/cancel` | tenant in the path | `workflows.run` | `backfill.cancel` |
-| POST | `/v1/tenants/{tenant_id}/workflows/{name}/backfills/{id}/retry` | tenant in the path | `workflows.run` | `backfill.retry` |
-| POST | `/v1/tenants/{tenant_id}/executions/{exec_id}/cancel` | tenant in the path | `workflows.run` | `execution.cancel` |
-| POST | `/v1/tenants/{tenant_id}/triggers/{name}/pause` | tenant in the path | `triggers.operate` | `trigger.pause` |
-| POST | `/v1/tenants/{tenant_id}/triggers/{name}/resume` | tenant in the path | `triggers.operate` | `trigger.resume` |
-| POST | `/v1/tenants/{tenant_id}/triggers/{name}/fire` | tenant in the path | `triggers.operate` | `trigger.fire` |
-| GET | `/v1/health/accumulators` | caller's key | `graphs.read` | none (read) |
-| GET | `/v1/health/reactors` | caller's key | `graphs.read` | none (read) |
-| GET | `/v1/health/reactors/{name}/fires` | caller's key | `graphs.read` | none (read) |
-| GET | `/v1/health/reactors/{name}/fires/timeseries` | caller's key | `graphs.read` | none (read) |
-| GET | `/v1/health/reactors/{name}/interface` | caller's key | `graphs.read` | none (read) |
-| GET | `/v1/health/accumulators/{name}/interface` | caller's key | `graphs.read` | none (read) |
-| GET | `/v1/health/graphs` | caller's key | `graphs.read` | none (read) |
-| GET | `/v1/health/graphs/{name}` | caller's key | `graphs.read` | none (read) |
-| POST | `/v1/health/reactors/{name}/fire` | caller's key | `reactors.operate` | `reactor.fire` |
-| POST | `/v1/health/accumulators/{name}/inject` | caller's key | `accumulators.inject` | `accumulator.inject` |
-| GET | `/v1/ws/accumulator/{name}` | caller's key | `accumulators.inject` | `accumulator.connect` |
-| GET | `/v1/ws/reactor/{name}` | caller's key | `graphs.read` | none (read) |
-| GET | `/v1/ws/delivery/{recipient}` | caller's key | by recipient | none (read) |
-| POST | `/v1/agent/register` | caller's key | `agent.act` | `agent.register` |
-| POST | `/v1/agent/heartbeat` | caller's key | `agent.act` | none: one every few seconds for each agent |
-| POST | `/v1/agent/keys` | caller's key | `agent.act` | `agent.keys` |
-| POST | `/v1/agent/result` | caller's key | `agent.act` | none: one for each task; the execution history holds the outcome |
-| POST | `/v1/agent/undecodable` | caller's key | `agent.act` | none: one for each refused packet; the execution history holds the outcome |
-| GET | `/v1/agent/artifact/{digest}` | caller's key | `agent.act` | none (read) |
-| GET | `/v1/agent/source/{digest}` | caller's key | `agent.act` | none (read) |
-| GET | `/v1/agent/python-vendor/{digest}` | caller's key | `agent.act` | none (read) |
-| GET | `/v1/agent/providers/{digest}` | caller's key | `agent.act` | none (read) |
-
-<!-- authz-table:end -->
+A key's tenant is set at creation and cannot change; cross-tenant access needs a separate key. A principal also carries a [priority](../../priority/) limit. The permissions of each role and the row of each route are in [Authorization: Routes and Roles](../../../reference/authorization/).
 
 ### Authenticating: identity providers
 
 The matcher always evaluates a bearer key. There are three ways to get one:
 
-1. **API keys**, created by an admin (`POST /v1/tenants/{t}/keys`, or `POST /v1/auth/keys` for a platform admin). They expire only when their creator gives an `expires_at` ([Key expiry](#key-expiry)). The key is shown once, at creation.
-2. **Local accounts**, for a deployment with no identity provider. A tenant admin creates username and password accounts under `/v1/tenants/{t}/accounts`. Passwords are hashed with argon2id; a username is unique in its tenant. `POST /v1/auth/local/login` checks the password and mints a short-lived key.
-3. **OIDC single sign-on.** With an issuer set (`CLOACINA_OIDC_*`), `/v1/auth/oidc/login` runs the authorization-code flow with PKCE. The callback checks the ID token (JWKS signature, `iss`, `aud`, `exp`, nonce), maps the identity to one or more `{tenant, role}` memberships through the operator's allowlist (`CLOACINA_OIDC_MAP`: group, email domain or subject → tenant and role), and mints one key per membership. An identity that matches no rule is refused.
+1. **API keys**, created by an admin and shown once, at creation.
+2. **Local accounts**, for a deployment with no identity provider: username and password accounts per tenant, hashed with argon2id. `POST /v1/auth/local/login` mints a short-lived key.
+3. **OIDC single sign-on**: the authorization-code flow with PKCE. The callback checks the ID token, maps the identity to `{tenant, role}` memberships through the operator's allowlist (`CLOACINA_OIDC_MAP`), and mints one key per membership. An identity that matches no rule is refused.
 
 In every case the result is an ordinary key, and the matcher does not see how it was made.
 
 ### Session lifecycle: mint, refresh, logout
 
-Minted keys (local + OIDC) carry an `expires_at` and an `issued_via` provenance (`local:<account_id>` or `oidc:<issuer>:<sub>`). Directly-created API keys have no provenance, and an expiry only when their creator gave one ([Key expiry](#key-expiry)).
+Minted keys carry an `expires_at` and their origin (`local:<account_id>` or `oidc:<issuer>:<sub>`).
 
-- **Refresh** — `POST /v1/auth/refresh` mints a fresh key and revokes the old one. For a local account it first checks that the account is still active. For an OIDC login it runs the current allowlist on the claims stored at login, and once an hour it reads the groups again at the IdP when the IdP gave a refresh token (see [What bounds an OIDC session](#what-bounds-an-oidc-session)). The UI calls this silently before a key's TTL lapses, so a session survives without storing a long-lived credential in the browser. Refresh is *authenticated*: it presents the current, still-valid key. A key that has already lapsed cannot be refreshed — the browser must sign in again, which is why the UI refreshes on a timer rather than on demand.
-- **Logout** — `POST /v1/auth/logout` revokes the caller's key, deletes the server-side login session, and sends the revocation notice, so every replica clears its auth cache.
+- **Refresh** (`POST /v1/auth/refresh`) mints a fresh key and revokes the old one. The UI calls it on a timer before the key lapses, so a session survives without a long-lived credential in the browser. Refresh presents the current, still-valid key: a lapsed key cannot be refreshed, and the user signs in again.
+- **Logout** revokes the caller's key, deletes the server-side login session, and sends the revocation notice.
 
-A refreshed key keeps the tenant of the key it replaces, and its role comes from the server's own records, never from anything the caller sends: the stored key for a local account, the current allowlist run on the stored login claims for OIDC. The mint path takes no `is_admin` argument, so no login flow can make a platform admin key.
+A refreshed key keeps the tenant of the key it replaces, and its role comes from the server's own records, never from the caller: the stored account for a local login, the current allowlist run on the stored login claims for OIDC. The mint path takes no `is_admin` argument, so no login flow can make a platform admin key.
 
 #### What bounds an OIDC session
 
-Each OIDC sign-in opens a **server-side login session** with an absolute deadline (`CLOACINA_OIDC_SESSION_MAX_AGE_S`, default 8 hours). Refresh rotates the 15-minute key inside that window; it never extends the deadline. Past it, refreshing fails and the user goes through the full OIDC flow again — which re-checks the identity at the IdP *and* re-resolves the current allowlist.
+Each OIDC sign-in opens a server-side login session with an absolute deadline (`CLOACINA_OIDC_SESSION_MAX_AGE_S`). Refresh rotates the short-lived key inside that window and never extends it; past it the user goes through the IdP again, which checks the identity and the current allowlist. Each refresh also runs the current allowlist on the stored claims, so a lower role or a lost tenant applies at the next refresh.
 
-The login session stores the login's claims (`sub`, `email`, `email_verified`, `groups`). Each refresh runs the current `CLOACINA_OIDC_MAP` on them: a lower role applies to the new key, and a tenant the identity no longer maps to ends that session. The map is read at start, so a map change applies without downtime: a rolling restart, then live sessions follow at their next refresh. A session with no stored claims keeps its role to its deadline.
+A removal from a group at the IdP is seen only when the server reads the groups again. With a refresh token from the IdP and `CLOACINA_SECRET_KEK` set, the server keeps the token encrypted and bound to its login (associated data `cloacina:oidc-refresh:v1:<login_id>`), and reads the groups once per group-check interval, so the IdP is on the path once an hour per login, not at every refresh. An IdP that cannot be reached leaves the session on its last claims to its deadline. With no refresh token or no KEK, the deadline bounds a group removal. See [Configure OIDC SSO](../../../how-to/service/configure-oidc-sso/#4-refresh-group-changes-and-map-changes).
 
-When the IdP gave a refresh token at login and `CLOACINA_SECRET_KEK` is set, the server keeps that token in `oidc_sessions.refresh_enc`, AES-256-GCM with associated data `cloacina:oidc-refresh:v1:<login_id>`, so it decrypts only for its own login. Once per `CLOACINA_OIDC_GROUP_CHECK_INTERVAL_S` (default one hour) one refresh of the login spends it at the token endpoint and reads the groups again. The IdP is on the path once an hour per login, not at every refresh.
-
-- The IdP refuses the token: the session ends.
-- The IdP cannot be reached: the session keeps its last claims and runs to its deadline, with a warning in the log.
-- No refresh token, or no KEK: the groups are read at login only, and the deadline bounds a group removal. Lower `CLOACINA_OIDC_SESSION_MAX_AGE_S` (for example `3600`) for a tighter bound.
-
-Disabling a local account or revoking the key cuts a session off immediately, subject to the 30-second cross-replica window above.
-
-OIDC in-flight login state (the `state` / nonce / PKCE verifier between the redirect and the callback) and the login session itself both live in Postgres, so refresh and the callback can land on any replica — no sticky sessions.
+Disabling a local account or revoking the key cuts a session off at once, within the 30-second cross-replica window above. Login state and sessions are in Postgres, so the callback and a refresh can reach any replica.
 
 ### Brute-force defense on password login
 
-`POST /v1/auth/local/login` is unauthenticated by construction and is the one endpoint where an attacker can guess. Argon2id makes each guess expensive *for the server*; it does nothing to limit how many guesses an attacker gets. Failed attempts are therefore counted and locked out.
+`POST /v1/auth/local/login` is the one endpoint where an attacker can guess. Argon2id makes each guess expensive for the server; it does not limit how many guesses an attacker gets. So failures are counted and locked out in **two independent scopes**: per username in a tenant (an attacker rotating addresses against one account) and per source address (one host spraying many usernames). Username-only lets one host walk a user list, and address-only is defeated by a proxy pool; a combined `(username, address)` key resets for every new address. The address threshold is an order of magnitude looser, so a shared-NAT office does not lock itself out over a few typos.
 
-Counters are **two independent scopes**, and an attempt is refused if either is locked:
+A locked attempt is refused with `429` before the password is checked, so a correct guess during the window does not get in. The window lifts by itself. An unknown username is counted like a real one and pays the same argon2id cost, so the response and its timing do not reveal whether an account exists. Counters are in Postgres, so a client cannot escape a lockout through the load balancer. If the throttle store errors, the request goes on to the password check: a database blip must not become a platform-wide lockout.
 
-| Scope | What it catches | Default threshold |
-|-------|-----------------|-------------------|
-| Username (per tenant) | an attacker rotating source addresses against one account | 5 consecutive failures |
-| Source address | one host spraying many usernames, none of which alone trips | 50 consecutive failures |
-
-Neither scope alone is sufficient — username-only lets a single host walk an entire user list, address-only is defeated by a proxy pool — and a combined `(username, address)` key is worse than either, because it resets for every new source address. The address threshold is an order of magnitude looser so a shared-NAT office does not lock itself out over a handful of typos.
-
-Once locked, the endpoint returns **`429` with a `Retry-After` header** and refuses the attempt *before* checking the password, so a correct guess during the window does not get in. The window is exponential (30 seconds, doubling per further failure, capped at 15 minutes) and lifts by itself — no operator unlock. A successful login clears the username counter, so a legitimate user who eventually remembers their password does not stay one strike from a lockout. Counters idle for 15 minutes are forgotten.
-
-The response never reveals whether an account exists: failures against unknown usernames are counted exactly like real ones (so the `429` arrives on the same attempt either way), and an unknown username pays the same argon2id cost as a wrong password so the two cannot be told apart by timing.
-
-Lockouts emit the `auth.login.lockout` audit event (once per lock, not once per refused attempt) and increment `cloacina_auth_login_lockouts_total{scope}`; every attempt increments `cloacina_auth_login_attempts_total{outcome=ok|denied|throttled}`.
-
-Counters are stored in Postgres, not in each replica's memory, so a lockout is enforced by every replica — an attacker cannot escape one by reconnecting through the load balancer. If the throttle store itself errors, the request is allowed through to the ordinary password check: the throttle is a mitigation, and a database blip must not become a platform-wide lockout.
-
-Tuning knobs: `CLOACINA_LOGIN_THROTTLE_USER_THRESHOLD`, `CLOACINA_LOGIN_THROTTLE_IP_THRESHOLD` (`0` disables the address scope), `CLOACINA_LOGIN_THROTTLE_BASE_LOCK_S`, `CLOACINA_LOGIN_THROTTLE_MAX_LOCK_S`.
-
-> **Behind a reverse proxy**, the socket peer is the proxy for *every* user, so the address scope collapses into one counter covering the whole deployment. Either set `CLOACINA_TRUST_PROXY_HEADERS=1` — only safe when the proxy *overwrites* `X-Forwarded-For` rather than appending to a client-supplied value — so real client addresses are used, or set `CLOACINA_LOGIN_THROTTLE_IP_THRESHOLD=0` and rely on the username scope. `X-Forwarded-For` is not trusted by default because an unauthenticated caller controls it outright: believing it would let an attacker mint a fresh address identity per request and forge failures against someone else's.
+`X-Forwarded-For` is not trusted by default, because an unauthenticated caller controls it and could forge failures against someone else's address; behind a proxy, the address scope is then one counter for everyone. See [Configure Local Accounts](../../../how-to/service/configure-local-accounts/).
 
 ### Multi-tenant individuals
 
-The tenant is the isolation boundary, and a bearer key is always scoped to exactly one tenant — there is **no multi-tenant subject**. An individual who belongs to several tenants holds **one scoped key per tenant** and switches between them in the UI's tenant switcher. Both identity paths populate this:
+A bearer key is always scoped to exactly one tenant: there is no multi-tenant subject. A person in several tenants holds one key per tenant and switches in the UI. With local accounts they have a separate account per tenant; with OIDC one sign-in mints a key for each membership the allowlist grants.
 
-- **Local:** the person has a separate account per tenant (`alice` in `acme` and `alice` in `public` are independent rows with their own passwords and roles).
-- **OIDC:** a single sign-on resolves to the *set* of memberships the allowlist grants; the server mints a key per tenant and the UI shows a picker.
-
-Object- or workflow-level authorization *within* a tenant is a deliberate non-goal — to isolate a sensitive set of work, spin up a separate tenant. That choice is what lets authorization stay a single, coarse, URL-derivable route table rather than a per-row policy engine.
+Authorization on one object or workflow inside a tenant is a deliberate non-goal: to isolate a sensitive set of work, make a separate tenant. That choice keeps authorization a single, coarse route table rather than a per-row policy engine.
 
 ### Bootstrap key invariants
 
-The first server startup is a chicken-and-egg situation — there's no key yet, and you need a key to create one. Cloacina solves it by **making an `is_admin` bootstrap key at a start when no live platform admin key exists**: no unrevoked, unexpired key with `is_admin = true`. Tenant keys do not count. The server writes the plaintext to `bootstrap-key` in its home (`~/.cloacina/bootstrap-key`, mode 0600).
-
-- The file is written at each bootstrap, over an older file. A start that finds a live platform admin key writes nothing.
-- The database holds only a hash of the key. A lost file cannot be read back from it.
-- With `--bootstrap-key` (or `CLOACINA_BOOTSTRAP_KEY`) the server uses that value for the key and writes it to the file as well. A value that was used before cannot be used again, even after a revoke: the start fails and says to set a new value.
-- In the Helm chart the home is an `emptyDir`: the file is lost when the pod restarts. Read it from the pod that logged `Bootstrap admin key written`, or pin the key in a Secret (`apiKeySecretRef`), then rotate it.
-
-Rotate the bootstrap key after the first start: make a second platform admin key, store it, and revoke the bootstrap key. No restart is needed. If every platform admin key is lost, revoke the admin rows in the database and restart: the bootstrap runs again and tenant keys keep working. [Configure a multi-tenant deployment](../../../how-to/service/configure-multi-tenant-deployment/#5-rotate-the-bootstrap-key) gives the steps.
+The first start has no key, and a key is needed to make one. So the server makes an `is_admin` bootstrap key at a start when no live platform admin key exists (tenant keys do not count), and writes the plaintext to `bootstrap-key` in its home with mode 0600. The database holds only a hash, so a lost file cannot be read back. A value given with `--bootstrap-key` that was used before cannot be used again. In the Helm chart the home is an `emptyDir`, so the file is lost when the pod restarts. Rotate the bootstrap key after the first start; if every platform admin key is lost, revoke the admin rows and restart. See [Configure a multi-tenant deployment](../../../how-to/service/configure-multi-tenant-deployment/#5-rotate-the-bootstrap-key).
 
 ## Package signature verification
 
 ### What it is, why it's optional
 
-When the server is started with `--require-signatures`, every package upload runs through cryptographic signature verification before the package is registered. The signature comes with the archive, as a field of the upload. The verification:
+With `--require-signatures`, the server verifies the signature that comes with each upload against the trusted keys of the tenant (and of the server-wide org, if `--verification-org-id` is set) before it registers the package. There is no soft-fail path: an upload with no signature, or signed by a key that neither list holds live, is refused.
 
-1. Checks that the signature was made for the uploaded bytes.
-2. Looks the signer's key up in the trusted keys of the tenant in the path, then in the trusted keys of the server-wide org if `--verification-org-id` is set.
-3. Verifies the signature against the trusted public key.
-4. Stores the signature in the tenant's schema, with the org whose key list held the signer.
-5. Logs the outcome (success or failure) to the audit log with the package fingerprint.
+**The private key stays with the publisher.** A publisher signs on its own machine; the server holds public keys only. A breach of the server gives an attacker no key that signs packages.
 
-There is no soft-fail path: an upload with no signature, or signed by a key that neither list holds live, is refused.
+**The check runs again at load.** A row in the tenant's tables is not enough: a caller that can write a tenant's schema cannot make a package load without a signature by a trusted key. The trusted keys are in the global schema, which a tenant's database role cannot reach.
 
-**The private key stays with the publisher.** A publisher signs on its own machine (`cloacinactl package pack --sign`, `package publish --sign`) with a key file that only its owner can read. The server receives the archive and the signature and holds public keys only. A breach of the server gives an attacker no key that signs packages.
+**A revoke unloads.** A revoked key signs no new upload, and the loaded packages whose only valid signature it made stop on every replica within about two reconciler passes, with no notice needed: their runs are cancelled and the version is refused for good. This outage is by design: sign those packages with another trusted key before the revoke, or accept it. See [Require Signed Packages](../../../how-to/service/require-signed-packages/#how-the-server-checks-a-package-at-load).
 
-**The check runs again at load.** With `--require-signatures`, the runner of each tenant verifies a package when it loads it: a signature stored for the tenant's org or the server-wide org, a live trusted key of one of the two, and a signature that verifies. A row in the tenant's tables is not enough: a caller that can write a tenant's schema cannot make a package load without a signature by a trusted key. The trusted keys are in the admin schema; a tenant's database user is granted its own schema only.
-
-**A revoke unloads.** A revoked key signs no new upload from the moment of the revoke. With `--require-signatures`, it also stops the loaded packages it signed. Each replica learns of a revoke without a notice: on each reconciler pass it reads the count and the latest revoke time of the revoked trusted keys, from the admin schema. It reads them for the org of the tenant, for the server-wide org, and for each child org that these two orgs trust through a trust ACL. It also reads the revoked trust ACLs of the two orgs. A revoke made through a route or through the library moves it alike. When it moved, the replica checks each loaded package again, against the hash its load check computed, and the live keys:
-
-- A package with a valid signature by a live trusted key keeps running.
-- A package with none left starts no new run on any replica. The first replica to see it sets that version's build status to `failed`, with the key's fingerprint in the build error, so no replica lists it and agents no longer fetch its code. Each replica cancels the version's runs that had not ended (`Cancelled`, the error names the fingerprint) and unloads the package with its schedules. The longest time from the revoke to the effect on every replica is about two reconciler passes: 10 seconds with the default interval of 5 seconds.
-- The refusal stays on that version, and one `package.signer_revoked` audit row records it. The way back is a new version signed by a live key.
-- A check that cannot run (a database error) refuses nothing; it runs again at the next pass.
-
-A revoke is an outage of each package it signed that has no other valid signature, by design: an operator signs those packages with another trusted key before the revoke, or accepts the outage. A revoke of a trust ACL is an outage the same way, of each package whose only valid signatures were by keys of the child org.
-
-Trust is **per tenant**. Each tenant has its own trusted keys, and its `admin` adds and revokes them (`cloacinactl trusted-key`, or the `/v1/tenants/{tenant_id}/trusted-keys` routes); a platform admin can do the same for any tenant. A package signed for one tenant is not accepted by another. The server-wide org is the operator's own key set: a key in it is trusted for every tenant. An operator that wants strict per-tenant trust sets no `--verification-org-id`; each tenant then trusts only its own keys.
+Trust is per tenant: each tenant's `admin` manages its own trusted keys, and a package signed for one tenant is not accepted by another. The server-wide org is the operator's own key set, trusted for every tenant; for strict per-tenant trust, set no `--verification-org-id`.
 
 It's optional because the threat models diverge:
 
-- **A deployment whose package authors are all trusted operators** does not need it. The compiler has no process sandbox: build code runs with the compiler's OS privileges (see [The compiler threat model](#the-compiler-threat-model)), so this holds only while every author is trusted.
-- **A deployment where tenants upload their own packages** needs it. Without it, any `write` key (which can upload packages) can run code in the tenant's compiler and on the tenant's agents, and, with `--single-trust`, in the server process.
+- **A deployment whose package authors are all trusted operators** does not need it. The compiler has no process sandbox (see [The compiler threat model](#the-compiler-threat-model)), so this holds only while every author is trusted.
+- **A deployment where tenants upload their own packages** needs it. Without it, any `write` key can run code in the tenant's compiler and on the tenant's agents, and, with `--single-trust`, in the server process.
 
 Reach for `--require-signatures` whenever the package author is not the server operator.
 
 ### Signing keys and the trust model
 
-Package signing uses **Ed25519** asymmetric cryptography. Each key is a pair:
-
-- **Private key** — used to sign packages. Kept secret. A publisher that signs
-  with `cloacinactl` keeps it in a file on its own machine. A program on the
-  library API can keep it in the database instead, encrypted at rest (the
-  32-byte AES-256 *key encryption key* protects it).
-- **Public key** — used to verify signatures. Distributed to verifiers.
-- **Key fingerprint** — the SHA-256 hash of the public key, used to identify
-  which key signed a package.
-
-Keys are managed **per-organization**. On a server, the organization of a tenant is derived from the tenant's name, and the server-wide org is the UUID of `--verification-org-id`. The trust model has three roles:
-
-- **Signing keys** — owned by an organization and used to sign its packages.
-- **Trusted keys** — public keys an organization accepts signatures from during
-  verification. A key must be trusted before packages signed with it will verify.
-- **Trust ACLs** — a parent organization can be granted trust in a child
-  organization, so it accepts everything the child trusts. This is how
-  organizational trust hierarchies are expressed.
-
-Verification proves the package was signed by a key the verifying organization
-trusts; it does not inspect what the package does. See the next section.
+Packages are signed with Ed25519 keys, identified by the SHA-256 fingerprint of the public key. Keys belong to an organization; on a server a tenant's organization is derived from its name. An organization has signing keys, trusted keys (the public keys it accepts), and trust ACLs (a parent accepts what a child trusts). Verification proves the package was signed by a key the verifying organization trusts; it does not inspect what the package does. See [Package Signing](../../../how-to/service/security/package-signing/).
 
 ### What it doesn't protect against
 
-Signature verification proves *who* signed the package, not *what's in the package*. A signed malicious package still runs malicious code; signatures don't sandbox. The compiler does not sandbox either: it bounds the environment, the time and the resources of a build (see below). Use signatures together with a compiler per tenant.
+Signature verification proves *who* signed the package, not *what's in the package*. A signed malicious package still runs malicious code. The compiler does not sandbox either: it bounds the environment, the time and the resources of a build. Use signatures together with a compiler per tenant.
 
 ## The compiler threat model
 
-`cloacina-compiler` runs `cargo build` on packages submitted by — possibly untrusted — package authors. This is the most dangerous code path in the entire system: arbitrary Rust code is being compiled, which means arbitrary build scripts (`build.rs`) and arbitrary proc-macro code can run with the compiler's privileges. A package can also name a constructor provider crate (a Cargo dependency, or a `[metadata.providers]` entry with a registry, path or git source); the compiler builds that crate and runs its manifest binary.
-
-There is no process sandbox around any of this. The compiler starts these child processes for a package: `cargo fetch`, the build, for provider bundling `cargo metadata`, the provider crate's build and its manifest binary, and the describe child that reads the built package's metadata (see [The describe step](#the-describe-step-reading-a-packages-metadata)). Every one of them gets:
-
-- **A cleared environment.** The child inherits only `PATH`, `HOME`, `CARGO_HOME`, `RUSTUP_HOME`, `RUSTUP_TOOLCHAIN`, `TMPDIR`, `TERM` and `CARGO_PROFILE_DEV_DEBUG`, plus the build wiring the compiler sets by name (`CARGO_TARGET_DIR`, the `--vendor-dir` `CARGO_HOME`). The two steps that download and run no package code (`cargo fetch`, `cargo metadata`) also inherit the proxy, certificate and cargo network variables. `DATABASE_URL` and the rest of the compiler's environment are not passed.
-- **The build timeout** (`--build-timeout-s`). Past it, the child and its process group are killed. A timed-out `cargo build` is marked `timed_out` and the stale-build sweeper reclaims the row; a timed-out fetch or provider step fails the build. The describe child has its own limit, `--describe-timeout-s` (120 seconds by default); past it the build fails.
-- **`setrlimit` resource caps** (CPU, memory, file descriptors, processes). Linux only.
-
-Network and dependency resolution depend on the cargo flags:
-
-- **The binary's default flags are `build --release --lib --frozen --offline`.** Cargo resolves the package only against the cargo home the operator curated (`--vendor-dir`) and downloads nothing for it.
-- **With `--frozen`/`--offline` dropped** (`--cargo-flags-replace`; the Helm chart's default is `build --lib`), the build has two phases: `cargo fetch` downloads the dependency graph from the network, then the build runs with `--offline` appended.
-- **`--offline` binds cargo, not the code cargo runs.** A build script, a proc-macro or a provider's manifest binary can open any connection the host allows. Provider bundling does not use the cargo flags: its cargo steps can download.
+`cloacina-compiler` runs `cargo build` on packages that untrusted authors may submit. This is the most dangerous code path in the system: build scripts, proc-macros and a constructor provider's manifest binary run with the compiler's privileges, with no process sandbox. The compiler clears each child's environment, and bounds its time and resources; it does not block network access from build code, keep build code from the compiler's files and `/proc`, separate the tenants of a shared compiler, or stop kernel exploits and side channels. The full threat model, and the operator tasks that close what the compiler does not, are in [Running the Compiler](../../../how-to/service/running-the-compiler/#threat-model).
 
 ### The describe step: reading a package's metadata
 
-A package's metadata is in its code: its tasks with their dependencies, trigger rules, retry policy, time limit and placement, its triggers and cron schedules, its reactors, graphs and constructor nodes, and its declared params and secrets. A Rust library answers calls for it. A Python package registers it when it is imported. So reading the metadata runs the package's code: opening a library runs its load-time code, and an import runs the module.
-
-The compiler process does not do this. After the build it starts a child, the compiler binary in describe mode. The child opens the built library, or imports the Python package, and writes one metadata document. The compiler stores the document with the build (`workflow_packages.metadata_document`).
-
-- **What runs.** The package's load-time code, and for a Python package the top level of its entry module and of what that imports, its dependencies included. It runs in the child, as a build child: the cleared environment (no `DATABASE_URL`), the resource caps and the `--describe-timeout-s` limit.
-- **What it can reach.** What build code can reach: the compiler's files and, on Linux through `/proc`, the compiler's command line and environment (see below). With a compiler per tenant that is one tenant's build credential.
-- **When it fails.** A package that cannot be described, or whose describe passes the time limit, fails its build: the package gets `build_status` `failed` and the reason in `build_error`.
-- **Packages built before the document existed.** The compiler describes each one from its stored build, with no new build and no upload, and the package stays in service. A package it cannot describe keeps `build_status` `success` and gets the reason in `describe_error`, which the workflow routes return.
-
-A server reads this document and nothing else from the package (see [Tenant code and the server process](#tenant-code-and-the-server-process)). An agent opens the library, or imports the Python package, in its own process, to run the package's tasks.
+A package's metadata is in its code, so reading it runs the package's code: opening a library runs its load-time code, and importing a Python package runs its module top level. So the compiler process does not do it: a child, under the same limits as a build child, writes one metadata document, which the server reads in place of the code. See [The describe step](../../../how-to/service/running-the-compiler/#the-describe-step).
 
 ### Python packages: what the compiler downloads
 
-A Python package that is published with a `requirements.lock` and no `vendor/` folder gets its dependencies from the compiler. For each platform of its settings the compiler runs `uv pip install` on the lock file and stores the installed wheels as one set per platform. A package that ships `vendor/` is not touched: the compiler runs no `uv` and downloads nothing for it.
-
-- **What runs.** `uv`, as a build child: the cleared environment, the timeout and the resource caps above, plus the proxy and certificate variables. It installs wheels only (`--only-binary :all:`), so no build script and no code of a dependency runs in the compiler: a wheel is unpacked, not executed. A dependency with no wheel fails the build.
-- **What it downloads, and from where.** The wheels that the lock file names, and the index pages of those distributions, over HTTPS from the package index of the compiler's settings (`--python-index-url`; PyPI by default: `pypi.org` and `files.pythonhosted.org`). With `--python-wheel-dir` it also reads wheels from a folder of the compiler image. With `--python-offline` it opens no connection: the wheels come from that folder, or from a `uv` cache in the image, and a wheel that is not there fails the build by name.
-- **What the package's author controls.** The names, the versions and the hashes in the lock file. Not the source: the compiler refuses a lock file that holds anything other than pinned versions with hashes (an option such as `-r` or `--index-url`, a URL, a path), and it runs `uv` with `--no-config`, so a `uv.toml` in the package does not choose the index. The hashes are the author's own: `--require-hashes` makes the compiler install the files the author locked, and does not make those files safe.
-- **Where the files go.** Into the stored set of the package, and from there into `vendor/<platform>/` on the servers and agents that load the package. The dependencies then run with the package's tasks, with the same reach as the package's own code (see [What a task can reach on its agent](#what-a-task-can-reach-on-its-agent)). In the compiler, the describe child imports the package with the set of the compiler's own platform, so the dependencies the package imports at its top level run there too, with the reach of build code.
-- **What this adds to the compiler's network needs.** Egress to the index, unless the compiler is offline. A compiler with restricted egress needs the index and its file host allowed, an index mirror inside the network, or an image that carries the wheels: see [Running the Compiler](../../../how-to/service/running-the-compiler/#python-packages-vendoring-dependencies).
-
-The threat model the compiler addresses:
-
-- **Resource exhaustion** by malicious or pathological builds — bounded by the timeout and the rlimits.
-- **The compiler's environment variables** — not inherited by any child.
-- **Dependency substitution** — bounded by `--frozen --offline` with a curated cargo home, when the operator keeps those flags.
-- **A lock file that reads the compiler's files or another server** — refused before `uv` starts: a lock file holds pinned versions with hashes only.
-
-The threat model the compiler does NOT address:
-
-- **Network access from build code** — the compiler does not block it. Block it outside the compiler (a firewall or a NetworkPolicy on the compiler's egress).
-- **The compiler's files** — build code has the compiler's user id. It can read and write the shared cargo target directory, the cargo home, the temp directories and other packages' sources and build outputs in them. On Linux it can read the compiler's command line and environment through `/proc`, so the compiler's database URL is in its reach: give the compiler a database role with the least rights (see [Running the Compiler](../../../how-to/service/running-the-compiler/)).
-- **Other tenants' builds in the same compiler** — run one compiler per tenant (`--tenant-schema`) to separate them.
-- **Kernel exploits** from malicious build scripts — no namespace isolation.
-- **CPU-side-channel attacks** between concurrent builds on the same host — not currently in scope.
-- **Operator-level account compromise** of the compiler service account — the operator is trusted; the package author is not.
+For a Python package with a `requirements.lock` and no `vendor/`, the compiler installs wheels only, so no code of a dependency runs in the compiler. The author controls the names, versions and hashes in the lock file, not the index: the compiler refuses a lock file that holds anything but pinned versions with hashes. The hashes make the compiler install the files the author locked; they do not make those files safe. See [Python packages](../../../how-to/service/running-the-compiler/#python-packages-vendoring-dependencies).
 
 ### What a tenant's build can reach
 
-Build code is a build script, a proc-macro, or a provider crate's build. It
-runs as the compiler's user, inside the compiler's container. What it can
-reach depends on which compiler builds the package.
+Build code runs as the compiler's user, in the compiler's container, so it can read the compiler's database URL through `/proc`. A tenant compiler that the server makes limits what that URL opens: the tenant's build role reaches only the tenant's build tables, its password changes at each compiler start, and the role is dropped with the tenant. Such a compiler serves one tenant, in the tenant's namespace, with its own caches; packages of one tenant share its target directory. A compiler that the operator runs reaches what its URL is granted, and shares its directories between every package it builds. The tables, the network policy and the pod settings are in [The build role of a tenant](../../../how-to/service/running-the-compiler/#the-build-role-of-a-tenant).
 
-**A tenant compiler that the server made** (Kubernetes or Docker actuator,
-`fleet.compiler.enabled`; `public` gets one like every tenant; see
-[Run cloacina-compiler in Production](../../../how-to/service/running-the-compiler/#how-many-compilers-a-deployment-runs)):
-
-- **Other tenants' source and build output: no.** The compiler serves one
-  schema and runs in its own pod in the tenant's namespace. Its home and temp
-  directories are the pod's own `emptyDir`s, emptied each time the compiler
-  starts. Its target directory, cargo home and `uv` cache are on the tenant's
-  cache claim `cloacina-compiler-cache` (with `fleet.compiler.cacheClaim`, the
-  default): the claim holds that one tenant's caches only (downloaded crates
-  and wheels, and the build output of the tenant's packages), not the
-  unpacked package sources and not the database or index URL, and is deleted
-  with the tenant. The caches outlive a
-  restart: build output that one package's build code wrote into the target
-  directory stays there for the tenant's next builds, until the tenant is
-  removed or the claim is deleted. Packages of one tenant share the target
-  directory while the compiler runs, with or without the claim.
-- **The database URL: yes.** The URL is the pod's `DATABASE_URL` environment
-  variable, from a Secret. It is not on the command line. Build code has the
-  compiler's uid, so it can read `/proc/<compiler pid>/environ`. The build role
-  limits what the URL opens; it does not hide the URL. The same holds for a
-  Python package index URL set with `fleet.compiler.python.indexUrl`: it is in
-  the same Secret and in the compiler's environment.
-- **What that URL opens: the tenant's build tables, nothing else.** The user
-  is the tenant's build role, `<tenant>$build` (`public$build` for `public`).
-  It has `SELECT, UPDATE` on `workflow_packages`, `SELECT` on
-  `workflow_registry`, and `SELECT, INSERT, DELETE` on `package_providers` and
-  `package_artifacts`, all in the tenant's own schema, and `USAGE` on that
-  schema. It also has `SELECT` on `__diesel_schema_migrations` and
-  `cloacina_schema_release` of that schema: the compiler's schema check at
-  start reads which migrations are applied and which release wrote the schema.
-  It has no right on another tenant's schema, no right on any table of
-  `public` (keys, accounts, secrets, audit rows), no other table of its own
-  schema, and cannot create a table anywhere. A table that the tenant schema
-  lacks is found in `public` by name and Postgres refuses it: it is not read.
-  `public$build` has the same six tables in `public` and nothing else there.
-- **How long the URL works.** The server sets a new password each time it
-  starts the compiler, and keeps no copy. A URL read by a build stops working
-  at the compiler's next start (after its queue has been empty for the
-  cooldown, 300 s by default). A compiler that never runs out of work keeps
-  its password until it stops. The URL stops working at once when the tenant
-  is deleted: the role is dropped.
-- **The network.** The compiler pods' NetworkPolicy allows DNS, the database
-  port and, by default, TCP 443 to public IPv4 addresses. The tenant's agent
-  policy adds the server. No ingress is allowed. With
-  `fleet.compiler.egress=none` a build reaches DNS, the database port, the
-  server and the listed CIDR blocks only. The policy binds on a CNI that
-  enforces NetworkPolicy.
-- **The Kubernetes API: no token.** The pod mounts no service account token.
-- **The node and the container's root filesystem.** The pod runs as uid
-  `10001` with a read-only root filesystem, no capabilities and the
-  `RuntimeDefault` seccomp profile.
-- **The compiler process.** Build code has its uid: it can signal it, and it
-  can leave a process behind that outlives the build until the pod stops.
-
-**A compiler that the operator runs** (the chart's own compiler, which the
-chart renders only with the fleet compilers off, or one run by hand): as above
-for the process. Its URL is the one the operator gives it, and opens what
-that role is granted; the chart gives it the server's URL, which reaches every
-schema (the single-trust install). Its target directory, cargo home and temp
-directories are shared by every package it builds, and the chart writes no
-egress rule for it.
-
-If package authors are not trusted, do not let them upload to a compiler that other tenants share, and do not give that compiler a database role that reaches other tenants. For closed-org deployments (single-team, vetted package authors), the limits above are the bound.
+If package authors are not trusted, do not let them upload to a compiler that other tenants share, and do not give that compiler a database role that reaches other tenants.
 
 ## Multi-tenant isolation
 
 - **Fail-closed `SET search_path`.** Each tenant connection sets `search_path` to the tenant's schema; a failed `SET search_path` is an error, never a fall-through to `public`.
-- **The tenant's server role on each tenant connection.** The server's pool of a tenant connects as the admin user and, at each checkout, runs `SET ROLE "<tenant>$server"` next to the `search_path`. The role is `NOLOGIN`, has no password, and holds `SELECT, INSERT, UPDATE, DELETE` on the tenant tables of its own schema (`SERVER_ROLE_TABLES`) and `USAGE` on that schema, nothing else. So Postgres refuses a query of the server's own code that leaves the tenant's tables: another tenant's schema, a table of `public`, a global table, or a table the tenant schema lacks, which the `search_path` would find in `public`. `public` is a tenant like the others: its pool takes `public$server` with the same table list, and the global runner runs on it. Each named tenant's pool holds 2 connections per replica, as before. No credential is issued, stored or rotated for the role; the admin user's credential is the only one. This guards against the server's own mistakes, not against code on the connection, which could `RESET ROLE`; the server runs no tenant code.
-- **Each tenant connection names its role in `pg_stat_activity`.** `pg_stat_activity.usename` shows the admin user for each connection of the server. So the checkout also sets `application_name` to the role that it took, `<tenant>$server`, in the same statement batch as `SET ROLE`. When `SET ROLE` fails, Postgres keeps none of the batch. The connection then gets the `application_name` `failed:<tenant>$server` (cut to 63 bytes), and the server refuses the checkout. A check outside the server can count the connections of each tenant by `application_name`, on each replica, idle connections too. It sees a pool that cannot take its role. The server sets `application_name` itself, as each client can. So the name tells what the server did, and it does not prove the role. The proof of the rights is that Postgres refuses a query: `<tenant>$server` reaches only its own schema, and Postgres refuses it the table of another tenant. The admin pool takes no session role, and keeps the `application_name` of the connection URL.
-- **The global tables are in their own schema, `cloacina_global`**: keys and their sessions, local accounts, tickets, the login throttle, OIDC login flows, audit rows, agent pools, limits, desired counts and scale state, fleet agents and their one-time public keys (`fleet_agent_keys`), the result inbox, signing and trusted keys, trust grants, reactor owner addresses, and the global outbox (work packets, deliveries, reactor events). The server reads them through its admin pool only (search path `cloacina_global, public`). No server role has a grant there. `public.delivery_outbox` holds `public`'s own run-finished notices. The server moves the tables there at its start; embedded use keeps every table in its own schema.
-- **Graph state per tenant.** The graph scheduler gives each reactor and accumulator its tenant's pool: their state, firings and recovery events are in the tenant's schema. Two tenants with a graph of the same name keep separate state.
-- **A runner per tenant.** Each tenant's executions, schedules and triggers are read and written by the tenant's own runner, on the tenant's schema. See [Multi-Tenancy](../multi-tenancy/#a-tenants-runner-is-always-live).
-- **A full teardown.** `DELETE /v1/tenants/{name}` revokes the keys, stops the runner, removes the compiler and agents, and drops the schema and the user. A tenant made again under the same name gets nothing of the old one. See [Multi-Tenancy](../multi-tenancy/#removing-a-tenant).
-- **Computation graphs carry their tenant.** The server stamps every graph, reactor and accumulator with the tenant of the runner that loads it: `public` for the packages of the `public` tenant, the tenant's name for the others. The server refuses to load a graph with no tenant. A key sees, injects into, fires and pauses the graphs of its own tenant only; a key of another tenant cannot reach the graphs of `public`. Reactor ownership and the owner-address table use the same `(tenant, name)` pair. Graphs with no tenant, open to every caller, exist in embedded use only (a `ComputationGraphScheduler` in your own process, no server, no tenants).
+- **The tenant's server role on each tenant connection.** The server's pool of a tenant connects as the admin user and, at each checkout, runs `SET ROLE "<tenant>$server"`. The role has no login and holds rights only on the tenant tables of its own schema. So Postgres refuses a query of the server's own code that leaves the tenant's tables, including a table the tenant schema lacks that the `search_path` would find in `public`. This guards against the server's own mistakes, not against code on the connection, which could `RESET ROLE`; the server runs no tenant code. Each connection also sets `application_name` to the role it took (`failed:<role>` when `SET ROLE` fails, and the checkout is refused), so a check outside the server can count each tenant's connections; the name does not prove the role.
+- **The global tables are in their own schema, `cloacina_global`**: keys, accounts, sessions, the login throttle, audit rows, the agent roster and pools, signing and trusted keys, and the global outbox. The server reads them through its admin pool only; no server role has a grant there.
+- **Graph state per tenant.** Each reactor and accumulator uses its tenant's pool, and every graph carries its tenant: a key sees, injects into, fires and pauses the graphs of its own tenant only. The server refuses to load a graph with no tenant; graphs with no tenant exist in embedded use only.
+- **A runner per tenant**, and **a full teardown** on tenant delete. See [Multi-Tenancy](../multi-tenancy/#removing-a-tenant).
+- **Agent ownership.** Which agent, dispatch and outbox row a key may touch is checked in one place; see [Who may act as an agent](../execution-agent-fleet/#who-may-act-as-an-agent).
 
 What multi-tenant isolation **does not** guarantee:
 
-- **CPU side-channels** between tenants' code on one host. Each tenant's tasks run in its own agents, but agents of several tenants can run on one node; with single trust every tenant's code runs in the one server process. An attacker who can run code in one tenant can in principle observe timing of code in another on the same host. If this threat is in scope, keep each tenant's agents on their own nodes.
+- **CPU side-channels** between tenants' code on one host. Agents of several tenants can run on one node; with single trust every tenant's code runs in the one server process. If this threat is in scope, keep each tenant's agents on their own nodes.
 - **Privileged operator actions.** An `is_admin` key can do anything: a leaked one is a leak of everything. Keep it like a cloud root credential.
-- **Row-level security.** Cloacina isolates by schema, the search path and the tenant's role; it adds no PostgreSQL row-level security policies. Add them yourself if your compliance rules ask for that layer.
-- **Tenant isolation of the agents on the Docker actuator.** The Docker actuator (`CLOACINA_FLEET_ACTUATOR=docker`) is for one user: a laptop, a single machine, development. Every tenant's agent and compiler containers run on one Docker host and join one network, with no namespaces, no network policies and no hardened pods, so nothing at the host or network level keeps one tenant's containers from another's. Run several teams on one server with the Kubernetes actuator only: a namespace per tenant, a per-tenant `NetworkPolicy` and hardened pods. The server logs a warning at start when the actuator is `docker` and more than one tenant exists.
-
-### Ownership on the fleet and the delivery socket
-
-The authorization table decides the level a route needs. Which agent, which dispatch and which outbox row a key may touch is decided by ownership, in one module (`cloacina::security::ownership`) that the agent routes, the fleet result path and the delivery WebSocket all call.
-
-- **An agent has an owner.** The owner is the tenant and the API key that registered the agent. Only that key may register the same agent id again, send its heartbeat, report a result for it, top up its one-time keys, or open its `agent:<id>` delivery socket. A register for an agent id that another tenant or another key holds is refused with `409 agent_id_taken`. A call for an agent id that is not registered is refused with `404 agent_not_registered`, and a call for another key's agent with `403 agent_access_denied`. A platform admin key gets no bypass.
-- **Agents that share one key are one owner.** The Kubernetes actuator gives every agent of a tenant the same key, so those agents can act as each other. Agents that must be separate need separate keys.
-- **A result counts only from the agent the work went to.** The server accepts a task result only from a registered agent, in the tenant of the dispatch, that is the agent the work packet is addressed to, and only with the `dispatch_id` of that packet. When an agent is evicted and its packet is re-targeted, the packet is addressed to the new agent and its result is the one accepted. A graph firing has no `dispatch_id`; the tenant and agent check is the same. A report stored for another server replica carries the tenant and the agent of its sender, and the replica that takes it runs the same check.
-- **A delivery connection has a recipient and a tenant.** Who may open which recipient is in the [WebSocket protocol reference](../../../reference/websocket-protocol/#recipients-who-may-subscribe). An `ack` applies only to an outbox row addressed to the connection's own recipient and tenant.
-- **Agent rows from before the owner existed.** A row that an older server wrote has no owner. A key of the row's tenant may heartbeat, report and top up for it, as before; nobody may open its `agent:<id>` socket. The next register for that id by a key of the row's tenant makes that key the owner. An agent registers at the start of every session, before it opens the socket, so the row gets its owner at the agent's first reconnect after the upgrade.
+- **Row-level security.** Cloacina isolates by schema, the search path and the tenant's role; it adds no PostgreSQL row-level security policies.
+- **Tenant isolation of the agents on the Docker actuator.** The Docker actuator is for one user. Every tenant's containers run on one Docker host and one network, with no namespaces, no network policies and no hardened pods. Run several teams on one server with the Kubernetes actuator only. The server logs a warning at start when the actuator is `docker` and more than one tenant exists.
 
 ### What a task can reach on its agent
 
-A task runs on a `cloacina-agent` of its own tenant, in a worker process of the agent: a Rust task as a loaded library, a Python task in an interpreter of the worker. The worker has the agent's user, files, network and environment, and its own memory. A worker can be warm: after a task it runs the next tasks of the same package version and tenant, with the package still loaded, one at a time, and never a task of another tenant, package or version (see [warm workers](../execution-agent-fleet/#warm-workers)). Tasks of one warm worker share the package's process state: module-level state, statics, the memory of the process. A task marked `inline` runs inside the agent process and shares the agent's memory. A worker process is a boundary for memory use and for crashes (see [worker processes and limits](../execution-agent-fleet/#worker-processes-and-limits)); on Linux it also keeps one worker out of the memory of the agent and of the other workers (below). It is not a full security boundary between the tasks of one agent: they share the user, the files and the network.
+A task runs on a `cloacina-agent` of its own tenant, in a worker process of the agent. The worker has the agent's user, files, network and environment, and its own memory. A [warm worker](../execution-agent-fleet/#warm-workers) runs the next tasks of the same package version and tenant, which share its process state. A task marked `inline` runs inside the agent process. A worker process is a boundary for memory use and for crashes, and on Linux it keeps one worker out of the memory of the agent and of the other workers (below). It is not a full security boundary between the tasks of one agent: they share the user, the files and the network.
 
-- **The Kubernetes API.** Agent pods mount no service account token (`automountServiceAccountToken: false`, in the actuator's Deployment and in the `cloacina-agent` chart), and the per-tenant `NetworkPolicy` allows egress only to DNS and the server.
-- **Other tenants' containers, on Docker.** The Docker actuator puts every tenant's containers on one network with no policy, so a task's network reach is not limited to DNS and the server. The Docker actuator is for one user only (see [Multi-tenant isolation](#multi-tenant-isolation)).
-- **The agent's API key, by the ordinary routes.** The agent reads the key at start, overwrites the value in its start-time environment and removes `CLOACINA_API_KEY`. `std::env`, Python's `os.environ` and `/proc/self/environ` do not hold the key. The agent keeps no key in a file, and sets no default header on its HTTP client. The agent refuses `--api-key` and stops at start, so the key is never in its command line: `/proc/<agent pid>/cmdline` is readable by every process of the host, a task too. The Kubernetes actuator, the Docker actuator and the `cloacina-agent` chart pass the key in `CLOACINA_API_KEY` and give the agent no key argument.
-- **The agent's API key, in memory.** The agent holds the key in its own memory for its calls to the server. A worker process is started with no key: the agent fetches the package and reports the result itself. An inline task shares the agent's memory, so native code in it, or a read of `/proc/self/mem`, can find the key. A key file (`--api-key-file`) is readable by the agent's user, so by a task.
-- **The agent process, from a worker.** A worker has the agent's user id. On Linux the agent makes itself non-dumpable (`prctl(PR_SET_DUMPABLE, 0)`) first at start, before it reads its key, so the kernel refuses a process of the same user every way into the agent: `/proc/<agent pid>/mem`, `environ`, `fd/` and `maps`, `ptrace` and `process_vm_readv`. A task in a worker cannot read the agent's key or its one-time private keys this way. Only a process with `CAP_SYS_PTRACE` passes that check: agent pods drop all capabilities and run as uid 10001, and the agent image runs as uid 10001 on Docker with Docker's default capabilities, which do not include it. An agent run as root gives its workers that capability. The agent writes no core dump. `/proc/<agent pid>/cmdline` and `status` stay readable; neither holds the key. A task can still send the agent a signal, and so stop it. On macOS the agent does not do this.
-- **Other workers.** Each worker makes itself non-dumpable in the same way before it reads a job, so a task cannot read the memory of another task's worker, nor the secrets in it. The worker writes no core dump. A process the task starts is dumpable again, as any new program.
-- **More privileges.** On Linux each worker sets `no_new_privs` (`prctl(PR_SET_NO_NEW_PRIVS, 1)`) before it reads a job. A program that a task in a worker starts then gets no privilege from a setuid or setgid bit or from file capabilities, and the flag cannot be unset. This holds wherever the agent runs: on Kubernetes the agent pods also set `allowPrivilegeEscalation: false`, which is the same flag; on Docker and for an agent started by hand the worker's own call is the guard. An inline task runs in the agent process, which does not set the flag outside Kubernetes. On macOS the worker does not do this.
-- **Open descriptors.** A worker gets its stdin, stdout, stderr and its result pipe from the agent, and no other descriptor: on Linux 5.11 and later the agent marks every other descriptor close-on-exec as it starts the worker, also one that native code in an inline task opened without that mark. On older kernels the descriptors the agent opens itself are close-on-exec.
-- **What that key opens.** A managed agent's key is scoped to its tenant with the role `agent`. On Kubernetes every agent of the tenant has the same key; on Docker each container has its own. The key can call the agent routes (register, heartbeat, top up one-time keys, report a result, and fetch the tenant's artifacts, source and providers by digest), get a WebSocket ticket, and open an `agent:<id>` delivery stream of its tenant. Every other route answers `403`: it cannot read the tenant's workflows, package source, executions, events, triggers, fleet view or limit, cannot reach the computation-graph routes, cannot fire a reactor or inject into an accumulator, cannot publish or execute, cannot read or manage secrets, keys or accounts, and cannot reach another tenant.
-- **Secrets.** A task receives the secrets its package declares, through the run's `$secret` bindings, unwrapped by the agent for that one execution. The server sends no other secret: a dispatch whose context names a secret the package does not declare is refused, with an audit row (`secret.refused`), and the agent refuses any name the work packet does not carry. The bindings are the caller's: a task cannot change them for a later task. A package with no declaration (no metadata document, or one built before `secrets(...)`) receives no secret. The secrets of a dispatch are wrapped to one of the agent's one-time public keys and never sent in plain text. The public keys are in `cloacina_global.fleet_agent_keys`, one pool per agent that every server replica shares; a dispatch takes a key with one delete of its row, so no key is used twice, also across replicas. A task whose agent has no key left waits (`secret_keys`) and is not sent without its secrets. The private keys stay in the agent's memory. The agent hands the secrets to the task's worker process over a pipe: they are not in the worker's arguments or environment, and the agent does not log them. A worker holds the secrets of the task it runs. In a warm worker the next task gets only its own secrets: the worker overwrites the line that carried a task's secrets once it has read it, and drops the task's secrets when the task ends. The memory they were in is not overwritten, and the next task is code of the same package and tenant: package code that keeps a secret in a global keeps it for the next task of the worker. Inline tasks of one tenant that run on the same agent share its memory, so a task can find another running inline task's unwrapped secrets there.
-- **The files of other tasks.** Each worker has a temporary directory of its own, which the agent empties after each task and removes when the worker ends. Every worker of an agent runs as the same user, so a task can read the files of another task that runs at the same time, and the agent's package cache.
+- **The Kubernetes API.** Agent pods mount no service account token, and the per-tenant `NetworkPolicy` allows egress only to DNS and the server.
+- **Other tenants' containers, on Docker.** The Docker actuator puts every tenant's containers on one network with no policy (see [above](#multi-tenant-isolation)).
+- **The agent's API key, by the ordinary routes.** The agent reads the key at start, overwrites it in its start-time environment and removes `CLOACINA_API_KEY`, so `std::env`, `os.environ` and `/proc/self/environ` do not hold it. It keeps no key in a file and sets no default header on its HTTP client. It refuses `--api-key` and stops at start, so the key is never in `/proc/<agent pid>/cmdline`, which every process of the host can read.
+- **The agent's API key, in memory.** A worker is started with no key. An inline task shares the agent's memory, so native code in it, or a read of `/proc/self/mem`, can find the key. A key file (`--api-key-file`) is readable by a task.
+- **The agent and other workers, from a worker.** On Linux the agent, and each worker before it reads a job, make themselves non-dumpable (`prctl(PR_SET_DUMPABLE, 0)`), so the kernel refuses a process of the same user every way into their memory: `/proc/<pid>/mem`, `environ`, `fd/` and `maps`, `ptrace` and `process_vm_readv`. Only `CAP_SYS_PTRACE` passes that check: agent pods drop all capabilities, and Docker's defaults do not include it, but an agent run as root gives it to its workers. No core dump is written. `/proc/<pid>/cmdline` and `status` stay readable, a task can still signal the agent, and a process the task starts is dumpable again. On macOS none of this is done.
+- **More privileges.** On Linux each worker sets `no_new_privs` (`prctl(PR_SET_NO_NEW_PRIVS, 1)`) before it reads a job, so a program that a task starts gets no privilege from a setuid or setgid bit or from file capabilities. On Kubernetes the agent pods also set `allowPrivilegeEscalation: false`, the same flag; on Docker and for an agent started by hand the worker's call is the guard. An inline task runs in the agent process, which does not set the flag outside Kubernetes. On macOS the worker does not do this.
+- **Open descriptors.** A worker gets only its standard streams and its result pipe: on Linux 5.11 and later the agent marks every other descriptor close-on-exec as it starts the worker. On older kernels only the descriptors the agent opens itself are.
+- **What that key opens.** A managed agent's key has the role `agent` in its tenant (one key per tenant on Kubernetes, one per container on Docker). It can call the agent routes, get a WebSocket ticket and open an `agent:<id>` stream of its tenant. Every other route answers `403`: it cannot read the tenant's workflows, executions or secrets, publish, run, fire or inject, or reach another tenant.
+- **Secrets.** A task receives only the secrets its package declares, for one execution; how they are wrapped, handed to the worker and kept apart in a warm worker is in [Secrets](../secrets/#delivery-to-the-fleet-per-execution-envelope-wrap).
+- **The files of other tasks.** Each worker has its own temporary directory, emptied after each task. Every worker of an agent runs as the same user, so a task can read the files of another task that runs at the same time, and the agent's package cache.
 
 ### What a capability grant limits
 
-A capability grant (`grants`) opens the sandbox of a constructor provider to files, environment variables, HTTP hosts, TCP ports and secrets. The grammar is in [Capability Grants](../../primitives/constructors/grants/). What a grant limits depends on the runtime of the provider:
+A capability grant (`grants`) opens the sandbox of a constructor provider to files, environment variables, HTTP hosts, TCP ports and secrets (see [Capability Grants](../../primitives/constructors/grants/)). What it limits depends on the runtime of the provider:
 
-- **A WASM provider: the grant is a limit.** The provider runs in a WASI sandbox, in the agent or in the server. It reaches only what its grants name. An operation outside the grants fails in the provider.
-- **A native provider: the grant limits nothing.** A native provider is a library that runs as code of the tenant's agent. It is outside the grant model, and its grants are advisory. It reaches what a task on that agent reaches (see [What a task can reach on its agent](#what-a-task-can-reach-on-its-agent)). A consumer that writes grants for a native provider must also write `runtime = "native"`, or the load fails.
-- **The boundary of a native provider is the tenant's own agent pod.** On the Kubernetes actuator, that is the tenant's namespace, its `NetworkPolicy` and its keys. The Docker actuator gives no such boundary (see [Multi-tenant isolation](#multi-tenant-isolation)).
-- **The server runs no native provider.** The server refuses a package whose stream accumulator names a native provider (see [Tenant code and the server process](#tenant-code-and-the-server-process)). The server has no setting that refuses the other native providers of a package.
+- **A WASM provider: the grant is a limit.** The provider runs in a WASI sandbox, in the agent or in the server, and reaches only what its grants name.
+- **A native provider: the grant limits nothing.** A native provider runs as code of the tenant's agent and reaches what a task on that agent reaches. Its grants are advisory. A consumer that writes grants for a native provider must also write `runtime = "native"`, or the load fails. Its boundary is the tenant's own agent pod: on Kubernetes the tenant's namespace, its `NetworkPolicy` and its keys. The Docker actuator gives no such boundary.
+- **The server runs no native provider.** The server refuses a package whose stream accumulator names a native provider. It has no setting that refuses the other native providers of a package.
 
-A grant does not limit these:
-
-- **The author of the package.** The grants are in the source of the package. The tenant that uploads the package writes its own grants, and no second person approves them. A grant limits the code of the provider, not the tenant.
-- **The code of a task.** A grant applies to a constructor provider only. A task runs with no sandbox and reaches what its agent reaches.
-
-### What a stored secret is bound to
-
-One key-encryption key (`CLOACINA_SECRET_KEK`) wraps each tenant's data key, and the data key encrypts the tenant's secrets (AES-256-GCM). Each ciphertext carries associated data: the wrapped data key is bound to its tenant (`cloacina:dek:v1:<org_id>`), and a secret's value to its tenant and its name (`cloacina:secret:v1:<org_id>:<name>`). A person with write access to the database who copies a data key or a secret row into another tenant's schema, or to another secret name, gets a row that does not decrypt. The binding does not stop that person from deleting rows, or from putting back a row of the same tenant and name from a backup. Signing keys and the OIDC refresh column are wrapped under the same key-encryption key with no associated data.
-
-To provision and remove tenants, see [Multi-Tenancy](../multi-tenancy/) and [Configure a Multi-Tenant Deployment](../../../how-to/service/configure-multi-tenant-deployment/).
+A grant does not limit the author of the package: the tenant that uploads the package writes its grants, and no second person approves them. A grant does not apply to the code of a task, which runs with no sandbox.
 
 ## Traffic in transit and the network
 
-**The server ends no TLS.** `cloacina-server` listens on plain HTTP. TLS ends in the cluster, in a service mesh with mTLS or in a gateway in front of the server; the operator provides it. Without one, every bearer key, task context and package crosses the cluster network in clear text:
-
-- **Encrypted with an ingress or gateway:** clients outside the cluster to the ingress; agents that reach the server by an `https://` URL.
-- **Encrypted only with a mesh:** the reactor inject that one server replica forwards to another, sent to a pod IP.
-- **Encrypted as the URL sets:** the server and compiler connections to Postgres. The chart's bundled Postgres is not set up for TLS.
-- **Encrypted by the server's TLS client:** its calls to the identity provider, the Kubernetes API and an `https://` alert webhook.
-
-The agent trusts the system roots of its image, and a private CA given with `--ca-file` (`CLOACINA_AGENT_CA_FILE`). See [Transport Security](../../../how-to/service/transport-security/) for what a mesh or a gateway must do.
-
-**Who can reach which port.** The Helm chart closes its ports with NetworkPolicies by default: the API port is open to the server pods, the agents the server makes and `server.networkPolicy.from`; the metrics port to `metrics.networkPolicy.from`; the chart compiler's port to `compiler.networkPolicy.from` (nobody by default); bundled Postgres to the server and the compilers. A tenant's agents reach only DNS and the server's API port; its compiler, DNS, the database, the server and its build egress. The policies are a second line behind authentication: every API route still checks its key. They take effect only on a CNI that enforces NetworkPolicy, and they do not limit the server's own egress.
-
-**The agent policy is checked at start.** With the Kubernetes actuator and `fleet.networkPolicy.enabled`, a server that cannot write the tenant NetworkPolicy (the server endpoint variables unset, or no RBAC for `create`, `patch` and `delete` on `networkpolicies`) does not start. It does not run agents without their policy.
-
-**Bundled Postgres has a generated password.** An empty `postgresql.auth.password` makes the chart generate one and keep it in a Secret; the server and compiler manifests read it from the Secret and do not hold it.
+The server ends no TLS: `cloacina-server` listens on plain HTTP, and the operator provides TLS in a service mesh or a gateway. Without one, every bearer key, task context and package crosses the cluster network in clear text. The Helm chart's NetworkPolicies close its ports by default; they are a second line behind authentication, take effect only on a CNI that enforces NetworkPolicy, and do not limit the server's own egress. A server with the Kubernetes actuator that cannot write a tenant's agent NetworkPolicy does not start. See [Transport Security](../../../how-to/service/transport-security/).
 
 ## `/metrics` and `/health` posture
 
-The Prometheus `/metrics` endpoint and the `/health` and `/ready` probes need no key. This is a trade:
+The Prometheus `/metrics` endpoint and the `/health` and `/ready` probes need no key, so a plain Prometheus setup and standard probes work with no credential. The cost is that metric values leak: from `cloacina_workflows_total{status="completed"}` an observer can tell whether a tenant is active and roughly how much work it does.
 
-- **For:** no credential to manage on the scrape path; a plain Prometheus setup works; health probes work with standard Kubernetes and load-balancer tooling.
-- **Against:** metric values leak. From `cloacina_workflows_total{status="completed"}` an observer can tell whether a tenant is active and roughly how much work it does; the same holds for `cloacina_active_tasks`.
+With no `--metrics-bind`, `/metrics` is on the API port, so every client that can reach the API can read it, each tenant's agents too. Metric labels hold names that tenants choose, so one tenant's code can read another tenant's names. Where this is unacceptable, start the server with `--metrics-bind <ADDR>`: `/metrics` is then served only on that address, and the API port answers 404 for it. Limit who can reach that address at the network layer. The Helm chart does both by default; the scrape itself stays unauthenticated. `cloacina-compiler` has the same flag.
 
-When the server binary is started with no `--metrics-bind`, `/metrics` is on the API port. Every client that can reach the API can read it, and that includes each tenant's agents. Metric labels hold tenant names, workflow names and other names that tenants choose (graphs, reactors, accumulators, sources), so one tenant's code can read another tenant's names.
-
-Deployments where this is unacceptable should start the server with `--metrics-bind <ADDR>` (env `CLOACINA_METRICS_BIND`). `/metrics` is then served only on that address, the metrics listener serves nothing else, and the API port answers 404 for `/metrics`. Limit who can reach the metrics address at the network layer. The Helm chart does both by default: `metrics.enabled` and `metrics.networkPolicy.enabled` are `true`, so a chart install has the metrics port, a ClusterIP Service for it, and a NetworkPolicy that admits to it only the peers listed in `metrics.networkPolicy.from` (nobody until you list your Prometheus). The NetworkPolicy takes effect only on a CNI that enforces NetworkPolicy. The scrape itself stays unauthenticated. `cloacina-compiler` has the same flag (`--metrics-bind`, env `CLOACINA_COMPILER_METRICS_BIND`).
-
-`/ready` gives a fixed `reason` (`database unreachable`, or `python runtime unavailable; restart required`). The package that wedged the Python runtime is named in the server log only.
+`/ready` gives a fixed `reason`. The package that wedged the Python runtime is named in the server log only.
 
 ## See also
 
-- [Manage API Keys](../../../how-to/service/manage-api-keys/) — create / list / revoke tenant + global keys.
-- [Configure Local Accounts](../../../how-to/service/configure-local-accounts/) — self-managed username/password login with no IdP.
-- [Configure OIDC Single Sign-On](../../../how-to/service/configure-oidc-sso/) — wire an issuer, the identity→tenant allowlist, and multi-tenant memberships.
-- [Multi-Tenancy](../multi-tenancy/) — how a tenant is made and removed.
-- [Secrets](../secrets/) — how secrets are stored and delivered.
-- [Package Format](../../engine/package-format/) — how `.cloacina` archives are structured.
-- [Packages and the FFI Boundary](../../engine/packaging/) — the FFI / cdylib trust boundary.
-- [Require Signed Packages](../../../how-to/service/require-signed-packages/) — turn on signature checks: `--require-signatures`, trusted keys, `--verification-org-id`, and recovery.
-- [Package Signing](../../../how-to/service/security/package-signing/) — set up signing.
-- [Running the Compiler](../../../how-to/service/running-the-compiler/) — the compiler's limit flags and database role.
+- [Authorization: Routes and Roles](../../../reference/authorization/)
+- [Running the Compiler](../../../how-to/service/running-the-compiler/)
+- [Require Signed Packages](../../../how-to/service/require-signed-packages/)

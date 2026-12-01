@@ -26,9 +26,14 @@
 //!
 //! Add it as a dev-dependency, with the same version as `cloacina`:
 //!
-//! ```sh
-//! cargo add --dev cloacina-testing
+//! ```toml
+//! [dev-dependencies]
+//! cloacina-testing = "0.12"
+//! tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 //! ```
+//!
+//! In the cloacina repository, the workspace members use a `path`
+//! dependency.
 //!
 //! Write a test:
 //!
@@ -50,9 +55,17 @@
 //! }
 //! ```
 //!
-//! The crate has no feature flags. [`BoundaryEmitter`] and
-//! [`MockDataConnection`] are always available.
-
+//! ## Contents
+//!
+//! - [`TestRunner`]: runs tasks in dependency order.
+//! - [`TestResult`] and [`TaskOutcome`]: the result of a run, with
+//!   assertion helpers.
+//! - [`BoundaryEmitter`] and [`boundary::ComputationBoundary`]: simulated
+//!   detector output.
+//! - [`MockDataConnection`] and [`mock::ConnectionDescriptor`]: a mock
+//!   connection to an external data source.
+//!
+//! The crate has no cargo features: all these types are always available.
 pub mod assertions;
 pub mod result;
 pub mod runner;

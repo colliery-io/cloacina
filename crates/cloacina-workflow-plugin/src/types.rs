@@ -26,6 +26,15 @@ use serde::{Deserialize, Serialize};
 // ============================================================================
 
 /// Metadata for a single task within a workflow package.
+///
+/// The wire format is positional: the fields cross the boundary in the
+/// order of this struct. A new field goes at the end.
+///
+/// The host's `DynamicLibraryTask` gets `retry_policy()` and `timeout()`
+/// from `retry_policy` and `timeout_seconds`, and `placement()` from
+/// `pool`, `cpu`, `memory`, `inline`, `priority` and `workflow_priority`.
+/// Thus the server applies the retry policy, the time limit, the pool and
+/// the requests of a packaged task.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskMetadataEntry {
     /// Task index within the workflow
@@ -89,8 +98,8 @@ pub struct TaskMetadataEntry {
     /// the author wrote it (`512Mi`, `32Gi`). `None` means no request.
     #[serde(default)]
     pub memory: Option<String>,
-    /// CLOACINA-T-1027: `#[task(inline = true)]`. Carried for
-    /// CLOACINA-T-1028; nothing acts on it yet.
+    /// The value of `#[task(inline = true)]`. On a fleet, the agent runs an
+    /// inline task in the agent process, not in a worker process.
     #[serde(default)]
     pub inline: bool,
     /// CLOACINA-T-1045: the task's own priority, from
@@ -194,6 +203,8 @@ pub struct ReactorSubscriptionDecl {
 }
 
 /// Request to execute a task within a workflow package.
+///
+/// The `Debug` output shows the secret names only, never the values.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct TaskExecutionRequest {
     /// Name of the task to execute (local ID)
@@ -261,7 +272,7 @@ pub struct GraphPackageMetadata {
     pub package_name: String,
     /// Reaction mode: "when_any" or "when_all"
     pub reaction_mode: String,
-    /// Input strategy: "latest" or "sequential"
+    /// Input strategy: "latest" or "sequential". The default is "latest".
     #[serde(default = "default_input_strategy")]
     pub input_strategy: String,
     /// Accumulator declarations

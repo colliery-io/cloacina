@@ -33,7 +33,6 @@ pub struct TriggerCmd {
 enum TriggerVerb {
     List {
         /// Maximum number of rows to return (server-side cap: 1000).
-        /// CLOACI-T-0596 / API-10.
         #[arg(long, default_value = "100")]
         limit: u32,
         /// Offset into the result set for pagination.

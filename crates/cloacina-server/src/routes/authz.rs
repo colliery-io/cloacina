@@ -28,7 +28,7 @@
 //!   calls the handler and writes the audit row.
 //! - [`check_coverage`] compares the routes the router registered with the
 //!   table. The server does not start when a route has no row.
-//! - [`render_markdown`] gives the tables of the security model page; a test
+//! - [`render_markdown`] gives the tables of the authorization reference page; a test
 //!   keeps the page equal to the code.
 //!
 //! Fail closed: an unknown role holds no permission; a route with no row is
@@ -1627,7 +1627,7 @@ fn scope_text(scope: Scope) -> &'static str {
     }
 }
 
-/// The tables of the security model page: the roles, and every route.
+/// The tables of the authorization reference page: the roles, and every route.
 pub fn render_markdown(table: &AuthzTable) -> String {
     let mut out = String::new();
     out.push_str("#### Permissions and roles\n\n");
@@ -2598,14 +2598,14 @@ mod tests {
     const DOC_START: &str = "<!-- authz-table:start (generated from crates/cloacina-server/src/routes/authz.rs; do not edit) -->";
     const DOC_END: &str = "<!-- authz-table:end -->";
 
-    /// The tables of the security model page are the ones this file renders.
+    /// The tables of the authorization reference page are the ones this file renders.
     /// To rewrite the page after a change to the table:
-    /// `CLOACINA_UPDATE_AUTHZ_DOC=1 cargo test -p cloacina-server --lib the_security_model_page`
+    /// `CLOACINA_UPDATE_AUTHZ_DOC=1 cargo test -p cloacina-server --lib the_authorization_reference_page`
     #[test]
-    fn the_security_model_page_holds_the_generated_tables() {
+    fn the_authorization_reference_page_holds_the_generated_tables() {
         let page_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../docs/src/content/docs/explanation/service/security-model.md");
-        let page = std::fs::read_to_string(&page_path).expect("the security model page");
+            .join("../../docs/src/content/docs/reference/authorization.md");
+        let page = std::fs::read_to_string(&page_path).expect("the authorization reference page");
         let start = page.find(DOC_START).expect("the start marker") + DOC_START.len();
         let end = page.find(DOC_END).expect("the end marker");
         let want = format!("\n\n{}\n", render_markdown(&build_authz_table()));
@@ -2619,7 +2619,7 @@ mod tests {
         }
         panic!(
             "the tables of {} differ from the authorization table. Run:\n  \
-             CLOACINA_UPDATE_AUTHZ_DOC=1 cargo test -p cloacina-server --lib the_security_model_page",
+             CLOACINA_UPDATE_AUTHZ_DOC=1 cargo test -p cloacina-server --lib the_authorization_reference_page",
             page_path.display()
         );
     }

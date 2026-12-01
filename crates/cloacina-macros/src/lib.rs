@@ -17,15 +17,25 @@
 #![allow(unexpected_cfgs)]
 //! # Cloacina Macros
 //!
-//! Procedural macros for defining tasks and workflows in the Cloacina framework.
+//! The procedural macros of Cloacina. They generate trait implementations
+//! and registration code, and they check the declarations at compile time.
+//! Use them through `cloacina` (`use cloacina::{task, workflow};`).
 //!
-//! ## Key Features
+//! | Macro | Applied to | Declares |
+//! |---|---|---|
+//! | `#[task]` | a function | a task |
+//! | `#[workflow]` | a `pub mod` of `#[task]` functions | a workflow |
+//! | `#[trigger]` | a function | a poll trigger or a cron trigger |
+//! | `#[computation_graph]` | a `mod` of async node functions | a computation graph |
+//! | `#[reactor]` | a unit struct | a reactor |
+//! | `#[passthrough_accumulator]`, `#[stream_accumulator]`, `#[batch_accumulator]`, `#[polling_accumulator]`, `#[state_accumulator]` | a function | a graph source |
+//! | `#[constructor]`, `constructor_provider!` | a struct; a crate | a WASM constructor and its provider |
 //!
-//! - `#[task]` — define tasks with retry policies and trigger rules
-//! - `#[workflow]` — define workflows as modules containing `#[task]` functions
-//! - Compile-time validation of task dependencies and workflow structure
-//! - Automatic task and workflow registration
-//! - Code fingerprinting for task versioning
+//! Each macro is a function below: its doc gives the attributes, the
+//! defaults and the compile-time rules.
+//!
+//! An attribute that a macro does not know is a compile error, except on
+//! `#[passthrough_accumulator]`, which has no attributes.
 //!
 //! ## Example
 //!
@@ -37,10 +47,10 @@
 //!     use super::*;
 //!
 //!     #[task(id = "fetch", dependencies = [])]
-//!     pub async fn fetch(ctx: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
+//!     pub async fn fetch(context: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
 //!
 //!     #[task(id = "process", dependencies = ["fetch"])]
-//!     pub async fn process(ctx: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
+//!     pub async fn process(context: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
 //! }
 //! ```
 
@@ -56,68 +66,407 @@ mod workflow_attr;
 
 use proc_macro::TokenStream;
 
-/// Define a task with retry policies and trigger rules.
+/// Declare a task.
+///
+/// Put `#[task]` on a function. The attributes set the retry policy, the
+/// dependencies, the trigger rules, the placement on a fleet and the
+/// callbacks. All attributes are optional: a bare `#[task]` is valid.
+///
+/// ```rust,ignore
+/// #[task(
+///     id = "my_task",
+///     dependencies = ["dep_a", "dep_b"],
+///     retry_attempts = 3,
+///     retry_backoff = "exponential",
+///     retry_delay_ms = 1000,
+///     retry_max_delay_ms = 60000,
+///     retry_condition = "all",
+///     retry_jitter = true,
+///     timeout_seconds = 600,
+///     pool = "large",
+///     cpu = "4",
+///     memory = "32Gi",
+///     inline = false,
+///     trigger_rules = always,
+///     on_success = my_success_handler,
+///     on_failure = my_failure_handler,
+/// )]
+/// pub async fn my_task(context: &mut Context<Value>) -> Result<(), TaskError> {
+///     Ok(())
+/// }
+/// ```
+///
+/// # Attributes
+///
+/// An attribute that is not in this table is a compile error.
+///
+/// | Attribute | Type | Default | Meaning |
+/// |---|---|---|---|
+/// | `id` | string literal | the function name | The task ID in its workflow. Dependencies refer to this ID. |
+/// | `dependencies` | array of string literals | `[]` | The IDs of the tasks that must complete before this task runs. |
+/// | `retry_attempts` | integer | `3` | The maximum number of attempts. |
+/// | `retry_backoff` | string literal | `"exponential"` | The backoff between retries: `"fixed"`, `"linear"` or `"exponential"`. See Backoff below. |
+/// | `retry_delay_ms` | integer | `1000` | The first delay between retries, in milliseconds. |
+/// | `retry_max_delay_ms` | integer | `60000` | The maximum delay between retries, in milliseconds. |
+/// | `retry_condition` | string literal | `"all"` | The errors that cause a retry. See Retry conditions below. |
+/// | `retry_jitter` | boolean | `true` | If `true`, each retry delay changes by a random factor from 0.75 to 1.25. |
+/// | `timeout_seconds` | integer above 0 | none | The time limit of the task, in seconds. It replaces the limit of the executor for this task: `task_timeout` in process, the server default (`--fleet-task-timeout-s`) on a fleet, where the server maximum caps it. An attempt that runs past the limit fails as a timeout. `0` is a compile error. |
+/// | `pool` | string literal | `"default"` | The agent pool of the task on a fleet. A task runs only on an agent of its pool. The name: lowercase letters, digits and `-`, a letter or digit at each end, 40 characters at most. |
+/// | `cpu` | string literal | none | The CPU request, a Kubernetes quantity above zero: `"500m"`, `"4"`. The fleet puts the task on an agent with this much CPU free. |
+/// | `memory` | string literal | none | The memory request, a Kubernetes quantity above zero: `"512Mi"`, `"32Gi"`. The fleet puts the task on an agent with this much memory free. It is also the memory limit of the task: the agent stops the task if it uses more. |
+/// | `inline` | boolean | `false` | On a fleet, the agent runs the task in the agent process, not in a worker process. See Inline tasks below. |
+/// | `priority` | integer, 0 to 10 | the priority of the workflow | The priority of the task. 0 is the highest and 10 the lowest. It orders the task among the waiting tasks with the same workflow priority. |
+/// | `trigger_rules` | expression | `always` | The rule that decides if the task runs. See Trigger rules below. |
+/// | `on_success` | path | none | An async callback that runs after the task succeeds: `async fn(&str, &Context<Value>) -> Result<(), E>`. |
+/// | `on_failure` | path | none | An async callback that runs after the task fails: `async fn(&str, &TaskError, &Context<Value>) -> Result<(), E>`. |
+/// | `invokes` | `computation_graph("name")` | none | Runs a trigger-less computation graph, by its name, as part of this task. |
+/// | `post_invocation` | path | none | An async callback that runs after the invoked graph completes, with the merged context: `async fn(&mut Context<Value>) -> Result<(), E>`. |
+///
+/// The retry defaults are those of `RetryPolicy::default()`: the macro sets
+/// only the attributes that the task gives.
+///
+/// # Compile-time rules
+///
+/// - `timeout_seconds = 0` is a compile error.
+/// - A `pool` name that breaks the name rule is a compile error.
+/// - A `cpu` or `memory` value that is not a Kubernetes quantity above zero
+///   is a compile error: for example `"32GB"`, `"0"`, or `cpu = 4` with no
+///   quotes. A quantity is a number with no suffix (`"4"`, `"0.5"`), or a
+///   number with a decimal suffix (`n`, `u`, `m`, `k`, `M`, `G`, `T`, `P`,
+///   `E`) or a binary suffix (`Ki`, `Mi`, `Gi`, `Ti`, `Pi`, `Ei`).
+/// - A `priority` outside 0 to 10 is a compile error.
+/// - `invokes` takes only `computation_graph("name")`, with one string
+///   literal. `invokes` or `post_invocation` given two times is a compile
+///   error.
+/// - `post_invocation` without `invokes` is a compile error.
+/// - An unknown trigger rule, or a `context_value` without three arguments,
+///   is a compile error.
+/// - A function with no context parameter is a compile error.
+/// - A second `#[task]` with the same ID in the same crate build is a
+///   compile error.
+///
+/// These are not compile errors:
+///
+/// - A `retry_backoff` string other than `"fixed"` or `"linear"` reads as
+///   `"exponential"`. A typo such as `"expnential"` is not caught.
+/// - A `retry_condition` string other than `"never"`, `"all"` or
+///   `"transient"` reads as a list of error patterns. A typo such as
+///   `"trnsient"` becomes a pattern that matches nothing.
+///
+/// # Backoff
+///
+/// | Value | Delay |
+/// |---|---|
+/// | `"fixed"` | `retry_delay_ms` before each retry. |
+/// | `"linear"` | `retry_delay_ms` times the attempt number (1x, 2x, 3x, ...). |
+/// | `"exponential"` | Doubles at each attempt (base 2, multiplier 1.0). |
+///
+/// `retry_max_delay_ms` caps the delay of each strategy.
+///
+/// # Retry conditions
+///
+/// | Value | The task retries |
+/// |---|---|
+/// | `"never"` | never. |
+/// | `"all"` | on all errors. |
+/// | `"transient"` | only on transient errors. |
+/// | `"pattern1,pattern2"` | only when the error message matches one of the patterns, separated by commas. |
+///
+/// # Trigger rules
+///
+/// The macro reads the rule at compile time.
+///
+/// | Expression | The task runs |
+/// |---|---|
+/// | `always` | when its dependencies are complete. |
+/// | `task_success("task_id")` | only if the named task succeeded. |
+/// | `task_failed("task_id")` | only if the named task failed. |
+/// | `task_skipped("task_id")` | only if the named task was skipped. |
+/// | `context_value("key", operator, value)` | if the comparison of a context value is true. |
+/// | `all(cond1, cond2, ...)` | when all conditions are true. |
+/// | `any(cond1, cond2, ...)` | when one or more conditions are true. |
+/// | `none(cond1, cond2, ...)` | when no condition is true. |
+///
+/// The `context_value` operators: `equals`, `not_equals`, `greater_than`,
+/// `less_than`, `contains`, `not_contains`, `exists`, `not_exists`.
+///
+/// ```rust,ignore
+/// #[task(
+///     dependencies = ["process"],
+///     trigger_rules = any(
+///         task_failed("process"),
+///         context_value("force_cleanup", equals, true)
+///     )
+/// )]
+/// pub async fn cleanup(context: &mut Context<Value>) -> Result<(), TaskError> {
+///     Ok(())
+/// }
+/// ```
+///
+/// # Pool and requests
+///
+/// `pool`, `cpu` and `memory` say where a task runs on a fleet of agents
+/// and how much room it needs.
+///
+/// - The server counts the requests of the running tasks on each agent. It
+///   sends a task to an agent where the request still fits.
+/// - The fleet counts CPU in millicores and memory in bytes, and rounds
+///   both up.
+/// - A memory request is also the limit of the task. A task that asks for
+///   `2Gi` and uses more fails with `task exceeded its memory limit of 2Gi`.
+///   The other tasks on the agent continue.
+/// - A CPU request is not a limit.
+/// - A task with no request counts as the share of one slot of its agent:
+///   the capacity the agent offers to tasks, divided by its maximum
+///   concurrency. That share is also the memory limit of the task.
+/// - At publish, the server refuses a package with a task that names a pool
+///   the tenant does not have, or that asks for more than one agent of its
+///   pool can hold. The error names the task.
+/// - The in-process executor does not read these attributes.
+///
+/// # Inline tasks
+///
+/// On a fleet, a task runs in a worker process. `inline = true` runs it in
+/// the agent process.
+///
+/// - An inline task does not start a process or load the package for each
+///   run. The agent loads a package one time and keeps it.
+/// - An inline task has no memory limit. At the time limit, the agent stops
+///   its wait for the task; a blocking body continues to run.
+/// - If an inline task crashes, the agent stops, with all its tasks.
+/// - The `pool`, `cpu` and `memory` of an inline task still count for
+///   placement.
+/// - The in-process executor does not read the attribute.
+///
+/// # Function signature
+///
+/// - The function has a context parameter of type `&mut Context<Value>`,
+///   named `context`, `_context` or a name that starts with `context`.
+/// - It returns `Result<(), E>`. `Result<()>` with one type argument reads
+///   as `Result<(), TaskError>`.
+/// - It is `async` or synchronous.
+/// - It can have a second parameter named `handle` or `task_handle`, of type
+///   `&mut TaskHandle`. The generated task then returns `true` from
+///   `requires_handle()`, and the executor gives it a `TaskHandle` at run
+///   time. The handle can release the concurrency slot of the task while it
+///   waits (`defer_until`).
+///
+/// # What `execute` does
+///
+/// 1. It runs the task function.
+/// 2. If the function fails, it turns the error into
+///    `TaskError::ExecutionFailed`, with the `Debug` text of the error as
+///    the message, calls `on_failure` and returns the error.
+/// 3. With `invokes`, it runs the graph with a copy of the context. It
+///    writes the output of each terminal node into the context under the
+///    name of that node.
+/// 4. With `post_invocation`, it calls the callback.
+/// 5. It calls `on_success`.
+///
+/// If the runtime has no trigger-less graph with that name, or if the graph
+/// or `post_invocation` fails, the task calls `on_failure` and fails. If a
+/// callback returns an error, the task writes it to standard error; the
+/// result of the task does not change.
+///
+/// # Generated code
+///
+/// - The original function, unchanged, so that a test can call it.
+/// - A `{PascalCase}Task` struct that implements `cloacina_workflow::Task`,
+///   with `new()`, `with_dependencies()`, `create_retry_policy(&self)`,
+///   `trigger_rules(&self)`, and the static `dependency_task_ids()` and
+///   `code_fingerprint()`.
+/// - A `{fn_name}_task()` function that returns a new struct.
+///
+/// # Code fingerprint
+///
+/// `code_fingerprint()` is a 16-character hexadecimal hash, made at compile
+/// time. It hashes each typed parameter (name and type), the return type,
+/// the token stream of the body, and whether the function is `async`. It
+/// does not hash the function name, the attributes, the doc comments, or
+/// the comments and whitespace of the body. Thus it changes when the body
+/// or the signature changes, and not when only an attribute, the name or a
+/// comment changes. Through the `Task` trait, `code_fingerprint()` returns
+/// `Option<String>`.
+///
+/// # Documentation of a task
+///
+/// The doc comment of a task is its documentation. A `what:` or `why:`
+/// marker at the start of a line sends the text that follows to the `what`
+/// or `why` field of the task. The markers are not case-sensitive. With no
+/// marker, the full comment is `what`. The compiler reads these fields when
+/// it builds a package and shows them as `doc_what` and `doc_why` on
+/// `WorkflowTaskNode`. A task with no doc comment adds nothing.
 #[proc_macro_attribute]
 pub fn task(args: TokenStream, input: TokenStream) -> TokenStream {
     tasks::task(args, input)
 }
 
-/// Define a workflow as a module containing `#[task]` functions.
+/// Declare a workflow.
 ///
-/// Applied to a `pub mod` containing `#[task]` functions. Auto-discovers tasks,
-/// validates dependencies, and generates registration code based on delivery mode:
-///
-/// - **Embedded** (default): `inventory::submit!` auto-registration consumed by
-///   `cloacina::Runtime::seed_from_inventory`
-/// - **Packaged** (`features = ["packaged"]`): FFI exports for `.cloacina` packages
-///
-/// # Example
+/// Put `#[workflow]` on a `pub mod` that contains `#[task]` functions or
+/// `constructor!(...)` nodes. The macro finds the tasks, checks the
+/// dependencies and generates the registration code.
 ///
 /// ```rust,ignore
-/// #[workflow(name = "my_pipeline", description = "Process data")]
-/// pub mod my_pipeline {
+/// #[workflow(name = "etl_pipeline", description = "Extract, transform, and load data")]
+/// pub mod etl_pipeline {
 ///     use super::*;
 ///
-///     #[task(id = "fetch", dependencies = [])]
-///     pub async fn fetch(ctx: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
+///     #[task]
+///     pub async fn extract(context: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
 ///
-///     #[task(id = "process", dependencies = ["fetch"])]
-///     pub async fn process(ctx: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
+///     #[task(dependencies = ["extract"])]
+///     pub async fn transform(context: &mut Context<Value>) -> Result<(), TaskError> { Ok(()) }
 /// }
 /// ```
+///
+/// # Attributes
+///
+/// An attribute that is not in this table is a compile error. The error
+/// lists the valid attributes.
+///
+/// | Attribute | Type | Default | Meaning |
+/// |---|---|---|---|
+/// | `name` | string literal | required | The workflow name. Registration and execution use it. |
+/// | `description` | string literal | none | A description of the workflow. |
+/// | `tenant` | string literal | `"public"` | The tenant of the workflow. |
+/// | `author` | string literal | none | The author of the workflow. |
+/// | `triggers` | array of string literals | none | The names of the triggers that this workflow subscribes to. At load, the reconciler binds each named trigger to this workflow. |
+/// | `priority` | integer, 0 to 10 | `5` | The priority of the workflow. 0 is the highest and 10 the lowest. The server dispatches the waiting tasks of a workflow with a higher priority first. Each task gets this priority unless it sets its own. |
+/// | `params` | `params(name: Type [= default], ...)` | none | The typed inputs of an execution. See Declared params below. |
+/// | `secrets` | `secrets(name1, name2, ...)` | none | The required encrypted inputs. Bind each one at execute time with `{"$secret": "secret-name"}`. |
+///
+/// # Declared params
+///
+/// Each param becomes an `InputSlot` with a JSON Schema type, from
+/// `schemars`. The workflow shows the slots in `declared_params`, and the
+/// web UI shows them as a form in the Run-workflow dialog.
+///
+/// - `name: Type` is a required param.
+/// - `name: Type = expr` is optional, with that default.
+///
+/// At run time, the declared params do nothing: the execute API checks
+/// them. Thus a workflow that a trigger or a cron schedule fires usually
+/// gives a default to each param.
+///
+/// ```rust,ignore
+/// #[workflow(
+///     name = "etl_pipeline",
+///     params(
+///         source_id: String,        // required
+///         batch_size: u32 = 500,    // optional, default 500
+///     ),
+///     secrets(warehouse),
+/// )]
+/// mod etl_pipeline { /* ... */ }
+/// ```
+///
+/// # Compile-time rules
+///
+/// - `name` is required.
+/// - The module must contain one or more `#[task]` functions or
+///   `constructor!(...)` nodes.
+/// - A `priority` outside 0 to 10 is a compile error.
+/// - A param name or a secret name given two times is a compile error. A
+///   name that is both a param and a secret is a compile error.
+/// - A dependency on an ID that is not in the workflow is a compile error.
+///   The error suggests similar task names.
+/// - A dependency cycle (A depends on B and B depends on A) is a compile
+///   error.
+/// - A `constructor!(id = ...)` node with the ID of another node is a
+///   compile error.
+///
+/// # Build modes
+///
+/// | Mode | Feature | Generated code |
+/// |---|---|---|
+/// | Embedded | none (the default) | `inventory::submit!` entries for the workflow and each task. At startup, `cloacina::Runtime::seed_from_inventory()` reads them and fills the runtime registry. |
+/// | Packaged | `packaged`, in the package crate. The compiler adds it to the `Cargo.toml` of the package. | The code of a `.cloacina` package. Put the `cloacina_workflow_plugin::package!()` shell at the root of the library crate. At run time, the reconciler loads the workflow. |
 #[proc_macro_attribute]
 pub fn workflow(args: TokenStream, input: TokenStream) -> TokenStream {
     workflow_attr::workflow_attr(args, input)
 }
 
-/// Define a trigger that fires a workflow on a schedule or condition.
+/// Declare a trigger that fires a workflow.
 ///
-/// # Custom poll trigger
+/// A trigger is a poll trigger or a cron trigger.
+///
+/// A poll trigger is an async function. Its body is the poll code. The
+/// trigger calls it at each `poll_interval`, and it returns
+/// `TriggerResult::Fire(context)` or `TriggerResult::Skip`.
 ///
 /// ```rust,ignore
-/// #[trigger(on = "my_workflow", poll_interval = "5s")]
+/// #[trigger(on = "inbox_processor", poll_interval = "5s")]
 /// pub async fn check_inbox() -> Result<TriggerResult, TriggerError> {
-///     // check condition, return Fire(ctx) or Skip
+///     if has_new_messages().await? {
+///         let mut context = Context::new();
+///         context.insert("source", serde_json::json!("inbox")).ok();
+///         Ok(TriggerResult::Fire(Some(context)))
+///     } else {
+///         Ok(TriggerResult::Skip)
+///     }
 /// }
 /// ```
 ///
-/// # Cron trigger (T-0305)
+/// In the daemon and in embedded use, the poll runs in the process that
+/// loaded the package. On a server, the poll runs in a worker process on an
+/// agent of the tenant of the package, and the agent answers fire or skip.
+///
+/// A cron trigger takes its schedule from `cron`. The macro uses the
+/// function name and ignores the body.
 ///
 /// ```rust,ignore
-/// #[trigger(on = "my_workflow", cron = "0 2 * * *", timezone = "UTC")]
+/// #[trigger(on = "daily_report", cron = "0 2 * * *", timezone = "America/New_York")]
+/// pub async fn nightly_report() {}
+///
+/// // Each missed hour, oldest first, four at a time:
+/// #[trigger(on = "build_hourly_table", cron = "0 * * * *", catchup = "run_all", max_active_runs = 4)]
+/// fn hourly_table() {}
 /// ```
+///
+/// # Attributes
+///
+/// An attribute that is not in this table is a compile error. The error
+/// lists the valid keys.
+///
+/// | Attribute | Type | Default | Meaning |
+/// |---|---|---|---|
+/// | `on` | string literal | required | The name of the workflow that the trigger fires. |
+/// | `poll_interval` | string literal | one of `poll_interval` and `cron` is required | The poll interval: `100ms`, `5s`, `2m`, `1h`. |
+/// | `cron` | string literal | one of `poll_interval` and `cron` is required | The cron expression: 5 to 7 fields (minute hour day month weekday, then an optional year and seconds). |
+/// | `timezone` | string literal | `"UTC"` | The IANA timezone of the cron expression, for example `"America/New_York"`. Cron triggers only. A packaged cron trigger registers its schedule in this timezone. |
+/// | `catchup` | string literal | not declared | The catch-up policy of the cron schedule: `"skip"` or `"run_all"`. If not declared, a new schedule gets `skip`, and an existing schedule keeps its policy. |
+/// | `max_active_runs` | integer literal | not declared | The maximum number of active runs of the cron schedule, from 1 to 2147483647. At the limit, the scheduler starts no new run, and the schedule stays due. If not declared, a `run_all` schedule runs one fire time at a time, and a `skip` schedule has no limit. |
+/// | `allow_concurrent` | boolean | `false` | If `true`, two or more firings can run at the same time. |
+/// | `name` | string literal | the function name | The trigger name. Registration and schedule records use it. |
+///
+/// # Compile-time rules
+///
+/// - `on` is required.
+/// - Exactly one of `poll_interval` and `cron`. Both, or neither, is a
+///   compile error.
+/// - A cron expression has 5 to 7 fields. Each field holds only `0-9`, `,`,
+///   `-`, `*` and `/`.
+/// - A poll interval is a whole number with the suffix `ms`, `s`, `m` or
+///   `h`.
+/// - `catchup` other than `"skip"` or `"run_all"` is a compile error.
+/// - `max_active_runs = 0` is a compile error.
+/// - `catchup` or `max_active_runs` with `poll_interval` is a compile error.
+///
+/// No attribute binds a workflow to a reactor. A reactor subscription is a
+/// call at run time:
+/// `runner.subscribe_workflow_to_reactor(reactor, workflow, tenant, predicate)`.
 #[proc_macro_attribute]
 pub fn trigger(args: TokenStream, input: TokenStream) -> TokenStream {
     trigger_attr::trigger_attr(args, input)
 }
 
-/// Define a computation graph as a module containing async node functions.
+/// Declare a computation graph.
 ///
-/// The topology is declared in the macro attribute. Nodes are pure async functions
-/// within the module. The macro compiles the topology into a single async function
-/// with nested match arms for enum routing.
-///
-/// # Example
+/// Put `#[computation_graph]` on a module of async node functions. The
+/// attribute declares the topology. The macro checks the graph and compiles
+/// it into one async function, `{module_name}_compiled`, that runs the nodes
+/// in topological order.
 ///
 /// ```rust,ignore
 /// #[computation_graph(
@@ -129,23 +478,71 @@ pub fn trigger(args: TokenStream, input: TokenStream) -> TokenStream {
 ///         },
 ///     }
 /// )]
-/// mod my_strategy {
-///     async fn decision(alpha: Option<&AlphaData>, beta: Option<&BetaData>) -> DecisionOutcome { ... }
-///     async fn output_handler(signal: &Signal) -> OutputConfirmation { ... }
-///     async fn audit_logger(reason: &NoActionReason) -> AuditRecord { ... }
+/// pub mod my_strategy {
+///     pub async fn decision(alpha: Option<&AlphaData>, beta: Option<&BetaData>) -> DecisionOutcome { todo!() }
+///     pub async fn output_handler(signal: &Signal) -> OutputConfirmation { todo!() }
+///     pub async fn audit_logger(reason: &NoActionReason) -> AuditRecord { todo!() }
 /// }
 /// ```
+///
+/// # Attributes
+///
+/// | Attribute | Type | Default | Meaning |
+/// |---|---|---|---|
+/// | `trigger` | `reactor("name")` | none: the graph is trigger-less | The reactor that fires the graph, by the `name` of its `#[reactor]`. The reactor can be in this crate or in a dependency that the runtime registry loads. The reconciler checks the binding at load time, not the macro. |
+/// | `graph` | `{ edges }` | required | The topology. See Topology below. |
+///
+/// # Topology
+///
+/// | Edge | Meaning |
+/// |---|---|
+/// | `node(a, b) -> next` | `node` reads the cache inputs `a` and `b` and sends its output to `next`. |
+/// | `node -> next` | `node` sends its output to `next`. |
+/// | `node(a) => { Variant -> target, ... }` | `node` returns an enum. Each variant goes to its own target. |
+///
+/// A node can send to many nodes (fan-out), and many nodes can send to one
+/// node (fan-in). The macro finds the terminal nodes from the graph: they
+/// need no line of their own.
+///
+/// # Compile-time rules
+///
+/// - `graph` is required. `trigger` and `graph` are the only fields. A field
+///   given two times is a compile error.
+/// - `trigger` takes only `reactor("name")`, with one string literal.
+/// - The old `react = ...` form is a compile error. Declare a `#[reactor]`
+///   and refer to it with `trigger = reactor("name")`.
+/// - Each node in the topology must be a function of the module.
+/// - Each function of the module must be a node of the topology.
+/// - A routing edge needs one or more variants.
+/// - A node needs `->` or `=>` after it.
+/// - A cycle is a compile error.
+/// - A trigger-less graph cannot have cache inputs.
+/// - The module must have its content inline (`mod name { ... }`).
+///
+/// # Trigger-less graphs
+///
+/// A graph with no `trigger` is trigger-less. A workflow task runs it with
+/// `#[task(invokes = computation_graph("name"))]`. The compiled function
+/// takes `&Context<Value>`, not an `InputCache`, and an entry node gets the
+/// context as its first argument. Each terminal value must implement
+/// `Serialize`.
+///
+/// # Blocking nodes
+///
+/// `#[node(blocking)]` on a node function runs it with
+/// `tokio::task::spawn_blocking`. Use it for CPU-heavy work. If a blocking
+/// node panics, the graph returns `GraphError::NodeExecution`.
 #[proc_macro_attribute]
 pub fn computation_graph(args: TokenStream, input: TokenStream) -> TokenStream {
     computation_graph::computation_graph_attr(args, input)
 }
 
-/// Declare a reactor as a unit struct.
+/// Declare a reactor.
 ///
-/// The reactor bundles accumulators + firing criteria and publishes an
-/// `InputCache` whenever its criteria are met. Graphs declared with
-/// `#[computation_graph(trigger = reactor("risk_signals"), ...)]` bind to it
-/// by its `name`, a string literal. The parser refuses a type path.
+/// Put `#[reactor]` on a unit struct. A reactor reads its accumulator
+/// sources and fires its graphs when its criteria are met. A graph binds to
+/// it by name, with `#[computation_graph(trigger = reactor("name"), ...)]`.
+/// The name is a string literal; the parser refuses a type path.
 ///
 /// ```rust,ignore
 /// #[reactor(
@@ -155,6 +552,58 @@ pub fn computation_graph(args: TokenStream, input: TokenStream) -> TokenStream {
 /// )]
 /// pub struct RiskSignals;
 /// ```
+///
+/// # Attributes
+///
+/// An attribute that is not in this table is a compile error.
+///
+/// | Attribute | Type | Default | Meaning |
+/// |---|---|---|---|
+/// | `name` | string literal | required | The reactor name. The runtime registers the reactor under it, and a graph refers to it. |
+/// | `accumulators` | `[a, b, ...]` | required | The accumulator sources that the reactor reads. |
+/// | `criteria` | `when_any(...)` or `when_all(...)` | required | The firing rule. The list is optional: `when_any` alone means all the accumulators. |
+/// | `from` | string literal | none | The provider of a WASM reactor constructor, `"name[@version]"`. |
+/// | `constructor` | string literal | none | The name of the reactor constructor in the provider. The `evaluate` of the constructor then replaces `criteria` as the firing rule. |
+/// | `config` | `{ key = value, ... }` | none | The config of the reactor constructor, bound by name at load. |
+/// | `grants` | `{ http = [...], tcp = [...], fs = [...], env = [...], secrets = [...] }` | none | The tenant capability grants of the reactor constructor. |
+/// | `runtime` | `"wasm"` or `"native"` | none | The trust-tier pin of the reactor constructor. The load fails if the provider runs on another tier. |
+///
+/// # Criteria
+///
+/// | Mode | The reactor fires when |
+/// |---|---|
+/// | `when_any` | one or more of the listed sources have new data. |
+/// | `when_all` | all the listed sources have new data. |
+///
+/// The mode reads only the accumulators in its list. With
+/// `accumulators = [alpha, beta]` and `criteria = when_all(alpha)`, new data
+/// on `beta` alone updates the cache and does not fire. The graph gets the
+/// last value of each accumulator.
+///
+/// The macro adds the constructor reference only in an embedded build. In a
+/// packaged build, the reactor uses `criteria`.
+///
+/// # Compile-time rules
+///
+/// - `name`, `accumulators` and `criteria` are required. Each field given
+///   two times is a compile error.
+/// - `name`, `from` and `constructor` cannot be empty.
+/// - The `accumulators` list cannot be empty. A name given two times is a
+///   compile error.
+/// - Each name in `criteria` must be in `accumulators`.
+/// - Set both `from` and `constructor`, or neither.
+/// - `config`, `grants` and `runtime` are valid only with `constructor`.
+/// - A grant kind other than `http`, `tcp`, `fs`, `env` and `secrets` is a
+///   compile error. A `runtime` other than `"wasm"` and `"native"` is a
+///   compile error.
+/// - The struct must be a unit struct with no generic parameters.
+///
+/// # Generated code
+///
+/// The macro keeps the struct, adds an `impl Reactor` with the constants
+/// `NAME`, `ACCUMULATORS` and `REACTION_MODE`, and submits a `ReactorEntry`
+/// to `inventory`, so that the runtime registry finds the reactor at
+/// startup.
 #[proc_macro_attribute]
 pub fn reactor(args: TokenStream, input: TokenStream) -> TokenStream {
     reactor_attr::reactor_attr(args, input)
@@ -231,14 +680,30 @@ pub fn constructor_provider(input: TokenStream) -> TokenStream {
     constructor_provider::constructor_provider(input)
 }
 
-/// Define a passthrough accumulator (socket-only, no event loop).
+/// Declare a passthrough accumulator: a graph source with no event loop.
 ///
 /// ```rust,ignore
 /// #[passthrough_accumulator]
 /// fn beta(event: PricingUpdate) -> BetaData {
 ///     BetaData { estimate: event.mid_price }
 /// }
+/// // Generates BetaAccumulator, which implements Accumulator.
 /// ```
+///
+/// The macro has no attributes, and it ignores any that it is given. The
+/// function takes one event and returns
+/// the boundary for the reactor. The generated `process()` reads each event
+/// as JSON into the parameter type, and drops an event that does not parse.
+///
+/// Each accumulator macro emits an `AccumulatorEntry` in each build mode,
+/// under the name of the function. The generated struct,
+/// `{PascalCase}Accumulator`, exists only in an embedded build. In a
+/// packaged build, the host gives the accumulator runtime.
+///
+/// # Compile-time rules
+///
+/// - The function has one or more parameters, and no `self`.
+/// - The function has a return type.
 #[proc_macro_attribute]
 pub fn passthrough_accumulator(args: TokenStream, input: TokenStream) -> TokenStream {
     match computation_graph::accumulator_macros::passthrough_accumulator_impl(
@@ -250,14 +715,35 @@ pub fn passthrough_accumulator(args: TokenStream, input: TokenStream) -> TokenSt
     }
 }
 
-/// Define a stream-backed accumulator.
+/// Declare a stream accumulator: a graph source that reads a stream, for
+/// example a Kafka topic.
 ///
 /// ```rust,ignore
 /// #[stream_accumulator(type = "kafka", topic = "market.orderbook")]
 /// fn alpha(event: OrderBookUpdate) -> AlphaData {
 ///     AlphaData { top_high: event.best_ask, top_low: event.best_bid }
 /// }
+/// // Generates AlphaAccumulator with the stream backend config.
 /// ```
+///
+/// # Attributes
+///
+/// An attribute that is not in this table is a compile error.
+///
+/// | Attribute | Type | Default | Meaning |
+/// |---|---|---|---|
+/// | `type` | string literal | required | The backend type, for example `"kafka"`. |
+/// | `topic` | string literal | required | The stream topic. |
+/// | `group` | string literal | `"{fn_name}_group"` | The consumer group. |
+/// | `state` | type | none | A state type, with `Serialize` and `Deserialize`. The function then takes `(event, &mut State)`, and `new(initial_state)` makes the struct. The state is saved to the checkpoint of the accumulator after each event and loaded at start. |
+///
+/// The generated `process()` reads each event as JSON, and drops an event
+/// that does not parse.
+///
+/// # Compile-time rules
+///
+/// - `type` and `topic` are required.
+/// - The function has one or more parameters, and a return type.
 #[proc_macro_attribute]
 pub fn stream_accumulator(args: TokenStream, input: TokenStream) -> TokenStream {
     match computation_graph::accumulator_macros::stream_accumulator_impl(args.into(), input.into())
@@ -267,7 +753,8 @@ pub fn stream_accumulator(args: TokenStream, input: TokenStream) -> TokenStream 
     }
 }
 
-/// Define a batch accumulator (buffers events, flushes on timer or size threshold).
+/// Declare a batch accumulator: a graph source that keeps events in a
+/// buffer and processes the buffer as one batch at each flush.
 ///
 /// ```rust,ignore
 /// #[batch_accumulator(flush_interval = "1s", max_buffer_size = 100)]
@@ -275,7 +762,28 @@ pub fn stream_accumulator(args: TokenStream, input: TokenStream) -> TokenStream 
 ///     if events.is_empty() { return None; }
 ///     Some(AggregatedFills { total: events.len(), volume: events.iter().map(|e| e.qty).sum() })
 /// }
+/// // Generates AggregateFillsAccumulator, which implements BatchAccumulator.
 /// ```
+///
+/// # Attributes
+///
+/// An attribute that is not in this table is a compile error.
+///
+/// | Attribute | Type | Default | Meaning |
+/// |---|---|---|---|
+/// | `flush_interval` | string literal | required | The time between flushes: a whole number with the suffix `ms`, `s` or `m`. |
+/// | `max_buffer_size` | integer | none | The number of events that starts a flush. |
+///
+/// A flush also starts on a signal from the reactor after each graph run,
+/// and at shutdown. The generated `process_batch` reads each event as JSON
+/// and drops an event that does not parse. The generated struct has a
+/// `config()` function that returns the `BatchAccumulatorConfig`.
+///
+/// # Compile-time rules
+///
+/// - `flush_interval` is required, with the suffix `ms`, `s` or `m`.
+/// - The parameter is `Vec<T>`.
+/// - The function returns `Option<T>`.
 #[proc_macro_attribute]
 pub fn batch_accumulator(args: TokenStream, input: TokenStream) -> TokenStream {
     match computation_graph::accumulator_macros::batch_accumulator_impl(args.into(), input.into()) {
@@ -284,7 +792,8 @@ pub fn batch_accumulator(args: TokenStream, input: TokenStream) -> TokenStream {
     }
 }
 
-/// Define a polling accumulator (timer-based, queries pull-based sources).
+/// Declare a polling accumulator: a graph source that a timer polls, for a
+/// pull source such as a database or an API.
 ///
 /// ```rust,ignore
 /// #[polling_accumulator(interval = "5s")]
@@ -292,7 +801,24 @@ pub fn batch_accumulator(args: TokenStream, input: TokenStream) -> TokenStream {
 ///     let data = fetch_config().await;
 ///     if data.changed() { Some(data) } else { None }
 /// }
+/// // Generates ConfigSourceAccumulator, which implements PollingAccumulator.
 /// ```
+///
+/// # Attributes
+///
+/// An attribute that is not in this table is a compile error.
+///
+/// | Attribute | Type | Default | Meaning |
+/// |---|---|---|---|
+/// | `interval` | string literal | required | The time between polls: a whole number with the suffix `ms`, `s` or `m`. |
+///
+/// At each poll, `Some(value)` sends a boundary to the reactor, and `None`
+/// sends nothing.
+///
+/// # Compile-time rules
+///
+/// - `interval` is required, with the suffix `ms`, `s` or `m`.
+/// - The function is `async`, takes no parameters and returns `Option<T>`.
 #[proc_macro_attribute]
 pub fn polling_accumulator(args: TokenStream, input: TokenStream) -> TokenStream {
     match computation_graph::accumulator_macros::polling_accumulator_impl(args.into(), input.into())
@@ -302,17 +828,42 @@ pub fn polling_accumulator(args: TokenStream, input: TokenStream) -> TokenStream
     }
 }
 
-/// Define a state accumulator (bounded history buffer with DAL persistence).
+/// Declare a state accumulator: a graph source that keeps a list of past
+/// values.
+///
+/// The accumulator saves the list through the data access layer at each
+/// write, and loads it at startup. It sends the full list to the reactor as
+/// its boundary.
 ///
 /// The function needs a body. The macro reads its name, `capacity`, and
 /// the `T` of the return type `VecDeque<T>`.
 ///
 /// ```rust,ignore
 /// #[state_accumulator(capacity = 10)]
-/// fn previous_outputs() -> VecDeque<DecisionOutput> {
+/// pub fn previous_outputs() -> VecDeque<DecisionOutput> {
 ///     VecDeque::new()
 /// }
+/// // Generates PreviousOutputsStateAccumulator with create() and name().
 /// ```
+///
+/// # Attributes
+///
+/// An attribute that is not in this table is a compile error.
+///
+/// | Attribute | Type | Default | Meaning |
+/// |---|---|---|---|
+/// | `capacity` | integer, can be negative | required | The size of the list. See the table below. |
+///
+/// | `capacity` | Behavior |
+/// |---|---|
+/// | above 0 | Bounded. At the limit, the accumulator removes the oldest value. |
+/// | below 0, for example `-1` | Unbounded. |
+/// | `0` | Write-only. The accumulator sends no history to the reactor. |
+///
+/// # Compile-time rules
+///
+/// - `capacity` is required.
+/// - The function has a body and returns `VecDeque<T>`.
 #[proc_macro_attribute]
 pub fn state_accumulator(args: TokenStream, input: TokenStream) -> TokenStream {
     match computation_graph::accumulator_macros::state_accumulator_impl(args.into(), input.into()) {

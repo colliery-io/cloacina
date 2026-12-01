@@ -6,8 +6,8 @@ sidebar:
 ---
 
 Cloacina has three observability surfaces: Prometheus metrics, structured
-logs and OpenTelemetry traces. This page explains the choices behind them.
-Each metric is in the [Metrics Catalog](../../../reference/metrics-catalog/).
+logs and OpenTelemetry traces. This page explains the choices behind them;
+each metric is in the [Metrics Catalog](../../../reference/metrics-catalog/).
 
 ## The `cloacina_` prefix
 
@@ -21,9 +21,8 @@ breaking change, a renamed one is.
 
 Every label value comes from a set the code bounds, not from free input:
 
-- **No task ids, execution ids or other free strings.** Each would add a
-  series per value, and the series count in Prometheus would grow without
-  end.
+- **No task ids, execution ids or other free strings**: each would add a
+  series per value without end.
 - **Labels are enums** (`status`, `kind`, `outcome`, `reason`) or names an
   operator controls the number of (`graph`, `pool`).
 - **Two names that tenants choose are allowed, with a cap.** `tenant` (one
@@ -43,18 +42,15 @@ A gauge kept with an `inc` and a `dec` around each piece of work drifts on
 every path that skips the `dec`: a panic, a crash, a lost claim, an error in
 cleanup. The drift is silent, and a restart hides it.
 
-So `cloacina_active_workflows` and `cloacina_active_tasks` (label `tenant`)
-are set on each scheduler pass from a count in the database
-(`crates/cloacina/src/execution_planner/scheduler_loop.rs`). The value is
-the database state, at most one pass old (100 ms by default). A crash or a
-lost claim cannot make it drift: the next pass sets it right. The cost is
-one count query per pass, on tables the scheduler reads anyway. The
-compiler's `cloacina_compiler_queue_depth{state}` is set the same way.
+So `cloacina_active_workflows`, `cloacina_active_tasks` and the compiler's
+`cloacina_compiler_queue_depth` are set on each pass from a count in the
+database (`crates/cloacina/src/execution_planner/scheduler_loop.rs`). The
+value is at most one pass old, and the next pass corrects any error. The
+cost is one count query per pass, on tables the scheduler reads anyway.
 
-A gauge of something that exists only in memory is counted with `inc` and
-`dec`: `cloacina_ws_connections_active` counts open WebSocket connections,
-with a guard that decrements on drop, so a panic in the handler still
-decrements it.
+A gauge of something that exists only in memory, such as
+`cloacina_ws_connections_active`, uses a guard that decrements on drop, so
+a panic in the handler still decrements it.
 
 ## The `degraded` state of a reactor
 
@@ -64,15 +60,8 @@ component's current state and `0` on the others. A reactor goes to
 (`PERSIST_FAILURE_DEGRADE_THRESHOLD` in
 `crates/cloacina/src/computation_graph/reactor.rs`) and back to `healthy`
 on the next write that succeeds. One failure is a passing database blip and
-should not page anyone; five in a row is a real fault.
-
-```promql
-cloacina_component_health{component="reactor",state="degraded"} == 1
-```
-
-The alert fires on the gauge's value, so it needs no rate window.
-`cloacina_reactor_persist_failures_total{graph, reactor, kind}` shows which
-write fails.
+should not page anyone; five in a row is a real fault. An alert on the
+gauge's value needs no rate window.
 
 ## Durations are summaries
 
@@ -86,18 +75,14 @@ added up across replicas: read its quantiles per replica.
 - **Metrics** answer how many, how fast, and whether it is healthy, over
   long windows and at low cost. `/metrics` is always on. Who can read it is
   in the [Security Model](../security-model/#metrics-and-health-posture).
-- **Logs** answer what happened to one request, task or firing. Each line
-  carries the request id, and a line written while a task runs carries the
-  tenant, workflow, execution, task and attempt. Logs are JSON when asked
-  for, rotated daily, and kept for `--log-retention-days` (default 14).
-  Task output is not stored: a task's prints go to the log of the process
-  that ran it. See [Find a Task's Logs](../../../how-to/service/find-a-tasks-logs/).
-  The scheduler checks each active run about ten times a second. A problem
-  of one run that it finds on each check is logged when it starts or
+- **Logs** answer what happened to one request, task or firing. A line
+  written while a task runs carries the tenant, workflow, execution, task and
+  attempt. See [Find a Task's Logs](../../../how-to/service/find-a-tasks-logs/).
+  The scheduler checks each active run about ten times a second. It logs a
+  problem of one run that it finds on each check when the problem starts or
   changes, then at most once a minute with the count of checks since: a
-  run whose task readiness update fails (`ERROR`), and
-  a run with a task whose dependency task has no row in the run (`WARN`
-  "Dependency task … not found").
+  failed update of task readiness (`ERROR`), and a task whose dependency task
+  has no row in the run (`WARN` "Dependency task … not found").
 - **Traces** answer where the time went across components. The OpenTelemetry
   layer is on only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
 
@@ -106,16 +91,11 @@ of the request or task, and to traces when the slow part is not clear.
 
 ## What Cloacina does not ship
 
-- **Alert rules.** The thresholds depend on your service levels: a graph
-  firing at 100 ms at p99 is fine for batch work and too slow for others.
-  The metrics are the same everywhere; the alerts cannot be.
-- **A gauge of pending executions.** For the backlog of tasks, alert on
-  `cloacina_oldest_waiting_task_age_seconds` (tasks that are ready and wait
-  for a slot) and on `cloacina_schedule_lag_seconds` (how late the most
-  overdue cron schedule is).
+Alert rules. The thresholds depend on your service levels: a graph firing at
+100 ms at p99 is fine for batch work and too slow for others. The metrics
+are the same everywhere; the alerts cannot be. The catalog gives example
+alerts.
 
 ## See also
 
-- [Metrics Catalog](../../../reference/metrics-catalog/)
-- [Performance Tuning](../../../how-to/service/performance-tuning/)
-- [Observe Execution State](../../../how-to/embed/observe-execution-state/)
+- [Performance Tuning](../../../how-to/embed/running-embedded-in-production/)

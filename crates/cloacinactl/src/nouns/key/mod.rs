@@ -50,24 +50,22 @@ enum KeyVerb {
         name: String,
         #[arg(long, value_enum, default_value_t = Role::Read)]
         role: Role,
-        /// Make a platform admin key: no tenant, role `admin` and the
-        /// platform admin flag. Needs a platform admin key (CLOACINA-T-1065).
+        /// Make a platform admin key: no tenant, role `admin` and the platform
+        /// admin flag. Needs a platform admin key.
         #[arg(long, conflicts_with = "role")]
         platform_admin: bool,
         /// When the key expires: an RFC 3339 timestamp in the future, for
         /// example `2027-01-31T00:00:00Z`. Not set: the key does not expire.
         #[arg(long)]
         expires_at: Option<String>,
-        /// The highest priority the key may set, 0 (the highest) to 10
-        /// (CLOACINA-T-1123). Not set: the default of its role. Not on a
-        /// `read` or `agent` key.
+        /// The highest priority the key may set, 0 (the highest) to 10. Not
+        /// set: the default of its role. Not on a `read` or `agent` key.
         #[arg(long, value_parser = clap::value_parser!(u8).range(0..=10))]
         max_priority: Option<u8>,
     },
-    /// Set the highest priority a key of the tenant may set
-    /// (`PATCH /v1/tenants/{tenant}/keys/{id}`, CLOACINA-T-1123). Applies to
-    /// the key's next request and to the next run of each package and
-    /// schedule it set a priority for.
+    /// Set the highest priority a key of the tenant may set (`PATCH
+    /// /v1/tenants/{tenant}/keys/{id}`). Applies to the key's next request and
+    /// to the next run of each package and schedule it set a priority for.
     SetPriority {
         id: String,
         /// 0 (the highest) to 10.

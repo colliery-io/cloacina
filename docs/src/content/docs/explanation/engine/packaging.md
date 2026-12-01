@@ -6,11 +6,10 @@ sidebar:
   label: "Packages and FFI"
 ---
 
-Embedded code is linked into the application at compile time: a task or a graph
-is a function in the same binary. Packaged code is built separately into a
-shared library (`.so`, `.dylib`, `.dll`) and loaded at run time. This page
-explains how the host calls that library and the rules that follow from the
-split. For the archive itself, see [Package format](../package-format/).
+Embedded code is linked into the application at compile time. Packaged code is
+built separately into a shared library (`.so`, `.dylib`, `.dll`) and loaded
+at run time. This page explains how the host calls that library and the rules
+that follow. For the archive, see [Package format](../package-format/).
 
 ## Why a package does not link the engine
 
@@ -24,83 +23,48 @@ executor or scheduler, and builds fast. Embedded code gets the same types throug
 ## The interface: fidius
 
 Cloacina uses [fidius](https://crates.io/crates/fidius) to turn a Rust trait into
-a stable C ABI. fidius serializes the arguments and results of each call, catches
-a panic in the plugin and returns it as an error, sizes the buffers, and checks
-the ABI before any call. There are no hand-written `extern "C"` functions and no
-raw pointers in the types.
+a stable C ABI. fidius serializes each call, returns a panic in the plugin as an
+error, sizes the buffers and checks the ABI, so there are no hand-written
+`extern "C"` functions and no raw pointers in the types.
 
 The trait is `CloacinaPlugin` in `cloacina-workflow-plugin`, declared with
-`#[fidius::plugin_interface(version = 8, buffer = PluginAllocated)]`. It has
-eleven methods, called by index:
-
-| Index | Method | Gives |
-|---|---|---|
-| 0 | `get_task_metadata` | The tasks and their dependencies |
-| 1 | `execute_task` | Runs one task on a context |
-| 2 | `get_graph_metadata` | The graph: name, criteria, input strategy, accumulators |
-| 3 | `execute_graph` | Runs the graph on a cache |
-| 4 | `get_reactor_metadata` | The reactors of the package |
-| 5 | `get_trigger_metadata` | The triggers of the package |
-| 6 | `invoke_trigger_poll` | Polls one trigger |
-| 7 | `get_triggerless_graph_metadata` | The trigger-less graphs |
-| 8 | `invoke_triggerless_graph` | Runs one trigger-less graph |
-| 9 | `get_input_interface` | The declared workflow params |
-| 10 | `get_constructor_metadata` | The constructor nodes of the package |
-
-Methods 4 to 8 are optional since version 2, method 9 since version 3, and
-method 10 since version 4. A plugin that does not have an optional method answers
-`NotImplemented`, which the host reads as "this package declares none". The
-[FFI vtable reference](../../../reference/ffi-vtable/) gives the wire types.
+`#[fidius::plugin_interface(version = 8, buffer = PluginAllocated)]`. Its
+eleven methods are called by index; the
+[FFI vtable reference](../../../reference/ffi-vtable/) lists them, the version
+since which each is optional, and the wire types. A plugin that lacks an
+optional method answers `NotImplemented`, which the host reads as "this
+package declares none".
 
 The version changes when a type that crosses the boundary changes its layout.
 The wire format is bincode, which is positional: a field added in the middle
 would make an old plugin's bytes decode wrong. A version mismatch fails at load,
-so a stale artifact is refused and never misread. The version moved to 8 when
-`TriggerPackageMetadata` gained `timezone`; before that, `TaskExecutionRequest`
-gained `resolved_secrets` and `task_execution_id`, and `TaskMetadataEntry`
-gained `requires_handle`.
+so a stale artifact is refused and never misread.
 
 The plugin can also call the host, through two host interfaces:
 
 - `CloacinaHost` (`release_slot`, `reclaim_slot`, `set_sub_status`) lets a
   packaged task [defer](../task-deferral/). Each call names the task execution
-  by id, because the callback arrives on a blocking-pool thread where the
-  executor's task-local state is not visible.
+  by id, because the callback arrives on a thread where the executor's
+  task-local state is not visible.
 - `CloacinaLog` sends the plugin's log lines to the host's log.
 
 A plugin that uses neither imports nothing.
 
-## How a plugin is built
+`cloacina::package!();`, once at the crate root, writes the whole FFI side: it
+walks the crate's own inventory and emits an `impl CloacinaPlugin` plus the
+fidius registry that exports `fidius_get_registry`, the one symbol the host
+looks for. See the [`package!()` reference](../../../reference/package-shell-macro/).
 
-`cloacina::package!();`, once at the crate root, writes the whole FFI side. It
-walks the crate's own inventory (every `#[task]`, `#[trigger]`, `#[reactor]`,
-accumulator and `#[computation_graph]` declaration) and emits an
-`impl CloacinaPlugin` with all eleven methods, plus the fidius registry that
-exports the one symbol the host looks for, `fidius_get_registry`. The author
-writes none of this. See the [`package!()` reference](../../../reference/package-shell-macro/).
-
-## Loading and the checks
-
-The host loads a library with `fidius_host::loader::load_library`. Before it
-returns, fidius checks:
-
-1. **The magic bytes**: the library was built with fidius.
-2. **The ABI version** of fidius itself.
-3. **The interface hash**, derived from the `CloacinaPlugin` definition. A
-   plugin built against another version of `cloacina-workflow-plugin` fails
-   here.
-4. **The wire format**: both sides use the same encoding.
-
-Both the host and the plugin depend on exactly the one interface crate, which is
-what makes the hash check meaningful.
+The host loads a library with `fidius_host::loader::load_library`, which checks
+the magic bytes, the fidius ABI version, the wire format, and the interface
+hash derived from the `CloacinaPlugin` definition. A plugin built against
+another version of `cloacina-workflow-plugin` fails the hash check; both sides
+depend on exactly that one crate, which is what makes the check meaningful.
 
 ## A library is loaded once and never closed
 
-The host loads a library once, when the package is registered, and keeps it.
-Each call goes through the same handle; the library is not opened for each
-call.
-
-The package loader does not close (`dlclose`) a library it has opened. The
+The host loads a library once, when the package is registered, and every call
+goes through that handle. The package loader never closes (`dlclose`) a library it has opened. The
 `inventory` crate keeps a global linked list that each library adds to from a
 constructor function at load. Closing a library unmaps its list nodes while the
 list still points at them; the next library to load walks the broken list and
@@ -117,15 +81,12 @@ file is written to a temporary directory that lives as long as the handle.
 
 For a package with a graph, the reconciler:
 
-1. Calls method 2 to get the graph metadata (`GraphPackageMetadata`: the graph
-   name, the reaction mode, the input strategy, the accumulators, the reactor it
-   binds to, and the topology as JSON).
-2. Merges the accumulator settings of `package.toml` into the defaults from the
-   metadata.
-3. Loads the library, builds one accumulator factory per accumulator, and
-   wraps the plugin in a `CompiledGraphFn` closure that calls method 3.
-4. Hands the declaration to the graph scheduler, which spawns the accumulators
-   and binds the graph to its reactor.
+1. Calls method 2 for the graph metadata (name, reaction mode, input strategy,
+   accumulators, reactor, topology).
+2. Merges the accumulator settings of `package.toml` into those defaults.
+3. Builds one accumulator factory per accumulator, and wraps the plugin in a
+   `CompiledGraphFn` closure that calls method 3.
+4. Hands the declaration to the graph scheduler.
 
 The cache crosses the boundary as `GraphExecutionRequest { cache:
 HashMap<String, String> }`: inside the bincode call, each boundary value is a
@@ -134,18 +95,11 @@ layouts between two binaries built apart.
 
 ### Accumulator settings in the manifest
 
-The manifest can override the type and settings of each accumulator that the
-code declares. The same compiled graph can then use a passthrough accumulator in
-development (events pushed by hand) and a stream accumulator in production:
-
-```toml
-[[metadata.accumulators]]
-name = "orderbook"
-accumulator_type = "stream"
-[metadata.accumulators.config]
-topic = "prod.market.orderbook"
-group = "market-maker-prod"
-```
+The `[[metadata.accumulators]]` entries of the manifest (`name`,
+`accumulator_type`, `config`) can override the type and settings of each
+accumulator that the code declares. The same compiled graph can then use a
+passthrough accumulator in development (events pushed by hand) and a stream
+accumulator in production.
 
 `accumulator_type` is one of `passthrough`, `stream`, `state`, `batch` and
 `polling`. Another value refuses the package at load: the version gets build
@@ -179,8 +133,4 @@ scheduler treats both alike. A Python firing runs in the interpreter in
 
 ## See also
 
-- [Package format](../package-format/): the archive and `package.toml`.
-- [Inventory and runtime seeding](../inventory-and-runtime-seeding/): why the
-  host needs the FFI methods at all.
-- [FFI vtable reference](../../../reference/ffi-vtable/).
-- [`package!()` reference](../../../reference/package-shell-macro/).
+- [Package format](../package-format/) · [Macros and runtime seeding](../inventory-and-runtime-seeding/) · [`package!()` reference](../../../reference/package-shell-macro/)

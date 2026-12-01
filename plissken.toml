@@ -16,6 +16,9 @@ crates = [
     "crates/cloacina-computation-graph",
     "crates/cloacina-workflow",
     "crates/cloacina-python",
+    "crates/cloacina-testing",
+    "crates/cloacina-workflow-plugin",
+    "crates/cloacina-macros",
 ]
 
 # Python (cloaca) API pages are generated from the PyO3 binding source.

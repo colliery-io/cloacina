@@ -14,11 +14,14 @@ also cover the metrics, the client SDKs, the glossary and troubleshooting.
 configuration value. To learn a concept, read the explanation pages.
 
 **Prerequisites:** none. For the concepts behind a symbol, start from
-**[Start Here](../start/)** or **[Engine & Primitives](../engine/)**.
+**[Start Here](../)** or **[Engine & Primitives](../explanation/engine/)**.
 
 - [CLI Reference](cli/)
 - [HTTP API Reference](http-api/)
 - [Server Flags](server-flags/)
+- [cloacinactl Flags](cloacinactl-flags/)
+- [Agent Flags](agent-flags/)
+- [Compiler Flags](compiler-flags/)
 - [Configuration Reference](configuration/)
 - [Macro Reference](macros/)
 - [Error Reference](errors/)

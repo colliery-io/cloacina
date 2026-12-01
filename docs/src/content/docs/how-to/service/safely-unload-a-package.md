@@ -38,7 +38,7 @@ The reconciler unloads a package in this order (see the
 2. It removes the trigger-less computation graphs.
 3. It unbinds each reactor-bound computation graph from its reactor.
 4. It stops the reactors that the package owns (in the scheduler and in the
-   `Runtime`; see [Reactor Lifecycle](../../../explanation/engine/reactor-lifecycle/)).
+   `Runtime`; see [Reactor Lifecycle](../../../explanation/service/reconciler-pipeline/)).
 5. It removes the custom poll triggers and the cron schedules.
 6. It removes the tasks and closes the package library.
 
@@ -254,6 +254,6 @@ After each unload, make sure that the teardown is complete:
 ## Related
 
 - [Reconciler Pipeline](../../../explanation/service/reconciler-pipeline/): the full order and the reasons for it.
-- [Reactor Lifecycle](../../../explanation/engine/reactor-lifecycle/): the two layers of reactor teardown.
+- [Reactor Lifecycle](../../../explanation/service/reconciler-pipeline/): the two layers of reactor teardown.
 - [Configure a Multi-Tenant Deployment](../configure-multi-tenant-deployment/): unloads in a multi-tenant deployment.
 - [HTTP API Reference](../../../reference/http-api/): the package delete endpoint.

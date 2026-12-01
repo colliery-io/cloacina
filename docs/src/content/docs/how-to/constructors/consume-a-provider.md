@@ -5,13 +5,7 @@ sidebar:
   order: 20
 ---
 
-This guide is about the **consumer** side. It shows how a packaged workflow uses
-a provider member, so that the member ships, loads and runs with no staging by
-an operator. To write the provider itself, see
-[Author a Constructor Provider](../author-a-provider/).
-
-In short: **declare the provider as a dependency and use a member by name. The
-compiler then puts each provider that the package needs in the package.**
+This guide shows how a packaged workflow uses a provider member. Declare the provider as a dependency and use a member by name. The compiler then puts each provider that the package needs in the package, with no staging by an operator. To write the provider itself, see [Author a Constructor Provider](../author-a-provider/).
 
 ## Rust: a Cargo dependency and `constructor!`
 
@@ -38,30 +32,14 @@ pub mod constructor_demo {
         grants = { fs = ["ro:/etc"] },
     );
 
-    #[task(id = "summarize", dependencies = ["reader"])]
-    pub async fn summarize(context: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
-        let contents = context.get("contents").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        context.insert("bytes", serde_json::json!(contents.len()))?;
-        Ok(())
-    }
+    // A #[task(dependencies = ["reader"])] reads "contents" from the context.
 }
 ```
 
-`constructor!` accepts these fields: `id`, `from`, `constructor`, `config`,
-`dependencies`, `grants` and `runtime`. `id`, `from` and `constructor` are
-required.
+`constructor!` requires `id`, `from` and `constructor`, and accepts `config`,
+`dependencies`, `grants` and `runtime`.
 
-When the compiler builds the package, it does these steps:
-
-1. It finds each `constructor!` and each `#[reactor(... from = ...)]` in the
-   source.
-2. It finds each named provider in the **resolved Cargo graph** of the crate.
-3. It builds the provider to a `wasm32-wasip2` component.
-4. It puts the packed provider in the workflow package.
-
-If a provider is **not** a dependency, the build fails. The build also fails if
-the graph does not have the pinned version. The error does not wait until the
-load.
+The compiler finds each `constructor!` and each `#[reactor(... from = ...)]` in the source. It finds each named provider in the **resolved Cargo graph** of the crate. It builds the provider to a `wasm32-wasip2` component and puts it in the workflow package. If a provider is **not** a dependency, or the graph does not have the pinned version, the build fails.
 
 ## Python: `[metadata.providers]` and `cloaca.constructor`
 
@@ -77,32 +55,22 @@ cloacina-provider-fs = "0.1.1"
 # cloacina-provider-fs = { git = "https://github.com/...", tag = "v0.1.1" }
 ```
 
-In the workflow module, add a member as you add a task:
+In the workflow module, add a member as you add a task. A task can then depend on `"reader"`:
 
 ```python
-import cloaca
-
 cloaca.constructor(
     id="reader",
     from_="cloacina-provider-fs@0.1.1",
     constructor="read_file",
     config={"path": "/etc/hostname"},
     grants={"fs": ["ro:/etc"]},
-    runtime="wasm",  # Optional trust-tier pin. See Capability Grants.
+    runtime="wasm",  # Optional trust-tier pin.
 )
-
-@cloaca.task(dependencies=["reader"])
-def summarize(context):
-    contents = context.get("contents") or ""
-    context.set("bytes", len(contents))
-    return context
 ```
 
 `cloaca.constructor` takes `id`, `from_`, `constructor`, and the optional
-`config`, `grants`, `dependencies` and `runtime`.
-
-The compiler makes a temporary Cargo project from the declared specs. It builds
-each provider and puts it in the package. The result is the same as for Rust.
+`config`, `grants`, `dependencies` and `runtime`. The compiler makes a temporary
+Cargo project from the declared specs, and builds each provider into the package.
 If a `cloaca.constructor` names a provider that is not in
 `[metadata.providers]`, the import of the module fails at load. The loader does
 not look for the provider in the providers of another package.
@@ -125,12 +93,10 @@ segment prefix.
 
 ## What happens at load and at run time
 
-- The reconciler of the server unpacks the providers of the package. It
-  resolves each declared node **before** it builds the workflow. If a package
-  declares constructor nodes but carries no providers, the load fails.
-- The agents do the same. Each agent gets the providers from the server,
-  addressed by content, with the artifact. It resolves the nodes in its own load
-  path. Thus a constructor workflow needs no change to run on the agent fleet.
+- The reconciler of the server and each agent unpack the providers of the
+  package. They resolve each declared node **before** they build the workflow.
+  If a package declares constructor nodes but carries no providers, the load
+  fails. An agent gets the providers from the server, addressed by content.
 - The node runs in a WebAssembly System Interface (WASI) sandbox. The `grants`
   of the workflow set what the sandbox can reach. With no grant, the sandbox
   reaches nothing. See
@@ -143,36 +109,14 @@ segment prefix.
   `cloaca.constructor(...)` or `#[reactor(...)]` pins the tier. If the resolved
   provider has a different tier, the load fails, and the error names both
   tiers.
-- A minor release can change the plugin interface. After such a release, a
-  Rust package that you built for the old interface does not run on the new
-  agents. To fix this, change the `cloacina` pin to the new minor version and
-  publish the package again. `cloacinactl package list --needs-new-build` names
-  the packages that need this. See the next section.
-
 ## After a release that changes the plugin interface
 
-A Rust package is a library that you build against one version of the
-Cloacina plugin interface. A minor release can change that version. If it
-does, its changelog says so under "Upgrade notes". After the upgrade, these
-things occur:
+A Rust package is a library that you build against one version of the Cloacina plugin interface. A minor release can change that version; its changelog then says so under "Upgrade notes". After the upgrade, the compiler builds each Rust package with the old interface again one time. It uses the kept source and the crates that the pins resolve to. The package stays in service during the build.
 
-1. The compiler checks each Rust package in service. If a package has the old
-   interface, the compiler builds it again one time, from its kept source. It
-   uses the crates that the pins of the package resolve to. The package stays
-   in service during the build.
-2. If the new build has the new interface, the package runs. You do not need
-   to publish it again. This occurs when the pin allows the new minor version.
-3. If the new build has the old interface again, the compiler marks the package
-   as one that needs a new publish. This occurs, for example, with
-   `cloacina = "0.12"` in `Cargo.toml`, or a `Cargo.lock` that holds the old
-   crates. The mark names the interface of the build, the interface that the
-   release loads, and the step to do. The compiler does not build the package
-   again.
-4. A marked package stays in service. During a rolling upgrade, the agents of
-   the old release still run it. When all live agents of its tenant and pool
-   load another interface, its tasks fail at once. The failure gives the
-   reason and the step, and the task does not retry. If the pool has no live
-   agent, a task waits, as all tasks do.
+- If the new build has the new interface, the package runs. You do not need to publish it again.
+- If the new build has the old interface again, the compiler marks the package as one that needs a new publish. Causes are `cloacina = "0.12"` in `Cargo.toml`, or an old `Cargo.lock`. The mark names both interfaces and the step to do.
+
+A marked package stays in service. During a rolling upgrade, the agents of the old release still run it. When all live agents of its tenant and pool load another interface, its tasks fail at once, with no retry. The failure gives the reason and the step. If the pool has no live agent, a task waits.
 
 To fix each marked package, do these steps:
 
@@ -180,16 +124,7 @@ To fix each marked package, do these steps:
 2. Update `Cargo.lock`.
 3. Publish the package again.
 
-You can see the marks here:
-
-- `cloacinactl package list --needs-new-build`: the packages of the tenant.
-- `cloacinactl package list --needs-new-build --all-tenants`: the packages of
-  all tenants. This needs a platform admin API key. It reads
-  `GET /v1/packages/needs-new-build`.
-- The package list and the package detail of the API: the fields
-  `plugin_interface_version` and `needs_new_build` of each package.
-
-Python packages have no plugin interface, so they are not on the list.
+`cloacinactl package list --needs-new-build` lists the marked packages of the tenant. Add `--all-tenants` with a platform admin API key (`GET /v1/packages/needs-new-build`). The API gives `plugin_interface_version` and `needs_new_build` for each package. Python packages have no plugin interface.
 
 ## Stream accumulators from a provider
 
@@ -214,17 +149,7 @@ group = "my-consumer-group"
 cloacina-provider-kafka = "0.1"        # crates.io, { git = ... } or { path = ... }
 ```
 
-`[metadata.providers]` works for **both** languages:
-
-- For a Python package, it is the only way to declare a provider.
-- For a Rust package, it adds to the `constructor!` references that the
-  compiler finds in the source. Use it when the provider must not be in the
-  Cargo graph of your crate. A native rdkafka provider is the usual case.
-
-The compiler builds each declared provider for its own runtime (a WASM
-component or a native cdylib). It puts the provider in the package. The
-reconciler stages the provider. The source of the accumulator then sends its
-events directly into the boundary channel of the graph.
+For a Rust package, `[metadata.providers]` adds to the `constructor!` references in the source. Use it when the provider must not be in the Cargo graph of your crate, for example a native rdkafka provider. The compiler builds each declared provider for its own runtime (a WASM component or a native cdylib). The source of the accumulator sends its events directly into the boundary channel of the graph.
 
 The loader binds the config values **by name** to the `#[config]` fields of the
 member. An unknown key or a missing key makes the load fail, and the error names
@@ -270,16 +195,8 @@ The loader selects the search path in this order, highest first:
 3. The `CLOACINA_PROVIDER_PATH` environment variable.
 4. The `providers` folder of the current directory.
 
-`set_provider_search_path` is for embedded use and single-tenant use only.
-A multi-tenant host must not use it. With it, each tenant finds `from` in the
-same directory. Thus the providers of one tenant are visible to the constructor
-nodes of another tenant.
+:::caution
+`set_provider_search_path` is for embedded use and single-tenant use only. On a multi-tenant host, it makes the providers of one tenant visible to the constructor nodes of another tenant.
+:::
 
-A multi-tenant host gives each load its own scope:
-
-- The `*_in` entry points of the loader take the directory as an argument.
-- `ScopedProviderSearch` sets the directory for call sites that cannot take an
-  argument, for example `cloaca.constructor(...)` in Python.
-
-A package with no providers gets a scope that skips level 2. Thus it cannot get
-the staged providers of another load.
+A multi-tenant host gives each load its own scope. The `*_in` entry points of the loader take the directory as an argument. `ScopedProviderSearch` sets the directory for call sites that cannot take an argument, for example `cloaca.constructor(...)` in Python. A package with no providers gets a scope that skips level 2, so it cannot get the staged providers of another load.

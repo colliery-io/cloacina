@@ -7,45 +7,29 @@ sidebar:
 
 The `RegistryReconciler` turns a stored `.cloacina` package into registered
 tasks, a workflow, schedules, reactors and a graph, and takes them away
-again when the package is unloaded. Each runner has one. It polls its
-registry (every 5 seconds by default, `registry_reconcile_interval`) and
-loads each new package version and unloads each removed one.
-
-- On `cloacina-server`, each tenant's runner has a reconciler over the
-  tenant's packages in the database.
-- On `cloacinactl daemon`, the reconciler reads the packages of the daemon's
-  watch directory.
+again when the package is unloaded. Each runner has one: on
+`cloacina-server` each tenant's runner reads the tenant's packages in the
+database, and on `cloacinactl daemon` it reads the watch directory. It polls
+every 5 seconds by default (`registry_reconcile_interval`).
 
 ## Two ways to read a package
 
-A package's metadata (its tasks, triggers, reactors and graph) is in its
-code. How the reconciler reads it depends on whether it may run that code.
-
-- **From the metadata document (server default).** The tenant's compiler
-  describes each package in a child process and stores a metadata document
-  with the build. The server reads only that document: it opens no library
-  and imports no Python module. Tasks are registered with no code behind
-  them and run on the tenant's agents. See
-  [Tenant code and the server process](../security-model/#tenant-code-and-the-server-process).
-- **In process (daemon, and a server with `--single-trust`).** The
-  reconciler opens the package's library and reads its metadata through the
-  plugin interface ([FFI Vtable Reference](../../../reference/ffi-vtable/)),
-  or imports the Python package.
-
-Before either, with `--require-signatures`, the reconciler checks the
-package's signature against the tenant's trusted keys and refuses a package
-that does not pass.
+By default the server reads only the metadata document that the tenant's
+compiler stored with the build; it opens no library and imports no Python
+module, and the tasks run on the tenant's agents (see
+[Tenant code and the server process](../security-model/#tenant-code-and-the-server-process)).
+The daemon, and a server with `--single-trust`, open the library through the
+[plugin interface](../../../reference/ffi-vtable/) or import the Python
+package. With `--require-signatures`, the signature is checked first.
 
 ## The load order
-
-In process, a Rust package loads in this order:
 
 1. **Cron schedules.** Each cron trigger becomes a schedule row. Poll
    triggers get their schedule rows here too.
 2. **Poll triggers.** Each one is registered with the trigger scheduler.
 3. **Reactors.** Each reactor is started with its accumulators in the graph
    scheduler.
-4. **Graphs with no trigger.** These are graphs that a task invokes
+4. **Graphs with no trigger**, which a task invokes
    (`#[task(invokes = "...")]`).
 5. **The reactor-bound graph.** It binds to its reactor, which must be
    loaded already. Constructor nodes the package declares are resolved here
@@ -53,9 +37,9 @@ In process, a Rust package loads in this order:
 6. **Tasks and the workflow.** The tasks are registered, then the workflow,
    and the workflow's trigger subscriptions are checked.
 
-From the metadata document the order is: cron schedules, reactors, the
-graph, then tasks, the workflow and its subscriptions, then poll triggers
-(whose code runs on agents). Before any of it the server refuses a package
+That is the order in process. From the metadata document it is: cron
+schedules, reactors, the graph, tasks and the workflow, then poll triggers
+(whose code runs on agents). Before any step the server refuses a package
 whose code would have to run in the server process.
 
 ## Why the order is fixed
@@ -63,12 +47,10 @@ whose code would have to run in the server process.
 Each step depends only on steps before it:
 
 - A workflow can subscribe to a trigger (`triggers = ["my_trigger"]`). The
-  check fails unless the trigger is registered, so triggers load before the
-  workflow.
+  check fails unless the trigger is registered.
 - A graph names its reactor. `load_graph()` fails with "reactor 'X' not
-  loaded" unless the reactor runs, so reactors load before graphs.
-- A task that invokes a graph needs the graph registered, so graphs with no
-  trigger load before tasks.
+  loaded" unless the reactor runs.
+- A task that invokes a graph needs the graph registered.
 
 ## Unload
 
@@ -79,17 +61,41 @@ schedule rows, then the tasks (which drops the loaded library).
 A reactor that another package's graph still binds to is not torn down:
 `unload_reactor` refuses with
 `reactor 'X' has N bound subscriber(s): [...]; unbind them first`. The rest
-of the package is unloaded, the reconciler keeps the refused reactors on its
-record, and tries again on its next pass. Unload the subscribing package
-first.
+of the package is unloaded, and the reconciler keeps the refused reactors on
+its record and tries again on its next pass. It does not find and unload the
+subscribing packages itself: a silent cascade of unloads across packages
+would hide a configuration mistake. Unload the subscribers first.
+
+### Two registries
+
+A loaded reactor is recorded in two places. The graph scheduler
+(`ComputationGraphScheduler`) holds one running entry per reactor: the
+reactor task, its accumulator tasks, the manual-command channel, the
+subscriber map and the endpoint-registry keys (for example
+`/v1/ws/reactor/{name}`). The host `Runtime` holds one constructor per
+reactor name, which makes a fresh `ReactorRegistration` when one is needed.
+Embedded reactors get it from `seed_from_inventory()`; packaged reactors get
+it from the reconciler, through FFI method 4 (`get_reactor_metadata`).
+
+So unload has two parts. `unload_reactor()` stops the reactor: it sends the
+shutdown signal, waits at most 5 seconds for the reactor task and for each
+accumulator task, and removes the endpoint keys. Then
+`Runtime::unregister_reactor(name)` drops the constructor. Without the
+second part, each reload leaves the old constructor in `Runtime`, and a
+long-running process collects one dead entry per reload. A reactor that the
+bound-subscriber guard refuses keeps its constructor.
+
+A restart is not an unload. The supervisor of the graph scheduler restarts a
+reactor that crashed (see
+[Supervision](../../engine/architecture/#supervision)). A restart keeps the
+running entry and replaces only the parts that failed.
 
 ## Failures
 
 A load that fails at any step is not recorded as loaded. The schedule rows
 it made are removed, so a failed load leaves no schedule firing. A row that
-existed before the load (a reload of a version) keeps its `next_run_at` and
-`last_run_at`. One package's load never changes what another package
-registered.
+existed before the load keeps its `next_run_at` and `last_run_at`. One
+package's load never changes what another package registered.
 
 A computation graph that does not load fails the package load, and the
 version is refused: its build status becomes `failed` with the reason in
@@ -119,6 +125,4 @@ undoes exactly that, also when the package file is gone or replaced.
 
 ## See also
 
-- [FFI Vtable Reference](../../../reference/ffi-vtable/): the plugin methods read in process.
-- [Reactor Lifecycle](../../engine/reactor-lifecycle/): how a reactor starts and stops.
-- [Inventory and Runtime Seeding](../../engine/inventory-and-runtime-seeding/): embedded registration compared with packaged loading.
+- [Computation Graph Architecture](../../engine/architecture/): the graph scheduler that runs reactors.

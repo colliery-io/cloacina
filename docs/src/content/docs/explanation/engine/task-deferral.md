@@ -21,31 +21,17 @@ Slot 4: [task D waiting for an API ..............]
 Tasks E, F, G: blocked, no slot free
 ```
 
-The four slots hold futures that only sleep between checks, while tasks that
-could work wait. The waiting task cannot simply be stopped and started later: it
-holds local state it needs after the wait. What it needs is to park, give back
-its slot, and get a slot again when the wait is over. That is `defer_until`.
+The waiting task cannot simply be stopped and started later: it holds local
+state it needs after the wait. It needs to park, give back its slot, and get a
+slot again when the wait is over. That is `defer_until`.
 
 ## How it works
 
 A task asks for a `TaskHandle` by taking a second parameter named `handle` or
-`task_handle`:
-
-```rust
-#[task]
-pub async fn wait_for_data(
-    context: &mut Context<serde_json::Value>,
-    handle: &mut TaskHandle,
-) -> Result<(), TaskError> {
-    handle.defer_until(|| async { data_is_ready().await }, Duration::from_secs(10)).await?;
-    // the slot is held again here, and local state is intact
-    Ok(())
-}
-```
-
-The macro sees the parameter and makes the task report `requires_handle()`, so
-the executor builds a handle for it. A task without the parameter is not
-affected.
+`task_handle`; see
+[Tutorial 08: Task deferral](../../../tutorials/embed/08-task-deferral/). The
+macro then makes the task report `requires_handle()`, so the executor builds a
+handle for it. A task without the parameter is not affected.
 
 `defer_until(condition, interval)`:
 
@@ -60,13 +46,10 @@ While it waits, the task is an ordinary parked Tokio future that wakes only to
 check its condition. The scheduler does not track it in any special way; the only
 coordination is the semaphore.
 
-A task that resumes competes for a slot like any new task: first come, first
-served, with no priority. The executor never runs more than its slot count at
-once, so a resumed task can wait for a slot.
+A task that resumes competes for a slot like any new task, first come, first
+served, with no priority, so it can wait for a slot.
 
-The handle reaches the task through Tokio task-local storage, because the
-`Task::execute()` signature is the same for every task. The generated code takes
-the handle out, passes it to the function, and puts it back; when the handle is
+The handle reaches the task through Tokio task-local storage, and when it is
 dropped its permit returns to the semaphore, so a panic leaks no slot.
 
 A packaged task defers through the host: the cdylib calls `release_slot`,
@@ -77,10 +60,9 @@ the [Python task reference](../../../reference/python-api/task/).
 
 ## When to defer
 
-Defer when the wait is long next to the work: polling the status of a long request
-to an external service, waiting for a file, a person, or the end of a rate-limit window. For a wait
-of a few seconds, `tokio::time::sleep` is simpler and holds the slot for little
-time.
+Defer when the wait is long next to the work: a long external request, a file,
+a person, the end of a rate-limit window. For a wait of a few seconds,
+`tokio::time::sleep` is simpler.
 
 Compared with splitting the work into two tasks, deferral keeps the local state:
 variables from before the wait are still in scope after it. Two tasks must put
@@ -106,9 +88,3 @@ is the state. The cost is the limit below.
 
 The sub-status is visible through the task execution APIs, so a task that stays
 `Deferred` longer than expected can be found and alerted on.
-
-## See also
-
-- [Tutorial 08: Task deferral](../../../tutorials/embed/08-task-deferral/)
-- [Task execution](../dispatcher-architecture/): slots, claims and the executor.
-- [Macro reference](../../../reference/macros/): the `#[task]` handle parameter.

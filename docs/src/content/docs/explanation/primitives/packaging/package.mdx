@@ -5,87 +5,22 @@ sidebar:
   order: 41
 ---
 
-import { Tabs, TabItem } from '@astrojs/starlight/components';
-
 A **`.cloacina` package** is the distributable unit: a `package.toml` manifest
-plus source. The **same package** loads in the embedded library (through the
-reconciler), the daemon, or the server unchanged — it is the seam that lets you
-move a [Workflow](../../workflows/workflow/) or
-[Computation Graph](../../computation-graphs/computation-graph/)
-between the two doors. (The daemon runs workflows and triggers; it does not run
-computation graphs.) For the archive and the FFI boundary, see
+plus source. The **same package** loads unchanged in the embedded library
+(through the reconciler), the daemon or the server, so you can move a
+[Workflow](../../workflows/workflow/) or
+[Computation Graph](../../computation-graphs/computation-graph/) between them.
+The daemon runs workflows and triggers, not computation graphs.
+
+- **Python**: a module tree under `workflow/` with bare `@cloaca.task`
+  decorators. The loader supplies the workflow context; a `WorkflowBuilder`
+  inside a package fails to load.
+- **Rust**: a crate (`Cargo.toml`, `src/lib.rs`) that the server's compiler
+  builds after upload.
+
+The loop is new, validate, pack, upload, with `cloacinactl package`; see
+[Creating Your First Package](../../../../how-to/service/creating-your-first-package/)
+and [Packaging Python Workflows](../../../../how-to/embed/packaging-python-workflows/).
+For the archive, versions and the FFI boundary, see
 [Package format](../../../engine/package-format/) and
 [Packages and the FFI boundary](../../../engine/packaging/).
-
-## Mental model
-
-- A package wraps your code with a `package.toml` and a conventional source
-  layout.
-- The loop is **new → validate → pack → upload**, via `cloacinactl package`.
-- The server loads it (the reconciler registers its workflows, triggers, graphs).
-
-## Interfaces
-
-The two languages package differently:
-
-<Tabs>
-<TabItem label="Python">
-A Python package is a module tree under `workflow/`, declaring tasks with **bare
-`@cloaca.task` decorators** (no `WorkflowBuilder` — the loader supplies the
-workflow context):
-
-```
-my-package/
-├── package.toml
-└── workflow/
-    └── my_package/
-        ├── __init__.py
-        └── tasks.py        # bare @cloaca.task decorators
-```
-</TabItem>
-<TabItem label="Rust">
-A Rust package ships source with a `Cargo.toml` + `src/lib.rs`; the server's
-compiler **builds it after upload**. Build/check locally with `cloacinactl package build`.
-</TabItem>
-</Tabs>
-
-```bash
-cloacinactl package new my-package --lang python   # scaffold
-cloacinactl package validate my-package            # check format
-cloacinactl package pack my-package                # build the .cloacina archive
-cloacinactl --tenant acme package upload my-package-0.1.0.cloacina
-```
-
-## Key facts
-
-- **Portable:** one archive loads embedded, in the daemon (no graphs) and on the
-  server.
-- **Python:** bare decorators only; a `WorkflowBuilder` inside a package fails to
-  load.
-- **Rust:** compiled on the server by the compiler after upload.
-- **Versions:** an upload of a new version does not retire the one in service.
-  The swap happens when the new build succeeds; a failed build leaves the old
-  version running. `cloacinactl package versions <name>` lists them and
-  `cloacinactl package activate <name> <version>` goes back to an earlier one.
-- **A running execution and an upload:** an execution is pinned when it
-  starts, to the loaded version whose workflow made its task rows, and runs
-  all its tasks on that version. An upload between the start and the first
-  dispatch does not move it. The scheduler decides when each later
-  task is ready from the edges of that version: a new version that adds or
-  removes an edge does not change a running execution. On the agent fleet,
-  each later task is dispatched on that version, with that version's retry
-  policy, time limit and placement (pool, requests, inline mark), and gets
-  the input context of its dependencies in that version. A version stored
-  without a task list or a metadata document uses the loaded version for
-  what it lacks. The in-process executor (single trust, or embedded use
-  with a package loaded by the reconciler) holds one loaded version of a
-  package: after the swap, a later task of an execution that started on the
-  old version fails, and its error names the pinned version and the loaded
-  one. It does not run the code of the new version. Executions that start
-  after the swap run on the new version. In both executors, a task whose
-  pinned version is gone fails; it does not move to another version.
-
-## See also
-
-- [Creating Your First Package](../../../../how-to/service/creating-your-first-package/) · [Packaging Python Workflows](../../../../how-to/embed/packaging-python-workflows/)
-- [Run the Service](../../../../service/) — where packages are deployed.

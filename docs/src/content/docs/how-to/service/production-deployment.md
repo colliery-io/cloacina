@@ -179,8 +179,8 @@ page that gives the details.
 
 **Operations**
 - [ ] The health checks of the load balancer use `GET /health` (liveness) and `GET /ready` (readiness: the database pool and the Python runtime).
-- [ ] You scrape metrics from `/metrics` and you send traces. See [Observe Execution State](../../embed/observe-execution-state/).
-- [ ] You tuned the runner for your load: the database connection pool, task concurrency and time limits. See [Performance Tuning](../performance-tuning/).
+- [ ] You scrape metrics from `/metrics` and you send traces. See [Observe Execution State](../observe-execution-state/).
+- [ ] You tuned the runner for your load: the database connection pool, task concurrency and time limits. See [Performance Tuning](../../embed/running-embedded-in-production/).
 
 ## Run history retention
 
