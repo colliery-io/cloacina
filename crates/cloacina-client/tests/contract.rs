@@ -438,6 +438,52 @@ async fn full_rest_surface_contract() {
     let gone_pool = client.get_pool(&pool_name, None).await;
     assert!(matches!(gone_pool, Err(ClientError::NotFound(_))));
 
+    // ---- tenant fleet size and agent limit (CLOACINA-T-1287) ----
+    let limit = client
+        .set_tenant_limit(1, None)
+        .await
+        .expect("set_tenant_limit");
+    assert_eq!(limit.tenant_id, tenant);
+    assert_eq!(limit.tenant_override, Some(1));
+    assert_eq!(limit.effective_limit, 1);
+    let read_limit = client
+        .get_tenant_limit(None)
+        .await
+        .expect("get_tenant_limit");
+    assert_eq!(read_limit.effective_limit, 1);
+
+    let fleet = client.get_fleet(None).await.expect("get_fleet");
+    assert_eq!(fleet.tenant_id, tenant);
+    assert_eq!(fleet.effective_limit, 1);
+    // Down to zero, one step at a time; the count does not go below zero.
+    let mut desired = fleet.desired_count;
+    for _ in 0..=fleet.desired_count {
+        let deprovisioned = client
+            .deprovision_agent(None)
+            .await
+            .expect("deprovision_agent");
+        assert_eq!(deprovisioned.desired_count, desired.saturating_sub(1));
+        desired = deprovisioned.desired_count;
+    }
+    assert_eq!(desired, 0);
+    let provisioned = client.provision_agent(None).await.expect("provision_agent");
+    assert_eq!(provisioned.desired_count, 1);
+    // At the limit: 409 `at_capacity`.
+    let full = client.provision_agent(None).await;
+    match full {
+        Err(ref e @ ClientError::Server { status: 409, .. }) => {
+            assert_eq!(e.code(), Some("at_capacity"))
+        }
+        other => panic!("expected 409 at_capacity, got {other:?}"),
+    }
+
+    let cleared = client
+        .clear_tenant_limit(None)
+        .await
+        .expect("clear_tenant_limit");
+    assert_eq!(cleared.tenant_override, None);
+    assert_eq!(cleared.effective_limit, cleared.default_max_agents);
+
     // ---- backfills (CLOACINA-T-1020) ----
     // A range in the future: the scheduler takes none of its intervals, so
     // the progress is the same on each read.

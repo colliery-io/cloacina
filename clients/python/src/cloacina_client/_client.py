@@ -51,11 +51,17 @@ from ._generated.api.executions import (
     list_executions,
 )
 from ._generated.api.fleet import (
+    clear_tenant_limit,
     delete_pool,
+    deprovision,
+    get_fleet,
     get_pool,
+    get_tenant_limit,
     list_agents,
     list_pools,
+    provision,
     put_pool,
+    set_tenant_limit,
 )
 from ._generated.api.graphs import (
     fire_reactor,
@@ -137,6 +143,7 @@ from ._generated.models import (
     RetryBackfillRequest,
     RotateSecretRequest,
     RotateSecretRequestFields,
+    SetAgentLimitRequest,
     UpdateKeyRequest,
 )
 from ._generated.types import UNSET, File, Response, Unset
@@ -1000,6 +1007,65 @@ class Client(_Base):
             )
         )
 
+    # ---- tenant fleet size and agent limit (CLOACINA-T-1287) ----
+
+    def get_fleet(self, tenant: str | None = None):
+        """The tenant's fleet size: the desired count, the live count and the limit."""
+        return _unwrap(
+            get_fleet.sync_detailed(self.tenant_segment(tenant), client=self._gen)
+        )
+
+    def provision_agent(self, tenant: str | None = None):
+        """Raise the tenant's desired agent count by one.
+
+        The server answers 409 (`at_capacity`) when the count is at the
+        limit. Needs a tenant admin key.
+        """
+        return _unwrap(
+            provision.sync_detailed(self.tenant_segment(tenant), client=self._gen)
+        )
+
+    def deprovision_agent(self, tenant: str | None = None):
+        """Lower the tenant's desired agent count by one; not below zero.
+
+        Needs a tenant admin key.
+        """
+        return _unwrap(
+            deprovision.sync_detailed(self.tenant_segment(tenant), client=self._gen)
+        )
+
+    def get_tenant_limit(self, tenant: str | None = None):
+        """The tenant's agent limit: the default, the exception and the limit that applies."""
+        return _unwrap(
+            get_tenant_limit.sync_detailed(
+                self.tenant_segment(tenant), client=self._gen
+            )
+        )
+
+    def set_tenant_limit(self, max_agents: int, tenant: str | None = None):
+        """Set the tenant's agent limit, an exception to the default.
+
+        Needs a platform admin key.
+        """
+        return _unwrap(
+            set_tenant_limit.sync_detailed(
+                self.tenant_segment(tenant),
+                client=self._gen,
+                body=SetAgentLimitRequest(max_agents=max_agents),
+            )
+        )
+
+    def clear_tenant_limit(self, tenant: str | None = None):
+        """Clear the tenant's agent limit; the default applies again.
+
+        Needs a platform admin key.
+        """
+        return _unwrap(
+            clear_tenant_limit.sync_detailed(
+                self.tenant_segment(tenant), client=self._gen
+            )
+        )
+
     # ---- compiler ----
 
     def compiler_status(self):
@@ -1254,6 +1320,71 @@ class AsyncClient(_Base):
         _unwrap(
             await delete_pool.asyncio_detailed(
                 self.tenant_segment(tenant), pool, client=self._gen
+            )
+        )
+
+    # ---- tenant fleet size and agent limit (CLOACINA-T-1287) ----
+
+    async def get_fleet(self, tenant: str | None = None):
+        """The tenant's fleet size: the desired count, the live count and the limit."""
+        return _unwrap(
+            await get_fleet.asyncio_detailed(
+                self.tenant_segment(tenant), client=self._gen
+            )
+        )
+
+    async def provision_agent(self, tenant: str | None = None):
+        """Raise the tenant's desired agent count by one.
+
+        The server answers 409 (`at_capacity`) when the count is at the
+        limit. Needs a tenant admin key.
+        """
+        return _unwrap(
+            await provision.asyncio_detailed(
+                self.tenant_segment(tenant), client=self._gen
+            )
+        )
+
+    async def deprovision_agent(self, tenant: str | None = None):
+        """Lower the tenant's desired agent count by one; not below zero.
+
+        Needs a tenant admin key.
+        """
+        return _unwrap(
+            await deprovision.asyncio_detailed(
+                self.tenant_segment(tenant), client=self._gen
+            )
+        )
+
+    async def get_tenant_limit(self, tenant: str | None = None):
+        """The tenant's agent limit: the default, the exception and the limit that applies."""
+        return _unwrap(
+            await get_tenant_limit.asyncio_detailed(
+                self.tenant_segment(tenant), client=self._gen
+            )
+        )
+
+    async def set_tenant_limit(self, max_agents: int, tenant: str | None = None):
+        """Set the tenant's agent limit, an exception to the default.
+
+        Needs a platform admin key.
+        """
+        return _unwrap(
+            await set_tenant_limit.asyncio_detailed(
+                self.tenant_segment(tenant),
+                client=self._gen,
+                body=SetAgentLimitRequest(max_agents=max_agents),
+            )
+        )
+
+    async def clear_tenant_limit(self, tenant: str | None = None):
+        """Clear the tenant's agent limit; the default applies again.
+
+        Needs a platform admin key.
+        """
+        return _unwrap(
+            await clear_tenant_limit.asyncio_detailed(
+                self.tenant_segment(tenant), client=self._gen
             )
         )
 

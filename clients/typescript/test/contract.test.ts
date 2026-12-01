@@ -277,6 +277,37 @@ describe.skipIf(!RUN)("TS SDK live-server contract", () => {
     expect((gone as CloacinaApiError).status).toBe(404);
   });
 
+  // ---- tenant fleet size and agent limit (CLOACINA-T-1287) ----
+
+  it("fleet and limit: set limit → deprovision to zero → provision to the limit (409) → clear", async () => {
+    const limit = await client.setTenantLimit(1);
+    expect(limit.tenant_id).toBe(TENANT);
+    expect(limit.tenant_override).toBe(1);
+    expect(limit.effective_limit).toBe(1);
+    expect((await client.getTenantLimit()).effective_limit).toBe(1);
+
+    const fleet = await client.getFleet();
+    expect(fleet.tenant_id).toBe(TENANT);
+    expect(fleet.effective_limit).toBe(1);
+    // Down to zero, one step at a time; the count does not go below zero.
+    let desired = fleet.desired_count;
+    for (let i = 0; i <= fleet.desired_count; i++) {
+      const step = (await client.deprovisionAgent()).desired_count;
+      expect(step).toBe(Math.max(desired - 1, 0));
+      desired = step;
+    }
+    expect(desired).toBe(0);
+    expect((await client.provisionAgent()).desired_count).toBe(1);
+    const full = await client.provisionAgent().catch((e) => e);
+    expect(full).toBeInstanceOf(CloacinaApiError);
+    expect((full as CloacinaApiError).status).toBe(409);
+    expect((full as CloacinaApiError).code).toBe("at_capacity");
+
+    const cleared = await client.clearTenantLimit();
+    expect(cleared.tenant_override ?? null).toBeNull();
+    expect(cleared.effective_limit).toBe(cleared.default_max_agents);
+  });
+
   // ---- backfills (CLOACINA-T-1020) ----
 
   it("backfill lifecycle: create → list → inspect → retry (409) → cancel", async () => {

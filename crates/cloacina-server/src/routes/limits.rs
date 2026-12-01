@@ -32,9 +32,7 @@ use axum::{
     http::StatusCode,
     response::IntoResponse,
 };
-use serde::{Deserialize, Serialize};
 use tracing::warn;
-use utoipa::ToSchema;
 
 use crate::AppState;
 use crate::routes::audit::{self as audit_record, AuditEvent};
@@ -42,23 +40,9 @@ use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::json_body::ApiJson;
 
-/// Set (or replace) a tenant's agent-capacity exception. God-only.
-#[derive(Debug, Deserialize, ToSchema)]
-pub struct SetAgentLimitRequest {
-    pub max_agents: u32,
-}
-
-/// A tenant's effective agent-capacity limit and how it was derived.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct TenantAgentLimitInfo {
-    pub tenant_id: String,
-    /// Platform-wide default (`CLOACINA_DEFAULT_MAX_AGENTS`).
-    pub default_max_agents: u32,
-    /// Per-tenant exception, if one is set (else the default applies).
-    pub tenant_override: Option<u32>,
-    /// The limit actually enforced: the override if set, else the default.
-    pub effective_limit: u32,
-}
+// CLOACINA-T-1287: the DTOs live in the shared wire-contract crate so
+// cloacina-client sends and reads the same types.
+pub use cloacina_api_types::{SetAgentLimitRequest, TenantAgentLimitInfo};
 
 /// Resolve the full limit view for a tenant (default + override + effective).
 async fn limit_info(state: &AppState, tenant_id: &str) -> Result<TenantAgentLimitInfo, ApiError> {

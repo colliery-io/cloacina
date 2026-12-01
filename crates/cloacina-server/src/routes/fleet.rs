@@ -37,31 +37,16 @@ use axum::{
     http::StatusCode,
     response::IntoResponse,
 };
-use serde::Serialize;
 use tracing::warn;
-use utoipa::ToSchema;
 
 use crate::AppState;
 use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 
-/// A tenant's fleet-scaling view: requested count, live count, and the ceiling.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct FleetScaleInfo {
-    pub tenant_id: String,
-    /// The tenant's requested agent count (self-service provisioning target).
-    pub desired_count: u32,
-    /// Agents currently live (heartbeat-recent) for this tenant, read from the
-    /// DB-backed roster — the WHOLE fleet, regardless of which server replica
-    /// each agent registered against.
-    pub actual_count: u32,
-    /// The hard ceiling provisioning clamps to: the per-tenant override if set,
-    /// else the platform default.
-    pub effective_limit: u32,
-    /// Platform-wide default (`CLOACINA_DEFAULT_MAX_AGENTS`).
-    pub default_max_agents: u32,
-}
+// CLOACINA-T-1287: the DTO lives in the shared wire-contract crate so
+// cloacina-client returns the same type.
+pub use cloacina_api_types::FleetScaleInfo;
 
 /// Count the live agents for `tenant_id` from the DB-backed roster
 /// (heartbeat-recency-filtered, CLOACI-T-0916) — a fleet-wide count no matter
