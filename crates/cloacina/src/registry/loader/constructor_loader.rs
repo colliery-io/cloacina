@@ -2732,6 +2732,141 @@ pub fn load_reactor_constructor_node_pinned_in(
     Ok(Arc::new(reactor_constructor) as Arc<dyn ReactorFireDecider>)
 }
 
+/// A provider's trigger member under the name its consumer declared
+/// (CLOACINA-T-1292). The member's own name is its name in the provider's
+/// manifest; the runtime, the poll dispatcher and the schedule rows key the
+/// trigger by the consumer's `#[trigger(name = ..)]` (or struct) name, so two
+/// consumers can use one member under two names.
+struct DeclaredMemberTrigger {
+    name: String,
+    inner: Arc<dyn Trigger>,
+}
+
+impl std::fmt::Debug for DeclaredMemberTrigger {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeclaredMemberTrigger")
+            .field("name", &self.name)
+            .field("member", &self.inner.name())
+            .finish()
+    }
+}
+
+#[async_trait]
+impl Trigger for DeclaredMemberTrigger {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn poll_interval(&self) -> Duration {
+        self.inner.poll_interval()
+    }
+
+    fn allow_concurrent(&self) -> bool {
+        self.inner.allow_concurrent()
+    }
+
+    fn cron_expression(&self) -> Option<String> {
+        self.inner.cron_expression()
+    }
+
+    fn workflow_name(&self) -> &str {
+        self.inner.workflow_name()
+    }
+
+    async fn poll(&self) -> Result<TriggerResult, TriggerError> {
+        self.inner.poll().await
+    }
+}
+
+/// Load a provider's TRIGGER member for a consumer's declaration
+/// (`#[trigger(from = .., constructor = .., config = {..}, grants = {..})]`,
+/// CLOACINA-T-1292), against an explicit provider directory.
+///
+/// The trigger counterpart of [`load_constructor_node_pinned_in`] (task) and
+/// [`load_reactor_constructor_node_pinned_in`] (reactor): the runtime pin, the
+/// grant translation, the `@version` pin, the member lookup, the grant lint and
+/// the name-keyed config binding are the same. `trigger_name` is the name the
+/// consumer declared; `binding` carries the schedule and the target workflow.
+///
+/// Fails closed (a clear [`LoaderError`]) if the provider is missing, the member
+/// is absent or not a `Trigger`, the interface version mismatches, or a config
+/// kwarg is unknown / duplicated / missing / mistyped.
+#[allow(clippy::too_many_arguments)]
+pub fn load_trigger_constructor_node_pinned_in(
+    search_path: &Path,
+    trigger_name: &str,
+    from: &str,
+    constructor_name: &str,
+    config: Vec<(String, serde_json::Value)>,
+    grants: GrantSpec,
+    runtime_pin: Option<ProviderRuntime>,
+    binding: TriggerBinding,
+) -> Result<Arc<dyn Trigger>, LoaderError> {
+    let package_name = provider_package_name(from);
+    let what = format!("trigger '{trigger_name}' (constructor '{constructor_name}')");
+
+    let native_dir =
+        enforce_runtime_pin(&what, from, search_path, package_name, runtime_pin, &grants)?;
+
+    let resolved = translate(&grants).map_err(|e| LoaderError::Validation {
+        reason: format!("{what} (from = '{from}'): {e}"),
+    })?;
+
+    let dir = match native_dir {
+        Some(dir) => dir,
+        None => {
+            let host = PluginHost::builder()
+                .search_path(search_path)
+                .build()
+                .map_err(|e| LoaderError::LibraryLoad {
+                    path: search_path.display().to_string(),
+                    error: format!("build plugin host: {e}"),
+                })?;
+            host.find_wasm_package(package_name)
+                .map_err(|e| LoaderError::Validation {
+                    reason: format!(
+                        "resolve {what} (from = '{from}'): locate provider package \
+                         '{package_name}' in provider search path '{}': {e}",
+                        search_path.display()
+                    ),
+                })?
+        }
+    };
+    enforce_version_pin(&what, from, &dir)?;
+    let manifest = read_member_manifest(&dir, constructor_name)?;
+    if manifest.primitive_kind != PrimitiveKind::Trigger {
+        return Err(LoaderError::Validation {
+            reason: format!(
+                "{what} (from = '{from}'): the member is a {:?}, not a Trigger",
+                manifest.primitive_kind
+            ),
+        });
+    }
+    lint_constructor_grants(constructor_name, from, &dir, &grants);
+    let ordered_config =
+        bind_config_by_name(trigger_name, from, constructor_name, &manifest, config)?;
+
+    let inner = load_trigger_constructor(
+        search_path,
+        package_name,
+        constructor_name,
+        &ordered_config,
+        binding,
+        &resolved,
+    )
+    .map_err(|e| LoaderError::Validation {
+        reason: format!(
+            "resolve {what} (from = '{from}') in provider search path '{}': {e}",
+            search_path.display()
+        ),
+    })?;
+
+    Ok(Arc::new(DeclaredMemberTrigger {
+        name: trigger_name.to_string(),
+        inner,
+    }) as Arc<dyn Trigger>)
+}
+
 /// CLOACI-T-0925: the precedence contract between the per-load scope and the
 /// embedded process-wide override. These pin the two properties the fix rests on:
 /// a scope ALWAYS wins (so no tenant can be resolved against another's tree), and

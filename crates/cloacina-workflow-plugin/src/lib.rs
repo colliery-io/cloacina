@@ -88,18 +88,18 @@ pub use host_log::CloacinaLogBinding;
 pub use host_log::{CloacinaLog, CloacinaLogClient};
 
 pub use inventory_entries::{
-    AccumulatorEntry, ComputationGraphEntry, ConstructorEntry, ReactorEntry, TaskEntry,
-    TriggerEntry, TriggerlessGraph, TriggerlessGraphEntry, TriggerlessGraphFn,
-    TriggerlessGraphRegistration, WorkflowDescriptorEntry,
+    AccumulatorEntry, ComputationGraphEntry, ConstructorEntry, ProviderMemberTrigger, ReactorEntry,
+    TaskEntry, TriggerEntry, TriggerMemberEntry, TriggerlessGraph, TriggerlessGraphEntry,
+    TriggerlessGraphFn, TriggerlessGraphRegistration, WorkflowDescriptorEntry,
 };
 
 // Re-export the interface types for convenience
 pub use types::{
     AccumulatorDeclarationEntry, CloacinaMetadata, ConstructorPackageMetadata,
     GraphExecutionRequest, GraphExecutionResult, GraphPackageMetadata, InputInterfaceDescriptor,
-    InputInterfaceEntry, PackageTasksMetadata, ProviderDep, ReactorPackageMetadata,
-    ReactorSubscriptionDecl, TaskExecutionRequest, TaskExecutionResult, TaskMetadataEntry,
-    TriggerInvokeRequest, TriggerInvokeResult, TriggerPackageMetadata,
+    InputInterfaceEntry, PackageTasksMetadata, ProviderDep, ProviderMemberRef,
+    ReactorPackageMetadata, ReactorSubscriptionDecl, TaskExecutionRequest, TaskExecutionResult,
+    TaskMetadataEntry, TriggerInvokeRequest, TriggerInvokeResult, TriggerPackageMetadata,
     TriggerlessGraphInvokeRequest, TriggerlessGraphInvokeResult, TriggerlessGraphMetadataEntry,
 };
 
@@ -630,6 +630,19 @@ macro_rules! package {
                             reaction_mode: reg.reaction_mode.as_str().to_string(),
                             accumulators,
                             criteria_accumulators: reg.criteria_accumulators,
+                            // CLOACINA-T-1292: the provider member that decides
+                            // when the reactor fires, if any. Config values are
+                            // JSON-encoded strings on the bincode wire.
+                            member: reg.constructor.map(|c| $crate::ProviderMemberRef {
+                                from: c.from,
+                                constructor: c.constructor,
+                                config: c
+                                    .config
+                                    .into_iter()
+                                    .map(|(k, v)| (k, v.to_string()))
+                                    .collect(),
+                                grants: c.grants,
+                            }),
                         });
                     }
                     Ok(out)
@@ -665,6 +678,11 @@ macro_rules! package {
                             max_active_runs: cloacina_workflow::Trigger::cron_max_active_runs(
                                 &*trigger,
                             ),
+                            // CLOACINA-T-1292: a trigger that a provider member runs.
+                            member: $crate::inventory::iter::<$crate::TriggerMemberEntry>
+                                .into_iter()
+                                .find(|m| m.name == entry.name)
+                                .map(|m| (m.member)()),
                         });
                     }
                     Ok(out)

@@ -668,6 +668,7 @@ pub fn python_load_view(
             reaction_mode,
             accumulators,
             criteria_accumulators: reg.criteria_accumulators.clone(),
+            member: None,
         });
     }
 
@@ -691,6 +692,7 @@ pub fn python_load_view(
             timezone: impl_.cron_timezone(),
             catchup_policy: impl_.cron_catchup_policy(),
             max_active_runs: impl_.cron_max_active_runs(),
+            member: None,
         });
     }
 

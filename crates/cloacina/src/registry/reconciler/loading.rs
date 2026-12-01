@@ -4506,6 +4506,7 @@ mod tests {
                 reaction_mode: "when_any".to_string(),
                 accumulators: vec![],
                 criteria_accumulators: vec![],
+                member: None,
             }],
             graph: Some(GraphPackageMetadata {
                 graph_name: "self_graph".to_string(),
@@ -5231,6 +5232,7 @@ mod tests {
                 reaction_mode: "when_any".to_string(),
                 accumulators: vec![accumulator.clone()],
                 criteria_accumulators: vec![],
+                member: None,
             }],
             graph: Some(GraphPackageMetadata {
                 graph_name: "own_graph".to_string(),
@@ -5351,6 +5353,7 @@ mod tests {
                     reaction_mode: "when_any".to_string(),
                     accumulators: vec![passthrough("alpha")],
                     criteria_accumulators: vec![],
+                    member: None,
                 }],
                 graph: Some(GraphPackageMetadata {
                     graph_name: graph.to_string(),

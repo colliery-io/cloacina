@@ -479,26 +479,45 @@ fn reactor_impl(
         _ => quote! { ::std::option::Option::None },
     };
 
-    // CLOACINA-T-1207: a packaged build has no reactor constructor (the
-    // packaged submission carries `None`), so `from`/`constructor` would have
-    // no effect there. Refuse them at compile time in a packaged build.
-    let packaged_constructor_refusal = match (&parsed.from, &parsed.constructor) {
+    // CLOACINA-T-1292: a packaged build carries the same reference. The
+    // cdylib cannot load the member (it does not link the loader), so the
+    // `package!()` shell projects the reference into `ReactorPackageMetadata`
+    // and the host loads the member from the package's bundled providers. This
+    // replaces the CLOACINA-T-1207 compile error. Config values go through the
+    // plugin crate's `serde_json`, so the cdylib needs no direct dependency.
+    let pkg_constructor_ref = match (&parsed.from, &parsed.constructor) {
         (Some(from_lit), Some(ctor_lit)) => {
-            let message = format!(
-                "#[reactor(name = \"{}\")]: `from` and `constructor` work only in an embedded \
-                 build. A packaged build (feature = \"packaged\") cannot load the reactor \
-                 constructor '{}' from '{}'. Remove `from` and `constructor` from a packaged \
-                 reactor; it then fires on its `criteria`.",
-                reactor_name_str,
-                ctor_lit.value(),
-                from_lit.value()
-            );
-            quote::quote_spanned! {ctor_lit.span()=>
-                #[cfg(feature = "packaged")]
-                ::core::compile_error!(#message);
+            let cfg_pairs = parsed.config.iter().map(|(k, v)| {
+                quote! {
+                    (
+                        #k.to_string(),
+                        ::cloacina_workflow_plugin::serde_json::json!(#v),
+                    )
+                }
+            });
+            let grant_pairs = parsed.grants.iter().map(|(kind, patterns)| {
+                quote! {
+                    (
+                        #kind.to_string(),
+                        ::std::vec![ #( #patterns.to_string() ),* ],
+                    )
+                }
+            });
+            let runtime_pin = match parsed.runtime.as_deref() {
+                Some(lit) => quote! { ::std::option::Option::Some(#lit.to_string()) },
+                None => quote! { ::std::option::Option::None },
+            };
+            quote! {
+                ::std::option::Option::Some(#cg_path::ReactorConstructorRef {
+                    from: #from_lit.to_string(),
+                    constructor: #ctor_lit.to_string(),
+                    config: ::std::vec![ #(#cfg_pairs),* ],
+                    grants: ::std::vec![ #(#grant_pairs),* ],
+                    runtime: #runtime_pin,
+                })
             }
         }
-        _ => quote! {},
+        _ => quote! { ::std::option::Option::None },
     };
 
     let auto_register_ident = format_ident!(
@@ -548,7 +567,7 @@ fn reactor_impl(
                     accumulator_specs: ::std::vec::Vec::new(),
                     reaction_mode: #cg_path::ReactionMode::#mode_variant,
                     criteria_accumulators: vec![#(#criteria_strs.to_string()),*],
-                    constructor: ::std::option::Option::None,
+                    constructor: #pkg_constructor_ref,
                 },
             }
         }
@@ -558,7 +577,6 @@ fn reactor_impl(
         #[allow(dead_code)]
         const _: &'static str = #mode_str;
 
-        #packaged_constructor_refusal
     })
 }
 
@@ -813,33 +831,32 @@ mod tests {
         assert!(!out.contains("compile_error"));
     }
 
-    /// CLOACINA-T-1207: a packaged build cannot use a reactor constructor,
-    /// so `from`/`constructor` are a compile error there, and only there.
+    /// CLOACINA-T-1292 (replaces the CLOACINA-T-1207 refusal): a packaged
+    /// build carries the reference to the provider member, with no compile
+    /// error, and config goes through the plugin crate's `serde_json`.
     #[test]
-    fn a_constructor_ref_is_a_compile_error_in_a_packaged_build() {
+    fn a_packaged_build_carries_the_constructor_ref() {
         let args = quote! {
             name = "gate",
             accumulators = [x],
             criteria = when_any(x),
             from = "acme/gate@0.1",
             constructor = "gate",
+            config = { threshold = 3 },
         };
         let input = quote! { pub struct Gate; };
         let out = reactor_impl(args, input).unwrap().to_string();
-        let refusal = out
-            .find("compile_error")
-            .expect("a packaged build refuses the constructor");
-        let gate = out[..refusal]
-            .rfind("# [cfg (feature = \"packaged\")]")
-            .expect("the refusal is gated on the packaged feature");
+        assert!(!out.contains("compile_error"), "{out}");
+        let packaged = out
+            .find("# [cfg (feature = \"packaged\")]")
+            .expect("a packaged submission");
+        let pkg = &out[packaged..];
+        assert!(pkg.contains("ReactorConstructorRef"), "{out}");
+        assert!(pkg.contains("acme/gate@0.1"), "{out}");
         assert!(
-            !out[gate..refusal].contains("submit"),
-            "the cfg gates the refusal itself: {out}"
+            pkg.contains(":: cloacina_workflow_plugin :: serde_json :: json !"),
+            "{out}"
         );
-        assert!(out.contains("acme/gate@0.1"), "{out}");
-        assert!(out.contains("embedded build"), "{out}");
-        // The embedded build keeps the constructor reference.
-        assert!(out.contains("ReactorConstructorRef"));
     }
 
     #[test]

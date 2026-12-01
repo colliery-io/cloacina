@@ -289,6 +289,7 @@ mod tests {
             reaction_mode: "when_any".to_string(),
             accumulators,
             criteria_accumulators: vec![],
+            member: None,
         }
     }
 
@@ -441,6 +442,7 @@ mod tests {
             timezone: None,
             catchup_policy: None,
             max_active_runs: None,
+            member: None,
         }];
         assert!(in_process_reasons(&doc, &[]).is_empty());
         doc.in_process = vec![InProcessReason {

@@ -215,6 +215,60 @@ pub struct TriggerEntry {
 }
 inventory::collect!(TriggerEntry);
 
+/// The provider member behind a `#[trigger(from = .., constructor = ..)]`
+/// declaration (CLOACINA-T-1292). A packaged build emits one beside the
+/// [`TriggerEntry`] of the same name; the `package!()` shell sets
+/// `TriggerPackageMetadata::member` from it, and the host loads and polls the
+/// member. An embedded build loads the member itself and emits none.
+pub struct TriggerMemberEntry {
+    pub name: &'static str,
+    pub member: fn() -> crate::types::ProviderMemberRef,
+}
+inventory::collect!(TriggerMemberEntry);
+
+/// The [`Trigger`] a packaged build registers for a trigger that a provider
+/// member runs (CLOACINA-T-1292). It carries the schedule for
+/// `get_trigger_metadata`. The cdylib cannot load the member, so a poll through
+/// `invoke_trigger_poll` fails with a message: the host polls the member.
+#[derive(Debug, Clone)]
+pub struct ProviderMemberTrigger {
+    pub name: &'static str,
+    pub workflow: &'static str,
+    pub poll_interval_ms: u64,
+    pub allow_concurrent: bool,
+}
+
+#[cloacina_workflow::__private::async_trait::async_trait]
+impl Trigger for ProviderMemberTrigger {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn poll_interval(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.poll_interval_ms)
+    }
+
+    fn allow_concurrent(&self) -> bool {
+        self.allow_concurrent
+    }
+
+    fn workflow_name(&self) -> &str {
+        self.workflow
+    }
+
+    async fn poll(
+        &self,
+    ) -> Result<cloacina_workflow::TriggerResult, cloacina_workflow::TriggerError> {
+        Err(cloacina_workflow::TriggerError::PollError {
+            message: format!(
+                "trigger '{}' runs a provider member: the host loads and polls it, \
+                 not the package library",
+                self.name
+            ),
+        })
+    }
+}
+
 /// Trigger-less computation graph entry emitted by `#[computation_graph]`
 /// for graphs declared without a `trigger = reactor(...)` clause. These
 /// graphs operate on `Context<Value>` rather than `InputCache` and are
