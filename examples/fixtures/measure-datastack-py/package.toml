@@ -1,0 +1,17 @@
+# Fixture of the manual measurement job (CLOACINA-T-1132): a Python package
+# with a data stack (pandas, pyarrow, duckdb) and a lock file, and no vendor/
+# folder. The compiler vendors the wheels that requirements.lock names; the job
+# measures a task of it in a worker, cold and warm.
+[package]
+name = "measure-datastack-py"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "measure_datastack_py"
+language = "python"
+description = "measurement fixture: a task that imports pandas, pyarrow and duckdb"
+author = "measure"
+entry_module = "measure_datastack_py.tasks"

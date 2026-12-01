@@ -42,6 +42,11 @@ e2e = angreal.command_group(name="e2e", about="end-to-end tests against a live s
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 FIXTURES = REPO_ROOT / "examples" / "fixtures"
+# The cargo profile of the binaries the harness runs: `debug` (default) or
+# `release` (the manual measurement job, CLOACINA-T-1132).
+PROFILE = os.environ.get("CLOACINA_E2E_PROFILE", "debug")
+BIN_DIR = f"target/{PROFILE}"
+CARGO_PROFILE_ARGS = ["--release"] if PROFILE == "release" else []
 
 
 # ---------------------------------------------------------------------------
@@ -164,7 +169,7 @@ def _kill(proc: subprocess.Popen | None):
 
 
 def _cloacinactl(home: Path, *args, check=True, env=None):
-    cmd = ["target/debug/cloacinactl", "--home", str(home), *args]
+    cmd = [f"{BIN_DIR}/cloacinactl", "--home", str(home), *args]
     proc = subprocess.run(
         cmd,
         cwd=REPO_ROOT,

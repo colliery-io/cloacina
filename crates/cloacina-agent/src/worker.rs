@@ -4769,24 +4769,56 @@ pub(crate) mod tests {
     }
 
     /// The cost of a job in a worker for each kind of package
-    /// (CLOACINA-T-1126). Run by hand: `cargo test -p cloacina-agent --
-    /// --ignored --nocapture job_cost_by_kind`. A Rust task runs when
-    /// `CLOACINA_AGENT_TEST_TASK_LIB` names a built workflow library and
-    /// `CLOACINA_AGENT_TEST_TASK` the full name of one of its tasks; a Rust
-    /// graph firing when `CLOACINA_AGENT_TEST_GRAPH_LIB` and
-    /// `CLOACINA_AGENT_TEST_GRAPH_RX` are set (see
-    /// `rust_graph_firing_in_a_worker_and_in_the_agent`).
+    /// (CLOACINA-T-1126, CLOACINA-T-1132). Run by hand: `cargo test -p
+    /// cloacina-agent -- --ignored --nocapture job_cost_by_kind`, or by the
+    /// manual workflow `measure.yml`, which fills these variables from an
+    /// agent's cache:
+    ///
+    /// - `CLOACINA_AGENT_BIN`: a built agent binary is the worker, as in
+    ///   `worker_start_cost`. Without it the test binary is.
+    /// - `CLOACINA_AGENT_TEST_TASK_LIB` and `CLOACINA_AGENT_TEST_TASK`: a
+    ///   built workflow library and the full name of one of its tasks.
+    /// - `CLOACINA_AGENT_TEST_GRAPH_LIB`, `CLOACINA_AGENT_TEST_GRAPH_RX` and
+    ///   `CLOACINA_AGENT_TEST_GRAPH_CACHE`: a graph firing (see
+    ///   `rust_graph_firing_in_a_worker_and_in_the_agent`).
+    /// - `CLOACINA_AGENT_TEST_CONSTRUCTOR_LIB`,
+    ///   `CLOACINA_AGENT_TEST_CONSTRUCTOR_PROVIDERS` and
+    ///   `CLOACINA_AGENT_TEST_CONSTRUCTOR_TASK`: a constructor node, its
+    ///   library and its staged providers. It runs with a memory request of
+    ///   `CLOACINA_AGENT_TEST_CONSTRUCTOR_MEMORY` bytes (default 1 GiB), so
+    ///   under the address-space ceiling that follows from it.
+    /// - `CLOACINA_AGENT_TEST_DATASTACK_ARCHIVE`,
+    ///   `CLOACINA_AGENT_TEST_DATASTACK_VENDOR` and
+    ///   `CLOACINA_AGENT_TEST_DATASTACK_TASK`: a Python task with a data
+    ///   stack, its source archive and the set the compiler vendored.
     #[cfg(unix)]
     #[tokio::test]
     #[ignore = "a measurement, run by hand"]
     async fn job_cost_by_kind() {
         // `CLOACINA_AGENT_TEST_WARM=1`: with warm workers (CLOACINA-T-1126).
         let warm = std::env::var_os("CLOACINA_AGENT_TEST_WARM").is_some();
-        let settings = if warm {
+        let mut settings = if warm {
             warm_settings("kind-cost", warm_config())
         } else {
             test_settings("kind-cost", fast_watchdog(AgentMemory::Unknown))
         };
+        let real = std::env::var_os("CLOACINA_AGENT_BIN");
+        if let Some(bin) = &real {
+            settings.program = PathBuf::from(bin);
+            settings.args = vec![WORKER_ARG.to_string()];
+            settings.env.clear();
+        }
+        // On a line of its own: the test harness prints the test name first.
+        println!(
+            "\nWORKER {}, {}",
+            if real.is_some() {
+                "agent binary"
+            } else {
+                "test binary"
+            },
+            if warm { "warm" } else { "cold" }
+        );
+        let settings = settings;
         std::fs::create_dir_all(&settings.work_root).unwrap();
         let rounds = 20;
         // The worker used last is the last one in the pool.
@@ -4836,6 +4868,61 @@ pub(crate) mod tests {
             })
             .await;
             idle_memory("rust graph");
+        }
+
+        if let (Some(lib), Some(providers), Ok(task)) = (
+            std::env::var_os("CLOACINA_AGENT_TEST_CONSTRUCTOR_LIB"),
+            std::env::var_os("CLOACINA_AGENT_TEST_CONSTRUCTOR_PROVIDERS"),
+            std::env::var("CLOACINA_AGENT_TEST_CONSTRUCTOR_TASK"),
+        ) {
+            let lib = PathBuf::from(lib);
+            let providers = PathBuf::from(providers);
+            let limit: u64 = std::env::var("CLOACINA_AGENT_TEST_CONSTRUCTOR_MEMORY")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1 << 30);
+            let label = format!(
+                "constructor node, {} limit, in a worker",
+                crate::memory::format_bytes(limit)
+            );
+            measure(&label, rounds, |n| {
+                let mut one = job(&format!("kc-ctor-{n}"), TestAction::Crash);
+                one.test_action = None;
+                one.packet.task_name = task.clone();
+                one.packet.memory_bytes = Some(limit);
+                one.package.digest = format!("kc-ctor-{}", std::process::id());
+                one.package.library = Some(lib.clone());
+                one.package.providers = Providers::Staged(providers.clone());
+                run_here_or_in_worker(one, &settings)
+            })
+            .await;
+            idle_memory("constructor node");
+        }
+
+        if let (Some(archive), Ok(task)) = (
+            std::env::var_os("CLOACINA_AGENT_TEST_DATASTACK_ARCHIVE"),
+            std::env::var("CLOACINA_AGENT_TEST_DATASTACK_TASK"),
+        ) {
+            let package = PreparedPackage {
+                digest: format!("kc-data-{}", std::process::id()),
+                library: None,
+                source_archive: Some(PathBuf::from(archive)),
+                vendored_set: std::env::var_os("CLOACINA_AGENT_TEST_DATASTACK_VENDOR")
+                    .map(PathBuf::from),
+                providers: Providers::None,
+            };
+            measure(
+                "python task (pandas, pyarrow, duckdb) in a worker",
+                rounds,
+                |n| {
+                    run_here_or_in_worker(
+                        python_job(&format!("kc-data-{n}"), &package, &task),
+                        &settings,
+                    )
+                },
+            )
+            .await;
+            idle_memory("python task (pandas, pyarrow, duckdb)");
         }
 
         let (small, small_task) = python_package(&settings.work_root);

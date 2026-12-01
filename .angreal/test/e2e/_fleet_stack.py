@@ -20,6 +20,10 @@ import urllib.request
 from pathlib import Path
 
 from .compiler import (
+    BIN_DIR,
+    CARGO_PROFILE_ARGS,
+    FIXTURES,
+    PROFILE,
     REPO_ROOT,
     _assert_ports_free,
     _cloacinactl,
@@ -31,14 +35,18 @@ from .compiler import (
     _wait_http,
 )
 
-DB_URL = "postgres://cloacina:cloacina@localhost:15432/cloacina"
+# `CLOACINA_E2E_DATABASE_URL`: a database that is already up and empty (the
+# Postgres service container of the manual measurement job). Without it the
+# stack starts the compose Postgres and resets it.
+EXTERNAL_DB_URL = os.environ.get("CLOACINA_E2E_DATABASE_URL")
+DB_URL = EXTERNAL_DB_URL or "postgres://cloacina:cloacina@localhost:15432/cloacina"
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def build_binaries():
-    print("Building cloacina-server + cloacina-compiler + cloacinactl + cloacina-agent (debug)...")
+    print(f"Building cloacina-server + cloacina-compiler + cloacinactl + cloacina-agent ({PROFILE})...")
     for pkg in ("cloacina-server", "cloacina-compiler", "cloacinactl", "cloacina-agent"):
-        subprocess.run(["cargo", "build", "-p", pkg], cwd=REPO_ROOT, check=True)
+        subprocess.run(["cargo", "build", *CARGO_PROFILE_ARGS, "-p", pkg], cwd=REPO_ROOT, check=True)
 
 
 class FleetStack:
@@ -66,7 +74,8 @@ class FleetStack:
 
     def __enter__(self):
         build_binaries()
-        _start_postgres()
+        if EXTERNAL_DB_URL is None:
+            _start_postgres()
         _assert_ports_free(*self.ports)
         print(f"{self.name} home: {self.home}")
 
@@ -76,7 +85,7 @@ class FleetStack:
         server = self._spawn(
             "server.log",
             [
-                "target/debug/cloacina-server",
+                f"{BIN_DIR}/cloacina-server",
                 "--home", str(self.home),
                 "--database-url", DB_URL,
                 "--bind", self.server_bind,
@@ -90,17 +99,19 @@ class FleetStack:
 
         shared_target = REPO_ROOT / "target" / "compiler-e2e-cache"
         shared_target.mkdir(parents=True, exist_ok=True)
+        # The packages build online (the fixtures carry no vendor folder),
+        # with the profile of the binaries.
+        cargo_flags = ["build", *CARGO_PROFILE_ARGS, "--lib"]
         compiler = self._spawn(
             "compiler.log",
             [
-                "target/debug/cloacina-compiler",
+                f"{BIN_DIR}/cloacina-compiler",
                 "--home", str(self.home),
                 "--database-url", DB_URL,
                 "--bind", self.compiler_bind,
                 "--poll-interval-ms", "500",
                 "--cargo-target-dir", str(shared_target),
-                "--cargo-flags-replace=build",
-                "--cargo-flags-replace=--lib",
+                *[f"--cargo-flags-replace={flag}" for flag in cargo_flags],
                 "--verbose",
             ],
             None,
@@ -136,11 +147,17 @@ class FleetStack:
 
     # -- actions -----------------------------------------------------------
 
-    def compile_fixture(self, fixture: str) -> None:
-        fixture_dir = _stage_fixture(self.home, fixture)
+    def compile_fixture(self, fixture: str, timeout_s: float = 900.0) -> None:
+        """Publish a fixture and wait for its build. A Rust fixture is staged
+        (its `__WORKSPACE__` paths rewritten); a Python fixture (no
+        `Cargo.toml`) is packed as it is."""
+        if (FIXTURES / fixture / "Cargo.toml").exists():
+            fixture_dir = _stage_fixture(self.home, fixture)
+        else:
+            fixture_dir = FIXTURES / fixture
         print("  compiling fixture (first run: ~5-10 min cold build; cached: <30s)")
         pkg_id = _upload(self.home, fixture_dir)
-        body = _poll_build_status(self.home, pkg_id, {"success"}, timeout_s=900.0)
+        body = _poll_build_status(self.home, pkg_id, {"success", "failed"}, timeout_s=timeout_s)
         assert body.get("build_status") == "success", body
         print("  ok: workflow compiled")
 
@@ -180,7 +197,7 @@ class FleetStack:
         proc = self._spawn(
             log_name,
             [
-                "target/debug/cloacina-agent",
+                f"{BIN_DIR}/cloacina-agent",
                 "--server", self.server_url,
                 "--max-concurrency", str(max_concurrency),
                 *(["--pool", pool] if pool else []),
