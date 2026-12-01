@@ -1,0 +1,266 @@
+---
+name: Measure
+
+# Manual measurements on a Linux runner with release builds
+# (CLOACINA-T-1132, CLOACINA-T-1160). Run by hand only.
+#
+# `workers` (CLOACINA-T-1132): the cost of a job in a worker for each kind of
+# package, cold and warm, with the agent binary as the worker. The stack runs
+# on the runner: a Postgres service container and release builds of server,
+# compiler and agent. `angreal test e2e measure-cache` publishes the fixtures,
+# runs each once on the agent and names the files in the agent's cache; the
+# ignored test `worker::tests::job_cost_by_kind` then runs against them, 20
+# runs each, with the idle memory of each warm worker.
+#
+# `graph_runner` (CLOACINA-T-1160): the measurement code is not kept on this
+# branch. The job checks out `measure_ref` and runs its ignored test
+# `worker::tests::firing_paths_cost` in a release build, with the Kafka
+# provider and the graph library from the same agent cache and a Kafka
+# service container.
+#
+# The tables go to the job summary; the raw output and the logs of the stack
+# to the artifact `measure-<run id>`.
+
+on:
+  workflow_dispatch:
+    inputs:
+      workers:
+        description: "Run the worker job costs (CLOACINA-T-1132)"
+        type: boolean
+        default: true
+      graph_runner:
+        description: "Run the graph runner measurement from measure_ref (CLOACINA-T-1160)"
+        type: boolean
+        default: true
+      measure_ref:
+        description: "Branch, tag or commit that holds the graph runner measurement"
+        type: string
+        default: measure-t-1160
+      repeats:
+        description: "How many times each measurement runs"
+        type: number
+        default: 3
+
+permissions:
+  contents: read
+
+concurrency:
+  group: measure-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_NET_RETRY: "10"
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  CARGO_HTTP_MULTIPLEXING: "false"
+  CLOACINA_E2E_PROFILE: release
+  CLOACINA_E2E_DATABASE_URL: postgres://cloacina:cloacina@localhost:5432/cloacina
+  # The agent embeds the Python of setup-python below; the compiler vendors
+  # wheels for it.
+  CLOACINA_COMPILER_PYTHON_VERSION: "3.12"
+  CLOACINA_COMPILER_PYTHON_PLATFORMS: x86_64-linux
+
+jobs:
+  measure:
+    name: Measure
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: cloacina
+          POSTGRES_PASSWORD: cloacina
+          POSTGRES_DB: cloacina
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cloacina"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      kafka:
+        image: apache/kafka:3.9.0
+        env:
+          KAFKA_NODE_ID: "1"
+          KAFKA_PROCESS_ROLES: broker,controller
+          KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+          KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+          KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+          KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+          KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+          KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+          KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+          KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+          KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+        ports:
+          - 9092:9092
+        options: >-
+          --health-cmd "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092"
+          --health-interval 10s
+          --health-timeout 10s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/free-disk-space
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install angreal
+        uses: ./.github/actions/install-angreal
+
+      # The compiler vendors Python wheels with uv.
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      # The compiler builds constructor providers to wasm32-wasip2.
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.99.0
+        with:
+          targets: wasm32-wasip2
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "cloacina-measure"
+
+      # libsasl2-dev: the compiler builds the native Kafka provider (rdkafka).
+      - name: Install libraries
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libpq-dev libsasl2-dev
+
+      - name: Machine
+        run: |
+          mkdir -p "${RUNNER_TEMP}/measure"
+          {
+            echo "## Machine"
+            echo
+            echo "- commit of the workflow and the worker test: \`${GITHUB_SHA}\`"
+            echo "- runner: ${RUNNER_NAME}, $(nproc) CPUs, $(free -h | awk '/^Mem:/ {print $2}') memory"
+            echo "- CPU: $(lscpu | sed -n 's/^Model name: *//p')"
+            echo "- kernel: $(uname -r)"
+            echo
+          } | tee -a "$GITHUB_STEP_SUMMARY" > "${RUNNER_TEMP}/measure/machine.md"
+
+      # Release builds of server, compiler, cloacinactl and agent; the
+      # fixtures published, built and run once on the agent.
+      - name: Fill the agent cache
+        env:
+          GRAPH_RUNNER: ${{ inputs.graph_runner }}
+        run: |
+          set -euo pipefail
+          kafka=()
+          if [ "${GRAPH_RUNNER}" = "true" ]; then
+            kafka=(--kafka --kafka-broker localhost:9092)
+          fi
+          angreal test e2e measure-cache \
+            --env-file "${RUNNER_TEMP}/measure/cache.env" "${kafka[@]}"
+          cat "${RUNNER_TEMP}/measure/cache.env" >> "$GITHUB_ENV"
+
+      - name: Worker job costs, cold and warm (CLOACINA-T-1132)
+        if: inputs.workers
+        env:
+          CLOACINA_AGENT_BIN: ${{ github.workspace }}/target/release/cloacina-agent
+          REPEATS: ${{ inputs.repeats }}
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/measure"
+          for n in $(seq 1 "${REPEATS}"); do
+            for mode in cold warm; do
+              log="${out}/workers-${n}-${mode}.log"
+              echo "load before run ${n} ${mode}: $(cat /proc/loadavg)" | tee "${log}"
+              if [ "${mode}" = warm ]; then
+                export CLOACINA_AGENT_TEST_WARM=1
+              else
+                unset CLOACINA_AGENT_TEST_WARM
+              fi
+              cargo test --release -p cloacina-agent --bin cloacina-agent -- \
+                --ignored --exact worker::tests::job_cost_by_kind \
+                --nocapture --test-threads=1 2>&1 | tee -a "${log}"
+            done
+          done
+
+      - name: Check out the graph runner measurement (CLOACINA-T-1160)
+        if: inputs.graph_runner
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.measure_ref }}
+          path: measure
+
+      # The test binary of `measure_ref`, release, against the Kafka service
+      # container. It shares the target folder of the steps above.
+      - name: Graph runner firings (CLOACINA-T-1160)
+        if: inputs.graph_runner
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          CLOACINA_AGENT_TEST_KAFKA_BROKER: localhost:9092
+          MEASURE_REF: ${{ inputs.measure_ref }}
+          REPEATS: ${{ inputs.repeats }}
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/measure"
+          echo "measure_ref ${MEASURE_REF} is $(git -C measure rev-parse HEAD)" \
+            | tee "${out}/graph-runner-ref.txt"
+          for n in $(seq 1 "${REPEATS}"); do
+            log="${out}/graph-runner-${n}.log"
+            echo "load before run ${n}: $(cat /proc/loadavg)" | tee "${log}"
+            cargo test --release --manifest-path measure/Cargo.toml \
+              -p cloacina-agent --bin cloacina-agent -- \
+              --ignored --exact worker::tests::firing_paths_cost \
+              --nocapture --test-threads=1 2>&1 | tee -a "${log}"
+          done
+
+      - name: Summary
+        if: always()
+        run: |
+          set -uo pipefail
+          out="${RUNNER_TEMP}/measure"
+          {
+            for log in "${out}"/workers-*.log; do
+              [ -f "${log}" ] || continue
+              echo "### $(basename "${log}" .log)"
+              echo
+              sed -n 's/^\(load before .*\)$/\1/p; s/^WORKER \(.*\)$/Worker: \1/p' "${log}"
+              echo
+              echo "| Job | Runs | Min | Median | Max |"
+              echo "|---|---|---|---|---|"
+              sed -n 's/^MEASURE \(.*\) over \([0-9]*\) runs: min \(.*\), median \(.*\), max \(.*\)$/| \1 | \2 | \3 | \4 | \5 |/p' "${log}"
+              if grep -q '^IDLE ' "${log}"; then
+                echo
+                echo "| Idle warm worker | Holds |"
+                echo "|---|---|"
+                sed -n 's/^IDLE \(.*\): warm worker [0-9]* holds \(.*\)$/| \1 | \2 |/p' "${log}"
+              fi
+              echo
+            done
+            for log in "${out}"/graph-runner-*.log; do
+              [ -f "${log}" ] || continue
+              echo "### $(basename "${log}" .log)"
+              echo
+              echo '```'
+              grep -E '^(load before|T1157|T1160)' "${log}" || true
+              echo '```'
+              echo
+            done
+            if [ -f "${out}/graph-runner-ref.txt" ]; then
+              cat "${out}/graph-runner-ref.txt"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          # The logs of the stack that filled the cache.
+          for dir in /tmp/measure-cache-*; do
+            [ -d "${dir}" ] || continue
+            cp "${dir}"/*.log "${out}/" 2>/dev/null || true
+          done
+
+      - name: Upload the raw output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: measure-${{ github.run_id }}
+          path: ${{ runner.temp }}/measure
+          if-no-files-found: warn
