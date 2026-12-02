@@ -63,7 +63,7 @@ use crate::routes::json_body::ApiJson;
         (status = 400, description = "A param, the interval, the priority or a secret binding is not valid, or the runner refused the execution. Codes: `execution_failed`, `invalid_interval`, `invalid_priority`, `secret_not_declared`, `workflow_input_invalid`.", body = cloacina_api_types::ErrorBody),
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "No workflow of this name is registered in this tenant. Codes: `workflow_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "No workflow of this name is registered in this tenant, or a version of it is in service and this server could not load it. Codes: `workflow_not_found`, `workflow_not_loaded`.", body = cloacina_api_types::ErrorBody),
         (status = 409, description = "The workflow or its schedule is paused. Codes: `workflow_paused`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
@@ -240,6 +240,15 @@ pub async fn execute_workflow(
         }
     };
 
+    // CLOACINA-T-1312: this replica may not have loaded a version that is in
+    // service yet (its reconcile timer has not come, its runner is new, or a
+    // pass is between the unload of the old version and the load of the new
+    // one). A miss asks the tenant's reconciler for a pass now, then looks
+    // again.
+    if !crate::package_load::workflow_loaded(&tenant_runner, &name).await {
+        return not_loaded_or_not_found(&state, &tenant_id, &name).await;
+    }
+
     match tenant_runner
         .execute_async_with_priority(&name, context, run_priority)
         .await
@@ -322,6 +331,55 @@ pub async fn execute_workflow(
             );
             ApiError::bad_request("execution_failed", format!("{}", e)).into_response()
         }
+    }
+}
+
+/// The answer to a run request whose workflow this replica has not loaded,
+/// after the pass asked for (CLOACINA-T-1312): 404 `workflow_not_loaded`
+/// when a version of it is in service (it was refused at load, or the pass
+/// did not end in time), else 404 `workflow_not_found`.
+pub(crate) async fn not_loaded_or_not_found(
+    state: &AppState,
+    tenant_id: &str,
+    name: &str,
+) -> axum::response::Response {
+    let in_service = match state
+        .tenant_databases
+        .resolve(tenant_id, &state.database)
+        .await
+    {
+        Ok(db) => match WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db) {
+            Ok(registry) => registry.workflow_exists(name).await.unwrap_or(true),
+            Err(_) => true,
+        },
+        Err(_) => true,
+    };
+    if in_service {
+        warn!(
+            tenant = %tenant_id,
+            workflow = %name,
+            "a version of the workflow is in service but this server has not loaded it"
+        );
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            "workflow_not_loaded",
+            format!(
+                "workflow '{}' of tenant '{}' is in service but this server could not load it; \
+                 the package may have been refused at load (see the package versions)",
+                name, tenant_id
+            ),
+        )
+        .into_response()
+    } else {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            "workflow_not_found",
+            format!(
+                "workflow '{}' is not registered for tenant '{}'",
+                name, tenant_id
+            ),
+        )
+        .into_response()
     }
 }
 

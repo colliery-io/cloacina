@@ -514,6 +514,15 @@ pub async fn fire_trigger(
     let triggered_at = chrono::Utc::now().to_rfc3339();
     let mut executions: Vec<FiredExecution> = Vec::with_capacity(subscribers.len());
     for workflow_name in &subscribers {
+        // CLOACINA-T-1312: a subscriber this replica has not loaded yet is
+        // loaded now, from its stored document, before its run is asked for.
+        if !crate::package_load::workflow_loaded(&tenant_runner, workflow_name).await {
+            warn!(
+                "trigger '{}' fan-out: workflow '{}' is not loaded on this server; not fired",
+                name, workflow_name
+            );
+            continue;
+        }
         let mut context = cloacina::Context::new();
         let _ = context.insert("trigger_name".to_string(), serde_json::json!(name));
         let _ = context.insert("triggered_at".to_string(), serde_json::json!(triggered_at));
