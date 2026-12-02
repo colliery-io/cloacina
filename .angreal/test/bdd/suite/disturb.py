@@ -63,6 +63,10 @@ in the log. If Postgres or the server does not come back, the record shows
 `"recovered": false`, the schedule stops, and the runner prints the command
 that brings it back by hand.
 
+A bring-up that rolls the pods to new images (CLOACINA-T-1293) takes the
+same lock and writes a window of the kind `roll` in the same record
+(`rollout.py`). It is not a kind of the schedule.
+
 Standard library only; no angreal. Nothing here acts until a `Runner` method
 is called with a real `Kube`.
 """
@@ -750,7 +754,10 @@ class Runner:
         return code, out, err
 
     def _close(self, entry, outcome, **fields):
-        return self.record.close(entry, outcome, SETTLE_SECONDS[entry["kind"]], **fields)
+        # A `roll` window a bring-up left open (CLOACINA-T-1293) is not a
+        # kind of the schedule; it settles as long as a server restart.
+        settle = SETTLE_SECONDS.get(entry["kind"], SETTLE_SECONDS["restart_server"])
+        return self.record.close(entry, outcome, settle, **fields)
 
     # kill_agent
 

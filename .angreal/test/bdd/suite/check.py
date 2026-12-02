@@ -49,7 +49,9 @@ writes a key or the database password to the report or to a snapshot.
 What it keeps in `--out`: the state of each rule in `state.json`, so a
 restart of the checker does not reset "held since"; the pods' output lines
 in `logs/`, for three hours, so the lines of a pod that a disturbance deleted
-stay in later passes; the snapshots of `--record` in `snapshots/`.
+stay in later passes; the snapshots of `--record` in `snapshots/`. It reads
+`deployed.json` there, which the bring-up writes (the commit and the image
+digests it deployed), and the report names them.
 
 A source that is not available does not stop the checker: the rules that
 need it answer "cannot judge" on that pass, and the next pass tries again.
@@ -71,9 +73,9 @@ if __package__ in (None, ""):
     # Run as a script: make the `suite` package importable, whatever the
     # current folder and whatever isolation flag Python was started with.
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from suite import engine, promises, report, rules, sources, tenant_wall, workload
+    from suite import engine, promises, report, rollout, rules, sources, tenant_wall, workload
 else:
-    from . import engine, promises, report, rules, sources, tenant_wall, workload
+    from . import engine, promises, report, rollout, rules, sources, tenant_wall, workload
 
 DEFAULT_OUT = "bdd-standing-report"
 DEFAULT_PORT = 8377
@@ -274,6 +276,9 @@ def main(argv=None):
             data = sources.collect(registry, api, database, keys, disturbances_path=disturbances,
                                    logs=logs, alerts_url=alerts_url, metrics_url=metrics_url,
                                    wall=wall, replica_metrics=replica_metrics)
+            # CLOACINA-T-1293: the commit and images the last bring-up
+            # deployed, so the report names what it judges.
+            data["deployed"] = rollout.read_deployed(os.path.join(out, "deployed.json"))
             if args.record:
                 sources.write_snapshot(os.path.join(out, "snapshots"), data)
             made = one_pass(registry, ledger, data, out, args.interval)

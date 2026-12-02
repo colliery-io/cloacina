@@ -21,6 +21,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from .suite import rollout
+
 # The two tenants. A schema name allows no hyphen (schema_validation.rs), so
 # `team_a`, not `team-a`.
 TENANTS = ("team_a", "team_b")
@@ -252,11 +254,21 @@ class PublishWorld:
 
     # -- provisioning ------------------------------------------------------
 
-    def prepare_compiler_image(self, skip_build):
+    def prepare_compiler_image(self, skip_build, fresh=False):
         """Tag+push a compiler image to the local registry, building it from
-        docker/Dockerfile.compiler when none is present. Returns the in-cluster ref."""
+        docker/Dockerfile.compiler when none is present. Returns the in-cluster ref.
+
+        With `fresh` (and no `skip_build`) it is always built from this
+        checkout: the standing bring-up tags it with the commit
+        (CLOACINA-T-1293), so an image from elsewhere must not get that tag."""
         host_ref = f"{self._registry_host()}/cloacina-compiler:{self.tag}"
         k8s_ref = f"{self._registry_k8s()}/cloacina-compiler:{self.tag}"
+        if fresh and not skip_build:
+            subprocess.run(["docker", "build", "-t", host_ref, "-f",
+                            str(self.root / "docker" / "Dockerfile.compiler"), str(self.root)],
+                           check=True)
+            subprocess.run(["docker", "push", host_ref], check=True)
+            return k8s_ref
         present = subprocess.run(["docker", "image", "inspect", host_ref],
                                  capture_output=True).returncode == 0
         if not present:
@@ -332,7 +344,11 @@ class PublishWorld:
         the actuator, or the probe scenario measures the wrong pod.
         """
         ns = self.tenant_namespace(tenant)
-        if self.kubectl_json("get", "deploy", "cloacina-agent", "-n", ns):
+        existing = self.kubectl_json("get", "deploy", "cloacina-agent", "-n", ns)
+        if existing:
+            # A Deployment that is there keeps its key; only a new image
+            # changes it, and its pods roll (CLOACINA-T-1293).
+            self.update_images(ns, existing, {rollout.AGENT: agent_ref})
             return
         _, created = self.api("POST", f"/v1/tenants/{tenant}/keys", key=self.bootstrap_key,
                               body={"name": f"agent:{tenant}:bdd-driver", "role": "agent"},
@@ -404,6 +420,16 @@ class PublishWorld:
                               env=self._kube_env(), text=True, capture_output=True, check=False)
         if proc.returncode != 0:
             raise AssertionError(f"failed to apply the agent of {tenant}: {proc.stderr}")
+
+    def update_images(self, namespace, deployment, wanted):
+        """`kubectl set image` on a Deployment whose containers run another
+        image than `wanted` (image name -> ref). Returns the changes; none
+        when it runs them already, and then nothing restarts."""
+        changes = rollout.image_updates(deployment, wanted)
+        if changes:
+            name = deployment["metadata"]["name"]
+            self.kubectl("set", "image", f"deploy/{name}", *changes, "-n", namespace)
+        return changes
 
     def deploy_compiler(self, tenant, compiler_ref):
         """kubectl apply a compiler Deployment scoped to the tenant's schema.

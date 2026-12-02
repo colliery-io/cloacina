@@ -44,7 +44,11 @@ For each option, run `angreal test bdd standing --help`.
 
 The first call makes the cluster `cloacina-k8s-bdd-standing`. Later calls attach to it. The task installs the server with the fleet executor and two replicas. Then it makes the tenants, publishes the packages, and runs `features/standing/standing_workload.feature`. Each step makes only what is missing. So you can run the task again on a deployment that is up.
 
-Each feature run of a chapter writes `bdd-<chapter>-report.txt` at the root of the repository. The file shows each scenario with its outcome and the facts that it found.
+**Each run deploys the code of the checkout.** The task builds the three images from the checkout and tags them with the commit (`-dirty` when the tree has changes that are not committed). It reads the digest of each image from the registry, and deploys each image by its digest: the server with `helm upgrade`, the agents and the compilers through the server's settings or, without `--chart-actuator`, through the Deployments that the task applies. On a deployment that is up, the pods of the server, the agents and the compilers roll to the new images. Then the task checks that each of these pods runs the digest that it pushed, and fails if a pod does not within 15 minutes. A run with no change of image restarts nothing. `--skip-build` pushes the images that are there under the tag `bdd-standing`; `--tag` sets the tag.
+
+A roll of pods that ran other images is planned. The task takes the lock of the disturbance schedule, so no disturbance starts during the roll, and writes a window of the kind `roll` in the disturbance record. Each rule tolerates a `roll` window. The task writes the commit and the digests to `bdd-standing-report/deployed.json`.
+
+Each feature run of a chapter writes `bdd-<chapter>-report.txt` at the root of the repository. The file begins with the commit and the image digests that it tested. It shows each scenario with its outcome and the facts that it found.
 
 | Outcome | Meaning |
 |---|---|
@@ -62,7 +66,7 @@ The retention scenario of the Operations chapter gives "cannot judge" until team
 angreal test bdd standing --check
 ```
 
-This command forwards the deployment to localhost, and runs the checker until you stop it. The report is at `http://127.0.0.1:8377/`, and the JSON report is at `http://127.0.0.1:8377/report.json`.
+This command forwards the deployment to localhost, and runs the checker until you stop it. The report is at `http://127.0.0.1:8377/`, and the JSON report is at `http://127.0.0.1:8377/report.json`. The report names the commit and the image digests of the last bring-up (`deployed.json`).
 
 The checker is a separate program, and it runs against any deployment:
 
@@ -90,7 +94,7 @@ Each promise shows one state:
 
 **Held for** counts only the time in which a pass found that the rule holds. The page marks itself stale when no pass occurred for three intervals, and for a minimum of three minutes.
 
-A disturbance is a failure that the suite causes on purpose, for example a killed agent pod. Each disturbance is a window. In a window of a kind that the rule tolerates, "does not hold" shows as "disturbed". In a window of a different kind, or after the window, it is a break.
+A disturbance is a failure that the suite causes on purpose, for example a killed agent pod. Each disturbance is a window. In a window of a kind that the rule tolerates, "does not hold" shows as "disturbed". In a window of a different kind, or after the window, it is a break. Each rule tolerates a `roll` window, the roll of a bring-up to new images.
 
 ## The disturbance schedule
 
