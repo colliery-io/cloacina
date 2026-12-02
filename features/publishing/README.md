@@ -2,11 +2,13 @@
 
 `independent_publish.feature` is one behaviour spec: a team authors, compiles
 and links its jobs to a shared orchestrator on its own, safely, with no central
-repository of jobs. The six scenarios are the promise broken into parts; the
+repository of jobs. The five scenarios are the promise broken into parts; the
 spec's job is to find the rough spots, not to pass on day one. A key of one
 team in another team's tenant, and a task of one team against another team's
 packages and secrets, are in the Tenants chapter
-(`features/tenants/tenants.feature`, CLOACINA-T-1194).
+(`features/tenants/tenants.feature`, CLOACINA-T-1194). So is signing: a
+package signed by a key its team trusts loads, and one signed by another
+team's key is refused (Tenants scenario 6, CLOACINA-T-1302).
 
 ## How to run it
 
@@ -17,7 +19,7 @@ angreal test bdd publish --dry-run        # parse + check step coverage; no clus
 angreal test bdd publish                  # full run against k3s, then tear down
 angreal test bdd publish --skip-build     # reuse built server/agent/compiler images
 angreal test bdd publish --no-cleanup     # leave the cluster up afterwards
-angreal test bdd publish --only 2,6       # run only these scenario numbers
+angreal test bdd publish --only 2,5       # run only these scenario numbers
 angreal test bdd publish --reuse-cluster  # one named cluster, made once and kept
 angreal test bdd publish --chart-actuator # let the server make the agents (see below)
 ```
@@ -27,8 +29,8 @@ The dry run starts no containers and needs no Docker. The full run needs
 local registry in Docker (the substrate of `.angreal/test/e2e/k8s_fleet.py`),
 builds and pushes the server, agent and compiler images, installs the server
 with the Helm chart and the fleet executor, and brings up two tenants
-(`team_a`, `team_b`), each with one agent, a write key, an admin key, a secret,
-and a compiler scoped to its schema.
+(`team_a`, `team_b`), each with one agent, a write key, an admin key and a
+compiler scoped to its schema. No scenario stores a secret.
 
 `cloacinactl` is built on the host in the debug profile. The driver follows
 `CARGO_TARGET_DIR`, so a worktree can share a target folder.
@@ -89,9 +91,9 @@ State after the first run on k3s (2026-11-26):
   a runner from server start. On the standing deployment (2026-11-29) the
   schedule fired within 90 s of the publish with no other call, and the tags
   are removed.
-- scenario 6 (`@CLOACINA-T-1025`): signing. No route stores a signature or a
-  per-team trusted key today, and `package pack --sign` fails hard, so the
-  scenario's own `Given` reports the gap.
+- the signing scenario (`@gap @CLOACINA-T-1025`) is removed (CLOACINA-T-1302).
+  Signing is Tenants scenario 6, which passed on the standing deployment on
+  2026-12-02 with no gap tag, so the gap is closed.
 
 ## Reading the result
 

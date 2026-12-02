@@ -25,6 +25,8 @@ jobs:
   nightly-suite:
     name: Release Validation (Nightly Suite)
     uses: ./.github/workflows/nightly.yml
+    with:
+      release: true
     # The caller's permissions are the ceiling for the called workflow. The
     # workflow-level block above is intentionally minimal, so grant here the
     # superset the nested nightly jobs need: packages:write (nightly-docker),

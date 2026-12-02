@@ -11,6 +11,10 @@ on:
         description: "Rolling upgrade: a git ref to upgrade from, in place of the last release tag (CLOACINA-T-1046)"
         type: string
         default: ''
+      release:
+        description: "Run the release-only jobs (macOS)"
+        type: boolean
+        default: false
   # Allow release workflow to trigger nightly as a prerequisite
   workflow_call:
     inputs:
@@ -18,6 +22,10 @@ on:
         description: "Rolling upgrade: a git ref to upgrade from, in place of the last release tag (CLOACINA-T-1046)"
         type: string
         default: ''
+      release:
+        description: "Run the release-only jobs (macOS)"
+        type: boolean
+        default: false
 
 concurrency:
   group: nightly
@@ -42,6 +50,8 @@ jobs:
   cloacina-tests:
     name: Full Test Suite
     uses: ./.github/workflows/cloacina.yml
+    with:
+      include_macos: ${{ inputs.release == true }}
 
   # -----------------------------------------------------------------------
   # Examples & tutorials validation
@@ -233,13 +243,16 @@ jobs:
   # cloacina-server, the compiler service, and the Postgres they require
   # are Linux deployments and are not checked here — no Homebrew Postgres
   # cluster, no server lib/auth suites, no postgres integration leg. The
-  # PR lane (cloacina.yml unit-tests) already runs the macOS unit tests;
-  # this is the nightly integration pass for the library on its embedded
+  # macOS unit tests (cloacina.yml unit-tests) and this job run only for a
+  # release; this is the integration pass for the library on its embedded
   # backend. libpq is still installed: cloacina's default features link it.
   # -----------------------------------------------------------------------
 
   macos-library-daemon:
     name: macOS Library + Daemon (sqlite)
+    # Release only: macOS runners are scarce, and PRs and the scheduled
+    # nightly run Linux only.
+    if: inputs.release == true
     runs-on: macos-latest
     timeout-minutes: 45
 
