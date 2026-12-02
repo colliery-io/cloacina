@@ -305,9 +305,13 @@ fn test_plugin_info_populated() {
     //       TaskMetadataEntry (same version: no release shipped 8 between)
     //       and CLOACINA-T-1027 `pool`, `cpu`, `memory`, `inline` on
     //       TaskMetadataEntry (same version, still not released)
+    //   9 — CLOACINA-T-1310 async `execute_task` and `log_context` on
+    //       TaskExecutionRequest, CLOACINA-T-1306 `poll_timeout` on
+    //       TriggerPackageMetadata, CLOACINA-T-1308 `cursor_json` on
+    //       TriggerInvokeRequest and TriggerInvokeResult (8 was not released)
     assert_eq!(
-        plugin.info.interface_version, 8,
-        "Interface version should be 8 (CLOACINA-T-1019 timezone on TriggerPackageMetadata)"
+        plugin.info.interface_version, 9,
+        "Interface version should be 9 (CLOACINA-T-1310 async execute_task, log_context)"
     );
     assert_eq!(
         plugin.method_count, 11,

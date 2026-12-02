@@ -350,6 +350,9 @@ fn sqlite_a_packaged_tasks_line_after_an_await_carries_the_task_ids() {
 #[test]
 fn sqlite_a_packaged_task_past_its_time_limit_fails_with_a_time_limit_error() {
     let _one = dropped_calls_lock();
+    // Build the fixture before the clock starts: on a fresh target its cargo
+    // build takes longer than the bound.
+    fixture_library();
     let started = Instant::now();
     let (result, _log, _run) = run_in_executor("slow_limited");
     let took = started.elapsed();
