@@ -211,10 +211,10 @@ Then the server swaps the two in one transaction. If the build fails, the old
 version stays in service. An upload of the same bytes returns the same
 `package_id`. You can upload a version number one time for each package.
 
-Each server replica loads a version in service at its next reconcile pass. A
-request that needs the workflow, graph, reactor or accumulator on a replica
-that has not loaded it yet makes that replica load it at once, from the stored
-metadata document, so a run asked for right after the build starts on any
+Each server replica loads a version in service at its next reconcile pass.
+A request can need a workflow, graph, reactor or accumulator that its replica
+has not loaded yet. Then that replica loads it at once from the stored metadata
+document. A run that a client asks for right after the build starts on any
 replica.
 
 ### Package versions
@@ -271,14 +271,16 @@ in a range, oldest first. It has its own limit on active runs.
 [Load History with a Backfill](../../how-to/service/load-history-with-a-backfill/).
 A cancel gives no new interval a run, and active runs end on their own. A
 retry makes a new backfill from the intervals that failed before the call.
-A replica takes no interval of a workflow that it has not loaded: the backfill
-waits until the workflow is loaded.
+
+A replica takes no interval of a workflow that it has not loaded. The backfill
+waits until the replica loads the workflow.
 
 ## Executions
 
 The execute route answers `404 workflow_not_loaded` when a version of the
-workflow is in service and the replica still cannot load it: the package was
-refused at load, or its load did not end within 10 seconds.
+workflow is in service and the replica still cannot load it. Two causes give
+this answer: the server refused the package at load, or its load did not end
+within 10 seconds.
 
 ### Priority
 
