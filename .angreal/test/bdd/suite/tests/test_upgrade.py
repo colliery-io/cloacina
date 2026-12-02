@@ -4,9 +4,13 @@ the upgrade recorded. No server, no cluster."""
 
 from __future__ import annotations
 
+import http.client
+import io
 import os
 import sys
 import unittest
+import urllib.error
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BDD = os.path.dirname(os.path.dirname(HERE))
@@ -15,8 +19,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(BDD)))
 # The folder that holds the `bdd` package.
 sys.path.insert(0, os.path.dirname(BDD))
 
-from bdd import chapters, gherkin, upgrade_plan  # noqa: E402
+from bdd import api_forward, chapters, gherkin, upgrade_plan  # noqa: E402
 from bdd import upgrade_steps as chapter  # noqa: E402
+from bdd.upgrade_world import UpgradeWorld  # noqa: E402
+from bdd.world import PublishWorld  # noqa: E402
 
 TAGS = ["v0.11.1", "v0.12.0", "v0.13.0", "v0.13.1", "v1.0.0", "v0.14.0-rc1", "nightly"]
 
@@ -170,6 +176,204 @@ class FeatureTest(unittest.TestCase):
 
         results = gherkin.run(feature, chapter.steps, Other(), only={3}, log=lambda *_: None)
         self.assertEqual(results[0].outcome, gherkin.CANNOT_JUDGE)
+
+
+# --- The API through the roll (note n-16) --------------------------------------------
+
+def _refused():
+    return urllib.error.URLError(ConnectionRefusedError(61, "Connection refused"))
+
+
+def _http(code):
+    return urllib.error.HTTPError("http://127.0.0.1/x", code, "err", {}, io.BytesIO(b""))
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def _sequence(*outcomes):
+    """A call that raises or returns each outcome in turn; counts its calls."""
+    calls = []
+
+    def fn():
+        outcome = outcomes[len(calls)]
+        calls.append(outcome)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+    return fn, calls
+
+
+class ConnectionErrorTest(unittest.TestCase):
+    def test_a_dropped_or_refused_connection_is_a_connection_error(self):
+        for exc in (http.client.RemoteDisconnected("closed"), ConnectionResetError(),
+                    _refused(), TimeoutError()):
+            self.assertTrue(api_forward.is_connection_error(exc), exc)
+
+    def test_an_http_answer_is_not(self):
+        self.assertFalse(api_forward.is_connection_error(_http(500)))
+        self.assertFalse(api_forward.is_connection_error(ValueError("bad json")))
+
+    def test_only_a_refused_connection_sent_nothing(self):
+        self.assertTrue(api_forward.nothing_sent(_refused()))
+        self.assertFalse(api_forward.nothing_sent(http.client.RemoteDisconnected("closed")))
+
+
+class RetryTest(unittest.TestCase):
+    def _call(self, fn, method, budget_s=180):
+        clock = _Clock()
+        retried = []
+        result = api_forward.call(fn, method=method, budget_s=budget_s, on_retry=retried.append,
+                                  clock=clock, sleep=clock.sleep)
+        return result, retried
+
+    def test_a_get_is_retried_after_the_pod_went(self):
+        fn, calls = _sequence(http.client.RemoteDisconnected("closed"), _refused(), (200, {}))
+        result, retried = self._call(fn, "GET")
+        self.assertEqual(result, (200, {}))
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(retried), 2)
+
+    def test_a_post_is_not_sent_again_when_it_may_have_reached_the_server(self):
+        fn, calls = _sequence(http.client.RemoteDisconnected("closed"), (201, {}))
+        with self.assertRaises(http.client.RemoteDisconnected):
+            self._call(fn, "POST")
+        self.assertEqual(len(calls), 1)
+
+    def test_a_post_is_retried_when_the_connection_was_refused(self):
+        fn, calls = _sequence(_refused(), (201, {"execution_id": "e"}))
+        result, _ = self._call(fn, "POST")
+        self.assertEqual(result, (201, {"execution_id": "e"}))
+        self.assertEqual(len(calls), 2)
+
+    def test_a_server_error_is_not_retried(self):
+        fn, calls = _sequence(_http(500), (200, {}))
+        with self.assertRaises(urllib.error.HTTPError):
+            self._call(fn, "GET")
+        self.assertEqual(len(calls), 1)
+
+    def test_a_server_that_stays_away_fails_when_the_budget_is_spent(self):
+        fn, calls = _sequence(*[_refused()] * 100)
+        with self.assertRaises(urllib.error.URLError):
+            self._call(fn, "GET", budget_s=60)
+        self.assertLess(len(calls), 100)
+        self.assertGreater(len(calls), 3)
+
+
+class _Proc:
+    def __init__(self, pod):
+        self.pod = pod
+        self.code = None
+
+    def poll(self):
+        return self.code
+
+    def terminate(self):
+        self.code = -15
+
+    def wait(self, timeout=None):
+        return self.code
+
+    def kill(self):
+        self.code = -9
+
+
+class _Pods:
+    def __init__(self, *names):
+        self.names = list(names)
+        self.spawned = []
+
+    def ready(self):
+        return list(self.names)
+
+    def spawn(self, pod):
+        proc = _Proc(pod)
+        self.spawned.append(proc)
+        return proc
+
+
+class PodForwardTest(unittest.TestCase):
+    def _forward(self, pods):
+        return api_forward.PodForward(pods.ready, pods.spawn, watch=False)
+
+    def test_the_first_check_forwards_to_a_ready_pod(self):
+        pods = _Pods("old-a", "old-b")
+        forward = self._forward(pods)
+        self.assertEqual(forward.check(), "old-a")
+        self.assertEqual(forward.check(), "old-a")
+        self.assertEqual(len(pods.spawned), 1)
+
+    def test_a_new_forward_when_the_pod_goes(self):
+        pods = _Pods("old-a", "old-b")
+        forward = self._forward(pods)
+        forward.check()
+        pods.names = ["new-a", "old-b"]  # the roll replaced old-a
+        self.assertEqual(forward.check(), "new-a")
+        self.assertEqual(pods.spawned[0].code, -15, "the old forward is stopped")
+        self.assertEqual(len(pods.spawned), 2)
+
+    def test_a_new_forward_when_kubectl_ended(self):
+        pods = _Pods("old-a")
+        forward = self._forward(pods)
+        forward.check()
+        pods.spawned[0].code = 1
+        self.assertEqual(forward.check(), "old-a")
+        self.assertEqual(len(pods.spawned), 2)
+
+    def test_restart_moves_to_another_pod_when_there_is_one(self):
+        pods = _Pods("old-a", "new-b")
+        forward = self._forward(pods)
+        forward.check()
+        self.assertEqual(forward.restart(), "new-b")
+        pods.names = ["old-a"]
+        self.assertEqual(forward.restart(), "old-a")
+
+    def test_no_ready_pod_means_no_forward_until_one_is_ready(self):
+        pods = _Pods()
+        forward = self._forward(pods)
+        self.assertIsNone(forward.check())
+        pods.names = ["new-a"]
+        self.assertEqual(forward.check(), "new-a")
+
+    def test_close_stops_the_forward(self):
+        pods = _Pods("old-a")
+        forward = self._forward(pods)
+        forward.check()
+        forward.close()
+        self.assertEqual(pods.spawned[0].code, -15)
+
+
+class WorldApiTest(unittest.TestCase):
+    """UpgradeWorld.api: the retry and the new forward, around the world's call."""
+
+    def _world(self):
+        world = UpgradeWorld.__new__(UpgradeWorld)
+        world.api_retries = []
+        world.forward = mock.Mock()
+        return world
+
+    def test_a_dropped_call_gets_a_new_forward_and_an_answer(self):
+        world = self._world()
+        answers = [http.client.RemoteDisconnected("closed"), (200, {"status": "Running"})]
+        with mock.patch.object(PublishWorld, "api", side_effect=answers), \
+                mock.patch.object(api_forward.time, "sleep"):
+            self.assertEqual(world.api("GET", "/v1/x", key="k"), (200, {"status": "Running"}))
+        world.forward.restart.assert_called_once()
+        self.assertEqual(len(world.api_retries), 1)
+
+    def test_a_server_answer_goes_back_as_it_is(self):
+        world = self._world()
+        with mock.patch.object(PublishWorld, "api", return_value=(503, "not ready")):
+            self.assertEqual(world.api("GET", "/v1/x", key="k"), (503, "not ready"))
+        world.forward.restart.assert_not_called()
 
 
 if __name__ == "__main__":

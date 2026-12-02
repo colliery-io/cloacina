@@ -50,7 +50,6 @@ from .._utils import print_section_header
 from ..e2e import k8s_fleet as k8s
 from . import gherkin, upgrade_plan
 from . import publish as publish_chapter
-from .standing import _Forward
 from .upgrade_world import Release, UpgradeWorld
 
 test = angreal.command_group(
@@ -347,9 +346,9 @@ def upgrade(dry_run=False, plan=False, previous="", previous_ref="", skip_build=
         _install_previous(world, prior, kubeconfig)
 
         print("\n--- port-forward the server API ---\n")
-        # Started again when its pod is replaced: the roll replaces each one.
-        fwd = _Forward(kubeconfig, f"svc/{RELEASE}-cloacina-server", f"{FWD_PORT}:8080", NS)
-        world.base_url = f"http://127.0.0.1:{FWD_PORT}"
+        # A forward follows one pod and the roll replaces each one: this one
+        # moves to another ready pod when its pod goes (api_forward).
+        fwd = world.start_forward(FWD_PORT)
         if not k8s._wait_http(f"{world.base_url}/ready", timeout_s=120):
             raise AssertionError("server /ready never became healthy via port-forward")
 

@@ -140,6 +140,10 @@ def s2_roll(world):
         tenant: world.status(tenant, execution) for tenant, (execution, _t) in world.long_runs.items()}
     world.note(f"server roll took {roll['ended'] - roll['started']:.0f} s; long tasks after it: "
                f"{world.observed['long_status_after_roll']}")
+    if world.forward is not None:
+        moves = [(before, after) for _at, before, after, _why in world.forward.history]
+        world.note(f"API forward: {len(moves)} forward(s) so far, {moves[-4:]}; "
+                   f"calls retried on the connection: {len(world.api_retries)}")
     world.step_done("servers")
 
 
