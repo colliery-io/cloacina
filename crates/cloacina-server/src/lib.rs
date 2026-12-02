@@ -3499,6 +3499,9 @@ mod tests {
     mod priority_publisher;
     /// A run with a priority through the router (CLOACINA-T-1123).
     mod priority_routes;
+    /// A run asked for on a replica that has not loaded the package yet
+    /// (CLOACINA-T-1312).
+    mod replica_package_load;
     /// The tasks route gives why a task waits (CLOACINA-T-1148).
     mod wait_reason;
 
