@@ -23,4 +23,6 @@ mod dependency_resolution;
 mod priority_dispatch;
 mod reactor_predicate;
 mod stale_claims;
+#[cfg(feature = "postgres")]
+mod trigger_cursor;
 mod trigger_rules;

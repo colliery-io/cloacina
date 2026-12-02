@@ -629,6 +629,23 @@ impl<'a> ScheduleDAL<'a> {
         Ok(())
     }
 
+    /// Save the cursor of a trigger (CLOACINA-T-1307): after a poll that
+    /// answered skip. `None` clears it. A fire saves the cursor in the
+    /// transaction that creates the run instead (see
+    /// [`CursorSave`](crate::trigger::CursorSave)).
+    pub async fn set_trigger_cursor(
+        &self,
+        id: UniversalUuid,
+        cursor: Option<String>,
+    ) -> Result<(), ValidationError> {
+        crate::interact_on_backend!(self.dal, |conn| {
+            diesel::update(schedules::table.find(id))
+                .set(schedules::trigger_cursor.eq(cursor))
+                .execute(conn)
+        })?;
+        Ok(())
+    }
+
     /// Whether this schema has an enabled, unpaused poll trigger
     /// (CLOACINA-T-1077). The fleet control loop keeps one agent for a
     /// tenant that has one.
@@ -1037,6 +1054,54 @@ mod tests {
     }
 
     // ── poll claim (CLOACINA-T-1077) ─────────────────────────────────
+
+    /// The cursor of a trigger (CLOACINA-T-1307): a new row has none; a
+    /// saved cursor reads back; a new registration of the trigger keeps it;
+    /// `None` clears it.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_trigger_cursor_is_saved_kept_and_cleared() {
+        let dal = unique_dal().await;
+        let interval = Duration::from_secs(30);
+        let row = dal
+            .schedule()
+            .upsert_trigger(NewSchedule::trigger("watch_rows", "wf", interval))
+            .await
+            .unwrap();
+        assert!(row.trigger_cursor.is_none());
+        assert_eq!(row.trigger_cursor_value().unwrap(), None);
+
+        dal.schedule()
+            .set_trigger_cursor(row.id, Some(r#"{"last_id":42}"#.to_string()))
+            .await
+            .unwrap();
+        let saved = dal.schedule().get_by_id(row.id).await.unwrap();
+        assert_eq!(
+            saved.trigger_cursor_value().unwrap(),
+            Some(serde_json::json!({"last_id": 42}))
+        );
+
+        let again = dal
+            .schedule()
+            .upsert_trigger(NewSchedule::trigger("watch_rows", "wf", interval))
+            .await
+            .unwrap();
+        assert_eq!(again.id, row.id);
+        assert_eq!(again.trigger_cursor.as_deref(), Some(r#"{"last_id":42}"#));
+
+        dal.schedule()
+            .set_trigger_cursor(row.id, None)
+            .await
+            .unwrap();
+        assert!(
+            dal.schedule()
+                .get_by_id(row.id)
+                .await
+                .unwrap()
+                .trigger_cursor
+                .is_none()
+        );
+    }
 
     /// Of two schedulers that read the same row, one takes the poll; the
     /// next poll is taken only when the interval has passed; the reason of a

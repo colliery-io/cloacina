@@ -52,8 +52,10 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use thiserror::Error;
 
+pub mod cursor;
 pub mod dispatched;
 
+pub use cursor::{CursorSave, TRIGGER_CURSOR_MAX_BYTES};
 pub use dispatched::{
     AccumulatorPollRequest, DispatchedTrigger, PollDispatcher, PollDispatcherSlot, PollRequest,
     empty_poll_dispatcher_slot,
@@ -85,6 +87,11 @@ pub enum TriggerError {
     /// Workflow scheduling failed
     #[error("Failed to schedule workflow '{workflow}': {message}")]
     WorkflowSchedulingFailed { workflow: String, message: String },
+
+    /// The cursor a poll returned is larger than the limit (CLOACINA-T-1307).
+    /// The poll fails: nothing fires and the old cursor is kept.
+    #[error("Trigger cursor is {size} bytes; the limit is {limit} bytes")]
+    CursorTooLarge { size: usize, limit: usize },
 }
 
 impl From<deadpool::managed::PoolError<deadpool_diesel::Error>> for TriggerError {

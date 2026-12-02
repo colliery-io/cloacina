@@ -150,11 +150,26 @@ impl WorkflowExecutor for DefaultRunner {
         priority: crate::execution_planner::RunPriority,
     ) -> Result<(WorkflowExecution, cloacina_api_types::PriorityGrant), WorkflowExecutionError>
     {
+        self.execute_async_saving_cursor(workflow_name, context, priority, None)
+            .await
+    }
+
+    /// Executes a workflow that a trigger fires, and saves the trigger's
+    /// cursor in the transaction that creates the run (CLOACINA-T-1307).
+    async fn execute_async_saving_cursor(
+        &self,
+        workflow_name: &str,
+        context: Context<serde_json::Value>,
+        priority: crate::execution_planner::RunPriority,
+        cursor: Option<crate::trigger::CursorSave>,
+    ) -> Result<(WorkflowExecution, cloacina_api_types::PriorityGrant), WorkflowExecutionError>
+    {
         let (execution_id, grant) = retry_transient(5, Duration::from_millis(100), || {
-            self.scheduler.schedule_workflow_execution_with_priority(
+            self.scheduler.schedule_workflow_execution_saving_cursor(
                 workflow_name,
                 context.clone_data(),
                 priority,
+                cursor.clone(),
             )
         })
         .await

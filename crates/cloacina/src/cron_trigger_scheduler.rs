@@ -58,7 +58,7 @@ use crate::executor::{WorkflowExecutionError, WorkflowExecutor};
 use crate::models::schedule::{CatchupPolicy, NewSchedule, NewScheduleExecution, Schedule};
 use crate::registry::workflow_registry::WorkflowRegistryImpl;
 use crate::runtime::Runtime;
-use crate::trigger::{Trigger, TriggerError};
+use crate::trigger::{CursorSave, Trigger, TriggerError, TriggerResult};
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -221,6 +221,15 @@ impl Drop for PollInFlight {
     fn drop(&mut self) {
         self.set.lock().remove(&self.id);
     }
+}
+
+/// The answer of one trigger poll (CLOACINA-T-1307).
+struct TriggerPoll {
+    /// Fire or skip.
+    result: TriggerResult,
+    /// The cursor the trigger returned. `None`: it returned none, and the
+    /// stored cursor stays. JSON `null` clears it.
+    cursor: Option<serde_json::Value>,
 }
 
 /// Counts the passes of the cron check in this process, so a test can see
@@ -1089,15 +1098,29 @@ impl Scheduler {
         );
 
         // Get the trigger instance from the scoped runtime
-        let Some(trigger) = self.runtime.get_trigger(trigger_name) else {
-            let err = TriggerError::TriggerNotFound {
+        let polled = match self.runtime.get_trigger(trigger_name) {
+            Some(trigger) => self.poll_trigger(trigger.as_ref(), schedule).await,
+            None => Err(TriggerError::TriggerNotFound {
                 name: trigger_name.to_string(),
-            };
-            self.record_poll_error(schedule, Some(err.to_string()))
-                .await;
-            metrics::counter!("cloacina_trigger_polls_total", "outcome" => "error").increment(1);
-            return Err(err);
+            }),
         };
+        self.apply_poll(schedule, polled).await
+    }
+
+    /// Polls a trigger once, with its time limit, and gives its answer.
+    ///
+    /// The seam of the trigger cursor (CLOACINA-T-1307): the last cursor is
+    /// read from the schedule row here and the new one is returned in
+    /// [`TriggerPoll::cursor`]. Until triggers take and return a cursor
+    /// (CLOACINA-T-1308), the last one is not given and the answer carries
+    /// none, so the stored cursor stays as it is.
+    async fn poll_trigger(
+        &self,
+        trigger: &dyn Trigger,
+        schedule: &Schedule,
+    ) -> Result<TriggerPoll, TriggerError> {
+        let trigger_name = schedule.trigger_name.as_deref().unwrap_or("unknown");
+        let _last_cursor = schedule.trigger_cursor_value()?;
 
         // Poll the trigger with timeout. A trigger whose poll runs on an
         // agent says how long the server waits for the answer
@@ -1105,17 +1128,44 @@ impl Scheduler {
         let wait = trigger
             .poll_wait()
             .unwrap_or(self.config.trigger_poll_timeout);
-        let polled = match tokio::time::timeout(wait, trigger.poll()).await {
-            Ok(Ok(result)) => Ok(result),
+        match tokio::time::timeout(wait, trigger.poll()).await {
+            Ok(Ok(result)) => Ok(TriggerPoll {
+                result,
+                cursor: None,
+            }),
             Ok(Err(e)) => Err(TriggerError::from(e)),
             Err(_) => Err(TriggerError::PollError {
                 message: format!("Trigger '{}' poll timed out after {:?}", trigger_name, wait),
             }),
-        };
-        let poll_result = match polled {
-            Ok(result) => {
+        }
+    }
+
+    /// Acts on the answer of one poll: records a failed poll, saves the
+    /// cursor of a skip, or fires the workflow and saves the cursor with the
+    /// run (CLOACINA-T-1307). A failed poll, a cursor over the limit, or a
+    /// fire that fails keeps the old cursor.
+    async fn apply_poll(
+        &self,
+        schedule: &Schedule,
+        polled: Result<TriggerPoll, TriggerError>,
+    ) -> Result<(), TriggerError> {
+        let trigger_name = schedule.trigger_name.as_deref().unwrap_or("unknown");
+
+        // A cursor over the limit fails the poll.
+        let polled = polled.and_then(|poll| {
+            let cursor = match &poll.cursor {
+                Some(value) => Some(CursorSave {
+                    schedule_id: schedule.id,
+                    cursor: crate::trigger::cursor::encode_cursor(value)?,
+                }),
+                None => None,
+            };
+            Ok((poll.result, cursor))
+        });
+        let (poll_result, cursor) = match polled {
+            Ok(answer) => {
                 self.record_poll_error(schedule, None).await;
-                result
+                answer
             }
             Err(e) => {
                 error!("Trigger '{}' poll error: {}", trigger_name, e);
@@ -1130,7 +1180,7 @@ impl Scheduler {
         if !poll_result.should_fire() {
             debug!("Trigger '{}' returned Skip", trigger_name);
             metrics::counter!("cloacina_trigger_polls_total", "outcome" => "skip").increment(1);
-            return Ok(());
+            return self.save_skip_cursor(cursor).await;
         }
         metrics::counter!("cloacina_trigger_polls_total", "outcome" => "fire").increment(1);
 
@@ -1151,7 +1201,9 @@ impl Scheduler {
                     "Trigger '{}' has active execution with same context hash, skipping",
                     trigger_name
                 );
-                return Ok(());
+                // The run in flight has this context: the poll's work is
+                // taken, so its cursor is saved as for a skip.
+                return self.save_skip_cursor(cursor).await;
             }
         }
 
@@ -1172,7 +1224,10 @@ impl Scheduler {
         // run: a wait here would hold the one scheduler loop, and with it
         // every other trigger poll and cron fire, for the length of the run
         // (CLOACINA-T-1019).
-        match self.execute_trigger_workflow(schedule, context).await {
+        match self
+            .execute_trigger_workflow(schedule, context, cursor)
+            .await
+        {
             Ok(workflow_execution_id) => {
                 // Link the execution to the workflow execution at handoff
                 if let Err(e) = self
@@ -1232,6 +1287,18 @@ impl Scheduler {
         }
 
         Ok(())
+    }
+
+    /// Saves the cursor of a poll that started no run (CLOACINA-T-1307).
+    async fn save_skip_cursor(&self, cursor: Option<CursorSave>) -> Result<(), TriggerError> {
+        let Some(save) = cursor else {
+            return Ok(());
+        };
+        self.dal
+            .schedule()
+            .set_trigger_cursor(save.schedule_id, save.cursor)
+            .await
+            .map_err(|e| TriggerError::ConnectionPool(e.to_string()))
     }
 
     /// Waits for a trigger-fired workflow execution to reach a terminal state
@@ -1343,6 +1410,7 @@ impl Scheduler {
         &self,
         schedule: &Schedule,
         mut context: Context<serde_json::Value>,
+        cursor: Option<CursorSave>,
     ) -> Result<UniversalUuid, WorkflowExecutionError> {
         let trigger_name = schedule.trigger_name.as_deref().unwrap_or("unknown");
 
@@ -1379,13 +1447,15 @@ impl Scheduler {
         // value, and propagates a handoff error. `execute_async` returns as
         // soon as the execution exists (CLOACINA-T-1019).
         // CLOACINA-T-1123: as a cron fire, the schedule's priority if it was
-        // created with one.
+        // created with one. CLOACINA-T-1307: the trigger's cursor is saved in
+        // the transaction that creates the run.
         let (handle, _priority) = self
             .executor
-            .execute_async_with_priority(
+            .execute_async_saving_cursor(
                 &schedule.workflow_name,
                 context,
                 crate::execution_planner::RunPriority::fired_by(schedule.id.0),
+                cursor,
             )
             .await?;
         let execution_id = handle.execution_id;
@@ -2021,6 +2091,7 @@ mod tests {
             max_active_runs: None,
             backfill: None,
             last_poll_error: None,
+            trigger_cursor: None,
         }
     }
 
@@ -2051,6 +2122,7 @@ mod tests {
             max_active_runs: None,
             backfill: None,
             last_poll_error: None,
+            trigger_cursor: None,
         }
     }
 
@@ -3153,6 +3225,296 @@ mod tests {
             assert_eq!(stand_in.polls.load(Ordering::SeqCst), 1);
             runner_a.shutdown().await.expect("shutdown a");
             runner_b.shutdown().await.expect("shutdown b");
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // CLOACINA-T-1307 — the trigger cursor on the schedule row
+    // -----------------------------------------------------------------------
+
+    #[cfg(feature = "sqlite")]
+    mod trigger_cursor {
+        use super::super::*;
+        use crate::runner::{DefaultRunner, DefaultRunnerConfig};
+        use crate::trigger::TRIGGER_CURSOR_MAX_BYTES;
+        use crate::{Task, TaskError, TaskNamespace, Workflow};
+        use async_trait::async_trait;
+        use diesel::RunQueryDsl;
+
+        struct Noop;
+
+        #[async_trait]
+        impl Task for Noop {
+            async fn execute(
+                &self,
+                context: Context<serde_json::Value>,
+            ) -> Result<Context<serde_json::Value>, TaskError> {
+                Ok(context)
+            }
+
+            fn id(&self) -> &str {
+                "work"
+            }
+
+            fn dependencies(&self) -> &[TaskNamespace] {
+                &[]
+            }
+        }
+
+        /// A runner on its own SQLite file, with the workflow `cursor_wf`
+        /// and no loop of its own that polls triggers; a scheduler that
+        /// hands off to it; and the trigger row `watch_rows`, whose stored
+        /// cursor is `{"n": 1}`.
+        struct Harness {
+            _dir: tempfile::TempDir,
+            runner: DefaultRunner,
+            scheduler: Scheduler,
+            schedule: Schedule,
+            _stop: watch::Sender<bool>,
+        }
+
+        impl Harness {
+            async fn new() -> Self {
+                let runtime = Arc::new(Runtime::empty());
+                let task: Arc<dyn Task> = Arc::new(Noop);
+                let workflow = Workflow::builder("cursor_wf")
+                    .add_task(task.clone())
+                    .expect("add task")
+                    .build()
+                    .expect("build workflow");
+                let namespace = TaskNamespace::new(
+                    workflow.tenant(),
+                    workflow.package(),
+                    workflow.name(),
+                    "work",
+                );
+                runtime.register_task(namespace, move || task.clone());
+                runtime.register_workflow("cursor_wf".to_string(), move || workflow.clone());
+
+                let dir = tempfile::tempdir().expect("temp dir");
+                let url = format!("sqlite://{}", dir.path().join("cursor.db").display());
+                let config = DefaultRunnerConfig::builder()
+                    .enable_cron_scheduling(false)
+                    .enable_trigger_scheduling(false)
+                    .enable_registry_reconciler(false)
+                    .build()
+                    .expect("runner config");
+                let runner = DefaultRunner::builder()
+                    .database_url(&url)
+                    .with_config(config)
+                    .runtime_arc(runtime.clone())
+                    .build()
+                    .await
+                    .expect("runner");
+
+                let dal = runner.dal();
+                let schedule = dal
+                    .schedule()
+                    .upsert_trigger(NewSchedule::trigger(
+                        "watch_rows",
+                        "cursor_wf",
+                        Duration::from_secs(60),
+                    ))
+                    .await
+                    .expect("trigger schedule");
+                dal.schedule()
+                    .set_trigger_cursor(schedule.id, Some(r#"{"n":1}"#.to_string()))
+                    .await
+                    .expect("first cursor");
+                let schedule = dal.schedule().get_by_id(schedule.id).await.unwrap();
+
+                let (stop, stopped) = watch::channel(false);
+                let scheduler = Scheduler::with_defaults(
+                    Arc::new(dal),
+                    Arc::new(runner.clone()),
+                    stopped,
+                    runtime,
+                );
+                Self {
+                    _dir: dir,
+                    runner,
+                    scheduler,
+                    schedule,
+                    _stop: stop,
+                }
+            }
+
+            async fn row(&self) -> Schedule {
+                self.runner
+                    .dal()
+                    .schedule()
+                    .get_by_id(self.schedule.id)
+                    .await
+                    .unwrap()
+            }
+
+            async fn cursor(&self) -> Option<serde_json::Value> {
+                self.row().await.trigger_cursor_value().unwrap()
+            }
+
+            async fn runs(&self) -> usize {
+                self.runner
+                    .dal()
+                    .workflow_execution()
+                    .list_recent(100)
+                    .await
+                    .unwrap()
+                    .len()
+            }
+
+            async fn apply(
+                &self,
+                result: TriggerResult,
+                cursor: Option<serde_json::Value>,
+            ) -> Result<(), TriggerError> {
+                self.scheduler
+                    .apply_poll(&self.schedule, Ok(TriggerPoll { result, cursor }))
+                    .await
+            }
+
+            async fn stop(self) {
+                self.runner.shutdown().await.expect("shutdown");
+            }
+        }
+
+        fn fire() -> TriggerResult {
+            let mut context = Context::new();
+            context
+                .insert("rows", serde_json::json!([7, 8]))
+                .expect("context insert");
+            TriggerResult::Fire(Some(context))
+        }
+
+        /// A fire saves the new cursor and creates the run.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fire_saves_the_cursor_with_its_run() {
+            let h = Harness::new().await;
+            assert_eq!(h.cursor().await, Some(serde_json::json!({"n": 1})));
+
+            h.apply(fire(), Some(serde_json::json!({"n": 2})))
+                .await
+                .expect("fire");
+
+            assert_eq!(h.cursor().await, Some(serde_json::json!({"n": 2})));
+            assert_eq!(h.runs().await, 1);
+            h.stop().await;
+        }
+
+        /// A skip saves the new cursor and starts nothing. A skip with no
+        /// cursor keeps the stored one; JSON null clears it.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_skip_saves_the_cursor() {
+            let h = Harness::new().await;
+
+            h.apply(TriggerResult::Skip, Some(serde_json::json!({"n": 3})))
+                .await
+                .expect("skip");
+            assert_eq!(h.cursor().await, Some(serde_json::json!({"n": 3})));
+
+            h.apply(TriggerResult::Skip, None).await.expect("skip");
+            assert_eq!(h.cursor().await, Some(serde_json::json!({"n": 3})));
+
+            h.apply(TriggerResult::Skip, Some(serde_json::Value::Null))
+                .await
+                .expect("skip");
+            assert_eq!(h.cursor().await, None);
+            assert_eq!(h.runs().await, 0);
+            h.stop().await;
+        }
+
+        /// A failed poll keeps the old cursor and says why.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_failed_poll_keeps_the_cursor() {
+            let h = Harness::new().await;
+            let failed = Err(TriggerError::PollError {
+                message: "the source is down".to_string(),
+            });
+            assert!(h.scheduler.apply_poll(&h.schedule, failed).await.is_err());
+
+            let row = h.row().await;
+            assert_eq!(
+                row.trigger_cursor_value().unwrap(),
+                Some(serde_json::json!({"n": 1}))
+            );
+            assert!(
+                row.last_poll_error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("the source is down"))
+            );
+            assert_eq!(h.runs().await, 0);
+            h.stop().await;
+        }
+
+        /// A fire whose run is not created keeps the old cursor: the run
+        /// insert fails inside the transaction, after the cursor update, and
+        /// the update is rolled back with it.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_fire_that_fails_keeps_the_cursor() {
+            let h = Harness::new().await;
+            let conn = h
+                .runner
+                .dal()
+                .database()
+                .get_sqlite_connection()
+                .await
+                .expect("connection");
+            conn.interact(|conn| {
+                diesel::sql_query(
+                    "CREATE TRIGGER refuse_task_rows BEFORE INSERT ON task_executions \
+                     BEGIN SELECT RAISE(ABORT, 'refused by the test'); END",
+                )
+                .execute(conn)
+            })
+            .await
+            .expect("interact")
+            .expect("create trigger");
+            drop(conn);
+
+            let err = h
+                .apply(fire(), Some(serde_json::json!({"n": 2})))
+                .await
+                .expect_err("the fire fails");
+            assert!(
+                matches!(err, TriggerError::WorkflowSchedulingFailed { .. }),
+                "{err:?}"
+            );
+            assert_eq!(h.cursor().await, Some(serde_json::json!({"n": 1})));
+            assert_eq!(h.runs().await, 0, "the run insert was rolled back too");
+            h.stop().await;
+        }
+
+        /// A cursor over 64 KiB fails the poll: nothing fires, the old
+        /// cursor stays, and the error gives the size and the limit.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_cursor_over_the_limit_fails_the_poll() {
+            let h = Harness::new().await;
+            let big = serde_json::Value::String("x".repeat(TRIGGER_CURSOR_MAX_BYTES));
+            let size = TRIGGER_CURSOR_MAX_BYTES + 2;
+
+            for result in [fire(), TriggerResult::Skip] {
+                let err = h
+                    .apply(result, Some(big.clone()))
+                    .await
+                    .expect_err("the poll fails");
+                assert!(
+                    matches!(err, TriggerError::CursorTooLarge { size: s, limit }
+                        if s == size && limit == TRIGGER_CURSOR_MAX_BYTES),
+                    "{err:?}"
+                );
+                let row = h.row().await;
+                assert_eq!(
+                    row.trigger_cursor_value().unwrap(),
+                    Some(serde_json::json!({"n": 1}))
+                );
+                let reason = row.last_poll_error.expect("the reason is stored");
+                assert!(reason.contains(&size.to_string()), "{reason}");
+                assert!(
+                    reason.contains(&TRIGGER_CURSOR_MAX_BYTES.to_string()),
+                    "{reason}"
+                );
+            }
+            assert_eq!(h.runs().await, 0);
+            h.stop().await;
         }
     }
 
