@@ -7,7 +7,7 @@ deployment of server, compilers and agents.
 | Folder | Chapter | Driver |
 |---|---|---|
 | `capacity/` | Work waits when a team is full, and a task lands on an agent that fits it (CLOACINA-T-1114) | `angreal test bdd standing --chapter capacity` |
-| `publishing/` | A team publishes its own jobs to a shared orchestrator (CLOACINA-T-1026) | `angreal test bdd publish`, or `angreal test bdd standing --chapter publishing` |
+| `publishing/` | A team publishes its own jobs to a shared orchestrator: build with no server, publish, a bad build, a new version mid-run, going back (CLOACINA-T-1026) | `angreal test bdd publish`, or `angreal test bdd standing --chapter publishing` |
 | `operations/` | Alerts, the audit record, the backlog and the lag, retention, a server log with no task output (CLOACINA-T-1115) | `angreal test bdd standing --chapter operations` |
 | `standing/` | The standing workload of several teams (CLOACINA-T-1107) | `angreal test bdd standing` |
 | `tenants/` | A key or a task of one team reaches nothing of another: keys, agent routes, secrets, the agent's credentials, signing, network policies (CLOACINA-T-1113) | `angreal test bdd standing --chart-actuator --chapter tenants` |
@@ -41,7 +41,9 @@ trusted signing key to team A and one to team B on each run, and starts
 short pods in the deployment's namespace and in team A's agent namespace to
 try the network policies. It stores one secret in team B whose name team A
 does not have. Its scenario 7 needs `--chart-actuator`: the compilers that
-the driver applies itself have no NetworkPolicy.
+the driver applies itself have no NetworkPolicy. Signing, other teams' keys
+and other teams' secrets are judged here only; the `publishing` chapter
+stores no secret and has no signing scenario.
 
 The `failure` chapter makes its own disturbances through the runner of the
 disturbance schedule, so it acts on the suite's own cluster only. Its

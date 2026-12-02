@@ -7,7 +7,8 @@
 #
 # A key of one team in another team's tenant, and a task of one team against
 # another team's packages and secrets, are in the Tenants chapter
-# (`features/tenants/tenants.feature`, CLOACINA-T-1194).
+# (`features/tenants/tenants.feature`, CLOACINA-T-1194). So is signing: its
+# scenario 6 (CLOACINA-T-1302).
 @publishing
 Feature: A team publishes its own jobs to a shared orchestrator
 
@@ -18,7 +19,7 @@ Feature: A team publishes its own jobs to a shared orchestrator
 
   Background:
     Given a shared orchestrator runs in Kubernetes with a compiler and agents
-    And team A and team B each have their own tenant, publish key, secret and agent
+    And team A and team B each have their own tenant, publish key and agent
 
   Scenario: A team builds and validates a package from its own repository with no server
     Given team A keeps its report job and its orders job in its own repository
@@ -55,14 +56,3 @@ Feature: A team publishes its own jobs to a shared orchestrator
     When team A goes back to version 0.1.0 of the orders job with one command
     Then team A's list of versions of the orders job shows 0.1.0 in service
     And a new execution of the orders job runs on version 0.1.0
-
-  @gap @CLOACINA-T-1025
-  Scenario: A package not signed by a key the team trusts is refused
-    Given signing is turned on for the orchestrator
-    When team A publishes a package with no signature
-    Then the publish is refused
-    When team A registers Robin's signing key as a key it trusts
-    And Robin signs a package and publishes it to team A
-    Then the publish is accepted
-    When Sam, whose key team A does not trust, signs a package and publishes it to team A
-    Then the publish is refused

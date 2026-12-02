@@ -152,7 +152,7 @@ def _server_values_with_fleet(tag, agent_ref, chart_actuator, compiler_ref=None)
     about="behaviour spec: a team publishes its own jobs, safely (CLOACINA-T-1026)",
     when_to_use=[
         "running the publishing behaviour spec against a k3s deployment",
-        "checking which of the eight publishing scenarios hold and which are gaps",
+        "checking which of the five publishing scenarios hold and which are gaps",
         "parsing the feature and checking step coverage with --dry-run (no cluster)",
     ],
     when_not_to_use=["unit testing", "a dry run needs no docker; a full run needs docker + k3s"],
@@ -164,7 +164,7 @@ def _server_values_with_fleet(tag, agent_ref, chart_actuator, compiler_ref=None)
 @angreal.argument(name="skip_build", long="skip-build", takes_value=False, is_flag=True,
                   help="Reuse existing server/agent/compiler images (no rebuild)")
 @angreal.argument(name="only", long="only", default_value="",
-                  help="Run only these scenario numbers, comma-separated (e.g. 2,6)")
+                  help="Run only these scenario numbers, comma-separated (e.g. 2,5)")
 @angreal.argument(name="tag", long="tag", default_value="bdd-publish",
                   help="Image tag pushed to the local registry")
 @angreal.argument(name="reuse_cluster", long="reuse-cluster", takes_value=False, is_flag=True,
