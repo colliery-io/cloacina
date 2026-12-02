@@ -2974,6 +2974,29 @@ mod tests {
 
         /// A runner on the SQLite file `db` with `runtime`.
         async fn runner_on(db: &std::path::Path, runtime: Arc<Runtime>) -> DefaultRunner {
+            try_runner_on(db, runtime).await.expect("runner")
+        }
+
+        /// A runner on the SQLite file `db` again, after another runner on it
+        /// stopped: its last connections can hold the file for a moment.
+        async fn runner_on_again(db: &std::path::Path, runtime: Arc<Runtime>) -> DefaultRunner {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                match try_runner_on(db, runtime.clone()).await {
+                    Ok(runner) => return runner,
+                    Err(e) if Instant::now() < deadline => {
+                        debug!("runner on the same file not ready yet: {e:?}");
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                    Err(e) => panic!("runner: {e:?}"),
+                }
+            }
+        }
+
+        async fn try_runner_on(
+            db: &std::path::Path,
+            runtime: Arc<Runtime>,
+        ) -> Result<DefaultRunner, crate::executor::WorkflowExecutionError> {
             let url = format!("sqlite://{}", db.display());
             let config = DefaultRunnerConfig::builder()
                 .enable_cron_scheduling(false)
@@ -2988,7 +3011,6 @@ mod tests {
                 .runtime_arc(runtime)
                 .build()
                 .await
-                .expect("runner")
         }
 
         /// A runtime with the workflow `poll_wf`, whose task records its
@@ -3238,6 +3260,354 @@ mod tests {
             assert_eq!(stand_in.polls.load(Ordering::SeqCst), 1);
             runner_a.shutdown().await.expect("shutdown a");
             runner_b.shutdown().await.expect("shutdown b");
+        }
+
+        // -------------------------------------------------------------------
+        // CLOACINA-T-1309 — the cursor rides the poll packet
+        // -------------------------------------------------------------------
+
+        /// The table the agent's trigger reads: row ids, in insert order.
+        type Rows = Arc<parking_lot::Mutex<Vec<u64>>>;
+
+        /// The trigger as it runs on the agent: it fires on the rows after
+        /// the last id in its cursor, with their ids, and keeps no memory of
+        /// its own.
+        #[derive(Debug)]
+        struct NewRows {
+            rows: Rows,
+        }
+
+        #[async_trait]
+        impl Trigger for NewRows {
+            fn name(&self) -> &str {
+                "watch_inbox"
+            }
+            fn poll_interval(&self) -> Duration {
+                Duration::from_millis(100)
+            }
+            fn allow_concurrent(&self) -> bool {
+                false
+            }
+            async fn poll(&self) -> Result<TriggerResult, cloacina_workflow::TriggerError> {
+                Ok(self.poll_with_cursor(None).await?.0)
+            }
+            async fn poll_with_cursor(
+                &self,
+                cursor: Option<serde_json::Value>,
+            ) -> Result<(TriggerResult, Option<serde_json::Value>), cloacina_workflow::TriggerError>
+            {
+                let last = cursor
+                    .as_ref()
+                    .and_then(|c| c["last_id"].as_u64())
+                    .unwrap_or(0);
+                let new: Vec<u64> = self
+                    .rows
+                    .lock()
+                    .iter()
+                    .copied()
+                    .filter(|id| *id > last)
+                    .collect();
+                let Some(max) = new.iter().max().copied() else {
+                    return Ok((TriggerResult::Skip, cursor));
+                };
+                let mut context = Context::new();
+                context
+                    .insert("rows", serde_json::json!(new))
+                    .expect("context insert");
+                Ok((
+                    TriggerResult::Fire(Some(context)),
+                    Some(serde_json::json!({ "last_id": max })),
+                ))
+            }
+        }
+
+        /// Stands in for the fleet hop: the packet and the agent's answer
+        /// cross as the JSON the server and the agent send, and the agent's
+        /// side runs [`NewRows`] with the packet's cursor, as the agent does.
+        struct WireAgent {
+            rows: Rows,
+            polls: AtomicUsize,
+            cursors_sent: parking_lot::Mutex<Vec<Option<serde_json::Value>>>,
+        }
+
+        impl WireAgent {
+            fn new(rows: Rows) -> Arc<Self> {
+                Arc::new(Self {
+                    rows,
+                    polls: AtomicUsize::new(0),
+                    cursors_sent: parking_lot::Mutex::new(Vec::new()),
+                })
+            }
+        }
+
+        fn wire_packet(
+            request: &PollRequest,
+            cursor: Option<serde_json::Value>,
+        ) -> crate::fleet::PollWorkPacket {
+            crate::fleet::PollWorkPacket {
+                protocol_version: crate::fleet::AGENT_PROTOCOL_VERSION,
+                poll_id: uuid::Uuid::new_v4().to_string(),
+                trigger_name: request.trigger_name.clone(),
+                workflow_name: request.workflow_name.clone(),
+                package_name: request.package_name.clone(),
+                artifact: crate::fleet::ArtifactRef {
+                    digest: "d".into(),
+                    fetch_url: "/v1/agent/artifact/d".into(),
+                    build_target_triple: crate::fleet::host_target_triple(),
+                },
+                timeout_seconds: 30,
+                tenant_id: Some(request.tenant_id.clone()),
+                language: Some("rust".into()),
+                not_after_unix_ms: None,
+                accumulator_name: None,
+                cursor,
+            }
+        }
+
+        #[async_trait]
+        impl PollDispatcher for WireAgent {
+            async fn poll(
+                &self,
+                request: &PollRequest,
+            ) -> Result<TriggerResult, cloacina_workflow::TriggerError> {
+                Ok(self.poll_with_cursor(request, None).await?.0)
+            }
+
+            async fn poll_with_cursor(
+                &self,
+                request: &PollRequest,
+                cursor: Option<serde_json::Value>,
+            ) -> Result<(TriggerResult, Option<serde_json::Value>), cloacina_workflow::TriggerError>
+            {
+                self.polls.fetch_add(1, Ordering::SeqCst);
+                self.cursors_sent.lock().push(cursor.clone());
+                // Server → agent.
+                let wire = serde_json::to_vec(&wire_packet(request, cursor.clone())).unwrap();
+                let packet: crate::fleet::PollWorkPacket = serde_json::from_slice(&wire).unwrap();
+                // On the agent.
+                let trigger = NewRows {
+                    rows: self.rows.clone(),
+                };
+                let outcome = crate::fleet::poll_outcome_with_cursor(
+                    trigger.poll_with_cursor(packet.cursor.clone()).await,
+                );
+                // Agent → server.
+                let wire = serde_json::to_vec(&outcome).unwrap();
+                let report: crate::fleet::AgentOutcome = serde_json::from_slice(&wire).unwrap();
+                crate::fleet::poll_answer_from_outcome(report, cursor).map_err(|failure| {
+                    cloacina_workflow::TriggerError::PollError {
+                        message: failure.to_string(),
+                    }
+                })
+            }
+
+            fn wait(&self) -> Duration {
+                Duration::from_secs(60)
+            }
+        }
+
+        /// The rows each run was fired for, in order.
+        fn fired_rows(contexts: &parking_lot::Mutex<Vec<serde_json::Value>>) -> Vec<Vec<u64>> {
+            contexts
+                .lock()
+                .iter()
+                .map(|c| serde_json::from_value(c["rows"].clone()).expect("rows"))
+                .collect()
+        }
+
+        /// COLLIERY-I-0700 exit criterion: a trigger whose code runs on the
+        /// agent fires once per new row; the server restarts; the next new
+        /// row fires once, and no old row fires again. The cursor is the
+        /// trigger's only memory: it goes in each packet and comes back in
+        /// each answer, and the schedule row keeps it across the restart.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_trigger_fires_once_per_new_row_across_a_server_restart() {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let db = dir.path().join("restart.db");
+            let interval = Duration::from_millis(100);
+            let rows: Rows = Arc::default();
+
+            // The first server.
+            let (runtime, contexts, slot) = poll_runtime(interval);
+            let agent = WireAgent::new(rows.clone());
+            *slot.write().unwrap() = Some(agent.clone());
+            let runner = runner_on(&db, runtime).await;
+            poll_schedule(&runner, interval).await;
+
+            assert!(
+                wait_until(Duration::from_secs(15), || async {
+                    agent.polls.load(Ordering::SeqCst) >= 3
+                })
+                .await
+            );
+            assert!(contexts.lock().is_empty(), "no row, no fire");
+            for id in [1, 2] {
+                rows.lock().push(id);
+                let want = id as usize;
+                assert!(
+                    wait_until(Duration::from_secs(15), || async {
+                        contexts.lock().len() >= want
+                    })
+                    .await,
+                    "row {id} did not fire"
+                );
+            }
+            let polled = agent.polls.load(Ordering::SeqCst);
+            assert!(
+                wait_until(Duration::from_secs(15), || async {
+                    agent.polls.load(Ordering::SeqCst) >= polled + 3
+                })
+                .await
+            );
+            runner.shutdown().await.expect("shutdown the first server");
+            drop(runner);
+            assert_eq!(fired_rows(&contexts), vec![vec![1], vec![2]]);
+
+            // The server restarts: a new runtime and runner on the same
+            // database, and the trigger is registered again, as a server's
+            // reconciler does at start.
+            let (runtime, contexts, slot) = poll_runtime(interval);
+            let agent = WireAgent::new(rows.clone());
+            *slot.write().unwrap() = Some(agent.clone());
+            let runner = runner_on_again(&db, runtime).await;
+            let schedule = poll_schedule(&runner, interval).await;
+
+            assert!(
+                wait_until(Duration::from_secs(15), || async {
+                    agent.polls.load(Ordering::SeqCst) >= 3
+                })
+                .await
+            );
+            assert!(contexts.lock().is_empty(), "an old row fired again");
+            assert_eq!(
+                agent.cursors_sent.lock()[0],
+                Some(serde_json::json!({"last_id": 2})),
+                "the first packet after the restart carries the saved cursor"
+            );
+            rows.lock().push(3);
+            assert!(
+                wait_until(Duration::from_secs(15), || async {
+                    !contexts.lock().is_empty()
+                })
+                .await,
+                "row 3 did not fire"
+            );
+            let polled = agent.polls.load(Ordering::SeqCst);
+            assert!(
+                wait_until(Duration::from_secs(15), || async {
+                    agent.polls.load(Ordering::SeqCst) >= polled + 3
+                })
+                .await
+            );
+            assert_eq!(fired_rows(&contexts), vec![vec![3]]);
+            let row = runner
+                .dal()
+                .schedule()
+                .get_by_id(schedule.id)
+                .await
+                .unwrap();
+            assert_eq!(
+                row.trigger_cursor_value().unwrap(),
+                Some(serde_json::json!({"last_id": 3}))
+            );
+            runner.shutdown().await.expect("shutdown the second server");
+        }
+
+        /// The fleet's wait for an answer, as the coordinator keeps it: the
+        /// agent's answer reaches a receiver, or, with the receiver gone (the
+        /// server gave up), it is an orphan and changes nothing
+        /// (CLOACINA-A-0017 rule 4).
+        struct LateAgent {
+            orphans: Arc<AtomicUsize>,
+            answer_after: Duration,
+        }
+
+        #[async_trait]
+        impl PollDispatcher for LateAgent {
+            async fn poll(
+                &self,
+                _request: &PollRequest,
+            ) -> Result<TriggerResult, cloacina_workflow::TriggerError> {
+                unreachable!("the scheduler polls with the cursor")
+            }
+
+            async fn poll_with_cursor(
+                &self,
+                _request: &PollRequest,
+                _cursor: Option<serde_json::Value>,
+            ) -> Result<(TriggerResult, Option<serde_json::Value>), cloacina_workflow::TriggerError>
+            {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let orphans = self.orphans.clone();
+                let after = self.answer_after;
+                tokio::spawn(async move {
+                    tokio::time::sleep(after).await;
+                    let outcome = crate::fleet::poll_outcome_with_cursor(Ok((
+                        TriggerResult::Skip,
+                        Some(serde_json::json!({"last_id": 99})),
+                    )));
+                    if tx.send(outcome).is_err() {
+                        orphans.fetch_add(1, Ordering::SeqCst);
+                    }
+                });
+                let outcome = rx
+                    .await
+                    .map_err(|_| cloacina_workflow::TriggerError::PollError {
+                        message: "the wait ended".into(),
+                    })?;
+                crate::fleet::poll_answer_from_outcome(outcome, None).map_err(|f| {
+                    cloacina_workflow::TriggerError::PollError {
+                        message: f.to_string(),
+                    }
+                })
+            }
+
+            fn wait(&self) -> Duration {
+                Duration::from_millis(200)
+            }
+        }
+
+        /// An answer that comes after the server gave up on the poll saves no
+        /// cursor: the stored one stays, and the poll is recorded as failed.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_answer_after_the_server_gave_up_saves_no_cursor() {
+            let interval = Duration::from_millis(100);
+            let (runtime, contexts, slot) = poll_runtime(interval);
+            let orphans = Arc::new(AtomicUsize::new(0));
+            *slot.write().unwrap() = Some(Arc::new(LateAgent {
+                orphans: orphans.clone(),
+                answer_after: Duration::from_millis(600),
+            }));
+            let dir = tempfile::tempdir().expect("temp dir");
+            let runner = runner_on(&dir.path().join("late.db"), runtime).await;
+            let schedule = poll_schedule(&runner, interval).await;
+            let dal = runner.dal();
+            dal.schedule()
+                .set_trigger_cursor(schedule.id, Some(r#"{"last_id":1}"#.to_string()))
+                .await
+                .expect("first cursor");
+
+            assert!(
+                wait_until(Duration::from_secs(15), || async {
+                    orphans.load(Ordering::SeqCst) >= 2
+                })
+                .await,
+                "the agent's late answers did not come"
+            );
+            let row = dal.schedule().get_by_id(schedule.id).await.unwrap();
+            assert_eq!(
+                row.trigger_cursor_value().unwrap(),
+                Some(serde_json::json!({"last_id": 1}))
+            );
+            assert!(
+                row.last_poll_error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("timed out")),
+                "{:?}",
+                row.last_poll_error
+            );
+            assert!(contexts.lock().is_empty());
+            runner.shutdown().await.expect("shutdown");
         }
     }
 

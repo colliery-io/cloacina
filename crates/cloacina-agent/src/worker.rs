@@ -3922,6 +3922,7 @@ pub(crate) mod tests {
                 language: Some("rust".into()),
                 not_after_unix_ms: None,
                 accumulator_name: None,
+                cursor: None,
             },
             package: PreparedPackage {
                 digest: "none".into(),

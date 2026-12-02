@@ -68,6 +68,21 @@ pub trait PollDispatcher: Send + Sync {
     /// with the reason.
     async fn poll(&self, request: &PollRequest) -> Result<TriggerResult, TriggerError>;
 
+    /// Run one poll with the trigger's last cursor, and give the answer and
+    /// the next cursor (CLOACINA-T-1309; the meaning is that of
+    /// `Trigger::poll_with_cursor`). Only an answer this call gets can save a
+    /// cursor: an answer after the call gave up changes nothing.
+    ///
+    /// The default calls [`poll`](Self::poll) and gives back the cursor it
+    /// got, so the stored cursor is kept.
+    async fn poll_with_cursor(
+        &self,
+        request: &PollRequest,
+        cursor: Option<serde_json::Value>,
+    ) -> Result<(TriggerResult, Option<serde_json::Value>), TriggerError> {
+        Ok((self.poll(request).await?, cursor))
+    }
+
     /// Run one poll of a polling accumulator (CLOACINA-T-1156).
     /// `Ok(Some(value))`: the value the poll function returned.
     /// `Ok(None)`: no change. `Err`: no answer, with the reason.
@@ -187,6 +202,20 @@ impl Trigger for DispatchedTrigger {
         }
     }
 
+    /// The cursor goes to the agent with the poll, and the agent's next
+    /// cursor comes back (CLOACINA-T-1309).
+    async fn poll_with_cursor(
+        &self,
+        cursor: Option<serde_json::Value>,
+    ) -> Result<(TriggerResult, Option<serde_json::Value>), TriggerError> {
+        match self.dispatcher() {
+            Some(dispatcher) => dispatcher.poll_with_cursor(&self.request, cursor).await,
+            None => Err(TriggerError::PollError {
+                message: no_dispatcher_reason(&self.request),
+            }),
+        }
+    }
+
     fn poll_wait(&self) -> Option<Duration> {
         self.dispatcher().map(|d| d.wait_for(&self.request))
     }
@@ -210,6 +239,65 @@ mod tests {
         fn wait(&self) -> Duration {
             Duration::from_secs(45)
         }
+    }
+
+    /// Answers skip and the cursor it got plus one.
+    struct Counting {
+        got: Mutex<Vec<Option<serde_json::Value>>>,
+    }
+
+    #[async_trait]
+    impl PollDispatcher for Counting {
+        async fn poll(&self, _request: &PollRequest) -> Result<TriggerResult, TriggerError> {
+            unreachable!("the cursor path is used")
+        }
+        async fn poll_with_cursor(
+            &self,
+            _request: &PollRequest,
+            cursor: Option<serde_json::Value>,
+        ) -> Result<(TriggerResult, Option<serde_json::Value>), TriggerError> {
+            self.got.lock().unwrap().push(cursor.clone());
+            let n = cursor.and_then(|c| c.as_u64()).unwrap_or(0);
+            Ok((TriggerResult::Skip, Some(serde_json::json!(n + 1))))
+        }
+        fn wait(&self) -> Duration {
+            Duration::from_secs(45)
+        }
+    }
+
+    /// CLOACINA-T-1309: the trigger's cursor goes to the dispatcher and the
+    /// dispatcher's next cursor comes back. A dispatcher with no cursor path
+    /// keeps the cursor it got.
+    #[tokio::test]
+    async fn the_cursor_goes_to_the_dispatcher_and_comes_back() {
+        let slot = empty_poll_dispatcher_slot();
+        let trigger =
+            DispatchedTrigger::new(request(), Duration::from_secs(5), false, slot.clone());
+        let counting = Arc::new(Counting {
+            got: Mutex::new(Vec::new()),
+        });
+        *slot.write().unwrap() = Some(counting.clone());
+        let (_, next) = trigger.poll_with_cursor(None).await.unwrap();
+        assert_eq!(next, Some(serde_json::json!(1)));
+        let (_, next) = trigger.poll_with_cursor(next).await.unwrap();
+        assert_eq!(next, Some(serde_json::json!(2)));
+        assert_eq!(
+            counting.got.lock().unwrap().as_slice(),
+            &[None, Some(serde_json::json!(1))]
+        );
+
+        *slot.write().unwrap() = Some(Arc::new(Recording {
+            seen: Mutex::new(Vec::new()),
+        }));
+        let (_, kept) = trigger
+            .poll_with_cursor(Some(serde_json::json!(5)))
+            .await
+            .unwrap();
+        assert_eq!(kept, Some(serde_json::json!(5)));
+
+        *slot.write().unwrap() = None;
+        let err = trigger.poll_with_cursor(None).await.unwrap_err();
+        assert!(err.to_string().contains("runs only on the tenant's agents"));
     }
 
     fn request() -> PollRequest {
