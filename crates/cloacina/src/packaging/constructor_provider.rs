@@ -29,7 +29,8 @@
 //! `package.toml` header that fidius understands — carrying:
 //!
 //!   * the provider's single **component** — a `.wasm` component built to
-//!     `wasm32-wasip2` (fidius `runtime = "wasm"`), OR a host **cdylib** for a
+//!     `wasm32-wasip2`, or to `wasm32-wasip3` when the crate asks for it (see
+//!     [`wasm_target_for_crate`]) (fidius `runtime = "wasm"`), OR a host **cdylib** for a
 //!     NATIVE provider (fidius `runtime = "rust"`, CLOACI-T-0903) — which exposes
 //!     EVERY member constructor behind one per-kind fidius interface (the member is
 //!     selected at load by name-in-configure), and
@@ -124,6 +125,70 @@ impl ProviderPackageOptions {
     }
 }
 
+/// The WASM target of a provider build (CLOACINA-T-1305).
+///
+/// A provider crate picks it in its own `Cargo.toml`:
+///
+/// ```toml
+/// [package.metadata.cloacina]
+/// wasm-target = "wasm32-wasip3"
+/// ```
+///
+/// No key gives `wasm32-wasip2`. A `wasm32-wasip3` build is a WASI 0.3
+/// component: its task and trigger members are async exports, so a member can
+/// wait (a timer, a wasi:http call) without a host thread. A `wasm32-wasip2`
+/// build keeps sync exports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WasmTarget {
+    /// `wasm32-wasip2`: a WASI 0.2 component (the default).
+    Wasip2,
+    /// `wasm32-wasip3`: a WASI 0.3 component with async exports.
+    Wasip3,
+}
+
+impl WasmTarget {
+    /// The Rust target triple.
+    pub fn triple(self) -> &'static str {
+        match self {
+            WasmTarget::Wasip2 => "wasm32-wasip2",
+            WasmTarget::Wasip3 => "wasm32-wasip3",
+        }
+    }
+}
+
+/// The key in `[package.metadata.cloacina]` that picks the WASM target.
+pub const WASM_TARGET_KEY: &str = "wasm-target";
+
+/// The [`WasmTarget`] a provider crate asks for in its `Cargo.toml`
+/// (`[package.metadata.cloacina] wasm-target`). No key gives
+/// [`WasmTarget::Wasip2`]. Any value other than `wasm32-wasip2` or
+/// `wasm32-wasip3` is an error, so a typo does not build the wrong target.
+pub fn wasm_target_for_crate(crate_dir: &Path) -> Result<WasmTarget, ProviderPackageError> {
+    let path = crate_dir.join("Cargo.toml");
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|e| ProviderPackageError::Io(format!("read {}: {e}", path.display())))?;
+    let table = raw
+        .parse::<toml::Table>()
+        .map_err(|e| ProviderPackageError::Io(format!("parse {}: {e}", path.display())))?;
+    let value = table
+        .get("package")
+        .and_then(|p| p.get("metadata"))
+        .and_then(|m| m.get("cloacina"))
+        .and_then(|c| c.get(WASM_TARGET_KEY));
+    match value {
+        None => Ok(WasmTarget::Wasip2),
+        Some(v) => match v.as_str() {
+            Some("wasm32-wasip2") => Ok(WasmTarget::Wasip2),
+            Some("wasm32-wasip3") => Ok(WasmTarget::Wasip3),
+            _ => Err(ProviderPackageError::Io(format!(
+                "{}: [package.metadata.cloacina] {WASM_TARGET_KEY} = {v} is not \
+                 \"wasm32-wasip2\" or \"wasm32-wasip3\"",
+                path.display()
+            ))),
+        },
+    }
+}
+
 /// What [`package_constructor_provider`] produced.
 #[derive(Debug, Clone)]
 pub struct ProviderPackageResult {
@@ -137,6 +202,8 @@ pub struct ProviderPackageResult {
     pub provider_version: String,
     /// Names of the member constructors the provider carries.
     pub constructors: Vec<String>,
+    /// The WASM target of the build; `None` for a native provider.
+    pub wasm_target: Option<WasmTarget>,
 }
 
 /// Errors assembling/packing a constructor provider package.
@@ -165,7 +232,8 @@ pub enum ProviderPackageError {
 ///
 /// Steps, mirroring `package_workflow` but for a constructor suite component:
 /// 1. Build the component per `opts.runtime`: WASM → `cargo build --lib --target
-///    wasm32-wasip2` (a `.wasm` component); NATIVE → `cargo build --lib --features
+///    wasm32-wasip2` or `wasm32-wasip3` ([`wasm_target_for_crate`]) (a `.wasm`
+///    component); NATIVE → `cargo build --lib --features
 ///    native` (a host cdylib, CLOACI-T-0903).
 /// 2. `cargo run --bin <manifest_bin>` → the provider's manifest JSON, parsed into
 ///    a [`ProviderManifest`] (this is the packaging step writing `provider.json`,
@@ -205,12 +273,17 @@ pub fn package_constructor_provider_with(
         )));
     }
 
-    // 1. Build the component: a wasm32-wasip2 component (WASM) or a host cdylib
+    // 1. Build the component: a wasm32-wasip2 or wasm32-wasip3 component (WASM,
+    //    by the crate's `wasm-target` key, CLOACINA-T-1305) or a host cdylib
     //    (NATIVE, CLOACI-T-0903). Both yield the file staged into the package +
     //    named in the manifest's `component`.
-    let component = match opts.runtime {
-        ProviderRuntime::Wasm => build_wasm_component(crate_dir, opts.release, policy)?,
-        ProviderRuntime::Native => build_native_cdylib(crate_dir, opts.release, policy)?,
+    let wasm_target = match opts.runtime {
+        ProviderRuntime::Wasm => Some(wasm_target_for_crate(crate_dir)?),
+        ProviderRuntime::Native => None,
+    };
+    let component = match wasm_target {
+        Some(target) => build_wasm_component(crate_dir, target, opts.release, policy)?,
+        None => build_native_cdylib(crate_dir, opts.release, policy)?,
     };
 
     // 2. Emit + parse the provider manifest.
@@ -295,6 +368,7 @@ pub fn package_constructor_provider_with(
         provider_name,
         provider_version: provider.version.clone(),
         constructors: constructor_names,
+        wasm_target,
     })
 }
 
@@ -368,7 +442,7 @@ fn primitive_kind_str(kind: PrimitiveKind) -> &'static str {
     }
 }
 
-/// `cargo build --lib --target wasm32-wasip2 [--release]` in `crate_dir`, then
+/// `cargo build --lib --target <target> [--release]` in `crate_dir`, then
 /// locate the produced `.wasm` component.
 ///
 /// Honors `CARGO_TARGET_DIR` (relative paths resolve against `crate_dir`, matching
@@ -377,14 +451,16 @@ fn primitive_kind_str(kind: PrimitiveKind) -> &'static str {
 /// in-container provider bundle (CLOACI-T-0836).
 fn build_wasm_component(
     crate_dir: &Path,
+    target: WasmTarget,
     release: bool,
     policy: &ChildPolicy,
 ) -> Result<PathBuf, ProviderPackageError> {
+    let triple = target.triple();
     let mut cmd = build_child_command("cargo", policy, ChildStep::Build);
     cmd.arg("build")
         .arg("--lib")
         .arg("--target")
-        .arg("wasm32-wasip2")
+        .arg(triple)
         .current_dir(crate_dir);
     let profile = if release {
         cmd.arg("--release");
@@ -398,7 +474,7 @@ fn build_wasm_component(
         .status;
     if !status.success() {
         return Err(ProviderPackageError::Build(format!(
-            "cargo build --target wasm32-wasip2 failed with status {status}"
+            "cargo build --target {triple} failed with status {status}"
         )));
     }
 
@@ -417,7 +493,7 @@ fn build_wasm_component(
         _ => crate_dir.join("target"),
     };
 
-    let out_dir = target_root.join("wasm32-wasip2").join(profile);
+    let out_dir = target_root.join(triple).join(profile);
 
     // Prefer the artifact named after the crate; fall back to the sole `.wasm`.
     let preferred = crate_name(crate_dir).map(|n| out_dir.join(format!("{n}.wasm")));
@@ -682,5 +758,48 @@ mod tests {
         let _: toml::Table = toml
             .parse()
             .expect("rendered native package.toml is valid TOML");
+    }
+
+    /// CLOACINA-T-1305: the crate's `wasm-target` key picks the WASM target;
+    /// no key gives wasm32-wasip2, and an unknown value is an error.
+    #[test]
+    fn wasm_target_comes_from_the_crate_metadata() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let write = |extra: &str| {
+            std::fs::write(
+                dir.path().join("Cargo.toml"),
+                format!("[package]\nname = \"p\"\nversion = \"0.1.0\"\n{extra}"),
+            )
+            .unwrap();
+        };
+
+        write("");
+        assert_eq!(
+            wasm_target_for_crate(dir.path()).unwrap(),
+            WasmTarget::Wasip2
+        );
+
+        write("\n[package.metadata.cloacina]\nruntime = \"wasm\"\n");
+        assert_eq!(
+            wasm_target_for_crate(dir.path()).unwrap(),
+            WasmTarget::Wasip2
+        );
+
+        write("\n[package.metadata.cloacina]\nwasm-target = \"wasm32-wasip3\"\n");
+        assert_eq!(
+            wasm_target_for_crate(dir.path()).unwrap(),
+            WasmTarget::Wasip3
+        );
+        assert_eq!(WasmTarget::Wasip3.triple(), "wasm32-wasip3");
+
+        write("\n[package.metadata.cloacina]\nwasm-target = \"wasm32-wasip2\"\n");
+        assert_eq!(
+            wasm_target_for_crate(dir.path()).unwrap(),
+            WasmTarget::Wasip2
+        );
+
+        write("\n[package.metadata.cloacina]\nwasm-target = \"wasip3\"\n");
+        let err = wasm_target_for_crate(dir.path()).unwrap_err().to_string();
+        assert!(err.contains("wasm-target"), "{err}");
     }
 }

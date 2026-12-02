@@ -97,7 +97,9 @@ that output to write `provider.json`.
 **Usually, you do not package the provider yourself.** Publish the provider as
 a normal Cargo crate, on crates.io, in git or at a path. A packaged workflow
 lists the provider crate as a dependency. The **compiler** builds the crate to
-`wasm32-wasip2` and puts the result in the workflow package. See
+`wasm32-wasip2` (or `wasm32-wasip3`, see
+[Members that wait](#members-that-wait-build-for-wasm32-wasip3)) and puts the
+result in the workflow package. See
 [Consume a Constructor Provider](../consume-a-provider/).
 
 For the **embedded** path, with no server and no compiler, package the provider
@@ -107,7 +109,7 @@ yourself:
 cloacinactl constructor package ./cloacina-provider-fs --sign-key key.secret
 ```
 
-The command builds the crate to `wasm32-wasip2` and writes `provider.json`. It makes a `runtime = "wasm"` package, signs it if you give `--sign-key`, and prints the path of the archive. The other flags are in the [CLI reference](../../../reference/cli/).
+The command builds the crate to `wasm32-wasip2` (or to the `wasm-target` of the crate) and writes `provider.json`. It makes a `runtime = "wasm"` package, signs it if you give `--sign-key`, and prints the path of the archive. The other flags are in the [CLI reference](../../../reference/cli/).
 
 Put the archive on a provider search path. The loader reads the search path from
 `set_provider_search_path`, then from `CLOACINA_PROVIDER_PATH`. The default is
@@ -137,6 +139,56 @@ pub mod granted {
 
 To select the other member, set `constructor = "write_file"` and the grant `fs = ["rw:/data"]`. An upstream task gives its `contents` param. The two members come from the **same** provider package, and the loader gets the package one time. The `@<version>` suffix is a version pin (see
 [Consume a Constructor Provider](../consume-a-provider/)).
+
+## Members that wait: build for wasm32-wasip3
+
+A task or trigger member can be `fn` or `async fn`. By default, the compiler
+builds a WASM provider for `wasm32-wasip2` (WASI 0.2). That build has no async
+runtime: a member that waits on a timer or on I/O fails with an error that
+names `wasm32-wasip3`.
+
+To let members wait, build the provider for `wasm32-wasip3` (WASI 0.3). The
+task and trigger members then are async exports. The host does not hold a
+thread while a member waits. Add these lines to the `Cargo.toml` of the
+provider:
+
+```toml
+[package.metadata.cloacina]
+wasm-target = "wasm32-wasip3"   # The compiler and `cloacinactl` build for WASI 0.3.
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+fidius-guest = { version = "=0.6.0", features = ["wasi-p3"] }
+fidius-macro = { version = "=0.6.0", features = ["wasi-p3"] }
+wit-bindgen = "0.62"
+wasip3 = "=0.9.0"               # WASI 0.3 clocks, filesystem and sockets.
+```
+
+```rust
+#[constructor(kind = task, name = "nap", version = "0.1.0")]
+pub struct Nap {
+    #[param(required)]
+    ms: u64,
+}
+impl Nap {
+    async fn execute(&self) -> Result<(), ConstructorError> {
+        wasip3::clocks::monotonic_clock::wait_for(self.ms * 1_000_000).await;
+        self.set("slept_ms", self.ms);
+        Ok(())
+    }
+}
+```
+
+- With no `wasm-target`, the target is `wasm32-wasip2`. Any value other than
+  `wasm32-wasip2` or `wasm32-wasip3` stops the build with an error.
+- `fidius_guest::http::p3` is an async HTTP client for a member that waits on
+  wasi:http.
+- The grants apply to the WASI 0.3 interfaces as to WASI 0.2. For example,
+  with `fs = ["ro:/data"]`, a member cannot open a file outside `/data`.
+- A member of a `wasm32-wasip3` provider that a time limit stops loses its
+  in-memory state.
+- WASI 0.3 support in wasmtime is not semver-stable. Cloacina pins the exact
+  versions of fidius (0.6.0) and wasmtime (51.0.0), and a later release can
+  change the WASI 0.3 interfaces that a provider uses.
 
 ## Native providers: the trusted tier
 

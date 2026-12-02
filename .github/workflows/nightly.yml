@@ -63,6 +63,7 @@ jobs:
   # release-blocking.
   #
   # The packaging path shells out to `cargo build --target wasm32-wasip2`
+  # (and wasm32-wasip3 for async-provider-fixture, CLOACINA-T-1305)
   # on the fixture crates under examples/constructor-contract (and builds
   # host cdylibs for the native provider fixtures under providers/), so the
   # wasm target must be installed. Targets are scoped ('*constructor*' +
@@ -78,10 +79,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Rust (with wasm32-wasip2)
+      - name: Set up Rust (with wasm32-wasip2 and wasm32-wasip3)
         uses: dtolnay/rust-toolchain@1.100.0
         with:
-          targets: wasm32-wasip2
+          targets: wasm32-wasip2, wasm32-wasip3
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2

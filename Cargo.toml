@@ -56,7 +56,12 @@ bincode = { version = "1.3" }
 #
 # 0.6.0 (CLOACINA-T-1303) adds async calls and moves the ABI to 600: a native
 # library built with 0.5 does not load, and must be built again.
-fidius = { version = "0.6.0" }
-fidius-core = { version = "0.6.0" }
-fidius-host = { version = "0.6.0" }
-fidius-macro = { version = "0.6.0" }
+#
+# CLOACINA-T-1305: pinned exactly. The host turns on `fidius-host/wasi-p3`
+# (WASI 0.3 components), which uses wasmtime's `p3` modules; wasmtime marks
+# them experimental and not semver-stable. The wasmtime crates are pinned in
+# crates/cloacina for the same reason. Move these pins together, on purpose.
+fidius = { version = "=0.6.0" }
+fidius-core = { version = "=0.6.0" }
+fidius-host = { version = "=0.6.0" }
+fidius-macro = { version = "=0.6.0" }

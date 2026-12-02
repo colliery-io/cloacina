@@ -371,12 +371,13 @@ fn expand(args: ProviderArgs) -> TokenStream2 {
 }
 
 /// The fidius shell for one kind: the interface, the configure wire type, the
-/// holder + `#[plugin_impl]`, and the name-dispatched `configure`. Emitted TWICE
-/// (CLOACI-T-0903) — once for the WASM guest target (`crate = fidius_guest`,
-/// gated `target_arch = "wasm32"`, compiled to a `wasm32-wasip2` component) and
-/// once for the NATIVE host target (`crate = fidius_core`, gated
+/// holder + `#[plugin_impl]`, and the name-dispatched `configure`. Emitted THREE
+/// times (CLOACI-T-0903, CLOACINA-T-1305) — twice for the WASM guest target
+/// (`crate = fidius_guest`, gated `target_arch = "wasm32"`): one for
+/// `wasm32-wasip2` (sync exports) and one for `wasm32-wasip3` (`target_env =
+/// "p3"`, async task and trigger exports); and once for the NATIVE host target (`crate = fidius_core`, gated
 /// `not(target_arch = "wasm32")`, compiled to a host cdylib the loader dlopen's
-/// via `load_library` + `PluginHandle::configure_from_loaded`). The two are
+/// via `load_library` + `PluginHandle::configure_from_loaded`). The three are
 /// mutually exclusive by cfg, so the identically-named `configure`/holder types
 /// never collide. The author surface (`#[constructor]` bodies) is unchanged; only
 /// the emission target differs.
@@ -390,7 +391,12 @@ fn kind_shell(
     // variant targets `fidius_core` — the same crate the host loader re-declares
     // the interface against (constructor_loader.rs `crate = "fidius_core"`).
     let native_crate = LitStr::new("fidius_core", Span::call_site());
-    let wasm_cfg = quote! { #[cfg(target_arch = "wasm32")] };
+    // CLOACINA-T-1305: two WASM shells, by target. `wasm32-wasip2` (WASI 0.2)
+    // keeps sync exports; `wasm32-wasip3` (WASI 0.3, `target_env = "p3"`)
+    // declares the task and trigger methods `async fn`, so they build as
+    // WASI 0.3 async exports.
+    let wasm_p2_cfg = quote! { #[cfg(all(target_arch = "wasm32", not(target_env = "p3")))] };
+    let wasm_p3_cfg = quote! { #[cfg(all(target_arch = "wasm32", target_env = "p3"))] };
     // CLOACI-I-0139: the native shell needs `fidius_core`/`fidius_macro` as HOST
     // deps. Gate it behind BOTH not-wasm AND a `native` feature (mirroring the
     // packaged-workflow `packaged` feature) so a WASM-only provider — whose host
@@ -404,18 +410,28 @@ fn kind_shell(
     let native_log = quote! { #contract::host_log::install(); };
     // CLOACINA-T-1304: the native shell declares the task and trigger methods
     // `async fn` (fidius 0.6 async calls; the provider crate turns on the
-    // `async` feature of fidius-core). The wasm shell keeps a sync export, so
-    // the provider still builds for `wasm32-wasip2`: it runs the member's
-    // future to its end without a runtime. CLOACINA-T-1305 adds the
-    // `wasm32-wasip3` build with async exports.
-    let wasm = kind_shell_variant(
+    // `async` feature of fidius-core). The `wasm32-wasip2` shell keeps a sync
+    // export: it runs the member's future to its end without a runtime.
+    // CLOACINA-T-1305: the `wasm32-wasip3` shell declares them `async fn` too
+    // (the provider crate turns on the `wasi-p3` feature of fidius-guest and
+    // fidius-macro).
+    let wasm_p2 = kind_shell_variant(
         kind,
         members,
         contract,
         fidius_crate,
-        &wasm_cfg,
+        &wasm_p2_cfg,
         &TokenStream2::new(),
         false,
+    );
+    let wasm_p3 = kind_shell_variant(
+        kind,
+        members,
+        contract,
+        fidius_crate,
+        &wasm_p3_cfg,
+        &TokenStream2::new(),
+        kind.is_async(),
     );
     let native = kind_shell_variant(
         kind,
@@ -427,7 +443,8 @@ fn kind_shell(
         kind.is_async(),
     );
     quote! {
-        #wasm
+        #wasm_p2
+        #wasm_p3
         #native
     }
 }

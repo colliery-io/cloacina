@@ -500,8 +500,11 @@ and does not contact the server.
 - `--sign-key` takes an Ed25519 secret key of 32 raw bytes, and writes
   `package.sig` into the archive. This is not the `--sign` of a workflow
   package, which takes a PKCS#8 PEM key file and writes a `.sig` file.
+- Without `--native`, the command builds a WASM component for the target that
+  the crate's `[package.metadata.cloacina] wasm-target` names:
+  `wasm32-wasip2` (the default) or `wasm32-wasip3`.
 - `--native` packs a **native host cdylib** provider in place of a sandboxed
-  wasm32-wasip2 component. Native providers run in the process with full
+  WASM component. Native providers run in the process with full
   trust and no sandbox: the capability grants are advice only, not limits.
   The crate must declare a `native` cargo feature, and fidius-core and
   fidius-macro host dependencies. The command prints the trust tier on

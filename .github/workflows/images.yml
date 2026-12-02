@@ -138,9 +138,9 @@ jobs:
         run: |
           set -euo pipefail
           # The compiler shells out to cargo at runtime, and builds constructor
-          # providers for wasm32-wasip2.
+          # providers for wasm32-wasip2 and wasm32-wasip3.
           docker run --rm --entrypoint sh "${IMAGE}:dry-run" -ec \
-            'cargo --version; cmake --version | head -n1; rustup target list --installed | grep -x wasm32-wasip2'
+            'cargo --version; cmake --version | head -n1; rustup target list --installed | grep -x wasm32-wasip2; rustup target list --installed | grep -x wasm32-wasip3'
 
       # CLOACINA-T-1154: the server chart runs this image as uid 10001 with a
       # read-only root, no capabilities, and a writable volume at each folder

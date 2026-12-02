@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.100.0
         with:
-          targets: wasm32-wasip2
+          targets: wasm32-wasip2, wasm32-wasip3
       - name: Install libpq
         uses: ./.github/actions/apt-install
         with:

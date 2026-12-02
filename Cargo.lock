@@ -728,6 +728,9 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "wasmtime",
+ "wasmtime-wasi",
+ "wasmtime-wasi-http",
 ]
 
 [[package]]

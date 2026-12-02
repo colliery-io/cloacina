@@ -46,7 +46,7 @@ uses one SQLite file, for a demonstration on one machine only. On Kubernetes,
 see [Deploying to Kubernetes](../deploying-to-kubernetes/).
 
 The release image `ghcr.io/colliery-io/cloacina-compiler` holds the Rust
-toolchain, the `wasm32-wasip2` target, the C build chain, `uv` and
+toolchain, the `wasm32-wasip2` and `wasm32-wasip3` targets, the C build chain, `uv` and
 `python3`. `docker/Dockerfile.compiler` is a development image with the
 Cloacina source for `--dev-workspace`.
 

@@ -18,7 +18,8 @@
 //! crates as fidius **provider packages** (CLOACI-T-0827).
 //!
 //! `constructor package <crate-dir>` builds the provider crate (a *suite* of
-//! members, CLOACI-A-0011) to a `wasm32-wasip2` component, emits its `provider.json`
+//! members, CLOACI-A-0011) to a `wasm32-wasip2` component (or `wasm32-wasip3`, by
+//! the crate's `wasm-target` key, CLOACINA-T-1305), emits its `provider.json`
 //! from the macro-generated `__provider_manifest()`, assembles a fidius
 //! `runtime = "wasm"` provider package, optionally Ed25519-signs it, and packs it
 //! into a distributable `<name>-<version>.cloacina` archive — the constructor
@@ -70,7 +71,9 @@ enum ConstructorVerb {
         #[arg(long)]
         debug: bool,
         /// Package a NATIVE host cdylib provider (loaded in-process, trusted)
-        /// instead of a sandboxed `wasm32-wasip2` component. The crate must
+        /// instead of a sandboxed WASM component (`wasm32-wasip2`, or
+        /// `wasm32-wasip3` when the crate's `[package.metadata.cloacina]` has
+        /// `wasm-target = "wasm32-wasip3"`). The crate must
         /// declare a `native` cargo feature + `fidius-core`/`fidius-macro` host
         /// deps.
         #[arg(long)]
@@ -109,10 +112,12 @@ impl ConstructorCmd {
                 // in-process with full host trust (grants advisory); wasm runs
                 // sandboxed with grants enforced. Operators should see which
                 // tier they just packaged.
-                let tier = if native {
-                    "native — TRUSTED, runs unsandboxed in-process"
-                } else {
-                    "wasm — sandboxed, capability grants enforced"
+                let tier = match result.wasm_target {
+                    None => "native — TRUSTED, runs unsandboxed in-process".to_string(),
+                    Some(target) => format!(
+                        "wasm ({}) — sandboxed, capability grants enforced",
+                        target.triple()
+                    ),
                 };
                 eprintln!(
                     "Packaged provider '{}' ({signed}, {tier}) carrying {} constructor(s): {}",

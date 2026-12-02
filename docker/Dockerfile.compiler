@@ -66,8 +66,9 @@ COPY --from=uv /uv /usr/local/bin/uv
 
 # CLOACI-T-0836: constructor providers are built to WASM components at package
 # build time (`pack_providers` shells `cargo build --target wasm32-wasip2`), so
-# the compiler image needs the target installed.
-RUN rustup target add wasm32-wasip2
+# the compiler image needs the target installed. A provider with
+# `wasm-target = "wasm32-wasip3"` builds for wasm32-wasip3 (CLOACINA-T-1305).
+RUN rustup target add wasm32-wasip2 wasm32-wasip3
 
 # Bake the full workspace at /workspace so uploaded packages' `__WORKSPACE__`
 # path-deps resolve here, and so building the compiler warms cloacina + its

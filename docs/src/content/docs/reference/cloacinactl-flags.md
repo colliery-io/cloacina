@@ -340,7 +340,7 @@ Build + assemble + (optionally sign) + pack a `#[constructor]` crate into a dist
 | <a id="cloacinactl-constructor-package--sign-key"></a>`--sign-key <SIGN_KEY>` | — | — | Sign the package with this Ed25519 secret-key file (32 raw bytes). |
 | <a id="cloacinactl-constructor-package--manifest-bin"></a>`--manifest-bin <MANIFEST_BIN>` | — | `emit_manifest` | Host binary in the crate that prints the provider manifest JSON (the `__provider_manifest()` emitter). |
 | <a id="cloacinactl-constructor-package--debug"></a>`--debug` | — | — | Build the component in debug profile (default is release). |
-| <a id="cloacinactl-constructor-package--native"></a>`--native` | — | — | Package a NATIVE host cdylib provider (loaded in-process, trusted) instead of a sandboxed `wasm32-wasip2` component. The crate must declare a `native` cargo feature + `fidius-core`/`fidius-macro` host deps. |
+| <a id="cloacinactl-constructor-package--native"></a>`--native` | — | — | Package a NATIVE host cdylib provider (loaded in-process, trusted) instead of a sandboxed WASM component (`wasm32-wasip2`, or `wasm32-wasip3` when the crate's `[package.metadata.cloacina]` has `wasm-target = "wasm32-wasip3"`). The crate must declare a `native` cargo feature + `fidius-core`/`fidius-macro` host deps. |
 
 ## cloacinactl workflow
 
