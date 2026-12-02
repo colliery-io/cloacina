@@ -25,7 +25,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import upgrade_plan
+from . import api_forward, upgrade_plan
 from .world import PublishWorld
 
 TENANTS = ("team_a", "team_b")
@@ -98,6 +98,45 @@ class UpgradeWorld(PublishWorld):
         self.order = []
         self.workload_ready = False
         self.upgraded = False
+        # The forward to one ready server pod, replaced when that pod goes
+        # (`start_forward`). None: calls go to `base_url` as they are.
+        self.forward = None
+        # (epoch, method, path, error) of each API call retried on the connection.
+        self.api_retries = []
+
+    # -- the API through a forward that survives the roll ----------------------
+
+    def ready_server_pods(self):
+        return [p["name"] for p in self.server_pods() if p["ready"] and not p["deleting"]]
+
+    def start_forward(self, local_port):
+        """Forward `local_port` to one ready server pod, and keep it on a
+        ready pod while the servers roll."""
+        spawn = api_forward.kubectl_spawn(self._kube_env(), self.ns, local_port)
+        self.forward = api_forward.PodForward(self.ready_server_pods, spawn)
+        self.base_url = f"http://127.0.0.1:{local_port}"
+        return self.forward
+
+    def api(self, method, path, **kwargs):
+        """The API call of the world, retried on a dropped connection for a
+        bounded time with a new forward before each retry. An HTTP answer
+        is never retried."""
+        def retried(exc):
+            self.api_retries.append((time.time(), method, path, repr(exc)[:200]))
+            if self.forward is not None:
+                self.forward.restart()
+
+        return api_forward.call(lambda: PublishWorld.api(self, method, path, **kwargs),
+                                method=method, on_retry=retried)
+
+    def wait_api(self):
+        """Before a `cloacinactl` call: the forward answers. The status is
+        not judged here; the call that follows is."""
+        self.api("GET", "/ready", key=self.bootstrap_key, expect=None)
+
+    def ctl(self, *args, **kwargs):
+        self.wait_api()
+        return PublishWorld.ctl(self, *args, **kwargs)
 
     # -- small helpers --------------------------------------------------------
 
@@ -409,6 +448,10 @@ class UpgradeWorld(PublishWorld):
         }
         assert proc.returncode == 0, f"helm upgrade failed: {proc.stderr[-1500:]}"
         self.release_now = self.current
+        # Each previous pod is gone: the forward moves to a pod of the build.
+        if self.forward is not None:
+            self.forward.check()
+        self.wait_api()
 
     def start_new_compilers(self):
         for tenant in self.tenants:
