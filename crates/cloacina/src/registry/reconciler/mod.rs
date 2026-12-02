@@ -197,6 +197,20 @@ impl ReconcileResult {
     }
 }
 
+/// What [`RegistryReconciler::reconcile_now`] did (CLOACINA-T-1312).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReconcileNow {
+    /// Every package in service was already loaded here, or became loaded by
+    /// the pass that was in flight.
+    NothingToLoad,
+    /// A pass ran to its end.
+    Ran,
+    /// The pass did not end within the timeout; it goes on.
+    TimedOut,
+    /// The pass could not run (the registry could not be read).
+    Failed,
+}
+
 /// Tracks the state of loaded packages
 #[derive(Debug, Clone)]
 pub(super) struct PackageState {
@@ -397,8 +411,14 @@ pub struct RegistryReconciler {
     /// Shutdown signal receiver
     shutdown_rx: watch::Receiver<bool>,
 
-    /// Reconciliation interval timer
-    interval: Interval,
+    /// Held for the length of each pass, so a timer pass and a pass asked
+    /// for by [`Self::reconcile_now`] never run at once (CLOACINA-T-1312).
+    pass_lock: tokio::sync::Mutex<()>,
+
+    /// The packages whose load failed in the last pass (CLOACINA-T-1312).
+    /// [`Self::reconcile_now`] does not run a pass for them alone: the timer
+    /// tries them again.
+    last_failed: tokio::sync::RwLock<HashSet<WorkflowPackageId>>,
 
     /// Optional graph scheduler for computation graph packages.
     /// Shared reference so it can be set after construction.
@@ -467,8 +487,6 @@ impl RegistryReconciler {
         config: ReconcilerConfig,
         shutdown_rx: watch::Receiver<bool>,
     ) -> Result<Self, RegistryError> {
-        let interval = interval(config.reconcile_interval);
-
         let package_loader = PackageLoader::new().map_err(RegistryError::Loader)?;
         let shared_cache = package_loader.handle_cache();
 
@@ -483,7 +501,8 @@ impl RegistryReconciler {
             package_loader,
             task_registrar,
             shutdown_rx,
-            interval,
+            pass_lock: tokio::sync::Mutex::new(()),
+            last_failed: tokio::sync::RwLock::new(HashSet::new()),
             graph_scheduler: Arc::new(tokio::sync::RwLock::new(None)),
             cron_registrar: None,
             subscription_registrar: None,
@@ -588,7 +607,16 @@ impl RegistryReconciler {
     }
 
     /// Start the background reconciliation loop
-    pub async fn start_reconciliation_loop(mut self) -> Result<(), RegistryError> {
+    pub async fn start_reconciliation_loop(self) -> Result<(), RegistryError> {
+        Arc::new(self).run_reconciliation_loop().await
+    }
+
+    /// The background reconciliation loop of a shared reconciler: a pass at
+    /// start, then one each `reconcile_interval`. A holder of another `Arc`
+    /// may ask for a pass between them with [`Self::reconcile_now`].
+    pub async fn run_reconciliation_loop(self: Arc<Self>) -> Result<(), RegistryError> {
+        let mut timer: Interval = interval(self.config.reconcile_interval);
+        let mut shutdown_rx = self.shutdown_rx.clone();
         info!(
             "Starting Registry Reconciler with interval {:?}",
             self.config.reconcile_interval
@@ -618,7 +646,7 @@ impl RegistryReconciler {
         // Main reconciliation loop
         loop {
             tokio::select! {
-                _ = self.interval.tick() => {
+                _ = timer.tick() => {
                     debug!("Running periodic reconciliation");
                     match self.reconcile().await {
                         Ok(result) => {
@@ -647,8 +675,8 @@ impl RegistryReconciler {
                         }
                     }
                 }
-                _ = self.shutdown_rx.changed() => {
-                    if *self.shutdown_rx.borrow() {
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
                         info!("Registry Reconciler shutdown requested");
                         break;
                     }
@@ -663,8 +691,94 @@ impl RegistryReconciler {
         Ok(())
     }
 
-    /// Perform a single reconciliation operation
+    /// Perform a single reconciliation operation. It waits for a pass that
+    /// runs now to end first.
     pub async fn reconcile(&self) -> Result<ReconcileResult, RegistryError> {
+        let _pass = self.pass_lock.lock().await;
+        self.reconcile_pass().await
+    }
+
+    /// Load what the registry has and this reconciler has not loaded, now,
+    /// for a caller that did not find a workflow (CLOACINA-T-1312). A replica
+    /// learns of a new build only at its next timer pass; a request that
+    /// comes before it asks for this pass instead.
+    ///
+    /// One pass at a time: a caller waits for the pass in flight, then looks
+    /// again, and runs a pass only when a package in service is still not
+    /// loaded here (and its load did not fail in the last pass). So many
+    /// callers that miss at once share one pass, and a name that no package
+    /// holds costs one read of the registry, not a pass.
+    ///
+    /// The pass runs on its own task: when `timeout` ends first, the caller
+    /// stops waiting and the pass runs to its end. The pass loads from what
+    /// the registry stores, as the timer pass does; on a server that is the
+    /// metadata document only (CLOACINA-A-0019).
+    pub async fn reconcile_now(self: &Arc<Self>, timeout: Duration) -> ReconcileNow {
+        let this = self.clone();
+        let pass = tokio::spawn(async move {
+            let _pass = this.pass_lock.lock().await;
+            match this.packages_not_loaded().await {
+                Ok(0) => Ok(ReconcileNow::NothingToLoad),
+                Ok(_) => this.reconcile_pass().await.map(|result| {
+                    if result.has_changes() {
+                        info!(
+                            loaded = result.packages_loaded.len(),
+                            unloaded = result.packages_unloaded.len(),
+                            "reconcile pass asked for by a request: done"
+                        );
+                    }
+                    ReconcileNow::Ran
+                }),
+                Err(e) => Err(e),
+            }
+        });
+        match tokio::time::timeout(timeout, pass).await {
+            Ok(Ok(Ok(outcome))) => outcome,
+            Ok(Ok(Err(e))) => {
+                warn!("reconcile pass asked for by a request failed: {e}");
+                ReconcileNow::Failed
+            }
+            Ok(Err(e)) => {
+                warn!("reconcile pass asked for by a request stopped: {e}");
+                ReconcileNow::Failed
+            }
+            Err(_) => {
+                warn!(
+                    "reconcile pass asked for by a request did not end within {:?}; it goes on",
+                    timeout
+                );
+                ReconcileNow::TimedOut
+            }
+        }
+    }
+
+    /// How many packages the registry has in service that this reconciler
+    /// has not loaded, not counting those this host refused or whose load
+    /// failed in the last pass.
+    async fn packages_not_loaded(&self) -> Result<usize, RegistryError> {
+        let db_packages = self.registry.list_workflows().await?;
+        let loaded = self.loaded_packages.read().await;
+        let refused = self.host_refused.read().await;
+        let failed = self.last_failed.read().await;
+        Ok(db_packages
+            .iter()
+            .filter(|p| {
+                !loaded.contains_key(&p.id) && !refused.contains(&p.id) && !failed.contains(&p.id)
+            })
+            .count())
+    }
+
+    /// One pass. The caller holds `pass_lock`.
+    async fn reconcile_pass(&self) -> Result<ReconcileResult, RegistryError> {
+        let result = self.reconcile_inner().await;
+        if let Ok(result) = &result {
+            *self.last_failed.write().await =
+                result.packages_failed.iter().map(|(id, _)| *id).collect();
+        }
+        result
+    }
+
+    async fn reconcile_inner(&self) -> Result<ReconcileResult, RegistryError> {
         let start_time = std::time::Instant::now();
 
         // CLOACINA-T-1119: a key revoked since the last pass. Before the

@@ -865,6 +865,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A task that the package starts itself (for example with `tokio::spawn`)
     gets no log context and no task id.
 
+- **Execute answers 404 for a workflow the server cannot load**
+  (CLOACINA-T-1312). When a version of the workflow is in service and the
+  replica still cannot load it after the pass it runs at the request (the
+  package was refused at load, or the load did not end in 10 seconds), the
+  answer is `404 workflow_not_loaded`, not `400 execution_failed`. An execute
+  in `public` of a name that is neither loaded nor registered answers
+  `404 workflow_not_found`, as the other tenants do.
 - **fidius 0.5.10** (CLOACINA-T-1286). The workspace fidius crates move from
   0.5.7 to 0.5.10: one PyO3 version (0.29) in the lock. The plugin ABI is
   unchanged, so packages built against fidius 0.5.x load as before.
@@ -920,6 +927,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A run asked for right after a publish starts on any server replica**
+  (CLOACINA-T-1312). Each replica loads a new version at its own reconcile
+  pass, so a request that reached a replica before its pass got 400
+  `execution_failed` "Workflow not found in registry". Now a request that
+  needs a workflow, graph, reactor or accumulator the replica has not loaded
+  makes the tenant's reconciler on that replica run one pass at once, from
+  the stored metadata document, then looks again. This covers execute,
+  trigger fire (a subscriber is no longer skipped), the graph, reactor and
+  accumulator routes and sockets, a tenant runner made at the request, and a
+  pass between the unload of the old version and the load of the new one.
+  One pass per tenant runs at a time; a request waits 10 seconds at most. A
+  backfill no longer takes an interval of a workflow the replica has not
+  loaded, which closed the interval as failed with no run: it waits, as a
+  cron fire does. `RegistryReconciler::reconcile_now` and
+  `DefaultRunner::load_packages_now` are new.
 - **Two servers that start together on an empty database both start**
   (CLOACINA-T-1295). One of them exited with `CREATE SCHEMA IF NOT EXISTS
   cloacina_global: duplicate key value violates unique constraint

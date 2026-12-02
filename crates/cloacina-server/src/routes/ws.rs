@@ -160,6 +160,9 @@ pub async fn accumulator_ws(
     Extension(auth): Extension<AuthenticatedKey>,
     ws: WebSocketUpgrade,
 ) -> Response {
+    // CLOACINA-T-1312: an accumulator in service that this replica has not
+    // loaded yet is loaded before the handshake is checked.
+    crate::routes::health_graphs::load_accumulator_if_missing(&state, &auth, &name).await;
     let ctx = KeyContext {
         key_id: &auth.key_id,
         tenant_id: auth.tenant_id.as_deref(),
@@ -294,6 +297,9 @@ pub async fn reactor_ws(
     Extension(auth): Extension<AuthenticatedKey>,
     ws: WebSocketUpgrade,
 ) -> Response {
+    // CLOACINA-T-1312: a reactor in service that this replica has not loaded
+    // yet is loaded before the handshake is checked.
+    crate::routes::health_graphs::load_reactor_if_missing(&state, &auth, &name).await;
     // Per-endpoint authorization check
     let ctx = KeyContext {
         key_id: &auth.key_id,

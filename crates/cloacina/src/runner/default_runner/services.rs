@@ -280,6 +280,9 @@ impl DefaultRunner {
 
         manager.workflow_registry = Some(workflow_registry_arc);
 
+        // CLOACINA-T-1312: shared, so a route can ask for a pass now.
+        let registry_reconciler = Arc::new(registry_reconciler);
+        manager.registry_reconciler = Some(registry_reconciler.clone());
         manager.register(Box::new(RegistryReconcilerService::new(
             registry_reconciler,
             inner_tx,
