@@ -373,8 +373,8 @@ fn load_native_member<C: Serialize>(
     // tagged with the member name the suite shell name-dispatches on).
     let configure = wrap_member_config(constructor_name, config)?;
     let lib_path = dir.join(&provider.component);
-    let loaded =
-        fidius_host::loader::load_library(&lib_path).map_err(|e| LoaderError::LibraryLoad {
+    let loaded = crate::registry::loader::load_native_library(&lib_path).map_err(|e| {
+        LoaderError::LibraryLoad {
             path: lib_path.display().to_string(),
             // Name the host triple: a wrong-arch cdylib (a bundle built on a
             // different arch, CLOACI-T-0908) dies here and should read as an
@@ -384,7 +384,8 @@ fn load_native_member<C: Serialize>(
                  wrong-arch cdylib, the per-target compiler has not filled this arch yet",
                 crate::fleet::protocol::host_target_triple()
             ),
-        })?;
+        }
+    })?;
     // CLOACINA-T-1150: the provider's `tracing` and `log` lines go to this
     // process's log. Bound before `configure`, so its lines are kept too. A
     // provider built before declares no `CloacinaLog` import and loads as before.

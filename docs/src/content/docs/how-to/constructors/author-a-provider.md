@@ -171,8 +171,8 @@ native = []
 
 [dependencies]
 # The fidius HOST SDK (not the guest SDK, which is for wasm32 only).
-fidius-core = "0.5"
-fidius-macro = "0.5"
+fidius-core = "0.6"
+fidius-macro = "0.6"
 rdkafka = "0.39"          # The C dependency goes in the provider.
 ```
 

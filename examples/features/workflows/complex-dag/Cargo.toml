@@ -12,7 +12,7 @@ readme = "README.md"
 keywords = []
 categories = []
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 description = "Complex DAG structure example for testing workflow visualization"
 
 [features]

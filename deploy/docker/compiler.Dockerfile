@@ -13,7 +13,7 @@
 # Build:  docker build -f deploy/docker/compiler.Dockerfile -t cloacina-compiler .
 # Run:    docker run -e DATABASE_URL=postgres://... cloacina-compiler
 
-ARG RUST_VERSION=1.99.0
+ARG RUST_VERSION=1.100.0
 # CLOACINA-T-1188: the compiler vendors the dependencies of a Python package
 # with uv (CLOACINA-T-1073). The same version as docker/Dockerfile.compiler;
 # a test of cloacina-server checks that the two agree.

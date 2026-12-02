@@ -20,7 +20,7 @@
 #          (the key comes from the environment or --api-key-file; --api-key is refused)
 # Verify:  docker run --rm cloacina-agent:dev --version
 
-ARG RUST_VERSION=1.99.0
+ARG RUST_VERSION=1.100.0
 
 # ---------------------------------------------------------------------------
 # Stage 1: builder

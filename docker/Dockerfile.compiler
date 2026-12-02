@@ -25,7 +25,7 @@
 # Run:     docker run --rm -e DATABASE_URL=postgres://... cloacina-compiler:dev \
 #            --bind 0.0.0.0:9000 --cargo-flags-replace=build --cargo-flags-replace=--release --cargo-flags-replace=--lib
 
-ARG RUST_VERSION=1.99.0
+ARG RUST_VERSION=1.100.0
 # CLOACINA-T-1073: the compiler vendors the dependencies of a Python package
 # with uv. One version for the image; keep it in step with the uv that
 # `cloacinactl package build` is used with (the lock file is uv's).

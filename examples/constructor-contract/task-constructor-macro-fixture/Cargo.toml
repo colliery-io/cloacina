@@ -21,7 +21,7 @@
 name = "task-constructor-macro-fixture"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 publish = false
 
 # Used by macro output, which cargo-machete cannot see.
@@ -49,8 +49,8 @@ cloacina-constructor-contract = { path = "../../../crates/cloacina-constructor-c
 # guest glue is `#[cfg(target_arch = "wasm32")]`). Target-gating it keeps the
 # host build (the `emit_manifest` bin) free of wasm-only deps.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-fidius-guest = "0.5.10"
-fidius-macro = "0.5.10"
+fidius-guest = "0.6.0"
+fidius-macro = "0.6.0"
 wit-bindgen = "0.44"
 
 [profile.release]

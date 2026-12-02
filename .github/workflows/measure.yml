@@ -119,7 +119,7 @@ jobs:
 
       # The compiler builds constructor providers to wasm32-wasip2.
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: wasm32-wasip2
 

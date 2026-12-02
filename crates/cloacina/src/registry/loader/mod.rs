@@ -30,9 +30,11 @@ pub mod ffi_triggerless_graph;
 /// Default-OFF behind the `constructors-wasm` feature.
 #[cfg(feature = "constructors-wasm")]
 pub mod grants;
+pub mod native_library;
 pub mod package_loader;
 pub mod task_registrar;
 
+pub use native_library::{NativeLoadError, load_native_library};
 pub use package_loader::PackageLoader;
 pub use task_registrar::TaskRegistrar;
 

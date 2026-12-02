@@ -64,8 +64,8 @@ impl LoadedWorkflowPlugin {
             timestamp: Utc::now(),
         })?;
 
-        let loaded = fidius_host::loader::load_library(&temp_path).map_err(
-            |e: fidius_host::LoadError| TaskError::ExecutionFailed {
+        let loaded = crate::registry::loader::load_native_library(&temp_path).map_err(
+            |e: crate::registry::loader::NativeLoadError| TaskError::ExecutionFailed {
                 task_id: package_name.to_string(),
                 message: format!("Failed to load plugin library: {}", e),
                 timestamp: Utc::now(),

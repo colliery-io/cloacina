@@ -17,7 +17,7 @@
 name = "native-task-provider-fixture"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 publish = false
 
 # Used by macro output, which cargo-machete cannot see.
@@ -54,8 +54,8 @@ cloacina-constructor-contract = { path = "../../../crates/cloacina-constructor-c
 
 # fidius HOST SDK — the native suite shell is emitted with `crate = fidius_core`
 # under `cfg(not(wasm32))`, so these are plain (non-target-gated) host deps.
-fidius-core = "0.5.10"
-fidius-macro = "0.5.10"
+fidius-core = "0.6.0"
+fidius-macro = "0.6.0"
 
 [profile.release]
 opt-level = "s"

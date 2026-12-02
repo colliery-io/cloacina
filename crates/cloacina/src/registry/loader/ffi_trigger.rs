@@ -66,8 +66,8 @@ impl FfiTriggerImpl {
         poll_interval: Duration,
         allow_concurrent: bool,
     ) -> Result<Self, String> {
-        let loaded = fidius_host::loader::load_library(path)
-            .map_err(|e| format!("open the library {}: {:?}", path.display(), e))?;
+        let loaded = crate::registry::loader::load_native_library(path)
+            .map_err(|e| format!("open the library {}: {}", path.display(), e))?;
         crate::registry::loader::package_loader::bind_engine_log(&loaded, path);
         let plugin = loaded
             .plugins
@@ -96,8 +96,8 @@ impl FfiTriggerImpl {
         name: &str,
         provider_root: Option<&std::path::Path>,
     ) -> Result<Arc<dyn cloacina_workflow::Trigger>, String> {
-        let loaded = fidius_host::loader::load_library(path)
-            .map_err(|e| format!("open the library {}: {:?}", path.display(), e))?;
+        let loaded = crate::registry::loader::load_native_library(path)
+            .map_err(|e| format!("open the library {}: {}", path.display(), e))?;
         crate::registry::loader::package_loader::bind_engine_log(&loaded, path);
         let plugin = loaded
             .plugins
