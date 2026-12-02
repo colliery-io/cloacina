@@ -3540,6 +3540,10 @@ mod tests {
     /// (CLOACINA-T-1080).
     mod global_split;
 
+    /// The steps that wait for the migration lock, run by two servers at
+    /// once (CLOACINA-T-1299).
+    mod lock_races;
+
     /// Key revoke, logout and refresh send the revocation notice (CLOACINA-T-1128).
     mod key_revocation_notice;
 

@@ -811,6 +811,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was before the wait. The move of the global tables now takes the lock
   before its transaction starts, so each server runs it on the catalog the
   one before left. The move and the migrations still run once.
+- **Two creates of one new tenant at once make it once** (CLOACINA-T-1299).
+  The second one failed with `Failed to create schema ...: duplicate key
+  value violates unique constraint "pg_namespace_nspname_index"`, a server
+  error. Tenant create now takes the migration lock before its transaction
+  starts, so the second one finds the tenant and answers that it exists.
+  The server role, the build role and the rewrite of stored secrets already
+  run once when two servers do them at once; they are unchanged.
 - **The server chart's selectors no longer match the chart's compiler pods**
   (CLOACINA-T-1285). The compiler pods carry the server's selector labels, so
   the PodDisruptionBudget could count a compiler pod as a server. The server
