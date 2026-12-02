@@ -252,8 +252,8 @@ struct TallyConfig {
 }
 
 /// CLOACINA-T-1304: a trigger member whose body is `async fn` loads from the
-/// native provider and fires. The host gives no cursor yet (CLOACINA-T-1308),
-/// so each poll counts from 0.
+/// native provider and fires. `poll` gives no cursor, so the count starts
+/// from 0.
 #[tokio::test]
 async fn native_provider_async_trigger_member_loads_and_fires() {
     let (cdylib, base_manifest) = build_fixture();
@@ -279,6 +279,48 @@ async fn native_provider_async_trigger_member_loads_and_fires() {
         }
         other => panic!("expected a fire with a context, got {other:?}"),
     }
+}
+
+/// CLOACINA-T-1308: the host puts the last cursor in `TriggerInvocation` and
+/// takes the member's `PollOutcome.cursor` back. `tally` counts its polls in
+/// the cursor: given back each time, it sees 1, 2, 3.
+#[tokio::test]
+async fn a_trigger_member_gets_its_cursor_and_returns_a_new_one() {
+    let (cdylib, base_manifest) = build_fixture();
+    let work = tempfile::TempDir::new().unwrap();
+    let search_path = stage_native_provider(work.path(), &cdylib, &base_manifest);
+
+    let trigger = load_trigger_constructor(
+        &search_path,
+        PROVIDER,
+        "tally",
+        &TallyConfig {
+            label: "native".to_string(),
+        },
+        TriggerBinding::default(),
+        &ResolvedGrants::default(),
+    )
+    .expect("load the trigger member");
+
+    let mut cursor = None;
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let (result, next) = trigger.poll_with_cursor(cursor).await.expect("poll");
+        match result {
+            TriggerResult::Fire(Some(ctx)) => seen.push(ctx.get("n").cloned().expect("n")),
+            other => panic!("expected a fire with a context, got {other:?}"),
+        }
+        cursor = next;
+    }
+    assert_eq!(seen, [1, 2, 3].map(|n| serde_json::json!(n)));
+    assert_eq!(cursor, Some(serde_json::json!(3)));
+
+    // A cursor from the store (here 41) goes to the member as it is.
+    let (_, next) = trigger
+        .poll_with_cursor(Some(serde_json::json!(41)))
+        .await
+        .expect("poll");
+    assert_eq!(next, Some(serde_json::json!(42)));
 }
 
 /// Text log lines, written by the host's subscriber.

@@ -232,6 +232,20 @@ struct TriggerPoll {
     cursor: Option<serde_json::Value>,
 }
 
+/// The cursor change to save after a poll (CLOACINA-T-1308): `None` when the
+/// trigger returned the cursor it got (nothing to write), else the new cursor,
+/// with JSON `null` for "no cursor" so the stored one is cleared.
+fn cursor_change(
+    last: Option<serde_json::Value>,
+    next: Option<serde_json::Value>,
+) -> Option<serde_json::Value> {
+    if next == last {
+        None
+    } else {
+        Some(next.unwrap_or(serde_json::Value::Null))
+    }
+}
+
 /// Counts the passes of the cron check in this process, so a test can see
 /// that a schedule held at its limit does not make the loop spin.
 #[cfg(test)]
@@ -1109,18 +1123,16 @@ impl Scheduler {
 
     /// Polls a trigger once, with its time limit, and gives its answer.
     ///
-    /// The seam of the trigger cursor (CLOACINA-T-1307): the last cursor is
-    /// read from the schedule row here and the new one is returned in
-    /// [`TriggerPoll::cursor`]. Until triggers take and return a cursor
-    /// (CLOACINA-T-1308), the last one is not given and the answer carries
-    /// none, so the stored cursor stays as it is.
+    /// The trigger cursor (CLOACINA-T-1307, CLOACINA-T-1308): the last cursor
+    /// is read from the schedule row and given to the poll; the cursor the
+    /// trigger returns is in [`TriggerPoll::cursor`] (see [`cursor_change`]).
     async fn poll_trigger(
         &self,
         trigger: &dyn Trigger,
         schedule: &Schedule,
     ) -> Result<TriggerPoll, TriggerError> {
         let trigger_name = schedule.trigger_name.as_deref().unwrap_or("unknown");
-        let _last_cursor = schedule.trigger_cursor_value()?;
+        let last_cursor = schedule.trigger_cursor_value()?;
 
         // Poll the trigger with timeout. A trigger whose poll runs on an
         // agent says how long the server waits for the answer
@@ -1128,10 +1140,10 @@ impl Scheduler {
         let wait = trigger
             .poll_wait()
             .unwrap_or(self.config.trigger_poll_timeout);
-        match tokio::time::timeout(wait, trigger.poll()).await {
-            Ok(Ok(result)) => Ok(TriggerPoll {
+        match tokio::time::timeout(wait, trigger.poll_with_cursor(last_cursor.clone())).await {
+            Ok(Ok((result, next))) => Ok(TriggerPoll {
                 result,
-                cursor: None,
+                cursor: cursor_change(last_cursor, next),
             }),
             Ok(Err(e)) => Err(TriggerError::from(e)),
             Err(_) => Err(TriggerError::PollError {
@@ -3384,6 +3396,19 @@ mod tests {
                 .insert("rows", serde_json::json!([7, 8]))
                 .expect("context insert");
             TriggerResult::Fire(Some(context))
+        }
+
+        /// CLOACINA-T-1308: the cursor a trigger gives back unchanged is not
+        /// written again; a new one is saved; "no cursor" clears the stored one.
+        #[test]
+        fn the_returned_cursor_is_saved_only_when_it_changed() {
+            let a = Some(serde_json::json!({"n": 1}));
+            let b = Some(serde_json::json!({"n": 2}));
+            assert_eq!(cursor_change(a.clone(), a.clone()), None);
+            assert_eq!(cursor_change(None, None), None);
+            assert_eq!(cursor_change(a.clone(), b.clone()), b);
+            assert_eq!(cursor_change(None, a.clone()), a);
+            assert_eq!(cursor_change(a, None), Some(serde_json::Value::Null));
         }
 
         /// A fire saves the new cursor and creates the run.

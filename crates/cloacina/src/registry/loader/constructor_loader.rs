@@ -953,17 +953,28 @@ impl Trigger for WasmTriggerConstructor {
         Some(self.binding.poll_timeout)
     }
 
-    /// Serialize the (empty) invocation, call the member's `poll` with
-    /// `call_method_async` under the poll limit, and map the [`PollOutcome`]
-    /// to a [`TriggerResult`]. A populated outcome `error`, or the limit,
-    /// becomes a [`TriggerError::PollError`].
+    /// A poll with no cursor; the cursor the member returns is dropped.
     async fn poll(&self) -> Result<TriggerResult, TriggerError> {
+        Ok(self.poll_with_cursor(None).await?.0)
+    }
+
+    /// Put the last cursor in the [`TriggerInvocation`], call the member's
+    /// `poll` with `call_method_async` under the poll limit, and map the
+    /// [`PollOutcome`] to a [`TriggerResult`] and the next cursor
+    /// (CLOACINA-T-1308). A populated outcome `error`, or the limit, becomes a
+    /// [`TriggerError::PollError`].
+    async fn poll_with_cursor(
+        &self,
+        cursor: Option<serde_json::Value>,
+    ) -> Result<(TriggerResult, Option<serde_json::Value>), TriggerError> {
         let name = self.name.clone();
 
-        let inv_json = serde_json::to_string(&TriggerInvocation::default()).map_err(|e| {
-            TriggerError::PollError {
-                message: format!("trigger '{name}': serialize invocation: {e}"),
-            }
+        let invocation = TriggerInvocation {
+            cursor,
+            ..TriggerInvocation::default()
+        };
+        let inv_json = serde_json::to_string(&invocation).map_err(|e| TriggerError::PollError {
+            message: format!("trigger '{name}': serialize invocation: {e}"),
         })?;
 
         // CLOACINA-T-1150: the provider's log lines land in the caller's span.
@@ -994,19 +1005,21 @@ impl Trigger for WasmTriggerConstructor {
             });
         }
 
+        let next_cursor = outcome.cursor;
         if !outcome.fire {
-            return Ok(TriggerResult::Skip);
+            return Ok((TriggerResult::Skip, next_cursor));
         }
 
-        match outcome.context_json {
-            None => Ok(TriggerResult::Fire(None)),
+        let result = match outcome.context_json {
+            None => TriggerResult::Fire(None),
             Some(ctx_json) => {
                 let ctx = Context::from_json(ctx_json).map_err(|e| TriggerError::PollError {
                     message: format!("trigger '{name}': rebuild fire context: {e}"),
                 })?;
-                Ok(TriggerResult::Fire(Some(ctx)))
+                TriggerResult::Fire(Some(ctx))
             }
-        }
+        };
+        Ok((result, next_cursor))
     }
 }
 
@@ -2956,6 +2969,13 @@ impl Trigger for DeclaredMemberTrigger {
 
     async fn poll(&self) -> Result<TriggerResult, TriggerError> {
         self.inner.poll().await
+    }
+
+    async fn poll_with_cursor(
+        &self,
+        cursor: Option<serde_json::Value>,
+    ) -> Result<(TriggerResult, Option<serde_json::Value>), TriggerError> {
+        self.inner.poll_with_cursor(cursor).await
     }
 }
 

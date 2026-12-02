@@ -73,6 +73,10 @@ fails and fires nothing; the trigger polls again at the next interval.
 |--------|--------|
 | `TriggerResult.skip()` | The condition is false. The trigger polls again at the next interval. `is_skip_result()` is `True`. |
 | `TriggerResult.fire(context=None)` | The condition is true. The trigger fires the workflow, with the context if you give one. `is_fire_result()` is `True`. |
+| `cursor=` (keyword of `skip` and `fire`) | The cursor for the next poll: JSON data (a dict, a list, a str, a number or a bool). `cursor=None` clears the cursor. If you do not give it, the trigger keeps its cursor. |
+
+If the function has a parameter, it gets the cursor. This is the value that
+the last poll gave in `cursor=`, or `None` if the trigger has no cursor.
 
 ## Deduplication
 

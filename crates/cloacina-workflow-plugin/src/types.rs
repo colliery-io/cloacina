@@ -443,6 +443,9 @@ pub struct TriggerlessGraphInvokeResult {
 pub struct TriggerInvokeRequest {
     /// Inventory-registered trigger name to poll.
     pub trigger_name: String,
+    /// The trigger's last cursor as JSON text, or `None` when it has none
+    /// (CLOACINA-T-1308). Last field: the wire form is positional.
+    pub cursor_json: Option<String>,
 }
 
 /// Result of a cross-FFI trigger poll. Mirrors `cloacina_workflow::TriggerResult`
@@ -463,6 +466,9 @@ pub struct TriggerInvokeResult {
     /// converts it to `TriggerError::PollError` so the polling supervisor
     /// can log + back off.
     pub error: Option<String>,
+    /// The cursor for the next poll as JSON text, or `None` for no cursor
+    /// (CLOACINA-T-1308). Last field: the wire form is positional.
+    pub cursor_json: Option<String>,
 }
 
 /// Metadata for a single trigger declared by this package, returned by

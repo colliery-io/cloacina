@@ -145,6 +145,13 @@ cron trigger (`cron`) fires the workflow on the schedule, and the macro
 ignores the function body. `max_active_runs` is from 1 to 2147483647. The
 generated reference gives the attributes and the validation rules.
 
+A poll trigger function can take one parameter, the cursor
+(`cursor: Option<serde_json::Value>`): the cursor that the last poll returned,
+or `None`. With the parameter, the function returns
+`Result<(TriggerResult, Option<serde_json::Value>), TriggerError>`. The second
+value is the cursor for the next poll; `None` clears it. A function without the
+parameter keeps its cursor.
+
 A provider member can run a poll trigger. Put `#[trigger]` on a unit struct
 and name the member with `from` and `constructor`. `config`, `grants` and
 `runtime` have the grammar of `constructor!`. The trigger name is the struct

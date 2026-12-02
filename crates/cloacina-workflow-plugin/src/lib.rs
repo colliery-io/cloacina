@@ -722,50 +722,87 @@ macro_rules! package {
                                 fire: false,
                                 context_json: None,
                                 error: Some(format!("Unknown trigger: {}", request.trigger_name)),
+                                cursor_json: None,
                             });
                         }
                     };
 
-                    let poll_result = rt
-                        .block_on(async move { cloacina_workflow::Trigger::poll(&*trigger).await });
-
-                    match poll_result {
-                        Ok(cloacina_workflow::TriggerResult::Skip) => {
-                            Ok($crate::TriggerInvokeResult {
+                    // CLOACINA-T-1308: the trigger gets its last cursor and
+                    // gives the next one back.
+                    let cursor = match request.cursor_json.as_deref().map($crate::serde_json::from_str) {
+                        None => None,
+                        Some(Ok(value)) => Some(value),
+                        Some(Err(e)) => {
+                            return Ok($crate::TriggerInvokeResult {
                                 fire: false,
                                 context_json: None,
-                                error: None,
-                            })
+                                error: Some(format!(
+                                    "Trigger '{}': read the cursor: {}",
+                                    request.trigger_name, e
+                                )),
+                                cursor_json: None,
+                            });
                         }
-                        Ok(cloacina_workflow::TriggerResult::Fire(None)) => {
+                    };
+
+                    let poll_result = rt.block_on(async move {
+                        cloacina_workflow::Trigger::poll_with_cursor(&*trigger, cursor).await
+                    });
+
+                    let (result, next_cursor) = match poll_result {
+                        Ok(polled) => polled,
+                        Err(e) => {
+                            return Ok($crate::TriggerInvokeResult {
+                                fire: false,
+                                context_json: None,
+                                error: Some(format!(
+                                    "Trigger '{}' poll failed: {:?}",
+                                    request.trigger_name, e
+                                )),
+                                cursor_json: None,
+                            });
+                        }
+                    };
+                    let cursor_json = match next_cursor.as_ref().map($crate::serde_json::to_string) {
+                        None => None,
+                        Some(Ok(text)) => Some(text),
+                        Some(Err(e)) => {
+                            return Err($crate::PluginError {
+                                code: "SERIALIZATION_ERROR".to_string(),
+                                message: format!("Failed to serialize trigger cursor: {}", e),
+                                details: None,
+                            });
+                        }
+                    };
+
+                    match result {
+                        cloacina_workflow::TriggerResult::Skip => Ok($crate::TriggerInvokeResult {
+                            fire: false,
+                            context_json: None,
+                            error: None,
+                            cursor_json,
+                        }),
+                        cloacina_workflow::TriggerResult::Fire(None) => {
                             Ok($crate::TriggerInvokeResult {
                                 fire: true,
                                 context_json: None,
                                 error: None,
+                                cursor_json,
                             })
                         }
-                        Ok(cloacina_workflow::TriggerResult::Fire(Some(ctx))) => {
-                            match ctx.to_json() {
-                                Ok(ctx_json) => Ok($crate::TriggerInvokeResult {
-                                    fire: true,
-                                    context_json: Some(ctx_json),
-                                    error: None,
-                                }),
-                                Err(e) => Err($crate::PluginError {
-                                    code: "SERIALIZATION_ERROR".to_string(),
-                                    message: format!("Failed to serialize trigger context: {}", e),
-                                    details: None,
-                                }),
-                            }
-                        }
-                        Err(e) => Ok($crate::TriggerInvokeResult {
-                            fire: false,
-                            context_json: None,
-                            error: Some(format!(
-                                "Trigger '{}' poll failed: {:?}",
-                                request.trigger_name, e
-                            )),
-                        }),
+                        cloacina_workflow::TriggerResult::Fire(Some(ctx)) => match ctx.to_json() {
+                            Ok(ctx_json) => Ok($crate::TriggerInvokeResult {
+                                fire: true,
+                                context_json: Some(ctx_json),
+                                error: None,
+                                cursor_json,
+                            }),
+                            Err(e) => Err($crate::PluginError {
+                                code: "SERIALIZATION_ERROR".to_string(),
+                                message: format!("Failed to serialize trigger context: {}", e),
+                                details: None,
+                            }),
+                        },
                     }
                 }
 

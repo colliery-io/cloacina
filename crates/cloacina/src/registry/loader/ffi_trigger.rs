@@ -189,9 +189,27 @@ impl Trigger for FfiTriggerImpl {
     }
 
     async fn poll(&self) -> Result<TriggerResult, TriggerError> {
+        Ok(self.poll_with_cursor(None).await?.0)
+    }
+
+    /// Polls the packaged trigger with its last cursor and gives back the
+    /// next one (CLOACINA-T-1308). The cursor crosses the library call as
+    /// JSON text.
+    async fn poll_with_cursor(
+        &self,
+        cursor: Option<serde_json::Value>,
+    ) -> Result<(TriggerResult, Option<serde_json::Value>), TriggerError> {
         let handle = self.handle.clone();
+        let cursor_json = cursor
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| TriggerError::PollError {
+                message: format!("FFI trigger cursor serialize failed: {}", e),
+            })?;
         let request = TriggerInvokeRequest {
             trigger_name: self.name.clone(),
+            cursor_json,
         };
         // call_method is sync; bounce to a blocking thread so the host's
         // async runtime stays responsive while the cdylib's tokio runtime
@@ -216,7 +234,16 @@ impl Trigger for FfiTriggerImpl {
             return Err(TriggerError::PollError { message: err });
         }
 
-        if r.fire {
+        let next_cursor = r
+            .cursor_json
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|e| TriggerError::PollError {
+                message: format!("FFI trigger cursor parse failed: {}", e),
+            })?;
+
+        let result = if r.fire {
             let ctx = match r.context_json {
                 Some(json) => {
                     Some(
@@ -227,9 +254,10 @@ impl Trigger for FfiTriggerImpl {
                 }
                 None => None,
             };
-            Ok(TriggerResult::Fire(ctx))
+            TriggerResult::Fire(ctx)
         } else {
-            Ok(TriggerResult::Skip)
-        }
+            TriggerResult::Skip
+        };
+        Ok((result, next_cursor))
     }
 }

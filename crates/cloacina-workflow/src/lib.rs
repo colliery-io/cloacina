@@ -102,6 +102,8 @@ pub mod __private {
     // deps of this crate; tokio stays behind the macros feature.
     pub use async_trait;
     pub use chrono;
+    // CLOACINA-T-1308: the cursor of a `#[trigger]` function is JSON.
+    pub use serde_json;
     // CLOACINA-T-1261: the `#[task]` macro fills the task id of a body's
     // `TaskError` through these.
     pub use crate::error::{FillNoTaskId, FillTaskId, TaskIdFill};
