@@ -168,6 +168,40 @@ async fn accumulator_tenant(
     foreign.tenant_id
 }
 
+/// CLOACINA-T-1312: when the caller sees no graph `name` on this replica, a
+/// pass now for the caller's tenant, so a graph in service that this replica
+/// has not loaded yet is loaded before the route looks again.
+async fn load_graph_if_missing(state: &AppState, auth: &AuthenticatedKey, name: &str) {
+    let seen = state
+        .graph_scheduler
+        .list_graphs()
+        .await
+        .into_iter()
+        .any(|g| g.name == name && graph_visible(auth, g.tenant_id.as_deref()));
+    if !seen {
+        crate::package_load::load_for_caller(state, auth).await;
+    }
+}
+
+/// CLOACINA-T-1312: [`load_graph_if_missing`] for a reactor.
+pub(crate) async fn load_reactor_if_missing(state: &AppState, auth: &AuthenticatedKey, name: &str) {
+    if !reactor_visible(state, auth, name).await {
+        crate::package_load::load_for_caller(state, auth).await;
+    }
+}
+
+/// CLOACINA-T-1312: [`load_graph_if_missing`] for an accumulator, here or
+/// held by the reactor of another replica.
+pub(crate) async fn load_accumulator_if_missing(
+    state: &AppState,
+    auth: &AuthenticatedKey,
+    name: &str,
+) {
+    if !accumulator_visible(state, auth, name).await {
+        crate::package_load::load_for_caller(state, auth).await;
+    }
+}
+
 /// GET /v1/health/accumulators — list registered accumulators with health,
 /// filtered by the caller's authorization. CLOACI-T-0579 / SEC-05.
 #[utoipa::path(
@@ -398,6 +432,7 @@ pub async fn get_graph(
     Extension(auth): Extension<AuthenticatedKey>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
+    load_graph_if_missing(&state, &auth, &name).await;
     let loaded = state.graph_scheduler.list_graphs().await;
 
     let found = loaded
@@ -540,6 +575,7 @@ pub async fn fire_reactor(
     Path(name): Path<String>,
     ApiJson(req): ApiJson<FireReactorRequest>,
 ) -> impl IntoResponse {
+    load_reactor_if_missing(&state, &auth, &name).await;
     let ctx = key_context(&auth);
 
     // Per-op authZ — reuse the same policy the WS reactor endpoint enforces.
@@ -717,6 +753,7 @@ pub async fn list_reactor_fires(
     Path(name): Path<String>,
     Query(q): Query<FiresQuery>,
 ) -> impl IntoResponse {
+    load_reactor_if_missing(&state, &auth, &name).await;
     if !reactor_visible(&state, &auth, &name).await {
         return ApiError::not_found("reactor_not_found", format!("reactor '{}' not found", name))
             .into_response();
@@ -771,6 +808,7 @@ pub async fn reactor_fire_timeseries(
     Extension(auth): Extension<AuthenticatedKey>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
+    load_reactor_if_missing(&state, &auth, &name).await;
     if !reactor_visible(&state, &auth, &name).await {
         return ApiError::not_found("reactor_not_found", format!("reactor '{}' not found", name))
             .into_response();
@@ -820,6 +858,7 @@ pub async fn inject_accumulator(
     Path(name): Path<String>,
     ApiJson(req): ApiJson<InjectAccumulatorRequest>,
 ) -> impl IntoResponse {
+    load_accumulator_if_missing(&state, &auth, &name).await;
     let ctx = key_context(&auth);
 
     // CLOACI-T-0851: a FOREIGN accumulator (its reactor is owned by another
@@ -1033,6 +1072,7 @@ pub async fn get_reactor_interface(
     Extension(auth): Extension<AuthenticatedKey>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
+    load_reactor_if_missing(&state, &auth, &name).await;
     // CLOACINA-T-1195: the tenant gate of the fires routes.
     if !reactor_visible(&state, &auth, &name).await {
         return ApiError::not_found("reactor_not_found", format!("reactor '{}' not found", name))
@@ -1114,6 +1154,7 @@ pub async fn get_accumulator_interface(
     Extension(auth): Extension<AuthenticatedKey>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
+    load_accumulator_if_missing(&state, &auth, &name).await;
     if !accumulator_visible(&state, &auth, &name).await {
         return ApiError::not_found(
             "accumulator_not_found",

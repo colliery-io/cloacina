@@ -292,6 +292,23 @@ impl DefaultRunner {
         self.service_manager.read().await.unified_scheduler.clone()
     }
 
+    /// Ask this runner's registry reconciler to load, now, the packages in
+    /// service that it has not loaded yet (CLOACINA-T-1312). See
+    /// [`crate::registry::RegistryReconciler::reconcile_now`]. `None` when the
+    /// runner has no reconciler.
+    pub async fn load_packages_now(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Option<crate::registry::ReconcileNow> {
+        let reconciler = self
+            .service_manager
+            .read()
+            .await
+            .registry_reconciler
+            .clone()?;
+        Some(reconciler.reconcile_now(timeout).await)
+    }
+
     /// Wake the timer-driven cron scheduler so it re-reads the due set
     /// (CLOACI-T-0927).
     ///

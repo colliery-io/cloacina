@@ -120,6 +120,7 @@ A database error during the key check gives `500 internal_error`, not `401`.
 | `trusted_key_not_found` | `DELETE /v1/tenants/{tenant_id}/trusted-keys/{key_id}` | The tenant has no trusted key with this ID. The ID of a key of another tenant gives the same answer. |
 | `pool_not_found` | `GET` and `DELETE .../pools/{pool}` | The tenant has no agent pool with this name. |
 | `workflow_not_found` | `GET .../workflows/{name}`, `.../source`, `.../versions`, `.../pause`, `.../resume`, `.../execute`, `DELETE .../workflows/{name}/{version}` | The tenant registry has no entry for `name`, or for `name` and `version` on a delete. |
+| `workflow_not_loaded` | `POST .../workflows/{name}/execute` | A version of the workflow is in service, and the server that got the request could not load it, also after the load it runs at the request: the package was refused at load (see its versions), or the load did not end within 10 seconds. |
 | `workflow_version_not_found` | `POST .../workflows/{name}/versions/{version}/activate` | The package has no such version. |
 | `instance_not_found` | `GET` and `DELETE .../instances/{instance}` | The workflow has no instance with this name. |
 | `backfill_not_found` | `GET .../backfills/{id}`, `.../cancel`, `.../retry` | The workflow has no backfill with this ID in this tenant. |

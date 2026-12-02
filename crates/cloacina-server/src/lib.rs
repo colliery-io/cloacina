@@ -47,6 +47,7 @@ pub mod identity;
 pub mod oidc;
 pub mod openapi;
 pub mod ops_metrics;
+pub mod package_load;
 pub mod placement_check;
 pub mod priority_authority;
 pub mod retention;
@@ -8304,8 +8305,11 @@ mod tests {
             .body(Body::from(r#"{"context": {}}"#))
             .unwrap();
 
-        let (status, _) = send_request(app, req).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+        // CLOACINA-T-1312: a name that is neither loaded nor registered is a
+        // 404, after the load the request asks for finds nothing.
+        let (status, body) = send_request(app, req).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(body["code"], "workflow_not_found", "{body}");
     }
 
     #[tokio::test]

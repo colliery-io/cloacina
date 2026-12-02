@@ -9862,7 +9862,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description No workflow of this name is registered in this tenant. Codes: `workflow_not_found`. */
+            /** @description No workflow of this name is registered in this tenant, or a version of it is in service and this server could not load it. Codes: `workflow_not_found`, `workflow_not_loaded`. */
             404: {
                 headers: {
                     [name: string]: unknown;
