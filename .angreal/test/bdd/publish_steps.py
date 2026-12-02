@@ -38,8 +38,6 @@ ORDERS_PKG = "publish-versions-py"
 ORDERS_WORKFLOW = "publish_versions"
 
 TEAM_A, TEAM_B = TENANTS
-LEDGER_SECRET = "ledger_key"
-TEAM_A_SECRET = "report_key"
 
 
 # --- small helpers ---------------------------------------------------------
@@ -113,17 +111,12 @@ def bg_orchestrator(world):
     world.scratch["restart_baseline"] = world.server_restart_count()
 
 
-@steps.given("team A and team B each have their own tenant, publish key, secret and agent")
+@steps.given("team A and team B each have their own tenant, publish key and agent")
 def bg_tenants(world):
-    for tenant, secret in ((TEAM_A, TEAM_A_SECRET), (TEAM_B, LEDGER_SECRET)):
+    # No secret: no scenario of this chapter reads one. Secrets and signing
+    # are in the Tenants chapter (CLOACINA-T-1194, CLOACINA-T-1302).
+    for tenant in (TEAM_A, TEAM_B):
         assert tenant in world.keys, f"no publish key for {tenant}"
-        # A secret per tenant, as each team keeps. No scenario of this
-        # chapter reads it since the secret scenario moved to the Tenants
-        # chapter (CLOACINA-T-1194).
-        world.api("PUT", f"/v1/tenants/{tenant}/secrets/{secret}", key=world.bootstrap_key,
-                  body={"fields": {"token": f"{tenant}-only"}}, expect=None)
-        world.api("POST", f"/v1/tenants/{tenant}/secrets", key=world.bootstrap_key,
-                  body={"name": secret, "fields": {"token": f"{tenant}-only"}}, expect=None)
         _, roster = world.api("GET", "/v1/agents", key=world.bootstrap_key, expect=(200,))
         have = any(a.get("tenant_id") == tenant for a in roster.get("items", []))
         assert have, f"{tenant} has no registered agent"
@@ -378,45 +371,3 @@ def s5_new_v1(world):
     world.note(f"new execution ran on version {ctx.get('second_task_version')}")
     assert ctx.get("second_task_version") == "0.1.0", (
         f"a fresh execution ran on {ctx.get('second_task_version')}, expected 0.1.0 after going back")
-
-
-# --- Scenario 6: signing (known gap, CLOACINA-T-1025) ----------------------
-
-@steps.given("signing is turned on for the orchestrator")
-def s7_signing_on(world):
-    # Today the server is deployed with --require-signatures off and no route
-    # stores a trusted key. The scenario documents the target; mark the gap.
-    raise AssertionError(
-        "signing is not deployable yet: the chart runs without --require-signatures and there is "
-        "no route to register a key a team trusts (CLOACINA-T-1025). `cloacinactl package pack "
-        "--sign` also fails hard (I-0103).")
-
-
-@steps.when("team A publishes a package with no signature")
-def s7_unsigned(world):
-    raise AssertionError("not reached: signing is not turned on (CLOACINA-T-1025)")
-
-
-@steps.then("the publish is refused")
-def s7_refused(world):
-    raise AssertionError("not reached: signing is not turned on (CLOACINA-T-1025)")
-
-
-@steps.when("team A registers Robin's signing key as a key it trusts")
-def s7_trust(world):
-    raise AssertionError("no route stores a trusted signing key per team (CLOACINA-T-1025)")
-
-
-@steps.when("Robin signs a package and publishes it to team A")
-def s7_robin(world):
-    raise AssertionError("`package pack --sign` is not implemented (I-0103 / CLOACINA-T-1025)")
-
-
-@steps.then("the publish is accepted")
-def s7_accepted(world):
-    raise AssertionError("not reached: signing is not turned on (CLOACINA-T-1025)")
-
-
-@steps.when("Sam, whose key team A does not trust, signs a package and publishes it to team A")
-def s7_sam(world):
-    raise AssertionError("no per-team trust set to reject an untrusted signer against (CLOACINA-T-1025)")
