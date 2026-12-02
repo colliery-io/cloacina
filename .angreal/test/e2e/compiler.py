@@ -360,7 +360,7 @@ def _poll_run_workflow(
     context: dict | None = None,
 ) -> str:
     """Try `workflow run` until the runner has actually loaded the workflow
-    (HTTP no longer returns 'Workflow not found in registry'). The
+    (HTTP no longer returns 404 `workflow_not_found` / `workflow_not_loaded`). The
     reconciler loads packages on a periodic tick — until that lands, the
     runtime registry doesn't know about the workflow even though the DB
     does. Returns the execution_id from the first accepted run.
