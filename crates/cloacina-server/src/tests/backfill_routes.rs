@@ -18,8 +18,9 @@
 //! run (CLOACINA-T-1020). They need Postgres, like the other router tests of
 //! this crate.
 //!
-//! The backfills here have a range in the future, so the scheduler of the
-//! shared test runner takes none of their intervals.
+//! The backfills here have fixed ranges in 2099, so the scheduler of the
+//! shared test runner takes none of their intervals, and no test depends on
+//! the date it runs (CLOACINA-T-1294).
 
 use super::*;
 
@@ -46,10 +47,11 @@ fn get_request(uri: &str, token: &str) -> axum::http::Request<Body> {
         .unwrap()
 }
 
-/// The top of an hour, `days` days from now.
-fn future_hour(days: i64) -> chrono::DateTime<chrono::Utc> {
-    let now = chrono::Utc::now().timestamp();
-    chrono::DateTime::from_timestamp(now / 3600 * 3600, 0).unwrap() + chrono::Duration::days(days)
+/// A fixed instant in 2099, from an RFC 3339 timestamp.
+fn at(timestamp: &str) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::parse_from_rfc3339(timestamp)
+        .expect("RFC 3339 timestamp")
+        .with_timezone(&chrono::Utc)
 }
 
 /// Create, list, inspect and cancel a backfill, and a retry with nothing to
@@ -61,8 +63,8 @@ async fn backfill_create_list_inspect_cancel() {
     let token = create_test_api_key(&state).await;
     let workflow = format!("t1020_bf_{}", uuid::Uuid::new_v4().simple());
     let base = format!("/v1/tenants/public/workflows/{workflow}/backfills");
-    let start = future_hour(30);
-    let end = start + chrono::Duration::hours(4);
+    let start = at("2099-03-01T00:00:00Z");
+    let end = at("2099-03-01T04:00:00Z");
 
     let (status, created) = send_request(
         build_router(state.clone()),
@@ -215,8 +217,11 @@ async fn backfill_create_rejects_bad_requests() {
     let token = create_test_api_key(&state).await;
     let workflow = format!("t1020_bf_{}", uuid::Uuid::new_v4().simple());
     let base = format!("/v1/tenants/public/workflows/{workflow}/backfills");
-    let start = future_hour(30).to_rfc3339();
-    let end = (future_hour(30) + chrono::Duration::hours(2)).to_rfc3339();
+    let start = "2099-03-01T00:00:00Z";
+    let end = "2099-03-01T02:00:00Z";
+    // Not a fire time of `0 0 1 1 *`: a range of this one instant holds no
+    // interval. A fire time would be one interval (see the test below).
+    let not_a_fire_time = "2099-03-01T00:30:00Z";
 
     let cases = [
         (
@@ -245,7 +250,7 @@ async fn backfill_create_rejects_bad_requests() {
             "max_active_runs 0",
         ),
         (
-            serde_json::json!({"cron": "0 0 1 1 *", "start": start, "end": start}),
+            serde_json::json!({"cron": "0 0 1 1 *", "start": not_a_fire_time, "end": not_a_fire_time}),
             "invalid_backfill",
             "holds no interval",
         ),
@@ -276,6 +281,103 @@ async fn backfill_create_rejects_bad_requests() {
                 .contains(message),
             "{body}: {response}"
         );
+    }
+}
+
+/// The range includes both ends: a backfill takes each fire time `F` with
+/// `start <= F <= end`, so a fire time on start or on end is an interval,
+/// and `start = end =` a fire time is one interval (CLOACINA-T-1294).
+#[tokio::test]
+#[serial]
+async fn backfill_range_includes_both_ends() {
+    let state = test_state().await;
+    let token = create_test_api_key(&state).await;
+    let workflow = format!("t1294_bf_{}", uuid::Uuid::new_v4().simple());
+    let base = format!("/v1/tenants/public/workflows/{workflow}/backfills");
+
+    // (cron, start, end, total, first interval end)
+    let cases = [
+        // Fire times on start and on end: 00:00 to 04:00.
+        (
+            "0 * * * *",
+            "2099-03-01T00:00:00Z",
+            "2099-03-01T04:00:00Z",
+            5,
+            "2099-03-01T00:00:00Z",
+        ),
+        // A fire time on start only: 00:00 to 03:00.
+        (
+            "0 * * * *",
+            "2099-03-01T00:00:00Z",
+            "2099-03-01T03:30:00Z",
+            4,
+            "2099-03-01T00:00:00Z",
+        ),
+        // A fire time on end only: 01:00 to 04:00.
+        (
+            "0 * * * *",
+            "2099-03-01T00:30:00Z",
+            "2099-03-01T04:00:00Z",
+            4,
+            "2099-03-01T01:00:00Z",
+        ),
+        // No fire time on either end: 01:00 to 03:00.
+        (
+            "0 * * * *",
+            "2099-03-01T00:30:00Z",
+            "2099-03-01T03:30:00Z",
+            3,
+            "2099-03-01T01:00:00Z",
+        ),
+        // Start = end = a fire time: one interval.
+        (
+            "0 * * * *",
+            "2099-03-01T02:00:00Z",
+            "2099-03-01T02:00:00Z",
+            1,
+            "2099-03-01T02:00:00Z",
+        ),
+        // The same with a yearly cron.
+        (
+            "0 0 1 1 *",
+            "2099-01-01T00:00:00Z",
+            "2099-01-01T00:00:00Z",
+            1,
+            "2099-01-01T00:00:00Z",
+        ),
+    ];
+    let dal = cloacina::dal::DAL::new(state.database.clone());
+    for (cron, start, end, total, first) in cases {
+        let (status, created) = send_request(
+            build_router(state.clone()),
+            json_request(
+                "POST",
+                &base,
+                &token,
+                serde_json::json!({"cron": cron, "start": start, "end": end}),
+            ),
+        )
+        .await;
+        assert!(
+            status.is_success(),
+            "{cron} {start} {end}: {status} {created}"
+        );
+        assert_eq!(
+            created["progress"]["total"], total,
+            "{cron} {start} {end}: {created}"
+        );
+        assert_eq!(
+            created["progress"]["next_interval_end"],
+            at(first).to_rfc3339().as_str(),
+            "{cron} {start} {end}: {created}"
+        );
+
+        // Leave no schedule behind in the shared test database.
+        let id = uuid::Uuid::parse_str(created["id"].as_str().expect("id")).unwrap();
+        dal.schedule()
+            .delete(cloacina::UniversalUuid(id))
+            .await
+            .expect("delete backfill row");
     }
 }
 
