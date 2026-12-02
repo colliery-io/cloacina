@@ -24,7 +24,7 @@ concurrency:
   cancel-in-progress: true
 
 # Resilience against transient crates.io download flakes ([56] connection reset /
-# SSL eof) that have repeatedly failed coverage (cargo install cargo-tarpaulin)
+# SSL eof) that have repeatedly failed coverage (cargo install of its tool)
 # and sdk-contract on otherwise-green code. cargo retries its own fetches.
 env:
   CARGO_NET_RETRY: "10"
@@ -137,7 +137,7 @@ jobs:
         run: cargo test -p cloacina-compiler --features sqlite --test interface_registry -- --ignored --nocapture
 
   # -----------------------------------------------------------------------
-  # Code coverage — cargo-tarpaulin on cloacina core
+  # Code coverage — cargo-llvm-cov on cloacina core
   # -----------------------------------------------------------------------
 
   coverage:
@@ -165,19 +165,21 @@ jobs:
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.99.0
+        with:
+          components: llvm-tools-preview
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: "cloacina-coverage"
 
-      - name: Install cargo-tarpaulin
-        run: cargo install cargo-tarpaulin
+      - name: Install cargo-llvm-cov
+        run: cargo install cargo-llvm-cov --locked
 
       # Pre-build the primitive-only cdylib fixtures (T-0550 / I-0102 T-D).
       # `crates/cloacina/tests/integration/dal/reconciler_e2e_load.rs::read_fixture_dylib`
       # panics when these aren't on disk; the integration angreal task does
-      # this pre-build but tarpaulin invokes cargo directly and bypasses it.
+      # this pre-build but cargo-llvm-cov invokes cargo directly and bypasses it.
       # Mirrors `.angreal/test/integration.py::build_test_packages`.
       - name: Pre-build test fixtures
         run: |
@@ -186,17 +188,18 @@ jobs:
             (cd "examples/fixtures/$fixture" && cargo build -p "$fixture")
           done
 
+      # CLOACINA-T-1297: compile-time instrumentation. Tarpaulin's ptrace
+      # engine patched the test binary at run time, and a SQLite test read
+      # garbage values under it only.
       - name: Run coverage (cloacina core)
         run: |
-          cargo tarpaulin \
+          mkdir -p target/coverage
+          cargo llvm-cov \
             -p cloacina \
             --features postgres,sqlite,macros \
-            --out xml \
-            --output-dir target/coverage \
-            --skip-clean \
-            --timeout 300 \
-            --exclude-files "crates/cloacina/tests/*" \
-            --exclude-files "crates/cloacina/src/python/*" \
+            --cobertura \
+            --output-path target/coverage/cobertura.xml \
+            --ignore-filename-regex "(crates/cloacina/tests/|crates/cloacina/src/python/)" \
             -- --test-threads=1
         env:
           DATABASE_URL: postgres://cloacina:cloacina@localhost:15432/cloacina
