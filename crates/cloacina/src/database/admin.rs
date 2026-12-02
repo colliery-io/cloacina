@@ -136,6 +136,11 @@ mod postgres_impl {
         ///
         /// If `tenant_config.password` is empty, a secure 32-character password will be auto-generated.
         /// Returns the tenant credentials for distribution to the tenant.
+        ///
+        /// One transaction under the migration lock, taken before the
+        /// transaction starts (CLOACINA-T-1299): two creates of one tenant
+        /// at once make it once, and the other gets
+        /// [`AdminError::TenantExists`].
         pub async fn create_tenant(
             &self,
             tenant_config: TenantConfig,
@@ -189,6 +194,12 @@ mod postgres_impl {
             // Execute all tenant setup SQL in a transaction
             let txn_result = conn
                 .interact(move |conn| {
+                    // CLOACINA-T-1299: the migration lock is taken before the
+                    // transaction starts, so two creates of one tenant run
+                    // one after the other. The second one's check then sees
+                    // the first one's user and answers `TenantExists`; it no
+                    // longer fails on the schema the first one made.
+                    take_session_migration_lock(conn)?;
                     let result =
                         conn.transaction::<(), AdminError, _>(|conn: &mut diesel::PgConnection| {
                             // 0. Refuse a tenant that exists (CLOACINA-T-1035).
@@ -298,7 +309,9 @@ mod postgres_impl {
                     // the transaction, but never let a pooled admin connection
                     // escape with a tenant search_path under any code path.
                     let _ = diesel::sql_query("SET search_path TO public").execute(conn);
-                    result
+                    let released = release_session_migration_lock(conn);
+                    result?;
+                    released
                 })
                 .await
                 .map_err(|e| AdminError::SqlExecution {

@@ -21,7 +21,8 @@
 //! slot. Each key sees and is checked against its own tenant's slot.
 //!
 //! The tests need Postgres, like the other router tests of this crate. The
-//! tenants are made here and removed at the end.
+//! tenants are made here and removed at the end; a [`Cleanup`] drops them
+//! also when a test fails.
 
 use super::*;
 use diesel::RunQueryDsl;
@@ -56,9 +57,14 @@ fn fixture_of_this_run() -> (Vec<u8>, String) {
     (std::fs::read(&archive).expect("read the archive"), name)
 }
 
-/// Makes a tenant schema.
-async fn make_tenant(state: &AppState, label: &str) -> String {
-    let name = format!("t1247_{}_{}", label, uuid::Uuid::new_v4().simple());
+/// Makes a tenant schema; `cleanup` drops it at the end of the test, also
+/// when the test fails (CLOACINA-T-1300).
+async fn make_tenant(cleanup: &Cleanup, state: &AppState, label: &str) -> String {
+    let name = cleanup.tenant(&format!(
+        "t1247_{}_{}",
+        label,
+        uuid::Uuid::new_v4().simple()
+    ));
     cloacina::database::DatabaseAdmin::new(state.database.clone())
         .create_tenant(cloacina::database::TenantConfig {
             schema_name: name.clone(),
@@ -233,13 +239,14 @@ fn slot_type(body: &serde_json::Value) -> serde_json::Value {
 #[tokio::test]
 #[serial]
 async fn t1247_slot_lookups_read_the_tenant_of_the_caller() {
+    let cleanup = Cleanup::new();
     let mut state = test_state().await;
     let registry = EndpointRegistry::requiring_tenants();
     state.endpoint_registry = registry.clone();
     state.graph_scheduler = Arc::new(ComputationGraphScheduler::new(registry.clone()));
 
-    let first = make_tenant(&state, "a").await;
-    let second = make_tenant(&state, "b").await;
+    let first = make_tenant(&cleanup, &state, "a").await;
+    let second = make_tenant(&cleanup, &state, "b").await;
     let (bytes, package_name) = fixture_of_this_run();
 
     // (tenant, slot type, a value of that type, a value of another type)
