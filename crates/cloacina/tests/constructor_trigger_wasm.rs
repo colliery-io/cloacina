@@ -128,6 +128,7 @@ async fn load_constructor_registers_trigger_into_runtime() {
             allow_concurrent: false,
             workflow_name: "wf".into(),
             cron_expression: None,
+            poll_timeout: Duration::from_secs(60),
         }),
         &ResolvedGrants::deny_all(),
     )

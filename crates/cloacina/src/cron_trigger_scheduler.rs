@@ -3015,6 +3015,7 @@ mod tests {
                     package_version: "1.0.0".to_string(),
                     trigger_name: "watch_inbox".to_string(),
                     workflow_name: "poll_wf".to_string(),
+                    poll_timeout: None,
                 },
                 interval,
                 false,

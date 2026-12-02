@@ -236,6 +236,9 @@ pub struct ProviderMemberTrigger {
     pub workflow: &'static str,
     pub poll_interval_ms: u64,
     pub allow_concurrent: bool,
+    /// The time limit of one poll (CLOACINA-T-1306). It goes to the
+    /// package metadata as the trigger's `poll_timeout`.
+    pub poll_timeout_ms: u64,
 }
 
 #[cloacina_workflow::__private::async_trait::async_trait]
@@ -254,6 +257,10 @@ impl Trigger for ProviderMemberTrigger {
 
     fn workflow_name(&self) -> &str {
         self.workflow
+    }
+
+    fn poll_wait(&self) -> Option<std::time::Duration> {
+        Some(std::time::Duration::from_millis(self.poll_timeout_ms))
     }
 
     async fn poll(

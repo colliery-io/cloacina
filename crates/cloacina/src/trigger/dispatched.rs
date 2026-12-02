@@ -41,6 +41,10 @@ pub struct PollRequest {
     pub trigger_name: String,
     /// The workflow the trigger fires.
     pub workflow_name: String,
+    /// The time limit of one poll of this trigger, when it sets one: a
+    /// trigger that a provider member runs (CLOACINA-T-1306). `None`: the
+    /// dispatcher's own limit.
+    pub poll_timeout: Option<Duration>,
 }
 
 /// What a dispatcher needs to run one poll of a polling accumulator
@@ -81,6 +85,13 @@ pub trait PollDispatcher: Send + Sync {
     /// How long one [`poll`](Self::poll) can take at most. The scheduler
     /// waits this long for it.
     fn wait(&self) -> Duration;
+
+    /// How long one poll of `request` can take at most, for a request with
+    /// its own time limit (CLOACINA-T-1306). Default: [`wait`](Self::wait).
+    fn wait_for(&self, request: &PollRequest) -> Duration {
+        let _ = request;
+        self.wait()
+    }
 }
 
 /// The dispatcher of a runner, set after the runner is made. Shared by the
@@ -177,7 +188,7 @@ impl Trigger for DispatchedTrigger {
     }
 
     fn poll_wait(&self) -> Option<Duration> {
-        self.dispatcher().map(|d| d.wait())
+        self.dispatcher().map(|d| d.wait_for(&self.request))
     }
 }
 
@@ -208,6 +219,7 @@ mod tests {
             package_version: "1.0.0".into(),
             trigger_name: "watch_inbox".into(),
             workflow_name: "wf".into(),
+            poll_timeout: None,
         }
     }
 

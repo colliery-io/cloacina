@@ -160,6 +160,7 @@ async fn macro_authored_wasm_trigger_constructor_fires_when_configured() {
             allow_concurrent: true,
             workflow_name: "my_workflow".into(),
             cron_expression: None,
+            poll_timeout: Duration::from_secs(60),
         },
         &cloacina::registry::loader::grants::ResolvedGrants::deny_all(),
     )

@@ -112,6 +112,8 @@ pub struct TriggerDecorator {
     catchup_policy: Option<String>,
     max_active_runs: Option<u32>,
     member: Option<MemberDecl>,
+    /// The time limit of one poll of the member (CLOACINA-T-1306).
+    poll_timeout: Duration,
 }
 
 #[pymethods]
@@ -145,6 +147,7 @@ impl TriggerDecorator {
                 allow_concurrent: self.allow_concurrent,
                 workflow_name: self.workflow_name.clone(),
                 cron_expression: None,
+                poll_timeout: self.poll_timeout,
             };
             let name = trigger_name.clone();
             let loaded = py
@@ -199,7 +202,7 @@ impl TriggerDecorator {
 /// fire and leaves the schedule due. Not given: a `"run_all"` schedule runs
 /// one fire at a time, a `"skip"` schedule has no limit.
 #[pyfunction]
-#[pyo3(signature = (*, name = None, on = None, poll_interval = None, cron = None, timezone = None, allow_concurrent = false, catchup = None, max_active_runs = None, from_ = None, constructor = None, config = None, grants = None, runtime = None))]
+#[pyo3(signature = (*, name = None, on = None, poll_interval = None, cron = None, timezone = None, allow_concurrent = false, catchup = None, max_active_runs = None, from_ = None, constructor = None, config = None, grants = None, runtime = None, poll_timeout = None))]
 #[allow(clippy::too_many_arguments)]
 pub fn trigger(
     name: Option<String>,
@@ -215,7 +218,31 @@ pub fn trigger(
     config: Option<Bound<'_, pyo3::types::PyDict>>,
     grants: Option<Bound<'_, pyo3::types::PyDict>>,
     runtime: Option<String>,
+    poll_timeout: Option<String>,
 ) -> PyResult<TriggerDecorator> {
+    // CLOACINA-T-1306: the time limit of one poll of a provider member.
+    if poll_timeout.is_some() && (from_.is_none() || constructor.is_none()) {
+        return Err(PyValueError::new_err(
+            "@cloaca.trigger 'poll_timeout' is only valid with 'from_' and 'constructor'",
+        ));
+    }
+    let poll_timeout = match poll_timeout {
+        None => cloacina::trigger::DEFAULT_MEMBER_POLL_TIMEOUT,
+        Some(s) => match parse_duration_str(&s) {
+            Ok(d) if !d.is_zero() => d,
+            Ok(_) => {
+                return Err(PyValueError::new_err(
+                    "Invalid poll_timeout: use a time longer than 0, e.g. \"90s\"",
+                ));
+            }
+            Err(e) => {
+                return Err(PyValueError::new_err(format!(
+                    "Invalid poll_timeout '{}': {}",
+                    s, e
+                )));
+            }
+        },
+    };
     let member = member_decl(from_, constructor, config, grants, runtime, cron.is_some())?;
     // Mirror the Rust macro's validation.
     if cron.is_some() && poll_interval.is_some() {
@@ -271,6 +298,7 @@ pub fn trigger(
         catchup_policy: catchup,
         max_active_runs,
         member,
+        poll_timeout,
     })
 }
 
@@ -507,6 +535,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap();
 
@@ -534,6 +563,7 @@ mod tests {
                 None,
                 None,
                 false,
+                None,
                 None,
                 None,
                 None,
@@ -575,6 +605,7 @@ mod tests {
                 false,
                 Some("run_all".to_string()),
                 Some(4),
+                None,
                 None,
                 None,
                 None,
@@ -625,6 +656,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
             .is_err()
         );
@@ -637,6 +669,7 @@ mod tests {
                 Some("0 9 * * *".to_string()),
                 None,
                 false,
+                None,
                 None,
                 None,
                 None,
@@ -663,6 +696,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
         };
         assert!(cron("skip").is_ok());
@@ -677,6 +711,7 @@ mod tests {
                 None,
                 false,
                 Some("run_all".to_string()),
+                None,
                 None,
                 None,
                 None,
@@ -702,6 +737,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
         };
         assert!(cron(1).is_ok());
@@ -716,6 +752,7 @@ mod tests {
                 false,
                 None,
                 Some(2),
+                None,
                 None,
                 None,
                 None,
@@ -834,6 +871,7 @@ mod tests {
                     None,
                     None,
                     runtime.map(str::to_string),
+                    None,
                 )
                 .err()
                 .map(|e| e.value(py).to_string())
@@ -848,6 +886,46 @@ mod tests {
             let err = call(Some("p@0.1.0"), Some("c"), None, Some("jvm")).expect("bad runtime");
             assert!(err.contains("unknown runtime 'jvm'"), "{err}");
             assert!(call(Some("p@0.1.0"), Some("c"), None, None).is_none());
+        });
+    }
+
+    /// CLOACINA-T-1306: `poll_timeout` is for a provider member, longer than
+    /// 0, and 60 s when not given.
+    #[test]
+    fn poll_timeout_is_checked() {
+        Python::initialize();
+        Python::attach(|py| {
+            let call = |member: bool, poll_timeout: Option<&str>| {
+                trigger(
+                    Some("t".to_string()),
+                    Some("wf".to_string()),
+                    Some("5s".to_string()),
+                    None,
+                    None,
+                    false,
+                    None,
+                    None,
+                    member.then(|| "p@0.1.0".to_string()),
+                    member.then(|| "c".to_string()),
+                    None,
+                    None,
+                    None,
+                    poll_timeout.map(str::to_string),
+                )
+            };
+            let err = call(false, Some("90s")).err().expect("no member");
+            assert!(
+                err.value(py)
+                    .to_string()
+                    .contains("only valid with 'from_'"),
+                "{err}"
+            );
+            let err = call(true, Some("0s")).err().expect("zero");
+            assert!(err.value(py).to_string().contains("longer than 0"), "{err}");
+            let default = call(true, None).expect("default");
+            assert_eq!(default.poll_timeout, Duration::from_secs(60));
+            let set = call(true, Some("90s")).expect("90s");
+            assert_eq!(set.poll_timeout, Duration::from_secs(90));
         });
     }
 }

@@ -50,7 +50,7 @@ serde_json = "1"
 # the host's log.
 tracing = "0.1"
 # CLOACINA-T-1304: the async members await `tokio::task::yield_now`.
-tokio = { version = "1", features = ["rt"] }
+tokio = { version = "1", features = ["rt", "time"] }
 # Shared, language-neutral contract types (serde-only → host-safe).
 cloacina-constructor-contract = { path = "../../../crates/cloacina-constructor-contract" }
 

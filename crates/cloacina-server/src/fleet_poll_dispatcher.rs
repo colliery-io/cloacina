@@ -253,6 +253,23 @@ impl FleetPollDispatcher {
     fn answer_wait(&self) -> Duration {
         self.poll_timeout + POLL_ANSWER_GRACE
     }
+
+    /// The time an agent lets one poll of `target` run.
+    fn poll_timeout_of(&self, target: &PollTarget<'_>) -> Duration {
+        poll_timeout_for(target, self.poll_timeout)
+    }
+}
+
+/// The time an agent lets one poll of `target` run: the trigger's own limit
+/// (a provider member trigger, CLOACINA-T-1306), else `server_limit`.
+pub(crate) fn poll_timeout_for(target: &PollTarget<'_>, server_limit: Duration) -> Duration {
+    match target {
+        PollTarget::Trigger(PollRequest {
+            poll_timeout: Some(limit),
+            ..
+        }) => (*limit).max(Duration::from_secs(1)),
+        _ => server_limit,
+    }
 }
 
 /// What one poll is of: a trigger (CLOACINA-T-1077) or a polling accumulator
@@ -347,6 +364,12 @@ impl PollDispatcher for FleetPollDispatcher {
     fn wait(&self) -> Duration {
         // The lookups and the enqueue before the answer wait take a moment.
         self.answer_wait() + Duration::from_secs(5)
+    }
+
+    fn wait_for(&self, request: &PollRequest) -> Duration {
+        self.poll_timeout_of(&PollTarget::Trigger(request))
+            + POLL_ANSWER_GRACE
+            + Duration::from_secs(5)
     }
 }
 
@@ -494,7 +517,8 @@ impl FleetPollDispatcher {
                 dispatch_id: None,
             },
         );
-        let wait = self.answer_wait();
+        let poll_timeout = self.poll_timeout_of(target);
+        let wait = poll_timeout + POLL_ANSWER_GRACE;
         let not_after = chrono::Utc::now()
             + chrono::Duration::from_std(wait).unwrap_or(chrono::Duration::seconds(60));
         let artifact = ArtifactRef {
@@ -509,7 +533,7 @@ impl FleetPollDispatcher {
                 agent.tenant_id.clone(),
                 artifact,
                 active.language.clone(),
-                self.poll_timeout,
+                poll_timeout,
                 not_after.timestamp_millis(),
             ),
             PollTarget::Accumulator(request) => accumulator_poll_packet(
@@ -518,7 +542,7 @@ impl FleetPollDispatcher {
                 agent.tenant_id.clone(),
                 artifact,
                 active.language.clone(),
-                self.poll_timeout,
+                poll_timeout,
                 not_after.timestamp_millis(),
             ),
         };
@@ -735,6 +759,7 @@ mod tests {
             package_version: "1.0.0".into(),
             trigger_name: "watch_inbox".into(),
             workflow_name: "wf".into(),
+            poll_timeout: None,
         }
     }
 
@@ -789,6 +814,29 @@ mod tests {
         assert!(r.contains("release before poll packets"), "{r}");
         let r = no_agent_reason(&request(), &[agent("new", "acme", true)]);
         assert!(r.contains("full"), "{r}");
+    }
+
+    /// CLOACINA-T-1306: a trigger with its own poll limit (a provider
+    /// member) gets that limit, not the server's, and the scheduler waits
+    /// for it.
+    #[test]
+    fn a_trigger_with_its_own_poll_limit_gets_it() {
+        let server = Duration::from_secs(30);
+        let limit_of = |own: Option<Duration>| {
+            let mut r = request();
+            r.poll_timeout = own;
+            poll_timeout_for(&PollTarget::Trigger(&r), server)
+        };
+        assert_eq!(limit_of(None), server);
+        assert_eq!(
+            limit_of(Some(Duration::from_secs(90))),
+            Duration::from_secs(90)
+        );
+        let acc = accumulator_request();
+        assert_eq!(
+            poll_timeout_for(&PollTarget::Accumulator(&acc), server),
+            server
+        );
     }
 
     #[test]

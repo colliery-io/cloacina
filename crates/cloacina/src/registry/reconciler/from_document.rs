@@ -651,6 +651,13 @@ impl RegistryReconciler {
                 package_version: metadata.version.clone(),
                 trigger_name: t.name.clone(),
                 workflow_name,
+                // CLOACINA-T-1306: a trigger that a provider member runs has
+                // its own poll limit, 60 s when it sets none.
+                poll_timeout: if t.member.is_some() || t.poll_timeout.is_some() {
+                    Some(crate::trigger::member_poll_timeout(t))
+                } else {
+                    None
+                },
             };
             let poll_interval = super::loading::parse_humantime_duration(&t.poll_interval)
                 .unwrap_or_else(|| Duration::from_secs(60));
@@ -1054,6 +1061,7 @@ mod tests {
             catchup_policy: None,
             max_active_runs: None,
             member: None,
+            poll_timeout: None,
         }
     }
 
@@ -1291,6 +1299,8 @@ mod tests {
         assert_eq!(request.package_name, "pkg");
         assert_eq!(request.package_version, "1.0.0");
         assert_eq!(request.trigger_name, "watch_inbox");
+        // A trigger of package code has no limit of its own (CLOACINA-T-1306).
+        assert_eq!(request.poll_timeout, None);
 
         let state = reconciler
             .loaded_packages
@@ -1302,6 +1312,59 @@ mod tests {
         assert_eq!(state.trigger_names, vec!["watch_inbox".to_string()]);
         reconciler.unload_package(meta.id).await.expect("unload");
         assert!(runtime.get_trigger("watch_inbox").is_none());
+    }
+
+    /// CLOACINA-T-1306: a trigger that a provider member runs sends its poll
+    /// limit with each poll: its `poll_timeout`, or 60 s.
+    #[tokio::test]
+    async fn a_member_trigger_sends_its_poll_limit() {
+        let registry = Arc::new(DocumentRegistry::default());
+        let schedules = Arc::new(Schedules::default());
+        let mut reconciler = reconciler("acme", registry.clone(), schedules.clone());
+        let slot = crate::trigger::empty_poll_dispatcher_slot();
+        reconciler.set_poll_dispatcher_slot(slot.clone());
+        let member = cloacina_workflow_plugin::ProviderMemberRef {
+            from: "cloacina-provider-sensor@0.1.0".to_string(),
+            constructor: "file_present".to_string(),
+            config: vec![],
+            grants: vec![],
+        };
+        let mut plain = trigger("plain_member", None);
+        plain.member = Some(member.clone());
+        let mut slow = trigger("slow_member", None);
+        slow.member = Some(member);
+        slow.poll_timeout = Some("90000ms".to_string());
+        let mut doc = document("rust", vec![task("t", &[])]);
+        doc.triggers = vec![plain, slow];
+        *registry.stored.lock().unwrap() = Some(stored(doc));
+        load(&reconciler, &metadata("pkg"), "rust")
+            .await
+            .expect("loads");
+
+        struct Seen(Mutex<Vec<crate::trigger::PollRequest>>);
+        #[async_trait]
+        impl crate::trigger::PollDispatcher for Seen {
+            async fn poll(
+                &self,
+                request: &crate::trigger::PollRequest,
+            ) -> Result<cloacina_workflow::TriggerResult, cloacina_workflow::TriggerError>
+            {
+                self.0.lock().unwrap().push(request.clone());
+                Ok(cloacina_workflow::TriggerResult::Skip)
+            }
+            fn wait(&self) -> Duration {
+                Duration::from_secs(40)
+            }
+        }
+        let seen = Arc::new(Seen(Mutex::new(Vec::new())));
+        *slot.write().unwrap() = Some(seen.clone());
+        let runtime = reconciler.runtime.clone().unwrap();
+        for name in ["plain_member", "slow_member"] {
+            runtime.get_trigger(name).unwrap().poll().await.unwrap();
+        }
+        let seen = seen.0.lock().unwrap();
+        assert_eq!(seen[0].poll_timeout, Some(Duration::from_secs(60)));
+        assert_eq!(seen[1].poll_timeout, Some(Duration::from_secs(90)));
     }
 
     /// Python reactive code and native providers are named in the reasons.

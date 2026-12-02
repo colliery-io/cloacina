@@ -516,6 +516,14 @@ pub struct TriggerPackageMetadata {
     /// stored package document written before the field.
     #[serde(default)]
     pub member: Option<ProviderMemberRef>,
+    /// The time limit of one poll, as `"<n>ms"` (the `#[trigger(poll_timeout
+    /// = "..")]` attribute of a trigger that a provider member runs,
+    /// CLOACINA-T-1306). `None`: the trigger sets none; a member trigger then
+    /// has 60 s. Last field: the FFI wire is positional bincode (interface
+    /// version 8, not released). `default` reads a stored package document
+    /// written before the field.
+    #[serde(default)]
+    pub poll_timeout: Option<String>,
 }
 
 /// A consumer's reference to one member of a provider (CLOACINA-T-1292): the

@@ -171,6 +171,40 @@ impl TriggerConfig {
 // paths re-export.
 pub use cloacina_workflow::Trigger;
 
+/// The time limit of one poll of a trigger that a provider member runs, when
+/// the trigger sets no `poll_timeout` (CLOACINA-T-1306).
+pub const DEFAULT_MEMBER_POLL_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The time limit of one poll of a packaged trigger that a provider member
+/// runs: its `poll_timeout` (`"<n>ms"`, `"<n>s"`, `"<n>m"` or `"<n>h"`), or
+/// [`DEFAULT_MEMBER_POLL_TIMEOUT`] when it sets none or the value does not
+/// parse (CLOACINA-T-1306).
+pub fn member_poll_timeout(trigger: &cloacina_workflow_plugin::TriggerPackageMetadata) -> Duration {
+    trigger
+        .poll_timeout
+        .as_deref()
+        .and_then(parse_duration)
+        .filter(|d| !d.is_zero())
+        .unwrap_or(DEFAULT_MEMBER_POLL_TIMEOUT)
+}
+
+/// `"<n>ms"`, `"<n>s"`, `"<n>m"` or `"<n>h"` as a [`Duration`].
+fn parse_duration(s: &str) -> Option<Duration> {
+    let s = s.trim();
+    let n = |v: &str| v.trim().parse::<u64>().ok();
+    if let Some(v) = s.strip_suffix("ms") {
+        n(v).map(Duration::from_millis)
+    } else if let Some(v) = s.strip_suffix('s') {
+        n(v).map(Duration::from_secs)
+    } else if let Some(v) = s.strip_suffix('m') {
+        n(v).map(|m| Duration::from_secs(m * 60))
+    } else if let Some(v) = s.strip_suffix('h') {
+        n(v).map(|h| Duration::from_secs(h * 3600))
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,6 +238,43 @@ mod tests {
                 Ok(TriggerResult::Skip)
             }
         }
+    }
+
+    /// CLOACINA-T-1306: a member trigger's poll limit is its `poll_timeout`,
+    /// or 60 s.
+    #[test]
+    fn a_member_poll_limit_is_its_poll_timeout_or_60_seconds() {
+        let meta = |poll_timeout: Option<&str>| cloacina_workflow_plugin::TriggerPackageMetadata {
+            name: "t".into(),
+            workflow_name: "wf".into(),
+            package_name: "p".into(),
+            poll_interval: "5s".into(),
+            cron_expression: None,
+            allow_concurrent: false,
+            timezone: None,
+            catchup_policy: None,
+            max_active_runs: None,
+            member: None,
+            poll_timeout: poll_timeout.map(str::to_string),
+        };
+        assert_eq!(DEFAULT_MEMBER_POLL_TIMEOUT, Duration::from_secs(60));
+        assert_eq!(member_poll_timeout(&meta(None)), Duration::from_secs(60));
+        assert_eq!(
+            member_poll_timeout(&meta(Some("90000ms"))),
+            Duration::from_secs(90)
+        );
+        assert_eq!(
+            member_poll_timeout(&meta(Some("2m"))),
+            Duration::from_secs(120)
+        );
+        assert_eq!(
+            member_poll_timeout(&meta(Some("0s"))),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            member_poll_timeout(&meta(Some("soon"))),
+            Duration::from_secs(60)
+        );
     }
 
     #[test]

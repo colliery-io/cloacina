@@ -309,9 +309,14 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
 }
 
 /// CLOACINA-T-1150: a native provider's `tracing` line reaches the host's
-/// log, in the span of the caller.
+/// log, with its level and fields.
+///
+/// CLOACINA-T-1306: the member runs on the provider's own async runtime
+/// (`call_method_async`), so the line is written on a thread of that runtime.
+/// It reaches the host's global subscriber, but not the span of the caller:
+/// the span of the caller is on another thread.
 #[test]
-fn a_native_providers_tracing_line_reaches_the_host_log_with_the_callers_span() {
+fn a_native_providers_tracing_line_reaches_the_host_log() {
     let (cdylib, base_manifest) = build_fixture();
     // Its own copy, so its own image of the library and its own bind cells.
     let work = tempfile::TempDir::new().unwrap();
@@ -325,14 +330,12 @@ fn a_native_providers_tracing_line_reaches_the_host_log_with_the_callers_span() 
             .with_env_filter(tracing_subscriber::EnvFilter::new("info"))
             .finish(),
     );
-    let thread_dispatch = dispatch.clone();
+    // Global: the provider's runtime threads are not threads of the host.
+    // Only this test of this binary sets a subscriber.
+    tracing::dispatcher::set_global_default(dispatch.clone()).expect("no subscriber yet");
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
-        .on_thread_start(move || {
-            // The default of each runtime thread, the blocking ones too.
-            std::mem::forget(tracing::dispatcher::set_default(&thread_dispatch));
-        })
         .build()
         .unwrap();
 
@@ -370,10 +373,6 @@ fn a_native_providers_tracing_line_reaches_the_host_log_with_the_callers_span() 
     println!("{line}");
     assert!(line.contains(" INFO "), "level kept: {line}");
     assert!(line.contains("name=world"), "field kept: {line}");
-    assert!(
-        line.contains("task{task_id=t-1150}"),
-        "the caller's span: {line}"
-    );
 }
 
 /// Fail-closed: asking for a member the native provider does not expose is a
@@ -591,4 +590,175 @@ async fn native_stream_accumulator_drives_boundaries_in_process() {
         .await
         .expect("runtime task joins after the stream ends (no leaked task)")
         .expect("runtime task did not panic");
+}
+
+// ---------------------------------------------------------------------------
+// CLOACINA-T-1306: async calls, time limits and cancel
+// ---------------------------------------------------------------------------
+
+/// A context for the `nap` member: wait `ms`, then write `marker`.
+fn nap_context(ms: u64, marker: &Path) -> Context<serde_json::Value> {
+    let mut ctx = Context::new();
+    ctx.insert("ms", serde_json::json!(ms)).unwrap();
+    ctx.insert("marker", serde_json::json!(marker.display().to_string()))
+        .unwrap();
+    ctx
+}
+
+#[derive(Serialize)]
+struct NoConfig {}
+
+/// CLOACINA-T-1306: a task member stops at the task's time limit. The
+/// executor wraps `execute` in `tokio::time::timeout` with the task's limit
+/// and turns the elapsed limit into `ExecutorError::TaskTimeout` (its unit
+/// tests). Here the same limit drops the member call at once, and the
+/// member's future is cancelled: the marker it writes after its wait is
+/// never written.
+#[tokio::test]
+async fn a_slow_task_member_is_dropped_at_the_time_limit_and_cancelled() {
+    let (cdylib, base_manifest) = build_fixture();
+    let work = tempfile::TempDir::new().unwrap();
+    let search_path = stage_native_provider(work.path(), &cdylib, &base_manifest);
+    let task = load_task_constructor(
+        &search_path,
+        PROVIDER,
+        "nap",
+        &NoConfig {},
+        &ResolvedGrants::default(),
+    )
+    .expect("load the nap member");
+
+    let marker = work.path().join("nap-finished");
+    let start = std::time::Instant::now();
+    let limited = tokio::time::timeout(
+        Duration::from_millis(200),
+        task.execute(nap_context(1_500, &marker)),
+    )
+    .await;
+    let took = start.elapsed();
+    assert!(limited.is_err(), "the time limit ends the run: {limited:?}");
+    assert!(
+        took < Duration::from_millis(1_000),
+        "ended at the limit: {took:?}"
+    );
+
+    // Past the member's own wait: a cancelled call never writes the marker.
+    tokio::time::sleep(Duration::from_millis(2_000)).await;
+    assert!(!marker.exists(), "the dropped call was cancelled");
+
+    // The member still runs after a cancel.
+    let out = task
+        .execute(nap_context(10, &marker))
+        .await
+        .expect("a run after the cancel");
+    assert_eq!(out.get("slept_ms"), Some(&serde_json::json!(10)));
+    assert!(marker.exists());
+}
+
+/// CLOACINA-T-1306: a slow async member holds no host thread. On a runtime
+/// with ONE thread, eight runs that each wait 400 ms finish in about the time
+/// of one, and a ticker on the same thread keeps running while they wait.
+#[test]
+fn a_slow_async_member_holds_no_host_thread() {
+    let (cdylib, base_manifest) = build_fixture();
+    let work = tempfile::TempDir::new().unwrap();
+    let search_path = stage_native_provider(work.path(), &cdylib, &base_manifest);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let task = load_task_constructor(
+            &search_path,
+            PROVIDER,
+            "nap",
+            &NoConfig {},
+            &ResolvedGrants::default(),
+        )
+        .expect("load the nap member");
+
+        let ticks = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let ticker = {
+            let ticks = ticks.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    ticks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            })
+        };
+
+        let start = std::time::Instant::now();
+        let mut runs = tokio::task::JoinSet::new();
+        for i in 0..8 {
+            let task = task.clone();
+            let marker = work.path().join(format!("nap-{i}"));
+            runs.spawn(async move { task.execute(nap_context(400, &marker)).await });
+        }
+        while let Some(run) = runs.join_next().await {
+            run.expect("join").expect("nap run");
+        }
+        let took = start.elapsed();
+        ticker.abort();
+        let ticks = ticks.load(std::sync::atomic::Ordering::Relaxed);
+        println!(
+            "8 runs of 400 ms on one host thread took {took:?}; the ticker ticked {ticks} times"
+        );
+        assert!(
+            took < Duration::from_millis(1_600),
+            "the runs waited together, not one after another (8 x 400 ms = 3.2 s): {took:?}"
+        );
+        assert!(
+            ticks >= 10,
+            "other work ran on the thread meanwhile: {ticks} ticks"
+        );
+    });
+}
+
+#[derive(Serialize)]
+struct SlowPollConfig {
+    ms: u64,
+}
+
+/// CLOACINA-T-1306: a poll stops at its own limit, which the binding sets
+/// (default 60 s). The poll fails, so the stored cursor is kept
+/// (CLOACINA-T-1307). The scheduler waits as long as the limit.
+#[tokio::test]
+async fn a_slow_poll_stops_at_its_own_limit() {
+    assert_eq!(
+        TriggerBinding::default().poll_timeout,
+        Duration::from_secs(60)
+    );
+
+    let (cdylib, base_manifest) = build_fixture();
+    let work = tempfile::TempDir::new().unwrap();
+    let search_path = stage_native_provider(work.path(), &cdylib, &base_manifest);
+    let load = |ms: u64, limit: Duration| {
+        load_trigger_constructor(
+            &search_path,
+            PROVIDER,
+            "slow_poll",
+            &SlowPollConfig { ms },
+            TriggerBinding {
+                poll_timeout: limit,
+                ..TriggerBinding::default()
+            },
+            &ResolvedGrants::default(),
+        )
+        .expect("load the slow_poll member")
+    };
+
+    let slow = load(5_000, Duration::from_millis(200));
+    assert_eq!(slow.poll_wait(), Some(Duration::from_millis(200)));
+    let start = std::time::Instant::now();
+    let err = slow.poll().await.expect_err("the limit fails the poll");
+    let took = start.elapsed();
+    assert!(err.to_string().contains("time limit"), "{err}");
+    assert!(
+        took < Duration::from_millis(1_000),
+        "ended at the limit: {took:?}"
+    );
+
+    let quick = load(10, Duration::from_secs(60));
+    assert!(matches!(quick.poll().await, Ok(TriggerResult::Fire(_))));
 }

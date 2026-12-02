@@ -683,6 +683,10 @@ macro_rules! package {
                                 .into_iter()
                                 .find(|m| m.name == entry.name)
                                 .map(|m| (m.member)()),
+                            // CLOACINA-T-1306: the time limit of one poll, when the
+                            // trigger sets one.
+                            poll_timeout: cloacina_workflow::Trigger::poll_wait(&*trigger)
+                                .map(|d| format!("{}ms", d.as_millis())),
                         });
                     }
                     Ok(out)

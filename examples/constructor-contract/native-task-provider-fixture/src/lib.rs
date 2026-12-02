@@ -117,6 +117,58 @@ impl Tally {
     }
 }
 
+/// A task that waits `ms` milliseconds on a timer, then writes `marker` (when
+/// not empty) and sets `slept_ms` (CLOACINA-T-1306). A test drops it at a time
+/// limit and checks that the marker is never written: the call was cancelled.
+#[constructor(
+    kind = task,
+    name = "nap",
+    version = "0.1.0",
+    contract = cloacina_constructor_contract,
+    description = "Waits `ms` milliseconds, then writes `marker` and sets `slept_ms`.",
+    author = "CLOACINA-T-1306"
+)]
+pub struct Nap {
+    #[param(required)]
+    ms: u64,
+    #[param(required)]
+    marker: String,
+}
+
+impl Nap {
+    async fn execute(&self) -> Result<(), ConstructorError> {
+        tokio::time::sleep(std::time::Duration::from_millis(self.ms)).await;
+        if !self.marker.is_empty() {
+            std::fs::write(&self.marker, b"done")
+                .map_err(|e| ConstructorError::msg(format!("write the marker: {e}")))?;
+        }
+        self.set("slept_ms", self.ms);
+        Ok(())
+    }
+}
+
+/// A trigger whose poll waits `ms` milliseconds on a timer, then fires
+/// (CLOACINA-T-1306).
+#[constructor(
+    kind = trigger,
+    name = "slow_poll",
+    version = "0.1.0",
+    contract = cloacina_constructor_contract,
+    description = "Waits `ms` milliseconds, then fires.",
+    author = "CLOACINA-T-1306"
+)]
+pub struct SlowPoll {
+    #[config]
+    ms: u64,
+}
+
+impl SlowPoll {
+    async fn poll(&self) -> Result<bool, ConstructorError> {
+        tokio::time::sleep(std::time::Duration::from_millis(self.ms)).await;
+        Ok(true)
+    }
+}
+
 /// A second kind in the SAME native suite: an accumulator that emits a boundary
 /// only when an event's numeric `value` crosses the config-bound `threshold`.
 /// Proves the generic native `load_native_member` path across a second holder
@@ -195,8 +247,8 @@ constructor_provider!(
     name = "native-task-provider-fixture",
     version = "0.1.0",
     contract = cloacina_constructor_contract,
-    task = [Prefix, AsyncPrefix],
-    trigger = [Tally],
+    task = [Prefix, AsyncPrefix, Nap],
+    trigger = [Tally, SlowPoll],
     accumulator = [Threshold],
     stream_accumulator = [Counter],
 );

@@ -39,10 +39,11 @@
 //! 2. Require the `primitive_kind` the caller asked for and an
 //!    `interface_version` matching that primitive's contract.
 //! 3. `load_wasm_configured(component, &config)` — config binds ONCE at load.
-//! 4. Wrap the handle as the matching adapter and run the **async↔sync bridge**:
-//!    serialize the async input → `JSON(...Invocation)` → `spawn_blocking` the
-//!    wasmtime `call_method` → parse `JSON(...Outcome)` → rebuild the async
-//!    result, surfacing a failed outcome as the primitive's normal error.
+//! 4. Wrap the handle as the matching adapter: serialize the async input →
+//!    `JSON(...Invocation)` → fidius `call_method_async` (CLOACINA-T-1306) →
+//!    parse `JSON(...Outcome)` → rebuild the async result, surfacing a failed
+//!    outcome as the primitive's normal error. A task member's WASM instance is
+//!    new for each run; a trigger member keeps one instance.
 //!    - TASK: `Context` → [`TaskInvocation`] / [`TaskOutcome`] → `Context`.
 //!    - TRIGGER: `()` → [`TriggerInvocation`] / [`PollOutcome`] →
 //!      [`TriggerResult`].
@@ -119,10 +120,10 @@ use cloacina_workflow::TriggerError;
 /// load (CLOACI-T-0821).
 ///
 /// Interface version 2 (CLOACINA-T-1304): a provider declares `execute` as
-/// `async fn`. The host declares it sync here and calls it with the sync
-/// `call_method`, which fidius keeps for async methods: `async` is not part of
-/// the interface hash, so the descriptors match. CLOACINA-T-1306 moves the host
-/// to `call_method_async`.
+/// `async fn`. The host declares it sync here: `async` is not part of the
+/// interface hash, so the descriptors match. The host calls it by index with
+/// `call_method_async` (CLOACINA-T-1306), which takes the async entry point
+/// when the member has one and fidius's blocking fallback when not.
 #[fidius_macro::plugin_interface(version = 2, buffer = PluginAllocated, crate = "fidius_core")]
 pub trait TaskConstructor: Send + Sync {
     /// `JSON(TaskInvocation)` in -> `JSON(TaskOutcome)` out.
@@ -136,7 +137,8 @@ pub trait TaskConstructor: Send + Sync {
 /// async `cloacina_workflow::Trigger::poll`.
 ///
 /// Interface version 2 (CLOACINA-T-1304): a provider declares `poll` as
-/// `async fn`; the host calls it sync, as for [`TaskConstructor`].
+/// `async fn`; the host calls it with `call_method_async`, as for
+/// [`TaskConstructor`].
 #[fidius_macro::plugin_interface(version = 2, buffer = PluginAllocated, crate = "fidius_core")]
 pub trait TriggerConstructor: Send + Sync {
     /// `JSON(TriggerInvocation)` in -> `JSON(PollOutcome)` out.
@@ -444,24 +446,139 @@ fn load_native_member<C: Serialize>(
     Ok(Some((handle, member)))
 }
 
-/// A loaded, configured WASM task constructor wrapped as a cloacina [`Task`].
+/// A loaded, configured task member wrapped as a cloacina [`Task`].
 ///
-/// Holds the configured fidius [`fidius_host::PluginHandle`] (the
-/// `configure` hook bound the constructor's config once at load, so per-call
-/// `execute` dispatches on the already-configured persistent store). The handle
-/// is held behind an [`Arc`] so the async bridge can hand a `'static + Send`
-/// clone to `spawn_blocking`; concurrent calls are serialized inside the handle
-/// (the WASM backend guards its store with a mutex).
+/// Each run calls the member with fidius's `call_method_async`
+/// (CLOACINA-T-1306): no host thread waits while the member awaits, and
+/// dropping the run's future (the executor's time limit, a lost claim)
+/// cancels the call. A member built before `execute` became async runs on
+/// fidius's blocking fallback.
+///
+/// A native member keeps one configured handle for all runs. A WASM member
+/// gets a new configured instance for each run (COLLIERY-I-0700, D10): the
+/// component is compiled once at load, and each run builds its instance from
+/// it and binds the config again.
 pub struct WasmTaskConstructor {
     id: String,
-    handle: Arc<fidius_host::PluginHandle>,
+    member: TaskMember,
     dependencies: Vec<TaskNamespace>,
+}
+
+/// Where a task member's runs go.
+enum TaskMember {
+    /// A native member: one configured handle, shared by every run.
+    Native(Arc<fidius_host::PluginHandle>),
+    /// A WASM member: a new configured instance for each run.
+    Wasm(Arc<WasmTaskInstances>),
+}
+
+/// What a WASM task member needs to build a new configured instance for a
+/// run: the component, compiled once at load, and the load's config, grants
+/// and interface (CLOACINA-T-1306).
+struct WasmTaskInstances {
+    /// The component, compiled by this process's wasmtime engine at load.
+    compiled: Vec<u8>,
+    interface: String,
+    methods: Vec<fidius_host::executor::wasm::WasmMethod>,
+    capabilities: Vec<String>,
+    egress: Option<Arc<dyn fidius_host::EgressPolicy>>,
+    info: fidius_host::PluginInfo,
+    /// The `configure` payload, as fidius's wire codec writes it.
+    config: Vec<u8>,
+}
+
+impl WasmTaskInstances {
+    /// Compile the component of the package in `dir` once, and keep what a
+    /// run needs to build an instance. `info` is the info of the handle the
+    /// load built and checked (interface hash, configure).
+    fn prepare(
+        dir: &Path,
+        descriptor: &fidius_core::wasm_descriptor::WasmInterfaceDescriptor,
+        info: fidius_host::PluginInfo,
+        configure: &ProviderConfigure,
+        grants: &ResolvedGrants,
+    ) -> Result<Self, LoaderError> {
+        let load_err = |error: String| LoaderError::LibraryLoad {
+            path: dir.display().to_string(),
+            error,
+        };
+        let manifest = fidius_core::package::load_manifest_untyped(dir)
+            .map_err(|e| load_err(format!("read package.toml: {e}")))?;
+        let component = manifest
+            .wasm
+            .as_ref()
+            .ok_or_else(|| load_err("package.toml has no [wasm] section".to_string()))?
+            .component
+            .clone();
+        let bytes = std::fs::read(dir.join(&component))
+            .map_err(|e| load_err(format!("read the component '{component}': {e}")))?;
+        let compiled = fidius_host::executor::wasm::precompile_component(&bytes)
+            .map_err(|e| load_err(format!("compile the component '{component}': {e}")))?;
+        let config = fidius_core::wire::serialize(configure)
+            .map_err(|e| load_err(format!("serialize the member config: {e}")))?;
+        Ok(Self {
+            compiled,
+            interface: descriptor.interface_export.to_string(),
+            methods: descriptor
+                .methods
+                .iter()
+                .map(|m| fidius_host::executor::wasm::WasmMethod {
+                    name: m.name.to_string(),
+                    wire_raw: m.wire_raw,
+                    streaming: m.streaming,
+                })
+                .collect(),
+            capabilities: grants.capabilities.clone(),
+            egress: grants.egress.clone(),
+            info,
+            config,
+        })
+    }
+
+    /// Build a new configured instance. Blocking: wasmtime builds the
+    /// instance and the guest's `configure` runs.
+    fn instantiate(&self) -> Result<fidius_host::PluginHandle, String> {
+        // SAFETY: `compiled` came from `precompile_component` in this process,
+        // with the engine `from_cwasm_with_egress` uses; wasmtime also checks
+        // the header and refuses a mismatch.
+        let mut executor = unsafe {
+            fidius_host::executor::wasm::WasmComponentExecutor::from_cwasm_with_egress(
+                &self.compiled,
+                self.interface.clone(),
+                self.methods.clone(),
+                self.capabilities.clone(),
+                self.egress.clone(),
+                self.info.clone(),
+            )
+        }
+        .map_err(|e| format!("build the instance: {e}"))?;
+        executor
+            .configure(&self.config)
+            .map_err(|e| format!("configure the instance: {e}"))?;
+        Ok(fidius_host::PluginHandle::from_wasm(executor))
+    }
 }
 
 impl WasmTaskConstructor {
     /// The constructor's declared name (its task id).
     pub fn name(&self) -> &str {
         &self.id
+    }
+
+    /// The handle for one run: the native member's handle, or a new WASM
+    /// instance.
+    async fn run_handle(&self) -> Result<Arc<fidius_host::PluginHandle>, TaskError> {
+        match &self.member {
+            TaskMember::Native(handle) => Ok(handle.clone()),
+            TaskMember::Wasm(instances) => {
+                let instances = instances.clone();
+                tokio::task::spawn_blocking(move || instances.instantiate())
+                    .await
+                    .map_err(|e| exec_err(&self.id, format!("constructor instance join: {e}")))?
+                    .map(Arc::new)
+                    .map_err(|e| exec_err(&self.id, format!("constructor instance: {e}")))
+            }
+        }
     }
 }
 
@@ -476,9 +593,9 @@ impl std::fmt::Debug for WasmTaskConstructor {
 
 #[async_trait]
 impl Task for WasmTaskConstructor {
-    /// The async↔sync bridge: serialize the context, hop into the blocking
-    /// wasmtime call on a `spawn_blocking` thread, and rebuild the context from
-    /// the outcome. A failed [`TaskOutcome`] becomes a [`TaskError`].
+    /// Serialize the context, call the member's `execute` with
+    /// `call_method_async`, and rebuild the context from the outcome. A
+    /// failed [`TaskOutcome`] becomes a [`TaskError`].
     async fn execute(
         &self,
         context: Context<serde_json::Value>,
@@ -492,17 +609,12 @@ impl Task for WasmTaskConstructor {
         let inv_json = serde_json::to_string(&TaskInvocation { context_json })
             .map_err(|e| exec_err(&id, format!("serialize invocation: {e}")))?;
 
-        // Blocking wasmtime call off the async executor.
-        let handle = self.handle.clone();
-        let call_id = id.clone();
+        let handle = self.run_handle().await?;
         // CLOACINA-T-1150: the provider's log lines land in the caller's span.
-        let span = tracing::Span::current();
-        let out_json: String = tokio::task::spawn_blocking(move || {
-            span.in_scope(|| handle.call_method::<_, String>(METHOD_EXECUTE, &(inv_json,)))
-        })
-        .await
-        .map_err(|e| exec_err(&call_id, format!("constructor task join: {e}")))?
-        .map_err(|e| exec_err(&call_id, format!("constructor FFI call: {e}")))?;
+        let call = handle.call_method_async::<_, String>(METHOD_EXECUTE, &(inv_json,));
+        let out_json: String = tracing::Instrument::in_current_span(call)
+            .await
+            .map_err(|e| exec_err(&id, format!("constructor FFI call: {e}")))?;
 
         // JSON(TaskOutcome) -> Context (or surface the failure).
         let outcome: TaskOutcome = serde_json::from_str(&out_json)
@@ -587,7 +699,7 @@ pub fn load_task_constructor<C: Serialize>(
     )? {
         return Ok(Arc::new(WasmTaskConstructor {
             id: member.name,
-            handle: Arc::new(handle),
+            member: TaskMember::Native(Arc::new(handle)),
             dependencies: Vec::new(),
         }));
     }
@@ -650,9 +762,21 @@ pub fn load_task_constructor<C: Serialize>(
             error: format!("load_wasm_configured_with_grants: {e}"),
         })?;
 
+    // CLOACINA-T-1306 (D10): each run gets a new instance. The load above
+    // checked the component (interface hash, configure); compile it once
+    // here, and build each run's instance from it.
+    let instances = WasmTaskInstances::prepare(
+        &dir,
+        &__fidius_TaskConstructor::TaskConstructor_WASM_DESCRIPTOR,
+        handle.info().clone(),
+        &configure,
+        grants,
+    )?;
+    drop(handle);
+
     Ok(Arc::new(WasmTaskConstructor {
         id: manifest.name,
-        handle: Arc::new(handle),
+        member: TaskMember::Wasm(Arc::new(instances)),
         dependencies: Vec::new(),
     }))
 }
@@ -758,6 +882,10 @@ pub struct TriggerBinding {
     /// Optional cron expression; `Some` routes to the cron scheduler instead of
     /// the poll-interval trigger registry.
     pub cron_expression: Option<String>,
+    /// The time limit of one poll (CLOACINA-T-1306). At the limit the call is
+    /// dropped and the poll fails. Default
+    /// [`DEFAULT_MEMBER_POLL_TIMEOUT`](crate::trigger::DEFAULT_MEMBER_POLL_TIMEOUT), 60 s.
+    pub poll_timeout: Duration,
 }
 
 impl Default for TriggerBinding {
@@ -767,16 +895,21 @@ impl Default for TriggerBinding {
             allow_concurrent: false,
             workflow_name: String::new(),
             cron_expression: None,
+            poll_timeout: crate::trigger::DEFAULT_MEMBER_POLL_TIMEOUT,
         }
     }
 }
 
-/// A loaded, configured WASM trigger constructor wrapped as a cloacina [`Trigger`].
+/// A loaded, configured trigger member wrapped as a cloacina [`Trigger`].
 ///
-/// Mirrors [`WasmTaskConstructor`]: holds the configured fidius handle behind an
-/// [`Arc`] so the async `poll` bridge can hand a `'static + Send` clone to
-/// `spawn_blocking`. The host-side [`TriggerBinding`] supplies the scheduling
-/// metadata the `Trigger` trait exposes (`poll_interval`, `workflow_name`, …).
+/// Holds one configured fidius handle for the life of the trigger: a WASM
+/// member keeps one instance (COLLIERY-I-0700, D10). Each poll calls the
+/// member with `call_method_async` under the binding's poll limit
+/// (CLOACINA-T-1306); at the limit the call is dropped, which cancels it, and
+/// the poll fails. After a cancel fidius builds a WASM instance again from its
+/// config: in-memory state is lost. The host-side [`TriggerBinding`] supplies
+/// the scheduling metadata the `Trigger` trait exposes (`poll_interval`,
+/// `workflow_name`, …).
 pub struct WasmTriggerConstructor {
     name: String,
     handle: Arc<fidius_host::PluginHandle>,
@@ -814,9 +947,15 @@ impl Trigger for WasmTriggerConstructor {
         &self.binding.workflow_name
     }
 
-    /// The async↔sync bridge: serialize the (empty) invocation, hop into the
-    /// blocking wasmtime `poll` on a `spawn_blocking` thread, and map the
-    /// [`PollOutcome`] to a [`TriggerResult`]. A populated outcome `error`
+    /// The poll limit, so the scheduler waits as long as the member may poll
+    /// (CLOACINA-T-1306).
+    fn poll_wait(&self) -> Option<Duration> {
+        Some(self.binding.poll_timeout)
+    }
+
+    /// Serialize the (empty) invocation, call the member's `poll` with
+    /// `call_method_async` under the poll limit, and map the [`PollOutcome`]
+    /// to a [`TriggerResult`]. A populated outcome `error`, or the limit,
     /// becomes a [`TriggerError::PollError`].
     async fn poll(&self) -> Result<TriggerResult, TriggerError> {
         let name = self.name.clone();
@@ -827,20 +966,22 @@ impl Trigger for WasmTriggerConstructor {
             }
         })?;
 
-        let handle = self.handle.clone();
-        let call_name = name.clone();
         // CLOACINA-T-1150: the provider's log lines land in the caller's span.
-        let span = tracing::Span::current();
-        let out_json: String = tokio::task::spawn_blocking(move || {
-            span.in_scope(|| handle.call_method::<_, String>(METHOD_POLL, &(inv_json,)))
-        })
-        .await
-        .map_err(|e| TriggerError::PollError {
-            message: format!("trigger '{call_name}': poll join: {e}"),
-        })?
-        .map_err(|e| TriggerError::PollError {
-            message: format!("trigger '{call_name}': poll FFI call: {e}"),
-        })?;
+        let call = tracing::Instrument::in_current_span(
+            self.handle
+                .call_method_async::<_, String>(METHOD_POLL, &(inv_json,)),
+        );
+        let limit = self.binding.poll_timeout;
+        let out_json: String = tokio::time::timeout(limit, call)
+            .await
+            .map_err(|_| TriggerError::PollError {
+                message: format!(
+                    "trigger '{name}': the poll stopped at its time limit of {limit:?}"
+                ),
+            })?
+            .map_err(|e| TriggerError::PollError {
+                message: format!("trigger '{name}': poll FFI call: {e}"),
+            })?;
 
         let outcome: PollOutcome =
             serde_json::from_str(&out_json).map_err(|e| TriggerError::PollError {
@@ -2809,6 +2950,10 @@ impl Trigger for DeclaredMemberTrigger {
         self.inner.workflow_name()
     }
 
+    fn poll_wait(&self) -> Option<Duration> {
+        self.inner.poll_wait()
+    }
+
     async fn poll(&self) -> Result<TriggerResult, TriggerError> {
         self.inner.poll().await
     }
@@ -2946,6 +3091,7 @@ pub fn load_packaged_member_trigger_in(
             allow_concurrent: trigger.allow_concurrent,
             workflow_name,
             cron_expression: None,
+            poll_timeout: crate::trigger::member_poll_timeout(trigger),
         },
     )
 }

@@ -58,6 +58,9 @@ pub struct TriggerAttributes {
     pub grants: Vec<(String, Vec<String>)>,
     /// `runtime = "wasm" | "native"`, the trust-tier pin of `constructor!(..)`.
     pub runtime: Option<String>,
+    /// `poll_timeout = "90s"`: the time limit of one poll of the member
+    /// (CLOACINA-T-1306). Default 60 s. Member triggers only.
+    pub poll_timeout: Option<String>,
 }
 
 impl Parse for TriggerAttributes {
@@ -75,6 +78,7 @@ impl Parse for TriggerAttributes {
         let mut config: Vec<(String, Expr)> = Vec::new();
         let mut grants: Vec<(String, Vec<String>)> = Vec::new();
         let mut runtime: Option<String> = None;
+        let mut poll_timeout: Option<String> = None;
 
         while !input.is_empty() {
             let field_name: Ident = input.parse()?;
@@ -160,11 +164,24 @@ impl Parse for TriggerAttributes {
                 "runtime" => {
                     runtime = Some(crate::workflow_attr::parse_runtime_pin(input)?);
                 }
+                "poll_timeout" => {
+                    let lit: LitStr = input.parse()?;
+                    match parse_duration_ms(&lit.value()) {
+                        Ok(0) => {
+                            return Err(syn::Error::new(
+                                lit.span(),
+                                "Invalid poll_timeout: use a time longer than 0, e.g. \"90s\"",
+                            ));
+                        }
+                        Ok(_) => poll_timeout = Some(lit.value()),
+                        Err(e) => return Err(syn::Error::new(lit.span(), e)),
+                    }
+                }
                 _ => {
                     return Err(syn::Error::new(
                         field_name.span(),
                         format!(
-                            "Unknown attribute: '{}'. Valid: on, poll_interval, cron, timezone, catchup, max_active_runs, allow_concurrent, name, from, constructor, config, grants, runtime",
+                            "Unknown attribute: '{}'. Valid: on, poll_interval, cron, timezone, catchup, max_active_runs, allow_concurrent, name, from, constructor, config, grants, runtime, poll_timeout",
                             field_name
                         ),
                     ));
@@ -214,11 +231,15 @@ impl Parse for TriggerAttributes {
                 "#[trigger] needs both 'from' and 'constructor' to use a provider member (e.g. from = \"cloacina-provider-sensor@0.1.0\", constructor = \"file_present\")",
             ));
         }
-        if constructor.is_none() && (!config.is_empty() || !grants.is_empty() || runtime.is_some())
+        if constructor.is_none()
+            && (!config.is_empty()
+                || !grants.is_empty()
+                || runtime.is_some()
+                || poll_timeout.is_some())
         {
             return Err(syn::Error::new(
                 Span::call_site(),
-                "#[trigger] 'config', 'grants' and 'runtime' are only valid with 'from' and 'constructor'",
+                "#[trigger] 'config', 'grants', 'runtime' and 'poll_timeout' are only valid with 'from' and 'constructor'",
             ));
         }
         if constructor.is_some() && cron.is_some() {
@@ -242,6 +263,7 @@ impl Parse for TriggerAttributes {
             config,
             grants,
             runtime,
+            poll_timeout,
         })
     }
 }
@@ -344,6 +366,12 @@ fn generate_member_trigger(attrs: TriggerAttributes, item: syn::ItemStruct) -> T
         Ok(ms) => ms,
         Err(e) => return syn::Error::new(Span::call_site(), e).to_compile_error(),
     };
+    // CLOACINA-T-1306: the time limit of one poll; 60 s when not set.
+    let poll_timeout_ms = match attrs.poll_timeout.as_deref().map(parse_duration_ms) {
+        None => 60_000u64,
+        Some(Ok(ms)) => ms,
+        Some(Err(e)) => return syn::Error::new(Span::call_site(), e).to_compile_error(),
+    };
     let from = attrs.from.as_ref().expect("checked in parse");
     let constructor = attrs.constructor.as_ref().expect("checked in parse");
 
@@ -406,6 +434,7 @@ fn generate_member_trigger(attrs: TriggerAttributes, item: syn::ItemStruct) -> T
                                         allow_concurrent: #allow_concurrent,
                                         workflow_name: #workflow_name.to_string(),
                                         cron_expression: ::std::option::Option::None,
+                                        poll_timeout: ::std::time::Duration::from_millis(#poll_timeout_ms),
                                     },
                                 )
                                 .unwrap_or_else(|e| {
@@ -427,6 +456,7 @@ fn generate_member_trigger(attrs: TriggerAttributes, item: syn::ItemStruct) -> T
                             workflow: #workflow_name,
                             poll_interval_ms: #poll_interval_ms,
                             allow_concurrent: #allow_concurrent,
+                            poll_timeout_ms: #poll_timeout_ms,
                         },
                     ) as ::std::sync::Arc<dyn cloacina_workflow::Trigger>,
                 }
@@ -893,6 +923,45 @@ mod tests {
         .err()
         .expect("cron with a member is refused");
         assert!(err.to_string().contains("needs 'poll_interval'"), "{err}");
+    }
+
+    /// CLOACINA-T-1306: a member trigger's poll limit is 60 s, or its
+    /// `poll_timeout`; it goes to the embedded binding and the packaged trigger.
+    #[test]
+    fn a_member_trigger_poll_limit_is_60_seconds_or_its_poll_timeout() {
+        let item =
+            || -> syn::ItemStruct { syn::parse2(quote! { pub struct OrdersReady; }).unwrap() };
+        let attrs: TriggerAttributes = syn::parse2(member_attrs()).unwrap();
+        let out = generate_member_trigger(attrs, item()).to_string();
+        assert!(out.contains("poll_timeout_ms : 60000u64"), "{out}");
+        assert!(
+            out.contains("poll_timeout : :: std :: time :: Duration :: from_millis (60000u64)"),
+            "{out}"
+        );
+
+        let mut tokens = member_attrs();
+        tokens.extend(quote! { poll_timeout = "90s", });
+        let attrs: TriggerAttributes = syn::parse2(tokens).unwrap();
+        let out = generate_member_trigger(attrs, item()).to_string();
+        assert!(out.contains("poll_timeout_ms : 90000u64"), "{out}");
+    }
+
+    #[test]
+    fn poll_timeout_without_a_member_or_of_zero_is_refused() {
+        let err = syn::parse2::<TriggerAttributes>(quote! {
+            on = "w", poll_interval = "5s", poll_timeout = "90s",
+        })
+        .err()
+        .expect("poll_timeout alone is refused");
+        assert!(err.to_string().contains("only valid with 'from'"), "{err}");
+
+        let err = syn::parse2::<TriggerAttributes>(quote! {
+            on = "w", poll_interval = "5s", from = "p@0.1.0", constructor = "c",
+            poll_timeout = "0s",
+        })
+        .err()
+        .expect("a zero poll_timeout is refused");
+        assert!(err.to_string().contains("longer than 0"), "{err}");
     }
 
     #[test]
