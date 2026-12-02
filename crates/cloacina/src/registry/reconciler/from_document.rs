@@ -1053,6 +1053,7 @@ mod tests {
             timezone: Some("Europe/Paris".to_string()),
             catchup_policy: None,
             max_active_runs: None,
+            member: None,
         }
     }
 
@@ -1313,6 +1314,7 @@ mod tests {
             reaction_mode: "when_any".to_string(),
             accumulators: vec![],
             criteria_accumulators: vec![],
+            member: None,
         }];
         let mut py_manifest = manifest("python");
         py_manifest.graph_name = Some("pricing".to_string());
@@ -1357,6 +1359,7 @@ mod tests {
             reaction_mode: "when_any".to_string(),
             accumulators: vec![],
             criteria_accumulators: vec![],
+            member: None,
         }];
         *registry.stored.lock().unwrap() = Some(stored(doc));
         let err = load(&reconciler, &reactive, "python").await.unwrap_err();
@@ -1418,6 +1421,7 @@ mod tests {
             reaction_mode: "when_any".to_string(),
             accumulators: accumulators.clone(),
             criteria_accumulators: vec![],
+            member: None,
         }];
         doc.graph = Some(GraphPackageMetadata {
             graph_name: "py_graph".to_string(),
@@ -1615,6 +1619,7 @@ mod tests {
                         reaction_mode: "when_any".to_string(),
                         accumulators: vec![accumulator("prices", "polling", &[])],
                         criteria_accumulators: vec![],
+                        member: None,
                     }];
                     doc
                 },
@@ -1638,6 +1643,7 @@ mod tests {
                             &[("provider", "cloacina-provider-kafka")],
                         )],
                         criteria_accumulators: vec![],
+                        member: None,
                     }];
                     doc
                 },

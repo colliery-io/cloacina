@@ -87,6 +87,61 @@ impl FfiTriggerImpl {
         ))
     }
 
+    /// Open the poll trigger `name` of the packaged library at `path` on an
+    /// agent (CLOACINA-T-1292). A trigger that a provider member runs loads
+    /// from `provider_root`, the package's staged providers; any other trigger
+    /// is polled through the library, as [`Self::open`] does.
+    pub fn open_poll_trigger(
+        path: &std::path::Path,
+        name: &str,
+        provider_root: Option<&std::path::Path>,
+    ) -> Result<Arc<dyn cloacina_workflow::Trigger>, String> {
+        let loaded = fidius_host::loader::load_library(path)
+            .map_err(|e| format!("open the library {}: {:?}", path.display(), e))?;
+        crate::registry::loader::package_loader::bind_engine_log(&loaded, path);
+        let plugin = loaded
+            .plugins
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("the library {} exposes no plugin", path.display()))?;
+        crate::registry::plugin_interface::check_plugin_interface(plugin.info.interface_version)
+            .map_err(|e| format!("open the library {}: {e}", path.display()))?;
+        let handle = Arc::new(fidius_host::PluginHandle::from_loaded(plugin));
+        let declared =
+            crate::computation_graph::packaging_bridge::call_get_trigger_metadata(&handle)?
+                .into_iter()
+                .find(|t| t.name == name);
+        if let Some(meta) = declared.filter(|t| t.member.is_some()) {
+            #[cfg(feature = "constructors-wasm")]
+            {
+                let root = provider_root.ok_or_else(|| {
+                    format!(
+                        "trigger '{name}' runs a provider member, but the package has no \
+                         bundled providers"
+                    )
+                })?;
+                return crate::registry::loader::load_packaged_member_trigger_in(root, &meta)
+                    .map_err(|e| e.to_string());
+            }
+            #[cfg(not(feature = "constructors-wasm"))]
+            {
+                let _ = (provider_root, meta);
+                return Err(format!(
+                    "trigger '{name}' runs a provider member, but this host was built \
+                     without the `constructors-wasm` feature"
+                ));
+            }
+        }
+        let _ = provider_root;
+        Ok(Arc::new(Self::new(
+            handle,
+            name.to_string(),
+            Duration::from_secs(60),
+            false,
+            None,
+        )))
+    }
+
     pub fn new(
         handle: Arc<fidius_host::PluginHandle>,
         name: String,

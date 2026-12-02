@@ -130,10 +130,11 @@ data; new data on `beta` alone updates the cache and does not fire. The graph
 gets the last value of each accumulator. An empty list, or a list of every
 accumulator, reads all of them.
 
-A reactor constructor works only in an embedded build. In a packaged build
-(`feature = "packaged"`), `from` and `constructor` are a compile error: the
-host does not load a reactor constructor of a package. A packaged reactor
-fires on its `criteria`.
+A reactor constructor works in an embedded build and in a packaged build. In a
+packaged build, the package records the reference, and the host loads the
+member from the providers in the package. On a server, the member must be a
+WASM provider. The server refuses a native provider, because the reactor runs
+in the server process.
 
 The macro keeps the struct. It emits an `impl cloacina_computation_graph::Reactor`
 block with the constants `NAME`, `ACCUMULATORS` and `REACTION_MODE`, and an

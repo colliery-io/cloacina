@@ -27,7 +27,7 @@ use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
 use syn::{
-    Ident, ItemFn, LitStr, Result as SynResult, Token,
+    Expr, Ident, ItemFn, LitStr, Result as SynResult, Token,
     parse::{Parse, ParseStream},
 };
 
@@ -47,6 +47,17 @@ pub struct TriggerAttributes {
     pub max_active_runs: Option<u32>,
     pub allow_concurrent: bool,
     pub name: Option<String>,
+    /// CLOACINA-T-1292: the provider member that runs this trigger
+    /// (`from = "crate@version"`, `constructor = "member"`). Both or neither;
+    /// with them the attribute goes on a unit struct, not a function.
+    pub from: Option<LitStr>,
+    pub constructor: Option<LitStr>,
+    /// `config = { name = expr, .. }` for the member, bound by name at load.
+    pub config: Vec<(String, Expr)>,
+    /// `grants = { kind = [..] }`, the grammar of `constructor!(..)`.
+    pub grants: Vec<(String, Vec<String>)>,
+    /// `runtime = "wasm" | "native"`, the trust-tier pin of `constructor!(..)`.
+    pub runtime: Option<String>,
 }
 
 impl Parse for TriggerAttributes {
@@ -59,6 +70,11 @@ impl Parse for TriggerAttributes {
         let mut max_active_runs = None;
         let mut allow_concurrent = false;
         let mut name = None;
+        let mut from: Option<LitStr> = None;
+        let mut constructor: Option<LitStr> = None;
+        let mut config: Vec<(String, Expr)> = Vec::new();
+        let mut grants: Vec<(String, Vec<String>)> = Vec::new();
+        let mut runtime: Option<String> = None;
 
         while !input.is_empty() {
             let field_name: Ident = input.parse()?;
@@ -111,11 +127,44 @@ impl Parse for TriggerAttributes {
                     let lit: LitStr = input.parse()?;
                     name = Some(lit.value());
                 }
+                "from" => {
+                    let lit: LitStr = input.parse()?;
+                    if lit.value().is_empty() {
+                        return Err(syn::Error::new(lit.span(), "'from' cannot be empty"));
+                    }
+                    from = Some(lit);
+                }
+                "constructor" => {
+                    let lit: LitStr = input.parse()?;
+                    if lit.value().is_empty() {
+                        return Err(syn::Error::new(lit.span(), "'constructor' cannot be empty"));
+                    }
+                    constructor = Some(lit);
+                }
+                "config" => {
+                    let content;
+                    syn::braced!(content in input);
+                    while !content.is_empty() {
+                        let key: Ident = content.parse()?;
+                        content.parse::<Token![=]>()?;
+                        let value: Expr = content.parse()?;
+                        config.push((key.to_string(), value));
+                        if !content.is_empty() {
+                            content.parse::<Token![,]>()?;
+                        }
+                    }
+                }
+                "grants" => {
+                    grants = crate::workflow_attr::parse_grants_block(input)?;
+                }
+                "runtime" => {
+                    runtime = Some(crate::workflow_attr::parse_runtime_pin(input)?);
+                }
                 _ => {
                     return Err(syn::Error::new(
                         field_name.span(),
                         format!(
-                            "Unknown attribute: '{}'. Valid: on, poll_interval, cron, timezone, catchup, max_active_runs, allow_concurrent, name",
+                            "Unknown attribute: '{}'. Valid: on, poll_interval, cron, timezone, catchup, max_active_runs, allow_concurrent, name, from, constructor, config, grants, runtime",
                             field_name
                         ),
                     ));
@@ -159,6 +208,26 @@ impl Parse for TriggerAttributes {
             ));
         }
 
+        if from.is_some() != constructor.is_some() {
+            return Err(syn::Error::new(
+                Span::call_site(),
+                "#[trigger] needs both 'from' and 'constructor' to use a provider member (e.g. from = \"cloacina-provider-sensor@0.1.0\", constructor = \"file_present\")",
+            ));
+        }
+        if constructor.is_none() && (!config.is_empty() || !grants.is_empty() || runtime.is_some())
+        {
+            return Err(syn::Error::new(
+                Span::call_site(),
+                "#[trigger] 'config', 'grants' and 'runtime' are only valid with 'from' and 'constructor'",
+            ));
+        }
+        if constructor.is_some() && cron.is_some() {
+            return Err(syn::Error::new(
+                Span::call_site(),
+                "#[trigger] with a provider member needs 'poll_interval', not 'cron': a cron schedule has no poll",
+            ));
+        }
+
         Ok(TriggerAttributes {
             on,
             poll_interval,
@@ -168,34 +237,67 @@ impl Parse for TriggerAttributes {
             max_active_runs,
             allow_concurrent,
             name,
+            from,
+            constructor,
+            config,
+            grants,
+            runtime,
         })
     }
 }
 
 /// Entry point for the `#[trigger]` attribute macro.
 pub fn trigger_attr(args: TokenStream, input: TokenStream) -> TokenStream {
-    let attrs = match syn::parse::<TriggerAttributes>(args) {
+    trigger_attr2(args.into(), input.into()).into()
+}
+
+/// [`trigger_attr`] on `proc_macro2` tokens, so unit tests can call it.
+#[cfg(test)]
+fn trigger_attr_tokens(args: TokenStream2, input: TokenStream2) -> String {
+    trigger_attr2(args, input).to_string()
+}
+
+fn trigger_attr2(args: TokenStream2, input: TokenStream2) -> TokenStream2 {
+    let attrs = match syn::parse2::<TriggerAttributes>(args) {
         Ok(a) => a,
-        Err(e) => return e.to_compile_error().into(),
+        Err(e) => return e.to_compile_error(),
     };
+
+    if attrs.constructor.is_some() {
+        // CLOACINA-T-1292: a provider member runs the trigger; the attribute
+        // names it on a unit struct.
+        let item: syn::ItemStruct = match syn::parse2(input.clone()) {
+            Ok(i) => i,
+            Err(e) => {
+                return syn::Error::new(
+                    Span::call_site(),
+                    format!(
+                        "#[trigger] with 'from' and 'constructor' must be applied to a unit struct (e.g. `pub struct OrdersReady;`): {}",
+                        e
+                    ),
+                )
+                .to_compile_error();
+            }
+        };
+        return generate_member_trigger(attrs, item);
+    }
 
     if attrs.cron.is_some() {
         // Cron mode — applied to a function (body ignored, name used as trigger name)
-        let input_fn = match syn::parse::<ItemFn>(input) {
+        let input_fn = match syn::parse2::<ItemFn>(input.clone()) {
             Ok(f) => f,
             Err(e) => {
                 return syn::Error::new(
                     Span::call_site(),
                     format!("#[trigger] with cron must be applied to a function: {}", e),
                 )
-                .to_compile_error()
-                .into();
+                .to_compile_error();
             }
         };
-        return generate_cron_trigger(attrs, input_fn).into();
+        return generate_cron_trigger(attrs, input_fn);
     }
 
-    let input_fn = match syn::parse::<ItemFn>(input) {
+    let input_fn = match syn::parse2::<ItemFn>(input.clone()) {
         Ok(f) => f,
         Err(e) => {
             return syn::Error::new(
@@ -205,12 +307,145 @@ pub fn trigger_attr(args: TokenStream, input: TokenStream) -> TokenStream {
                     e
                 ),
             )
-            .to_compile_error()
-            .into();
+            .to_compile_error();
         }
     };
 
-    generate_custom_trigger(attrs, input_fn).into()
+    generate_custom_trigger(attrs, input_fn)
+}
+
+/// CLOACINA-T-1292: a trigger that a provider member runs.
+///
+/// Embedded build: the `TriggerEntry` loads the member through cloacina's
+/// loader on first use (memoized, as `constructor!(..)` does for a task
+/// member) and panics with the load error, as `constructor!(..)` does.
+/// Packaged build: the cdylib cannot load the member, so it registers a
+/// `ProviderMemberTrigger` that carries the schedule and a `TriggerMemberEntry`
+/// that carries the reference; the host loads and polls the member.
+fn generate_member_trigger(attrs: TriggerAttributes, item: syn::ItemStruct) -> TokenStream2 {
+    if !matches!(item.fields, syn::Fields::Unit) || !item.generics.params.is_empty() {
+        return syn::Error::new_spanned(
+            &item,
+            "#[trigger] with 'from' and 'constructor' must be applied to a unit struct with no generics",
+        )
+        .to_compile_error();
+    }
+    let struct_ident = &item.ident;
+    let struct_vis = &item.vis;
+    let struct_attrs = &item.attrs;
+    let trigger_name = attrs
+        .name
+        .clone()
+        .unwrap_or_else(|| struct_ident.to_string());
+    let workflow_name = attrs.on.as_str();
+    let allow_concurrent = attrs.allow_concurrent;
+    let poll_interval_str = attrs.poll_interval.as_deref().unwrap_or("30s");
+    let poll_interval_ms = match parse_duration_ms(poll_interval_str) {
+        Ok(ms) => ms,
+        Err(e) => return syn::Error::new(Span::call_site(), e).to_compile_error(),
+    };
+    let from = attrs.from.as_ref().expect("checked in parse");
+    let constructor = attrs.constructor.as_ref().expect("checked in parse");
+
+    let lib_cfg = attrs.config.iter().map(|(k, v)| {
+        quote! { (#k.to_string(), ::cloacina::serde_json::json!(#v)) }
+    });
+    let pkg_cfg = attrs.config.iter().map(|(k, v)| {
+        quote! { (#k.to_string(), ::cloacina_workflow_plugin::serde_json::json!(#v).to_string()) }
+    });
+    let grant_pairs: Vec<TokenStream2> = attrs
+        .grants
+        .iter()
+        .map(|(kind, patterns)| {
+            quote! { (#kind.to_string(), ::std::vec![ #( #patterns.to_string() ),* ]) }
+        })
+        .collect();
+    let runtime_pin = match attrs.runtime.as_deref() {
+        Some("wasm") => quote! {
+            ::std::option::Option::Some(::cloacina::registry::loader::ProviderRuntime::Wasm)
+        },
+        Some("native") => quote! {
+            ::std::option::Option::Some(::cloacina::registry::loader::ProviderRuntime::Native)
+        },
+        _ => quote! { ::std::option::Option::None },
+    };
+
+    quote! {
+        #(#struct_attrs)*
+        #[allow(dead_code)]
+        #struct_vis struct #struct_ident;
+
+        const _: () = {
+            #[cfg(not(feature = "packaged"))]
+            ::cloacina::cloacina_workflow_plugin::inventory::submit! {
+                ::cloacina::cloacina_workflow_plugin::TriggerEntry {
+                    name: #trigger_name,
+                    constructor: || {
+                        static __MEMBER: ::std::sync::OnceLock<
+                            ::std::sync::Arc<dyn cloacina_workflow::Trigger>,
+                        > = ::std::sync::OnceLock::new();
+                        __MEMBER
+                            .get_or_init(|| {
+                                let __config: ::std::vec::Vec<(
+                                    ::std::string::String,
+                                    ::cloacina::serde_json::Value,
+                                )> = ::std::vec![ #(#lib_cfg),* ];
+                                let __grants = ::cloacina::registry::loader::grants::GrantSpec::from_pairs(
+                                    ::std::vec![ #(#grant_pairs),* ],
+                                );
+                                ::cloacina::registry::loader::load_trigger_constructor_node_pinned_in(
+                                    &::cloacina::registry::loader::provider_search_path(),
+                                    #trigger_name,
+                                    #from,
+                                    #constructor,
+                                    __config,
+                                    __grants,
+                                    #runtime_pin,
+                                    ::cloacina::registry::loader::TriggerBinding {
+                                        poll_interval: ::std::time::Duration::from_millis(#poll_interval_ms),
+                                        allow_concurrent: #allow_concurrent,
+                                        workflow_name: #workflow_name.to_string(),
+                                        cron_expression: ::std::option::Option::None,
+                                    },
+                                )
+                                .unwrap_or_else(|e| {
+                                    ::std::panic!("#[trigger(name = \"{}\")]: {}", #trigger_name, e)
+                                })
+                            })
+                            .clone()
+                    },
+                }
+            }
+
+            #[cfg(feature = "packaged")]
+            ::cloacina_workflow_plugin::inventory::submit! {
+                ::cloacina_workflow_plugin::TriggerEntry {
+                    name: #trigger_name,
+                    constructor: || ::std::sync::Arc::new(
+                        ::cloacina_workflow_plugin::ProviderMemberTrigger {
+                            name: #trigger_name,
+                            workflow: #workflow_name,
+                            poll_interval_ms: #poll_interval_ms,
+                            allow_concurrent: #allow_concurrent,
+                        },
+                    ) as ::std::sync::Arc<dyn cloacina_workflow::Trigger>,
+                }
+            }
+
+            #[cfg(feature = "packaged")]
+            ::cloacina_workflow_plugin::inventory::submit! {
+                ::cloacina_workflow_plugin::TriggerMemberEntry {
+                    name: #trigger_name,
+                    member: || ::cloacina_workflow_plugin::ProviderMemberRef {
+                        from: #from.to_string(),
+                        constructor: #constructor.to_string(),
+                        config: ::std::vec![ #(#pkg_cfg),* ],
+                        grants: ::std::vec![ #(#grant_pairs),* ],
+                    },
+                }
+            }
+        };
+    }
 }
 
 /// Parse a duration string like "100ms", "5s", "2m", "1h" into milliseconds.
@@ -594,5 +829,76 @@ mod tests {
         let err =
             parse(quote! { on = "wf", poll_interval = "5s", catchup = "run_all" }).unwrap_err();
         assert!(err.to_string().contains("needs 'cron'"), "{err}");
+    }
+
+    /// CLOACINA-T-1292: a trigger from a provider member.
+    fn member_attrs() -> TokenStream2 {
+        quote! {
+            on = "load_orders",
+            poll_interval = "30s",
+            from = "cloacina-provider-sensor@0.1.0",
+            constructor = "file_present",
+            config = { path = "/data/in" },
+            grants = { fs = ["ro:/data"] },
+        }
+    }
+
+    #[test]
+    fn a_member_trigger_emits_a_loader_call_and_a_packaged_reference() {
+        let attrs: TriggerAttributes = syn::parse2(member_attrs()).unwrap();
+        let item: syn::ItemStruct = syn::parse2(quote! { pub struct OrdersReady; }).unwrap();
+        let out = generate_member_trigger(attrs, item).to_string();
+        assert!(
+            out.contains("load_trigger_constructor_node_pinned_in"),
+            "{out}"
+        );
+        assert!(out.contains("ProviderMemberTrigger"), "{out}");
+        assert!(out.contains("TriggerMemberEntry"), "{out}");
+        assert!(
+            out.contains("\"OrdersReady\""),
+            "the struct names the trigger: {out}"
+        );
+        assert!(out.contains("30000"), "{out}");
+        assert!(out.contains("cloacina-provider-sensor@0.1.0"), "{out}");
+    }
+
+    #[test]
+    fn a_member_trigger_needs_from_and_constructor_together() {
+        let err = syn::parse2::<TriggerAttributes>(quote! {
+            on = "w", poll_interval = "5s", from = "p@0.1.0",
+        })
+        .err()
+        .expect("from alone is refused");
+        assert!(
+            err.to_string().contains("both 'from' and 'constructor'"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn config_without_a_member_is_refused() {
+        let err = syn::parse2::<TriggerAttributes>(quote! {
+            on = "w", poll_interval = "5s", config = { a = 1 },
+        })
+        .err()
+        .expect("config alone is refused");
+        assert!(err.to_string().contains("only valid with 'from'"), "{err}");
+    }
+
+    #[test]
+    fn a_member_trigger_with_cron_is_refused() {
+        let err = syn::parse2::<TriggerAttributes>(quote! {
+            on = "w", cron = "0 * * * *", from = "p@0.1.0", constructor = "c",
+        })
+        .err()
+        .expect("cron with a member is refused");
+        assert!(err.to_string().contains("needs 'poll_interval'"), "{err}");
+    }
+
+    #[test]
+    fn a_member_trigger_on_a_function_is_refused() {
+        let out = trigger_attr_tokens(member_attrs(), quote! { async fn f() {} });
+        assert!(out.contains("compile_error"), "{out}");
+        assert!(out.contains("unit struct"), "{out}");
     }
 }

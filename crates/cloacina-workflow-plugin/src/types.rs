@@ -339,6 +339,12 @@ pub struct ReactorPackageMetadata {
     /// written before the field.
     #[serde(default)]
     pub criteria_accumulators: Vec<String>,
+    /// The provider member that decides when this reactor fires
+    /// (`#[reactor(from = .., constructor = ..)]` in a packaged build,
+    /// CLOACINA-T-1292). `None`: the declared criteria decide. Last field: the
+    /// FFI wire is positional bincode (interface version 8, not released).
+    #[serde(default)]
+    pub member: Option<ProviderMemberRef>,
 }
 
 /// Metadata for a single `constructor!(...)` DAG node declared by a PACKAGED
@@ -502,6 +508,31 @@ pub struct TriggerPackageMetadata {
     /// `cron_expression.is_some()`. (CLOACINA-T-1020)
     #[serde(default)]
     pub max_active_runs: Option<u32>,
+    /// The provider member this trigger runs (`#[trigger(from = .., constructor
+    /// = ..)]`, CLOACINA-T-1292). `None`: the package's own trigger code, polled
+    /// through `invoke_trigger_poll`. `Some`: the host loads the member from the
+    /// package's bundled providers and polls it. Last field: the FFI wire is
+    /// positional bincode (interface version 8, not released). `default` reads a
+    /// stored package document written before the field.
+    #[serde(default)]
+    pub member: Option<ProviderMemberRef>,
+}
+
+/// A consumer's reference to one member of a provider (CLOACINA-T-1292): the
+/// `from`, `constructor`, `config` and `grants` keys of a `#[trigger]` or a
+/// `#[reactor]` declaration. Same encoding as [`ConstructorPackageMetadata`]:
+/// each config value is a JSON string, because `serde_json::Value` cannot cross
+/// the bincode wire. The runtime pin is not on the wire (as for task members).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderMemberRef {
+    /// Provider package reference, `"name[@version]"`.
+    pub from: String,
+    /// The member's name in the provider's manifest.
+    pub constructor: String,
+    /// Author config as `(name, JSON-encoded value)` pairs in written order.
+    pub config: Vec<(String, String)>,
+    /// Capability grants as raw `(kind, patterns)` pairs.
+    pub grants: Vec<(String, Vec<String>)>,
 }
 
 /// Result of a computation graph execution.

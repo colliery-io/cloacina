@@ -69,12 +69,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `entry_module` is not set. The reactors the refused load started are
   stopped.
 
-- **`#[reactor(from = .., constructor = ..)]` is a compile error in a
-  packaged build** (CLOACINA-T-1207). Before, a packaged build dropped the
-  constructor reference with no word, and the reactor fired on its
-  `criteria`. A reactor constructor works only in an embedded build: remove
-  `from` and `constructor` from a packaged reactor.
-
 - **A `config.toml` that does not parse stops the command** (CLOACINA-T-1205).
   Before, `cloacinactl` used the defaults for the whole file when one key was
   unknown, a value had the wrong type, or the TOML was bad, with only a log
@@ -642,6 +636,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ReactorPackageMetadata`.
 
 ### Added
+
+- **A package uses a provider member as a trigger or as a reactor**
+  (CLOACINA-T-1292).
+  - `#[trigger(from, constructor, config, grants, runtime)]` on a unit struct
+    names a provider's trigger member. It needs `poll_interval`.
+  - `#[reactor(from, constructor, ...)]` now works in a packaged build: the
+    host loads the member from the providers in the package. On a server a
+    native reactor member is refused (`native_reactor_provider`).
+  - Python: `@cloaca.trigger` and `@cloaca.reactor` take `from_`,
+    `constructor`, `config`, `grants` and `runtime`.
+  - The compiler bundles the providers that `#[trigger(from = ..)]` names.
+  - `TriggerPackageMetadata` and `ReactorPackageMetadata` have a new last
+    field, `member`. A package built from an earlier commit of plugin
+    interface version 8 must be built again.
 
 - **The SDKs call the tenant fleet and agent limit routes** (CLOACINA-T-1287).
   The Rust, Python and TypeScript clients have `get_fleet`,

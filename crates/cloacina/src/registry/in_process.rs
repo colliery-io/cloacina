@@ -62,6 +62,10 @@ pub const PYTHON_POLLING_ACCUMULATOR: &str = "python_polling_accumulator";
 /// The kinds a compiler of a release before recorded and the server no
 /// longer refuses.
 const NO_LONGER_REFUSED: [&str; 2] = [POLL_TRIGGER, PYTHON_POLLING_ACCUMULATOR];
+/// A native provider named by a reactor's member (CLOACINA-T-1292). A reactor
+/// runs in the server's scheduler until reactive graphs move to agents
+/// (CLOACINA-A-0024), so its member would be a library opened in the server.
+pub const NATIVE_REACTOR_PROVIDER: &str = "native_reactor_provider";
 /// A stream accumulator of a Python package.
 pub const PYTHON_STREAM_ACCUMULATOR: &str = "python_stream_accumulator";
 /// A polling accumulator of a Rust package.
@@ -93,6 +97,10 @@ impl InProcessReason {
             NATIVE_STREAM_PROVIDER => format!(
                 "its stream accumulator(s) use the native provider(s) {names}, a library opened \
                  in the process that runs the accumulator"
+            ),
+            NATIVE_REACTOR_PROVIDER => format!(
+                "its reactor(s) use the native provider(s) {names}, a library opened in the \
+                 process that runs the reactor"
             ),
             PYTHON_POLLING_ACCUMULATOR => format!(
                 "it holds the Python polling accumulator(s) {names}, whose poll function runs in \
@@ -208,6 +216,24 @@ pub fn in_process_reasons(
         .collect();
     push(NATIVE_STREAM_PROVIDER, native);
 
+    // CLOACINA-T-1292: a reactor's member runs where the reactor runs. A WASM
+    // member is sandboxed and loads; a native one is refused.
+    let is_native = |from: &str| {
+        let name = provider_name(from);
+        document
+            .providers
+            .iter()
+            .any(|p| p.name == name && p.runtime == "native")
+    };
+    let native_reactor: Vec<String> = document
+        .reactors
+        .iter()
+        .filter_map(|r| r.member.as_ref())
+        .filter(|m| is_native(&m.from))
+        .map(|m| provider_name(&m.from).to_string())
+        .collect();
+    push(NATIVE_REACTOR_PROVIDER, native_reactor);
+
     if document.language == "python" {
         // CLOACINA-T-1156: a polling accumulator is not in the list; its
         // polls run on the tenant's agents.
@@ -289,6 +315,7 @@ mod tests {
             reaction_mode: "when_any".to_string(),
             accumulators,
             criteria_accumulators: vec![],
+            member: None,
         }
     }
 
@@ -329,6 +356,40 @@ mod tests {
             }]
         );
         assert!(reasons[0].text().contains("'cloacina-provider-kafka'"));
+    }
+
+    /// CLOACINA-T-1292: a reactor's member refuses the package when its
+    /// provider is native, and loads when it is WASM.
+    #[test]
+    fn a_native_reactor_member_is_refused_and_a_wasm_one_is_not() {
+        let member = |from: &str| cloacina_workflow_plugin::ProviderMemberRef {
+            from: from.to_string(),
+            constructor: "gate".to_string(),
+            config: vec![],
+            grants: vec![],
+        };
+        let mut doc = document("rust");
+        doc.providers = vec![
+            provider("cloacina-provider-quorum", "wasm"),
+            provider("acme-native-gate", "native"),
+        ];
+        let mut wasm = reactor(vec![acc("x", "state", &[])]);
+        wasm.member = Some(member("cloacina-provider-quorum@0.1.0"));
+        doc.reactors = vec![wasm.clone()];
+        assert!(in_process_reasons(&doc, &[]).is_empty());
+
+        let mut native = wasm;
+        native.member = Some(member("acme-native-gate@0.1.0"));
+        doc.reactors = vec![native];
+        let reasons = in_process_reasons(&doc, &[]);
+        assert_eq!(
+            reasons,
+            vec![InProcessReason {
+                kind: NATIVE_REACTOR_PROVIDER.to_string(),
+                names: vec!["acme-native-gate".to_string()],
+            }]
+        );
+        assert!(reasons[0].text().contains("'acme-native-gate'"));
     }
 
     /// A manifest entry changes an accumulator's type before the check.
@@ -441,6 +502,7 @@ mod tests {
             timezone: None,
             catchup_policy: None,
             max_active_runs: None,
+            member: None,
         }];
         assert!(in_process_reasons(&doc, &[]).is_empty());
         doc.in_process = vec![InProcessReason {

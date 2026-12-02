@@ -2520,17 +2520,22 @@ async fn load_poll_trigger(
             message: "the poll's package has no fetched library".to_string(),
         })?;
     let name = packet.trigger_name.clone();
+    // CLOACINA-T-1292: a trigger that a provider member runs loads from the
+    // package's bundled providers.
+    let provider_root = match &package.providers {
+        worker::Providers::Staged(root) => Some(root.clone()),
+        _ => None,
+    };
     let opened = tokio::task::spawn_blocking(move || {
-        cloacina::registry::loader::ffi_trigger::FfiTriggerImpl::open(
+        cloacina::registry::loader::ffi_trigger::FfiTriggerImpl::open_poll_trigger(
             &path,
             &name,
-            Duration::from_secs(60),
-            false,
+            provider_root.as_deref(),
         )
     })
     .await;
     let trigger: Arc<dyn cloacina::cloacina_workflow::Trigger> = match opened {
-        Ok(Ok(trigger)) => Arc::new(trigger),
+        Ok(Ok(trigger)) => trigger,
         Ok(Err(e)) => {
             return Err(cloacina::fleet::AgentOutcome::Refused {
                 reason: RefusalReason::RuntimeLoadFailed,

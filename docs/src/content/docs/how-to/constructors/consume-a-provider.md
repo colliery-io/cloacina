@@ -39,7 +39,7 @@ pub mod constructor_demo {
 `constructor!` requires `id`, `from` and `constructor`, and accepts `config`,
 `dependencies`, `grants` and `runtime`.
 
-The compiler finds each `constructor!` and each `#[reactor(... from = ...)]` in the source. It finds each named provider in the **resolved Cargo graph** of the crate. It builds the provider to a `wasm32-wasip2` component and puts it in the workflow package. If a provider is **not** a dependency, or the graph does not have the pinned version, the build fails.
+The compiler finds each `constructor!`, each `#[reactor(... from = ...)]` and each `#[trigger(... from = ...)]` in the source. It finds each named provider in the **resolved Cargo graph** of the crate. It builds the provider to a `wasm32-wasip2` component and puts it in the workflow package. If a provider is **not** a dependency, or the graph does not have the pinned version, the build fails.
 
 ## Python: `[metadata.providers]` and `cloaca.constructor`
 
@@ -74,6 +74,59 @@ Cargo project from the declared specs, and builds each provider into the package
 If a `cloaca.constructor` names a provider that is not in
 `[metadata.providers]`, the import of the module fails at load. The loader does
 not look for the provider in the providers of another package.
+
+## A trigger or a reactor from a provider
+
+A provider member can run a poll trigger or decide when a reactor fires. In
+Rust, put `#[trigger]` on a unit struct and name the member:
+
+```rust
+#[trigger(
+    on = "load_orders",
+    poll_interval = "30s",
+    from = "cloacina-provider-sensor@0.1.0",
+    constructor = "file_present",
+    config = { path = "/data/in/ready" },
+    grants = { fs = ["ro:/data/in"] },
+)]
+pub struct OrdersReady;
+```
+
+`#[reactor]` takes the same keys:
+
+```rust
+#[reactor(
+    name = "gate",
+    accumulators = [alpha, beta],
+    criteria = when_any(alpha, beta),
+    from = "cloacina-provider-quorum@0.1.0",
+    constructor = "quorum",
+    config = { required = 2 },
+)]
+pub struct Gate;
+```
+
+In Python, give the same keywords to the decorators. The decorated function or
+class body has no effect on the firing:
+
+```python
+@cloaca.trigger(
+    name="orders_ready",
+    on="load_orders",
+    poll_interval="30s",
+    from_="cloacina-provider-sensor@0.1.0",
+    constructor="file_present",
+    config={"path": "/data/in/ready"},
+    grants={"fs": ["ro:/data/in"]},
+)
+def orders_ready():
+    pass
+```
+
+A member trigger needs `poll_interval`; `cron` with a member is an error. The
+member must be of the correct kind: a trigger member for `#[trigger]`, a
+reactor member for `#[reactor]`. Another kind makes the load fail, and the
+error names the kind.
 
 ## Version pins
 
@@ -173,6 +226,9 @@ For providers, this means:
 |---|---|
 | A constructor node (WASM or native provider) | Loads. The node is a task and runs on an agent of the tenant. |
 | A stream accumulator on a native provider | Refused, because the server would open the provider in its own process. |
+| A trigger from a provider member (WASM or native) | Loads. The trigger polls on an agent of the tenant. |
+| A reactor from a WASM provider member | Loads. The member runs in the server process, in the WASM sandbox. |
+| A reactor from a native provider member | Refused, because the server would open the provider in its own process. |
 
 A refused package gets `build_status` `failed`, and `build_error` names the
 provider. Native providers load in the process in these cases: on a server
