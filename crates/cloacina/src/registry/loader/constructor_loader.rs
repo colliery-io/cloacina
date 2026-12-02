@@ -606,15 +606,25 @@ impl Task for WasmTaskConstructor {
         let context_json = context
             .to_json()
             .map_err(|e| exec_err(&id, format!("serialize context: {e}")))?;
-        let inv_json = serde_json::to_string(&TaskInvocation { context_json })
-            .map_err(|e| exec_err(&id, format!("serialize invocation: {e}")))?;
-
         let handle = self.run_handle().await?;
-        // CLOACINA-T-1150: the provider's log lines land in the caller's span.
+        // CLOACINA-T-1310: a native member runs on the provider's runtime;
+        // its log lines carry this context and land in the caller's span
+        // (CLOACINA-T-1150).
+        let log_context = matches!(self.member, TaskMember::Native(_))
+            .then(crate::task_logs::LogContext::current);
+        let inv_json = serde_json::to_string(&TaskInvocation {
+            context_json,
+            log_context: log_context.as_ref().map(crate::task_logs::LogContext::id),
+        })
+        .map_err(|e| exec_err(&id, format!("serialize invocation: {e}")))?;
+
         let call = handle.call_method_async::<_, String>(METHOD_EXECUTE, &(inv_json,));
-        let out_json: String = tracing::Instrument::in_current_span(call)
-            .await
-            .map_err(|e| exec_err(&id, format!("constructor FFI call: {e}")))?;
+        let returned = tracing::Instrument::in_current_span(call).await;
+        if let Some(log_context) = log_context {
+            log_context.returned();
+        }
+        let out_json: String =
+            returned.map_err(|e| exec_err(&id, format!("constructor FFI call: {e}")))?;
 
         // JSON(TaskOutcome) -> Context (or surface the failure).
         let outcome: TaskOutcome = serde_json::from_str(&out_json)
@@ -914,6 +924,9 @@ pub struct WasmTriggerConstructor {
     name: String,
     handle: Arc<fidius_host::PluginHandle>,
     binding: TriggerBinding,
+    /// A native member: its log lines carry the poll's log context
+    /// (CLOACINA-T-1310).
+    native: bool,
 }
 
 impl std::fmt::Debug for WasmTriggerConstructor {
@@ -969,8 +982,12 @@ impl Trigger for WasmTriggerConstructor {
     ) -> Result<(TriggerResult, Option<serde_json::Value>), TriggerError> {
         let name = self.name.clone();
 
+        // CLOACINA-T-1310: a native member runs on the provider's runtime;
+        // its log lines carry this context and land in this poll's span.
+        let log_context = self.native.then(crate::task_logs::LogContext::current);
         let invocation = TriggerInvocation {
             cursor,
+            log_context: log_context.as_ref().map(crate::task_logs::LogContext::id),
             ..TriggerInvocation::default()
         };
         let inv_json = serde_json::to_string(&invocation).map_err(|e| TriggerError::PollError {
@@ -983,8 +1000,13 @@ impl Trigger for WasmTriggerConstructor {
                 .call_method_async::<_, String>(METHOD_POLL, &(inv_json,)),
         );
         let limit = self.binding.poll_timeout;
-        let out_json: String = tokio::time::timeout(limit, call)
-            .await
+        let polled = tokio::time::timeout(limit, call).await;
+        if polled.is_ok()
+            && let Some(log_context) = log_context
+        {
+            log_context.returned();
+        }
+        let out_json: String = polled
             .map_err(|_| TriggerError::PollError {
                 message: format!(
                     "trigger '{name}': the poll stopped at its time limit of {limit:?}"
@@ -1056,6 +1078,7 @@ pub fn load_trigger_constructor<C: Serialize>(
             name: member.name,
             handle: Arc::new(handle),
             binding,
+            native: true,
         }));
     }
 
@@ -1115,6 +1138,7 @@ pub fn load_trigger_constructor<C: Serialize>(
         name: manifest.name,
         handle: Arc::new(handle),
         binding,
+        native: false,
     }))
 }
 

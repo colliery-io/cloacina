@@ -351,14 +351,14 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
 }
 
 /// CLOACINA-T-1150: a native provider's `tracing` line reaches the host's
-/// log, with its level and fields.
+/// log, in the span of the caller.
 ///
-/// CLOACINA-T-1306: the member runs on the provider's own async runtime
-/// (`call_method_async`), so the line is written on a thread of that runtime.
-/// It reaches the host's global subscriber, but not the span of the caller:
-/// the span of the caller is on another thread.
+/// The member runs on the provider's own async runtime (CLOACINA-T-1306), on
+/// a thread where neither the caller's span nor the test's subscriber is
+/// set. The line carries the call's log context, and the host writes it in
+/// the caller's span with the span's subscriber (CLOACINA-T-1310, D14).
 #[test]
-fn a_native_providers_tracing_line_reaches_the_host_log() {
+fn a_native_providers_tracing_line_reaches_the_host_log_with_the_callers_span() {
     let (cdylib, base_manifest) = build_fixture();
     // Its own copy, so its own image of the library and its own bind cells.
     let work = tempfile::TempDir::new().unwrap();
@@ -372,12 +372,14 @@ fn a_native_providers_tracing_line_reaches_the_host_log() {
             .with_env_filter(tracing_subscriber::EnvFilter::new("info"))
             .finish(),
     );
-    // Global: the provider's runtime threads are not threads of the host.
-    // Only this test of this binary sets a subscriber.
-    tracing::dispatcher::set_global_default(dispatch.clone()).expect("no subscriber yet");
+    let thread_dispatch = dispatch.clone();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
+        .on_thread_start(move || {
+            // The default of each runtime thread, the blocking ones too.
+            std::mem::forget(tracing::dispatcher::set_default(&thread_dispatch));
+        })
         .build()
         .unwrap();
 
@@ -415,6 +417,10 @@ fn a_native_providers_tracing_line_reaches_the_host_log() {
     println!("{line}");
     assert!(line.contains(" INFO "), "level kept: {line}");
     assert!(line.contains("name=world"), "field kept: {line}");
+    assert!(
+        line.contains("task{task_id=t-1150}"),
+        "the caller's span: {line}"
+    );
 }
 
 /// Fail-closed: asking for a member the native provider does not expose is a

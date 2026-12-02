@@ -232,6 +232,12 @@ pub struct TaskExecutionRequest {
     /// refuses to exist rather than deferring against an anonymous task.
     #[serde(default)]
     pub task_execution_id: String,
+    /// CLOACINA-T-1310: the host's log context for this call. The package
+    /// sends it with each log line, so the host writes the line in the span
+    /// of the task, also from a thread of the package's own runtime. 0: the
+    /// span current on the calling thread.
+    #[serde(default)]
+    pub log_context: u64,
 }
 
 // Secret values must never appear in logs — a manual Debug keeps names only.
@@ -857,11 +863,13 @@ mod tests {
             context_json: r#"{"key": "value"}"#.to_string(),
             resolved_secrets: secrets,
             task_execution_id: "11111111-1111-4111-8111-111111111111".to_string(),
+            log_context: 7,
         };
 
         let json = serde_json::to_string(&request).unwrap();
         let roundtrip: TaskExecutionRequest = serde_json::from_str(&json).unwrap();
         assert_eq!(roundtrip.task_name, "extract_data");
+        assert_eq!(roundtrip.log_context, 7);
         assert_eq!(
             roundtrip.resolved_secrets["oncall_api"]["token"],
             "v".to_string()

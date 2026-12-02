@@ -55,8 +55,10 @@
 //! its package loaded, for the next job of the same [`WarmKey`]: the same
 //! kind, package version, tenant, language and memory limit. Each job is a
 //! line on stdin and gets its own `started` and `done`. The memory limit,
-//! the time limit and the cancel are per job; a kill ends the worker. The
-//! agent leaves the worker's `TMPDIR` empty between jobs (it checks it, and
+//! the time limit and the cancel are per job; a kill ends the worker. A
+//! task's worker drops the task's call at its time limit and stays warm when
+//! the task stopped (CLOACINA-T-1310); the agent kills it [`KILL_GRACE`]
+//! later if it did not report. The agent leaves the worker's `TMPDIR` empty between jobs (it checks it, and
 //! empties it when a job wrote there), and does not use a worker again whose
 //! job changed its environment or left a process running. At its job cap a
 //! worker is replaced by one that loaded the package in the background
@@ -84,6 +86,18 @@ pub(crate) const RESULT_FD_ENV: &str = "CLOACINA_AGENT_WORKER_RESULT_FD";
 /// starts. The worker ends no later than the task's time limit plus this
 /// after its start. The server waits 30 s past the time limit for the report.
 pub(crate) const LOAD_ALLOWANCE: Duration = Duration::from_secs(20);
+
+/// How long a worker waits, after a task's call was dropped at its time
+/// limit, for the task's code to stop (CLOACINA-T-1310). A task that awaits
+/// stops at once; one stuck in code that does not await does not, and its
+/// worker is not used again.
+pub(crate) const DROPPED_CALL_WAIT: Duration = Duration::from_secs(1);
+
+/// How long past a task's time limit the agent waits before it kills the
+/// worker (CLOACINA-T-1310): the worker drops the task's call at the limit
+/// and reports, and its report wins. Still within the limit plus
+/// [`LOAD_ALLOWANCE`] after the job's start (CLOACINA-A-0021).
+pub(crate) const KILL_GRACE: Duration = Duration::from_secs(3);
 
 /// The CPU seconds one job may use: its time limit and the load allowance,
 /// times the host's CPUs, plus 60 s. A worker that may take more jobs sets
@@ -1661,7 +1675,10 @@ mod spawn {
                 event = worker.events.recv(), if events_open => match event {
                     Some(WorkerEvent::Started) => {
                         started = true;
-                        deadline = (Instant::now() + time_limit).min(hard_deadline);
+                        // A task's worker holds the task to its limit itself
+                        // (CLOACINA-T-1310): its report gets a moment first.
+                        let grace = if noun == "task" { KILL_GRACE } else { Duration::ZERO };
+                        deadline = (Instant::now() + time_limit + grace).min(hard_deadline);
                     }
                     // The result stands, even when the agent was stopping
                     // the worker at the same time.
@@ -2056,15 +2073,28 @@ pub(crate) fn worker_main() -> ! {
         let output_end = job.output_end().map(str::to_string);
         // CLOACINA-T-1126: what a job could leave for the next one.
         let env_before = environment();
-        let outcome = runtime.block_on(async {
+        let (outcome, calls_stopped) = runtime.block_on(async {
             let started = || write_event(&WorkerEvent::Started);
             match job {
-                WorkerInput::Task(job) => crate::run_job(job, None, started).await,
-                WorkerInput::Graph(job) => crate::run_graph_job(job, None, started).await,
-                WorkerInput::Poll(job) => crate::run_poll_job(job, None, started).await,
+                // CLOACINA-T-1310: the worker holds a task to its time limit
+                // itself: the dropped call stops the task at its next await,
+                // and the worker can take the next job. The agent's kill
+                // stays for a task stuck in code that does not await.
+                WorkerInput::Task(job) => {
+                    let limit = Duration::from_secs(u64::from(job.packet.timeout_seconds.max(1)));
+                    let outcome = crate::run_job(job, Some(limit), started).await;
+                    let stopped =
+                        cloacina::task_logs::wait_for_dropped_calls(DROPPED_CALL_WAIT).await;
+                    (outcome, stopped)
+                }
+                WorkerInput::Graph(job) => (crate::run_graph_job(job, None, started).await, true),
+                WorkerInput::Poll(job) => (crate::run_poll_job(job, None, started).await, true),
             }
         });
-        let reusable = environment() == env_before && !has_live_children();
+        // A dropped call whose code still runs (stuck in code that does not
+        // await) ends the worker: the agent retires it and kills its process
+        // group (CLOACINA-A-0021).
+        let reusable = environment() == env_before && !has_live_children() && calls_stopped;
         // CLOACINA-T-1091: what the task wrote goes out first, then the end
         // line of its output, then the result.
         if let Some(end_line) = &output_end {

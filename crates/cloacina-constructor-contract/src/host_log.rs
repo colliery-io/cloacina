@@ -22,7 +22,10 @@
 //! into the library the native shell of `constructor_provider!` calls
 //! [`install`]: it sets the library's dispatcher and logger to a forwarder
 //! that sends each event to the host. The host writes the line with its own
-//! subscriber, in the span it has current on the calling thread.
+//! subscriber, in the span of the caller: an async member runs on the
+//! provider's own runtime, so the host sends a log context id in the
+//! invocation and the shell runs the member [`in_context`]
+//! (CLOACINA-T-1310). Context 0 means the span current on the calling thread.
 //!
 //! [`CloacinaLog`] is the same host interface as the one of
 //! `cloacina-workflow-plugin` (CLOACINA-T-1099): the same name and the same
@@ -48,16 +51,19 @@ use tracing_core::{Dispatch, Event, Level, LevelFilter, Metadata};
 ///
 /// Levels are numbers: 1 ERROR, 2 WARN, 3 INFO, 4 DEBUG, 5 TRACE; 0 is off.
 /// Keep this trait the same as `cloacina_workflow_plugin::CloacinaLog`.
-#[fidius::host_interface(version = 1)]
+#[fidius::host_interface(version = 2)]
 pub trait CloacinaLog: Send + Sync {
     /// The most verbose level the host writes, as a number. 0: none.
     fn max_level(&self) -> u32;
 
-    /// Write one line in the host's log, at `level`, under `target`, in the
-    /// span the host has current on the calling thread. The host's filter
+    /// Write one line in the host's log, at `level`, under `target`. The host
+    /// writes it in the span of `context` (CLOACINA-T-1310), or, for context
+    /// 0, in the span it has current on the calling thread. The host's filter
     /// decides whether the line is written.
+    #[allow(clippy::too_many_arguments)]
     fn write_line(
         &self,
+        context: u64,
         level: u32,
         target: String,
         message: String,
@@ -65,6 +71,10 @@ pub trait CloacinaLog: Send + Sync {
         file: Option<String>,
         line: Option<u32>,
     );
+
+    /// The code that ran under `context` has stopped: it ended, or its call
+    /// was dropped and it stopped at an await (CLOACINA-T-1310).
+    fn context_ended(&self, context: u64);
 }
 
 /// The number of a `tracing` level.
@@ -93,6 +103,94 @@ thread_local! {
     /// Set while this thread sends a line to the host, so that a line logged
     /// on the way is dropped and not sent again.
     static SENDING: Cell<bool> = const { Cell::new(false) };
+
+    /// The host's log context of the code that runs on this thread now
+    /// (CLOACINA-T-1310). 0: none.
+    static CONTEXT: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The host's log context of the code that runs on this thread now. 0: none.
+pub fn current_context() -> u64 {
+    CONTEXT.with(Cell::get)
+}
+
+/// The host's log context named in a task or trigger invocation (its
+/// `log_context` field), or 0 when it names none.
+pub fn context_of(invocation_json: &str) -> u64 {
+    #[derive(serde::Deserialize)]
+    struct Named {
+        #[serde(default)]
+        log_context: Option<u64>,
+    }
+    serde_json::from_str::<Named>(invocation_json)
+        .ok()
+        .and_then(|named| named.log_context)
+        .unwrap_or(0)
+}
+
+/// A future that runs with a host log context (CLOACINA-T-1310). See
+/// [`in_context`].
+pub struct InContext<F> {
+    context: u64,
+    inner: Option<std::pin::Pin<Box<F>>>,
+}
+
+/// Run `inner` with the host's log context `context`: each line it logs goes
+/// to the host with the id, and the host writes it in the span of the
+/// caller, on whichever thread of the library's runtime `inner` runs. When
+/// `inner` ends, or is dropped by a cancel, the host is told
+/// (`context_ended`). Context 0 sets nothing and tells nothing.
+///
+/// A task that `inner` spawns does not get the context.
+pub fn in_context<F: std::future::Future>(context: u64, inner: F) -> InContext<F> {
+    InContext {
+        context,
+        inner: Some(Box::pin(inner)),
+    }
+}
+
+impl<F: std::future::Future> std::future::Future for InContext<F> {
+    type Output = F::Output;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<F::Output> {
+        let context = self.context;
+        let Some(inner) = self.inner.as_mut() else {
+            return std::task::Poll::Pending;
+        };
+        let before = CONTEXT.with(|c| c.replace(context));
+        let polled = inner.as_mut().poll(cx);
+        CONTEXT.with(|c| c.set(before));
+        if polled.is_ready() {
+            self.end();
+        }
+        polled
+    }
+}
+
+impl<F> InContext<F> {
+    /// Drop `inner` (its destructors log in the context), then tell the host.
+    fn end(&mut self) {
+        let Some(inner) = self.inner.take() else {
+            return;
+        };
+        let before = CONTEXT.with(|c| c.replace(self.context));
+        drop(inner);
+        CONTEXT.with(|c| c.set(before));
+        if self.context != 0
+            && let Ok(host) = CloacinaLogClient::bound()
+        {
+            let _ = host.context_ended(&self.context);
+        }
+    }
+}
+
+impl<F> Drop for InContext<F> {
+    fn drop(&mut self) {
+        self.end();
+    }
 }
 
 fn send(
@@ -108,6 +206,7 @@ fn send(
     }
     if let Ok(host) = CloacinaLogClient::bound() {
         let _ = host.write_line(
+            &current_context(),
             &level,
             &target.to_string(),
             &message,

@@ -167,8 +167,9 @@ pub fn task_span(
 ///
 /// A line is written as a `log` record through `tracing-log`, so it keeps
 /// its level and target, passes the host's filter by that target, and lands
-/// in the span current on the calling thread: for a task, the [`task_span`]
-/// the executor and the agent enter around the call.
+/// in the span of its [`LogContext`]: for a task, the [`task_span`] the
+/// executor and the agent enter around the call. A line with context 0 (a
+/// sync call) lands in the span current on the calling thread.
 pub struct EngineLog;
 
 impl cloacina_workflow_plugin::CloacinaLog for EngineLog {
@@ -185,6 +186,7 @@ impl cloacina_workflow_plugin::CloacinaLog for EngineLog {
 
     fn write_line(
         &self,
+        context: u64,
         level: u32,
         target: String,
         message: String,
@@ -200,16 +202,177 @@ impl cloacina_workflow_plugin::CloacinaLog for EngineLog {
             5 => log::Level::Trace,
             _ => return,
         };
-        let _ = tracing_log::format_trace(
-            &log::Record::builder()
-                .level(level)
-                .target(&target)
-                .args(format_args!("{message}"))
-                .module_path(module_path.as_deref())
-                .file(file.as_deref())
-                .line(line)
-                .build(),
+        let write = || {
+            let _ = tracing_log::format_trace(
+                &log::Record::builder()
+                    .level(level)
+                    .target(&target)
+                    .args(format_args!("{message}"))
+                    .module_path(module_path.as_deref())
+                    .file(file.as_deref())
+                    .line(line)
+                    .build(),
+            );
+        };
+        match log_contexts::span_of(context) {
+            // The line comes from a thread of the library: write it with the
+            // span's own subscriber, inside the span.
+            Some(span) => {
+                let entered = span.with_subscriber(|(_, dispatch)| {
+                    tracing::dispatcher::with_default(dispatch, || span.in_scope(write))
+                });
+                if entered.is_none() {
+                    write();
+                }
+            }
+            None => write(),
+        }
+    }
+
+    fn context_ended(&self, context: u64) {
+        log_contexts::ended(context);
+    }
+}
+
+/// The log context of one call into a packaged library (CLOACINA-T-1310).
+///
+/// A packaged task, or a native provider member, runs on the library's own
+/// async runtime, on a thread where the caller's span is not current. The
+/// caller makes a context from its current span and sends [`id`](Self::id)
+/// with the call; the library sends the id with each log line, and
+/// [`EngineLog`] writes the line in the span. The library tells the host
+/// when the code under the context has stopped (`context_ended`).
+///
+/// Drop the context when the call returns. A context dropped before the
+/// library said it stopped (the call was dropped: a time limit, a cancel)
+/// stays in the table until the library says so: its late lines keep the
+/// span, and [`wait_for_dropped_calls`] can tell whether the code stopped.
+#[derive(Debug)]
+pub struct LogContext {
+    id: u64,
+    done: bool,
+}
+
+impl LogContext {
+    /// A context for a call made in the span current now.
+    pub fn current() -> Self {
+        Self {
+            id: log_contexts::open(tracing::Span::current()),
+            done: false,
+        }
+    }
+
+    /// The id the library sends with its lines.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// The call returned: the library's code has stopped, whether or not the
+    /// library said so.
+    pub fn returned(mut self) {
+        self.done = true;
+    }
+}
+
+impl Drop for LogContext {
+    fn drop(&mut self) {
+        log_contexts::close(self.id, self.done);
+    }
+}
+
+/// Wait up to `wait` until every call whose future was dropped has stopped
+/// in its library (CLOACINA-T-1310). `true` when none is left: no code of a
+/// dropped call still runs in this process. `false` when one still runs
+/// after `wait`: it is stuck in code that does not await, and only the end
+/// of the process stops it (CLOACINA-A-0021).
+pub async fn wait_for_dropped_calls(wait: std::time::Duration) -> bool {
+    let until = tokio::time::Instant::now() + wait;
+    loop {
+        if log_contexts::dropped_running() == 0 {
+            return true;
+        }
+        if tokio::time::Instant::now() >= until {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// The table of open log contexts: id → the caller's span.
+mod log_contexts {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Mutex, OnceLock};
+
+    struct Entry {
+        span: tracing::Span,
+        /// The caller dropped the call before the library said it stopped.
+        dropped: bool,
+        /// The library said the code under the context stopped.
+        ended: bool,
+    }
+
+    fn table() -> &'static Mutex<HashMap<u64, Entry>> {
+        static TABLE: OnceLock<Mutex<HashMap<u64, Entry>>> = OnceLock::new();
+        TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    pub(super) fn open(span: tracing::Span) -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        table().lock().expect("log context table").insert(
+            id,
+            Entry {
+                span,
+                dropped: false,
+                ended: false,
+            },
         );
+        id
+    }
+
+    pub(super) fn span_of(id: u64) -> Option<tracing::Span> {
+        if id == 0 {
+            return None;
+        }
+        table()
+            .lock()
+            .expect("log context table")
+            .get(&id)
+            .map(|entry| entry.span.clone())
+    }
+
+    /// The library said the code under `id` stopped.
+    pub(super) fn ended(id: u64) {
+        let mut table = table().lock().expect("log context table");
+        match table.get_mut(&id) {
+            Some(entry) if entry.dropped => {
+                table.remove(&id);
+            }
+            Some(entry) => entry.ended = true,
+            None => {}
+        }
+    }
+
+    /// The caller is done with `id`: `returned` when its call returned.
+    pub(super) fn close(id: u64, returned: bool) {
+        let mut table = table().lock().expect("log context table");
+        match table.get_mut(&id) {
+            Some(entry) if returned || entry.ended => {
+                table.remove(&id);
+            }
+            Some(entry) => entry.dropped = true,
+            None => {}
+        }
+    }
+
+    pub(super) fn dropped_running() -> usize {
+        table()
+            .lock()
+            .expect("log context table")
+            .values()
+            .filter(|entry| entry.dropped)
+            .count()
     }
 }
 
@@ -357,6 +520,74 @@ mod tests {
         assert!(out.contains("inside the task"), "{out}");
     }
 
+    /// CLOACINA-T-1310: a line sent with a log context, from a thread where
+    /// no span is current and no subscriber is set, is written in the span
+    /// of the context, with the span's subscriber.
+    #[test]
+    fn a_line_with_a_log_context_lands_in_the_callers_span_from_another_thread() {
+        use cloacina_workflow_plugin::CloacinaLog;
+        let capture = LogCapture::default();
+        let context =
+            tracing::subscriber::with_default(capture.subscriber(tracing::Level::INFO), || {
+                let span = task_span("acme", "acme::pkg::etl::load", "exec-9", 3, None);
+                let _entered = span.enter();
+                LogContext::current()
+            });
+        let id = context.id();
+        std::thread::spawn(move || {
+            EngineLog.write_line(
+                id,
+                3,
+                "pkg::load".into(),
+                "from a library thread".into(),
+                None,
+                None,
+                None,
+            );
+        })
+        .join()
+        .unwrap();
+        context.returned();
+        let out = capture.text();
+        assert!(out.contains("pkg::load: from a library thread"), "{out}");
+        assert!(
+            out.contains("task{tenant=acme workflow=etl execution_id=exec-9"),
+            "the caller's span: {out}"
+        );
+    }
+
+    /// CLOACINA-T-1310: a dropped call is counted until the library says its
+    /// code stopped; a call that returned, or that the library ended first,
+    /// is not.
+    #[tokio::test]
+    async fn a_dropped_call_counts_until_the_library_says_it_stopped() {
+        use cloacina_workflow_plugin::CloacinaLog;
+        // Other tests of this binary may hold contexts: count from here.
+        let base = log_contexts::dropped_running();
+
+        let returned = LogContext::current();
+        returned.returned();
+        assert_eq!(log_contexts::dropped_running(), base);
+
+        let ended_first = LogContext::current();
+        EngineLog.context_ended(ended_first.id());
+        drop(ended_first);
+        assert_eq!(log_contexts::dropped_running(), base);
+
+        let dropped = LogContext::current();
+        let id = dropped.id();
+        drop(dropped);
+        assert_eq!(log_contexts::dropped_running(), base + 1);
+        if base == 0 {
+            assert!(!wait_for_dropped_calls(std::time::Duration::from_millis(30)).await);
+        }
+        EngineLog.context_ended(id);
+        assert_eq!(log_contexts::dropped_running(), base);
+        if base == 0 {
+            assert!(wait_for_dropped_calls(std::time::Duration::from_millis(30)).await);
+        }
+    }
+
     #[test]
     fn a_line_from_a_package_keeps_its_level_and_target_and_the_ids() {
         use cloacina_workflow_plugin::CloacinaLog;
@@ -364,6 +595,7 @@ mod tests {
             let span = task_span("acme", "acme::pkg::etl::load", "exec-3", 1, None);
             let _entered = span.enter();
             EngineLog.write_line(
+                0,
                 2,
                 "pkg::load".into(),
                 "from the package".into(),
@@ -372,6 +604,7 @@ mod tests {
                 None,
             );
             EngineLog.write_line(
+                0,
                 4,
                 "pkg::load".into(),
                 "debug from the package".into(),
@@ -380,6 +613,7 @@ mod tests {
                 None,
             );
             EngineLog.write_line(
+                0,
                 9,
                 "pkg::load".into(),
                 "no such level".into(),

@@ -476,7 +476,21 @@ fn kind_shell_variant(
         #contract::#object_ident::#method_ident(__m.as_ref(), invocation_json)
     };
     // The trait method and its body, by the shape of the method.
-    let (signature, call) = if async_method {
+    let (signature, call) = if async_method && !log_install.is_empty() {
+        // CLOACINA-T-1310: the native member runs on the provider's own
+        // runtime; its log lines carry the host's log context of the call, so
+        // the host writes them in the caller's span.
+        (
+            quote! { async fn #method_ident(&self, invocation_json: String) -> String },
+            quote! {
+                #contract::host_log::in_context(
+                    #contract::host_log::context_of(&invocation_json),
+                    #member_call,
+                )
+                .await
+            },
+        )
+    } else if async_method {
         (
             quote! { async fn #method_ident(&self, invocation_json: String) -> String },
             quote! { #member_call.await },

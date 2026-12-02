@@ -475,6 +475,12 @@ pub trait ReactorObject: Send + Sync {
 pub struct TaskInvocation {
     /// JSON-serialized `Context<serde_json::Value>` data map.
     pub context_json: String,
+    /// The host's log context of the call (CLOACINA-T-1310): a native
+    /// member's log lines go to the host with it, so the host writes them in
+    /// the caller's span. Missing (an old host) decodes as `None`; an old
+    /// provider ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_context: Option<u64>,
 }
 
 /// What crosses OUT of a task constructor's `execute` (mirrors cloacina's
@@ -525,6 +531,10 @@ pub struct TriggerInvocation {
     /// `None`, so the JSON of an old host still decodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<serde_json::Value>,
+    /// The host's log context of the call (CLOACINA-T-1310), as for
+    /// [`TaskInvocation::log_context`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_context: Option<u64>,
 }
 
 /// What crosses OUT of a trigger constructor's `poll`. The host bridge maps this to
@@ -758,6 +768,7 @@ mod tests {
     fn task_wire_round_trips() {
         let inv = TaskInvocation {
             context_json: r#"{"name":"world"}"#.into(),
+            log_context: None,
         };
         let s = serde_json::to_string(&inv).unwrap();
         let back: TaskInvocation = serde_json::from_str(&s).unwrap();
@@ -802,6 +813,7 @@ mod tests {
         let inv = TriggerInvocation {
             context_json: None,
             cursor: Some(serde_json::json!({"last_id": 7})),
+            log_context: None,
         };
         let s = serde_json::to_string(&inv).unwrap();
         assert_eq!(s, r#"{"cursor":{"last_id":7}}"#);

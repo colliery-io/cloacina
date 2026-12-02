@@ -204,6 +204,7 @@ fn test_task_execution_fidelity() {
         // CLOACI-T-0897: no deferral in this fixture, so an empty id is fine —
         // the packaged TaskHandle only needs one when defer_until is called.
         task_execution_id: String::new(),
+        log_context: 0,
     };
 
     // Method index 1 = execute_task (fidius 0.0.5 tuple encoding: single-arg = (T,))
@@ -250,6 +251,7 @@ fn test_unknown_task_returns_error() {
         // CLOACI-T-0897: no deferral in this fixture, so an empty id is fine —
         // the packaged TaskHandle only needs one when defer_until is called.
         task_execution_id: String::new(),
+        log_context: 0,
     };
 
     // fidius 0.0.5 tuple encoding: single-arg = (T,)

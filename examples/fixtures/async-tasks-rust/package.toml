@@ -1,0 +1,12 @@
+[package]
+name = "async-tasks-rust"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "async_tasks_workflow"
+language = "rust"
+description = "Async task fixture: packaged tasks that wait, defer, block and stop at a time limit"
+author = "Cloacina Test Fixtures"

@@ -138,6 +138,7 @@ fn run<F: std::future::Future>(fut: F) -> F::Output {
 fn task_invocation(name: &str) -> String {
     serde_json::to_string(&TaskInvocation {
         context_json: serde_json::json!({ "name": name }).to_string(),
+        log_context: None,
     })
     .unwrap()
 }
@@ -150,6 +151,7 @@ fn poll(member: &dyn TriggerObject, cursor: Option<serde_json::Value>) -> PollOu
     let inv = serde_json::to_string(&TriggerInvocation {
         context_json: None,
         cursor,
+        log_context: None,
     })
     .unwrap();
     serde_json::from_str(&run(member.poll(inv))).unwrap()
