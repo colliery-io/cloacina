@@ -36,7 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Provider contract: task and trigger members are async**
   (CLOACINA-T-1304). `TaskObject::execute` and `TriggerObject::poll` return
-  a `MemberFuture`. The task and trigger interface versions go from 1 to 2.
+  a `MemberFuture`. The task and trigger interface versions go from 1 to 2
+  (`TASK_CONSTRUCTOR_INTERFACE_VERSION`, `TRIGGER_CONSTRUCTOR_INTERFACE_VERSION`).
   The host still loads a provider of version 1. `#[constructor]` accepts a
   body written as `fn` or as `async fn`. In a native provider:
   - the member future must be `Send`, so a body that holds an `Rc` across an
