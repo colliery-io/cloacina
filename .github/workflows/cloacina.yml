@@ -392,10 +392,11 @@ jobs:
           workspaces: "cloacina -> target"
           shared-key: "cloacina-ubuntu-latest"
 
+      # psql: the check of the roles the tests leave (CLOACINA-T-1300).
       - name: Install PostgreSQL dev libraries
         uses: ./.github/actions/apt-install
         with:
-          packages: libpq-dev
+          packages: libpq-dev postgresql-client
 
       - name: Start PostgreSQL services
         uses: hoverkraft-tech/compose-action@v2.0.1
@@ -403,8 +404,16 @@ jobs:
           compose-file: ".angreal/docker-compose.yaml"
           services: postgres
 
+      - name: Roles before the tests
+        run: scripts/check_test_roles.sh save "$RUNNER_TEMP/roles-before.txt"
+
       - name: cargo test -p cloacina-server --features sqlite --lib
         run: cargo test -p cloacina-server --features sqlite --lib -- --test-threads=1
+
+      # CLOACINA-T-1300: each server test drops the tenants and roles it
+      # made. A role the run left fails the job and is named.
+      - name: No role left by the tests
+        run: scripts/check_test_roles.sh compare "$RUNNER_TEMP/roles-before.txt"
 
   # Macro tests - only need to run once per backend (ubuntu only)
   macro-tests:
