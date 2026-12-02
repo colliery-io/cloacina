@@ -13,6 +13,8 @@ import json
 import os
 import socket
 import struct
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -453,6 +455,85 @@ class SocketTest(unittest.TestCase):
         thread.join(5)
         listener.close()
         self.assertEqual((status, code, sock), (403, "recipient_access_denied", None))
+
+
+def runtime_packages(dockerfile):
+    """The Debian packages that the last stage of a Dockerfile installs."""
+    with open(dockerfile, encoding="utf-8") as handle:
+        lines = handle.read().splitlines()
+    stage = []
+    for line in lines:
+        if line.strip().upper().startswith("FROM "):
+            stage = []
+        stage.append(line)
+    text = " ".join(line.rstrip("\\").strip() for line in stage)
+    packages = set()
+    for command in text.split("&&"):
+        words = command.split()
+        if "apt-get" in words and "install" in words:
+            packages.update(w for w in words[words.index("install") + 1:] if not w.startswith("-"))
+    return packages
+
+
+class ReachPodTest(unittest.TestCase):
+    """The suite's pods on the agent image run a command the image has
+    (CLOACINA-T-1301). Debian's package `python3.11` gives the command of the
+    same name; `python3` would need the package `python3-minimal`."""
+
+    def setUp(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        bdd = os.path.dirname(os.path.dirname(here))
+        root = os.path.dirname(os.path.dirname(os.path.dirname(bdd)))
+        self.packages = runtime_packages(os.path.join(root, "docker", "Dockerfile.agent"))
+        if os.path.dirname(bdd) not in sys.path:
+            sys.path.insert(0, os.path.dirname(bdd))
+
+    def test_the_agent_image_installs_the_interpreter_the_suite_names(self):
+        self.assertIn("libpq5", self.packages)
+        self.assertIn(workload.AGENT_PYTHON, self.packages)
+
+    def test_the_reach_pod_runs_the_agent_images_interpreter(self):
+        from bdd import tenants_steps
+
+        args = tenants_steps.reach_args("bdd-tenants-reach-x", "registry:5000/cloacina-agent:t",
+                                        "ns", {"a": "b"}, [["x", "127.0.0.1", 1]])
+        command = args[args.index("--") + 1]
+        self.assertEqual(command, workload.AGENT_PYTHON)
+        self.assertIn(command, self.packages)
+        self.assertIn("--labels=a=b", args)
+
+    def test_the_alert_receiver_runs_the_agent_images_interpreter(self):
+        from suite import alerts
+
+        items = alerts.manifests("ns", "registry:5000/cloacina-agent:t", "pass")
+        commands = [c["command"][0] for item in items if item.get("kind") == "Deployment"
+                    for c in item["spec"]["template"]["spec"]["containers"]]
+        self.assertEqual(commands, [workload.AGENT_PYTHON])
+        self.assertIn(commands[0], self.packages)
+
+    def test_the_reach_script_reports_an_open_and_a_closed_port(self):
+        from bdd import tenants_steps
+
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        closed = socket.socket()
+        closed.bind(("127.0.0.1", 0))
+        open_port, closed_port = listener.getsockname()[1], closed.getsockname()[1]
+        closed.close()
+        args = tenants_steps.reach_args("x", "image", "ns", {},
+                                        [["open", "127.0.0.1", open_port],
+                                         ["closed", "127.0.0.1", closed_port]])
+        program = args[args.index("--") + 2:]
+        proc = subprocess.run([sys.executable, *program], capture_output=True, text=True,
+                              timeout=30, check=False)
+        listener.close()
+        lines = [line for line in proc.stdout.splitlines()
+                 if line.startswith(tenants_steps.NET_MARK)]
+        self.assertEqual(len(lines), 1, proc.stderr)
+        seen = json.loads(lines[0][len(tenants_steps.NET_MARK):])
+        self.assertEqual(seen["open"], "connected")
+        self.assertEqual(seen["closed"], "ConnectionRefusedError")
 
 
 if __name__ == "__main__":
