@@ -51,6 +51,8 @@ The first call makes the cluster `cloacina-k8s-bdd-standing`. Later calls attach
 
 On a deployment that is up, the pods of the server, the agents and the compilers roll to the new images. Then the task checks that each of these pods runs the digest that it pushed. It fails if a pod does not within 15 minutes. A run with no change of image restarts nothing. `--skip-build` pushes the images that are there under the tag `bdd-standing`; `--tag` sets the tag.
 
+Before the image builds, the task prints the size of the build context and stops when the free disk is under 30 GiB (`--disk-floor-gib`). `.dockerignore` leaves `bdd-standing-report/`, the chapter reports and `target/` out of the context.
+
 The task plans the roll of pods that ran other images. It takes the lock of the disturbance schedule, and no disturbance starts during the roll. It writes a window of the kind `roll` in the disturbance record. Each rule tolerates a `roll` window. The task writes the commit and the digests to `bdd-standing-report/deployed.json`.
 
 Each feature run of a chapter writes `bdd-<chapter>-report.txt` at the root of the repository. The file begins with the commit and the image digests that it tested. It shows each scenario with its outcome and the facts that it found.
@@ -71,7 +73,7 @@ The retention scenario of the Operations chapter gives "cannot judge" until team
 angreal test bdd standing --check
 ```
 
-This command forwards the deployment to localhost, and runs the checker until you stop it. The report is at `http://127.0.0.1:8377/`, and the JSON report is at `http://127.0.0.1:8377/report.json`. The report names the commit and the image digests of the last bring-up (`deployed.json`).
+This command forwards the deployment to localhost, and runs the checker until you stop it. The report is at `http://127.0.0.1:8377/`, and the JSON report is at `http://127.0.0.1:8377/report.json`. The report names the commit and the image digests of the last bring-up (`deployed.json`). The checker keeps the newest 200 snapshots in `bdd-standing-report/snapshots` and deletes older ones (`--keep-snapshots`). No rule reads an old snapshot.
 
 The checker is a separate program, and it runs against any deployment:
 

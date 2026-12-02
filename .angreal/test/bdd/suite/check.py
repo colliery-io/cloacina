@@ -49,7 +49,8 @@ writes a key or the database password to the report or to a snapshot.
 What it keeps in `--out`: the state of each rule in `state.json`, so a
 restart of the checker does not reset "held since"; the pods' output lines
 in `logs/`, for three hours, so the lines of a pod that a disturbance deleted
-stay in later passes; the snapshots of `--record` in `snapshots/`. It reads
+stay in later passes; the snapshots of `--record` in `snapshots/`, the newest
+`--keep-snapshots` of them (default 200; no rule reads an old one). It reads
 `deployed.json` there, which the bring-up writes (the commit and the image
 digests it deployed), and the report names them.
 
@@ -79,6 +80,11 @@ else:
 
 DEFAULT_OUT = "bdd-standing-report"
 DEFAULT_PORT = 8377
+# CLOACINA-T-1316: snapshots kept by `--record`. No rule reads an old
+# snapshot (time across passes is in state.json, the disturbance record and
+# logs/); they serve `--replay`. 200 passes of 60 s is 3 h 20 min, more than
+# the three hours of the log store and of most rules' queries.
+DEFAULT_KEEP_SNAPSHOTS = 200
 
 
 def parse_args(argv):
@@ -109,6 +115,9 @@ def parse_args(argv):
     parser.add_argument("--once", action="store_true", help="make one pass and stop")
     parser.add_argument("--record", action="store_true",
                         help="keep each snapshot in <out>/snapshots")
+    parser.add_argument("--keep-snapshots", type=int, default=DEFAULT_KEEP_SNAPSHOTS,
+                        help="with --record, keep the newest N snapshots and delete older ones "
+                             f"(default {DEFAULT_KEEP_SNAPSHOTS})")
     parser.add_argument("--replay", nargs="+", metavar="FILE",
                         help="judge these snapshot files, oldest first, with no server")
     parser.add_argument("--list", action="store_true",
@@ -222,6 +231,10 @@ def main(argv=None):
         print(list_rules(registry))
         return 0
 
+    if args.keep_snapshots < 1:
+        print("--keep-snapshots must be at least 1", file=sys.stderr)
+        return 2
+
     out = args.out
     ledger = engine.Ledger(os.path.join(out, "state.json"), max_gap_s=max(900, 5 * args.interval))
 
@@ -280,7 +293,9 @@ def main(argv=None):
             # deployed, so the report names what it judges.
             data["deployed"] = rollout.read_deployed(os.path.join(out, "deployed.json"))
             if args.record:
-                sources.write_snapshot(os.path.join(out, "snapshots"), data)
+                folder = os.path.join(out, "snapshots")
+                sources.write_snapshot(folder, data)
+                sources.prune_snapshots(folder, args.keep_snapshots)
             made = one_pass(registry, ledger, data, out, args.interval)
             print(summary_line(made), flush=True)
             if args.once:

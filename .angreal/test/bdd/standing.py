@@ -48,7 +48,8 @@ from ..e2e import k8s_fleet as k8s
 from . import chapters, gherkin
 from . import publish as publish_chapter
 from .standing_world import StandingWorld
-from .suite import alerts, disturb, rollout, workload
+from .suite import alerts, disk, disturb, rollout, workload
+from .suite.check import DEFAULT_KEEP_SNAPSHOTS
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
@@ -230,7 +231,19 @@ def _down():
     return 0
 
 
-def _check(interval, port):
+def _disk_gate(floor_gib, what):
+    """Stop before `what` when the free disk is under the floor
+    (CLOACINA-T-1316)."""
+    problem = disk.floor_problem(PROJECT_ROOT, floor_gib)
+    if problem:
+        print(f"stopped before {what}: {problem}", file=sys.stderr)
+        sys.stderr.flush()
+        sys.exit(1)
+    print(f"free disk: {disk.free_bytes(PROJECT_ROOT) / disk.GIB:.1f} GiB "
+          f"(floor {floor_gib} GiB)")
+
+
+def _check(interval, port, keep_snapshots):
     """Forward the server and the database, and run the checker until stopped."""
     kubeconfig = _hostdir() / "kubeconfig.host.yaml"
     settings = _settings_path()
@@ -254,6 +267,7 @@ def _check(interval, port):
 
         return check.main(["--config", str(settings), "--out", str(REPORT_DIR),
                            "--interval", str(interval), "--port", str(port), "--record",
+                           "--keep-snapshots", str(keep_snapshots),
                            "--kubeconfig", str(kubeconfig), "--namespace", NS,
                            "--alerts-url", f"http://127.0.0.1:{ALERTS_LOCAL_PORT}{alerts.PATH}",
                            "--metrics-url", f"http://127.0.0.1:{METRICS_LOCAL_PORT}/metrics"])
@@ -356,9 +370,17 @@ def _disturb():
                   help="With --check: seconds between passes of the checker")
 @angreal.argument(name="port", long="port", default_value="8377",
                   help="With --check: the port on 127.0.0.1 that serves the report")
+@angreal.argument(name="keep_snapshots", long="keep-snapshots",
+                  default_value=str(DEFAULT_KEEP_SNAPSHOTS),
+                  help=f"With --check: keep the newest N snapshots (default {DEFAULT_KEEP_SNAPSHOTS})")
+@angreal.argument(name="disk_floor_gib", long="disk-floor-gib",
+                  default_value=str(disk.DEFAULT_FLOOR_GIB),
+                  help="Build no image when free disk is under this many GiB "
+                       f"(default {disk.DEFAULT_FLOOR_GIB})")
 def standing(dry_run=False, self_test=False, check=False, disturb_run=False, disturb_stop=False,
              server_replicas="2", down=False, chapter="standing", only="", skip_build=False,
-             tag="", chart_actuator=False, interval="60", port="8377"):
+             tag="", chart_actuator=False, interval="60", port="8377",
+             keep_snapshots=str(DEFAULT_KEEP_SNAPSHOTS), disk_floor_gib=str(disk.DEFAULT_FLOOR_GIB)):
     if disturb_stop:
         sys.exit(_disturb_stop())
     if disturb_run:
@@ -376,7 +398,7 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
     if down:
         sys.exit(_down())
     if check:
-        code = _check(int(interval), int(port))
+        code = _check(int(interval), int(port), int(keep_snapshots))
         sys.stdout.flush()
         sys.exit(code)
 
@@ -388,6 +410,7 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
             print(f"  {problem}", file=sys.stderr)
         sys.exit(1)
     only_set = {int(n) for n in only.split(",") if n.strip()} if only else None
+    floor_gib = int(disk_floor_gib)
 
     k8s._check_tool("docker", "install Docker Desktop or colima")
     k8s._check_tool("kubectl", "sudo port install kubectl")
@@ -426,8 +449,14 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
         k8s.bring_up_cluster(PROJECT, hostdir, compose_env, kubeconfig, reuse=True)
 
         print("\n--- build/push server + agent images ---\n")
+        if not skip_build:
+            # CLOACINA-T-1316: the three builds use the repository as context.
+            print(disk.describe_context(PROJECT_ROOT))
+            _disk_gate(floor_gib, "the server and agent images")
         k8s._prepare_images(tag, skip_build, fresh_agent=True)
         print("\n--- build/push the compiler image ---\n")
+        if not skip_build:
+            _disk_gate(floor_gib, "the compiler image")
         world.prepare_compiler_image(skip_build, fresh=True)
 
         print("\n--- the digests of the pushed images ---\n")
