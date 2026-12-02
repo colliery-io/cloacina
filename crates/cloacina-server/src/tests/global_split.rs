@@ -415,6 +415,81 @@ async fn a_column_in_public_outbox_only_stops_the_start() {
     passed.expect("the start passes once both outboxes have the column");
 }
 
+/// CLOACINA-T-1295: two servers that start together on an empty database
+/// both start, and the move runs once. Each "server" has an admin pool of
+/// one connection. First both run the start's migrations and the move at
+/// once on the empty database. Then, in each round, both run the move at
+/// once on sessions that have read the catalog before (as a server's has
+/// after its migrations), and `cloacina_global` is dropped for the next
+/// round.
+#[tokio::test]
+#[serial]
+async fn two_servers_starting_together_both_move_the_global_tables() {
+    const ROUNDS: usize = 20;
+    let scratch = Scratch::new();
+    let pool = || {
+        cloacina::Database::new(&scratch.url, "cloacina", 1)
+            .with_search_path_head(GLOBAL_SCHEMA)
+            .expect("admin pool")
+    };
+    let one = pool();
+    let two = pool();
+    let start = |db: &cloacina::Database| {
+        let db = db.clone();
+        async move {
+            crate::startup_migrations::migrate_at_start(
+                &db,
+                crate::startup_migrations::TenantSchemas::Named(&[]),
+            )
+            .await?;
+            crate::startup_migrations::split_global_at_start(&db).await
+        }
+    };
+    let (first, second) = tokio::join!(start(&one), start(&two));
+    let moved: Vec<usize> = [first, second]
+        .into_iter()
+        .map(
+            |result| match result.expect("a start on the empty database") {
+                GlobalSplit::Moved { tables, .. } => tables.len(),
+                other => panic!("{other:?}"),
+            },
+        )
+        .collect();
+    let mut moved_sorted = moved.clone();
+    moved_sorted.sort();
+    assert_eq!(
+        moved_sorted,
+        vec![0, SERVER_GLOBAL_TABLES.len()],
+        "one start moves the tables, the other finds them moved: {moved:?}"
+    );
+
+    let mut failures = Vec::new();
+    for round in 0..ROUNDS {
+        let (first, second) = tokio::join!(
+            crate::startup_migrations::split_global_at_start(&one),
+            crate::startup_migrations::split_global_at_start(&two)
+        );
+        for result in [first, second] {
+            if let Err(e) = result {
+                failures.push(format!("round {round}: {e}"));
+            }
+        }
+        scratch
+            .connect()
+            .batch_execute(&format!("DROP SCHEMA {GLOBAL_SCHEMA} CASCADE"))
+            .expect("drop the global schema for the next round");
+    }
+    one.close();
+    two.close();
+
+    eprintln!(
+        "two concurrent starts: {} failed of {} ({ROUNDS} rounds)",
+        failures.len(),
+        2 * ROUNDS
+    );
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
 /// The reserved name: tenant create refuses it, and the start refuses a
 /// tenant schema of that name. A mark one minor ahead changes nothing; one
 /// more than a minor ahead stops the start.
