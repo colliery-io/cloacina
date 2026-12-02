@@ -2,8 +2,11 @@
 
 `independent_publish.feature` is one behaviour spec: a team authors, compiles
 and links its jobs to a shared orchestrator on its own, safely, with no central
-repository of jobs. The eight scenarios are the promise broken into parts; the
-spec's job is to find the rough spots, not to pass on day one.
+repository of jobs. The six scenarios are the promise broken into parts; the
+spec's job is to find the rough spots, not to pass on day one. A key of one
+team in another team's tenant, and a task of one team against another team's
+packages and secrets, are in the Tenants chapter
+(`features/tenants/tenants.feature`, CLOACINA-T-1194).
 
 ## How to run it
 
@@ -76,7 +79,7 @@ check and remove the tags.
 
 State after the first run on k3s (2026-11-26):
 
-- scenarios 1, 3, 4, 5, 6 pass. Scenarios 3, 4 and 5 were gaps until
+- scenarios 1, 3, 4, 5 pass. Scenarios 3, 4 and 5 were gaps until
   CLOACINA-T-1018 merged. Scenario 4 uses two versions with the same task
   graph: it shows that the running execution's second task ran the code of
   the version it started with. It does not try a version that changes the
@@ -86,16 +89,9 @@ State after the first run on k3s (2026-11-26):
   a runner from server start. On the standing deployment (2026-11-29) the
   schedule fired within 90 s of the publish with no other call, and the tags
   are removed.
-- scenario 7 (`@CLOACINA-T-1025`): signing. No route stores a signature or a
+- scenario 6 (`@CLOACINA-T-1025`): signing. No route stores a signature or a
   per-team trusted key today, and `package pack --sign` fails hard, so the
   scenario's own `Given` reports the gap.
-- scenario 8 (`@CLOACINA-T-1022`): every wall the probe task tried held, but
-  the server process imports a team's Python package, so team code runs where
-  the orchestrator keeps its credentials. The probe fixture reports what it
-  could reach; it writes names, counts and status codes only. The agent's key
-  has the role `agent`: the scenario fails when that key opens a route outside
-  the agent set (its own tenant's packages, secrets or keys, the tenant list,
-  the agent roster, the compiler status).
 
 ## Reading the result
 
