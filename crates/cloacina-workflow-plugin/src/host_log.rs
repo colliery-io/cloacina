@@ -39,6 +39,10 @@
 //! binds nothing and the package logs as before. Neither `CloacinaPlugin`
 //! nor `CloacinaHost` changes version.
 
+// The code `host_interface` generates for `write_line` takes its 7
+// arguments and the table: one over clippy's limit.
+#![allow(clippy::too_many_arguments)]
+
 use std::cell::Cell;
 use std::fmt::Write as _;
 use std::sync::Once;
@@ -61,7 +65,6 @@ pub trait CloacinaLog: Send + Sync {
     /// writes it in the span of `context` (CLOACINA-T-1310), or, for context
     /// 0, in the span it has current on the calling thread. The host's filter
     /// decides whether the line is written.
-    #[allow(clippy::too_many_arguments)]
     fn write_line(
         &self,
         context: u64,

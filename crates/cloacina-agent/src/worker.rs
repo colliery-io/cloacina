@@ -4062,6 +4062,141 @@ pub(crate) mod tests {
         })
     }
 
+    /// Build the fixture `examples/fixtures/async-tasks-rust` once per test
+    /// process and give the path of its library (CLOACINA-T-1310).
+    fn async_tasks_library() -> &'static std::path::Path {
+        static LIBRARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        LIBRARY.get_or_init(|| {
+            let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/fixtures/async-tasks-rust");
+            let target = std::env::var_os("CARGO_TARGET_DIR")
+                .map(|d| PathBuf::from(d).join("fixture-async-tasks-rust"))
+                .unwrap_or_else(|| dir.join("target"));
+            let status = std::process::Command::new(env!("CARGO"))
+                .arg("build")
+                .current_dir(&dir)
+                .env("CARGO_TARGET_DIR", &target)
+                .status()
+                .expect("start cargo build of the async-tasks-rust fixture");
+            assert!(status.success(), "the async-tasks-rust fixture builds");
+            let ext = if cfg!(target_os = "macos") {
+                "dylib"
+            } else {
+                "so"
+            };
+            let path = target
+                .join("debug")
+                .join(format!("libasync_tasks_rust.{ext}"));
+            assert!(path.exists(), "built library at {}", path.display());
+            path
+        })
+    }
+
+    /// A job that runs the task `local` of the async-tasks-rust fixture,
+    /// with `context`, under a time limit of `timeout_seconds`.
+    fn async_task_job(
+        settings: &WorkerSettings,
+        name: &str,
+        local: &str,
+        context: serde_json::Value,
+        timeout_seconds: u32,
+    ) -> WorkerJob {
+        let library = settings.work_root.join(
+            async_tasks_library()
+                .file_name()
+                .expect("the library has a file name"),
+        );
+        if !library.exists() {
+            std::fs::create_dir_all(&settings.work_root).unwrap();
+            std::fs::copy(async_tasks_library(), &library).unwrap();
+        }
+        let digest = format!("async-tasks-{}", std::process::id());
+        let mut job = job(name, TestAction::Report { secret: None });
+        job.test_action = None;
+        job.packet.task_name = format!("public::async-tasks-rust::async_tasks_workflow::{local}");
+        job.packet.context = context;
+        job.packet.timeout_seconds = timeout_seconds;
+        job.packet.artifact.digest = digest.clone();
+        job.package.digest = digest;
+        job.package.library = Some(library);
+        job
+    }
+
+    /// CLOACINA-T-1310: a packaged task past its time limit fails with the
+    /// time-limit error, and its worker, which dropped the call and saw the
+    /// task stop, takes the next job of the package.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_packaged_task_past_its_time_limit_fails_and_its_worker_stays_warm() {
+        let settings = warm_settings("warm-async-limit", warm_config());
+        let slow = async_task_job(
+            &settings,
+            "nap-slow",
+            "nap",
+            serde_json::json!({ "ms": 60_000 }),
+            1,
+        );
+        let (class, message) = failure(run_here_or_in_worker(slow, &settings).await);
+        assert_eq!(class, FailureClassification::Timeout);
+        assert_eq!(message, "task exceeded timeout of 1s");
+
+        let quick = async_task_job(
+            &settings,
+            "nap-quick",
+            "nap",
+            serde_json::json!({ "ms": 10 }),
+            60,
+        );
+        let out = success(run_here_or_in_worker(quick, &settings).await);
+        assert_eq!(out["napped"], serde_json::json!(10));
+        let counts = counts(&settings);
+        assert_eq!(
+            (counts.cold_starts, counts.warm_starts),
+            (1, 1),
+            "the second job ran in the warm worker: {counts:?}"
+        );
+    }
+
+    /// CLOACINA-T-1310: a packaged task stuck in code that does not await
+    /// cannot be stopped by the dropped call: it fails at its time limit, and
+    /// its worker is not used again (CLOACINA-A-0021).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_packaged_task_stuck_without_an_await_ends_its_worker() {
+        let settings = warm_settings("warm-async-stuck", warm_config());
+        let stuck = async_task_job(
+            &settings,
+            "block-long",
+            "block",
+            serde_json::json!({ "ms": 60_000 }),
+            1,
+        );
+        let started = std::time::Instant::now();
+        let (class, message) = failure(run_here_or_in_worker(stuck, &settings).await);
+        assert_eq!(class, FailureClassification::Timeout);
+        assert_eq!(message, "task exceeded timeout of 1s");
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "stopped, not run out: {:?}",
+            started.elapsed()
+        );
+
+        let quick = async_task_job(
+            &settings,
+            "nap-after",
+            "nap",
+            serde_json::json!({ "ms": 10 }),
+            60,
+        );
+        success(run_here_or_in_worker(quick, &settings).await);
+        let counts = counts(&settings);
+        assert_eq!(
+            (counts.cold_starts, counts.warm_starts),
+            (2, 0),
+            "the next job started a new worker: {counts:?}"
+        );
+    }
+
     /// CLOACINA-T-1158: a Rust poll trigger's `tracing` line reaches the
     /// host log when the poll runs in a worker process, inside the span
     /// `poll` with the poll's ids. The worker writes its stdout and stderr to

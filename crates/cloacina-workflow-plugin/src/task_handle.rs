@@ -44,8 +44,9 @@ thread_local! {
     /// The task-execution id for the invocation running on this thread.
     ///
     /// A thread-local rather than a parameter because the handle is
-    /// constructed by macro-generated code that has no other way to see it, and
-    /// each `execute_task` invocation is serviced on one thread.
+    /// constructed by macro-generated code that has no other way to see it.
+    /// The task can move between threads at each await, so the shell sets it
+    /// for each poll ([`with_task_execution_id`]).
     static CURRENT_TASK_EXECUTION_ID: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
