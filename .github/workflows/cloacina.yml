@@ -3,6 +3,12 @@ name: Cloacina Tests
 
 on:
   workflow_call:
+    inputs:
+      # macOS runs only for a release (the release calls the nightly with
+      # release: true). PRs and the scheduled nightly run Linux only.
+      include_macos:
+        type: boolean
+        default: false
 
 concurrency:
   group: cloacina-tests-${{ github.ref }}
@@ -100,7 +106,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(inputs.include_macos && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
 
     steps:
