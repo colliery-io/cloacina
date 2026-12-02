@@ -803,6 +803,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Two servers that start together on an empty database both start**
+  (CLOACINA-T-1295). One of them exited with `CREATE SCHEMA IF NOT EXISTS
+  cloacina_global: duplicate key value violates unique constraint
+  "pg_namespace_nspname_index"` and was restarted. The server that waited
+  for the migration lock inside its transaction still read the catalog as it
+  was before the wait. The move of the global tables now takes the lock
+  before its transaction starts, so each server runs it on the catalog the
+  one before left. The move and the migrations still run once.
 - **The server chart's selectors no longer match the chart's compiler pods**
   (CLOACINA-T-1285). The compiler pods carry the server's selector labels, so
   the PodDisruptionBudget could count a compiler pod as a server. The server
