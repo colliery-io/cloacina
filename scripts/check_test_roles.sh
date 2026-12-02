@@ -18,8 +18,12 @@ set -euo pipefail
 url="${CLOACINA_SERVER_TEST_DATABASE_URL:-postgres://cloacina:cloacina@localhost:15432/cloacina}"
 psql_bin="${PSQL:-psql}"
 
+# The roles of the `public` tenant belong to the server, not to one test: the
+# first server start on a fresh database makes them (CLOACINA-T-1063,
+# CLOACINA-T-1080) and they stay.
 list_roles() {
-    "$psql_bin" "$url" -Atc "SELECT rolname FROM pg_roles WHERE rolname NOT LIKE 'pg\_%'" |
+    "$psql_bin" "$url" -Atc "SELECT rolname FROM pg_roles WHERE rolname NOT LIKE 'pg\_%'
+        AND rolname NOT IN ('public\$build', 'public\$server')" |
         LC_ALL=C sort
 }
 
