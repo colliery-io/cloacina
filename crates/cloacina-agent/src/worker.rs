@@ -938,11 +938,13 @@ mod spawn {
                     if worker.key.is_none() || stopped {
                         retire(worker).await;
                     } else if !reusable {
-                        debug!(
+                        // Info: a task stuck past its time limit in code
+                        // that does not await ends here (CLOACINA-T-1310).
+                        info!(
                             pid = worker.pid,
                             job = %info.name,
-                            "the job changed the environment or left a process running; \
-                             the worker is not used again"
+                            "the job changed the environment, left a process running, or \
+                             did not stop at its time limit; the worker is not used again"
                         );
                         pool.count_retired("dirty");
                         retire(worker).await;

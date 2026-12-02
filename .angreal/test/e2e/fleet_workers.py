@@ -12,7 +12,10 @@ What it shows:
    process.
 2. `greedy` fails alone, with the over-limit error. `steady`, on the same
    agent at the same time, completes.
-3. `slow` is killed at its time limit: it never writes its end line.
+3. `slow` fails at its time limit and never writes its end line. It blocks
+   without an await, so the dropped call cannot stop it: its worker reports
+   the timeout and the agent ends that worker (CLOACINA-T-1310). If the
+   agent's own deadline comes first, the agent kills the worker.
 4. The agent stays up through all of it.
 5. A cancel from the server stops an attempt the server gave up on. The
    agent is stopped (SIGSTOP) before a run, so the packet of `slow` waits in
@@ -49,6 +52,9 @@ HEARTBEAT_SECONDS = 60
 
 OVER_LIMIT = "exceeded its memory limit of 64Mi"
 PAST_TIME_LIMIT = "past its time limit"
+# The worker reported the timeout, but the task still runs: the agent ends
+# the worker (CLOACINA-T-1310).
+NOT_USED_AGAIN = "the worker is not used again"
 CANCEL_SENT = "cancel sent for the dispatch"
 CANCEL_TAKEN = "the server cancelled a dispatch"
 
@@ -68,6 +74,12 @@ def _marker(marker: Path) -> list[dict]:
 def _by_task(tasks: list[dict]) -> dict:
     """The tasks of an execution by their short name."""
     return {t["task_name"].split("::")[-1]: t for t in tasks}
+
+
+def _limit_ends(agent_log: str) -> int:
+    """Workers the agent ended for a task past its time limit: killed at its
+    own deadline, or ended after the worker reported the timeout."""
+    return agent_log.count(PAST_TIME_LIMIT) + agent_log.count(NOT_USED_AGAIN)
 
 
 def _wait_for(what: str, found, timeout_s: float) -> None:
@@ -150,15 +162,19 @@ def fleet_workers():
             raise AssertionError("'greedy' must start and must not reach its end")
         print(f"  ok: 'greedy' failed alone ({error}); 'steady' completed beside it")
 
-        # slow: killed at its time limit.
-        if tasks["slow"]["status"] != "Failed":
-            raise AssertionError(f"'slow' ended {tasks['slow']['status']!r}, expected Failed")
+        # slow: fails at its time limit; its worker is ended.
+        error = tasks["slow"].get("last_error") or ""
+        if tasks["slow"]["status"] != "Failed" or "timeout" not in error.lower():
+            raise AssertionError(
+                f"'slow' must fail with the time-limit error; got "
+                f"{tasks['slow']['status']!r}: {error!r}"
+            )
         if pid_of("slow") is None or pid_of("slow", "end") is not None:
             raise AssertionError("'slow' must start and must not reach its end")
-        limit_kills = stack.log_text(agent_log.name).count(PAST_TIME_LIMIT)
+        limit_kills = _limit_ends(stack.log_text(agent_log.name))
         if limit_kills != 1:
-            raise AssertionError(f"the agent must stop one worker at its time limit; saw {limit_kills}")
-        print("  ok: 'slow' was killed at its time limit")
+            raise AssertionError(f"the agent must end one worker at its time limit; saw {limit_kills}")
+        print(f"  ok: 'slow' failed at its time limit ({error}); its worker was ended")
 
         # quick: in the agent process. The others: one worker process each.
         if tasks["quick"]["status"] != "Completed":
@@ -207,11 +223,11 @@ def fleet_workers():
         time.sleep(8.0)
         if agent.poll() is not None:
             raise AssertionError(f"the agent exited: code={agent.returncode}")
-        limit_kills = stack.log_text(agent_log.name).count(PAST_TIME_LIMIT)
+        limit_kills = _limit_ends(stack.log_text(agent_log.name))
         if limit_kills != 1:
             raise AssertionError(
                 "the cancelled attempt ran to its own time limit: the agent logged "
-                f"{limit_kills} time-limit kills, expected the one of the first run"
+                f"{limit_kills} time-limit ends, expected the one of the first run"
             )
         slow_ends = [r for r in _marker(marker) if r["task"] == "slow" and r["event"] == "end"]
         if slow_ends:
