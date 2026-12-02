@@ -277,6 +277,7 @@ jobs:
           python3 scripts/check_sdk_coverage.py
           python3 scripts/check_sdk_versions.py
           python3 -I scripts/tests/test_check_sdk_versions.py
+          python3 -I scripts/tests/test_sdk_skew_known_breaks.py
 
       # CLOACINA-T-1087: a migration leaves the previous minor's server
       # working (no drop, rename, NOT NULL without default or unique index

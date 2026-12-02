@@ -483,7 +483,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when no package matched; it now answers `404 workflow_not_found`. A version
   the compiler is building is refused with `409 package_building`, and
   nothing is removed. A version in any other build state is removed with its
-  stored archives.
+  stored archives. A 0.12 client (Rust, Python or TypeScript) that deletes a
+  package or version that does not exist now gets an error (`NotFound` in
+  Rust, `CloacinaApiError` with status 404 in Python and TypeScript) where it
+  got the deleted envelope (CLOACINA-T-1296).
 - **Fleet: poll triggers run in worker processes** (CLOACINA-T-1143). An
   agent runs each poll of a poll trigger in a worker process, as a task: with
   the agent's memory share for a task with no request, and a kill of its

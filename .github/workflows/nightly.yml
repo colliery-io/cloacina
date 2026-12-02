@@ -559,6 +559,15 @@ jobs:
           done
           curl -fsS "$CLOACINA_SERVER_URL/health"
 
+      # CLOACINA-T-1296: a check that expects an answer the head changed on
+      # purpose (a "Changed (breaking)" line of the CHANGELOG) is rewritten
+      # to expect the new answer. Each one is named in the job's notices;
+      # every other check runs as released.
+      - name: Known breaks of the last release's client suites
+        env:
+          PREVIOUS_TAG: ${{ steps.tag.outputs.tag }}
+        run: python3 -I head/scripts/sdk_skew_known_breaks.py --previous-tag "$PREVIOUS_TAG" --previous-root previous
+
       - name: Rust client of the last release
         working-directory: previous
         run: cargo test -p cloacina-client
