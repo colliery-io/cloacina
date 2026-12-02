@@ -152,6 +152,11 @@ or `None`. With the parameter, the function returns
 value is the cursor for the next poll; `None` clears it. A function without the
 parameter keeps its cursor.
 
+The engine saves the cursor with a fire, in the transaction that creates the
+run, and on a skip. A failed poll or a failed fire keeps the old cursor. The
+limit is 64 KiB of JSON text; a larger cursor fails the poll. See
+[Keep a Trigger Cursor](../../how-to/workflows/keep-a-trigger-cursor/).
+
 A provider member can run a poll trigger. Put `#[trigger]` on a unit struct
 and name the member with `from` and `constructor`. `config`, `grants` and
 `runtime` have the grammar of `constructor!`. The trigger name is the struct
@@ -161,7 +166,9 @@ is a compile error. See
 
 `poll_timeout` (for example `"90s"`) is the time limit of one poll of the
 member. The default is 60 s. At the limit, the host stops the call and the
-poll fails. `poll_timeout` without a member is a compile error.
+poll fails. `poll_timeout` without a member is a compile error. A trigger
+function has the poll limit of the scheduler: `trigger_poll_timeout` (30 s)
+in an embedded runner, or `--fleet-poll-timeout-s` (30 s) on an agent.
 
 On a server, a poll runs on an agent of the tenant of the package. See
 [Poll triggers on agents](../../explanation/service/execution-agent-fleet/#poll-triggers-on-agents)

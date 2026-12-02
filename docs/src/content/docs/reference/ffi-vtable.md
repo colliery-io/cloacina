@@ -218,8 +218,11 @@ not use a host interface does not import it.
 
 - `CloacinaHost` (version 1): `release_slot`, `reclaim_slot` and
   `set_sub_status`, for `handle.defer_until(..)` in a packaged task.
-- `CloacinaLog` (in `host_log`, version 1): the host writes the log lines of
-  the package with its own subscriber.
+- `CloacinaLog` (in `host_log`, version 2): the host writes the log lines of
+  the package with its own subscriber. `write_line` takes the log context id
+  of the call first. `context_ended` tells the host that the code of a call
+  stopped. The host does not bind a library built for version 1, and drops the
+  log lines of that library.
 
 ## Version history
 
@@ -248,7 +251,10 @@ version (`plugin interface mismatch`); see the
 - Build again each package that you built from an earlier commit of
   version 8.
 - **8 → 9**: `execute_task` is an `async fn`, and `TaskExecutionRequest`
-  got `log_context` at its end.
+  got `log_context` at its end. Also at their end:
+  `TriggerPackageMetadata` got `poll_timeout`, and `TriggerInvokeRequest`
+  and `TriggerInvokeResult` got `cursor_json`, the trigger cursor as JSON
+  text.
 
 The compiler records the interface version on each Rust package that it
 builds. An agent reports its version when it registers. The server sends a

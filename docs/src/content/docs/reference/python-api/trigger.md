@@ -78,6 +78,22 @@ fails and fires nothing; the trigger polls again at the next interval.
 If the function has a parameter, it gets the cursor. This is the value that
 the last poll gave in `cursor=`, or `None` if the trigger has no cursor.
 
+```python
+@cloaca.trigger(on="load_new_rows", poll_interval="30s")
+def new_rows(cursor):
+    last_id = (cursor or {}).get("last_id", 0)
+    newest = newest_row_id()  # Your own code.
+    if newest <= last_id:
+        return cloaca.TriggerResult.skip()
+    ctx = cloaca.Context({"from_id": last_id + 1, "to_id": newest})
+    return cloaca.TriggerResult.fire(ctx, cursor={"last_id": newest})
+```
+
+The engine saves the cursor with a fire, in the transaction that creates the
+run, and on a skip. If the function raises an exception, or the fire fails,
+the old cursor stays. The limit is 64 KiB of JSON text; a larger cursor fails
+the poll. See [Keep a Trigger Cursor](../../../how-to/workflows/keep-a-trigger-cursor/).
+
 ## Deduplication
 
 If `allow_concurrent=False` (the default), the trigger scheduler prevents
@@ -107,7 +123,7 @@ In the daemon and in embedded use, the poll function runs in the process that
 loaded the package. On a server without `--single-trust`, it runs in a worker
 process of an agent of the tenant. Thus a poll trigger on a server needs a
 running agent, and the module-level state of the package lasts only as long
-as that worker. See
+as that worker. Keep the state that must last in the cursor (see [TriggerResult](#triggerresult)). See
 [Poll triggers on agents](../../../explanation/service/execution-agent-fleet/#poll-triggers-on-agents).
 
 To list, enable, disable and read the history of triggers, use the

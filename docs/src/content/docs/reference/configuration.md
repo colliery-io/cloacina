@@ -63,7 +63,7 @@ the getter of the same name. Make the struct only with
 |---|---|---|---|
 | `enable_trigger_scheduling` | `bool` | `true` | Turns triggers on or off. |
 | `trigger_base_poll_interval` | `Duration` | `1s` | The base interval of the trigger checks. A trigger can set its own interval. |
-| `trigger_poll_timeout` | `Duration` | `30s` | Time limit of one trigger poll. |
+| `trigger_poll_timeout` | `Duration` | `30s` | Time limit of one trigger poll. A provider member trigger uses its own `poll_timeout` (60 s by default). |
 
 ### Registry
 

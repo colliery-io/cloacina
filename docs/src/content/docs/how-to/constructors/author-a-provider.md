@@ -140,6 +140,52 @@ pub mod granted {
 To select the other member, set `constructor = "write_file"` and the grant `fs = ["rw:/data"]`. An upstream task gives its `contents` param. The two members come from the **same** provider package, and the loader gets the package one time. The `@<version>` suffix is a version pin (see
 [Consume a Constructor Provider](../consume-a-provider/)).
 
+## Trigger members: the cursor
+
+A trigger member has one `poll` method. It returns `Ok(true)` to fire and
+`Ok(false)` to skip. The values that the member sets with `self.set(..)` go
+into the context of the fire.
+
+A trigger member has a **cursor**: a JSON value that the next poll gets
+back. Use it to remember where the last poll stopped, for example the last
+ID that the member saw.
+
+- `self.cursor()` gives the cursor of the last poll, or `None`.
+- `self.set_cursor(value)` sets the cursor for the next poll. JSON `null`
+  clears it.
+- A poll that does not call `set_cursor` keeps its cursor.
+- A poll that returns an error keeps the old cursor.
+
+```rust
+#[constructor(kind = trigger, name = "new_rows", version = "0.1.0")]
+pub struct NewRows {
+    #[config]
+    table: String,
+}
+impl NewRows {
+    async fn poll(&self) -> Result<bool, ConstructorError> {
+        let last_id = self.cursor().and_then(|c| c["last_id"].as_i64()).unwrap_or(0);
+        let newest = newest_id(&self.table).await?;   // Your own code.
+        if newest <= last_id {
+            return Ok(false);                         // Skip. The cursor stays.
+        }
+        self.set("from_id", last_id + 1);
+        self.set("to_id", newest);
+        self.set_cursor(serde_json::json!({ "last_id": newest }));
+        Ok(true)                                      // Fire. The cursor is saved with the run.
+    }
+}
+```
+
+The engine stores the cursor, so it stays after a restart. For the rules
+(when the engine saves it, the 64 KiB limit), see
+[Keep a trigger cursor](../../workflows/keep-a-trigger-cursor/).
+
+A poll has a time limit of 60 s. The workflow sets another limit with
+`poll_timeout`, for example `#[trigger(from = .., constructor = ..,
+poll_timeout = "90s")]`. At the limit, the host stops the call and the poll
+fails.
+
 ## Members that wait: build for wasm32-wasip3
 
 A task or trigger member can be `fn` or `async fn`. By default, the compiler
@@ -229,6 +275,16 @@ fidius-macro = "0.6"
 rdkafka = "0.39"          # The C dependency goes in the provider.
 ```
 
+A task or trigger member of a native provider can be `fn` or `async fn`. The
+member runs on the async runtime of the provider, and the host holds no thread
+while it waits. Obey these rules:
+
+- The future of an `async fn` member must be `Send`. Do not hold an `Rc` or
+  another value that is not `Send` across an `.await`. If you do, the
+  provider does not build.
+- At the time limit, the host drops the call. The member stops at its next
+  `.await`. Code that does not await runs on.
+
 To package it yourself, add `--native`:
 
 ```bash
@@ -239,7 +295,7 @@ cloacinactl constructor package ./cloacina-provider-kafka --native --sign-key ke
 
 A native provider logs with the `tracing` macros or the `log` crate, and sets no subscriber or logger. The process that loads the provider writes each line in the span of the call. Thus a line of a task member carries the IDs of the task.
 
-A line from the `source` iterator of a stream accumulator has no IDs, because the iterator runs on its own thread. A provider built against a `cloacina-constructor-contract` with no `host_log` module writes no lines: build it again. The engine does not write the log lines of a wasm provider.
+A line from the `source` iterator of a stream accumulator has no IDs, because the iterator runs on its own thread. A provider built against a `cloacina-constructor-contract` with no `host_log` module writes no lines: build it again. A provider built for version 1 of the `CloacinaLog` host interface also writes no lines. Build it again with this release: the host binds version 2 only. The engine does not write the log lines of a wasm provider.
 
 ## Stream accumulators: sources that own the loop
 

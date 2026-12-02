@@ -9,6 +9,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **fidius 0.6.0 and Rust 1.100** (CLOACINA-T-1303). Every crate has
+  `rust-version = "1.100"`. A crate that depends on Cloacina needs Rust
+  1.100 or later. The fidius crates move from 0.5.10 to `=0.6.0`, and the
+  fidius ABI version goes from 500 to 600. The host refuses a native library
+  that fidius 0.5 built: `incompatible ABI version: got 500, expected 600:
+  ... build the package again with this Cloacina release`. This applies to
+  each packaged Rust workflow and each native provider.
+
+- **The workflow plugin interface goes from version 8 to 9**
+  (CLOACINA-T-1310, CLOACINA-T-1306, CLOACINA-T-1308). Version 8 was not
+  released: 0.12 has version 7. `execute_task` of `CloacinaPlugin` is an
+  `async fn`.
+  New last fields: `TaskExecutionRequest.log_context`,
+  `TriggerPackageMetadata.poll_timeout`, and `cursor_json` on
+  `TriggerInvokeRequest` and `TriggerInvokeResult`. The host refuses a Rust
+  package built for version 8 and marks it as needing a new build.
+
+- **`CloacinaLog` host interface version 2** (CLOACINA-T-1310). `write_line`
+  takes a log context id as its first argument, and the new `context_ended`
+  tells the host that a call stopped. The host does not bind a library built
+  for version 1, and the log lines of that library are lost. The log line of
+  a native provider member and of a packaged task again carries the span of
+  the caller (the task attempt ids), also when the member runs on its own
+  async runtime.
+
+- **Provider contract: task and trigger members are async**
+  (CLOACINA-T-1304). `TaskObject::execute` and `TriggerObject::poll` return
+  a `MemberFuture`. The task and trigger interface versions go from 1 to 2.
+  The host still loads a provider of version 1. `#[constructor]` accepts a
+  body written as `fn` or as `async fn`. In a native provider:
+  - the member future must be `Send`, so a body that holds an `Rc` across an
+    `.await` does not build;
+  - a provider with a task or trigger member needs
+    `fidius-core = { version = "0.6", features = ["async"] }`.
+
+- **`cloacina::trigger::TriggerError` has a new variant `CursorTooLarge
+  { size, limit }`** (CLOACINA-T-1307). A `match` on it with no wildcard arm
+  needs the arm.
+
 - **A context error keeps its kind and its task ID** (CLOACINA-T-1241).
   - `cloacina_workflow::ContextError` has a new variant `InvalidScope(String)`.
     A `match` on it with no wildcard arm needs the arm.
@@ -640,6 +679,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A poll trigger keeps a cursor between polls** (CLOACINA-T-1307,
+  CLOACINA-T-1308, CLOACINA-T-1309). A poll returns a JSON value, and the
+  next poll gets it back, also after a restart. Thus a trigger can fire on
+  "new rows since the last poll".
+  - Rust: the new default method `Trigger::poll_with_cursor`. A `#[trigger]`
+    function can take `cursor: Option<serde_json::Value>` and return
+    `(TriggerResult, Option<serde_json::Value>)`.
+  - Python: a `@cloaca.trigger` function with a parameter gets the cursor.
+    `TriggerResult.skip(cursor=...)` and `TriggerResult.fire(ctx,
+    cursor=...)` give the next one.
+  - Provider trigger members: `self.cursor()` and `self.set_cursor(..)`;
+    `TriggerInvocation.cursor` and `PollOutcome.cursor` on the wire.
+  - The cursor is in the new column `schedules.trigger_cursor` (migration
+    109). A fire saves it in the transaction that creates the run. A skip
+    saves it. A failed poll or a failed fire keeps the old value. A fire
+    that the scheduler drops as a duplicate of an active run saves it as a
+    skip does. The limit is 64 KiB of JSON text; a larger value fails the
+    poll.
+  - On a server, the poll packet carries the cursor (`PollWorkPacket.cursor`)
+    and the agent's answer carries the next one (the key `"cursor"`). An
+    older server ignores the key. A new server keeps the stored cursor when
+    an older agent answers.
+  - Existing triggers do not change: a trigger that does not use the cursor
+    keeps it.
+
+- **Provider members that wait: `async fn` and `wasm32-wasip3`**
+  (CLOACINA-T-1304, CLOACINA-T-1305, CLOACINA-T-1306). The host calls task
+  and trigger members with fidius's `call_method_async`, so a member that
+  waits holds no host thread. A WASM provider builds for `wasm32-wasip3`
+  (WASI 0.3) when its `Cargo.toml` has `[package.metadata.cloacina]
+  wasm-target = "wasm32-wasip3"`; with no key it builds for
+  `wasm32-wasip2`. `cloacinactl constructor package` and the compiler use
+  the key. The grants apply to the WASI 0.3 interfaces. Cloacina pins
+  wasmtime `=51.0.0`.
+  - A task member stops at the task's time limit: the host drops the call.
+  - A trigger member keeps one WASM instance. A task member gets a new WASM
+    instance for each run.
+
+- **`poll_timeout` on a provider member trigger** (CLOACINA-T-1306). The
+  time limit of one poll of the member: `#[trigger(from, constructor,
+  poll_timeout = "90s")]` or `@cloaca.trigger(from_=..., constructor=...,
+  poll_timeout="90s")`. The default is 60 s. On a server, the poll packet
+  uses this limit in place of `--fleet-poll-timeout-s`.
+
 - **A package uses a provider member as a trigger or as a reactor**
   (CLOACINA-T-1292).
   - `#[trigger(from, constructor, config, grants, runtime)]` on a unit struct
@@ -766,6 +849,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docs/flags/cloacina-server.json`.
 
 ### Changed
+
+- **The tasks of one Rust package now run at the same time**
+  (CLOACINA-T-1310). Before, a lock held over the whole call let the tasks
+  of one package run one at a time in a process (the embedded runner, the
+  server, an agent's inline tasks). Now the lock covers only the start of
+  the call. The tasks run on the async runtime of the package, with one
+  worker for each CPU, and a task that waits holds no host thread.
+  - The time limit stops a task at its next `.await`. Code that does not
+    await runs on.
+  - On an agent, the worker waits 1 s after it drops the call. If the task
+    stopped, the worker stays warm. If not, the agent ends the worker and
+    its processes. The agent kills a task's worker at the time limit plus
+    3 s.
+  - A task that the package starts itself (for example with `tokio::spawn`)
+    gets no log context and no task id.
 
 - **fidius 0.5.10** (CLOACINA-T-1286). The workspace fidius crates move from
   0.5.7 to 0.5.10: one PyO3 version (0.29) in the lock. The plugin ABI is
@@ -1110,6 +1208,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- **Build every Rust package and every native provider again**
+  (CLOACINA-T-1303, CLOACINA-T-1310, COLLIERY-I-0700). This release moves
+  to fidius ABI 600, plugin interface 9 and `CloacinaLog` version 2. The
+  host refuses each packaged Rust workflow and each native provider that an
+  earlier release built.
+  - To list the packages to build again, run
+    `cloacinactl package list --needs-new-build` (each tenant's: add
+    `--all-tenants`). Then follow the note "After a release that changes
+    the plugin interface" below.
+  - For a native provider, change the fidius dependencies to 0.6. Add the
+    `async` feature to `fidius-core` when the provider has a task or trigger
+    member. Then build the provider and the packages that bundle it again.
+  - A WASM provider of the earlier contract (interface version 1) loads and
+    runs with no change.
+  - Python packages are not affected.
+- **Rust 1.100 and the `wasm32-wasip3` target** (CLOACINA-T-1303,
+  CLOACINA-T-1305). The compiler images of this release have both. If you
+  build your own compiler image or CI image, install Rust 1.100 and run
+  `rustup target add wasm32-wasip2 wasm32-wasip3`. WASI 0.3 support in
+  wasmtime is not semver-stable: a later release can change the WASI 0.3
+  interfaces that a `wasm32-wasip3` provider uses.
+- **Database migration `109`** (CLOACINA-T-1307, Postgres and SQLite): the
+  nullable column `trigger_cursor` on `schedules`. Each row that exists gets
+  no cursor.
+- **The tasks of one Rust package run at the same time** (CLOACINA-T-1310).
+  Before the upgrade, check each package whose tasks share state in the
+  process (a static, a file, a connection). Such a task can now run beside
+  another task of its package.
+- **During the roll, a Python trigger on a server can get no cursor**
+  (CLOACINA-T-1309). An agent of the earlier release does not give the
+  cursor to the trigger and returns none; the server keeps the stored value.
+  A Rust package of interface 9 does not go to such an agent. Roll the
+  agents after the server, as the upgrade order says.
+
 - **Server chart: the Services select the new server label**
   (CLOACINA-T-1285). The server Deployment's own `selector` does not change,
   so `helm upgrade` works. The Services change at once, and the server pods
@@ -1184,7 +1316,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   they failed.
 - **After a release that changes the plugin interface: change the pin,
   publish again** (CLOACINA-T-1085). This release changes the plugin
-  interface from 7 (0.12) to 8. A Rust package built for the old interface
+  interface from 7 (0.12) to 9. A Rust package built for the old interface
   does not run on the new agents. The compiler rebuilds each such package once from its kept source;
   a package whose pins allow the new minor runs with no publish. A package
   that pins the old minor (`cloacina = "0.12"`, or its `Cargo.lock`) is
