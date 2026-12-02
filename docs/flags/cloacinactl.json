@@ -3814,6 +3814,25 @@
           "default": null,
           "env": null,
           "global": false,
+          "help": "Seconds an idle warm worker stays alive on each agent, 1 to 86400. Not given: the agent's default, 60",
+          "hidden": false,
+          "id": "warm_worker_idle_seconds",
+          "long": "warm-worker-idle-seconds",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "WARM_WORKER_IDLE_SECONDS"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
           "help": "Agent image",
           "hidden": false,
           "id": "image",

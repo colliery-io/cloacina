@@ -89,7 +89,7 @@ struct PoolSettingsArgs {
     /// other flags. The object is the body of `PUT .../pools/<pool>`.
     #[arg(long, conflicts_with_all = [
         "cpu_request", "memory_request", "cpu_limit", "memory_limit", "max_concurrency",
-        "image", "service_account", "service_account_annotation", "pod_label",
+        "warm_worker_idle_seconds", "image", "service_account", "service_account_annotation", "pod_label",
         "pod_annotation", "automount_service_account_token", "egress", "agents",
         "min_agents",
     ])]
@@ -109,6 +109,10 @@ struct PoolSettingsArgs {
     /// How many tasks one agent runs at the same time.
     #[arg(long)]
     max_concurrency: Option<u32>,
+    /// Seconds an idle warm worker stays alive on each agent, 1 to 86400.
+    /// Not given: the agent's default, 60.
+    #[arg(long)]
+    warm_worker_idle_seconds: Option<u32>,
     /// Agent image.
     #[arg(long)]
     image: Option<String>,
@@ -179,6 +183,10 @@ impl PoolSettingsArgs {
         put("cpu_limit", self.cpu_limit.map(Into::into));
         put("memory_limit", self.memory_limit.map(Into::into));
         put("max_concurrency", self.max_concurrency.map(Into::into));
+        put(
+            "warm_worker_idle_seconds",
+            self.warm_worker_idle_seconds.map(Into::into),
+        );
         put("image", self.image.map(Into::into));
         put("service_account_name", self.service_account.map(Into::into));
         put("max_agents", self.agents.map(Into::into));
@@ -335,6 +343,7 @@ mod tests {
             memory_limit: Some("32Gi".into()),
             memory_request: Some("16Gi".into()),
             max_concurrency: Some(1),
+            warm_worker_idle_seconds: Some(600),
             service_account: Some("team-data".into()),
             service_account_annotation: vec!["example.com/role=team-data".into()],
             pod_label: vec!["azure.workload.identity/use=true".into()],
@@ -353,6 +362,7 @@ mod tests {
                 "memory_limit": "32Gi",
                 "memory_request": "16Gi",
                 "max_concurrency": 1,
+                "warm_worker_idle_seconds": 600,
                 "service_account_name": "team-data",
                 "service_account_annotations": { "example.com/role": "team-data" },
                 "pod_labels": { "azure.workload.identity/use": "true" },

@@ -456,6 +456,24 @@ mod log_format_tests {
         assert!(parse(&["--log-format", "yaml"]).is_err());
     }
 
+    /// CLOACINA-T-1291: the server sends a pool's warm worker idle time in
+    /// this variable (both actuators); the agent must read it.
+    #[test]
+    fn the_warm_worker_idle_time_is_read_from_the_variable_the_server_sets() {
+        use clap::CommandFactory;
+        let command = Args::command();
+        let arg = command
+            .get_arguments()
+            .find(|a| a.get_id() == "warm_worker_idle_seconds")
+            .expect("the flag exists");
+        assert_eq!(
+            arg.get_env(),
+            Some(std::ffi::OsStr::new(
+                "CLOACINA_AGENT_WARM_WORKER_IDLE_SECONDS"
+            ))
+        );
+    }
+
     #[test]
     fn warm_workers_default_to_the_slots_and_zero_turns_them_off() {
         let warm = warm_config(&parse(&["--max-concurrency", "6"]).unwrap());

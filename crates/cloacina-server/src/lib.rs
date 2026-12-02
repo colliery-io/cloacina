@@ -6657,6 +6657,7 @@ mod tests {
             &path,
             Some(
                 r#"{"memory_limit":"32Gi","memory_request":"16Gi","max_concurrency":1,
+                    "warm_worker_idle_seconds":600,
                     "service_account_name":"team-data",
                     "service_account_annotations":{"example.com/role":"team-data"},
                     "extra_egress":[{"cidr":"198.51.100.0/24","ports":[{"port":443}]}],
@@ -6675,6 +6676,7 @@ mod tests {
             body["settings"]["extra_egress"][0]["cidr"],
             "198.51.100.0/24"
         );
+        assert_eq!(body["settings"]["warm_worker_idle_seconds"], 600);
 
         let (_, list) = pool_call(
             &state,
@@ -6725,6 +6727,7 @@ mod tests {
                 r#"{"pod_labels":{"cloacina.tenant":"other"},"max_agents":1}"#,
             ),
             ("default", r#"{"max_agents":3}"#),
+            ("default", r#"{"warm_worker_idle_seconds":0}"#),
             ("Big_Pool", r#"{"max_agents":1}"#),
         ] {
             let (status, resp) = pool_call(
