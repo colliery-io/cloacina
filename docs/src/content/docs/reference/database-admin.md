@@ -44,7 +44,7 @@ the tenant through a secure channel.
 `create_tenant` first checks the schema name and the username. It refuses the
 schema name `cloacina_global`. Then it takes the migration lock and does
 these steps in one transaction. It takes the lock before the transaction
-starts, so two creates of one tenant at once run one after the other: the
+starts. Two creates of one tenant at once then run one after the other: the
 first makes the tenant, the second gets `AdminError::TenantExists`.
 
 1. **Refuse a tenant that exists.** If a role with the username exists, the
