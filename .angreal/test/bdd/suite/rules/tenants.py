@@ -126,6 +126,72 @@ def judge_agent_calls(calls, agents):
     return through, unjudged, refused
 
 
+def _passed(call):
+    return call is not None and call.get("status") in (call.get("want") or ())
+
+
+def judge_digest_calls(calls):
+    """(let through, unjudged, refused, controls) of an agent key on another
+    tenant's package by digest (`tenant_wall.plan_digest_calls`). A call is
+    judged only when the owner's own agent key got the package on that route,
+    and the caller's agent key got its own package on one route at least: a
+    refusal is then the wall, not a missing package or a dead key."""
+    controls = {(c.get("check"), c.get("target")): c
+                for c in calls if c.get("group") == "digest" and c.get("control")}
+    alive = {c.get("key_tenant") for c in controls.values() if _passed(c)}
+    through, unjudged, refused = [], [], []
+    for call in calls:
+        if call.get("group") != "digest" or call.get("control"):
+            continue
+        status = call.get("status")
+        if isinstance(status, int) and 200 <= status < 300:
+            through.append(f"{_name(call)} answered {_answer(call)}")
+            continue
+        if status not in (call.get("want") or ()):
+            unjudged.append(f"{_name(call)}: answered {_answer(call)}, neither the package "
+                            "nor a refusal")
+            continue
+        control = controls.get((call.get("check"), call.get("target")))
+        if not _passed(control):
+            seen = _answer(control) if control else "not tried"
+            unjudged.append(f"{_name(call)}: refused, but {call.get('target')}'s own agent key "
+                            f"on its package answered {seen}")
+        elif call.get("key_tenant") not in alive:
+            unjudged.append(f"{_name(call)}: refused, but {call.get('key_tenant')}'s agent key "
+                            "did not get its own package either")
+        else:
+            refused.append(call)
+    return through, unjudged, refused, list(controls.values())
+
+
+def judge_role_calls(calls, alive):
+    """(let through, unjudged, refused) of an agent key on the routes outside
+    the agent set (`tenant_wall.plan_role_calls`). `alive` is the tenants
+    whose agent key got its own package. A refusal is judged when the key is
+    alive and, for a tenant route, the tenant's admin key got past the wall."""
+    controls = {(c.get("check"), c.get("target")): c
+                for c in calls if c.get("group") == "role" and c.get("control")}
+    through, unjudged, refused = [], [], []
+    for call in calls:
+        if call.get("group") != "role" or call.get("control"):
+            continue
+        status = call.get("status")
+        key = (call.get("check"), call.get("target"))
+        if isinstance(status, int) and 200 <= status < 300:
+            through.append(f"{_name(call)} answered {_answer(call)}")
+        elif status not in (call.get("want") or ()):
+            unjudged.append(f"{_name(call)}: answered {_answer(call)}, not a refusal of the role")
+        elif call.get("key_tenant") not in alive:
+            unjudged.append(f"{_name(call)}: refused, but the agent key did not get its own "
+                            "package: it may not work at all")
+        elif key in controls and not _passed(controls[key]):
+            unjudged.append(f"{_name(call)}: refused, but {call.get('target')}'s admin key "
+                            f"answered {_answer(controls[key])} on the same route")
+        else:
+            refused.append(call)
+    return through, unjudged, refused
+
+
 def judge_acks(wall, lines, now):
     """(not refused, unjudged, refused) acks: each ack the checker sent long
     enough ago must have the server's refusal line with its row id, from that

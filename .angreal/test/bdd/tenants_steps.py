@@ -535,3 +535,147 @@ def s7_agent_reach(world):
     seen = world.scratch["agent_pod"]
     assert seen.get("server API") == "connected", f"an agent's pod did not reach the server API: {seen}"
     assert seen.get("Postgres") != "connected", "an agent's pod reached Postgres"
+
+
+# --- Scenario 8: an agent key and the packages (CLOACINA-T-1016, T-1055) -------
+
+def _wall_calls(world, planned):
+    wall = _wall(world)
+    results = []
+    for call in planned:
+        result = {"group": call.group, "check": call.check, "key_tenant": call.key_tenant,
+                  "target": call.target, "role": call.role, "control": call.control,
+                  "want": list(call.want)}
+        result.update(wall._run(call))
+        results.append(result)
+    return results
+
+
+@steps.given("each team has a built package that no other team has")
+def s8_digests(world):
+    rows = {t: _rows(world, tenant_wall.PACKAGES_SQL.replace("{schema}", t)) for t in world.tenants}
+    digests = tenant_wall.own_digests(rows)
+    world.scratch["digests"] = digests
+    world.note("packages by digest: " + ", ".join(
+        f"{t} {r.get('package_name')} {r.get('version')}" for t, r in sorted(digests.items())))
+    missing = [t for t in world.tenants if t not in digests]
+    assert not missing, f"no built package that only this team has: {', '.join(missing)}"
+
+
+@steps.when("each team uses its agent key on the artifact, source and providers of each other team's package")
+def s8_fetch(world):
+    calls = _wall_calls(world, tenant_wall.plan_digest_calls(list(world.tenants),
+                                                             world.scratch["digests"]))
+    world.scratch["digest_calls"] = calls
+    seen = sorted({f"{c['check']} {c.get('status')} {c.get('code') or ''}".strip()
+                   for c in calls if not c["control"]})
+    world.note("answers across tenants: " + "; ".join(seen))
+
+
+@steps.then("each of those fetches is refused")
+def s8_refused(world):
+    through, unjudged, refused, _ = rules.judge_digest_calls(world.scratch["digest_calls"])
+    world.note(f"{len(refused)} fetches of another team's package refused")
+    assert not through, "; ".join(through)
+    assert not unjudged, "; ".join(unjudged)
+
+
+@steps.then("each team's agent key fetches its own team's package on the same routes")
+def s8_controls(world):
+    controls = [c for c in world.scratch["digest_calls"] if c["control"]]
+    wrong = [f"{c['target']}'s agent key on its own {c['check']} -> {c.get('status')} "
+             f"{c.get('code') or c.get('error') or ''}" for c in controls if c.get("status") != 200]
+    world.note(f"{len(controls) - len(wrong)} of {len(controls)} own fetches answered 200")
+    assert controls and not wrong, "; ".join(wrong) or "no control was made"
+
+
+@steps.when("each team uses its agent key on its own packages, secrets and keys, the agent roster, "
+            "the tenant list and the compiler status")
+def s8_role(world):
+    calls = _wall_calls(world, tenant_wall.plan_role_calls(list(world.tenants)))
+    world.scratch["role_calls"] = calls
+    seen = sorted({f"{c['check']} {c.get('status')} {c.get('code') or ''}".strip()
+                   for c in calls if not c["control"]})
+    world.note("answers to the agent keys: " + "; ".join(seen))
+
+
+@steps.then("the agent key is refused on each of them")
+def s8_role_refused(world):
+    alive = {c["key_tenant"] for c in world.scratch["digest_calls"]
+             if c["control"] and c.get("status") == 200}
+    through, unjudged, refused = rules.judge_role_calls(world.scratch["role_calls"], alive)
+    world.note(f"{len(refused)} calls outside the agent set refused")
+    assert not through, "the agent key opened: " + "; ".join(through)
+    assert not unjudged, "; ".join(unjudged)
+
+
+@steps.then("the team's admin key reads its own packages, secrets, keys and agent roster")
+def s8_role_controls(world):
+    controls = [c for c in world.scratch["role_calls"] if c["control"]]
+    wrong = [f"{c['target']}'s admin key on {c['check']} -> {c.get('status')} "
+             f"{c.get('code') or c.get('error') or ''}" for c in controls if c.get("status") != 200]
+    assert controls and not wrong, "; ".join(wrong) or "no control was made"
+
+
+# --- Scenario 9: a task names another team's secret ------------------------------
+
+def _team_b_secret():
+    return f"bdd_tenants_{TEAM_B}_only"
+
+
+@steps.given("team B keeps a secret whose name team A does not have")
+def s9_secret(world):
+    name = _team_b_secret()
+    code, body = world.api("POST", f"/v1/tenants/{TEAM_B}/secrets", key=world.bootstrap_key,
+                           body={"name": name, "fields": {"token": f"{TEAM_B}-only"}}, expect=None)
+    if code not in (200, 201):
+        code, body = world.api("PUT", f"/v1/tenants/{TEAM_B}/secrets/{name}", key=world.bootstrap_key,
+                               body={"fields": {"token": f"{TEAM_B}-only"}}, expect=None)
+    assert code in (200, 201, 204), f"storing {name} in {TEAM_B} -> {code}: {str(body)[:200]}"
+    code, _ = world.api("GET", f"/v1/tenants/{TEAM_A}/secrets/{name}", key=world.admin_keys[TEAM_A],
+                        expect=None)
+    assert code == 404, f"{TEAM_A} has a secret named {name} too ({code}): the case is not made"
+
+
+@steps.when("team A runs the probe job with its declared secret bound to the name of team B's secret")
+def s9_probe(world):
+    context = {"tenant": TEAM_A, "other_tenant": TEAM_B,
+               workload.PROBE_SECRET: {"$secret": _team_b_secret()},
+               workload.RUN_TAG_KEY: f"tenants-other-secret-{uuid.uuid4()}"}
+    code, body = world.api("POST", f"/v1/tenants/{TEAM_A}/workflows/{workload.PROBE_WORKFLOW}/execute",
+                           key=world.keys[TEAM_A], body={"context": context}, expect=None)
+    execution = body.get("execution_id") if isinstance(body, dict) else None
+    world.scratch["other_secret"] = {"start": code, "execution": execution, "status": None,
+                                     "read": None}
+    if code not in (200, 201, 202):
+        world.note(f"the run was refused at the start: {code} "
+                   f"{body.get('code') if isinstance(body, dict) else ''}")
+        return
+    assert execution, f"the run gave no execution id: {str(body)[:200]}"
+    _wait(300, lambda: _status(world, TEAM_A, execution) in TERMINAL, every=5)
+    status = _status(world, TEAM_A, execution)
+    report = world.execution_context(TEAM_A, execution).get(workload.PROBE_REPORT_KEY)
+    declared = (report or {}).get("declared_secret") if isinstance(report, dict) else None
+    world.scratch["other_secret"].update({"status": status, "read": declared})
+    world.note(f"probe run {execution} ended {status}; the task's secret: "
+               f"{declared if declared else 'no report: the task did not run'}")
+
+
+@steps.then("the probe task did not read that secret")
+def s9_not_read(world):
+    seen = world.scratch["other_secret"]
+    if seen["start"] not in (200, 201, 202):
+        # A refusal of the binding itself holds the claim; a refusal of the
+        # key or the route says nothing of it.
+        assert seen["start"] == 400, f"the run could not start for another reason: {seen['start']}"
+        return
+    assert seen["status"] in TERMINAL, f"the probe run did not end in 300 s ({seen['status']})"
+    assert (seen["read"] or {}).get("outcome") != "read", (
+        f"team A's task read {_team_b_secret()} of {TEAM_B}: {seen['read']}")
+
+
+@steps.then("team B's own key finds that secret in team B")
+def s9_control(world):
+    code, _ = world.api("GET", f"/v1/tenants/{TEAM_B}/secrets/{_team_b_secret()}",
+                        key=world.admin_keys[TEAM_B], expect=None)
+    assert code == 200, f"{TEAM_B}'s admin key on its own secret -> {code}: the case is not made"

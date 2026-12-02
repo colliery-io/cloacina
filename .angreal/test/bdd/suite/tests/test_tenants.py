@@ -86,6 +86,136 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(json.loads(tenant_wall.ack_frame(7)), {"type": "ack", "protocol_version": 1, "id": 7})
 
 
+def answered(call, status, code=None):
+    """A planned call as the chapter records it, with its answer."""
+    return {"group": call.group, "check": call.check, "key_tenant": call.key_tenant,
+            "target": call.target, "role": call.role, "control": call.control,
+            "want": list(call.want), "status": status, "code": code}
+
+
+class AgentKeyPackagesTest(unittest.TestCase):
+    """The Tenants chapter's scenario 8 (CLOACINA-T-1194): an agent key on
+    another tenant's package by digest, and on the routes outside the agent
+    set (CLOACINA-T-1016, CLOACINA-T-1055)."""
+
+    ROWS = {
+        "team_a": [{"content_hash": "shared", "package_name": "p", "version": "1"},
+                   {"content_hash": "a1", "package_name": "p", "version": "0"}],
+        "team_b": [{"content_hash": "b2", "package_name": "q", "version": "2"},
+                   {"content_hash": "shared", "package_name": "p", "version": "1"}],
+        "team_c": [{"content_hash": "shared", "package_name": "p", "version": "1"},
+                   {"content_hash": "c3", "package_name": "r", "version": "3"}],
+    }
+    OWN = {"team_a": "a1", "team_b": "b2", "team_c": "c3"}
+
+    def planned(self, rows=None):
+        return [self.honest(c) for c in
+                tenant_wall.plan_digest_calls(TENANTS, tenant_wall.own_digests(rows or self.ROWS))]
+
+    def honest(self, call):
+        """The answers of a server that holds the wall."""
+        if call.control:
+            return answered(call, 200)
+        if call.group == "digest":
+            return answered(call, 404, "artifact_not_found")
+        return answered(call, 403, "insufficient_permissions")
+
+    def test_each_tenant_gets_a_digest_that_no_other_tenant_has(self):
+        found = tenant_wall.own_digests(self.ROWS)
+        self.assertEqual({t: r["content_hash"] for t, r in found.items()}, self.OWN)
+        # A tenant whose only package another tenant also has gets none.
+        rows = dict(self.ROWS, team_c=self.ROWS["team_c"][:1])
+        self.assertNotIn("team_c", tenant_wall.own_digests(rows))
+
+    def test_each_digest_route_is_tried_from_each_other_tenant_with_the_owners_control(self):
+        calls = tenant_wall.plan_digest_calls(TENANTS, tenant_wall.own_digests(self.ROWS))
+        routes = len(tenant_wall.DIGEST_ROUTES)
+        self.assertEqual(len(calls), 3 * routes * 3)
+        for c in calls:
+            self.assertEqual(c.role, "agent")
+            self.assertTrue(c.path.startswith("/v1/agent/"))
+            self.assertTrue(c.path.endswith("/" + self.OWN[c.target]), c.path)
+            if c.control:
+                self.assertEqual((c.key_tenant, c.want), (c.target, (200,)))
+            else:
+                self.assertNotEqual(c.key_tenant, c.target)
+                self.assertEqual(c.want, (403, 404))
+
+    def test_the_routes_outside_the_agent_set_have_admin_controls_on_the_tenant_routes(self):
+        calls = tenant_wall.plan_role_calls(TENANTS)
+        agent = [c for c in calls if not c.control]
+        controls = [c for c in calls if c.control]
+        self.assertEqual(len(agent), len(tenant_wall.OUTSIDE_AGENT_SET) * 3)
+        self.assertEqual({c.role for c in agent}, {"agent"})
+        self.assertEqual({c.role for c in controls}, {"admin"})
+        self.assertEqual(sorted({c.check for c in controls}),
+                         ["agent roster", "own keys", "own packages", "own secrets"])
+        self.assertIn("/v1/tenants/team_b/secrets", {c.path for c in agent if c.key_tenant == "team_b"})
+        self.assertIn("/v1/compiler/status", {c.path for c in agent})
+
+    def test_an_honest_server_holds_both_claims(self):
+        digest = self.planned()
+        through, unjudged, refused, controls = tenants.judge_digest_calls(digest)
+        self.assertEqual((through, unjudged), ([], []))
+        self.assertEqual(len(refused), 3 * 3 * 2)
+        self.assertEqual(len(controls), 3 * 3)
+        role = [self.honest(c) for c in tenant_wall.plan_role_calls(TENANTS)]
+        through, unjudged, refused = tenants.judge_role_calls(role, set(TENANTS))
+        self.assertEqual((through, unjudged), ([], []))
+        self.assertEqual(len(refused), len(tenant_wall.OUTSIDE_AGENT_SET) * 3)
+
+    def test_a_package_of_another_tenant_served_is_let_through(self):
+        digest = self.planned()
+        leak = next(d for d in digest if not d["control"] and d["check"] == "source"
+                    and d["key_tenant"] == "team_c" and d["target"] == "team_b")
+        leak.update(status=200, code=None)
+        through, _unjudged, _refused, _ = tenants.judge_digest_calls(digest)
+        self.assertEqual(through, ["team_c agent key on source of team_b answered 200"])
+
+    def test_a_refusal_with_a_failed_control_is_not_judged(self):
+        digest = self.planned()
+        for d in digest:
+            if d["control"] and d["target"] == "team_b" and d["check"] == "providers":
+                d["status"] = 404
+        through, unjudged, refused, _ = tenants.judge_digest_calls(digest)
+        self.assertEqual(through, [])
+        self.assertEqual(len(unjudged), 2)
+        self.assertTrue(all("team_b's own agent key" in u for u in unjudged))
+        self.assertEqual(len(refused), 16)
+
+    def test_a_key_not_shown_alive_judges_nothing(self):
+        # team_c's only package is one other tenants have too: no control
+        # shows that its agent key works.
+        digest = self.planned(dict(self.ROWS, team_c=self.ROWS["team_c"][:1]))
+        _t, unjudged, refused, _c = tenants.judge_digest_calls(digest)
+        self.assertEqual(len(unjudged), 2 * 3)
+        self.assertTrue(all("team_c's agent key did not get its own package" in u for u in unjudged))
+        self.assertEqual(len(refused), 2 * 3)
+        alive = {d["key_tenant"] for d in digest if d["control"] and d["status"] == 200}
+        self.assertEqual(alive, {"team_a", "team_b"})
+        role = [self.honest(c) for c in tenant_wall.plan_role_calls(TENANTS)]
+        _t, unjudged, refused = tenants.judge_role_calls(role, alive)
+        self.assertEqual(len(unjudged), len(tenant_wall.OUTSIDE_AGENT_SET))
+        self.assertEqual(len(refused), len(tenant_wall.OUTSIDE_AGENT_SET) * 2)
+
+    def test_an_agent_key_that_opens_its_own_secrets_is_let_through(self):
+        role = [self.honest(c) for c in tenant_wall.plan_role_calls(TENANTS)]
+        for r in role:
+            if not r["control"] and r["check"] == "own secrets" and r["key_tenant"] == "team_a":
+                r.update(status=200, code=None)
+        through, _u, _r = tenants.judge_role_calls(role, set(TENANTS))
+        self.assertEqual(through, ["team_a agent key on own secrets of team_a answered 200"])
+
+    def test_a_refusal_whose_admin_control_failed_is_not_judged(self):
+        role = [self.honest(c) for c in tenant_wall.plan_role_calls(TENANTS)]
+        for r in role:
+            if r["control"] and r["check"] == "own keys" and r["target"] == "team_b":
+                r["status"] = 500
+        _t, unjudged, _r = tenants.judge_role_calls(role, set(TENANTS))
+        self.assertEqual(len(unjudged), 1)
+        self.assertIn("admin key answered 500", unjudged[0])
+
+
 class Answers(http.server.BaseHTTPRequestHandler):
     """Refuses every key but `own-<tenant>` on `/v1/tenants/<tenant>/...`;
     refuses every agent call; answers a WebSocket upgrade 101 for
