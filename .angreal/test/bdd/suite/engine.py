@@ -21,7 +21,8 @@ report says so: the gap may be closed, so check and remove the tag.
 Disturbance windows. A window is a time in which something was broken on
 purpose. A verdict of "does not hold" inside a window whose kind the rule
 tolerates is shown as "disturbed" and does not break the streak. Inside any
-other window it is a break; the report shows the window next to it.
+other window it is a break; the report shows the window next to it. A
+planned roll to new images (`roll`) is tolerated by every rule.
 """
 
 from __future__ import annotations
@@ -47,6 +48,11 @@ SHOW_GAP = "gap"
 SHOW_GAP_HOLDS = "gap holds"
 SHOW_DISTURBED = "disturbed"
 SHOW_UNKNOWN = "cannot judge"
+
+# A planned roll of the deployment to new images (CLOACINA-T-1293). Every
+# rule tolerates it: the restart is the bring-up's, not a fault.
+ROLL = "roll"
+PLANNED_KINDS = (ROLL,)
 
 TASK_CODE = re.compile(r"^[A-Z][A-Z0-9]*-[A-Z]-\d+$")
 MAX_TRANSITIONS = 20
@@ -473,7 +479,7 @@ class Ledger:
         entry = self.entries.get(rule.id) or self._new_entry(at)
         self.entries[rule.id] = entry
         active = [w for w in windows if w.active_at(at)]
-        tolerated = [w for w in active if w.kind in rule.tolerates]
+        tolerated = [w for w in active if w.kind in rule.tolerates or w.kind in PLANNED_KINDS]
 
         if verdict.state == HOLDS:
             state = SHOW_HOLDS

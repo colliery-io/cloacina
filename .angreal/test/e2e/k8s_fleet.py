@@ -178,8 +178,12 @@ def _image_exists(ref):
     return _run(["docker", "image", "inspect", ref], check=False, capture=True).returncode == 0
 
 
-def _prepare_images(tag, skip_build):
+def _prepare_images(tag, skip_build, fresh_agent=False):
     """Build (or reuse) the server + agent images and push to the registry.
+
+    With `fresh_agent` (and no `skip_build`) the agent is always built from
+    this checkout too: the standing bring-up of the behaviour suite tags its
+    images with the commit (CLOACINA-T-1293).
 
     Returns (server_ref_k8s, agent_ref_k8s) — references as the CLUSTER pulls
     them (registry:5000/...). Host pushes go to localhost:5050.
@@ -224,7 +228,7 @@ def _prepare_images(tag, skip_build):
               "— heavy Rust build, be patient")
         _run(["docker", "build", "-t", server_host,
               "-f", str(PROJECT_ROOT / "Dockerfile"), str(PROJECT_ROOT)])
-        if _image_exists(SRC_AGENT_IMAGE):
+        if not fresh_agent and _image_exists(SRC_AGENT_IMAGE):
             print(f"reusing existing {SRC_AGENT_IMAGE} for the agent (stable binary)")
             _run(["docker", "tag", SRC_AGENT_IMAGE, agent_host])
         else:
@@ -362,26 +366,33 @@ def bring_up_cluster(project, hostdir, compose_env, kubeconfig, reuse=False):
 
 def helm_deploy_server(kubeconfig, hostdir, tag, agent_ref, *, release=RELEASE,
                        ns=NS, bootstrap_secret=BOOTSTRAP_SECRET,
-                       bootstrap_key=BOOTSTRAP_KEY, reuse=False, values_text=None):
+                       bootstrap_key=BOOTSTRAP_KEY, reuse=False, values_text=None,
+                       upgrade_existing=False):
     """Create the server namespace + bootstrap secret and helm-install the
     server with `fleet.actuator=kubernetes` (real chart RBAC).
 
     With `reuse=True` an existing deployment is left in place (idempotent
     `helm upgrade --install`, namespace/secret creation tolerated-if-present).
+    With `upgrade_existing=True` too, an existing release is upgraded with
+    these values: a new image rolls the server, the same values change
+    nothing (CLOACINA-T-1293).
 
     `values_text` replaces the default values of this lane (`_server_values`).
     """
     if reuse:
         existing = _run(["helm", "status", release, "-n", ns],
                         env=_kube_env(kubeconfig), check=False, capture=True)
-        if existing.returncode == 0:
+        if existing.returncode == 0 and not upgrade_existing:
             print(f"  reuse: helm release '{release}' already deployed — skipping install")
             _kubectl(["rollout", "status", f"deploy/{release}-cloacina-server", "-n", ns,
                       "--timeout=5m"], kubeconfig)
             return
-        _kubectl(["create", "namespace", ns], kubeconfig, check=False)
-        _kubectl(["create", "secret", "generic", bootstrap_secret, "-n", ns,
-                  f"--from-literal=bootstrap-key={bootstrap_key}"], kubeconfig, check=False)
+        if existing.returncode == 0:
+            print(f"  reuse: helm release '{release}' already deployed — upgrading it")
+        else:
+            _kubectl(["create", "namespace", ns], kubeconfig, check=False)
+            _kubectl(["create", "secret", "generic", bootstrap_secret, "-n", ns,
+                      f"--from-literal=bootstrap-key={bootstrap_key}"], kubeconfig, check=False)
     else:
         _kubectl(["create", "namespace", ns], kubeconfig)
         _kubectl(["create", "secret", "generic", bootstrap_secret, "-n", ns,
