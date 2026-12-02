@@ -112,7 +112,7 @@ runs `SET ROLE "tenant_xyz$server"` (`Database::with_session_role`).
 `split_global_schema()` moves the global tables (`SERVER_GLOBAL_TABLES`)
 from `public` into the schema `cloacina_global` (`GLOBAL_SCHEMA`). It does
 this in one transaction under the migration lock. It takes the lock before
-the transaction starts, so servers that start together run it one after the
+the transaction starts. Servers that start together then run it one after the
 other, and each reads the catalog as the one before left it. The server runs
 it at each start, after the migrations of `public`. If there is nothing to
 move, it changes nothing.
