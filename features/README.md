@@ -39,8 +39,9 @@ reason.
 The `tenants` chapter publishes a signed ledger job to team A, adds one
 trusted signing key to team A and one to team B on each run, and starts
 short pods in the deployment's namespace and in team A's agent namespace to
-try the network policies. Its last scenario needs `--chart-actuator`: the
-compilers that the driver applies itself have no NetworkPolicy.
+try the network policies. It stores one secret in team B whose name team A
+does not have. Its scenario 7 needs `--chart-actuator`: the compilers that
+the driver applies itself have no NetworkPolicy.
 
 The `failure` chapter makes its own disturbances through the runner of the
 disturbance schedule, so it acts on the suite's own cluster only. Its

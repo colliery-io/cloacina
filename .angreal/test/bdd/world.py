@@ -250,42 +250,6 @@ class PublishWorld:
                 total += cs.get("restartCount", 0)
         return total
 
-    def agent_pod_logs(self, tenant):
-        ns = self.tenant_namespace(tenant)
-        proc = self.kubectl("logs", "-n", ns, "-l",
-                            "app.kubernetes.io/name=cloacina-agent",
-                            "--tail=500", "--all-containers=true", check=False)
-        return (proc.stdout or "") + (proc.stderr or "")
-
-    def marked_lines(self, marker):
-        """Every log line that starts with `marker`, from the server pod, each
-        compiler pod and each agent pod: (where, parsed JSON). Says in which
-        processes a package's code ran."""
-        places = [("server", self.ns, f"deploy/{self.release}-cloacina-server")]
-        for tenant in self.tenants:
-            if self.chart_compilers:
-                # Made by the server's actuator, in the tenant's namespace.
-                places.append((f"compiler of {tenant}", self.tenant_namespace(tenant),
-                               "deploy/cloacina-compiler"))
-            else:
-                places.append((f"compiler of {tenant}", self.ns,
-                               "deploy/cloacina-compiler-" + tenant.replace("_", "-")))
-            places.append((f"agent of {tenant}", self.tenant_namespace(tenant),
-                           "deploy/cloacina-agent"))
-        found = []
-        for where, ns, target in places:
-            proc = self.kubectl("logs", "-n", ns, target, "--all-containers=true", check=False)
-            seen = set()
-            for line in ((proc.stdout or "") + (proc.stderr or "")).splitlines():
-                line = line.strip()
-                if line.startswith(marker) and line not in seen:
-                    seen.add(line)
-                    try:
-                        found.append((where, json.loads(line[len(marker):].strip())))
-                    except json.JSONDecodeError:
-                        pass
-        return found
-
     # -- provisioning ------------------------------------------------------
 
     def prepare_compiler_image(self, skip_build):

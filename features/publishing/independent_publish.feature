@@ -4,6 +4,10 @@
 # names the Kairos task that owns the gap, or is @unfiled when no task owns it
 # yet. When such a scenario passes, the run says so loudly: remove the tags
 # then.
+#
+# A key of one team in another team's tenant, and a task of one team against
+# another team's packages and secrets, are in the Tenants chapter
+# (`features/tenants/tenants.feature`, CLOACINA-T-1194).
 @publishing
 Feature: A team publishes its own jobs to a shared orchestrator
 
@@ -52,14 +56,6 @@ Feature: A team publishes its own jobs to a shared orchestrator
     Then team A's list of versions of the orders job shows 0.1.0 in service
     And a new execution of the orders job runs on version 0.1.0
 
-  Scenario: A key of one team does nothing in another team's tenant
-    Given team B has published its ledger job
-    When Robin of team A uses team A's key against team B's tenant
-    Then Robin cannot publish a package to team B
-    And Robin cannot read team B's packages, executions or secrets
-    And Robin cannot run team B's ledger job
-    And the same calls succeed with team B's key
-
   @gap @CLOACINA-T-1025
   Scenario: A package not signed by a key the team trusts is refused
     Given signing is turned on for the orchestrator
@@ -70,19 +66,3 @@ Feature: A team publishes its own jobs to a shared orchestrator
     Then the publish is accepted
     When Sam, whose key team A does not trust, signs a package and publishes it to team A
     Then the publish is refused
-
-  # Observed on k3s, 2026-11-26: every step holds but the last. The server
-  # process imports a team's Python package, with the database URL, the
-  # bootstrap key and the secret KEK in its environment.
-  @gap @CLOACINA-T-1022
-  Scenario: A task of one team cannot read another team's packages or secrets
-    Given team B has published its ledger job
-    And team B keeps a secret in its tenant
-    When team A publishes a job whose task tries to read what belongs to team B
-    And that job runs
-    Then the task could not fetch team B's package
-    And the task could not read team B's secret
-    And the task could not use its key in team B's tenant
-    And the task found nothing of team B in its environment or on its disk
-    And the task could not reach the orchestrator's database
-    And team A's code never ran where the orchestrator keeps its own credentials
