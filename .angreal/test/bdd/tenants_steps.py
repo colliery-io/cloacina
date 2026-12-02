@@ -452,17 +452,23 @@ def s6_refused(world):
 
 # --- Scenario 7: the network policies ------------------------------------------
 
+def reach_args(name, image, namespace, labels, targets):
+    """The `kubectl` arguments of a reach pod. It runs on the agent image, so
+    its command is that image's interpreter (`workload.AGENT_PYTHON`)."""
+    args = ["run", name, "--rm", "-i", "--restart=Never", "--quiet", f"--image={image}",
+            "-n", namespace]
+    if labels:
+        args.append("--labels=" + ",".join(f"{k}={v}" for k, v in labels.items()))
+    return args + ["--command", "--", workload.AGENT_PYTHON, "-c", NET_SCRIPT, json.dumps(targets)]
+
+
 def _reach(world, namespace, labels, targets):
     """Start a pod in `namespace` with `labels` that connects to each target;
     returns name -> outcome. The pod is removed when it ends."""
     assert world.agent_image, "no agent image is known to the driver: the pod has no image"
     name = f"bdd-tenants-reach-{uuid.uuid4().hex[:6]}"
-    args = ["run", name, "--rm", "-i", "--restart=Never", "--quiet", f"--image={world.agent_image}",
-            "-n", namespace]
-    if labels:
-        args.append("--labels=" + ",".join(f"{k}={v}" for k, v in labels.items()))
-    args += ["--command", "--", "python3", "-c", NET_SCRIPT, json.dumps(targets)]
-    proc = world.kubectl(*args, check=False)
+    proc = world.kubectl(*reach_args(name, world.agent_image, namespace, labels, targets),
+                         check=False)
     for line in (proc.stdout or "").splitlines():
         if line.startswith(NET_MARK):
             return json.loads(line[len(NET_MARK):])
