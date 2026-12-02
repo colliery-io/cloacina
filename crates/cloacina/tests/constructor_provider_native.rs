@@ -56,11 +56,13 @@ use cloacina::computation_graph::accumulator::{
     accumulator_runtime, accumulator_runtime_with_source, shutdown_signal,
 };
 use cloacina::computation_graph::types::{SourceName, deserialize};
+use cloacina::registry::loader::constructor_loader::{TriggerBinding, load_trigger_constructor};
 use cloacina::registry::loader::constructor_loader::{
     load_accumulator_constructor, load_stream_accumulator_source,
 };
 use cloacina::registry::loader::grants::ResolvedGrants;
 use cloacina::registry::loader::load_task_constructor;
+use cloacina::trigger::TriggerResult;
 
 /// The stream accumulator member's `#[config]` (base + count), bound once at load.
 #[derive(Serialize)]
@@ -208,6 +210,75 @@ async fn native_provider_task_loads_and_runs_in_process() {
         Some(&serde_json::json!("native-world")),
         "native constructor bound `prefix` + read context `name` in-process"
     );
+}
+
+/// CLOACINA-T-1304: a task member whose body is `async fn` loads from the
+/// native provider and runs; the provider's manifest gives interface version 2.
+#[tokio::test]
+async fn native_provider_async_task_member_loads_and_runs() {
+    let (cdylib, base_manifest) = build_fixture();
+    let manifest: cloacina_constructor_contract::ProviderManifest =
+        serde_json::from_str(&base_manifest).unwrap();
+    for name in ["prefix", "async_prefix", "tally"] {
+        assert_eq!(
+            manifest.constructor(name).unwrap().interface_version,
+            2,
+            "{name}"
+        );
+    }
+
+    let work = tempfile::TempDir::new().unwrap();
+    let search_path = stage_native_provider(work.path(), &cdylib, &base_manifest);
+    let task = load_task_constructor(
+        &search_path,
+        PROVIDER,
+        "async_prefix",
+        &PrefixConfig {
+            prefix: "async-".to_string(),
+        },
+        &ResolvedGrants::default(),
+    )
+    .expect("load the async task member");
+
+    let mut ctx = Context::new();
+    ctx.insert("name", serde_json::json!("world")).unwrap();
+    let out = task.execute(ctx).await.expect("async task execute");
+    assert_eq!(out.get("result"), Some(&serde_json::json!("async-world")));
+}
+
+#[derive(Serialize)]
+struct TallyConfig {
+    label: String,
+}
+
+/// CLOACINA-T-1304: a trigger member whose body is `async fn` loads from the
+/// native provider and fires. The host gives no cursor yet (CLOACINA-T-1308),
+/// so each poll counts from 0.
+#[tokio::test]
+async fn native_provider_async_trigger_member_loads_and_fires() {
+    let (cdylib, base_manifest) = build_fixture();
+    let work = tempfile::TempDir::new().unwrap();
+    let search_path = stage_native_provider(work.path(), &cdylib, &base_manifest);
+
+    let trigger = load_trigger_constructor(
+        &search_path,
+        PROVIDER,
+        "tally",
+        &TallyConfig {
+            label: "native".to_string(),
+        },
+        TriggerBinding::default(),
+        &ResolvedGrants::default(),
+    )
+    .expect("load the async trigger member");
+
+    match trigger.poll().await.expect("poll") {
+        TriggerResult::Fire(Some(ctx)) => {
+            assert_eq!(ctx.get("label"), Some(&serde_json::json!("native")));
+            assert_eq!(ctx.get("n"), Some(&serde_json::json!(1)));
+        }
+        other => panic!("expected a fire with a context, got {other:?}"),
+    }
 }
 
 /// Text log lines, written by the host's subscriber.

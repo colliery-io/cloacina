@@ -117,9 +117,15 @@ use cloacina_workflow::TriggerError;
 /// the companion `__fidius_TaskConstructor` module) that the loader links the
 /// component against. The `fidius-interface-hash` export then gates integrity at
 /// load (CLOACI-T-0821).
-#[fidius_macro::plugin_interface(version = 1, buffer = PluginAllocated, crate = "fidius_core")]
+///
+/// Interface version 2 (CLOACINA-T-1304): a provider declares `execute` as
+/// `async fn`. The host declares it sync here and calls it with the sync
+/// `call_method`, which fidius keeps for async methods: `async` is not part of
+/// the interface hash, so the descriptors match. CLOACINA-T-1306 moves the host
+/// to `call_method_async`.
+#[fidius_macro::plugin_interface(version = 2, buffer = PluginAllocated, crate = "fidius_core")]
 pub trait TaskConstructor: Send + Sync {
-    /// `JSON(TaskInvocation)` in -> `JSON(TaskOutcome)` out. SYNC.
+    /// `JSON(TaskInvocation)` in -> `JSON(TaskOutcome)` out.
     fn execute(&self, invocation_json: String) -> String;
 }
 
@@ -128,10 +134,27 @@ pub trait TaskConstructor: Send + Sync {
 /// `TriggerConstructor_WASM_DESCRIPTOR` (in `__fidius_TriggerConstructor`) the loader
 /// links the component against. Single SYNC method — the WASM analogue of the
 /// async `cloacina_workflow::Trigger::poll`.
-#[fidius_macro::plugin_interface(version = 1, buffer = PluginAllocated, crate = "fidius_core")]
+///
+/// Interface version 2 (CLOACINA-T-1304): a provider declares `poll` as
+/// `async fn`; the host calls it sync, as for [`TaskConstructor`].
+#[fidius_macro::plugin_interface(version = 2, buffer = PluginAllocated, crate = "fidius_core")]
 pub trait TriggerConstructor: Send + Sync {
-    /// `JSON(TriggerInvocation)` in -> `JSON(PollOutcome)` out. SYNC.
+    /// `JSON(TriggerInvocation)` in -> `JSON(PollOutcome)` out.
     fn poll(&self, invocation_json: String) -> String;
+}
+
+/// Whether the loader takes a member of `kind` that declares interface
+/// `version`. A task or trigger member built before `execute` and `poll`
+/// became async (version 1) still loads (CLOACINA-T-1304); the other kinds
+/// must match `expected`.
+fn interface_version_loads(kind: PrimitiveKind, version: u32, expected: u32) -> bool {
+    match kind {
+        PrimitiveKind::Task => cloacina_constructor_contract::task_interface_version_loads(version),
+        PrimitiveKind::Trigger => {
+            cloacina_constructor_contract::trigger_interface_version_loads(version)
+        }
+        PrimitiveKind::Accumulator | PrimitiveKind::Reactor => version == expected,
+    }
 }
 
 /// The sidecar manifest filename inside a WASM constructor package.
@@ -360,7 +383,11 @@ fn load_native_member<C: Serialize>(
             ),
         });
     }
-    if member.interface_version != expected_iface_version {
+    if !interface_version_loads(
+        expected_kind,
+        member.interface_version,
+        expected_iface_version,
+    ) {
         return Err(LoaderError::Validation {
             reason: format!(
                 "native constructor '{}' declares interface v{}, loader supports v{}",
@@ -592,7 +619,11 @@ pub fn load_task_constructor<C: Serialize>(
         });
     }
 
-    if manifest.interface_version != TASK_CONSTRUCTOR_INTERFACE_VERSION {
+    if !interface_version_loads(
+        PrimitiveKind::Task,
+        manifest.interface_version,
+        TASK_CONSTRUCTOR_INTERFACE_VERSION,
+    ) {
         return Err(LoaderError::Validation {
             reason: format!(
                 "constructor '{}' declares task-constructor interface v{}, loader supports v{}",
@@ -899,7 +930,11 @@ pub fn load_trigger_constructor<C: Serialize>(
         });
     }
 
-    if manifest.interface_version != TRIGGER_CONSTRUCTOR_INTERFACE_VERSION {
+    if !interface_version_loads(
+        PrimitiveKind::Trigger,
+        manifest.interface_version,
+        TRIGGER_CONSTRUCTOR_INTERFACE_VERSION,
+    ) {
         return Err(LoaderError::Validation {
             reason: format!(
                 "constructor '{}' declares trigger-constructor interface v{}, loader supports v{}",
@@ -3071,5 +3106,27 @@ mod provider_log_interface_tests {
             provider::CloacinaLog_HOST_FN_COUNT,
             host::CloacinaLog_HOST_FN_COUNT
         );
+    }
+}
+
+#[cfg(test)]
+mod interface_version_tests {
+    use super::*;
+
+    #[test]
+    fn a_task_or_trigger_member_of_interface_1_or_2_loads() {
+        for kind in [PrimitiveKind::Task, PrimitiveKind::Trigger] {
+            assert!(interface_version_loads(kind, 1, 2), "{kind:?} v1");
+            assert!(interface_version_loads(kind, 2, 2), "{kind:?} v2");
+            assert!(!interface_version_loads(kind, 3, 2), "{kind:?} v3");
+        }
+    }
+
+    #[test]
+    fn accumulator_and_reactor_members_must_match_their_version() {
+        for kind in [PrimitiveKind::Accumulator, PrimitiveKind::Reactor] {
+            assert!(interface_version_loads(kind, 1, 1));
+            assert!(!interface_version_loads(kind, 2, 1));
+        }
     }
 }

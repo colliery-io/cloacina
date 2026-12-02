@@ -87,7 +87,7 @@ impl Kind {
         )
     }
 
-    /// The single sync method name on the interface (and the object-safe trait).
+    /// The single method name on the interface (and the object-safe trait).
     fn method_ident(self) -> Ident {
         format_ident!(
             "{}",
@@ -120,6 +120,32 @@ impl Kind {
             Kind::Trigger => "Trigger",
             Kind::Accumulator => "Accumulator",
             Kind::Reactor => "Reactor",
+        }
+    }
+
+    /// Whether the member method is async (CLOACINA-T-1304): task `execute` and
+    /// trigger `poll`. Accumulator and reactor stay sync.
+    fn is_async(self) -> bool {
+        matches!(self, Kind::Task | Kind::Trigger)
+    }
+
+    /// The fidius interface version of this kind. Must match the contract
+    /// crate's `<KIND>_CONSTRUCTOR_INTERFACE_VERSION` and the host loader's
+    /// re-declaration.
+    fn interface_version(self) -> u32 {
+        if self.is_async() { 2 } else { 1 }
+    }
+
+    /// The outcome JSON when a `wasm32-wasip2` build runs an async member that
+    /// waits: with no async runtime in the guest, it can never finish.
+    fn waited_outcome(self) -> &'static str {
+        match self {
+            Kind::Task => {
+                r#"{"success":false,"error":"the member waited, and a wasm32-wasip2 provider cannot wait: build the provider for wasm32-wasip3"}"#
+            }
+            _ => {
+                r#"{"fire":false,"error":"the member waited, and a wasm32-wasip2 provider cannot wait: build the provider for wasm32-wasip3"}"#
+            }
         }
     }
 
@@ -376,6 +402,12 @@ fn kind_shell(
     // `log` at the host's log (the host binds `CloacinaLog` at load). The wasm
     // shell does not.
     let native_log = quote! { #contract::host_log::install(); };
+    // CLOACINA-T-1304: the native shell declares the task and trigger methods
+    // `async fn` (fidius 0.6 async calls; the provider crate turns on the
+    // `async` feature of fidius-core). The wasm shell keeps a sync export, so
+    // the provider still builds for `wasm32-wasip2`: it runs the member's
+    // future to its end without a runtime. CLOACINA-T-1305 adds the
+    // `wasm32-wasip3` build with async exports.
     let wasm = kind_shell_variant(
         kind,
         members,
@@ -383,6 +415,7 @@ fn kind_shell(
         fidius_crate,
         &wasm_cfg,
         &TokenStream2::new(),
+        false,
     );
     let native = kind_shell_variant(
         kind,
@@ -391,6 +424,7 @@ fn kind_shell(
         &native_crate,
         &native_cfg,
         &native_log,
+        kind.is_async(),
     );
     quote! {
         #wasm
@@ -401,7 +435,9 @@ fn kind_shell(
 /// One cfg-gated copy of a kind's shell (wasm or native — see [`kind_shell`]).
 /// `cfg` is the mutually-exclusive gate; `fidius_crate` is the fidius crate path
 /// the fidius macros generate against for this target. `log_install` runs at
-/// the start of `configure` and of each call (empty for wasm).
+/// the start of `configure` and of each call (empty for wasm). `async_method`
+/// declares the method `async fn`; when it is false for a task or trigger, the
+/// sync method runs the member's future with no runtime.
 fn kind_shell_variant(
     kind: Kind,
     members: &[Ident],
@@ -409,6 +445,7 @@ fn kind_shell_variant(
     fidius_crate: &LitStr,
     cfg: &TokenStream2,
     log_install: &TokenStream2,
+    async_method: bool,
 ) -> TokenStream2 {
     let trait_ident = kind.trait_ident();
     let method_ident = kind.method_ident();
@@ -417,6 +454,31 @@ fn kind_shell_variant(
     let configure_ty = format_ident!("__Provider{}Configure", infix);
     let holder_ty = format_ident!("__Provider{}", infix);
     let no_member = LitStr::new(kind.no_member_outcome(), Span::call_site());
+    let version = proc_macro2::Literal::u32_unsuffixed(kind.interface_version());
+    let member_call = quote! {
+        #contract::#object_ident::#method_ident(__m.as_ref(), invocation_json)
+    };
+    // The trait method and its body, by the shape of the method.
+    let (signature, call) = if async_method {
+        (
+            quote! { async fn #method_ident(&self, invocation_json: String) -> String },
+            quote! { #member_call.await },
+        )
+    } else if kind.is_async() {
+        let waited = LitStr::new(kind.waited_outcome(), Span::call_site());
+        (
+            quote! { fn #method_ident(&self, invocation_json: String) -> String },
+            quote! {
+                #contract::__private::drive_without_runtime(#member_call)
+                    .unwrap_or_else(|| #waited.to_string())
+            },
+        )
+    } else {
+        (
+            quote! { fn #method_ident(&self, invocation_json: String) -> String },
+            member_call,
+        )
+    };
 
     // The name-dispatch: pick the member whose `__constructor_name()` matches and
     // build it from the per-member config bytes.
@@ -432,9 +494,9 @@ fn kind_shell_variant(
         // The interface trait — byte-identical to the host loader's re-declaration
         // so the fidius interface hash matches at load.
         #cfg
-        #[::fidius_macro::plugin_interface(version = 1, buffer = PluginAllocated, crate = #fidius_crate)]
+        #[::fidius_macro::plugin_interface(version = #version, buffer = PluginAllocated, crate = #fidius_crate)]
         pub trait #trait_ident: Send + Sync {
-            fn #method_ident(&self, invocation_json: String) -> String;
+            #signature;
         }
 
         /// The suite `configure` payload for this kind: `(member-name, that
@@ -455,10 +517,10 @@ fn kind_shell_variant(
         #cfg
         #[::fidius_macro::plugin_impl(#trait_ident, crate = #fidius_crate, config = #configure_ty)]
         impl #trait_ident for #holder_ty {
-            fn #method_ident(&self, invocation_json: String) -> String {
+            #signature {
                 #log_install
                 match &self.inner {
-                    ::std::option::Option::Some(__m) => #contract::#object_ident::#method_ident(__m.as_ref(), invocation_json),
+                    ::std::option::Option::Some(__m) => #call,
                     ::std::option::Option::None => #no_member.to_string(),
                 }
             }

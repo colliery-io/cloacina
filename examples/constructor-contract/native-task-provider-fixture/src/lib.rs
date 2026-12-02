@@ -64,6 +64,59 @@ impl Prefix {
     }
 }
 
+/// The `Prefix` task with its body written as `async fn` (CLOACINA-T-1304).
+/// The native shell calls it through fidius's async method.
+#[constructor(
+    kind = task,
+    name = "async_prefix",
+    version = "0.1.0",
+    contract = cloacina_constructor_contract,
+    description = "Prefixes the context `name` into `result`, with an async body.",
+    author = "CLOACINA-T-1304"
+)]
+pub struct AsyncPrefix {
+    #[config]
+    prefix: String,
+    #[param(required)]
+    name: String,
+}
+
+impl AsyncPrefix {
+    async fn execute(&self) -> Result<(), ConstructorError> {
+        // A real await point: the task runs on the plugin's async runtime.
+        tokio::task::yield_now().await;
+        self.set("result", format!("{}{}", self.prefix, self.name));
+        Ok(())
+    }
+}
+
+/// A trigger with its body written as `async fn` (CLOACINA-T-1304). It fires
+/// each poll with `n`, one more than its cursor, and returns `n` as the new
+/// cursor.
+#[constructor(
+    kind = trigger,
+    name = "tally",
+    version = "0.1.0",
+    contract = cloacina_constructor_contract,
+    description = "Fires with one more than its cursor, and keeps it as the cursor.",
+    author = "CLOACINA-T-1304"
+)]
+pub struct Tally {
+    #[config]
+    label: String,
+}
+
+impl Tally {
+    async fn poll(&self) -> Result<bool, ConstructorError> {
+        tokio::task::yield_now().await;
+        let n = self.cursor().and_then(|c| c.as_i64()).unwrap_or(0) + 1;
+        self.set("label", self.label.clone());
+        self.set("n", n);
+        self.set_cursor(n);
+        Ok(true)
+    }
+}
+
 /// A second kind in the SAME native suite: an accumulator that emits a boundary
 /// only when an event's numeric `value` crosses the config-bound `threshold`.
 /// Proves the generic native `load_native_member` path across a second holder
@@ -142,7 +195,8 @@ constructor_provider!(
     name = "native-task-provider-fixture",
     version = "0.1.0",
     contract = cloacina_constructor_contract,
-    task = [Prefix],
+    task = [Prefix, AsyncPrefix],
+    trigger = [Tally],
     accumulator = [Threshold],
     stream_accumulator = [Counter],
 );

@@ -27,30 +27,35 @@
 //!    The manifest does NOT cross the per-call WASM boundary; it travels
 //!    alongside the component in the fidius package as a sidecar `constructor.json`.
 //!
-//! 2. **The per-primitive WASM-BOUNDARY wire types.** Constructor methods are
-//!    SYNCHRONOUS (the guest has no async runtime — CLOACI-T-0821) and everything
-//!    that crosses the sandbox is serde-serializable. For the TASK primitive that
+//! 2. **The per-primitive WASM-BOUNDARY wire types.** Everything that crosses
+//!    the sandbox is serde-serializable. The task `execute` and the trigger
+//!    `poll` are async (CLOACINA-T-1304, COLLIERY-I-0700 D8); the accumulator,
+//!    stream accumulator and reactor methods are sync. For the TASK primitive that
 //!    is [`TaskInvocation`] in / [`TaskOutcome`] out. To stay faithful to the
 //!    de-risked spike (String wire) and to cloacina's existing
 //!    `TaskExecutionRequest`/`TaskExecutionResult` FFI (context carried as a JSON
 //!    string), the boundary moves a JSON string: `JSON(TaskInvocation)` in,
 //!    `JSON(TaskOutcome)` out.
 //!
-//! ## The `TaskConstructor` sync trait shape
+//! ## The `TaskConstructor` trait shape
 //!
-//! The TASK primitive's WASM interface is a single SYNC method — the
-//! WASM-compatible analogue of the async `cloacina_workflow::Task::execute`:
+//! The TASK primitive's interface is a single method, interface version 2:
 //!
 //! ```rust,ignore
-//! // guest declares with crate = "fidius_guest"; host loader re-declares the
-//! // identical trait with crate = "fidius_core" to obtain the matching
-//! // `TaskConstructor_WASM_DESCRIPTOR` (CLOACI-T-0821).
-//! #[plugin_interface(version = 1, buffer = PluginAllocated, crate = "fidius_guest")]
+//! // The native provider shell declares it with crate = "fidius_core"; the host
+//! // loader re-declares the same trait to get the matching descriptor.
+//! #[plugin_interface(version = 2, buffer = PluginAllocated, crate = "fidius_core")]
 //! pub trait TaskConstructor: Send + Sync {
-//!     /// `JSON(TaskInvocation)` in -> `JSON(TaskOutcome)` out. SYNC.
-//!     fn execute(&self, invocation_json: String) -> String;
+//!     /// `JSON(TaskInvocation)` in -> `JSON(TaskOutcome)` out.
+//!     async fn execute(&self, invocation_json: String) -> String;
 //! }
 //! ```
+//!
+//! `async` is not part of the fidius interface hash, so a provider built
+//! before the change (interface version 1, sync `execute`) has the same hash
+//! and still loads. A WASM guest built for `wasm32-wasip2` keeps a sync export:
+//! its shell runs the member's future to the end without a runtime
+//! ([`__private::drive_without_runtime`]).
 //!
 //! The `#[plugin_interface]` declaration itself lives wherever a fidius `crate =`
 //! target is bound (guest crate / host loader); it cannot live here because this
@@ -144,11 +149,34 @@ pub const METHOD_SOURCE: usize = 0;
 /// The fidius interface version of the TASK-constructor contract. Must match the
 /// `version` passed to the guest/host `#[plugin_interface(version = ..)]` and is
 /// cross-checked against [`ConstructorManifest::interface_version`] by the loader.
-pub const TASK_CONSTRUCTOR_INTERFACE_VERSION: u32 = 1;
+///
+/// Version 2 (CLOACINA-T-1304): `execute` is async. Version 1 (sync) still
+/// loads: see [`task_interface_version_loads`].
+pub const TASK_CONSTRUCTOR_INTERFACE_VERSION: u32 = 2;
 
 /// The fidius interface version of the TRIGGER-constructor contract. Cross-checked
 /// against [`ConstructorManifest::interface_version`] for trigger primitives.
-pub const TRIGGER_CONSTRUCTOR_INTERFACE_VERSION: u32 = 1;
+///
+/// Version 2 (CLOACINA-T-1304): `poll` is async, and the wire carries a
+/// cursor. Version 1 (sync, no cursor) still loads: see
+/// [`trigger_interface_version_loads`].
+pub const TRIGGER_CONSTRUCTOR_INTERFACE_VERSION: u32 = 2;
+
+/// The oldest task and trigger interface version the host loads: a provider
+/// built before `execute` and `poll` became async.
+pub const OLDEST_LOADED_CONSTRUCTOR_INTERFACE_VERSION: u32 = 1;
+
+/// Whether the host loads a task member of this interface version.
+pub fn task_interface_version_loads(version: u32) -> bool {
+    (OLDEST_LOADED_CONSTRUCTOR_INTERFACE_VERSION..=TASK_CONSTRUCTOR_INTERFACE_VERSION)
+        .contains(&version)
+}
+
+/// Whether the host loads a trigger member of this interface version.
+pub fn trigger_interface_version_loads(version: u32) -> bool {
+    (OLDEST_LOADED_CONSTRUCTOR_INTERFACE_VERSION..=TRIGGER_CONSTRUCTOR_INTERFACE_VERSION)
+        .contains(&version)
+}
 
 /// The fidius interface version of the ACCUMULATOR-constructor contract
 /// (continuation — see [`AccumulatorInvocation`]).
@@ -357,8 +385,8 @@ impl ProviderManifest {
 // `configure` payload. The crate-level `constructor_provider!` shell holds the
 // selected member as a `Box<dyn <Kind>Object>` and dispatches each call to it.
 //
-// These traits are the boxable, OBJECT-SAFE form of each primitive's single sync
-// WASM method (`JSON(...Invocation)` in → `JSON(...Outcome)` out). They are plain
+// These traits are the boxable, OBJECT-SAFE form of each primitive's single
+// method (async for task and trigger, sync for the others) (`JSON(...Invocation)` in → `JSON(...Outcome)` out). They are plain
 // Rust — deliberately fidius-agnostic — so the `#[constructor]`-generated
 // `__<Struct>Configured` type implements one of them on every target (the impl is
 // pure serde) while the fidius `#[plugin_impl]` glue lives only in the shell. The
@@ -366,19 +394,36 @@ impl ProviderManifest {
 // `evaluate`) but carry no `#[plugin_interface]` attribute — that is the shell's
 // job. A single-constructor provider is just a suite of one.
 
+/// The future of an async member call: it gives the outcome JSON.
+///
+/// On a native target the future is `Send`, so the plugin's runtime can run it
+/// on any worker, and a cancel stops it at its next await. A WASM guest has
+/// one thread, so there the future need not be `Send`.
+#[cfg(not(target_arch = "wasm32"))]
+pub type MemberFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = String> + Send + 'a>>;
+
+/// The future of an async member call: it gives the outcome JSON.
+#[cfg(target_arch = "wasm32")]
+pub type MemberFuture<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = String> + 'a>>;
+
 /// Object-safe form of the TASK member: `JSON(TaskInvocation)` in →
 /// `JSON(TaskOutcome)` out. Implemented by the macro-generated configured type;
 /// held by the provider shell as `Box<dyn TaskObject>`.
+///
+/// Async (CLOACINA-T-1304): the member body may be `fn` or `async fn`.
 pub trait TaskObject: Send + Sync {
     /// Run the configured task member. `JSON(TaskInvocation)` in, `JSON(TaskOutcome)` out.
-    fn execute(&self, invocation_json: String) -> String;
+    fn execute(&self, invocation_json: String) -> MemberFuture<'_>;
 }
 
 /// Object-safe form of the TRIGGER member: `JSON(TriggerInvocation)` in →
 /// `JSON(PollOutcome)` out.
+///
+/// Async (CLOACINA-T-1304): the member body may be `fn` or `async fn`.
 pub trait TriggerObject: Send + Sync {
     /// Run the configured trigger member. `JSON(TriggerInvocation)` in, `JSON(PollOutcome)` out.
-    fn poll(&self, invocation_json: String) -> String;
+    fn poll(&self, invocation_json: String) -> MemberFuture<'_>;
 }
 
 /// Object-safe form of the ACCUMULATOR member: `JSON(AccumulatorInvocation)` in →
@@ -468,17 +513,18 @@ impl TaskOutcome {
 // TRIGGER primitive — the WASM-boundary wire types (CLOACI-T-0824).
 // ---------------------------------------------------------------------------
 
-/// What crosses INTO a trigger constructor's `poll`. The async `Trigger::poll`
-/// takes no arguments, but every constructor method is single-arg over the WASM
-/// boundary, so the host passes this (currently-empty) envelope. `context_json`
-/// is reserved so a future host can feed the last-fired context back into a
-/// poll without a wire break.
+/// What crosses INTO a trigger constructor's `poll`. Every constructor method
+/// is single-arg over the boundary, so the host passes this envelope.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TriggerInvocation {
-    /// Reserved: JSON-serialized context from a prior fire, if the host chooses
-    /// to thread it through. Empty for all current poll calls.
+    /// Reserved. Empty for all current poll calls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_json: Option<String>,
+    /// The cursor the trigger returned from its last poll (COLLIERY-I-0700
+    /// D2), or `None` when it has none. JSON missing the field decodes as
+    /// `None`, so the JSON of an old host still decodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<serde_json::Value>,
 }
 
 /// What crosses OUT of a trigger constructor's `poll`. The host bridge maps this to
@@ -496,6 +542,12 @@ pub struct PollOutcome {
     /// Optional poll error; surfaced as `TriggerError::PollError` by the host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The cursor to give to the next poll (COLLIERY-I-0700 D2), or `None` for
+    /// no cursor. A member written with `#[constructor]` returns the cursor it
+    /// got unless it sets a new one. JSON missing the field (an old provider)
+    /// decodes as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<serde_json::Value>,
 }
 
 impl PollOutcome {
@@ -505,6 +557,7 @@ impl PollOutcome {
             fire: true,
             context_json,
             error: None,
+            cursor: None,
         }
     }
 
@@ -514,6 +567,7 @@ impl PollOutcome {
             fire: false,
             context_json: None,
             error: None,
+            cursor: None,
         }
     }
 
@@ -523,6 +577,91 @@ impl PollOutcome {
             fire: false,
             context_json: None,
             error: Some(message.into()),
+            cursor: None,
+        }
+    }
+
+    /// The same outcome with a cursor for the next poll. JSON `null` is no
+    /// cursor.
+    pub fn with_cursor(mut self, cursor: serde_json::Value) -> Self {
+        self.cursor = if cursor.is_null() { None } else { Some(cursor) };
+        self
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Support for the code that `#[constructor]` and `constructor_provider!` make.
+// Not part of the public contract.
+// ---------------------------------------------------------------------------
+
+#[doc(hidden)]
+pub mod __private {
+    use std::future::Future;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Poll, Wake, Waker};
+
+    /// The value a member body returned, before it is made a future. A body
+    /// written as `async fn` returns a future; one written as `fn` returns
+    /// its result. `Body(Some(x)).into_member_future()` gives a future in both
+    /// cases: method lookup takes [`AsyncBody`] (by value) when `x` is a
+    /// future, else [`SyncBody`] (by `&mut`).
+    pub struct Body<T>(pub Option<T>);
+
+    /// A body written as `async fn`: its future as it is.
+    pub trait AsyncBody {
+        type Fut: Future;
+        fn into_member_future(self) -> Self::Fut;
+    }
+
+    impl<F: Future> AsyncBody for Body<F> {
+        type Fut = F;
+        fn into_member_future(self) -> F {
+            self.0.expect("member body taken once")
+        }
+    }
+
+    /// A body written as `fn`: its result, ready at once.
+    pub trait SyncBody {
+        type Fut: Future;
+        fn into_member_future(self) -> Self::Fut;
+    }
+
+    impl<T> SyncBody for &mut Body<T> {
+        type Fut = std::future::Ready<T>;
+        fn into_member_future(self) -> std::future::Ready<T> {
+            std::future::ready(self.0.take().expect("member body taken once"))
+        }
+    }
+
+    struct Woken(AtomicBool);
+
+    impl Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Runs a future to its end on this thread, with no runtime. Gives `None`
+    /// when the future waits and nothing has woken it: with no runtime and one
+    /// thread, nothing ever will. The `wasm32-wasip2` provider shell uses this
+    /// to call an async member from its sync export; a member that waits on
+    /// I/O needs a `wasm32-wasip3` build.
+    pub fn drive_without_runtime<F: Future>(fut: F) -> Option<F::Output> {
+        let woken = Arc::new(Woken(AtomicBool::new(false)));
+        let waker = Waker::from(woken.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut fut = std::pin::pin!(fut);
+        loop {
+            woken.0.store(false, Ordering::SeqCst);
+            match fut.as_mut().poll(&mut cx) {
+                Poll::Ready(out) => return Some(out),
+                Poll::Pending if woken.0.load(Ordering::SeqCst) => continue,
+                Poll::Pending => return None,
+            }
         }
     }
 }
@@ -656,6 +795,77 @@ mod tests {
         let err = PollOutcome::err("poll boom");
         assert!(!err.fire);
         assert_eq!(err.error.as_deref(), Some("poll boom"));
+    }
+
+    #[test]
+    fn trigger_cursor_rides_both_ways() {
+        let inv = TriggerInvocation {
+            context_json: None,
+            cursor: Some(serde_json::json!({"last_id": 7})),
+        };
+        let s = serde_json::to_string(&inv).unwrap();
+        assert_eq!(s, r#"{"cursor":{"last_id":7}}"#);
+        assert_eq!(serde_json::from_str::<TriggerInvocation>(&s).unwrap(), inv);
+
+        let out = PollOutcome::skip().with_cursor(serde_json::json!({"last_id": 8}));
+        let s = serde_json::to_string(&out).unwrap();
+        let back: PollOutcome = serde_json::from_str(&s).unwrap();
+        assert_eq!(back.cursor, Some(serde_json::json!({"last_id": 8})));
+        assert!(!back.fire);
+    }
+
+    #[test]
+    fn old_trigger_json_without_a_cursor_still_decodes() {
+        // The JSON of a host and a provider built before the cursor existed.
+        let inv: TriggerInvocation = serde_json::from_str("{}").unwrap();
+        assert_eq!(inv.cursor, None);
+        let out: PollOutcome =
+            serde_json::from_str(r#"{"fire":true,"context_json":"{}"}"#).unwrap();
+        assert!(out.fire);
+        assert_eq!(out.cursor, None);
+        // No cursor writes no field, so an old reader sees the old JSON.
+        assert_eq!(
+            serde_json::to_string(&PollOutcome::skip()).unwrap(),
+            r#"{"fire":false}"#
+        );
+    }
+
+    #[test]
+    fn task_and_trigger_interface_versions_went_up_and_the_old_one_still_loads() {
+        assert_eq!(TASK_CONSTRUCTOR_INTERFACE_VERSION, 2);
+        assert_eq!(TRIGGER_CONSTRUCTOR_INTERFACE_VERSION, 2);
+        for v in [1, 2] {
+            assert!(task_interface_version_loads(v));
+            assert!(trigger_interface_version_loads(v));
+        }
+        assert!(!task_interface_version_loads(3));
+        assert!(!trigger_interface_version_loads(0));
+        // The other kinds did not change.
+        assert_eq!(ACCUMULATOR_CONSTRUCTOR_INTERFACE_VERSION, 1);
+        assert_eq!(REACTOR_CONSTRUCTOR_INTERFACE_VERSION, 1);
+        assert_eq!(STREAM_ACCUMULATOR_CONSTRUCTOR_INTERFACE_VERSION, 1);
+    }
+
+    #[test]
+    fn drive_without_runtime_runs_a_ready_future_and_refuses_one_that_waits() {
+        assert_eq!(__private::drive_without_runtime(async { 5 }), Some(5));
+        // A future that wakes itself and then finishes still completes.
+        let mut first = true;
+        let yields = std::future::poll_fn(move |cx| {
+            if first {
+                first = false;
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            } else {
+                std::task::Poll::Ready(9)
+            }
+        });
+        assert_eq!(__private::drive_without_runtime(yields), Some(9));
+        // A future that nothing will wake cannot complete without a runtime.
+        assert_eq!(
+            __private::drive_without_runtime(std::future::pending::<u8>()),
+            None
+        );
     }
 
     #[test]

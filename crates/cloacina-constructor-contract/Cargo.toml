@@ -39,3 +39,8 @@ cloacina-api-types = { workspace = true }
 fidius = { workspace = true }
 tracing-core = "0.1"
 log = "0.4"
+
+[dev-dependencies]
+# CLOACINA-T-1304: `tests/member_forms.rs` builds members with `#[constructor]`
+# (a body written as `fn` and one written as `async fn`) and runs them.
+cloacina-macros = { workspace = true }

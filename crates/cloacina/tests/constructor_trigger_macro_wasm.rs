@@ -138,7 +138,7 @@ async fn macro_authored_trigger_manifest_carries_the_declared_surface() {
     assert_eq!(manifest.version, "0.1.0");
     assert_eq!(manifest.primitive_kind, PrimitiveKind::Trigger);
     assert_eq!(manifest.interface, "trigger-constructor");
-    assert_eq!(manifest.interface_version, 1);
+    assert_eq!(manifest.interface_version, 2);
     assert!(manifest.params.is_empty());
 }
 

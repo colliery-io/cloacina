@@ -171,7 +171,8 @@ native = []
 
 [dependencies]
 # The fidius HOST SDK (not the guest SDK, which is for wasm32 only).
-fidius-core = "0.6"
+# Task and trigger members need the `async` feature.
+fidius-core = { version = "0.6", features = ["async"] }
 fidius-macro = "0.6"
 rdkafka = "0.39"          # The C dependency goes in the provider.
 ```
