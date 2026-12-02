@@ -643,6 +643,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The SDKs call the tenant fleet and agent limit routes** (CLOACINA-T-1287).
+  The Rust, Python and TypeScript clients have `get_fleet`,
+  `provision_agent`, `deprovision_agent`, `get_tenant_limit`,
+  `set_tenant_limit` and `clear_tenant_limit` (TypeScript: `getFleet`,
+  `provisionAgent`, `deprovisionAgent`, `getTenantLimit`, `setTenantLimit`,
+  `clearTenantLimit`). `FleetScaleInfo`, `TenantAgentLimitInfo` and
+  `SetAgentLimitRequest` move to `cloacina-api-types`.
+
 - **A pool sets the warm worker idle time of its agents** (CLOACINA-T-1291).
   New pool setting `warm_worker_idle_seconds` (1 to 86400) in
   `PUT /v1/tenants/{tenant_id}/pools/{pool}`, and `cloacinactl tenant pool

@@ -65,15 +65,16 @@ use cloacina_api_types::{
     CreateKeyRequest, CreateSecretRequest, CreateTenantRequest, DeclaredSurface, ExecuteRequest,
     ExecuteResponse, ExecutionDetail, ExecutionEventsResponse, ExecutionSummary,
     ExecutionTasksResponse, FireReactorRequest, FireReactorResponse, FireTriggerRequest,
-    FireTriggerResponse, GraphStatus, InjectAccumulatorRequest, InjectAccumulatorResponse,
-    KeyCreatedResponse, KeyInfo, KeyRevokedResponse, KeyRole, ListResponse, ReactorFire,
-    ReactorFireTimeseries, ReactorStatus, RetryBackfillRequest, RotateSecretRequest,
-    SecretDeletedResponse, SecretMetadataResponse, TaskOutputResponse, TenantCreatedResponse,
-    TenantListResponse, TenantRemovedResponse, TenantSummary, TriggerDetailResponse,
-    TriggerPauseResponse, TriggerScheduleSummary, TrustedKeyRevokedResponse, TrustedKeySummary,
-    WorkflowDeletedResponse, WorkflowDetail, WorkflowInstanceSummary, WorkflowPauseResponse,
-    WorkflowSourceResponse, WorkflowSummary, WorkflowUploadedResponse,
-    WorkflowVersionActivatedResponse, WorkflowVersionSummary, WsTicketResponse,
+    FireTriggerResponse, FleetScaleInfo, GraphStatus, InjectAccumulatorRequest,
+    InjectAccumulatorResponse, KeyCreatedResponse, KeyInfo, KeyRevokedResponse, KeyRole,
+    ListResponse, ReactorFire, ReactorFireTimeseries, ReactorStatus, RetryBackfillRequest,
+    RotateSecretRequest, SecretDeletedResponse, SecretMetadataResponse, SetAgentLimitRequest,
+    TaskOutputResponse, TenantAgentLimitInfo, TenantCreatedResponse, TenantListResponse,
+    TenantRemovedResponse, TenantSummary, TriggerDetailResponse, TriggerPauseResponse,
+    TriggerScheduleSummary, TrustedKeyRevokedResponse, TrustedKeySummary, WorkflowDeletedResponse,
+    WorkflowDetail, WorkflowInstanceSummary, WorkflowPauseResponse, WorkflowSourceResponse,
+    WorkflowSummary, WorkflowUploadedResponse, WorkflowVersionActivatedResponse,
+    WorkflowVersionSummary, WsTicketResponse,
 };
 
 /// The release rules between a server and its clients (CLOACINA-T-1086).
@@ -1445,6 +1446,79 @@ impl Client {
         let t = self.tenant_of(tenant);
         self.delete_path(&format!("/v1/tenants/{t}/pools/{pool}"))
             .await
+    }
+
+    // ---- tenant fleet size and agent limit (CLOACINA-T-1287) ----
+
+    /// The tenant's fleet size: the desired count, the live count and the
+    /// limit.
+    pub async fn get_fleet(&self, tenant: Option<&str>) -> Result<FleetScaleInfo, ClientError> {
+        let t = self.tenant_of(tenant);
+        self.get_json(&format!("/v1/tenants/{t}/fleet")).await
+    }
+
+    /// Raise the tenant's desired agent count by one. `Server` with status
+    /// 409 (`at_capacity`) when the count is at the limit. Needs a tenant
+    /// admin key.
+    pub async fn provision_agent(
+        &self,
+        tenant: Option<&str>,
+    ) -> Result<FleetScaleInfo, ClientError> {
+        let t = self.tenant_of(tenant);
+        self.post_json(&format!("/v1/tenants/{t}/fleet/provision"), &Value::Null)
+            .await
+    }
+
+    /// Lower the tenant's desired agent count by one; it does not go below
+    /// zero. Needs a tenant admin key.
+    pub async fn deprovision_agent(
+        &self,
+        tenant: Option<&str>,
+    ) -> Result<FleetScaleInfo, ClientError> {
+        let t = self.tenant_of(tenant);
+        self.post_json(&format!("/v1/tenants/{t}/fleet/deprovision"), &Value::Null)
+            .await
+    }
+
+    /// The tenant's agent limit: the default, the tenant's exception if one
+    /// is set, and the limit that applies.
+    pub async fn get_tenant_limit(
+        &self,
+        tenant: Option<&str>,
+    ) -> Result<TenantAgentLimitInfo, ClientError> {
+        let t = self.tenant_of(tenant);
+        self.get_json(&format!("/v1/tenants/{t}/limits")).await
+    }
+
+    /// Set the tenant's agent limit, an exception to the default. Needs a
+    /// platform admin key.
+    pub async fn set_tenant_limit(
+        &self,
+        max_agents: u32,
+        tenant: Option<&str>,
+    ) -> Result<TenantAgentLimitInfo, ClientError> {
+        let t = self.tenant_of(tenant);
+        self.post_json(
+            &format!("/v1/tenants/{t}/limits"),
+            &SetAgentLimitRequest { max_agents },
+        )
+        .await
+    }
+
+    /// Clear the tenant's agent limit; the default applies again. Needs a
+    /// platform admin key.
+    pub async fn clear_tenant_limit(
+        &self,
+        tenant: Option<&str>,
+    ) -> Result<TenantAgentLimitInfo, ClientError> {
+        let t = self.tenant_of(tenant);
+        let response = self
+            .request(Method::DELETE, &format!("/v1/tenants/{t}/limits"))
+            .send()
+            .await
+            .map(|r| self.observe(r))
+            .map_err(ClientError::from_reqwest)?;
+        Self::parse(response).await
     }
 
     // ---- WebSocket (substrate delivery) ----
