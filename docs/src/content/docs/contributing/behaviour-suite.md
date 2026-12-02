@@ -44,9 +44,14 @@ For each option, run `angreal test bdd standing --help`.
 
 The first call makes the cluster `cloacina-k8s-bdd-standing`. Later calls attach to it. The task installs the server with the fleet executor and two replicas. Then it makes the tenants, publishes the packages, and runs `features/standing/standing_workload.feature`. Each step makes only what is missing. So you can run the task again on a deployment that is up.
 
-**Each run deploys the code of the checkout.** The task builds the three images from the checkout and tags them with the commit (`-dirty` when the tree has changes that are not committed). It reads the digest of each image from the registry, and deploys each image by its digest: the server with `helm upgrade`, the agents and the compilers through the server's settings or, without `--chart-actuator`, through the Deployments that the task applies. On a deployment that is up, the pods of the server, the agents and the compilers roll to the new images. Then the task checks that each of these pods runs the digest that it pushed, and fails if a pod does not within 15 minutes. A run with no change of image restarts nothing. `--skip-build` pushes the images that are there under the tag `bdd-standing`; `--tag` sets the tag.
+**Each run deploys the code of the checkout.** The task builds the three images from the checkout and tags them with the commit. It adds `-dirty` when the tree has changes that you did not commit. It reads the digest of each image from the registry and deploys each image by its digest.
 
-A roll of pods that ran other images is planned. The task takes the lock of the disturbance schedule, so no disturbance starts during the roll, and writes a window of the kind `roll` in the disturbance record. Each rule tolerates a `roll` window. The task writes the commit and the digests to `bdd-standing-report/deployed.json`.
+- The server: `helm upgrade`.
+- The agents and the compilers: the server's settings, or without `--chart-actuator`, the Deployments that the task applies.
+
+On a deployment that is up, the pods of the server, the agents and the compilers roll to the new images. Then the task checks that each of these pods runs the digest that it pushed. It fails if a pod does not within 15 minutes. A run with no change of image restarts nothing. `--skip-build` pushes the images that are there under the tag `bdd-standing`; `--tag` sets the tag.
+
+The task plans the roll of pods that ran other images. It takes the lock of the disturbance schedule, and no disturbance starts during the roll. It writes a window of the kind `roll` in the disturbance record. Each rule tolerates a `roll` window. The task writes the commit and the digests to `bdd-standing-report/deployed.json`.
 
 Each feature run of a chapter writes `bdd-<chapter>-report.txt` at the root of the repository. The file begins with the commit and the image digests that it tested. It shows each scenario with its outcome and the facts that it found.
 
