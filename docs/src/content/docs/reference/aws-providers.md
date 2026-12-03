@@ -25,13 +25,16 @@ this order, and uses the first that it finds:
    `AWS_PROFILE`.
 3. Workload identity: `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`. On
    Amazon EKS, the service account of the agent pool sets these two.
-4. The container or instance metadata of ECS or EC2.
+4. The container credentials of ECS or of EKS Pod Identity, or the
+   instance metadata of EC2.
 
 The build of the providers has no AWS SSO and no `credential_process`. A
 profile that uses one of them gives no credentials.
 
 On Kubernetes, give the agents of a tenant an IAM role through workload
-identity. Or put the variables of source 1 in the `cloacina-tenant-env`
+identity (see [Give the Agents of a Tenant an AWS IAM
+Role](../../how-to/service/give-the-agents-of-a-tenant-an-aws-iam-role/)).
+The variables of source 1 come before workload identity. Or put the variables of source 1 in the `cloacina-tenant-env`
 Secret of the tenant (see [Give the agents of a tenant their provider
 credentials](../../how-to/service/deploy-an-execution-agent-fleet/#give-the-agents-of-a-tenant-their-provider-credentials)).
 The client of a member keeps its credentials and gets new ones before they
@@ -137,7 +140,9 @@ member signs the URL with its own credentials. It does not call S3.
   those credentials expire, also before `expires_at`. Workload identity and
   other IAM roles give temporary credentials. The client gets new
   credentials before the old ones expire, so a URL can have less time than
-  one full role session. Keep `expires_secs` short, or sign with the keys of
+  one full role session. See [Presigned URLs and the role
+  session](../../how-to/service/give-the-agents-of-a-tenant-an-aws-iam-role/#presigned-urls-and-the-role-session).
+  Keep `expires_secs` short, or sign with the keys of
   an IAM user when a URL must work for days.
 - Anybody who has the URL can use it until it expires. Do not write it to a
   log.
@@ -219,6 +224,10 @@ use each member.
 | `delete` | `s3:DeleteObject` |
 
 A presigned URL can do only what the credentials that signed it can do.
+
+To give these permissions to the agents of a tenant through an IAM role, see
+[Give the Agents of a Tenant an AWS IAM
+Role](../../how-to/service/give-the-agents-of-a-tenant-an-aws-iam-role/).
 
 ## `cloacina-provider-athena`
 
@@ -366,6 +375,10 @@ The query also needs these permissions:
 - `s3:PutObject` and `s3:GetBucketLocation` on the output location. `query_returns_rows` reads
 the result through Athena, so it also needs `s3:GetObject` on the output
 location.
+
+To give these permissions to the agents of a tenant through an IAM role, see
+[Give the Agents of a Tenant an AWS IAM
+Role](../../how-to/service/give-the-agents-of-a-tenant-an-aws-iam-role/).
 
 ## `cloacina-provider-glue`
 
@@ -571,3 +584,7 @@ Formation rights:
 - `CREATE_TABLE` on the database.
 - `ALTER` and `DESCRIBE` on the table. Without them, Glue refuses
 the call with `AccessDeniedException`.
+
+To give these permissions to the agents of a tenant through an IAM role, see
+[Give the Agents of a Tenant an AWS IAM
+Role](../../how-to/service/give-the-agents-of-a-tenant-an-aws-iam-role/).
