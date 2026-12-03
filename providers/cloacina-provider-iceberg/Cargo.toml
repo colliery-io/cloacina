@@ -1,0 +1,102 @@
+# `cloacina-provider-iceberg`: a native provider for Apache Iceberg tables in
+# the Glue catalog: `list_snapshots` and the `new_snapshot` trigger
+# (COLLIERY-I-0697, A5, CLOACINA-T-1342). A REST catalog only on request.
+#
+# Standalone crate (empty [workspace], under providers/*, excluded from the
+# cloacina workspace). Core is a path dependency until the release that carries
+# the async provider contract (COLLIERY-I-0696, decision 32); the wave
+# (COLLIERY-I-0699) changes it to a crates.io version.
+[workspace]
+
+[package]
+exclude = ["certify"]
+name = "cloacina-provider-iceberg"
+version = "0.1.0"
+description = "Iceberg provider for cloacina on the Glue catalog: list_snapshots and the new_snapshot trigger (native)."
+license = "Apache-2.0"
+repository = "https://github.com/colliery-io/cloacina"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+# Used by macro output, which cargo-machete cannot see.
+[package.metadata.cargo-machete]
+ignored = ["cloacina-constructor-contract", "fidius-core", "fidius-macro"]
+
+# The bundler builds a host cdylib: the AWS SDK for Rust and the iceberg
+# crate need tokio and hyper, which a wasm32 component does not have
+# (COLLIERY-I-0697, A1).
+[package.metadata.cloacina]
+runtime = "native"
+
+[lib]
+# cdylib: the library the loader opens; rlib: so `emit_manifest` links
+# `__provider_manifest()`.
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "emit_manifest"
+path = "src/bin/emit_manifest.rs"
+
+# Makes a table and commits snapshots, for the loader test in cloacina and
+# the certify harness: `cargo run --features fixture --bin iceberg_fixture`.
+[[bin]]
+name = "iceberg_fixture"
+path = "src/bin/iceberg_fixture.rs"
+required-features = ["fixture"]
+
+[features]
+default = ["native"]
+native = []
+# `fixture`: writes a small Iceberg table with data files, for the emulator
+# tests and the certify harness. Not for workflows.
+fixture = ["dep:arrow-array", "dep:arrow-schema", "dep:parquet", "dep:tokio"]
+
+[dependencies]
+cloacina-macros = { path = "../../crates/cloacina-macros" }
+cloacina-constructor-contract = { path = "../../crates/cloacina-constructor-contract" }
+fidius-core = { version = "=0.6.0", features = ["async"] }
+fidius-macro = "=0.6.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Apache Iceberg for Rust (Apache-2.0) and its Glue catalog. Pinned: the 0.x
+# releases change the API. The catalog's own S3 storage (OpenDAL) is not
+# used: its HTTP client does not read `SSL_CERT_FILE` on macOS
+# (CLOACINA-T-1342). `src/storage.rs` gives iceberg an S3 storage over the
+# AWS SDK instead (COLLIERY-I-0697, note n-6). iceberg-catalog-glue still
+# depends on OpenDAL, so it stays in the build.
+iceberg = "=0.11.0"
+iceberg-catalog-glue = "=0.11.0"
+# The trait crates of iceberg's `Storage` (versions iceberg 0.11.0 uses).
+async-trait = "0.1.89"
+bytes = "1.11"
+futures = { version = "0.3", default-features = false, features = ["std"] }
+typetag = "0.2"
+
+# The AWS SDK for Rust (A8): the default chain only (A2). The Glue client is
+# made inside iceberg-catalog-glue (aws-sdk-glue 1.x: the same copy as
+# cloacina-provider-glue's, pinned below to the emulator's version); the S3
+# client is made as in cloacina-provider-s3.
+aws-config = { version = "1", default-features = false, features = ["rt-tokio", "default-https-client", "behavior-version-latest"] }
+aws-sdk-glue = { version = "=1.191.0", default-features = false, features = ["rt-tokio", "default-https-client"] }
+aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "default-https-client", "http-1x"] }
+aws-smithy-types = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+
+# `fixture` only, at the versions iceberg 0.11.0 uses.
+arrow-array = { version = "58.4", optional = true }
+arrow-schema = { version = "58.4", optional = true }
+parquet = { version = "58.4", default-features = false, optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"], optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+[profile.release]
+opt-level = "s"
+strip = true
+
+[[test]]
+name = "emulator"
+required-features = ["fixture"]

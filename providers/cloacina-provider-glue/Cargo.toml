@@ -1,0 +1,70 @@
+# `cloacina-provider-glue`: a native provider for the Glue Data Catalog:
+# databases, tables, schemas and partitions, and a trigger on a schema change
+# (COLLIERY-I-0697, CLOACINA-T-1341). Glue ETL (jobs, crawlers, Glue
+# triggers) is out (COLLIERY-I-0697, note n-2).
+#
+# Standalone crate (empty [workspace], under providers/*, excluded from the
+# cloacina workspace). Core is a path dependency until the release that carries
+# the async provider contract (COLLIERY-I-0696, decision 32); the wave
+# (COLLIERY-I-0699) changes it to a crates.io version.
+[workspace]
+
+[package]
+exclude = ["certify"]
+name = "cloacina-provider-glue"
+version = "0.1.0"
+description = "Glue Data Catalog provider for cloacina: databases, tables, schemas, partitions, and the schema_changed trigger (native)."
+license = "Apache-2.0"
+repository = "https://github.com/colliery-io/cloacina"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+# Used by macro output, which cargo-machete cannot see.
+[package.metadata.cargo-machete]
+ignored = ["cloacina-constructor-contract", "fidius-core", "fidius-macro"]
+
+# The bundler builds a host cdylib: the AWS SDK for Rust needs tokio and
+# hyper, which a wasm32 component does not have (COLLIERY-I-0697, A1).
+[package.metadata.cloacina]
+runtime = "native"
+
+[lib]
+# cdylib: the library the loader opens; rlib: so `emit_manifest` links
+# `__provider_manifest()`.
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "emit_manifest"
+path = "src/bin/emit_manifest.rs"
+
+[features]
+default = ["native"]
+native = []
+
+[dependencies]
+cloacina-macros = { path = "../../crates/cloacina-macros" }
+cloacina-constructor-contract = { path = "../../crates/cloacina-constructor-contract" }
+fidius-core = { version = "=0.6.0", features = ["async"] }
+fidius-macro = "=0.6.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The AWS SDK for Rust, with only the features this crate needs
+# (COLLIERY-I-0697, A8): the tokio runtime and the default HTTPS client. No
+# SSO, no credential process. Credentials come from the default chain (A2):
+# the crate reads no credential variable itself.
+aws-config = { version = "1", default-features = false, features = ["rt-tokio", "default-https-client", "behavior-version-latest"] }
+# The version the AWS Emulator smoke test (providers/aws-emulator) runs. A
+# newer SDK can change the request format before the emulator serves it, as
+# aws-sdk-athena 1.134.0 did (CLOACINA-T-1338). Move this pin with the
+# emulator pin.
+aws-sdk-glue = { version = "=1.191.0", default-features = false, features = ["rt-tokio", "default-https-client"] }
+aws-smithy-types = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+[profile.release]
+opt-level = "s"
+strip = true

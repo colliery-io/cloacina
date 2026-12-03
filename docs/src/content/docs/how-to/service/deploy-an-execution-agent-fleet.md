@@ -353,7 +353,9 @@ trust in the identity provider of the cluster, and its permissions.
 **Amazon EKS, IAM roles for service accounts.** An annotation on the
 ServiceAccount names the role. A webhook in the cluster then adds a projected
 token volume and environment variables to the pods that use the
-ServiceAccount.
+ServiceAccount. For the AWS providers, the trust policy of the role and EKS
+Pod Identity, see [Give the Agents of a Tenant an AWS IAM
+Role](../give-the-agents-of-a-tenant-an-aws-iam-role/).
 
 ```bash
 cloacinactl tenant pool set tenant_acme default \
@@ -451,6 +453,10 @@ kubectl -n cloacina-tenant-acme create secret generic cloacina-tenant-env \
   each variable. A WASM provider member reads only the variables that its
   `env` grant names.
 
+For the AWS providers, a role through workload identity is the other path.
+The AWS keys in the Secret come before the role. See [Give the Agents of a
+Tenant an AWS IAM Role](../give-the-agents-of-a-tenant-an-aws-iam-role/).
+
 The tenant secret store (`cloacinactl secret`, [Manage
 Secrets](../manage-secrets/)) is a different path, for secrets that you
 set by hand and that a task reads with `context.secret`.
@@ -519,6 +525,7 @@ a roll lets the running tasks finish. See
 ## See also
 
 - [Execution-Agent Fleet](../../../explanation/service/execution-agent-fleet/): how the fleet works.
+- [Give the Agents of a Tenant an AWS IAM Role](../give-the-agents-of-a-tenant-an-aws-iam-role/): workload identity for the AWS providers.
 - [CLI Reference](../../../reference/cli/#agent): `cloacina-agent` and the fleet flags of the server.
 - [Environment Variables](../../../reference/environment-variables/#agent): the variables of the agent and the fleet.
 - [Metrics Catalog](../../../reference/metrics-catalog/): the `cloacina_fleet_*` series.
