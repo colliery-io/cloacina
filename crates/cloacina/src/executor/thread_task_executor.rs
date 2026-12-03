@@ -836,7 +836,7 @@ impl TaskExecutor for ThreadTaskExecutor {
             && let Err(e) = self
                 .dal
                 .task_execution()
-                .release_runner_claim(event.task_execution_id)
+                .release_runner_claim(event.task_execution_id, self.instance_id)
                 .await
         {
             tracing::warn!(
