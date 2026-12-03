@@ -563,7 +563,13 @@ pub(crate) enum WorkerEvent {
     /// A reactor's worker: all its state at one moment (CLOACINA-T-1318).
     /// `state` is the base64 of a `StateSnapshot`; `version` rises with each
     /// write of the state.
-    Checkpoint { version: u64, state: String },
+    Checkpoint {
+        version: u64,
+        state: String,
+        /// The firings since the checkpoint before (CLOACINA-T-1319).
+        #[serde(default)]
+        firings: Vec<cloacina::computation_graph::state_store::FiringRecord>,
+    },
 }
 
 /// How a packet ended on the agent.
@@ -1069,8 +1075,8 @@ mod spawn {
                         started = true;
                         on_event(RunnerEvent::Started);
                     }
-                    Some(WorkerEvent::Checkpoint { version, state }) => {
-                        on_event(RunnerEvent::Checkpoint { version, state });
+                    Some(WorkerEvent::Checkpoint { version, state, firings }) => {
+                        on_event(RunnerEvent::Checkpoint { version, state, firings });
                     }
                     // A reactor's worker gives a result only when it cannot
                     // load or run the reactor.

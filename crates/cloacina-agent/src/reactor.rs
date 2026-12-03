@@ -35,6 +35,13 @@
 //! last checkpoint, after a backoff. A stop (a cancel packet of the start's
 //! [`ReactorStartPacket::stop_id`]) ends the worker, acks the start and
 //! frees the slot.
+//!
+//! **Checkpoints** (CLOACINA-T-1319): the agent reads the last stored
+//! checkpoint from the server before the first start of the reactor, and
+//! sends each checkpoint of the worker to the server, with the firings since
+//! the one before. The server stores a checkpoint only of the owner at the
+//! current epoch. An agent that is told it is not the owner stops the
+//! reactor.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -47,8 +54,11 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use cloacina::computation_graph::packaging_bridge;
 use cloacina::computation_graph::registry::{EndpointRegistry, EndpointScope};
 use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
-use cloacina::computation_graph::state_store::{MemoryStateStore, StateSnapshot};
-use cloacina::fleet::{AgentOutcome, FailureClassification, ReactorStartPacket};
+use cloacina::computation_graph::state_store::{FiringRecord, MemoryStateStore, StateSnapshot};
+use cloacina::fleet::{
+    AGENT_PROTOCOL_VERSION, AgentOutcome, FailureClassification, REACTOR_EPOCH_STALE,
+    ReactorCheckpointRead, ReactorCheckpointRequest, ReactorStartPacket,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
@@ -93,12 +103,17 @@ pub(crate) enum ReactorControl {
 }
 
 /// What a reactor's worker says to its agent.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum RunnerEvent {
     /// The packages are loaded and the reactor runs.
     Started,
-    /// All the state of the reactor and its accumulators.
-    Checkpoint { version: u64, state: String },
+    /// All the state of the reactor and its accumulators, and the firings
+    /// since the checkpoint before.
+    Checkpoint {
+        version: u64,
+        state: String,
+        firings: Vec<FiringRecord>,
+    },
 }
 
 /// How a reactor's worker ended.
@@ -205,6 +220,7 @@ pub(crate) async fn run_reactor_job(
             Ok(bytes) => write_event(&WorkerEvent::Checkpoint {
                 version,
                 state: BASE64.encode(bytes),
+                firings: store.take_firings(),
             }),
             Err(e) => warn!(reactor = %packet.reactor_name, "{e}"),
         }
@@ -345,6 +361,186 @@ pub(crate) struct RunnerState {
     pub checkpoint: Mutex<Option<String>>,
     /// How many times a worker of the reactor said it runs.
     pub starts: AtomicU32,
+    /// How many checkpoints the server has stored (CLOACINA-T-1319).
+    pub stored: AtomicU32,
+}
+
+/// Why the agent has no checkpoint to start a reactor from.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CheckpointError {
+    /// The server says this agent is not the owner at the packet's epoch.
+    NotOwner,
+    /// The server did not answer, or answered with an error.
+    Unavailable(String),
+}
+
+/// One checkpoint on its way to the server.
+struct OutgoingCheckpoint {
+    version: u64,
+    state: String,
+    firings: Vec<FiringRecord>,
+}
+
+/// The first wait before a checkpoint is sent again, and the most.
+const SEND_BACKOFF: Duration = Duration::from_secs(1);
+const SEND_BACKOFF_MAX: Duration = Duration::from_secs(15);
+
+/// `value` as the value of a query parameter: every byte that is not a
+/// letter, a digit or one of `-._~` is percent-encoded.
+fn query_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// The server routes of a reactor's checkpoints.
+#[derive(Clone)]
+pub(crate) struct CheckpointServer {
+    pub http: reqwest::Client,
+    pub server: String,
+    pub api_key: String,
+    pub agent_id: String,
+}
+
+impl CheckpointServer {
+    fn url(&self) -> String {
+        format!(
+            "{}/v1/agent/reactor/checkpoint",
+            self.server.trim_end_matches('/')
+        )
+    }
+
+    /// `NotOwner` for the 409 of a stale epoch; any other failure can pass.
+    async fn failure(response: reqwest::Response) -> CheckpointError {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        if status == reqwest::StatusCode::CONFLICT && body.contains(REACTOR_EPOCH_STALE) {
+            CheckpointError::NotOwner
+        } else {
+            CheckpointError::Unavailable(format!("HTTP {status}: {body}"))
+        }
+    }
+
+    /// The last checkpoint the server has stored for the reactor.
+    pub(crate) async fn read(
+        &self,
+        packet: &ReactorStartPacket,
+    ) -> Result<Option<String>, CheckpointError> {
+        let url = format!(
+            "{}?agent_id={}&reactor_name={}&epoch={}",
+            self.url(),
+            query_value(&self.agent_id),
+            query_value(&packet.reactor_name),
+            packet.epoch
+        );
+        let response = self
+            .http
+            .get(url)
+            .bearer_auth(&self.api_key)
+            .send()
+            .await
+            .map_err(|e| CheckpointError::Unavailable(e.to_string()))?;
+        if !response.status().is_success() {
+            return Err(Self::failure(response).await);
+        }
+        response
+            .json::<ReactorCheckpointRead>()
+            .await
+            .map(|read| read.state)
+            .map_err(|e| CheckpointError::Unavailable(e.to_string()))
+    }
+
+    async fn store(
+        &self,
+        packet: &ReactorStartPacket,
+        checkpoint: &OutgoingCheckpoint,
+    ) -> Result<(), CheckpointError> {
+        let request = ReactorCheckpointRequest {
+            protocol_version: AGENT_PROTOCOL_VERSION,
+            agent_id: self.agent_id.clone(),
+            reactor_name: packet.reactor_name.clone(),
+            epoch: packet.epoch,
+            version: checkpoint.version,
+            state: checkpoint.state.clone(),
+            firings: checkpoint.firings.clone(),
+        };
+        let response = self
+            .http
+            .post(self.url())
+            .bearer_auth(&self.api_key)
+            .json(&request)
+            .send()
+            .await
+            .map_err(|e| CheckpointError::Unavailable(e.to_string()))?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(Self::failure(response).await)
+        }
+    }
+
+    /// Send the checkpoints of one reactor to the server, the newest state
+    /// each time, with every firing. A send that fails is tried again. When
+    /// the server says this agent is not the owner, the reactor is stopped.
+    /// Ends when `incoming` closes.
+    async fn send_all(
+        self,
+        packet: ReactorStartPacket,
+        state: Arc<RunnerState>,
+        mut incoming: mpsc::UnboundedReceiver<OutgoingCheckpoint>,
+    ) {
+        let mut pending: Option<OutgoingCheckpoint> = None;
+        let mut backoff = SEND_BACKOFF;
+        loop {
+            // Wait for one when none is held; then take all that came.
+            if pending.is_none() {
+                match incoming.recv().await {
+                    Some(next) => pending = Some(next),
+                    None => return,
+                }
+            }
+            while let Ok(next) = incoming.try_recv() {
+                let mut firings = pending.take().map(|p| p.firings).unwrap_or_default();
+                firings.extend(next.firings);
+                pending = Some(OutgoingCheckpoint { firings, ..next });
+            }
+            let Some(checkpoint) = pending.as_ref() else {
+                continue;
+            };
+            match self.store(&packet, checkpoint).await {
+                Ok(()) => {
+                    state.stored.fetch_add(1, Ordering::SeqCst);
+                    pending = None;
+                    backoff = SEND_BACKOFF;
+                }
+                Err(CheckpointError::NotOwner) => {
+                    warn!(
+                        reactor = %packet.reactor_name,
+                        epoch = packet.epoch,
+                        "the server refused the checkpoint: this agent is not the owner; \
+                         the reactor is stopped here"
+                    );
+                    worker::dispatch_registry().cancel(&packet.stop_id());
+                    return;
+                }
+                Err(CheckpointError::Unavailable(why)) => {
+                    warn!(
+                        reactor = %packet.reactor_name,
+                        again_in_s = backoff.as_secs(),
+                        "the checkpoint was not stored: {why}"
+                    );
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(SEND_BACKOFF_MAX);
+                }
+            }
+        }
+    }
 }
 
 /// Where the runner gets the files of the packet's packages.
@@ -395,15 +591,51 @@ impl PackageSource {
 pub(crate) async fn run_reactor(
     packet: &ReactorStartPacket,
     source: &PackageSource,
+    checkpoints: Option<CheckpointServer>,
     settings: &worker::WorkerSettings,
-    state: &RunnerState,
+    state: &Arc<RunnerState>,
     mut control: mpsc::UnboundedReceiver<String>,
     mut cancel: tokio::sync::oneshot::Receiver<()>,
 ) {
+    // The checkpoints go to the server on a task of their own, so a slow
+    // server does not hold the worker's events.
+    let outgoing = checkpoints.clone().map(|server| {
+        let (tx, rx) = mpsc::unbounded_channel::<OutgoingCheckpoint>();
+        tokio::spawn(server.send_all(packet.clone(), state.clone(), rx));
+        tx
+    });
     let mut backoff = RESTART_BACKOFF;
     loop {
         let began = Instant::now();
-        let end = match source.packages(packet).await {
+        // The first worker starts from what the server has stored, from this
+        // owner or the one before. A later worker starts from the last
+        // checkpoint this agent holds, which is that or newer.
+        let held = state.checkpoint.lock().expect("checkpoint lock").is_some();
+        let start_from = match (&checkpoints, held) {
+            (Some(server), false) => match server.read(packet).await {
+                Ok(stored) => {
+                    *state.checkpoint.lock().expect("checkpoint lock") = stored;
+                    Ok(())
+                }
+                Err(CheckpointError::NotOwner) => {
+                    warn!(
+                        reactor = %packet.reactor_name,
+                        epoch = packet.epoch,
+                        "this agent is not the owner of the reactor at that epoch; it is not started"
+                    );
+                    return;
+                }
+                Err(CheckpointError::Unavailable(why)) => {
+                    Err(format!("the stored checkpoint could not be read: {why}"))
+                }
+            },
+            _ => Ok(()),
+        };
+        let packages = match start_from {
+            Ok(()) => source.packages(packet).await,
+            Err(e) => Err(e),
+        };
+        let end = match packages {
             Ok(packages) => {
                 let job = ReactorJob {
                     packet: packet.clone(),
@@ -420,8 +652,19 @@ pub(crate) async fn run_reactor(
                         state.starts.fetch_add(1, Ordering::SeqCst);
                         info!(reactor = %packet.reactor_name, epoch = packet.epoch, "the reactor's worker runs");
                     }
-                    RunnerEvent::Checkpoint { state: text, .. } => {
-                        *state.checkpoint.lock().expect("checkpoint lock") = Some(text);
+                    RunnerEvent::Checkpoint {
+                        version,
+                        state: text,
+                        firings,
+                    } => {
+                        *state.checkpoint.lock().expect("checkpoint lock") = Some(text.clone());
+                        if let Some(outgoing) = &outgoing {
+                            let _ = outgoing.send(OutgoingCheckpoint {
+                                version,
+                                state: text,
+                                firings,
+                            });
+                        }
                     }
                 };
                 #[cfg(unix)]
@@ -477,6 +720,7 @@ pub(crate) fn spawn_reactor_runner(
     http: reqwest::Client,
     server: String,
     api_key: String,
+    agent_id: String,
     packet: ReactorStartPacket,
     in_flight: Arc<AtomicU32>,
     ack_tx: mpsc::UnboundedSender<crate::Message>,
@@ -521,14 +765,29 @@ pub(crate) fn spawn_reactor_runner(
     };
     in_flight.fetch_add(1, Ordering::SeqCst);
     tokio::spawn(async move {
+        let checkpoints = CheckpointServer {
+            http: http.clone(),
+            server: server.clone(),
+            api_key: api_key.clone(),
+            agent_id,
+        };
         let source = PackageSource::Server {
             http,
             server,
             api_key,
             cache_dir,
         };
-        let state = RunnerState::default();
-        run_reactor(&packet, &source, &settings, &state, control_rx, cancel).await;
+        let state = Arc::new(RunnerState::default());
+        run_reactor(
+            &packet,
+            &source,
+            Some(checkpoints),
+            &settings,
+            &state,
+            control_rx,
+            cancel,
+        )
+        .await;
         worker::dispatch_registry().end(&stop_id);
         {
             let mut running = runners();

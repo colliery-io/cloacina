@@ -4,6 +4,9 @@
 -- each time the reactor is given to an agent; a checkpoint of an older epoch
 -- is refused. `spec` is the JSON of what the agent needs to run the reactor.
 -- `start_push_id` is the outbox row of the start sent to the owner.
+-- `checkpoint` is the last checkpoint the owner stored: the reactor and its
+-- accumulators together, written only by the owner of the row's epoch
+-- (CLOACINA-T-1319). `checkpoint_version` is the owner's count of it.
 -- `needs_placement` is 1 from a change of the spec until the reactor is
 -- given to an agent with that spec.
 CREATE TABLE reactor_assignments (
@@ -14,6 +17,9 @@ CREATE TABLE reactor_assignments (
     epoch BIGINT NOT NULL DEFAULT 0,
     start_push_id BIGINT NULL,
     needs_placement INTEGER NOT NULL DEFAULT 1,
+    checkpoint BLOB NULL,
+    checkpoint_version BIGINT NULL,
+    checkpoint_at TEXT NULL,
     assigned_at TEXT NULL,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (tenant_id, reactor_name)

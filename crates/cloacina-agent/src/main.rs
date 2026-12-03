@@ -1664,6 +1664,7 @@ async fn handle_text_frame(
                     http.clone(),
                     server.to_string(),
                     api_key.to_string(),
+                    agent_id.to_string(),
                     packet,
                     in_flight.clone(),
                     ack_tx.clone(),

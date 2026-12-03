@@ -2961,6 +2961,15 @@ fn registered_routes(
             "/agent/providers/{digest}",
             crate::routes::agent::fetch_providers,
         )
+        // CLOACINA-T-1319: the checkpoints of the reactors an agent runs.
+        .post(
+            "/agent/reactor/checkpoint",
+            crate::routes::agent::store_reactor_checkpoint,
+        )
+        .get(
+            "/agent/reactor/checkpoint",
+            crate::routes::agent::read_reactor_checkpoint,
+        )
         // The login routes: the caller has no key yet. Their rows are public.
         .post("/auth/local/login", crate::routes::local_auth::local_login)
         .get("/auth/oidc/login", crate::routes::oidc_auth::oidc_login)

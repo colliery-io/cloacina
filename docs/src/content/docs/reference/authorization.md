@@ -147,5 +147,7 @@ This page has two tables. The first table gives the permissions of each role. Th
 | GET | `/v1/agent/source/{digest}` | caller's key | `agent.act` | none (read) |
 | GET | `/v1/agent/python-vendor/{digest}` | caller's key | `agent.act` | none (read) |
 | GET | `/v1/agent/providers/{digest}` | caller's key | `agent.act` | none (read) |
+| POST | `/v1/agent/reactor/checkpoint` | caller's key | `agent.act` | none: up to two a second for each reactor; the reactor's row holds the last |
+| GET | `/v1/agent/reactor/checkpoint` | caller's key | `agent.act` | none (read) |
 
 <!-- authz-table:end -->

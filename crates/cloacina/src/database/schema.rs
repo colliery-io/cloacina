@@ -330,6 +330,9 @@ mod unified_schema {
             epoch -> BigInt,
             start_push_id -> Nullable<BigInt>,
             needs_placement -> Integer,
+            checkpoint -> Nullable<DbBinary>,
+            checkpoint_version -> Nullable<BigInt>,
+            checkpoint_at -> Nullable<DbTimestamp>,
             assigned_at -> Nullable<DbTimestamp>,
             updated_at -> DbTimestamp,
         }
