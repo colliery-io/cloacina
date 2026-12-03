@@ -307,7 +307,12 @@ class PublishWorld:
 
         With `self.chart_compilers`, the driver applies no compiler: the
         server's actuator starts one for a tenant when its build queue gets a
-        package (CLOACINA-T-1034)."""
+        package (CLOACINA-T-1034). The driver's compilers that an older run
+        left are removed, so each tenant has one compiler (CLOACINA-T-1326).
+        Without it, `deploy_compiler` applies `compiler_ref`, and a compiler
+        that is there rolls to it."""
+        if self.chart_compilers:
+            self.remove_driver_compilers()
         for tenant in self.tenants:
             code, body = self.api("POST", "/v1/tenants", key=self.bootstrap_key,
                                   body={"name": tenant}, expect=None)
@@ -478,6 +483,19 @@ class PublishWorld:
                               text=True, capture_output=True, check=False)
         if proc.returncode != 0:
             raise AssertionError(f"failed to apply compiler for {tenant}: {proc.stderr}")
+
+    def remove_driver_compilers(self):
+        """Delete the compiler Deployments that `deploy_compiler` applied in
+        the server namespace. With the server's actuator they are left from an
+        older run: a second compiler for a tenant, which claims builds with
+        other settings and does not roll with the actuator's (CLOACINA-T-1326).
+        Returns the names removed."""
+        data = self.kubectl_json("get", "deploy", "-n", self.ns) or {}
+        names = rollout.driver_compilers(data.get("items") or [], self.ns)
+        for name in names:
+            self.kubectl("delete", "deploy", name, "-n", self.ns, "--ignore-not-found")
+            print(f"  removed {self.ns}/{name}: the server's actuator makes the compilers")
+        return names
 
     def wait_for_agents(self, timeout_s=180):
         """Wait until each tenant has at least one registered agent."""

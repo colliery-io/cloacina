@@ -49,6 +49,8 @@ The first call makes the cluster `cloacina-k8s-bdd-standing`. Later calls attach
 - The server: `helm upgrade`.
 - The agents and the compilers: the server's settings, or without `--chart-actuator`, the Deployments that the task applies.
 
+With `--chart-actuator`, each team has one compiler: the server makes it in the team's namespace. The task applies no compiler, and it deletes the `cloacina-compiler-<team>` Deployments that an older run left in the server namespace. It logs each one.
+
 On a deployment that is up, the pods of the server, the agents and the compilers roll to the new images. Then the task checks that each of these pods runs the digest that it pushed. It fails if a pod does not within 15 minutes. A run with no change of image restarts nothing. `--skip-build` pushes the images that are there under the tag `bdd-standing`; `--tag` sets the tag.
 
 Before the image builds, the task prints the size of the build context and stops when the free disk is under 30 GiB (`--disk-floor-gib`). `.dockerignore` leaves `bdd-standing-report/`, the chapter reports and `target/` out of the context.
