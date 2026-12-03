@@ -100,6 +100,7 @@ fn query_member(sql: &str, max_rows: u64) -> Box<dyn TaskObject> {
         connection: CONN.into(),
         sql: sql.into(),
         max_rows,
+        params_key: "sql_params".into(),
     };
     Query::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
 }
@@ -108,6 +109,7 @@ fn execute_member(sql: &str) -> Box<dyn TaskObject> {
     let cfg = __ExecuteConfig {
         connection: CONN.into(),
         sql: sql.into(),
+        params_key: "sql_params".into(),
     };
     Execute::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
 }
@@ -179,6 +181,7 @@ db_test!(a_missing_variable_fails_the_task_by_name, {
         connection: "t1332_unset".into(),
         sql: "SELECT 1".into(),
         max_rows: 1,
+        params_key: "sql_params".into(),
     };
     let m = Query::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap());
     let out = run_member(m, json!({})).await;
@@ -349,6 +352,7 @@ db_test!(query_to_file_writes_parquet_and_csv, {
         sql: format!("SELECT id, name, amount, ub, at FROM {t} WHERE id >= ? ORDER BY id"),
         format: "parquet".into(),
         path: path.display().to_string(),
+        params_key: "sql_params".into(),
     };
     let m = QueryToFile::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap());
     let ctx = context_of(&run_member(m, json!({ "sql_params": [1] })).await);
@@ -488,6 +492,7 @@ fn new_rows(
         filter: filter.into(),
         start: start.into(),
         max_rows,
+        key: String::new(),
     };
     NewRows::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
 }
@@ -587,5 +592,132 @@ db_test!(new_rows_keeps_a_timestamp_cursor, {
     assert!(
         !poll(trigger.as_ref(), out.cursor).await.fire,
         "the stored time binds back exactly"
+    );
+});
+
+db_test!(a_member_reads_its_params_key, {
+    setup();
+    let cfg = __QueryConfig {
+        connection: CONN.into(),
+        sql: "SELECT ? + 1 AS n".into(),
+        max_rows: 1,
+        params_key: "my_params".into(),
+    };
+    let out = run_member(
+        Query::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap()),
+        json!({ "my_params": [41], "sql_params": [0] }),
+    )
+    .await;
+    assert_eq!(context_of(&out)["rows"], json!([{ "n": 42 }]));
+});
+
+// ----- new_rows key (CLOACINA-T-1357) -----
+
+fn keyed(table: &str, key: &str, start: &str, max_rows: u64) -> Box<dyn TriggerObject> {
+    let cfg = __NewRowsConfig {
+        connection: CONN.into(),
+        table: table.into(),
+        column: "batch".into(),
+        select: "id".into(),
+        filter: String::new(),
+        start: start.into(),
+        max_rows,
+        key: key.into(),
+    };
+    NewRows::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
+}
+
+db_test!(new_rows_with_a_key_takes_every_row_of_one_value, {
+    let t = fresh_table(
+        &format!("key_{}", line!()),
+        "id BIGINT PRIMARY KEY, batch BIGINT",
+    )
+    .await;
+    // Five rows of one batch value: a cut at max_rows falls inside it.
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (1, 1)"), &[])
+        .await
+        .unwrap();
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (2, 1)"), &[])
+        .await
+        .unwrap();
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (3, 1)"), &[])
+        .await
+        .unwrap();
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (4, 1)"), &[])
+        .await
+        .unwrap();
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (5, 1)"), &[])
+        .await
+        .unwrap();
+    let trigger = keyed(&t, "id", "0", 2);
+    let mut cursor = None;
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let out = poll(trigger.as_ref(), cursor).await;
+        seen.push(ids(&fire_context(&out)));
+        cursor = out.cursor;
+    }
+    assert_eq!(seen, [vec![1, 2], vec![3, 4], vec![5]]);
+    assert_eq!(cursor, Some(json!({ "last": 1, "key": 5 })));
+    assert!(!poll(trigger.as_ref(), cursor.clone()).await.fire);
+
+    // A later row with the same batch value and a larger key fires.
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (6, 1)"), &[])
+        .await
+        .unwrap();
+    let out = poll(trigger.as_ref(), cursor).await;
+    assert_eq!(ids(&fire_context(&out)), [6]);
+
+    // Without the key, the same cut loses rows 3 to 5.
+    let plain = keyed(&t, "", "0", 2);
+    // (Which two rows come first is not defined: the order is on `batch` only.)
+    let out = poll(plain.as_ref(), None).await;
+    assert_eq!(ids(&fire_context(&out)).len(), 2);
+    assert!(!poll(plain.as_ref(), out.cursor).await.fire);
+});
+
+db_test!(a_cursor_from_before_the_key_compares_the_column_once, {
+    let t = fresh_table(
+        &format!("key_{}", line!()),
+        "id BIGINT PRIMARY KEY, batch BIGINT",
+    )
+    .await;
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (1, 1)"), &[])
+        .await
+        .unwrap();
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (2, 2)"), &[])
+        .await
+        .unwrap();
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (3, 2)"), &[])
+        .await
+        .unwrap();
+    let trigger = keyed(&t, "id", "", 100);
+    let out = poll(trigger.as_ref(), Some(json!({ "last": 1 }))).await;
+    assert_eq!(ids(&fire_context(&out)), [2, 3]);
+    assert_eq!(out.cursor, Some(json!({ "last": 2, "key": 3 })));
+});
+
+db_test!(the_first_poll_with_a_key_stores_the_last_row_and_its_key, {
+    let t = fresh_table(
+        &format!("key_{}", line!()),
+        "id BIGINT PRIMARY KEY, batch BIGINT",
+    )
+    .await;
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (1, 4)"), &[])
+        .await
+        .unwrap();
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (2, 4)"), &[])
+        .await
+        .unwrap();
+    let trigger = keyed(&t, "id", "", 100);
+    let out = poll(trigger.as_ref(), None).await;
+    assert!(!out.fire);
+    assert_eq!(out.cursor, Some(json!({ "last": 4, "key": 2 })));
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (3, 4)"), &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        ids(&fire_context(&poll(trigger.as_ref(), out.cursor).await)),
+        [3]
     );
 });

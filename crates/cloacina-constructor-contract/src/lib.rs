@@ -266,6 +266,12 @@ pub struct ConfigField {
     /// `bool`, `f64`. Used by the consumer to bincode-encode the kwarg value as
     /// the concrete type the guest's config struct decodes.
     pub ty: String,
+    /// The default of the field, as JSON text (`""`, `0`, `true`), from
+    /// `#[config(default = ...)]` (CLOACINA-T-1355). A consumer that leaves the
+    /// field out of `config = { … }` gets it. `None`: the field is required.
+    /// A manifest from before this field decodes as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
 }
 
 /// The cloacina constructor manifest — emitted by the macros (the same seam that
@@ -827,15 +833,26 @@ mod tests {
                 "name",
                 serde_json::json!({"type": "string"}),
             )],
-            config_fields: vec![ConfigField {
-                name: "prefix".into(),
-                ty: "String".into(),
-            }],
+            config_fields: vec![
+                ConfigField {
+                    name: "prefix".into(),
+                    ty: "String".into(),
+                    default: None,
+                },
+                ConfigField {
+                    name: "suffix".into(),
+                    ty: "String".into(),
+                    default: Some("\"\"".into()),
+                },
+            ],
             dependencies: vec![],
             description: Some("prefixes a name".into()),
             author: None,
         };
         let json = m.to_json().unwrap();
+        // A field with no default writes no `default` key, so older readers
+        // see the manifest they know.
+        assert_eq!(json.matches("\"default\"").count(), 1, "{json}");
         let back = ConstructorManifest::from_json(&json).unwrap();
         assert_eq!(m, back);
         assert_eq!(back.primitive_kind, PrimitiveKind::Task);

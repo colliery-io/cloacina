@@ -7,6 +7,13 @@ cloacina core (ADR A-0010); config-schema changes are breaking changes.
 
 ### Added
 
+- `key` on `new_rows`: a unique column that orders rows with one `column`
+  value; the cursor is then `{"last": v, "key": k}` (CLOACINA-T-1357).
+- `params_key` on `query`, `execute` and `query_to_file`: the context key of
+  the SQL parameters, default `sql_params` (CLOACINA-T-1356).
+- Defaults for config fields: `max_rows` 1000; for `new_rows`, `select`
+  `*`, and `filter` and `start` empty. Needs a core with config defaults
+  (CLOACINA-T-1355).
 - `query`: runs SQL with parameters and puts `rows` and `row_count` in the
   context. Config: `connection`, `sql`, `max_rows` (CLOACINA-T-1328).
 - `execute`: runs SQL with parameters and puts `rows_affected` in the context.

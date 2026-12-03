@@ -14,37 +14,49 @@ Provider](../../how-to/constructors/consume-a-provider/).
 
 | Member | Kind | Config | Params (context in) | Context out |
 |---|---|---|---|---|
-| `query` | task | `connection`, `sql`, `max_rows` | `sql_params` | `rows`, `row_count` |
-| `execute` | task | `connection`, `sql` | `sql_params` | `rows_affected` |
-| `query_to_file` | task | `connection`, `sql`, `format`, `path` | `sql_params`, `output_path` | `file_path`, `row_count` |
+| `query` | task | `connection`, `sql`, `max_rows`, `params_key` | the parameters | `rows`, `row_count` |
+| `execute` | task | `connection`, `sql`, `params_key` | the parameters | `rows_affected` |
+| `query_to_file` | task | `connection`, `sql`, `format`, `path`, `params_key` | the parameters, `output_path` | `file_path`, `row_count` |
 | `rows_present` | trigger | `connection`, `sql`, `max_rows` | none | `rows`, `row_count` |
-| `new_rows` | trigger | `connection`, `table`, `column`, `select`, `filter`, `start`, `max_rows` | none | `rows`, `row_count` |
+| `new_rows` | trigger | `connection`, `table`, `column`, `select`, `filter`, `start`, `max_rows`, `key` | none | `rows`, `row_count` |
 
-Give each config field. Give an empty string for a text field that you do
-not use.
+A consumer can leave out a config field that has a default:
+
+| Field | Default |
+|---|---|
+| `max_rows` | `1000` |
+| `params_key` | `sql_params` |
+| `select` | `*` |
+| `filter` | none |
+| `start` | none: start above the largest value at the first poll |
+| `key` | none |
 
 ### Config and params
 
 | Name | Type | Meaning |
 |---|---|---|
 | `connection` | string | The name of the connection. It selects the environment variables. Letters, digits and `_` only. |
-| `sql` | string | The SQL. `$1`, `$2`, ... take the values of `sql_params`. A trigger's `sql` has no parameters. |
+| `sql` | string | The SQL. `$1`, `$2`, ... take the values of the parameters. A trigger's `sql` has no parameters. |
 | `max_rows` | integer | `query` and `rows_present`: more rows than this fail the task or the poll. `new_rows`: the most rows in one fire. |
 | `format` | string | `parquet` or `csv`. |
 | `path` | string | The file that `query_to_file` writes. The directory must exist. An existing file is replaced. |
-| `sql_params` | JSON array, optional | The values of `$1`, `$2`, ..., in order. JSON `null` is SQL `NULL`. |
+| `params_key` | string | The context key of the parameters. Default `sql_params`. |
+| the parameters | JSON array, optional | The values of `$1`, `$2`, ..., in order, at the key that `params_key` names. JSON `null` is SQL `NULL`. |
 | `output_path` | string, optional | A path for one run, in place of `path`. |
 | `table` | string | `new_rows`: the table, as SQL (`orders` or `sales.orders`). |
 | `column` | string | `new_rows`: a column whose value goes up for each new row, for example an `id` or a time of insert. |
 | `select` | string | `new_rows`: the select list of the rows in the fire context, for example `*`. |
 | `filter` | string | `new_rows`: a SQL condition that the rows must also meet, or empty. |
 | `start` | string | `new_rows`: the value to start above, or empty. See below. |
+| `key` | string | `new_rows`: a unique column that orders rows with one `column` value, or empty. See below. |
 
-`table`, `column`, `select` and `filter` are SQL text that the trigger puts
+`table`, `column`, `select`, `filter` and `key` are SQL text that the trigger puts
 in its query. They come from the workflow code, not from the context.
 
-The members read `sql_params` from the context. When two members in one
-workflow need different values, set `sql_params` in a task before each one.
+By default, the task members read their parameters from the context key
+`sql_params`.
+When two members in one workflow need different values, give each one its
+own `params_key`, for example `params_key = "order_params"`.
 
 ### `new_rows` and its cursor
 
@@ -61,10 +73,16 @@ has only the rows that came after the last fire.
   fire on the rest.
 - A row with `NULL` in `column` never fires.
 
-Use a column whose values are unique and increase in commit order, for
-example an identity column of a table that one writer fills. The trigger can
-miss two rows with one timestamp, or a transaction that commits after a later
-row.
+Use a column whose values increase in commit order, for example an identity
+column or a time of insert. If two rows can have one `column` value (two rows
+with one timestamp), set `key` to a unique column, for example the primary
+key. The trigger then orders on `column` and `key`, and its cursor is
+`{"last": <value>, "key": <key>}`. Without `key`, a fire that stops at
+`max_rows` between rows with one value loses the rest of them.
+
+The trigger can still miss a transaction that commits after a later row,
+with or without `key`. When you add `key` to a trigger that has a cursor,
+its next poll compares `column` only, and the cursor after it has the key.
 
 `rows_present` keeps no cursor: it fires on each poll while its query returns
 rows.
@@ -172,7 +190,7 @@ The MySQL provider has the members of the postgres provider, with the same
 config, params and context keys. The `new_rows` cursor works in the same way.
 These items are different:
 
-- The SQL is MySQL SQL. Each `?` takes the next value of `sql_params`.
+- The SQL is MySQL SQL. Each `?` takes the next value of the parameters.
 - The variables start with `MYSQL_<CONNECTION>_`. A member needs `HOST`,
   `USER` and `PASSWORD`. The defaults of the others: `PORT` `3306`,
   `DATABASE` the user name, `SSLMODE` `require`, `POOL_SIZE` `4`.
@@ -215,10 +233,11 @@ are different:
   The members of one process that name `:memory:` share one database.
 - The provider reads no environment variables: DuckDB has no credentials.
   The build has no DuckDB extensions.
-- The SQL is DuckDB SQL. Each `?` takes the next value of `sql_params`. A
+- The SQL is DuckDB SQL. Each `?` takes the next value of the parameters. A
   JSON value binds by its own kind, as in the MySQL provider.
-- `query_to_file` writes with DuckDB's `COPY ... TO`. A Parquet file has
-  DuckDB's types. A CSV file has a header row and DuckDB's text forms.
+- `query_to_file` writes Parquet with DuckDB's `COPY ... TO`, so a Parquet
+  file has DuckDB's types. It writes CSV as the other two providers do, with
+  the same text forms.
 - One agent runs calls on one file at the same time. A second agent that
   opens the same file fails with DuckDB's lock error. Give each agent its own
   file.
