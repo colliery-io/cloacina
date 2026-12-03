@@ -169,3 +169,6 @@ once_cell = "1.19.0"
 # recorder installed. Already in the lock graph via metrics-exporter-prometheus.
 metrics-util = { version = "0.20", features = ["debugging"] }
 serial_test = "4"
+# CLOACINA-T-1334: the local HTTP test server (`http_server`) for the tests of
+# the shared HTTP base.
+cloacina-testing = { workspace = true }

@@ -81,6 +81,14 @@ use serde::{Deserialize, Serialize};
 #[allow(unexpected_cfgs)]
 pub mod host_log;
 
+/// Credentials from the environment, by a provider's naming rule
+/// (CLOACINA-T-1334).
+pub mod credentials;
+
+/// The shared base of the HTTP providers (CLOACINA-T-1334). Feature `http`.
+#[cfg(feature = "http")]
+pub mod http;
+
 /// Re-export of the canonical CLOACI-I-0128 input-slot descriptor. The constructor
 /// manifest's `params` reuse this verbatim (NOT a vendored copy), so an
 /// constructor's injectable runtime surface is described with the same

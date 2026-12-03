@@ -541,6 +541,8 @@ jobs:
           set -euo pipefail
           case "$CRATE" in
             cloacina-client) targets="--lib" ;;
+            # CLOACINA-T-1334: the shared HTTP base is behind the `http` feature.
+            cloacina-constructor-contract) targets="--all-targets --features http" ;;
             *) targets="--all-targets" ;;
           esac
           cargo test -p "$CRATE" $targets

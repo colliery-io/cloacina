@@ -687,6 +687,7 @@ dependencies = [
  "cloacina-computation-graph",
  "cloacina-constructor-contract",
  "cloacina-macros",
+ "cloacina-testing",
  "cloacina-workflow",
  "cloacina-workflow-plugin",
  "deadpool",
@@ -851,7 +852,9 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "tempfile",
  "tracing-core",
+ "wasip3",
 ]
 
 [[package]]
@@ -6516,6 +6519,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasip3"
+version = "0.9.0+wasi-0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1d5749fdf69bb9400562eba50f8f25f5cd800ef4b74300038b6f99ae7409674"
+dependencies = [
+ "wit-bindgen 0.62.0",
+]
+
+[[package]]
 name = "wasite"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7386,6 +7398,15 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "wit-bindgen"
+version = "0.62.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "53cb4b5556c3a791e86838ea287782bdafa704d55b0e68b5b81a3a16b9ea5f4b"
+dependencies = [
+ "bitflags 2.13.2",
+]
 
 [[package]]
 name = "wit-bindgen-core"
