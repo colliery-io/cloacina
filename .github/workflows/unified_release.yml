@@ -156,6 +156,10 @@ jobs:
           # with "no matching package named cloacina-constructor-contract".
           publish cloacina-constructor-contract
           sleep 30
+          # COLLIERY-I-0696: the providers' Parquet and CSV writer; no
+          # cloacina dependency.
+          publish cloacina-tabular
+          sleep 30
 
           # Tier 2: engine.
           publish cloacina

@@ -680,6 +680,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A new crate, `cloacina-tabular`, writes rows to a Parquet or a CSV file**
+  (CLOACINA-T-1329). The database providers use it for `query_to_file`. It
+  writes one batch of rows at a time, writes to a temporary file and renames
+  it at the end, so a failed write leaves no file at the path. It has no
+  cloacina dependency and is released with core.
+
 - **The agents of a tenant get the `cloacina-tenant-env` Secret as
   environment variables** (CLOACINA-T-1290). The Kubernetes actuator adds an
   optional `envFrom` reference to the Secret `cloacina-tenant-env` in the
