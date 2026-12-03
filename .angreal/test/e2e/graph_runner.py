@@ -1,7 +1,7 @@
 """Fleet e2e test of the graph runner (COLLIERY-I-0689, CLOACINA-A-0024).
 
-One live stack from `_fleet_stack.py` with `CLOACINA_REACTIVE_GRAPHS=runner`,
-and the fixture `demo-routing-rust` (reactor `market_maker_reactor`, socket
+One live stack from `_fleet_stack.py` (a server with no single trust runs its
+reactors on agents), and the fixture `demo-routing-rust` (reactor `market_maker_reactor`, socket
 accumulators `orderbook` and `pricing`).
 
 1. An agent connects: the server gives it the reactor at epoch 1, and its
@@ -112,7 +112,7 @@ def _inject(stack: FleetStack, accumulator: str, event: dict) -> int:
     name="graph-runner",
     about="fleet e2e: a reactor runs on an agent, checkpoints to the server, and moves when its agent dies",
     when_to_use=[
-        "checking that a reactor of a package runs in a worker on an agent with --reactive-graphs runner",
+        "checking that a reactor of a package runs in a worker on an agent",
         "checking that an injected event is acked after a stored checkpoint",
         "checking that a reactor moves to a live agent at a new epoch with no lost event",
     ],
@@ -120,9 +120,7 @@ def _inject(stack: FleetStack, accumulator: str, event: dict) -> int:
 )
 def graph_runner():
     print_section_header("graph runner: a reactor on an agent, with failover")
-    with FleetStack(
-        "graph-runner", 18094, 19014, server_env={"CLOACINA_REACTIVE_GRAPHS": "runner"}
-    ) as stack:
+    with FleetStack("graph-runner", 18094, 19014) as stack:
         print("  publishing demo-routing-rust")
         stack.compile_fixture("demo-routing-rust", timeout_s=1800.0)
 

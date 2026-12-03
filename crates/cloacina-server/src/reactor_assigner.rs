@@ -17,8 +17,9 @@
 //! Gives each reactor to an agent of its tenant (CLOACINA-T-1317,
 //! CLOACINA-A-0024).
 //!
-//! With the graph runner (`--reactive-graphs runner`) a reactor, its
-//! accumulators and its graphs run in one worker process on an agent. This
+//! On a server that runs no tenant code in its process (no single trust) a
+//! reactor, its accumulators and its graphs run in one worker process on an
+//! agent: the graph runner. This
 //! is the server's [`ReactorHost`]: the reconciler hands it the parts of a
 //! loaded package, and it keeps one row per reactor in
 //! `reactor_assignments`, with the owner agent and an epoch.
@@ -67,30 +68,6 @@ use cloacina::models::delivery_outbox::NewDeliveryOutbox;
 use tracing::{debug, info, warn};
 
 use crate::agent_registry::{AgentRegistry, FleetLoad, TaskDemand, select_fleet_agent};
-
-/// Where reactive graphs run on this server (`--reactive-graphs`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
-pub enum ReactiveGraphs {
-    /// Accumulators and reactors run in the server; each firing goes to an
-    /// agent as a snapshot.
-    #[default]
-    Snapshot,
-    /// Each reactor runs on an agent, in the graph runner
-    /// (CLOACINA-A-0024).
-    Runner,
-}
-
-static REACTIVE_GRAPHS: std::sync::OnceLock<ReactiveGraphs> = std::sync::OnceLock::new();
-
-/// Set where reactive graphs run. `main` calls it once, before `run`.
-pub fn set_reactive_graphs(mode: ReactiveGraphs) {
-    let _ = REACTIVE_GRAPHS.set(mode);
-}
-
-/// Where reactive graphs run on this server. Default: `snapshot`.
-pub fn reactive_graphs() -> ReactiveGraphs {
-    REACTIVE_GRAPHS.get().copied().unwrap_or_default()
-}
 
 /// The reactor host the server registers before it makes a runner. The
 /// assigner needs the agent registry and the delivery relay, which the

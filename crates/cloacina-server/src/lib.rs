@@ -1182,23 +1182,16 @@ pub async fn run(
     } else {
         info!("{}", execution_mode.start_line());
     }
-    // CLOACINA-T-1317: with the graph runner, reactors run on agents. The
-    // host is registered before any runner is made: a reconciler takes it
-    // when it is made.
-    let reactive_graphs = crate::reactor_assigner::reactive_graphs();
-    let runner_mode = use_fleet
-        && reactive_graphs == crate::reactor_assigner::ReactiveGraphs::Runner
-        && package_load_mode == cloacina::registry::PackageLoadMode::MetadataOnly;
-    if reactive_graphs == crate::reactor_assigner::ReactiveGraphs::Runner && !runner_mode {
-        warn!(
-            "--reactive-graphs runner needs the fleet executor and packages loaded from \
-             metadata (no --single-trust); reactive graphs run in the server"
-        );
-    }
+    // CLOACINA-T-1317, CLOACINA-A-0024: a server that runs no tenant code in
+    // its process runs its reactors on agents, in the graph runner. With
+    // single trust they stay in the server process. The host is registered
+    // before any runner is made: a reconciler takes it when it is made.
+    let runner_mode =
+        use_fleet && package_load_mode == cloacina::registry::PackageLoadMode::MetadataOnly;
     let late_reactor_host = runner_mode.then(|| {
         let host = Arc::new(crate::reactor_assigner::LateReactorHost::default());
         cloacina::computation_graph::reactor_host::register_reactor_host(host.clone());
-        info!("reactive graphs run on agents, in the graph runner (--reactive-graphs runner)");
+        info!("reactive graphs run on agents, in the graph runner");
         host
     });
     runner_builder = runner_builder.default_executor(default_executor.clone());

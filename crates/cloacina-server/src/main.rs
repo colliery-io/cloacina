@@ -223,18 +223,6 @@ struct Cli {
     )]
     fleet_graph_firings: cloacina_server::fleet_graph_executor::GraphFiringExecution,
 
-    /// Where reactive graphs run: `snapshot` (accumulators and reactors in
-    /// the server, each firing sent to an agent) or `runner` (each reactor,
-    /// with its accumulators and graphs, in one long-lived worker process on
-    /// an agent of its tenant). Default `snapshot`.
-    #[arg(
-        long,
-        env = "CLOACINA_REACTIVE_GRAPHS",
-        value_enum,
-        default_value_t = cloacina_server::reactor_assigner::ReactiveGraphs::Snapshot
-    )]
-    reactive_graphs: cloacina_server::reactor_assigner::ReactiveGraphs,
-
     /// How long (seconds) a fleet task waits, per attempt, while agents cannot
     /// fetch its package artifact. The time counts from the first refused fetch
     /// of the attempt; the task is dispatched again after a delay (2 s, growing
@@ -522,8 +510,6 @@ async fn main() -> Result<()> {
     // CLOACINA-T-1077: the time limit of one poll on an agent.
     cloacina_server::fleet_poll_dispatcher::set_poll_timeout_seconds(cli.fleet_poll_timeout_s)
         .map_err(|e| anyhow::anyhow!(e))?;
-    // CLOACINA-T-1317: where reactive graphs run.
-    cloacina_server::reactor_assigner::set_reactive_graphs(cli.reactive_graphs);
     // CLOACINA-T-1123: the ageing interval of waiting work.
     cloacina_server::set_priority_aging_interval_seconds(cli.priority_aging_interval_s)
         .map_err(|e| anyhow::anyhow!(e))?;
