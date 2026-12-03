@@ -1,0 +1,625 @@
+/*
+ *  Copyright 2026 Colliery Software
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+//! `cloacina-provider-duckdb`: DuckDB members for cloacina workflows
+//! (COLLIERY-I-0696, CLOACINA-T-1333). The members are the members of
+//! `cloacina-provider-postgres`, with `database` (a file path or `:memory:`)
+//! in place of `connection`. There are no credentials and no extensions
+//! (decision 26).
+//!
+//! DuckDB has no async API. Each call runs on a blocking thread of the
+//! provider's runtime, so a long query does not hold the runtime (decision
+//! 29).
+//!
+//! The process keeps one DuckDB database for each `database` value; each call
+//! uses its own connection to it. DuckDB lets one process write a database
+//! file: a second process that opens the same file fails with DuckDB's lock
+//! error.
+
+// The macros emit wasm-guest glue that the host build does not use.
+#![allow(dead_code)]
+// fidius's `#[plugin_interface]` emits a check-cfg that the lint flags.
+#![allow(unexpected_cfgs)]
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+use chrono::{DateTime, NaiveDate, NaiveTime};
+use cloacina_constructor_contract::ConstructorError;
+use cloacina_macros::{constructor, constructor_provider};
+use duckdb::arrow::datatypes::DataType;
+use duckdb::types::{TimeUnit, Value as DValue};
+use duckdb::{Connection, params_from_iter};
+use serde_json::{Map, Value};
+
+/// The `database` value of an in-memory database. All members of the process
+/// that name it share one database.
+pub const IN_MEMORY: &str = ":memory:";
+
+fn db_error(database: &str, e: impl std::fmt::Display) -> ConstructorError {
+    ConstructorError::msg(format!("database `{database}`: {e}"))
+}
+
+/// The database of each `database` value in this process.
+fn databases() -> &'static Mutex<HashMap<String, Connection>> {
+    static DBS: OnceLock<Mutex<HashMap<String, Connection>>> = OnceLock::new();
+    DBS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// A new connection to the database of `database`; opens it on first use.
+fn connect(database: &str) -> Result<Connection, ConstructorError> {
+    let mut map = databases().lock().unwrap_or_else(|e| e.into_inner());
+    if !map.contains_key(database) {
+        let c = if database == IN_MEMORY {
+            Connection::open_in_memory()
+        } else {
+            Connection::open(database)
+        }
+        .map_err(|e| db_error(database, e))?;
+        map.insert(database.to_string(), c);
+    }
+    map[database].try_clone().map_err(|e| db_error(database, e))
+}
+
+/// Runs `f` with a connection, on a blocking thread.
+async fn blocking<T: Send + 'static>(
+    database: &str,
+    f: impl FnOnce(&Connection) -> Result<T, ConstructorError> + Send + 'static,
+) -> Result<T, ConstructorError> {
+    let db = database.to_string();
+    tokio::task::spawn_blocking(move || {
+        let c = connect(&db)?;
+        f(&c)
+    })
+    .await
+    .map_err(|e| db_error(database, e))?
+}
+
+fn param(v: &Value) -> DValue {
+    match v {
+        Value::Null => DValue::Null,
+        Value::Bool(b) => DValue::Boolean(*b),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                DValue::BigInt(i)
+            } else if let Some(u) = n.as_u64() {
+                DValue::UBigInt(u)
+            } else {
+                DValue::Double(n.as_f64().unwrap_or(f64::NAN))
+            }
+        }
+        Value::String(s) => DValue::Text(s.clone()),
+        other => DValue::Text(other.to_string()),
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(2 + 2 * bytes.len());
+    s.push_str("\\x");
+    for b in bytes {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+fn timestamp_text(unit: TimeUnit, v: i64, utc: bool) -> Result<String, String> {
+    let t = DateTime::from_timestamp_micros(unit.to_micros(v))
+        .ok_or("a timestamp out of range")?
+        .naive_utc();
+    let s = t.format("%Y-%m-%dT%H:%M:%S%.f").to_string();
+    Ok(if utc { format!("{s}Z") } else { s })
+}
+
+/// One DuckDB value as JSON. `ty` is the column type, when known, so that a
+/// `TIMESTAMPTZ` gets its `Z`.
+fn to_json(v: DValue, ty: Option<&DataType>) -> Result<Value, String> {
+    let utc = matches!(ty, Some(DataType::Timestamp(_, Some(_))));
+    Ok(match v {
+        DValue::Null => Value::Null,
+        DValue::Boolean(b) => Value::from(b),
+        DValue::TinyInt(i) => Value::from(i),
+        DValue::SmallInt(i) => Value::from(i),
+        DValue::Int(i) => Value::from(i),
+        DValue::BigInt(i) => Value::from(i),
+        DValue::UTinyInt(u) => Value::from(u),
+        DValue::USmallInt(u) => Value::from(u),
+        DValue::UInt(u) => Value::from(u),
+        DValue::UBigInt(u) => Value::from(u),
+        DValue::HugeInt(i) => match i64::try_from(i) {
+            Ok(x) => Value::from(x),
+            Err(_) => Value::from(i.to_string()),
+        },
+        DValue::UHugeInt(u) => match u64::try_from(u) {
+            Ok(x) => Value::from(x),
+            Err(_) => Value::from(u.to_string()),
+        },
+        DValue::Float(f) => Value::from(f64::from(f)),
+        DValue::Double(f) => Value::from(f),
+        DValue::Decimal(d) => Value::from(d.to_string()),
+        DValue::Timestamp(unit, v) => Value::from(timestamp_text(unit, v, utc)?),
+        DValue::Text(s) | DValue::Enum(s) => Value::from(s),
+        DValue::Blob(b) => Value::from(hex(&b)),
+        DValue::Date32(d) => {
+            let date = NaiveDate::from_ymd_opt(1970, 1, 1)
+                .unwrap()
+                .checked_add_signed(chrono::Duration::days(d.into()))
+                .ok_or("a date out of range")?;
+            Value::from(date.format("%Y-%m-%d").to_string())
+        }
+        DValue::Time64(unit, v) => {
+            let micros = unit.to_micros(v);
+            let t = NaiveTime::from_num_seconds_from_midnight_opt(
+                u32::try_from(micros / 1_000_000).map_err(|e| e.to_string())?,
+                u32::try_from((micros % 1_000_000) * 1_000).map_err(|e| e.to_string())?,
+            )
+            .ok_or("a time out of range")?;
+            Value::from(t.format("%H:%M:%S%.f").to_string())
+        }
+        DValue::List(items) | DValue::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|x| to_json(x, None))
+                .collect::<Result<_, _>>()?,
+        ),
+        DValue::Struct(fields) => {
+            let mut m = Map::new();
+            for (k, v) in fields.iter() {
+                m.insert(k.clone(), to_json(v.clone(), None)?);
+            }
+            Value::Object(m)
+        }
+        DValue::Union(inner) => to_json(*inner, None)?,
+        other => {
+            return Err(format!(
+                "a value of this type is not supported ({other:?}); cast it in the SQL, \
+                 for example `CAST(col AS VARCHAR)`"
+            ));
+        }
+    })
+}
+
+/// Runs `sql` and gives at most `max_rows` rows; one more row is an error.
+pub async fn run_query(
+    database: &str,
+    sql: &str,
+    sql_params: &[Value],
+    max_rows: u64,
+) -> Result<Vec<Map<String, Value>>, ConstructorError> {
+    let (sql, values) = (
+        sql.to_string(),
+        sql_params.iter().map(param).collect::<Vec<_>>(),
+    );
+    let db = database.to_string();
+    blocking(database, move |c| {
+        let mut stmt = c.prepare(&sql).map_err(|e| db_error(&db, e))?;
+        check_params(stmt.parameter_count(), values.len())?;
+        let mut rows = stmt
+            .query(params_from_iter(values))
+            .map_err(|e| db_error(&db, e))?;
+        let (names, types) = {
+            let s = rows.as_ref().expect("a query has a statement");
+            let names = s.column_names();
+            let types: Vec<DataType> = (0..names.len()).map(|i| s.column_type(i)).collect();
+            (names, types)
+        };
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().map_err(|e| db_error(&db, e))? {
+            if out.len() as u64 >= max_rows {
+                return Err(ConstructorError::msg(format!(
+                    "the query returned more than max_rows ({max_rows}) rows; \
+                     add a LIMIT, raise max_rows, or use query_to_file"
+                )));
+            }
+            let mut m = Map::with_capacity(names.len());
+            for (i, name) in names.iter().enumerate() {
+                let v: DValue = row.get(i).map_err(|e| db_error(&db, e))?;
+                let j = to_json(v, Some(&types[i]))
+                    .map_err(|e| ConstructorError::msg(format!("column `{name}`: {e}")))?;
+                m.insert(name.clone(), j);
+            }
+            out.push(m);
+        }
+        Ok(out)
+    })
+    .await
+}
+
+fn check_params(want: usize, got: usize) -> Result<(), ConstructorError> {
+    if want != got {
+        return Err(ConstructorError::msg(format!(
+            "the statement has {want} parameters, and `sql_params` has {got} values"
+        )));
+    }
+    Ok(())
+}
+
+/// Runs `sql` and gives the count of rows it changed.
+pub async fn run_execute(
+    database: &str,
+    sql: &str,
+    sql_params: &[Value],
+) -> Result<u64, ConstructorError> {
+    let (sql, values) = (
+        sql.to_string(),
+        sql_params.iter().map(param).collect::<Vec<_>>(),
+    );
+    let db = database.to_string();
+    blocking(database, move |c| {
+        let mut stmt = c.prepare(&sql).map_err(|e| db_error(&db, e))?;
+        check_params(stmt.parameter_count(), values.len())?;
+        let n = stmt
+            .execute(params_from_iter(values))
+            .map_err(|e| db_error(&db, e))?;
+        Ok(n as u64)
+    })
+    .await
+}
+
+/// A temporary name in the same directory as `path`.
+fn tmp_path(path: &Path) -> Result<PathBuf, ConstructorError> {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let name = path
+        .file_name()
+        .ok_or_else(|| ConstructorError::msg(format!("write {}: no file name", path.display())))?
+        .to_string_lossy();
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    Ok(path.with_file_name(format!(".{name}.tmp-{}-{n}", std::process::id())))
+}
+
+/// What `query_to_file` wrote.
+pub struct Written {
+    pub path: PathBuf,
+    pub rows: u64,
+}
+
+/// Runs `sql` and writes every row to `path` with DuckDB's `COPY ... TO`.
+pub async fn run_query_to_file(
+    database: &str,
+    sql: &str,
+    sql_params: &[Value],
+    format: &str,
+    path: &Path,
+) -> Result<Written, ConstructorError> {
+    let options = match format.to_ascii_lowercase().as_str() {
+        "parquet" => "FORMAT parquet",
+        "csv" => "FORMAT csv, HEADER true",
+        _ => {
+            return Err(ConstructorError::msg(format!(
+                "format `{format}` is not `parquet` or `csv`"
+            )));
+        }
+    };
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(d) = dir
+        && !d.is_dir()
+    {
+        return Err(ConstructorError::msg(format!(
+            "write {}: the directory does not exist",
+            path.display()
+        )));
+    }
+    let tmp = tmp_path(path)?;
+    let quoted = tmp.display().to_string().replace('\'', "''");
+    let copy = format!("COPY ({sql}) TO '{quoted}' ({options})");
+    let values: Vec<DValue> = sql_params.iter().map(param).collect();
+    let db = database.to_string();
+    let (tmp2, target) = (tmp.clone(), path.to_path_buf());
+    let rows = blocking(database, move |c| {
+        let result = (|| {
+            let mut stmt = c.prepare(&copy).map_err(|e| db_error(&db, e))?;
+            check_params(stmt.parameter_count(), values.len())?;
+            let n = stmt
+                .execute(params_from_iter(values))
+                .map_err(|e| db_error(&db, e))?;
+            std::fs::rename(&tmp2, &target)
+                .map_err(|e| ConstructorError::msg(format!("write {}: {e}", target.display())))?;
+            Ok(n as u64)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp2);
+        }
+        result
+    })
+    .await?;
+    Ok(Written {
+        path: path.to_path_buf(),
+        rows,
+    })
+}
+
+/// Runs a query and puts its rows in the context.
+///
+/// Context out: `rows` and `row_count`. More than `max_rows` rows fail the task.
+#[constructor(
+    kind = task,
+    name = "query",
+    version = "0.1.0",
+    contract = cloacina_constructor_contract,
+    description = "Runs a DuckDB query; puts `rows` and `row_count` in the context.",
+    author = "cloacina"
+)]
+pub struct Query {
+    /// The database file, or `:memory:`.
+    #[config]
+    database: String,
+    /// The SQL. Each `?` takes the next value of `sql_params`.
+    #[config]
+    sql: String,
+    /// The most rows the task takes; one more fails the task.
+    #[config]
+    max_rows: u64,
+    /// The values of the parameters, in order.
+    #[param(optional)]
+    sql_params: Option<Vec<Value>>,
+}
+
+impl Query {
+    async fn execute(&self) -> Result<(), ConstructorError> {
+        let params = self.sql_params.clone().unwrap_or_default();
+        let rows = run_query(&self.database, &self.sql, &params, self.max_rows).await?;
+        self.set("row_count", rows.len() as u64);
+        self.set(
+            "rows",
+            Value::Array(rows.into_iter().map(Value::Object).collect()),
+        );
+        Ok(())
+    }
+}
+
+/// Runs a statement and puts the count of rows it changed in the context.
+///
+/// Context out: `rows_affected`.
+#[constructor(
+    kind = task,
+    name = "execute",
+    version = "0.1.0",
+    contract = cloacina_constructor_contract,
+    description = "Runs a DuckDB statement; puts `rows_affected` in the context.",
+    author = "cloacina"
+)]
+pub struct Execute {
+    /// The database file, or `:memory:`.
+    #[config]
+    database: String,
+    /// The SQL. Each `?` takes the next value of `sql_params`.
+    #[config]
+    sql: String,
+    /// The values of the parameters, in order.
+    #[param(optional)]
+    sql_params: Option<Vec<Value>>,
+}
+
+impl Execute {
+    async fn execute(&self) -> Result<(), ConstructorError> {
+        let params = self.sql_params.clone().unwrap_or_default();
+        let n = run_execute(&self.database, &self.sql, &params).await?;
+        self.set("rows_affected", n);
+        Ok(())
+    }
+}
+
+/// Runs a query and writes its rows to a Parquet or CSV file with DuckDB's
+/// `COPY ... TO`. Context out: `file_path`, `row_count`.
+#[constructor(
+    kind = task,
+    name = "query_to_file",
+    version = "0.1.0",
+    contract = cloacina_constructor_contract,
+    description = "Runs a DuckDB query and writes the rows to a Parquet or CSV file.",
+    author = "cloacina"
+)]
+pub struct QueryToFile {
+    /// The database file, or `:memory:`.
+    #[config]
+    database: String,
+    /// The SQL. Each `?` takes the next value of `sql_params`.
+    #[config]
+    sql: String,
+    /// `parquet` or `csv`.
+    #[config]
+    format: String,
+    /// The file to write. Its directory must exist. An existing file is replaced.
+    #[config]
+    path: String,
+    /// The values of the parameters, in order.
+    #[param(optional)]
+    sql_params: Option<Vec<Value>>,
+    /// A path for this run, in place of `path`.
+    #[param(optional)]
+    output_path: Option<String>,
+}
+
+impl QueryToFile {
+    async fn execute(&self) -> Result<(), ConstructorError> {
+        let params = self.sql_params.clone().unwrap_or_default();
+        let path = self
+            .output_path
+            .clone()
+            .unwrap_or_else(|| self.path.clone());
+        let written = run_query_to_file(
+            &self.database,
+            &self.sql,
+            &params,
+            &self.format,
+            Path::new(&path),
+        )
+        .await?;
+        self.set("file_path", written.path.display().to_string());
+        self.set("row_count", written.rows);
+        Ok(())
+    }
+}
+
+/// Fires when a query returns rows. The fire context gets `rows` and
+/// `row_count`. More than `max_rows` rows fail the poll.
+#[constructor(
+    kind = trigger,
+    name = "rows_present",
+    version = "0.1.0",
+    contract = cloacina_constructor_contract,
+    description = "Fires when a DuckDB query returns rows.",
+    author = "cloacina"
+)]
+pub struct RowsPresent {
+    /// The database file, or `:memory:`.
+    #[config]
+    database: String,
+    /// The SQL, with no parameters.
+    #[config]
+    sql: String,
+    /// The most rows one poll takes; one more fails the poll.
+    #[config]
+    max_rows: u64,
+}
+
+impl RowsPresent {
+    async fn poll(&self) -> Result<bool, ConstructorError> {
+        let rows = run_query(&self.database, &self.sql, &[], self.max_rows).await?;
+        if rows.is_empty() {
+            return Ok(false);
+        }
+        self.set("row_count", rows.len() as u64);
+        self.set(
+            "rows",
+            Value::Array(rows.into_iter().map(Value::Object).collect()),
+        );
+        Ok(true)
+    }
+}
+
+/// Fires on the rows of a table whose `column` is above the last value that
+/// the trigger saw. The cursor keeps that value: `{"last": <value>}`. The
+/// rules are those of the postgres provider's `new_rows`.
+#[constructor(
+    kind = trigger,
+    name = "new_rows",
+    version = "0.1.0",
+    contract = cloacina_constructor_contract,
+    description = "Fires on rows past the last value of a column that it saw.",
+    author = "cloacina"
+)]
+pub struct NewRows {
+    /// The database file, or `:memory:`.
+    #[config]
+    database: String,
+    /// The table, as SQL.
+    #[config]
+    table: String,
+    /// The column that only goes up: an id or a time the row was written.
+    #[config]
+    column: String,
+    /// The select list of the rows in the fire context, for example `*`.
+    #[config]
+    select: String,
+    /// A SQL condition that the rows must also meet, or empty.
+    #[config]
+    filter: String,
+    /// The value to start above, or empty to start above the largest value now.
+    #[config]
+    start: String,
+    /// The most rows one fire takes.
+    #[config]
+    max_rows: u64,
+}
+
+/// The column alias that carries the cursor value of each row.
+const CURSOR_ALIAS: &str = "__cloacina_cursor";
+
+impl NewRows {
+    fn filter_sql(&self, joiner: &str) -> String {
+        if self.filter.trim().is_empty() {
+            String::new()
+        } else {
+            format!(" {joiner} ({})", self.filter)
+        }
+    }
+
+    async fn poll(&self) -> Result<bool, ConstructorError> {
+        let last = match self.cursor() {
+            Some(c) => c.get("last").cloned().unwrap_or(Value::Null),
+            None if self.start.trim().is_empty() => {
+                let sql = format!(
+                    "SELECT max({col}) AS {CURSOR_ALIAS} FROM {table}{filter}",
+                    col = self.column,
+                    table = self.table,
+                    filter = self.filter_sql("WHERE"),
+                );
+                let rows = run_query(&self.database, &sql, &[], 1).await?;
+                let max = rows
+                    .into_iter()
+                    .next()
+                    .and_then(|mut r| r.remove(CURSOR_ALIAS))
+                    .unwrap_or(Value::Null);
+                self.set_cursor(serde_json::json!({ "last": max }));
+                return Ok(false);
+            }
+            None => serde_json::from_str(&self.start)
+                .unwrap_or_else(|_| Value::String(self.start.clone())),
+        };
+        let (sql, params) = if last.is_null() {
+            (
+                format!(
+                    "SELECT {select}, {col} AS {CURSOR_ALIAS} FROM {table}{filter} \
+                     ORDER BY {CURSOR_ALIAS} LIMIT {limit}",
+                    select = self.select,
+                    col = self.column,
+                    table = self.table,
+                    filter = self.filter_sql("WHERE"),
+                    limit = self.max_rows,
+                ),
+                vec![],
+            )
+        } else {
+            (
+                format!(
+                    "SELECT {select}, {col} AS {CURSOR_ALIAS} FROM {table} \
+                     WHERE {col} > ?{filter} ORDER BY {CURSOR_ALIAS} LIMIT {limit}",
+                    select = self.select,
+                    col = self.column,
+                    table = self.table,
+                    filter = self.filter_sql("AND"),
+                    limit = self.max_rows,
+                ),
+                vec![last],
+            )
+        };
+        let mut rows = run_query(&self.database, &sql, &params, self.max_rows).await?;
+        let Some(newest) = rows.last().and_then(|r| r.get(CURSOR_ALIAS)).cloned() else {
+            return Ok(false);
+        };
+        for r in &mut rows {
+            r.remove(CURSOR_ALIAS);
+        }
+        self.set_cursor(serde_json::json!({ "last": newest }));
+        self.set("row_count", rows.len() as u64);
+        self.set(
+            "rows",
+            Value::Array(rows.into_iter().map(Value::Object).collect()),
+        );
+        Ok(true)
+    }
+}
+
+constructor_provider!(
+    contract = cloacina_constructor_contract,
+    task = [Query, Execute, QueryToFile],
+    trigger = [RowsPresent, NewRows],
+);
+
+#[cfg(test)]
+mod tests;
