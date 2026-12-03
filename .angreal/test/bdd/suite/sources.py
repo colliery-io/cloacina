@@ -391,6 +391,28 @@ def write_snapshot(folder, snapshot):
     return path
 
 
+def prune_snapshots(folder, keep):
+    """Delete the oldest snapshots of `folder` past the newest `keep`
+    (CLOACINA-T-1316). No rule reads an old snapshot: they serve `--replay`
+    only. The names sort by time. Returns the paths deleted."""
+    if keep < 1:
+        raise ValueError("keep must be at least 1")
+    try:
+        names = sorted(n for n in os.listdir(folder)
+                       if n.startswith("snapshot-") and n.endswith(".json"))
+    except FileNotFoundError:
+        return []
+    deleted = []
+    for name in names[:max(0, len(names) - keep)]:
+        path = os.path.join(folder, name)
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            continue
+        deleted.append(path)
+    return deleted
+
+
 def read_snapshot(path):
     with open(path, "r", encoding="utf-8") as handle:
         return json.load(handle)
