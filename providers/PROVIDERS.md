@@ -21,6 +21,7 @@ it mechanically.
 | `cloacina-provider-fs` | 0.1.1 | WASM task suite | `read_file`, `write_file` | 0.10 (in-repo build) | pre-publication (`publish = false` until first wave) |
 | `cloacina-provider-http` | 0.1.0 | WASM (wasm32-wasip3) task and trigger suite | `request`, `url_matches` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0698) |
 | `cloacina-provider-slack` | 0.1.0 | WASM (wasm32-wasip3) task suite | `post_message` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0698) |
+| `cloacina-provider-pagerduty` | 0.1.0 | WASM (wasm32-wasip3) task suite | `trigger_incident`, `resolve_incident` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0698) |
 
 ## Seed providers (in `examples/constructor-contract/`, not yet promoted)
 

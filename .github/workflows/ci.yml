@@ -137,11 +137,13 @@ jobs:
             http-providers:
               - 'providers/cloacina-provider-http/**'
               - 'providers/cloacina-provider-slack/**'
+              - 'providers/cloacina-provider-pagerduty/**'
               - 'crates/cloacina-constructor-contract/**'
               - 'crates/cloacina-macros/**'
               - 'crates/cloacina-testing/**'
               - 'crates/cloacina/tests/constructor_provider_http.rs'
               - 'crates/cloacina/tests/constructor_provider_slack.rs'
+              - 'crates/cloacina/tests/constructor_provider_pagerduty.rs'
             # CLOACINA-T-1131: the compiler, the packaging code and the
             # plugin interface; the compiler's tests run when one changes.
             compiler:
@@ -200,12 +202,13 @@ jobs:
               - 'rust-toolchain.toml'
             crate-cloacina-python:
               - 'crates/cloacina-python/**'
-              # CLOACINA-T-1335, CLOACINA-T-1336: the Python consumer tests
-              # of the HTTP providers.
+              # CLOACINA-T-1335 to CLOACINA-T-1337: the Python consumer
+              # tests of the HTTP providers.
               - 'crates/cloacina-testing/**'
               - 'crates/cloacina-constructor-contract/**'
               - 'providers/cloacina-provider-http/**'
               - 'providers/cloacina-provider-slack/**'
+              - 'providers/cloacina-provider-pagerduty/**'
               - 'crates/cloacina/**'
               - 'crates/cloacina-build/**'
               - 'crates/cloacina-workflow/**'
@@ -584,6 +587,8 @@ jobs:
             loader-test: constructor_provider_http
           - provider: cloacina-provider-slack
             loader-test: constructor_provider_slack
+          - provider: cloacina-provider-pagerduty
+            loader-test: constructor_provider_pagerduty
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

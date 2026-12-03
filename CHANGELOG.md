@@ -680,6 +680,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The PagerDuty provider, `cloacina-provider-pagerduty`**
+  (CLOACINA-T-1337, COLLIERY-I-0698). Its task members `trigger_incident`
+  and `resolve_incident` send events to the PagerDuty Events API v2 and put
+  the `dedup_key` that PagerDuty returns in the context. They read the
+  routing key from `PAGERDUTY_<CONNECTION>_ROUTING_KEY`. They are built for
+  `wasm32-wasip3` and published in the provider wave. The docs page "HTTP
+  Providers" describes them, and the CI job of the HTTP providers runs their
+  tests.
+
 - **The Slack provider, `cloacina-provider-slack`** (CLOACINA-T-1336,
   COLLIERY-I-0698). Its task member `post_message` posts a message through
   the Slack Web API and puts `channel` and `ts` in the context. It reads the

@@ -308,3 +308,142 @@ cloaca.constructor(
 ```
 
 The agents of the tenant need `SLACK_OPS_TOKEN`.
+
+## `cloacina-provider-pagerduty`
+
+Use it to open and resolve PagerDuty incidents. The members send events to
+the PagerDuty Events API v2 with the routing key of a service integration.
+
+| Member | Kind | Config | Params (context in) | Context out |
+|---|---|---|---|---|
+| `trigger_incident` | task | `connection`, `events_url`, `summary`, `source`, `severity`, `dedup_key`, `timeout_ms` | `incident_summary`, `incident_dedup_key`, `incident_details` | `dedup_key` |
+| `resolve_incident` | task | `connection`, `events_url`, `dedup_key`, `timeout_ms` | `incident_dedup_key` | `dedup_key` |
+
+### Config and params
+
+| Name | Type | Meaning |
+|---|---|---|
+| `connection` | string | The name of the connection. It selects the routing key variable. Letters, digits, `_`, `-` and `.`. |
+| `events_url` | string | The URL of the Events API. Empty: `https://events.pagerduty.com/v2/enqueue`. A test sets the URL of a local test server. |
+| `summary` | string | `trigger_incident`: the summary of the incident. PagerDuty keeps 1024 characters; the member cuts a longer summary. |
+| `source` | string | `trigger_incident`: the host or the service that has the problem. |
+| `severity` | string | `trigger_incident`: `critical`, `error`, `warning` or `info`. |
+| `dedup_key` | string | The dedup key of the incident, at most 255 characters. `trigger_incident`: empty lets PagerDuty make a key. `resolve_incident`: the key to resolve. |
+| `timeout_ms` | integer | The time limit in milliseconds. `0`: the default of the host. |
+| `incident_summary` | string, optional | `trigger_incident`: the summary for one run, in place of `summary`. |
+| `incident_dedup_key` | string, optional | The dedup key for one run, in place of `dedup_key`. |
+| `incident_details` | JSON object, optional | `trigger_incident`: the custom details of the incident. |
+
+`resolve_incident` needs a dedup key from `dedup_key` or from
+`incident_dedup_key`. With neither, the task fails before a request.
+
+### The dedup key
+
+PagerDuty groups the events that have the same dedup key into one incident.
+Both members put the `dedup_key` of the answer of PagerDuty in the context.
+
+- To trigger and resolve one incident with a fixed key, give the same
+  `dedup_key` to both members. The two members can be in different
+  workflows.
+- To resolve the key that PagerDuty made, put a task between the members.
+  The task copies `dedup_key` to `incident_dedup_key`. The member does not
+  read `dedup_key` from the context, so a second `trigger_incident` in a
+  workflow does not use the key of the first.
+
+### Errors
+
+- PagerDuty sends a status from 400 to 499 for an event that it does not
+  accept. The member fails the task with the message and the errors of
+  PagerDuty, for example `PagerDuty rejected the event (HTTP 400): Event
+  object is invalid: ...`.
+- A 429 fails with the wait of its `Retry-After` header. A status from 500
+  to 599 fails with the status and the first 256 bytes of the body.
+- The members do not retry. The retry policy of the task decides. A retry
+  does not wait for the `Retry-After` time.
+
+### Environment variables
+
+The routing key is the value of `PAGERDUTY_<CONNECTION>_ROUTING_KEY`.
+`<CONNECTION>` is in upper case, and a `-`, a `.` or a space becomes `_`.
+For example, the connection `db-oncall` reads
+`PAGERDUTY_DB_ONCALL_ROUTING_KEY`. Name the variable in the `env` grant of
+the member. The routing key is the integration key of an Events API v2
+integration of a PagerDuty service.
+
+A missing variable, or a variable that the `env` grant does not name, fails
+the task before a request. The message names the variable. It never holds
+the routing key.
+
+### Grants
+
+| Grant | Needed for |
+|---|---|
+| `http = ["events.pagerduty.com"]` | The Events API. With a different `events_url`, the host of that URL. |
+| `env = ["PAGERDUTY_<CONNECTION>_ROUTING_KEY"]` | The routing key. |
+
+### Example
+
+```rust
+#[workflow(name = "page_oncall")]
+pub mod page_oncall {
+    use super::*;
+
+    constructor!(
+        id = "page",
+        from = "cloacina-provider-pagerduty@0.1.0",
+        constructor = "trigger_incident",
+        config = {
+            connection = "db-oncall",
+            events_url = "",
+            summary = "The nightly load failed",
+            source = "etl-runner",
+            severity = "error",
+            dedup_key = "nightly-load",
+            timeout_ms = 10000
+        },
+        grants = { http = ["events.pagerduty.com"], env = ["PAGERDUTY_DB_ONCALL_ROUTING_KEY"] },
+    );
+}
+
+#[workflow(name = "clear_page")]
+pub mod clear_page {
+    use super::*;
+
+    constructor!(
+        id = "resolve",
+        from = "cloacina-provider-pagerduty@0.1.0",
+        constructor = "resolve_incident",
+        config = {
+            connection = "db-oncall",
+            events_url = "",
+            dedup_key = "nightly-load",
+            timeout_ms = 10000
+        },
+        grants = { http = ["events.pagerduty.com"], env = ["PAGERDUTY_DB_ONCALL_ROUTING_KEY"] },
+    );
+}
+```
+
+In Python:
+
+```python
+import cloaca
+
+cloaca.constructor(
+    id="page",
+    from_="cloacina-provider-pagerduty@0.1.0",
+    constructor="trigger_incident",
+    config={
+        "connection": "db-oncall",
+        "events_url": "",
+        "summary": "The nightly load failed",
+        "source": "etl-runner",
+        "severity": "error",
+        "dedup_key": "nightly-load",
+        "timeout_ms": 10000,
+    },
+    grants={"http": ["events.pagerduty.com"], "env": ["PAGERDUTY_DB_ONCALL_ROUTING_KEY"]},
+)
+```
+
+The agents of the tenant need `PAGERDUTY_DB_ONCALL_ROUTING_KEY`.
