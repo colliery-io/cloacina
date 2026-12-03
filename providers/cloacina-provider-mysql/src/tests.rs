@@ -100,6 +100,7 @@ fn query_member(sql: &str, max_rows: u64) -> Box<dyn TaskObject> {
         connection: CONN.into(),
         sql: sql.into(),
         max_rows,
+        params_key: "sql_params".into(),
     };
     Query::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
 }
@@ -108,6 +109,7 @@ fn execute_member(sql: &str) -> Box<dyn TaskObject> {
     let cfg = __ExecuteConfig {
         connection: CONN.into(),
         sql: sql.into(),
+        params_key: "sql_params".into(),
     };
     Execute::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
 }
@@ -179,6 +181,7 @@ db_test!(a_missing_variable_fails_the_task_by_name, {
         connection: "t1332_unset".into(),
         sql: "SELECT 1".into(),
         max_rows: 1,
+        params_key: "sql_params".into(),
     };
     let m = Query::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap());
     let out = run_member(m, json!({})).await;
@@ -349,6 +352,7 @@ db_test!(query_to_file_writes_parquet_and_csv, {
         sql: format!("SELECT id, name, amount, ub, at FROM {t} WHERE id >= ? ORDER BY id"),
         format: "parquet".into(),
         path: path.display().to_string(),
+        params_key: "sql_params".into(),
     };
     let m = QueryToFile::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap());
     let ctx = context_of(&run_member(m, json!({ "sql_params": [1] })).await);
@@ -588,4 +592,20 @@ db_test!(new_rows_keeps_a_timestamp_cursor, {
         !poll(trigger.as_ref(), out.cursor).await.fire,
         "the stored time binds back exactly"
     );
+});
+
+db_test!(a_member_reads_its_params_key, {
+    setup();
+    let cfg = __QueryConfig {
+        connection: CONN.into(),
+        sql: "SELECT ? + 1 AS n".into(),
+        max_rows: 1,
+        params_key: "my_params".into(),
+    };
+    let out = run_member(
+        Query::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap()),
+        json!({ "my_params": [41], "sql_params": [0] }),
+    )
+    .await;
+    assert_eq!(context_of(&out)["rows"], json!([{ "n": 42 }]));
 });

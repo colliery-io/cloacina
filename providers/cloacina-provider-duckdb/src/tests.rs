@@ -51,6 +51,7 @@ fn query_member(db: &str, sql: &str, max_rows: u64) -> Box<dyn TaskObject> {
         database: db.into(),
         sql: sql.into(),
         max_rows,
+        params_key: "sql_params".into(),
     };
     Query::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
 }
@@ -59,6 +60,7 @@ fn execute_member(db: &str, sql: &str) -> Box<dyn TaskObject> {
     let cfg = __ExecuteConfig {
         database: db.into(),
         sql: sql.into(),
+        params_key: "sql_params".into(),
     };
     Execute::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
 }
@@ -284,6 +286,7 @@ async fn query_to_file_writes_parquet_and_csv_with_copy() {
         sql: "SELECT id, name FROM t WHERE id >= ? ORDER BY id".into(),
         format: "parquet".into(),
         path: parquet.display().to_string(),
+        params_key: "sql_params".into(),
     };
     let m = QueryToFile::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap());
     let ctx = context_of(&run_member(m, json!({ "sql_params": [2] })).await);
@@ -494,4 +497,21 @@ async fn new_rows_keeps_a_timestamp_cursor() {
         !poll(trigger.as_ref(), out.cursor).await.fire,
         "the stored time binds back exactly"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_reads_its_params_key() {
+    let db = fresh_db("params_key");
+    let cfg = __QueryConfig {
+        database: db,
+        sql: "SELECT ? + 1 AS n".into(),
+        max_rows: 1,
+        params_key: "my_params".into(),
+    };
+    let out = run_member(
+        Query::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap()),
+        json!({ "my_params": [41], "sql_params": [0] }),
+    )
+    .await;
+    assert_eq!(context_of(&out)["rows"], json!([{ "n": 42 }]));
 }

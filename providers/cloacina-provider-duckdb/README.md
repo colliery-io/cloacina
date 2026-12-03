@@ -11,9 +11,9 @@ in place of `connection`. The SQL is DuckDB SQL, with `?` for each parameter.
 
 | Member | Kind | Config | Params (context in) | Context out |
 |---|---|---|---|---|
-| `query` | task | `database`, `sql`, `max_rows` | `sql_params` (optional) | `rows`, `row_count` |
-| `execute` | task | `database`, `sql` | `sql_params` (optional) | `rows_affected` |
-| `query_to_file` | task | `database`, `sql`, `format`, `path` | `sql_params`, `output_path` (both optional) | `file_path`, `row_count` |
+| `query` | task | `database`, `sql`, `max_rows`, `params_key` | the parameters (optional) | `rows`, `row_count` |
+| `execute` | task | `database`, `sql`, `params_key` | the parameters (optional) | `rows_affected` |
+| `query_to_file` | task | `database`, `sql`, `format`, `path`, `params_key` | the parameters, `output_path` (both optional) | `file_path`, `row_count` |
 | `rows_present` | trigger | `database`, `sql`, `max_rows` | none | `rows`, `row_count` |
 | `new_rows` | trigger | `database`, `table`, `column`, `select`, `filter`, `start`, `max_rows` | none | `rows`, `row_count` |
 

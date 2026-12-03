@@ -182,6 +182,28 @@ number for `f32` and `f64`. Another literal is a compile error.
 A host from before this feature does not know defaults. On such a host, a
 consumer must give each field.
 
+## Read a context key that a config field names
+
+A `#[param]` field reads a fixed context key. To read a key that the consumer
+chooses, take the key in a config field, and read it with `self.input(key)`
+in a task member. `self.input` gives the value of the incoming task context,
+or `None`.
+
+```rust
+#[constructor(kind = task, name = "query", version = "0.1.0")]
+pub struct Query {
+    #[config(default = "sql_params")]
+    params_key: String,
+}
+impl Query {
+    fn execute(&self) -> Result<(), ConstructorError> {
+        let params = self.input(&self.params_key).cloned();
+        // ...
+        Ok(())
+    }
+}
+```
+
 ## Trigger members: the cursor
 
 A trigger member has one `poll` method. It returns `Ok(true)` to fire and

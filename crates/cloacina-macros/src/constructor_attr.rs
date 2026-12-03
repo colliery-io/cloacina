@@ -445,10 +445,16 @@ fn expand_task(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStrea
         __constructor_outputs:
             ::std::sync::Mutex<::serde_json::Map<::std::string::String, ::serde_json::Value>>
     };
+    // CLOACINA-T-1356: the incoming task context, so a body can read a key
+    // that its config names (`self.input(..)`).
+    let input_field = quote! {
+        __constructor_input: ::serde_json::Map<::std::string::String, ::serde_json::Value>
+    };
     let clean_struct = quote! {
         #struct_vis struct #struct_ident {
             #(#clean_field_defs,)*
             #outputs_field,
+            #input_field,
         }
     };
 
@@ -476,6 +482,14 @@ fn expand_task(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStrea
                     .unwrap_or_else(::std::sync::PoisonError::into_inner)
                     .get(key)
                     .cloned()
+            }
+
+            /// Read a key of the incoming task context (CLOACINA-T-1356), for
+            /// a key that is not a declared `#[param]`, such as one a config
+            /// field names.
+            #[allow(dead_code)]
+            fn input(&self, key: &str) -> ::std::option::Option<&::serde_json::Value> {
+                self.__constructor_input.get(key)
             }
         }
     };
@@ -648,11 +662,14 @@ fn expand_task(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStrea
                     #(#config_binds,)*
                     #(#param_binds,)*
                     __constructor_outputs: ::std::sync::Mutex::new(::serde_json::Map::new()),
+                    // Last: the param binds above read `__ctx` first.
+                    __constructor_input: ::std::mem::take(&mut __ctx),
                 };
 
                 // Run the ONLY thing the author wrote (`fn` or `async fn`).
                 match #task_body.await {
                     ::std::result::Result::Ok(()) => {
+                        let mut __ctx = __op.__constructor_input;
                         for (__k, __v) in __op
                             .__constructor_outputs
                             .into_inner()

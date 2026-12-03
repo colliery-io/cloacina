@@ -132,6 +132,18 @@ pub async fn run_execute(
     Ok(c.affected_rows())
 }
 
+/// The SQL parameters at `key` of the task context: a JSON array, or nothing
+/// (no parameters). CLOACINA-T-1356.
+fn params_at(key: &str, value: Option<&Value>) -> Result<Vec<Value>, ConstructorError> {
+    match value {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(a)) => Ok(a.clone()),
+        Some(other) => Err(ConstructorError::msg(format!(
+            "context key `{key}` must be a JSON array of the SQL parameters, got {other}"
+        ))),
+    }
+}
+
 /// Runs a query and puts its rows in the context.
 ///
 /// Context out: `rows` (an array of objects, keyed by column name) and
@@ -154,14 +166,15 @@ pub struct Query {
     /// The most rows the task takes; one more fails the task. Default 1000.
     #[config(default = 1000)]
     max_rows: u64,
-    /// The values of the parameters, in order.
-    #[param(optional)]
-    sql_params: Option<Vec<Value>>,
+    /// The context key of the SQL parameters (a JSON array). Default
+    /// `sql_params`.
+    #[config(default = "sql_params")]
+    params_key: String,
 }
 
 impl Query {
     async fn execute(&self) -> Result<(), ConstructorError> {
-        let params = self.sql_params.clone().unwrap_or_default();
+        let params = params_at(&self.params_key, self.input(&self.params_key))?;
         let rows = run_query(&self.connection, &self.sql, &params, self.max_rows).await?;
         self.set("row_count", rows.len() as u64);
         self.set(
@@ -190,14 +203,15 @@ pub struct Execute {
     /// The SQL. Each `?` takes the next value of `sql_params`.
     #[config]
     sql: String,
-    /// The values of the parameters, in order.
-    #[param(optional)]
-    sql_params: Option<Vec<Value>>,
+    /// The context key of the SQL parameters (a JSON array). Default
+    /// `sql_params`.
+    #[config(default = "sql_params")]
+    params_key: String,
 }
 
 impl Execute {
     async fn execute(&self) -> Result<(), ConstructorError> {
-        let params = self.sql_params.clone().unwrap_or_default();
+        let params = params_at(&self.params_key, self.input(&self.params_key))?;
         let n = run_execute(&self.connection, &self.sql, &params).await?;
         self.set("rows_affected", n);
         Ok(())
@@ -230,9 +244,10 @@ pub struct QueryToFile {
     /// The file to write. Its directory must exist. An existing file is replaced.
     #[config]
     path: String,
-    /// The values of the parameters, in order.
-    #[param(optional)]
-    sql_params: Option<Vec<Value>>,
+    /// The context key of the SQL parameters (a JSON array). Default
+    /// `sql_params`.
+    #[config(default = "sql_params")]
+    params_key: String,
     /// A path for this run, in place of `path`.
     #[param(optional)]
     output_path: Option<String>,
@@ -240,7 +255,7 @@ pub struct QueryToFile {
 
 impl QueryToFile {
     async fn execute(&self) -> Result<(), ConstructorError> {
-        let params = self.sql_params.clone().unwrap_or_default();
+        let params = params_at(&self.params_key, self.input(&self.params_key))?;
         let path = self
             .output_path
             .clone()

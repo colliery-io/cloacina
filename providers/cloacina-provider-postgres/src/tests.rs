@@ -86,6 +86,7 @@ fn query_member(sql: &str, max_rows: u64) -> Box<dyn TaskObject> {
         connection: CONN.into(),
         sql: sql.into(),
         max_rows,
+        params_key: "sql_params".into(),
     };
     Query::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
 }
@@ -94,6 +95,7 @@ fn execute_member(sql: &str) -> Box<dyn TaskObject> {
     let cfg = __ExecuteConfig {
         connection: CONN.into(),
         sql: sql.into(),
+        params_key: "sql_params".into(),
     };
     Execute::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
 }
@@ -175,6 +177,7 @@ db_test!(a_missing_variable_fails_the_task_by_name, {
         connection: "t1328_unset".into(),
         sql: "SELECT 1".into(),
         max_rows: 1,
+        params_key: "sql_params".into(),
     };
     let m = Query::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap());
     let out = run_member(m, json!({})).await;
@@ -352,6 +355,7 @@ fn to_file_member(sql: &str, format: &str, path: &str) -> Box<dyn TaskObject> {
         sql: sql.into(),
         format: format.into(),
         path: path.into(),
+        params_key: "sql_params".into(),
     };
     QueryToFile::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
 }
@@ -734,5 +738,57 @@ db_test!(a_failed_poll_keeps_no_new_cursor, {
     assert_eq!(
         out.cursor, None,
         "a failed poll returns no cursor; the host keeps the old one"
+    );
+});
+
+// ----- params_key (CLOACINA-T-1356) -----
+
+db_test!(two_members_read_their_own_params_keys, {
+    let t = fresh_table("params_key", "id int8 primary key, name text").await;
+    let insert = __ExecuteConfig {
+        connection: CONN.into(),
+        sql: format!("INSERT INTO {t} VALUES ($1, $2)"),
+        params_key: "insert_params".into(),
+    };
+    let read = __QueryConfig {
+        connection: CONN.into(),
+        sql: format!("SELECT name FROM {t} WHERE id = $1"),
+        max_rows: 1,
+        params_key: "read_params".into(),
+    };
+    // One context holds both keys; no task between the members.
+    let ctx = json!({ "insert_params": [7, "robin"], "read_params": [7] });
+    let out = run_member(
+        Execute::__constructor_make(&fidius_core::wire::serialize(&insert).unwrap()),
+        ctx,
+    )
+    .await;
+    let ctx = context_of(&out);
+    assert_eq!(ctx["rows_affected"], 1);
+    let out = run_member(
+        Query::__constructor_make(&fidius_core::wire::serialize(&read).unwrap()),
+        ctx,
+    )
+    .await;
+    assert_eq!(context_of(&out)["rows"], json!([{ "name": "robin" }]));
+});
+
+db_test!(a_params_value_that_is_not_an_array_names_the_key, {
+    setup();
+    let cfg = __QueryConfig {
+        connection: CONN.into(),
+        sql: "SELECT $1::int4 AS n".into(),
+        max_rows: 1,
+        params_key: "my_params".into(),
+    };
+    let out = run_member(
+        Query::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap()),
+        json!({ "my_params": { "n": 1 } }),
+    )
+    .await;
+    let err = out.error.unwrap();
+    assert!(
+        err.contains("`my_params`") && err.contains("JSON array"),
+        "{err}"
     );
 });

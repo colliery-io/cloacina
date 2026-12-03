@@ -685,6 +685,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A task member reads any key of its incoming context with
+  `self.input(key)`** (CLOACINA-T-1356). The database providers use it: each
+  task member takes `params_key` (default `sql_params`), the context key of
+  its SQL parameters, so two members in one workflow need no task between
+  them. The members no longer declare a `sql_params` param.
+
 - **A constructor config field can have a default** (CLOACINA-T-1355).
   `#[config(default = <literal>)]` puts the default in the member's manifest;
   a consumer that leaves the field out of `config = { ... }` gets it. A field

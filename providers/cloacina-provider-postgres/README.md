@@ -7,18 +7,20 @@ on the agents of the tenant, and its grants are advisory.
 
 | Member | Kind | Config | Params (context in) | Context out |
 |---|---|---|---|---|
-| `query` | task | `connection`, `sql`, `max_rows` | `sql_params` (optional) | `rows`, `row_count` |
-| `execute` | task | `connection`, `sql` | `sql_params` (optional) | `rows_affected` |
-| `query_to_file` | task | `connection`, `sql`, `format`, `path` | `sql_params`, `output_path` (both optional) | `file_path`, `row_count` |
+| `query` | task | `connection`, `sql`, `max_rows`, `params_key` | the parameters (optional) | `rows`, `row_count` |
+| `execute` | task | `connection`, `sql`, `params_key` | the parameters (optional) | `rows_affected` |
+| `query_to_file` | task | `connection`, `sql`, `format`, `path`, `params_key` | the parameters, `output_path` (both optional) | `file_path`, `row_count` |
 | `rows_present` | trigger | `connection`, `sql`, `max_rows` | none | `rows`, `row_count` |
 | `new_rows` | trigger | `connection`, `table`, `column`, `select`, `filter`, `start`, `max_rows` | none | `rows`, `row_count` |
 
 - `connection`: the name of the connection. It selects the environment
   variables, see below. Letters, digits and `_` only.
-- `sql`: the SQL. `$1`, `$2`, ... take the values of `sql_params`, in order.
+- `sql`: the SQL. `$1`, `$2`, ... take the values of the parameters, in order.
 - `max_rows`: the most rows that `query` takes. A result with more rows fails
   the task. Add a `LIMIT`, or write a large result to a file.
-- `sql_params`: a JSON array in the context. JSON `null` is SQL `NULL`.
+- `params_key`: the context key of the parameters, a JSON array. Default
+  `sql_params`. JSON `null` is SQL `NULL`. Give two members in one workflow
+  their own keys.
 - `rows`: an array of objects, one for each row, keyed by column name.
 - `format`: `parquet` or `csv`.
 - `path`: the file that `query_to_file` writes. Its directory must exist. An
@@ -83,7 +85,7 @@ connection when all of them are in use.
 
 ## Types
 
-The statement is prepared first. Each value of `sql_params` is converted to
+The statement is prepared first. Each value of the parameters is converted to
 the type that the server expects for its position.
 
 | Postgres | JSON |
