@@ -151,8 +151,8 @@ pub struct Query {
     /// The SQL. Each `?` takes the next value of `sql_params`.
     #[config]
     sql: String,
-    /// The most rows the task takes; one more fails the task.
-    #[config]
+    /// The most rows the task takes; one more fails the task. Default 1000.
+    #[config(default = 1000)]
     max_rows: u64,
     /// The values of the parameters, in order.
     #[param(optional)]
@@ -279,8 +279,8 @@ pub struct RowsPresent {
     /// The SQL, with no parameters.
     #[config]
     sql: String,
-    /// The most rows one poll takes; one more fails the poll.
-    #[config]
+    /// The most rows one poll takes; one more fails the poll. Default 1000.
+    #[config(default = 1000)]
     max_rows: u64,
 }
 
@@ -328,17 +328,17 @@ pub struct NewRows {
     /// The column that only goes up: an id or a time the row was written.
     #[config]
     column: String,
-    /// The select list of the rows in the fire context, for example `*`.
-    #[config]
+    /// The select list of the rows in the fire context. Default `*`.
+    #[config(default = "*")]
     select: String,
-    /// A SQL condition that the rows must also meet, or empty.
-    #[config]
+    /// A SQL condition that the rows must also meet. Default: none.
+    #[config(default = "")]
     filter: String,
-    /// The value to start above, or empty to start above the largest value now.
-    #[config]
+    /// The value to start above. Default: the largest value at the first poll.
+    #[config(default = "")]
     start: String,
-    /// The most rows one fire takes.
-    #[config]
+    /// The most rows one fire takes. Default 1000.
+    #[config(default = 1000)]
     max_rows: u64,
 }
 

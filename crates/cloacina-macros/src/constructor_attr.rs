@@ -311,6 +311,8 @@ struct ParamField {
 struct ConfigField {
     ident: Ident,
     ty: Type,
+    /// The default from `#[config(default = ...)]`, as JSON text.
+    default: Option<String>,
 }
 
 /// Entry point for the `#[constructor]` attribute macro.
@@ -397,7 +399,8 @@ fn expand_task(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStrea
         clean_field_defs.push(quote! { #(#kept_attrs)* #fvis #ident: #ty });
 
         if is_config {
-            config_fields.push(ConfigField { ident, ty });
+            let default = config_default(field, &ty)?;
+            config_fields.push(ConfigField { ident, ty, default });
         } else if let Some(attr) = param_attr {
             let required = parse_param_required(attr)?;
             let inner_ty = if required {
@@ -777,7 +780,8 @@ fn expand_trigger(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenSt
             .collect();
         let fvis = &field.vis;
         clean_field_defs.push(quote! { #(#kept_attrs)* #fvis #ident: #ty });
-        config_fields.push(ConfigField { ident, ty });
+        let default = config_default(field, &ty)?;
+        config_fields.push(ConfigField { ident, ty, default });
     }
 
     let contract = &args.contract;
@@ -1085,7 +1089,8 @@ fn expand_event_kind(args: ConstructorArgs, item: DeriveInput) -> SynResult<Toke
             .collect();
         let fvis = &field.vis;
         clean_field_defs.push(quote! { #(#kept_attrs)* #fvis #ident: #ty });
-        config_fields.push(ConfigField { ident, ty });
+        let default = config_default(field, &ty)?;
+        config_fields.push(ConfigField { ident, ty, default });
     }
 
     let contract = &args.contract;
@@ -1342,7 +1347,8 @@ fn expand_stream_accumulator(args: ConstructorArgs, item: DeriveInput) -> SynRes
             .collect();
         let fvis = &field.vis;
         clean_field_defs.push(quote! { #(#kept_attrs)* #fvis #ident: #ty });
-        config_fields.push(ConfigField { ident, ty });
+        let default = config_default(field, &ty)?;
+        config_fields.push(ConfigField { ident, ty, default });
     }
 
     let contract = &args.contract;
@@ -1539,9 +1545,67 @@ fn config_fields_tokens(contract: &Path, config_fields: &[ConfigField]) -> Token
     let exprs = config_fields.iter().map(|c| {
         let name = c.ident.to_string();
         let ty = config_type_name(&c.ty);
-        quote! { #contract::ConfigField { name: #name.to_string(), ty: #ty.to_string() } }
+        let default = match &c.default {
+            Some(d) => quote! { ::std::option::Option::Some(#d.to_string()) },
+            None => quote! { ::std::option::Option::None },
+        };
+        quote! { #contract::ConfigField { name: #name.to_string(), ty: #ty.to_string(), default: #default } }
     });
     quote! { ::std::vec![ #(#exprs),* ] }
+}
+
+/// The default of a `#[config]` field, from `#[config(default = <literal>)]`,
+/// as JSON text (CLOACINA-T-1355). Bare `#[config]` has none. The literal must
+/// fit the field's type: a string for `String`, `true`/`false` for `bool`, an
+/// integer for an integer type, a number for `f32`/`f64`.
+fn config_default(field: &syn::Field, ty: &Type) -> SynResult<Option<String>> {
+    let Some(attr) = field.attrs.iter().find(|a| a.path().is_ident("config")) else {
+        return Ok(None);
+    };
+    if matches!(attr.meta, syn::Meta::Path(_)) {
+        return Ok(None);
+    }
+    let mut lit: Option<syn::Lit> = None;
+    attr.parse_nested_meta(|meta| {
+        if meta.path.is_ident("default") {
+            lit = Some(meta.value()?.parse()?);
+            Ok(())
+        } else {
+            Err(meta.error("expected `default = <literal>`"))
+        }
+    })?;
+    let Some(lit) = lit else {
+        return Ok(None);
+    };
+    let ty_name = config_type_name(ty);
+    let int_ty = matches!(
+        ty_name.as_str(),
+        "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize"
+    );
+    let json = match (&lit, ty_name.as_str()) {
+        (syn::Lit::Str(s), "String" | "str") => {
+            serde_json::to_string(&s.value()).expect("a string encodes")
+        }
+        (syn::Lit::Bool(b), "bool") => b.value.to_string(),
+        (syn::Lit::Int(i), _) if int_ty => {
+            if ty_name.starts_with('u') && i.base10_digits().starts_with('-') {
+                return Err(syn::Error::new_spanned(
+                    &lit,
+                    "a negative default for an unsigned field",
+                ));
+            }
+            i.base10_digits().to_string()
+        }
+        (syn::Lit::Int(i), "f32" | "f64") => i.base10_digits().to_string(),
+        (syn::Lit::Float(f), "f32" | "f64") => f.base10_digits().to_string(),
+        _ => {
+            return Err(syn::Error::new_spanned(
+                &lit,
+                format!("this default does not fit the field's type `{ty_name}`"),
+            ));
+        }
+    };
+    Ok(Some(json))
 }
 
 /// `Some("x".to_string())` or `None` token for an optional manifest string.
@@ -1549,5 +1613,67 @@ fn opt_string(v: &Option<String>) -> TokenStream2 {
     match v {
         Some(s) => quote! { ::std::option::Option::Some(#s.to_string()) },
         None => quote! { ::std::option::Option::None },
+    }
+}
+
+#[cfg(test)]
+mod config_default_tests {
+    //! CLOACINA-T-1355: `#[config(default = ...)]`.
+    use super::*;
+
+    fn default_of(field: syn::Field) -> SynResult<Option<String>> {
+        let ty = field.ty.clone();
+        config_default(&field, &ty)
+    }
+
+    fn field(tokens: proc_macro2::TokenStream) -> syn::Field {
+        let item: syn::ItemStruct = syn::parse2(quote! { struct S { #tokens } }).unwrap();
+        item.fields.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn bare_config_has_no_default() {
+        assert_eq!(
+            default_of(field(quote! { #[config] a: String })).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn defaults_that_fit_become_json() {
+        assert_eq!(
+            default_of(field(quote! { #[config(default = "x")] a: String })).unwrap(),
+            Some("\"x\"".into())
+        );
+        assert_eq!(
+            default_of(field(quote! { #[config(default = 7)] a: u64 })).unwrap(),
+            Some("7".into())
+        );
+        assert_eq!(
+            default_of(field(quote! { #[config(default = false)] a: bool })).unwrap(),
+            Some("false".into())
+        );
+    }
+
+    #[test]
+    fn a_default_that_does_not_fit_is_an_error() {
+        for f in [
+            field(quote! { #[config(default = 1)] a: String }),
+            field(quote! { #[config(default = "1")] a: u64 }),
+            field(quote! { #[config(default = 1.5)] a: i64 }),
+            field(quote! { #[config(default = -1)] a: u32 }),
+            field(quote! { #[config(default = true)] a: f64 }),
+        ] {
+            let err = default_of(f).unwrap_err().to_string();
+            assert!(err.contains("default"), "{err}");
+        }
+    }
+
+    #[test]
+    fn another_key_is_an_error() {
+        let err = default_of(field(quote! { #[config(value = 1)] a: u64 }))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("default = <literal>"), "{err}");
     }
 }

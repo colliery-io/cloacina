@@ -20,8 +20,14 @@ Provider](../../how-to/constructors/consume-a-provider/).
 | `rows_present` | trigger | `connection`, `sql`, `max_rows` | none | `rows`, `row_count` |
 | `new_rows` | trigger | `connection`, `table`, `column`, `select`, `filter`, `start`, `max_rows` | none | `rows`, `row_count` |
 
-Give each config field. Give an empty string for a text field that you do
-not use.
+A consumer can leave out a config field that has a default:
+
+| Field | Default |
+|---|---|
+| `max_rows` | `1000` |
+| `select` | `*` |
+| `filter` | none |
+| `start` | none: start above the largest value at the first poll |
 
 ### Config and params
 

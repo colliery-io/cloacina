@@ -685,6 +685,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A constructor config field can have a default** (CLOACINA-T-1355).
+  `#[config(default = <literal>)]` puts the default in the member's manifest;
+  a consumer that leaves the field out of `config = { ... }` gets it. A field
+  with no default stays required. `ConfigField` has a new optional `default`
+  (JSON text); a manifest without it loads as before. The database providers
+  give defaults to `max_rows` (1000), `select` (`*`), `filter` and `start`.
+
 - **A new crate, `cloacina-tabular`, writes rows to a Parquet or a CSV file**
   (CLOACINA-T-1329). The database providers use it for `query_to_file`. It
   writes one batch of rows at a time, writes to a temporary file and renames

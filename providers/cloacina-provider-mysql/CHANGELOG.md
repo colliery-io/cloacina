@@ -7,6 +7,9 @@ cloacina core (ADR A-0010); config-schema changes are breaking changes.
 
 ### Added
 
+- Defaults for config fields: `max_rows` 1000; for `new_rows`, `select`
+  `*`, and `filter` and `start` empty. Needs a core with config defaults
+  (CLOACINA-T-1355).
 - The members of `cloacina-provider-postgres` for MySQL: `query`, `execute`,
   `query_to_file`, and the triggers `rows_present` and `new_rows`, with the
   same config (CLOACINA-T-1332).

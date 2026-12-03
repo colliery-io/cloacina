@@ -221,6 +221,7 @@ pub mod on_new_orders {
 )]
 pub struct FlagRaised;
 
+// `filter`, `start` and `max_rows` take their defaults (CLOACINA-T-1355).
 #[trigger(
     on = "on_new_orders",
     poll_interval = "200ms",
@@ -231,10 +232,7 @@ pub struct FlagRaised;
         connection = "certify",
         table = "certify_my_orders",
         column = "id",
-        select = "id, customer, total",
-        filter = "",
-        start = "",
-        max_rows = 100
+        select = "id, customer, total"
     },
 )]
 pub struct NewOrders;

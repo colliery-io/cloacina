@@ -157,6 +157,31 @@ credentials](../../service/deploy-an-execution-agent-fleet/#give-the-agents-of-a
 - A WASM member reads only the variables that the `env` grant of the consumer
   names. List the names, so that the consumer can grant them.
 
+## Config fields with a default
+
+A `#[config]` field can have a default. A consumer that leaves the field out
+of `config = { ... }` gets the default. A consumer must give each field that
+has no default.
+
+```rust
+#[constructor(kind = trigger, name = "new_rows", version = "0.1.0")]
+pub struct NewRows {
+    #[config]
+    table: String,                 // Required.
+    #[config(default = "")]
+    filter: String,                // Can be left out.
+    #[config(default = 1000)]
+    max_rows: u64,
+}
+```
+
+The default is a literal of the type of the field. Give a string for
+`String`, `true` or `false` for `bool`, an integer for an integer type, and a
+number for `f32` and `f64`. Another literal is a compile error.
+
+A host from before this feature does not know defaults. On such a host, a
+consumer must give each field.
+
 ## Trigger members: the cursor
 
 A trigger member has one `poll` method. It returns `Ok(true)` to fire and
