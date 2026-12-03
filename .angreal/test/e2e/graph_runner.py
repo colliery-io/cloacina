@@ -19,6 +19,8 @@ accumulators `orderbook` and `pricing`).
 
 5. A Python package (`demo-py-graph`): its reactor and graph run in a worker
    of their own on the agent, and an injected event fires the Python graph.
+   A Python polling accumulator (`tenant-code-polling-py`) polls in its
+   reactor's worker, and its value fires the graph.
 
 The owner and the epoch of the reactor are read with `psql`: the API does
 not show them.
@@ -44,6 +46,7 @@ EVENT_KIND = f"agent_reactor_event:{REACTOR}"
 ORDERBOOK = {"best_bid": 100.0, "best_ask": 100.1}
 PRICING = {"mid_price": 100.05}
 PY_REACTOR = "demo_py_graph_rx"
+POLL_REACTOR = "tenant_code_polling_rx"
 
 
 def _sql(query: str) -> list[list[str]]:
@@ -136,7 +139,7 @@ def graph_runner():
         print("  ok: with no agent the reactor is unassigned and an event waits")
 
         # 1. An agent: the reactor is placed and its worker runs.
-        log_a = stack.start_agent(max_concurrency=2)
+        log_a = stack.start_agent(max_concurrency=4)
         row = _wait("the reactor to be given to the agent", lambda: (_assignment() or {}).get("agent") and _assignment())
         assert row["epoch"] == 1, row
         agent_a = row["agent"]
@@ -202,8 +205,20 @@ def graph_runner():
         assert py["bound_graphs"] == ["demo_py_graph"], py
         print(f"  ok: the Python reactor runs on the agent and fired {py['fires']} time(s)")
 
+        # A Python polling accumulator: it polls in the worker of its reactor.
+        print("  publishing tenant-code-polling-py")
+        stack.compile_fixture("tenant-code-polling-py", timeout_s=900.0)
+        polled = _wait(
+            "the polled value to fire the graph",
+            lambda: (_reactor(stack, POLL_REACTOR) or {}).get("fires", 0) >= 1 and _reactor(stack, POLL_REACTOR),
+            timeout_s=180.0,
+        )
+        assert "TENANT_CODE_ACCUMULATOR_MARK" in log_a.read_text(), "the poll function ran in the agent's worker"
+        assert "TENANT_CODE_ACCUMULATOR_MARK" not in stack.log_text("server.log")
+        print(f"  ok: the Python polling accumulator polled on the agent and fired the graph {polled['fires']} time(s)")
+
         # 3. Failover: a second agent, the first is killed.
-        log_b = stack.start_agent(max_concurrency=2)
+        log_b = stack.start_agent(max_concurrency=4)
         stack.agent_procs[0].kill()
         stack.agent_procs[0].wait(timeout=10)
         killed_at = time.time()
