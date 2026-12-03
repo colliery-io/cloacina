@@ -880,25 +880,6 @@
         },
         {
           "default": null,
-          "env": "CLOACINA_FLEET_GRAPH_FIRINGS",
-          "global": false,
-          "help": "Where an agent runs a computation-graph firing: `inline` (in the agent process) or `worker` (in a worker process, with the limits of a task). Overrides `[server].fleet_graph_firings`",
-          "hidden": false,
-          "id": "fleet_graph_firings",
-          "long": "fleet-graph-firings",
-          "multiple": false,
-          "positional": false,
-          "possible_values": [],
-          "required": false,
-          "short": null,
-          "takes_value": true,
-          "value_delimiter": null,
-          "value_names": [
-            "FLEET_GRAPH_FIRINGS"
-          ]
-        },
-        {
-          "default": null,
           "env": "CLOACINA_FLEET_POLL_TIMEOUT_S",
           "global": false,
           "help": "Time limit (seconds) of one poll of a poll trigger on an agent. Overrides `[server].fleet_poll_timeout_s`",

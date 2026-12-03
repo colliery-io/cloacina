@@ -480,28 +480,6 @@
           ]
         },
         {
-          "default": "inline",
-          "env": "CLOACINA_FLEET_GRAPH_FIRINGS",
-          "global": false,
-          "help": "Where an execution agent runs a computation-graph firing: `inline` (in the agent process: no worker start per firing, and no memory limit, kill or cancel) or `worker` (a worker process with the limits, time limit and cancel of a task). Default `inline`",
-          "hidden": false,
-          "id": "fleet_graph_firings",
-          "long": "fleet-graph-firings",
-          "multiple": false,
-          "positional": false,
-          "possible_values": [
-            "inline",
-            "worker"
-          ],
-          "required": false,
-          "short": null,
-          "takes_value": true,
-          "value_delimiter": null,
-          "value_names": [
-            "FLEET_GRAPH_FIRINGS"
-          ]
-        },
-        {
           "default": "300",
           "env": "CLOACINA_FLEET_ARTIFACT_FETCH_WAIT_S",
           "global": false,
