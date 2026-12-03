@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ... build the package again with this Cloacina release`. This applies to
   each packaged Rust workflow and each native provider.
 
+- **`TaskExecutionDAL::release_runner_claim` takes the runner id**
+  (CLOACINA-T-1349): `release_runner_claim(task_id, runner_id)` releases the
+  claim only while `runner_id` holds it, and returns `Result<bool, _>`:
+  `true` when it released the claim.
+
 - **The workflow plugin interface goes from version 8 to 9**
   (CLOACINA-T-1310, CLOACINA-T-1306, CLOACINA-T-1308). Version 8 was not
   released: 0.12 has version 7. `execute_task` of `CloacinaPlugin` is an
@@ -680,6 +685,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A new crate, `cloacina-tabular`, writes rows to a Parquet or a CSV file**
+  (CLOACINA-T-1329). The database providers use it for `query_to_file`. It
+  writes one batch of rows at a time, writes to a temporary file and renames
+  it at the end, so a failed write leaves no file at the path. It has no
+  cloacina dependency and is released with core.
+
+- **The first database provider, `cloacina-provider-postgres`, and the docs
+  page "Database Providers"** (COLLIERY-I-0696). The provider has the task
+  members `query`, `execute` and `query_to_file`, and the trigger members
+  `rows_present` and `new_rows`. It reads its connection settings from
+  `POSTGRES_<CONNECTION>_*` variables of the agent. It is published in the
+  provider wave. A CI job runs its tests and its certify harness against a
+  Postgres service.
+
+- **`cloacina-provider-mysql`** (CLOACINA-T-1332): the same members for
+  MySQL, with `MYSQL_<CONNECTION>_*` variables. `angreal services up` starts a
+  MySQL container (`cloacina-mysql`, port 13306, volume
+  `cloacina_mysql_data`) for its tests.
+
+- **`cloacina-provider-duckdb`** (CLOACINA-T-1333): the same members for
+  DuckDB, with `database` (a file path or `:memory:`) in place of
+  `connection`. DuckDB is built from source into the provider, with no
+  extensions.
 - **The PagerDuty provider, `cloacina-provider-pagerduty`**
   (CLOACINA-T-1337, COLLIERY-I-0698). Its task members `trigger_incident`
   and `resolve_incident` send events to the PagerDuty Events API v2 and put
@@ -717,6 +745,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `http_server`: a local HTTP test server with scripted answers. Pinned:
   `wasip3 = "=0.9.0"` (WASI 0.3.0, as fidius-guest 0.6.0 and wasmtime 51).
   The host trusts only public certificate authorities for HTTPS.
+
 
 - **The agents of a tenant get the `cloacina-tenant-env` Secret as
   environment variables** (CLOACINA-T-1290). The Kubernetes actuator adds an
@@ -974,6 +1003,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A fleet task in flight when the database went away ends once it is
+  back** (CLOACINA-T-1349). The outage stopped every claim heartbeat, so a
+  replica took over the wait of a dispatch whose replica was alive and still
+  waited. The replica that got the agent's report then cleared the other
+  replica's claim, and the task was left `Running` with no claim, where no
+  sweep found it; or a replica replaced its own wait and failed a task that
+  had succeeded. Now a claim is released only by the runner that holds it
+  (`release_runner_claim` takes the runner id and returns whether it
+  released); a replica does not take over a dispatch it still waits for, it
+  renews the claim heartbeat; and after a failed takeover pass, no dispatch
+  is taken over for 60 seconds once the database is back. A dispatch whose
+  replica stopped during the outage is taken over 60 seconds later.
 - **A run asked for right after a publish starts on any server replica**
   (CLOACINA-T-1312). Each replica loads a new version at its own reconcile
   pass, so a request that reached a replica before its pass got 400

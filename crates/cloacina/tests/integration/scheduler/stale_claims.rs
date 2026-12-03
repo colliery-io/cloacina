@@ -59,12 +59,14 @@ async fn create_claimed_task_with_status(
         .await
         .expect("Failed to create workflow execution");
 
+    // Only a Ready task is claimed (CLOACINA-T-1350): claim it Ready, then
+    // move it to the asked state under the claim.
     let task = dal
         .task_execution()
         .create(NewTaskExecution {
             workflow_execution_id: wf_exec.id,
             task_name: task_name.to_string(),
-            status: status.to_string(),
+            status: "Ready".to_string(),
             attempt: 1,
             max_attempts: 3,
             trigger_rules: r#"{"type":"Always"}"#.to_string(),
@@ -73,58 +75,45 @@ async fn create_claimed_task_with_status(
         .await
         .expect("Failed to create task");
 
-    let runner_id = uuid::Uuid::new_v4();
-    dal.task_execution()
-        .claim_for_runner(task.id, UniversalUuid(runner_id))
+    let runner = UniversalUuid(uuid::Uuid::new_v4());
+    let claimed = dal
+        .task_execution()
+        .claim_for_runner(task.id, runner)
         .await
         .expect("Failed to claim task");
+    assert_eq!(
+        claimed,
+        cloacina::dal::unified::task_execution::RunnerClaimResult::Claimed
+    );
+    match status {
+        "Ready" => {}
+        "Running" => dal
+            .task_execution()
+            .mark_started(task.id)
+            .await
+            .expect("Failed to start task"),
+        "Completed" => assert!(
+            dal.task_execution()
+                .mark_completed(task.id, Some(runner))
+                .await
+                .expect("Failed to complete task")
+        ),
+        other => panic!("no fixture for status {other}"),
+    }
 
     (wf_exec.id, task.id)
 }
 
 /// Helper: create a workflow execution + task in "Running" state with a runner claim.
 ///
-/// Creates the task as "Running" with claimed_by and heartbeat_at set,
-/// simulating a task that was claimed by a runner that has since crashed.
+/// The task is Running with claimed_by and heartbeat_at set, simulating a
+/// task that was claimed by a runner that has since crashed.
 async fn create_claimed_task(
     dal: &DAL,
     wf_name: &str,
     task_name: &str,
 ) -> (UniversalUuid, UniversalUuid) {
-    let wf_exec = dal
-        .workflow_execution()
-        .create(NewWorkflowExecution {
-            workflow_name: wf_name.to_string(),
-            workflow_version: "1.0".to_string(),
-            status: "Running".to_string(),
-            context_id: None,
-        })
-        .await
-        .expect("Failed to create workflow execution");
-
-    // Create task directly as "Running" (skipping the outbox/claim flow)
-    let task = dal
-        .task_execution()
-        .create(NewTaskExecution {
-            workflow_execution_id: wf_exec.id,
-            task_name: task_name.to_string(),
-            status: "Running".to_string(),
-            attempt: 1,
-            max_attempts: 3,
-            trigger_rules: r#"{"type":"Always"}"#.to_string(),
-            task_configuration: "{}".to_string(),
-        })
-        .await
-        .expect("Failed to create task");
-
-    // Set the runner claim (claimed_by + heartbeat_at)
-    let runner_id = uuid::Uuid::new_v4();
-    dal.task_execution()
-        .claim_for_runner(task.id, UniversalUuid(runner_id))
-        .await
-        .expect("Failed to claim task");
-
-    (wf_exec.id, task.id)
+    create_claimed_task_with_status(dal, wf_name, task_name, "Running").await
 }
 
 #[tokio::test]

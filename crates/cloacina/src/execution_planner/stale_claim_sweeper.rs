@@ -167,18 +167,30 @@ impl StaleClaimSweeper {
         for claim in &stale_claims {
             let age = chrono::Utc::now() - claim.heartbeat_at;
 
-            // Release the claim
-            if let Err(e) = self
+            // Release the claim. Only the stale runner's claim is released
+            // (CLOACINA-T-1349): if another runner took it since the read
+            // (a fleet takeover), the row is that runner's now.
+            match self
                 .dal
                 .task_execution()
-                .release_runner_claim(claim.task_id)
+                .release_runner_claim(claim.task_id, claim.claimed_by)
                 .await
             {
-                warn!(
-                    "Failed to release stale claim on task {}: {}",
-                    claim.task_id, e
-                );
-                continue;
+                Ok(true) => {}
+                Ok(false) => {
+                    debug!(
+                        "Stale claim on task {} moved to another runner since the read — skipping",
+                        claim.task_id
+                    );
+                    continue;
+                }
+                Err(e) => {
+                    warn!(
+                        "Failed to release stale claim on task {}: {}",
+                        claim.task_id, e
+                    );
+                    continue;
+                }
             }
 
             // Recovery cap (CLOACI-T-0914): a task that has already burned

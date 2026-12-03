@@ -24,6 +24,26 @@ services:
       timeout: 5s
       retries: 5
 
+  # CLOACINA-T-1332: the test database of cloacina-provider-mysql.
+  mysql:
+    image: mysql:8.4
+    container_name: cloacina-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: cloacina
+      MYSQL_DATABASE: cloacina
+      MYSQL_USER: cloacina
+      MYSQL_PASSWORD: cloacina
+    ports:
+      - "13306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -ucloacina -pcloacina --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
   kafka:
     image: apache/kafka:3.9.0
     container_name: cloacina-kafka
@@ -74,3 +94,5 @@ volumes:
     name: cloacina_postgres_data
   kafka_data:
     name: cloacina_kafka_data
+  mysql_data:
+    name: cloacina_mysql_data
