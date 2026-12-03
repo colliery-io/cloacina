@@ -680,6 +680,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The Slack provider, `cloacina-provider-slack`** (CLOACINA-T-1336,
+  COLLIERY-I-0698). Its task member `post_message` posts a message through
+  the Slack Web API and puts `channel` and `ts` in the context. It reads the
+  token from `SLACK_<CONNECTION>_TOKEN`. It is built for `wasm32-wasip3` and
+  published in the provider wave. The docs page "HTTP Providers" describes
+  it, and the CI job of the HTTP providers runs its tests.
+
 - **The first HTTP provider, `cloacina-provider-http`, and the docs page
   "HTTP Providers"** (CLOACINA-T-1335, COLLIERY-I-0698). The provider has the
   task member `request` and the trigger member `url_matches`, built for

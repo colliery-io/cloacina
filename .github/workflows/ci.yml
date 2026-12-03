@@ -136,10 +136,12 @@ jobs:
             # against.
             http-providers:
               - 'providers/cloacina-provider-http/**'
+              - 'providers/cloacina-provider-slack/**'
               - 'crates/cloacina-constructor-contract/**'
               - 'crates/cloacina-macros/**'
               - 'crates/cloacina-testing/**'
               - 'crates/cloacina/tests/constructor_provider_http.rs'
+              - 'crates/cloacina/tests/constructor_provider_slack.rs'
             # CLOACINA-T-1131: the compiler, the packaging code and the
             # plugin interface; the compiler's tests run when one changes.
             compiler:
@@ -198,10 +200,12 @@ jobs:
               - 'rust-toolchain.toml'
             crate-cloacina-python:
               - 'crates/cloacina-python/**'
-              # CLOACINA-T-1335: the Python consumer test of the HTTP provider.
+              # CLOACINA-T-1335, CLOACINA-T-1336: the Python consumer tests
+              # of the HTTP providers.
               - 'crates/cloacina-testing/**'
               - 'crates/cloacina-constructor-contract/**'
               - 'providers/cloacina-provider-http/**'
+              - 'providers/cloacina-provider-slack/**'
               - 'crates/cloacina/**'
               - 'crates/cloacina-build/**'
               - 'crates/cloacina-workflow/**'
@@ -575,7 +579,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        provider: [cloacina-provider-http]
+        include:
+          - provider: cloacina-provider-http
+            loader-test: constructor_provider_http
+          - provider: cloacina-provider-slack
+            loader-test: constructor_provider_slack
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -611,7 +619,7 @@ jobs:
           cargo test
 
       - name: Loader test
-        run: cargo test -p cloacina --features constructors-wasm --test constructor_provider_http
+        run: cargo test -p cloacina --features constructors-wasm --test ${{ matrix.loader-test }}
 
       - name: Certify harness
         working-directory: providers/${{ matrix.provider }}/certify

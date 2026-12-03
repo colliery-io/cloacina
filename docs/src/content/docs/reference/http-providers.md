@@ -203,3 +203,108 @@ cloaca.constructor(
 ```
 
 The agents of the tenant need `HTTP_OPS_WEBHOOK_PATH` and `HTTP_OPS_TOKEN`.
+
+## `cloacina-provider-slack`
+
+Use it to post a message to a Slack channel. The member calls the Slack Web
+API method `chat.postMessage` with a bot token.
+
+| Member | Kind | Config | Params (context in) | Context out |
+|---|---|---|---|---|
+| `post_message` | task | `connection`, `api_url`, `channel`, `text`, `timeout_ms` | `message_text`, `message_blocks` | `channel`, `ts` |
+
+### Config and params
+
+| Name | Type | Meaning |
+|---|---|---|
+| `connection` | string | The name of the connection. It selects the token variable. Letters, digits, `_`, `-` and `.`. |
+| `api_url` | string | The base URL of the Slack Web API. Empty: `https://slack.com/api`. A test sets the URL of a local test server. |
+| `channel` | string | The channel ID, for example `C0123456789`, or the channel name. The bot must be a member of the channel. |
+| `text` | string | The message text. Empty is permitted when the param `message_blocks` gives blocks. |
+| `timeout_ms` | integer | The time limit in milliseconds. `0`: the default of the host. |
+| `message_text` | string, optional | The text for one run, in place of `text`. |
+| `message_blocks` | JSON array or string, optional | The Block Kit blocks of the message: a JSON array of block objects, or a string that holds the array. With blocks, Slack shows the text only in notifications. |
+
+A task before the member can set `message_text` and `message_blocks` in the
+context.
+
+### What `post_message` puts in the context
+
+| Key | Value |
+|---|---|
+| `channel` | The ID of the channel that Slack gives. |
+| `ts` | The timestamp of the message. It is the ID of the message in the channel. |
+
+### Errors
+
+- Slack sends status 200 with `"ok": false` for most errors. The member
+  reads the body and fails the task with the error code of Slack, for
+  example ``Slack error `channel_not_found` ``. When Slack names a missing
+  scope, the message names it too.
+- A 429 fails with the wait of its `Retry-After` header. Another status from
+  400 to 599 fails with the status and the first 256 bytes of the body.
+- The member does not retry. The retry policy of the task decides. A retry
+  does not wait for the `Retry-After` time.
+
+### Environment variables
+
+The bot token is the value of `SLACK_<CONNECTION>_TOKEN`. `<CONNECTION>` is
+in upper case, and a `-`, a `.` or a space becomes `_`. For example, the
+connection `alerts-eu` reads `SLACK_ALERTS_EU_TOKEN`. Name the variable in
+the `env` grant of the member. The token needs the scope `chat:write`.
+
+A missing variable, or a variable that the `env` grant does not name, fails
+the task before a request. The message names the variable. It never holds
+the token.
+
+### Grants
+
+| Grant | Needed for |
+|---|---|
+| `http = ["slack.com"]` | The Slack Web API. With a different `api_url`, the host of that URL. |
+| `env = ["SLACK_<CONNECTION>_TOKEN"]` | The bot token. |
+
+### Example
+
+```rust
+#[workflow(name = "alert_ops")]
+pub mod alert_ops {
+    use super::*;
+
+    constructor!(
+        id = "post_alert",
+        from = "cloacina-provider-slack@0.1.0",
+        constructor = "post_message",
+        config = {
+            connection = "ops",
+            api_url = "",
+            channel = "C0123456789",
+            text = "The nightly load failed",
+            timeout_ms = 10000
+        },
+        grants = { http = ["slack.com"], env = ["SLACK_OPS_TOKEN"] },
+    );
+}
+```
+
+In Python:
+
+```python
+import cloaca
+
+cloaca.constructor(
+    id="post_alert",
+    from_="cloacina-provider-slack@0.1.0",
+    constructor="post_message",
+    config={
+        "connection": "ops",
+        "api_url": "",
+        "channel": "C0123456789",
+        "text": "The nightly load failed",
+        "timeout_ms": 10000,
+    },
+    grants={"http": ["slack.com"], "env": ["SLACK_OPS_TOKEN"]},
+)
+```
+
+The agents of the tenant need `SLACK_OPS_TOKEN`.
