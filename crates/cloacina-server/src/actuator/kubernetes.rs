@@ -82,6 +82,14 @@ const AGENT_DEPLOYMENT_NAME: &str = "cloacina-agent";
 const AGENT_SECRET_NAME: &str = "cloacina-agent-key";
 /// Key within [`AGENT_SECRET_NAME`] holding the plaintext agent key.
 const AGENT_SECRET_KEY: &str = "api-key";
+/// Name of the per-tenant `Secret` whose keys every agent of the tenant gets
+/// as environment variables (CLOACINA-T-1290). Providers read their
+/// credentials from them (COLLIERY-I-0696, decisions 12 to 20). The
+/// deployment team creates and fills it in the tenant's namespace; the
+/// actuator only references it, as optional, so an agent with no such Secret
+/// starts as before. A pod reads Secrets of its own namespace only, so a
+/// tenant's agents never get another tenant's Secret.
+pub const TENANT_ENV_SECRET_NAME: &str = "cloacina-tenant-env";
 /// Pod-template annotation naming the id of the API key in the Secret
 /// (CLOACINA-T-1055). It tells the actuator which key the tenant's agents
 /// hold, and a new key changes the template, so the Deployment rolls.
@@ -1169,6 +1177,16 @@ fn agent_deployment_manifest(spec: &AgentDeployment) -> serde_json::Value {
                                 }
                             }
                         ],
+                        // CLOACINA-T-1290: the tenant's own variables, for
+                        // providers. A name in `env` above wins over the same
+                        // name here, so the Secret cannot replace the agent's
+                        // server, key or id.
+                        "envFrom": [{
+                            "secretRef": {
+                                "name": TENANT_ENV_SECRET_NAME,
+                                "optional": true,
+                            }
+                        }],
                         "resources": {
                             "requests": { "cpu": r.cpu_request, "memory": r.memory_request },
                             "limits": { "cpu": r.cpu_limit, "memory": r.memory_limit },
@@ -2393,6 +2411,61 @@ mod tests {
         assert!(ops.network_policies.lock().unwrap().is_empty());
     }
 
+    /// CLOACINA-T-1290: every agent of a tenant gets the keys of the
+    /// tenant's `cloacina-tenant-env` Secret as environment variables. The
+    /// reference is optional (no Secret: the agent starts as before), and it
+    /// names a Secret of the pod's own namespace, the tenant's.
+    #[test]
+    fn agent_deployment_takes_the_tenant_env_secret_as_optional_env() {
+        for pool in [DEFAULT_AGENT_POOL, "gpu"] {
+            let spec = AgentDeployment {
+                namespace: tenant_namespace("acme"),
+                name: pool_deployment_name(pool),
+                tenant_id: "acme".to_string(),
+                pool: pool.to_string(),
+                max_concurrency: None,
+                warm_worker_idle_seconds: None,
+                cpu_total: None,
+                memory_total: None,
+                service_account_name: None,
+                pod_labels: BTreeMap::new(),
+                pod_annotations: BTreeMap::new(),
+                automount_service_account_token: None,
+                image: "cloacina-agent:latest".to_string(),
+                server_url: "http://server:8080".to_string(),
+                secret_name: AGENT_SECRET_NAME.to_string(),
+                secret_key: AGENT_SECRET_KEY.to_string(),
+                key_id: None,
+                resources: AgentResources::default(),
+                log_format: Default::default(),
+                drain_seconds: None,
+            };
+            let m = agent_deployment_manifest(&spec);
+            assert_eq!(
+                m["metadata"]["namespace"],
+                serde_json::json!("cloacina-tenant-acme")
+            );
+            let container = &m["spec"]["template"]["spec"]["containers"][0];
+            assert_eq!(
+                container["envFrom"],
+                serde_json::json!([{
+                    "secretRef": { "name": "cloacina-tenant-env", "optional": true }
+                }]),
+                "pool {pool}"
+            );
+            // The agent's own variables stay in `env`, which wins over
+            // `envFrom` for the same name.
+            let names: Vec<&str> = container["env"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|e| e["name"].as_str())
+                .collect();
+            assert!(names.contains(&"CLOACINA_SERVER"), "{names:?}");
+            assert!(names.contains(&"CLOACINA_API_KEY"), "{names:?}");
+        }
+    }
+
     #[test]
     fn agent_deployment_manifest_is_pod_security_restricted() {
         let spec = AgentDeployment {
@@ -2687,6 +2760,12 @@ mod tests {
                 "name": "CLOACINA_AGENT_ID",
                 "valueFrom": { "fieldRef": { "fieldPath": "metadata.name" } }
             }));
+        // CLOACINA-T-1290: the tenant's optional `cloacina-tenant-env`
+        // Secret. One roll of every agent pod on the upgrade, together with
+        // the new agent image (CHANGELOG upgrade note).
+        expected["spec"]["template"]["spec"]["containers"][0]["envFrom"] = serde_json::json!([{
+            "secretRef": { "name": "cloacina-tenant-env", "optional": true }
+        }]);
         assert_eq!(m, expected);
     }
 
