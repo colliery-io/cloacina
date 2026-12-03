@@ -622,6 +622,14 @@ jobs:
         if: matrix.provider == 'cloacina-provider-postgres'
         run: cargo test -p cloacina --features constructors-wasm --test constructor_provider_postgres_native
 
+      # The certify harness is also the consumer fixture: it packages the
+      # provider and runs each member on an embedded runner.
+      - name: Certify harness
+        working-directory: providers/${{ matrix.provider }}/certify
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: cargo run
+
   # Tutorial / feature demo matrix — verifies the `angreal demos …` surface
   examples-docs:
     name: Examples & Docs

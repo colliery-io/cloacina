@@ -686,6 +686,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it at the end, so a failed write leaves no file at the path. It has no
   cloacina dependency and is released with core.
 
+- **The first database provider, `cloacina-provider-postgres`, and the docs
+  page "Database Providers"** (COLLIERY-I-0696). The provider has the task
+  members `query`, `execute` and `query_to_file`, and the trigger members
+  `rows_present` and `new_rows`. It reads its connection settings from
+  `POSTGRES_<CONNECTION>_*` variables of the agent. It is published in the
+  provider wave. A CI job runs its tests and its certify harness against a
+  Postgres service.
+
 - **The agents of a tenant get the `cloacina-tenant-env` Secret as
   environment variables** (CLOACINA-T-1290). The Kubernetes actuator adds an
   optional `envFrom` reference to the Secret `cloacina-tenant-env` in the

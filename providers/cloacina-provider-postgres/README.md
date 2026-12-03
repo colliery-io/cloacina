@@ -10,6 +10,8 @@ on the agents of the tenant, and its grants are advisory.
 | `query` | task | `connection`, `sql`, `max_rows` | `sql_params` (optional) | `rows`, `row_count` |
 | `execute` | task | `connection`, `sql` | `sql_params` (optional) | `rows_affected` |
 | `query_to_file` | task | `connection`, `sql`, `format`, `path` | `sql_params`, `output_path` (both optional) | `file_path`, `row_count` |
+| `rows_present` | trigger | `connection`, `sql`, `max_rows` | none | `rows`, `row_count` |
+| `new_rows` | trigger | `connection`, `table`, `column`, `select`, `filter`, `start`, `max_rows` | none | `rows`, `row_count` |
 
 - `connection`: the name of the connection. It selects the environment
   variables, see below. Letters, digits and `_` only.
@@ -28,6 +30,9 @@ context gets only the path and the count. It writes to a temporary file in the
 same directory and renames it at the end, so a failed query leaves no file at
 the path. Put the file where the next task can read it, for example on a
 volume of the agent or a mounted bucket.
+
+The trigger members and their cursor are described on the docs page
+[Database Providers](https://colliery-io.github.io/cloacina/reference/providers/).
 
 ```rust
 constructor!(
@@ -113,4 +118,12 @@ The tests need a Postgres: `angreal services up` starts one on port 15432.
 
 ```bash
 cargo test
+```
+
+`certify/` is the certify harness and the consumer fixture: it packages the
+provider, and runs workflows that use each member on an embedded runner,
+with a runner restart between two `new_rows` fires.
+
+```bash
+cd certify && cargo run
 ```
