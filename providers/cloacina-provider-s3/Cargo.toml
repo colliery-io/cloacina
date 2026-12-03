@@ -1,0 +1,67 @@
+# `cloacina-provider-s3`: a native provider of S3 object members, presigned
+# URLs and the `new_objects` trigger (COLLIERY-I-0697, CLOACINA-T-1339).
+#
+# Standalone crate (empty [workspace], under providers/*, excluded from the
+# cloacina workspace). Core is a path dependency until the release that carries
+# the async provider contract (COLLIERY-I-0696, decision 32); the wave
+# (COLLIERY-I-0699) changes it to a crates.io version.
+[workspace]
+
+[package]
+exclude = ["certify"]
+name = "cloacina-provider-s3"
+version = "0.1.0"
+description = "S3 provider for cloacina: object members, presigned URLs and the new_objects trigger (native)."
+license = "Apache-2.0"
+repository = "https://github.com/colliery-io/cloacina"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+# Used by macro output, which cargo-machete cannot see.
+[package.metadata.cargo-machete]
+ignored = ["cloacina-constructor-contract", "fidius-core", "fidius-macro", "serde"]
+
+# The bundler builds a host cdylib: the AWS SDK for Rust needs tokio and
+# hyper, which a wasm32 component does not have (COLLIERY-I-0697, A1).
+[package.metadata.cloacina]
+runtime = "native"
+
+[lib]
+# cdylib: the library the loader opens; rlib: so `emit_manifest` links
+# `__provider_manifest()`.
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "emit_manifest"
+path = "src/bin/emit_manifest.rs"
+
+[features]
+default = ["native"]
+native = []
+
+[dependencies]
+cloacina-macros = { path = "../../crates/cloacina-macros" }
+cloacina-constructor-contract = { path = "../../crates/cloacina-constructor-contract" }
+fidius-core = { version = "=0.6.0", features = ["async"] }
+fidius-macro = "=0.6.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The AWS SDK for Rust, with only the features this crate needs
+# (COLLIERY-I-0697, A8): the tokio runtime and the default HTTPS client. No
+# SSO, no credential process, no SigV4a (multi-region access points).
+# Credentials come from the default chain (A2): the crate reads no credential
+# variable itself.
+aws-config = { version = "1", default-features = false, features = ["rt-tokio", "default-https-client", "behavior-version-latest"] }
+aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "default-https-client", "http-1x"] }
+aws-smithy-types = "1"
+tokio = { version = "1", features = ["rt", "fs", "io-util", "sync"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tempfile = "3"
+
+[profile.release]
+opt-level = "s"
+strip = true

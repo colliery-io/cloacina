@@ -1,0 +1,27 @@
+# Changelog — cloacina-provider-athena
+
+All notable changes to this provider. Providers version independently of
+cloacina core (ADR A-0010); config-schema changes are breaking changes.
+
+## [0.1.0] - UNRELEASED
+
+### Added
+
+- The first version (CLOACINA-T-1340, COLLIERY-I-0697). A native provider on
+  the AWS SDK for Rust, with the Athena features it needs only.
+  `aws-sdk-athena` is pinned to 1.133.0: the AWS Emulator that the tests use
+  refuses the request format of 1.134.0.
+- Task member `run_query`: starts a query and waits for it. The result stays
+  on S3; the context gets `result_location`, `result_bucket`, `result_key`
+  (also as `object_key`, for `get_object` of `cloacina-provider-s3`),
+  `query_execution_id`, `state` and `data_scanned_bytes`. A failed or
+  cancelled query fails the task with Athena's reason. After `timeout_secs`
+  the member stops the query and fails the task.
+- Trigger member `query_returns_rows`: runs its query on each poll and fires
+  when the first page of the result has a row. No cursor.
+- Config of each member: `region`, `endpoint`, `workgroup`, `database`,
+  `output_location`, `query`, `timeout_secs`.
+- Credentials come only from the SDK's default chain. The provider reads no
+  credential variable.
+- Core (`cloacina-macros`, `cloacina-constructor-contract`) is a path
+  dependency until the release with the async provider contract.

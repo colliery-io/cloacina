@@ -1,0 +1,24 @@
+# The Python consumer package of `cloacina-provider-glue` (CLOACINA-T-1341).
+# It uses each Data Catalog member with `cloaca.constructor` and the
+# `schema_changed` trigger with `@cloaca.trigger(from_=...)`. The test
+# `crates/cloacina-python/tests/provider_glue_consumption.rs` imports it
+# with the package loader and runs the members against the AWS Emulator.
+#
+# TEMPLATE: `__WORKSPACE__` is the path of the cloacina repository. Write it
+# in before you pack the package.
+[package]
+name = "glue-consumer-py"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "glue_consumer"
+language = "python"
+description = "Uses the Data Catalog members and the schema_changed trigger of cloacina-provider-glue"
+author = "CLOACINA-T-1341"
+entry_module = "glue_consumer.tasks"
+
+[metadata.providers]
+cloacina-provider-glue = { path = "__WORKSPACE__/providers/cloacina-provider-glue" }

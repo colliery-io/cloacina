@@ -1,0 +1,124 @@
+/*
+ *  Copyright 2026 Colliery Software
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+//! CLOACINA-T-1336 — the Python consumer package of `cloacina-provider-slack`
+//! (`providers/cloacina-provider-slack/certify/python`).
+//!
+//! The package loader imports the package. Its Python task sets the message,
+//! and its `cloaca.constructor` node (`post_message`) loads from the
+//! provider, packaged for `wasm32-wasip3`. The test runs both against the
+//! local test server of `cloacina-testing`, in place of the Slack Web API.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use cloacina::packaging::constructor_provider::{
+    ProviderPackageOptions, package_constructor_provider,
+};
+use cloacina::registry::loader::{set_provider_search_path, unpack_provider_archive};
+use cloacina_python::loader::import_and_register_python_workflow_named;
+use cloacina_testing::http_server::{Reply, TestServer};
+use serde_json::{Value, json};
+
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial(python_import)]
+async fn the_python_package_posts_a_message() {
+    let server = TestServer::start();
+    // Python copies the environment into `os.environ` when it starts, so set
+    // the variables first.
+    // SAFETY: no other thread of this test reads them; the test runs alone
+    // (serial).
+    unsafe {
+        std::env::set_var("SLACK_CONSUMER_ADDR", server.addr().to_string());
+        std::env::set_var("SLACK_CONSUMER_TOKEN", "xoxb-consumer");
+    }
+    pyo3::Python::initialize();
+    let provider = workspace_root().join("providers/cloacina-provider-slack");
+
+    // Package and stage the provider.
+    let work = tempfile::TempDir::new().unwrap();
+    let archive = work.path().join("provider.cloacina");
+    let mut opts = ProviderPackageOptions::new(provider.clone());
+    opts.output = Some(archive.clone());
+    opts.release = false;
+    package_constructor_provider(&opts).expect("package the provider");
+    let providers = work.path().join("providers");
+    unpack_provider_archive(&archive, &providers, &[]).expect("unpack the provider");
+    set_provider_search_path(&providers);
+
+    server.on(
+        "POST",
+        "/api/chat.postMessage",
+        Reply::json(
+            200,
+            &json!({"ok": true, "channel": "C0CONSUMER1", "ts": "1700000000.000300"}),
+        ),
+    );
+
+    let runtime = Arc::new(cloacina::Runtime::empty());
+    let package = provider.join("certify/python");
+    let namespaces = import_and_register_python_workflow_named(
+        &package.join("workflow"),
+        &package.join("vendor"),
+        "slack_consumer.tasks",
+        "slack-consumer-py",
+        "slack_consumer",
+        "public",
+        runtime.clone(),
+    )
+    .expect("import the Python package");
+
+    let find = |id: &str| {
+        let ns = namespaces
+            .iter()
+            .find(|n| n.task_id == id)
+            .unwrap_or_else(|| panic!("{id} not registered; have {namespaces:?}"));
+        runtime.get_task(ns).expect("the task")
+    };
+    let mut ctx = cloacina::Context::new();
+    ctx.insert("failed_jobs", json!(3)).unwrap();
+    let ctx = find("build_message")
+        .execute(ctx)
+        .await
+        .expect("the Python task runs");
+    let ctx = find("post_alert")
+        .execute(ctx)
+        .await
+        .expect("post_message runs");
+    assert_eq!(ctx.get("channel"), Some(&json!("C0CONSUMER1")));
+    assert_eq!(ctx.get("ts"), Some(&json!("1700000000.000300")));
+
+    let seen = server.requests();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].path, "/api/chat.postMessage");
+    assert_eq!(
+        seen[0].header("authorization"),
+        Some("Bearer xoxb-consumer")
+    );
+    let body: Value = serde_json::from_str(&seen[0].body_text()).unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "channel": "C0CONSUMER1",
+            "text": "3 jobs failed",
+            "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": "*3* jobs failed"}}]
+        })
+    );
+}

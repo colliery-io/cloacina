@@ -1,0 +1,41 @@
+# AWS Emulator for the AWS provider tests (CLOACINA-T-1338).
+#
+# Start and stop it with `angreal aws-emulator up|down`, not with
+# `docker compose` directly: the task sets the variables below, and it checks
+# first that no other project uses this port, container, network or volume.
+# The port is set in one place: AWS_EMULATOR_PORT in
+# .angreal/task_aws_emulator.py.
+#
+# The project is separate from `cloacina-dev` (`angreal services`), so
+# `angreal services down|clean|reset` do not touch it, and this file does not
+# touch them. The emulator keeps its state in memory: there is no named
+# volume. The bind mount is a folder under target/ that receives the
+# emulator's CA certificate (ca.pem) for the tests.
+name: cloacina-aws-emulator
+services:
+  aws-emulator:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: cloacina-aws-emulator:local
+    container_name: cloacina-aws-emulator
+    user: "${CLOACINA_AWS_EMULATOR_USER:?run angreal aws-emulator up}"
+    # Fixed test credentials: authentication is off. The port is published
+    # on 127.0.0.1 only, so no other computer reaches the emulator.
+    command:
+      - "-p"
+      - "${CLOACINA_AWS_EMULATOR_PORT:?run angreal aws-emulator up}"
+      - "--auth"
+      - "off"
+      - "--telemetry"
+      - "off"
+    ports:
+      - "127.0.0.1:${CLOACINA_AWS_EMULATOR_PORT:?}:${CLOACINA_AWS_EMULATOR_PORT:?}"
+    volumes:
+      - "${CLOACINA_AWS_EMULATOR_HOME:?run angreal aws-emulator up}:/home/emulator/.aws/emulator"
+    mem_limit: 2g
+    memswap_limit: 2g
+
+networks:
+  default:
+    name: cloacina-aws-emulator

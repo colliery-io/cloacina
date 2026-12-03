@@ -156,6 +156,58 @@ credentials](../../service/deploy-an-execution-agent-fleet/#give-the-agents-of-a
   team can rotate it alone.
 - A WASM member reads only the variables that the `env` grant of the consumer
   names. List the names, so that the consumer can grant them.
+- `cloacina_constructor_contract::credentials` reads a variable by the
+  pattern `<PROVIDER>_<CONNECTION>_<KEY>`, in upper case.
+  `credentials::read("slack", "alerts", "token")` reads `SLACK_ALERTS_TOKEN`.
+  If the agent has no such variable, or the `env` grant does not name it,
+  the call fails, and the message names the variable. The message never holds the value.
+
+## Config fields with a default
+
+A `#[config]` field can have a default. A consumer that leaves the field out
+of `config = { ... }` gets the default. A consumer must give each field that
+has no default.
+
+```rust
+#[constructor(kind = trigger, name = "new_rows", version = "0.1.0")]
+pub struct NewRows {
+    #[config]
+    table: String,                 // Required.
+    #[config(default = "")]
+    filter: String,                // Can be left out.
+    #[config(default = 1000)]
+    max_rows: u64,
+}
+```
+
+The default is a literal of the type of the field. Give a string for
+`String`, `true` or `false` for `bool`, an integer for an integer type, and a
+number for `f32` and `f64`. Another literal is a compile error.
+
+A host from before this feature does not know defaults. On such a host, a
+consumer must give each field.
+
+## Read a context key that a config field names
+
+A `#[param]` field reads a fixed context key. To read a key that the consumer
+chooses, take the key in a config field, and read it with `self.input(key)`
+in a task member. `self.input` gives the value of the incoming task context,
+or `None`.
+
+```rust
+#[constructor(kind = task, name = "query", version = "0.1.0")]
+pub struct Query {
+    #[config(default = "sql_params")]
+    params_key: String,
+}
+impl Query {
+    fn execute(&self) -> Result<(), ConstructorError> {
+        let params = self.input(&self.params_key).cloned();
+        // ...
+        Ok(())
+    }
+}
+```
 
 ## Trigger members: the cursor
 
@@ -243,8 +295,7 @@ impl Nap {
 
 - With no `wasm-target`, the target is `wasm32-wasip2`. Any value other than
   `wasm32-wasip2` or `wasm32-wasip3` stops the build with an error.
-- `fidius_guest::http::p3` is an async HTTP client for a member that waits on
-  wasi:http.
+- For HTTP, use the shared HTTP base (see the next section).
 - The grants apply to the WASI 0.3 interfaces as to WASI 0.2. For example,
   with `fs = ["ro:/data"]`, a member cannot open a file outside `/data`.
 - A member of a `wasm32-wasip3` provider that a time limit stops loses its
@@ -252,6 +303,72 @@ impl Nap {
 - WASI 0.3 support in wasmtime is not semver-stable. Cloacina pins the exact
   versions of fidius (0.6.0) and wasmtime (51.0.0), and a later release can
   change the WASI 0.3 interfaces that a provider uses.
+
+## HTTP members: the shared HTTP base
+
+A provider that calls an HTTP API uses the shared HTTP base: the module
+`http` of `cloacina-constructor-contract`, with the feature `http`. The
+provider builds for `wasm32-wasip3` (see the previous section). The request
+goes through WASI 0.3 `wasi:http`, so the host checks each request against
+the `http` grant of the member.
+
+```toml
+[dependencies]
+cloacina-constructor-contract = { version = "0.12", features = ["http"] }
+```
+
+```rust
+use cloacina_constructor_contract::credentials;
+use cloacina_constructor_contract::http::{self, Body, Request};
+
+impl Notify {
+    async fn execute(&self) -> Result<(), ConstructorError> {
+        let token = credentials::read("example", &self.connection, "token")?;
+        let request = Request::new("POST", &self.url)
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(self.message.clone())
+            .timeout(std::time::Duration::from_secs(30))
+            .large_body_dir(&self.output_dir);
+        let response = http::send(request).await?;
+        response.error_for_status()?;                  // A 4xx or 5xx fails the task.
+        match &response.body {
+            Body::Inline(bytes) => self.set("body", String::from_utf8_lossy(bytes).into_owned()),
+            Body::File { path, .. } => self.set("body_path", path.display().to_string()),
+        }
+        Ok(())
+    }
+}
+```
+
+The rules:
+
+- A response body of 1 MiB or less is `Body::Inline`. A larger body goes
+  to a file in `large_body_dir`, and the response holds its path. The member
+  needs a read-write grant on the directory: `fs = ["rw:<dir>"]`. With no
+  directory, a larger body fails the call. Nothing deletes the file.
+- `error_for_status` fails for a status from 400 to 599. A 429 fails with the
+  `Retry-After` wait. Another status fails with the status and the first
+  256 bytes of the body.
+- The provider does not retry. The retry policy of the task decides.
+- A refused connection, a timeout, a TLS error and a host that the `http`
+  grant does not name each fail with a clear message.
+- An error message names the method and the host, not the path or the query,
+  because a URL can hold a secret.
+- The base does not follow a redirect: a 3xx status is a response.
+- The host trusts only public certificate authorities. A host with a private
+  or self-signed certificate fails with a TLS error.
+- Each member of the provider needs an `http` grant, also a member that sends
+  no request. The component imports `wasi:http`, and the host links it only
+  with the grant.
+
+To test a provider without a real service, use the local test server of
+`cloacina-testing`: `cloacina_testing::http_server::TestServer`. It runs in the
+test process, on `127.0.0.1`, over plain HTTP. It gives scripted status codes,
+headers, JSON bodies, large bodies, delays and 429s, and it records each
+request. `TestServer::start()` uses a free port. `TestServer::start_on(port)`
+uses a set port, for a harness whose URLs and grants are literals in
+`constructor!` or `#[trigger]`.
 
 ## Native providers: the trusted tier
 

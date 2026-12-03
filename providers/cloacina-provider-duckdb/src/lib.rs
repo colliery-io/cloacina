@@ -270,6 +270,127 @@ pub async fn run_execute(
     .await
 }
 
+/// The file column type of a DuckDB column, for CSV through
+/// `cloacina-tabular` (CLOACINA-T-1358). Nested and other types are written as
+/// their JSON text.
+fn file_type(ty: &DataType) -> Result<cloacina_tabular::ColumnType, String> {
+    use cloacina_tabular::ColumnType as C;
+    Ok(match ty {
+        DataType::Boolean => C::Bool,
+        DataType::Int8
+        | DataType::Int16
+        | DataType::Int32
+        | DataType::Int64
+        | DataType::UInt8
+        | DataType::UInt16
+        | DataType::UInt32 => C::Int64,
+        DataType::UInt64 => C::UInt64,
+        DataType::Float16 | DataType::Float32 | DataType::Float64 => C::Float64,
+        DataType::Binary | DataType::LargeBinary | DataType::FixedSizeBinary(_) => C::Bytes,
+        DataType::Date32 | DataType::Date64 => C::Date,
+        DataType::Time32(_) | DataType::Time64(_) => C::Time,
+        DataType::Timestamp(_, None) => C::Timestamp,
+        DataType::Timestamp(_, Some(_)) => C::TimestampTz,
+        DataType::Interval(_) | DataType::Duration(_) | DataType::Map(..) => {
+            return Err(format!(
+                "type {ty} is not supported; cast it in the SQL, for example `CAST(col AS VARCHAR)`"
+            ));
+        }
+        _ => C::Text,
+    })
+}
+
+/// One DuckDB value as a cell of `ty` (from [`file_type`]).
+fn file_cell(
+    v: DValue,
+    ty: cloacina_tabular::ColumnType,
+    dt: &DataType,
+) -> Result<cloacina_tabular::Cell, String> {
+    use cloacina_tabular::{Cell, ColumnType as C};
+    if matches!(v, DValue::Null) {
+        return Ok(Cell::Null);
+    }
+    Ok(match (ty, v) {
+        (C::Bytes, DValue::Blob(b)) => Cell::Bytes(b),
+        (C::Timestamp, DValue::Timestamp(unit, x)) => Cell::Timestamp(
+            DateTime::from_timestamp_micros(unit.to_micros(x))
+                .ok_or("a timestamp out of range")?
+                .naive_utc(),
+        ),
+        (C::TimestampTz, DValue::Timestamp(unit, x)) => Cell::TimestampTz(
+            DateTime::from_timestamp_micros(unit.to_micros(x)).ok_or("a timestamp out of range")?,
+        ),
+        (ty, v) => {
+            let json = to_json(v, Some(dt))?;
+            match ty {
+                C::Bool => Cell::Bool(json.as_bool().ok_or("not a boolean")?),
+                C::Int64 => Cell::Int64(json.as_i64().ok_or("not an integer")?),
+                C::UInt64 => Cell::UInt64(json.as_u64().ok_or("not an unsigned integer")?),
+                C::Float64 => Cell::Float64(json.as_f64().ok_or("not a number")?),
+                C::Date => Cell::Date(
+                    NaiveDate::parse_from_str(json.as_str().ok_or("not a date")?, "%Y-%m-%d")
+                        .map_err(|e| e.to_string())?,
+                ),
+                C::Time => Cell::Time(
+                    NaiveTime::parse_from_str(json.as_str().ok_or("not a time")?, "%H:%M:%S%.f")
+                        .map_err(|e| e.to_string())?,
+                ),
+                C::Text => match json {
+                    Value::String(s) => Cell::Text(s),
+                    other => Cell::Text(other.to_string()),
+                },
+                other => return Err(format!("unexpected value for {other:?}")),
+            }
+        }
+    })
+}
+
+/// Writes the rows of `sql` to a CSV file with `cloacina-tabular`, as the
+/// postgres and mysql providers do. Runs on the blocking thread of the call.
+fn write_csv(
+    c: &Connection,
+    db: &str,
+    sql: &str,
+    values: Vec<DValue>,
+    path: &Path,
+) -> Result<u64, ConstructorError> {
+    let mut stmt = c.prepare(sql).map_err(|e| db_error(db, e))?;
+    check_params(stmt.parameter_count(), values.len())?;
+    let mut rows = stmt
+        .query(params_from_iter(values))
+        .map_err(|e| db_error(db, e))?;
+    let (names, types) = {
+        let s = rows.as_ref().expect("a query has a statement");
+        let names = s.column_names();
+        let types: Vec<DataType> = (0..names.len()).map(|i| s.column_type(i)).collect();
+        (names, types)
+    };
+    let mut columns = Vec::with_capacity(names.len());
+    let mut file_types = Vec::with_capacity(names.len());
+    for (name, ty) in names.iter().zip(&types) {
+        let ft =
+            file_type(ty).map_err(|e| ConstructorError::msg(format!("column `{name}`: {e}")))?;
+        columns.push(cloacina_tabular::Column::new(name.clone(), ft));
+        file_types.push(ft);
+    }
+    let mut w = cloacina_tabular::FileWriter::create(path, cloacina_tabular::Format::Csv, columns)
+        .map_err(|e| ConstructorError::msg(e.to_string()))?;
+    while let Some(row) = rows.next().map_err(|e| db_error(db, e))? {
+        let mut cells = Vec::with_capacity(names.len());
+        for i in 0..names.len() {
+            let v: DValue = row.get(i).map_err(|e| db_error(db, e))?;
+            cells.push(
+                file_cell(v, file_types[i], &types[i])
+                    .map_err(|e| ConstructorError::msg(format!("column `{}`: {e}", names[i])))?,
+            );
+        }
+        w.write_row(cells)
+            .map_err(|e| ConstructorError::msg(e.to_string()))?;
+    }
+    // A failed read drops `w` above, which removes its temporary file.
+    w.finish().map_err(|e| ConstructorError::msg(e.to_string()))
+}
+
 /// A temporary name in the same directory as `path`.
 fn tmp_path(path: &Path) -> Result<PathBuf, ConstructorError> {
     static N: AtomicU64 = AtomicU64::new(0);
@@ -295,9 +416,9 @@ pub async fn run_query_to_file(
     format: &str,
     path: &Path,
 ) -> Result<Written, ConstructorError> {
-    let options = match format.to_ascii_lowercase().as_str() {
-        "parquet" => "FORMAT parquet",
-        "csv" => "FORMAT csv, HEADER true",
+    let csv = match format.to_ascii_lowercase().as_str() {
+        "parquet" => false,
+        "csv" => true,
         _ => {
             return Err(ConstructorError::msg(format!(
                 "format `{format}` is not `parquet` or `csv`"
@@ -313,9 +434,20 @@ pub async fn run_query_to_file(
             path.display()
         )));
     }
+    if csv {
+        let (sql, target) = (sql.to_string(), path.to_path_buf());
+        let values: Vec<DValue> = sql_params.iter().map(param).collect();
+        let db = database.to_string();
+        let rows = blocking(database, move |c| write_csv(c, &db, &sql, values, &target)).await?;
+        return Ok(Written {
+            path: path.to_path_buf(),
+            rows,
+        });
+    }
+    // Parquet: DuckDB's own writer.
     let tmp = tmp_path(path)?;
     let quoted = tmp.display().to_string().replace('\'', "''");
-    let copy = format!("COPY ({sql}) TO '{quoted}' ({options})");
+    let copy = format!("COPY ({sql}) TO '{quoted}' (FORMAT parquet)");
     let values: Vec<DValue> = sql_params.iter().map(param).collect();
     let db = database.to_string();
     let (tmp2, target) = (tmp.clone(), path.to_path_buf());
@@ -342,6 +474,18 @@ pub async fn run_query_to_file(
     })
 }
 
+/// The SQL parameters at `key` of the task context: a JSON array, or nothing
+/// (no parameters). CLOACINA-T-1356.
+fn params_at(key: &str, value: Option<&Value>) -> Result<Vec<Value>, ConstructorError> {
+    match value {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(a)) => Ok(a.clone()),
+        Some(other) => Err(ConstructorError::msg(format!(
+            "context key `{key}` must be a JSON array of the SQL parameters, got {other}"
+        ))),
+    }
+}
+
 /// Runs a query and puts its rows in the context.
 ///
 /// Context out: `rows` and `row_count`. More than `max_rows` rows fail the task.
@@ -360,17 +504,18 @@ pub struct Query {
     /// The SQL. Each `?` takes the next value of `sql_params`.
     #[config]
     sql: String,
-    /// The most rows the task takes; one more fails the task.
-    #[config]
+    /// The most rows the task takes; one more fails the task. Default 1000.
+    #[config(default = 1000)]
     max_rows: u64,
-    /// The values of the parameters, in order.
-    #[param(optional)]
-    sql_params: Option<Vec<Value>>,
+    /// The context key of the SQL parameters (a JSON array). Default
+    /// `sql_params`.
+    #[config(default = "sql_params")]
+    params_key: String,
 }
 
 impl Query {
     async fn execute(&self) -> Result<(), ConstructorError> {
-        let params = self.sql_params.clone().unwrap_or_default();
+        let params = params_at(&self.params_key, self.input(&self.params_key))?;
         let rows = run_query(&self.database, &self.sql, &params, self.max_rows).await?;
         self.set("row_count", rows.len() as u64);
         self.set(
@@ -399,14 +544,15 @@ pub struct Execute {
     /// The SQL. Each `?` takes the next value of `sql_params`.
     #[config]
     sql: String,
-    /// The values of the parameters, in order.
-    #[param(optional)]
-    sql_params: Option<Vec<Value>>,
+    /// The context key of the SQL parameters (a JSON array). Default
+    /// `sql_params`.
+    #[config(default = "sql_params")]
+    params_key: String,
 }
 
 impl Execute {
     async fn execute(&self) -> Result<(), ConstructorError> {
-        let params = self.sql_params.clone().unwrap_or_default();
+        let params = params_at(&self.params_key, self.input(&self.params_key))?;
         let n = run_execute(&self.database, &self.sql, &params).await?;
         self.set("rows_affected", n);
         Ok(())
@@ -436,9 +582,10 @@ pub struct QueryToFile {
     /// The file to write. Its directory must exist. An existing file is replaced.
     #[config]
     path: String,
-    /// The values of the parameters, in order.
-    #[param(optional)]
-    sql_params: Option<Vec<Value>>,
+    /// The context key of the SQL parameters (a JSON array). Default
+    /// `sql_params`.
+    #[config(default = "sql_params")]
+    params_key: String,
     /// A path for this run, in place of `path`.
     #[param(optional)]
     output_path: Option<String>,
@@ -446,7 +593,7 @@ pub struct QueryToFile {
 
 impl QueryToFile {
     async fn execute(&self) -> Result<(), ConstructorError> {
-        let params = self.sql_params.clone().unwrap_or_default();
+        let params = params_at(&self.params_key, self.input(&self.params_key))?;
         let path = self
             .output_path
             .clone()
@@ -482,8 +629,8 @@ pub struct RowsPresent {
     /// The SQL, with no parameters.
     #[config]
     sql: String,
-    /// The most rows one poll takes; one more fails the poll.
-    #[config]
+    /// The most rows one poll takes; one more fails the poll. Default 1000.
+    #[config(default = 1000)]
     max_rows: u64,
 }
 
@@ -523,89 +670,148 @@ pub struct NewRows {
     /// The column that only goes up: an id or a time the row was written.
     #[config]
     column: String,
-    /// The select list of the rows in the fire context, for example `*`.
-    #[config]
+    /// The select list of the rows in the fire context. Default `*`.
+    #[config(default = "*")]
     select: String,
-    /// A SQL condition that the rows must also meet, or empty.
-    #[config]
+    /// A SQL condition that the rows must also meet. Default: none.
+    #[config(default = "")]
     filter: String,
-    /// The value to start above, or empty to start above the largest value now.
-    #[config]
+    /// The value to start above. Default: the largest value at the first poll.
+    #[config(default = "")]
     start: String,
-    /// The most rows one fire takes.
-    #[config]
+    /// The most rows one fire takes. Default 1000.
+    #[config(default = 1000)]
     max_rows: u64,
+    /// A column that orders rows with one `column` value, for example the
+    /// primary key. Default: none, the cursor compares `column` only.
+    #[config(default = "")]
+    key: String,
 }
 
 /// The column alias that carries the cursor value of each row.
 const CURSOR_ALIAS: &str = "__cloacina_cursor";
+/// The column alias that carries the key value of each row.
+const KEY_ALIAS: &str = "__cloacina_key";
 
 impl NewRows {
-    fn filter_sql(&self, joiner: &str) -> String {
+    fn filter_sql(&self) -> Option<String> {
         if self.filter.trim().is_empty() {
-            String::new()
+            None
         } else {
-            format!(" {joiner} ({})", self.filter)
+            Some(format!("({})", self.filter))
         }
     }
 
     async fn poll(&self) -> Result<bool, ConstructorError> {
-        let last = match self.cursor() {
-            Some(c) => c.get("last").cloned().unwrap_or(Value::Null),
+        let key = self.key.trim();
+        let (last, last_key) = match self.cursor() {
+            Some(c) => (
+                c.get("last").cloned().unwrap_or(Value::Null),
+                c.get("key").cloned().unwrap_or(Value::Null),
+            ),
             None if self.start.trim().is_empty() => {
-                let sql = format!(
-                    "SELECT max({col}) AS {CURSOR_ALIAS} FROM {table}{filter}",
-                    col = self.column,
-                    table = self.table,
-                    filter = self.filter_sql("WHERE"),
-                );
-                let rows = run_query(&self.database, &sql, &[], 1).await?;
-                let max = rows
+                // First poll: remember the largest value now (and its key),
+                // and skip.
+                let filter = self
+                    .filter_sql()
+                    .map(|f| format!(" WHERE {f}"))
+                    .unwrap_or_default();
+                let sql = if key.is_empty() {
+                    format!(
+                        "SELECT max({col}) AS {CURSOR_ALIAS} FROM {table}{filter}",
+                        col = self.column,
+                        table = self.table,
+                    )
+                } else {
+                    format!(
+                        "SELECT {col} AS {CURSOR_ALIAS}, {key} AS {KEY_ALIAS} FROM {table}{filter} \
+                         ORDER BY {col} DESC, {key} DESC LIMIT 1",
+                        col = self.column,
+                        table = self.table,
+                    )
+                };
+                let row = run_query(&self.database, &sql, &[], 1)
+                    .await?
                     .into_iter()
-                    .next()
-                    .and_then(|mut r| r.remove(CURSOR_ALIAS))
-                    .unwrap_or(Value::Null);
-                self.set_cursor(serde_json::json!({ "last": max }));
+                    .next();
+                let mut cursor = serde_json::Map::new();
+                let (max, max_key) = match row {
+                    Some(mut r) => (
+                        r.remove(CURSOR_ALIAS).unwrap_or(Value::Null),
+                        r.remove(KEY_ALIAS),
+                    ),
+                    None => (Value::Null, None),
+                };
+                cursor.insert("last".into(), max);
+                if let Some(k) = max_key {
+                    cursor.insert("key".into(), k);
+                }
+                self.set_cursor(Value::Object(cursor));
                 return Ok(false);
             }
-            None => serde_json::from_str(&self.start)
-                .unwrap_or_else(|_| Value::String(self.start.clone())),
+            None => (
+                serde_json::from_str(&self.start)
+                    .unwrap_or_else(|_| Value::String(self.start.clone())),
+                Value::Null,
+            ),
         };
-        let (sql, params) = if last.is_null() {
-            (
-                format!(
-                    "SELECT {select}, {col} AS {CURSOR_ALIAS} FROM {table}{filter} \
-                     ORDER BY {CURSOR_ALIAS} LIMIT {limit}",
-                    select = self.select,
+
+        // The bound on the cursor: `column > last`, or with a key and a
+        // cursor that has one, `(column, key)` after `(last, last_key)`.
+        // `last` null: the table was empty, so every row is new.
+        let mut conditions = Vec::new();
+        let mut params = Vec::new();
+        if !last.is_null() {
+            if !key.is_empty() && !last_key.is_null() {
+                conditions.push(format!(
+                    "({col} > {p1} OR ({col} = {p2} AND {key} > {p3}))",
                     col = self.column,
-                    table = self.table,
-                    filter = self.filter_sql("WHERE"),
-                    limit = self.max_rows,
-                ),
-                vec![],
-            )
+                    p1 = "?",
+                    p2 = "?",
+                    p3 = "?",
+                ));
+                params.extend([last.clone(), last, last_key]);
+            } else {
+                conditions.push(format!("{} > {}", self.column, "?"));
+                params.push(last);
+            }
+        }
+        conditions.extend(self.filter_sql());
+        let where_sql = if conditions.is_empty() {
+            String::new()
         } else {
-            (
-                format!(
-                    "SELECT {select}, {col} AS {CURSOR_ALIAS} FROM {table} \
-                     WHERE {col} > ?{filter} ORDER BY {CURSOR_ALIAS} LIMIT {limit}",
-                    select = self.select,
-                    col = self.column,
-                    table = self.table,
-                    filter = self.filter_sql("AND"),
-                    limit = self.max_rows,
-                ),
-                vec![last],
-            )
+            format!(" WHERE {}", conditions.join(" AND "))
         };
+        let (key_select, key_order) = if key.is_empty() {
+            (String::new(), String::new())
+        } else {
+            (format!(", {key} AS {KEY_ALIAS}"), format!(", {KEY_ALIAS}"))
+        };
+        let sql = format!(
+            "SELECT {select}, {col} AS {CURSOR_ALIAS}{key_select} FROM {table}{where_sql} \
+             ORDER BY {CURSOR_ALIAS}{key_order} LIMIT {limit}",
+            select = self.select,
+            col = self.column,
+            table = self.table,
+            limit = self.max_rows,
+        );
         let mut rows = run_query(&self.database, &sql, &params, self.max_rows).await?;
-        let Some(newest) = rows.last().and_then(|r| r.get(CURSOR_ALIAS)).cloned() else {
+        let Some(newest) = rows.last().cloned() else {
             return Ok(false);
         };
+        let mut cursor = serde_json::Map::new();
+        cursor.insert(
+            "last".into(),
+            newest.get(CURSOR_ALIAS).cloned().unwrap_or(Value::Null),
+        );
+        if let Some(k) = newest.get(KEY_ALIAS) {
+            cursor.insert("key".into(), k.clone());
+        }
         for r in &mut rows {
             r.remove(CURSOR_ALIAS);
+            r.remove(KEY_ALIAS);
         }
-        self.set_cursor(serde_json::json!({ "last": newest }));
+        self.set_cursor(Value::Object(cursor));
         self.set("row_count", rows.len() as u64);
         self.set(
             "rows",

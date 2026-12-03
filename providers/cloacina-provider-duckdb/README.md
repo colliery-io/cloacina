@@ -11,17 +11,18 @@ in place of `connection`. The SQL is DuckDB SQL, with `?` for each parameter.
 
 | Member | Kind | Config | Params (context in) | Context out |
 |---|---|---|---|---|
-| `query` | task | `database`, `sql`, `max_rows` | `sql_params` (optional) | `rows`, `row_count` |
-| `execute` | task | `database`, `sql` | `sql_params` (optional) | `rows_affected` |
-| `query_to_file` | task | `database`, `sql`, `format`, `path` | `sql_params`, `output_path` (both optional) | `file_path`, `row_count` |
+| `query` | task | `database`, `sql`, `max_rows`, `params_key` | the parameters (optional) | `rows`, `row_count` |
+| `execute` | task | `database`, `sql`, `params_key` | the parameters (optional) | `rows_affected` |
+| `query_to_file` | task | `database`, `sql`, `format`, `path`, `params_key` | the parameters, `output_path` (both optional) | `file_path`, `row_count` |
 | `rows_present` | trigger | `database`, `sql`, `max_rows` | none | `rows`, `row_count` |
-| `new_rows` | trigger | `database`, `table`, `column`, `select`, `filter`, `start`, `max_rows` | none | `rows`, `row_count` |
+| `new_rows` | trigger | `database`, `table`, `column`, `select`, `filter`, `start`, `max_rows`, `key` | none | `rows`, `row_count` |
 
 - `database`: the path of the database file, or `:memory:`. DuckDB makes the
   file when it does not exist. All members of one process that name
   `:memory:` share one in-memory database.
-- `query_to_file` writes with DuckDB's `COPY ... TO`: Parquet with DuckDB's
-  types, or CSV with a header row and DuckDB's text forms.
+- `query_to_file` writes Parquet with DuckDB's `COPY ... TO` (DuckDB's
+  types), and CSV with `cloacina-tabular`, in the text forms of the postgres
+  and mysql providers.
 
 The docs page [Database
 Providers](https://colliery-io.github.io/cloacina/reference/providers/)

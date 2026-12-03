@@ -9,11 +9,11 @@ with `?` for each parameter.
 
 | Member | Kind | Config | Params (context in) | Context out |
 |---|---|---|---|---|
-| `query` | task | `connection`, `sql`, `max_rows` | `sql_params` (optional) | `rows`, `row_count` |
-| `execute` | task | `connection`, `sql` | `sql_params` (optional) | `rows_affected` |
-| `query_to_file` | task | `connection`, `sql`, `format`, `path` | `sql_params`, `output_path` (both optional) | `file_path`, `row_count` |
+| `query` | task | `connection`, `sql`, `max_rows`, `params_key` | the parameters (optional) | `rows`, `row_count` |
+| `execute` | task | `connection`, `sql`, `params_key` | the parameters (optional) | `rows_affected` |
+| `query_to_file` | task | `connection`, `sql`, `format`, `path`, `params_key` | the parameters, `output_path` (both optional) | `file_path`, `row_count` |
 | `rows_present` | trigger | `connection`, `sql`, `max_rows` | none | `rows`, `row_count` |
-| `new_rows` | trigger | `connection`, `table`, `column`, `select`, `filter`, `start`, `max_rows` | none | `rows`, `row_count` |
+| `new_rows` | trigger | `connection`, `table`, `column`, `select`, `filter`, `start`, `max_rows`, `key` | none | `rows`, `row_count` |
 
 The docs page [Database
 Providers](https://colliery-io.github.io/cloacina/reference/providers/)

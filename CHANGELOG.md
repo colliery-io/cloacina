@@ -685,6 +685,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The `new_rows` trigger of the database providers takes `key`**
+  (CLOACINA-T-1357): a unique column that orders rows with one `column`
+  value, so rows that share a timestamp are not missed.
+
+- **A task member reads any key of its incoming context with
+  `self.input(key)`** (CLOACINA-T-1356). The database providers use it: each
+  task member takes `params_key` (default `sql_params`), the context key of
+  its SQL parameters, so two members in one workflow need no task between
+  them. The members no longer declare a `sql_params` param.
+
+- **A constructor config field can have a default** (CLOACINA-T-1355).
+  `#[config(default = <literal>)]` puts the default in the member's manifest;
+  a consumer that leaves the field out of `config = { ... }` gets it. A field
+  with no default stays required. `ConfigField` has a new optional `default`
+  (JSON text); a manifest without it loads as before. The database providers
+  give defaults to `max_rows` (1000), `select` (`*`), `filter` and `start`.
+
 - **A new crate, `cloacina-tabular`, writes rows to a Parquet or a CSV file**
   (CLOACINA-T-1329). The database providers use it for `query_to_file`. It
   writes one batch of rows at a time, writes to a temporary file and renames
@@ -708,6 +725,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   DuckDB, with `database` (a file path or `:memory:`) in place of
   `connection`. DuckDB is built from source into the provider, with no
   extensions.
+- **The PagerDuty provider, `cloacina-provider-pagerduty`**
+  (CLOACINA-T-1337, COLLIERY-I-0698). Its task members `trigger_incident`
+  and `resolve_incident` send events to the PagerDuty Events API v2 and put
+  the `dedup_key` that PagerDuty returns in the context. They read the
+  routing key from `PAGERDUTY_<CONNECTION>_ROUTING_KEY`. They are built for
+  `wasm32-wasip3` and published in the provider wave. The docs page "HTTP
+  Providers" describes them, and the CI job of the HTTP providers runs their
+  tests.
+
+- **The Slack provider, `cloacina-provider-slack`** (CLOACINA-T-1336,
+  COLLIERY-I-0698). Its task member `post_message` posts a message through
+  the Slack Web API and puts `channel` and `ts` in the context. It reads the
+  token from `SLACK_<CONNECTION>_TOKEN`. It is built for `wasm32-wasip3` and
+  published in the provider wave. The docs page "HTTP Providers" describes
+  it, and the CI job of the HTTP providers runs its tests.
+
+- **The first HTTP provider, `cloacina-provider-http`, and the docs page
+  "HTTP Providers"** (CLOACINA-T-1335, COLLIERY-I-0698). The provider has the
+  task member `request` and the trigger member `url_matches`, built for
+  `wasm32-wasip3`. It reads credentials from `HTTP_<CONNECTION>_<KEY>`
+  variables of the agent. It is published in the provider wave. A CI job runs
+  its tests, its loader test and its certify harness.
+  `cloacina_testing::http_server::TestServer::start_on(port)` starts the test
+  server on a set port, for a harness whose URLs and grants are literals.
+
+- **The shared HTTP base of the HTTP providers** (CLOACINA-T-1334).
+  `cloacina-constructor-contract` has the new feature `http`: the module
+  `http` sends a request from a `wasm32-wasip3` member through WASI 0.3
+  `wasi:http`, inside the `http` grant. A response body of 1 MiB or less
+  stays in memory; a larger body goes to a file in a directory of the
+  member's `rw` grant. A 429 fails with the `Retry-After` wait; another 4xx
+  or 5xx fails with the status and a body excerpt; nothing is retried. The
+  new module `credentials` reads a credential by the pattern
+  `<PROVIDER>_<CONNECTION>_<KEY>`. `cloacina-testing` has the new module
+  `http_server`: a local HTTP test server with scripted answers. Pinned:
+  `wasip3 = "=0.9.0"` (WASI 0.3.0, as fidius-guest 0.6.0 and wasmtime 51).
+  The host trusts only public certificate authorities for HTTPS.
+
 
 - **The agents of a tenant get the `cloacina-tenant-env` Secret as
   environment variables** (CLOACINA-T-1290). The Kubernetes actuator adds an
