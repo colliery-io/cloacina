@@ -38,6 +38,8 @@ ignored = ["cloacina-constructor-contract", "fidius-core", "fidius-macro", "serd
 
 [package.metadata.cloacina]
 runtime = "native"
+# The provider wave starts this for the certify harness (COLLIERY-I-0699).
+certify-services = ["kafka"]
 
 [lib]
 # cdylib → the host plugin the loader dlopen's; rlib → so `emit_manifest`

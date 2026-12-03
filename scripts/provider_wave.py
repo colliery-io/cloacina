@@ -16,8 +16,19 @@ guards can run it directly:
 
     python scripts/provider_wave.py classify [--json]
     python scripts/provider_wave.py guard <provider-dir-name>
-    python scripts/provider_wave.py compat --wave <wave-id> [--certified <name>...]
+    python scripts/provider_wave.py compat --wave <wave-id> [--certified <name>...] [--verdicts <dir>]
     python scripts/provider_wave.py pr-check --base <git-ref>
+    python scripts/provider_wave.py matrix [--json]
+    python scripts/provider_wave.py core-version
+    python scripts/provider_wave.py ship-form <provider-dir-name> --core <X.Y>
+    python scripts/provider_wave.py notes --wave <wave-id> --verdicts <dir>
+
+COLLIERY-I-0699 (CLOACINA-T-1345): the wave workflow runs one matrix leg per
+provider. `matrix` gives the legs: each `providers/cloacina-provider-*` folder
+with a Cargo.toml, with the runtime, WASM target and certify services that its
+`[package.metadata.cloacina]` names. `ship-form` changes path deps on
+`crates/*` to the released core minor in the checkout of the workflow.
+`notes` writes the wave notes from the verdict file of each leg.
 
 `pr-check` is the PR guard: any provider whose src/ changed relative to
 --base must carry a version bump (vs crates.io) and a matching CHANGELOG
@@ -39,11 +50,21 @@ COMPAT = PROVIDERS_DIR / "COMPAT.toml"
 UA = "cloacina-provider-wave (https://github.com/colliery-io/cloacina)"
 
 
+# The services a certify harness can ask for in
+# `[package.metadata.cloacina] certify-services`. The wave workflow starts each.
+KNOWN_SERVICES = ("postgres", "mysql", "kafka", "aws-emulator")
+DEFAULT_WASM_TARGET = "wasm32-wasip2"
+WASM_TARGETS = ("wasm32-wasip2", "wasm32-wasip3")
+PROVIDER_PREFIX = "cloacina-provider-"
+
+
 def providers():
-    """Provider crate dirs (have Cargo.toml; certify/ harnesses excluded)."""
+    """Provider crate dirs: `providers/cloacina-provider-*` with a Cargo.toml.
+    Other folders under providers/ (for example a test emulator) are not
+    providers."""
     out = []
     for d in sorted(PROVIDERS_DIR.iterdir()):
-        if d.is_dir() and (d / "Cargo.toml").exists():
+        if d.is_dir() and d.name.startswith(PROVIDER_PREFIX) and (d / "Cargo.toml").exists():
             out.append(d)
     return out
 
@@ -68,13 +89,59 @@ def crates_io_version(name: str):
 
 
 def core_pin(cargo_toml: Path):
-    """The provider's cloacina-constructor-contract pin — its certified-core claim."""
+    """The provider's cloacina-constructor-contract pin — its certified-core claim.
+    Reads the string form (`= "0.13"`) and the table form
+    (`= { version = "0.13", features = [..] }`). A path dep has no pin."""
+    text = cargo_toml.read_text()
     m = re.search(
-        r'^cloacina-constructor-contract\s*=\s*"=?\s*([\d.]+)"',
-        cargo_toml.read_text(),
-        re.MULTILINE,
+        r'^cloacina-constructor-contract\s*=\s*"=?\s*([\d.]+)"', text, re.MULTILINE
     )
-    return m.group(1) if m else None
+    if m:
+        return m.group(1)
+    m = re.search(r"^cloacina-constructor-contract\s*=\s*\{([^}]*)\}", text, re.MULTILINE)
+    if m and not re.search(r"\bpath\s*=", m.group(1)):
+        v = re.search(r'\bversion\s*=\s*"=?\s*([\d.]+)"', m.group(1))
+        if v:
+            return v.group(1)
+    return None
+
+
+def cloacina_metadata(cargo_toml: Path) -> str:
+    """The text of the `[package.metadata.cloacina]` table, or ""."""
+    m = re.search(
+        r"^\[package\.metadata\.cloacina\](.*?)(?=^\[|\Z)",
+        cargo_toml.read_text(),
+        re.MULTILINE | re.DOTALL,
+    )
+    return m.group(1) if m else ""
+
+
+def wasm_target(cargo_toml: Path):
+    """The WASM target of a WASM provider (`wasm-target`, default
+    wasm32-wasip2), or None for a native provider."""
+    if provider_runtime(cargo_toml) == "native":
+        return None
+    m = re.search(r'^\s*wasm-target\s*=\s*"([^"]+)"', cloacina_metadata(cargo_toml), re.MULTILINE)
+    target = m.group(1) if m else DEFAULT_WASM_TARGET
+    if target not in WASM_TARGETS:
+        raise ValueError(f"{cargo_toml}: wasm-target {target!r} is not one of {WASM_TARGETS}")
+    return target
+
+
+def certify_services(cargo_toml: Path) -> list:
+    """The services the certify harness needs (`certify-services`, default none)."""
+    m = re.search(
+        r"^\s*certify-services\s*=\s*\[([^\]]*)\]", cloacina_metadata(cargo_toml), re.MULTILINE
+    )
+    if not m:
+        return []
+    services = re.findall(r'"([^"]+)"', m.group(1))
+    unknown = [x for x in services if x not in KNOWN_SERVICES]
+    if unknown:
+        raise ValueError(
+            f"{cargo_toml}: unknown certify-services {unknown}; known: {list(KNOWN_SERVICES)}"
+        )
+    return services
 
 
 def provider_runtime(cargo_toml: Path):
@@ -210,6 +277,137 @@ def changed_providers(base: str):
     return [PROVIDERS_DIR / h for h in sorted(hit) if (PROVIDERS_DIR / h / "Cargo.toml").exists()]
 
 
+def core_version() -> str:
+    """Major.minor of the workspace version (the core release of this commit)."""
+    text = (REPO / "Cargo.toml").read_text()
+    m = re.search(r"^\[workspace\.package\](.*?)(?=^\[|\Z)", text, re.MULTILINE | re.DOTALL)
+    v = re.search(r'^version\s*=\s*"(\d+)\.(\d+)\.\d+', m.group(1) if m else "", re.MULTILINE)
+    if not v:
+        raise ValueError("no [workspace.package] version in Cargo.toml")
+    return f"{v.group(1)}.{v.group(2)}"
+
+
+# A dep line whose inline table has `path = "../crates/<name>"` (any depth).
+PATH_DEP = re.compile(
+    r'^(?P<indent>[ \t]*)(?P<dep>[\w-]+)(?P<eq>\s*=\s*)\{(?P<body>[^}\n]*)\}',
+    re.MULTILINE,
+)
+CORE_PATH = re.compile(r'\s*\bpath\s*=\s*"(?:\.\./)+crates/(?P<crate>[\w-]+)/?"\s*')
+
+
+def ship_form_text(text: str, core: str, drop_publish: bool = True):
+    """Return (new_text, changes): each path dep on `crates/*` becomes a
+    `"<core>"` version dep (other keys stay). With `drop_publish`,
+    `publish = false` goes."""
+    changes = []
+
+    def repl(m):
+        body = m.group("body")
+        pm = CORE_PATH.search(body)
+        if not pm:
+            return m.group(0)
+        if re.search(r"\bversion\s*=", body):
+            # path + version: drop the path, keep the version the author wrote.
+            rest = CORE_PATH.sub(" ", body, count=1)
+        else:
+            rest = CORE_PATH.sub(f' version = "{core}" ', body, count=1)
+        parts = [x.strip() for x in rest.split(",") if x.strip()]
+        changes.append(f"{m.group('dep')}: path ../crates/{pm.group('crate')} -> {', '.join(parts)}")
+        if len(parts) == 1 and parts[0].startswith("version"):
+            value = parts[0].split("=", 1)[1].strip()
+            return f"{m.group('indent')}{m.group('dep')}{m.group('eq')}{value}"
+        return f"{m.group('indent')}{m.group('dep')}{m.group('eq')}{{ {', '.join(parts)} }}"
+
+    new = PATH_DEP.sub(repl, text)
+    if not drop_publish:
+        return new, changes
+    new2 = re.sub(r"^publish\s*=\s*false[ \t]*(#[^\n]*)?\n", "", new, flags=re.MULTILINE)
+    if new2 != new:
+        changes.append("publish = false removed")
+    return new2, changes
+
+
+def ship_form(provider_dir: Path, core: str) -> list:
+    """Put a provider and its certify/ harness in ship form, in place.
+    Idempotent. Returns the changes, one line each."""
+    if not re.fullmatch(r"\d+\.\d+", core):
+        raise ValueError(f"--core must be MAJOR.MINOR, not {core!r}")
+    out = []
+    for cargo in (provider_dir / "Cargo.toml", provider_dir / "certify" / "Cargo.toml"):
+        if not cargo.exists():
+            continue
+        text = cargo.read_text()
+        # The certify harness is never published: it keeps `publish = false`.
+        new, changes = ship_form_text(text, core, drop_publish=cargo.parent.name != "certify")
+        if new != text:
+            cargo.write_text(new)
+        out += [f"{cargo.relative_to(REPO)}: {c}" for c in changes]
+    return out
+
+
+def matrix_rows(published_lookup=crates_io_version) -> list:
+    """One row per provider: what its wave leg needs."""
+    rows = []
+    for d in providers():
+        cargo = d / "Cargo.toml"
+        name = manifest_field(cargo, "name")
+        local = manifest_field(cargo, "version")
+        published = published_lookup(name)
+        rows.append({
+            "dir": d.name,
+            "name": name,
+            "version": local,
+            "published": published or "",
+            "candidate": local != published,
+            "runtime": provider_runtime(cargo),
+            "wasm_target": wasm_target(cargo) or "",
+            "services": certify_services(cargo),
+        })
+    return rows
+
+
+# The state of a provider in a wave, from its verdict file.
+def provider_state(v) -> str:
+    if v is None:
+        return "left out: the wave leg wrote no verdict"
+    if not v.get("certified"):
+        return f"left out: {v.get('failed_step') or 'certify'} failed"
+    published = v.get("published", "no")
+    if published == "yes":
+        return f"published {v.get('version')}"
+    if published == "dry-run":
+        return f"certified; `cargo publish --dry-run` of {v.get('version')} passed"
+    if published == "failed":
+        return f"certified; publish of {v.get('version')} failed"
+    return "certified (no new version)"
+
+
+def read_verdicts(verdict_dir: Path) -> dict:
+    """{provider name: verdict} from the `*.json` verdict files of the legs."""
+    out = {}
+    for f in sorted(Path(verdict_dir).rglob("*.json")):
+        v = json.loads(f.read_text())
+        out[v["name"]] = v
+    return out
+
+
+def wave_notes(wave_id: str, verdicts: dict, dry_run: bool) -> str:
+    lines = [
+        f"## Provider wave {wave_id}" + (" (dry run: nothing published)" if dry_run else ""),
+        "",
+        "| Provider | Version | Runtime | State |",
+        "|---|---|---|---|",
+    ]
+    for d in providers():
+        cargo = d / "Cargo.toml"
+        name = manifest_field(cargo, "name")
+        v = verdicts.get(name)
+        version = (v or {}).get("version") or manifest_field(cargo, "version")
+        lines.append(f"| `{name}` | {version} | {provider_runtime(cargo)} | {provider_state(v)} |")
+    lines += ["", "Tested set: `providers/COMPAT.toml`."]
+    return "\n".join(lines) + "\n"
+
+
 def cmd_classify(args) -> int:
     rows = classify()
     if args.json:
@@ -239,7 +437,53 @@ def cmd_guard(args) -> int:
 
 
 def cmd_compat(args) -> int:
-    write_compat(args.wave, set(args.certified or []))
+    certified = set(args.certified or [])
+    if args.verdicts:
+        certified |= {n for n, v in read_verdicts(Path(args.verdicts)).items() if v.get("certified")}
+    write_compat(args.wave, certified)
+    return 0
+
+
+def cmd_matrix(args) -> int:
+    try:
+        rows = matrix_rows()
+    except ValueError as e:
+        print(f"matrix: {e}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(rows))
+        return 0
+    for r in rows:
+        target = r["wasm_target"] or "host"
+        services = ", ".join(r["services"]) or "none"
+        tag = "candidate" if r["candidate"] else "re-certify only"
+        print(f"{r['name']} {r['version']} ({r['runtime']}, {target}; services: {services}) -> {tag}")
+    return 0
+
+
+def cmd_core_version(_args) -> int:
+    print(core_version())
+    return 0
+
+
+def cmd_ship_form(args) -> int:
+    d = PROVIDERS_DIR / args.provider
+    if not (d / "Cargo.toml").exists():
+        print(f"no such provider: {args.provider}", file=sys.stderr)
+        return 2
+    try:
+        changes = ship_form(d, args.core)
+    except ValueError as e:
+        print(f"ship-form: {e}", file=sys.stderr)
+        return 2
+    for c in changes:
+        print(f"  {c}")
+    print(f"{args.provider}: ship form against core {args.core} ({len(changes)} changes)")
+    return 0
+
+
+def cmd_notes(args) -> int:
+    print(wave_notes(args.wave, read_verdicts(Path(args.verdicts)), args.dry_run), end="")
     return 0
 
 
@@ -316,11 +560,24 @@ def main(argv) -> int:
     co = sub.add_parser("compat")
     co.add_argument("--wave", required=True)
     co.add_argument("--certified", nargs="*")
+    co.add_argument("--verdicts", help="folder of the verdict files of the wave legs")
     pc = sub.add_parser("pr-check")
     pc.add_argument("--base", required=True)
+    m = sub.add_parser("matrix")
+    m.add_argument("--json", action="store_true")
+    sub.add_parser("core-version")
+    sf = sub.add_parser("ship-form")
+    sf.add_argument("provider")
+    sf.add_argument("--core", required=True, help="the released core minor, MAJOR.MINOR")
+    n = sub.add_parser("notes")
+    n.add_argument("--wave", required=True)
+    n.add_argument("--verdicts", required=True)
+    n.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
     return {"classify": cmd_classify, "guard": cmd_guard,
-            "compat": cmd_compat, "pr-check": cmd_pr_check}[args.cmd](args)
+            "compat": cmd_compat, "pr-check": cmd_pr_check,
+            "matrix": cmd_matrix, "core-version": cmd_core_version,
+            "ship-form": cmd_ship_form, "notes": cmd_notes}[args.cmd](args)
 
 
 if __name__ == "__main__":
