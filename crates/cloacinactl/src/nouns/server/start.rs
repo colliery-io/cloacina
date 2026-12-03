@@ -157,12 +157,6 @@ pub struct ServerSettingArgs {
     #[arg(long, env = "CLOACINA_FLEET_ARTIFACT_FETCH_WAIT_S")]
     pub fleet_artifact_fetch_wait_s: Option<u64>,
 
-    /// Where an agent runs a computation-graph firing: `inline` (in the agent
-    /// process) or `worker` (in a worker process, with the limits of a task).
-    /// Overrides `[server].fleet_graph_firings`.
-    #[arg(long, env = "CLOACINA_FLEET_GRAPH_FIRINGS")]
-    pub fleet_graph_firings: Option<String>,
-
     /// Time limit (seconds) of one poll of a poll trigger on an agent.
     /// Overrides `[server].fleet_poll_timeout_s`.
     #[arg(long, env = "CLOACINA_FLEET_POLL_TIMEOUT_S")]
@@ -381,10 +375,6 @@ pub(crate) fn forwarded_settings(
         ),
     );
     arg(
-        "--fleet-graph-firings",
-        text(&cli.fleet_graph_firings, &config.fleet_graph_firings),
-    );
-    arg(
         "--fleet-poll-timeout-s",
         number(cli.fleet_poll_timeout_s, config.fleet_poll_timeout_s),
     );
@@ -590,7 +580,6 @@ log_format = "json"
 agent_heartbeat_interval_s = 10
 agent_liveness_misses = 4
 fleet_artifact_fetch_wait_s = 120
-fleet_graph_firings = "worker"
 fleet_poll_timeout_s = 20
 priority_aging_interval_s = 300
 context_warn_bytes = 2097152
@@ -606,7 +595,7 @@ agent_key_rotate_days = 20
 
     /// The arguments forwarded for [`FULL_CONFIG`] after the settings of
     /// CLOACINA-T-1039, in order.
-    const FULL_CONFIG_LATER_ARGS: [&str; 42] = [
+    const FULL_CONFIG_LATER_ARGS: [&str; 40] = [
         "--verification-org-id",
         "6f1c2a7e-3b9d-4c55-9e0a-2d4b8f1e7a60",
         "--reconcile-interval-s",
@@ -625,8 +614,6 @@ agent_key_rotate_days = 20
         "4",
         "--fleet-artifact-fetch-wait-s",
         "120",
-        "--fleet-graph-firings",
-        "worker",
         "--fleet-poll-timeout-s",
         "20",
         "--priority-aging-interval-s",
@@ -873,7 +860,7 @@ agent_key_rotate_days = 20
         let flags: Vec<&String> = args.iter().filter(|a| a.starts_with("--")).collect();
         let unique: std::collections::BTreeSet<&String> = flags.iter().copied().collect();
         assert_eq!(flags.len(), unique.len(), "a flag is there twice: {args:?}");
-        assert_eq!(flags.len(), 40);
+        assert_eq!(flags.len(), 39);
         assert_eq!(flags[0], "--home");
         assert_eq!(flags[6], "--require-signatures");
         assert_eq!(flags[7], "--database-wait-timeout-s");
@@ -959,8 +946,6 @@ agent_key_rotate_days = 20
             "64",
             "--agent-liveness-misses",
             "5",
-            "--fleet-graph-firings",
-            "worker",
             "--agent-key-lifetime-days",
             "45",
             "--agent-key-rotate-days",
@@ -970,7 +955,6 @@ agent_key_rotate_days = 20
         .settings;
         assert_eq!(flags.agent_key_lifetime_days, Some(45));
         assert_eq!(flags.agent_key_rotate_days, Some(15));
-        assert_eq!(flags.fleet_graph_firings.as_deref(), Some("worker"));
         assert_eq!(flags.fleet_artifact_fetch_wait_s, Some(60));
         assert_eq!(flags.context_warn_bytes, Some(1));
         assert_eq!(flags.context_max_bytes, Some(2));

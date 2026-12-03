@@ -368,25 +368,17 @@ imports pandas, pyarrow and duckdb took about 10.5 s on a new worker and
 of that package held 78 MiB. The 80% check above still ends idle workers
 when the agent is short of memory.
 
-#### Graph firings
+#### Reactors
 
-`--fleet-graph-firings` is `inline` by default: the firing runs in the agent
-process, with the package loaded once, no memory limit and no kill, and a
-crash takes the agent down. `worker` runs it in a worker process with the
-limits above. Inline is the default because a reactor waits for each firing
-before the next, and a new worker costs a process start and a package load.
-An inline firing shares a process only with its own tenant's work. Either
-way the accumulators, the input cache and the reactor's state stay on the
-server, and a firing carries no secrets.
+A reactor of a server does not run in the server. The server gives each
+reactor to one agent of its tenant, and that agent runs the reactor, its
+accumulators and the graphs bound to it in one worker process for as long as
+it is the owner. The worker holds one slot of the agent. It has no time limit;
+the memory limit of a worker applies to it. A crash ends only that reactor's
+worker, and the agent starts it again from its last checkpoint.
 
-A firing gets the result wait of a task: its time limit plus 30 seconds,
-then the cancel. If the agent still holds the packet after the cancel, the
-server waits on for the report, up to 15 minutes more, as for a task (see
-[Time limits and retries](#time-limits-and-retries)). A firing the agent
-finished while the server or its database was away is then reported late,
-and that report is the firing's result. The reactor waits for its firing
-meanwhile, so during an outage it fires again only after that wait. Each
-such wait is counted in `cloacina_fleet_graph_late_report_waits_total`.
+A server started with `--single-trust` has no agents: its reactors run in the
+server process.
 
 ### Which waiting task gets the room that frees
 

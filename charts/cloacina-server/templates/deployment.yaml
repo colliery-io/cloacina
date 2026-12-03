@@ -303,9 +303,6 @@ spec:
               value: {{ .Values.fleetTaskTimeLimits.defaultSeconds | int64 | quote }}
             - name: CLOACINA_FLEET_TASK_TIMEOUT_MAX_S
               value: {{ .Values.fleetTaskTimeLimits.maxSeconds | int64 | quote }}
-            # Where agents run graph firings (CLOACINA-T-1125).
-            - name: CLOACINA_FLEET_GRAPH_FIRINGS
-              value: {{ .Values.fleet.graphFirings | default "inline" | quote }}
             {{- if .Values.fleet.agentDrainSeconds }}
             # Drain time of managed agents on SIGTERM (CLOACINA-T-1029).
             - name: CLOACINA_AGENT_DRAIN_SECONDS

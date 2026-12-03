@@ -1932,9 +1932,6 @@ impl FleetExecutor {
 pub(crate) enum LateWaitOf {
     /// A task dispatch: `cloacina_fleet_late_report_waits_total`.
     Task,
-    /// A graph firing (CLOACINA-T-1258):
-    /// `cloacina_fleet_graph_late_report_waits_total`.
-    GraphFiring,
 }
 
 /// The wait for a report past the result wait, while the agent still
@@ -2017,9 +2014,6 @@ pub(crate) async fn wait_on_held_packet(
             match of {
                 LateWaitOf::Task => {
                     metrics::counter!("cloacina_fleet_late_report_waits_total").increment(1)
-                }
-                LateWaitOf::GraphFiring => {
-                    metrics::counter!("cloacina_fleet_graph_late_report_waits_total").increment(1)
                 }
             }
             info!(

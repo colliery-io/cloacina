@@ -40,7 +40,6 @@ pub mod delivery_sink;
 pub mod execution_mode;
 pub mod fleet_coordinator;
 pub mod fleet_executor;
-pub mod fleet_graph_executor;
 pub mod fleet_poll_dispatcher;
 pub mod fleet_sweep;
 pub mod identity;
@@ -525,8 +524,6 @@ pub async fn run(
     // CLOACINA-T-1014: the default and the maximum time limit of a fleet task.
     // A task with a limit of its own gets that limit, capped at the maximum.
     fleet_task_time_limits: crate::fleet_executor::FleetTaskTimeLimits,
-    // CLOACINA-T-1125: where an agent runs a graph firing (inline by default).
-    fleet_graph_firings: crate::fleet_graph_executor::GraphFiringExecution,
     // CLOACINA-T-1064: how long a fleet task waits, per attempt, while agents
     // cannot fetch its package artifact. Zero: no wait.
     fleet_artifact_fetch_wait: std::time::Duration,
@@ -949,14 +946,6 @@ pub async fn run(
          seconds because the agent still held the packet: a finished result \
          it could not deliver yet, for example while the database was away \
          (CLOACINA-T-1251). The wait goes on for up to 15 minutes."
-    );
-    metrics::describe_counter!(
-        "cloacina_fleet_graph_late_report_waits_total",
-        "Graph firing result waits that went on past the firing's time limit \
-         plus 30 seconds because the agent still held the packet: a finished \
-         firing it could not report yet, for example while the database was \
-         away (CLOACINA-T-1258). The wait goes on for up to 15 minutes, and \
-         the reactor waits for its firing meanwhile."
     );
     metrics::describe_counter!(
         "cloacina_fleet_undecodable_packets_total",
@@ -1916,48 +1905,6 @@ pub async fn run(
                 "Fleet executor NOT registered — runner has no dispatcher \
                  (push-based execution disabled); fleet dispatch will not fire"
             );
-        }
-
-        // CLOACI-T-0722: computation-graph firings also dispatch to the fleet.
-        // The scheduler's default in-process executor is swapped for the fleet
-        // one. A firing no agent takes fails with its reason; the server does
-        // not run it (CLOACINA-T-1076). If the fleet graph executor cannot be
-        // built the server does not start, so firings never fall back to the
-        // in-process executor.
-        let storage =
-            cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage::new(
-                state.database.clone(),
-            );
-        match cloacina::registry::workflow_registry::WorkflowRegistryImpl::new(
-            storage,
-            state.database.clone(),
-        ) {
-            Ok(registry) => {
-                let graph_fleet = crate::fleet_graph_executor::FleetGraphExecutor::new(
-                    unified_dal.clone(),
-                    unified_dal.clone(),
-                    agent_registry.clone(),
-                    fleet_coordinator.clone(),
-                    delivery_wake.clone(),
-                    registry,
-                )
-                // CLOACINA-T-1039: a graph firing gets the server's default
-                // fleet time limit, like a task that sets none.
-                .with_task_time_limits(fleet_task_time_limits)
-                // CLOACINA-T-1125: inline in the agent process, or a worker.
-                .with_firing_execution(fleet_graph_firings);
-                info!(graph_firings = ?fleet_graph_firings, "where agents run graph firings");
-                state
-                    .graph_scheduler
-                    .set_graph_executor(Arc::new(graph_fleet))
-                    .await;
-                info!("Fleet GRAPH executor installed on the CG scheduler (CLOACI-T-0722)");
-            }
-            Err(e) => anyhow::bail!(
-                "the fleet graph executor could not be built (registry init failed: {e}); \
-                 with --default-executor fleet the server does not run graph firings \
-                 in its process"
-            ),
         }
     }
 
@@ -3555,10 +3502,6 @@ mod tests {
 
     /// The event clean-up of one tenant leaves the others (CLOACINA-T-1223).
     mod tenant_event_cleanup;
-
-    /// A graph firing with no agent fails; it does not run in the server
-    /// (CLOACINA-T-1076).
-    mod graph_firing_fallback;
 
     /// The build role of a tenant's compiler (CLOACINA-T-1063).
     mod build_role;

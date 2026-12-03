@@ -341,10 +341,6 @@ pub struct ServerSection {
     /// (`--fleet-artifact-fetch-wait-s`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fleet_artifact_fetch_wait_s: Option<u64>,
-    /// Where an agent runs a graph firing: `inline` or `worker`
-    /// (`--fleet-graph-firings`, CLOACINA-T-1125).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fleet_graph_firings: Option<String>,
     /// Time limit of one poll of a poll trigger on an agent, seconds
     /// (`--fleet-poll-timeout-s`, CLOACINA-T-1077).
     #[serde(skip_serializing_if = "Option::is_none")]

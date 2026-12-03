@@ -56,7 +56,7 @@ use cloacina::delivery::WakeHandle;
 use cloacina::error::ValidationError;
 use cloacina::fleet::{
     AGENT_PROTOCOL_VERSION, AgentOutcome, AgentResultRequest, AgentUndecodableRequest,
-    FailureClassification, GRAPH_PACKET_KIND, WORK_PACKET_KIND,
+    FailureClassification, WORK_PACKET_KIND,
 };
 use cloacina::security::ownership::{
     AgentOwner, DeliveryScope, DispatchTarget, Refusal, ReportCheck, ReportOrigin,
@@ -500,9 +500,6 @@ fn packet_ids(kind: &str, payload: &[u8]) -> Option<(UniversalUuid, i32, Option<
             attempt,
             text("dispatch_id").map(str::to_string),
         ))
-    } else if kind == GRAPH_PACKET_KIND {
-        let id = uuid::Uuid::parse_str(text("firing_id")?).ok()?;
-        Some((UniversalUuid(id), 1, None))
     } else if kind == cloacina::fleet::POLL_PACKET_KIND {
         // CLOACINA-T-1077: a poll ends with the failure; nothing fires.
         let id = uuid::Uuid::parse_str(text("poll_id")?).ok()?;
@@ -1519,30 +1516,6 @@ mod tests {
         assert_eq!(coord.pending_count(), 0);
         // The ack is the agent's: the message does not ack the row.
         assert_eq!(row_state(&db, row).await, "pending");
-    }
-
-    #[cfg(feature = "sqlite")]
-    #[tokio::test]
-    async fn an_undecodable_graph_packet_ends_its_firing_with_the_error() {
-        let db = shared_db().await;
-        let coord = FleetCoordinator::new();
-        let firing_id = UniversalUuid::new_v4();
-        let rx = coord.register_dispatch(firing_id, firing_target());
-        let row = enqueue_row(
-            &db,
-            GRAPH_PACKET_KIND,
-            serde_json::json!({"firing_id": firing_id.0.to_string(), "graph_name": "g"}),
-        )
-        .await;
-        coord.packet_enqueued(firing_id, row);
-
-        let got =
-            fail_undecodable_packet(&coord, &db, &owner(TENANT), &cannot_decode(AGENT, row)).await;
-        assert_eq!(got, Ok(Undecodable::Failed(Accepted::Local)));
-        let report = rx.await.expect("the firing's wait is resolved at once");
-        assert_eq!(report.task_execution_id, firing_id.0.to_string());
-        assert_eq!(report.dispatch_id, None);
-        assert!(matches!(report.outcome, AgentOutcome::Failure { .. }));
     }
 
     /// The message reaches a replica that does not wait for the task: the
