@@ -636,12 +636,7 @@ impl Task for WasmTaskConstructor {
                 .ok_or_else(|| exec_err(&id, "successful outcome missing context_json"))?;
             Context::from_json(updated).map_err(|e| exec_err(&id, format!("rebuild context: {e}")))
         } else {
-            Err(exec_err(
-                &id,
-                outcome
-                    .error
-                    .unwrap_or_else(|| "constructor reported failure with no message".to_string()),
-            ))
+            Err(outcome_error(&id, outcome))
         }
     }
 
@@ -652,6 +647,18 @@ impl Task for WasmTaskConstructor {
     fn dependencies(&self) -> &[TaskNamespace] {
         &self.dependencies
     }
+}
+
+/// The task error of a failed outcome. A retry hint on the outcome goes on
+/// the error, for the host's retry check (CLOACINA-T-1354).
+fn outcome_error(task_id: &str, outcome: TaskOutcome) -> TaskError {
+    TaskError::execution_failed(
+        task_id,
+        outcome
+            .error
+            .unwrap_or_else(|| "constructor reported failure with no message".to_string()),
+        outcome.retry_hint,
+    )
 }
 
 fn exec_err(task_id: &str, message: impl Into<String>) -> TaskError {
@@ -3248,6 +3255,36 @@ mod provider_scope_tests {
 
         assert_eq!(seen.0, None, "a fresh thread starts unscoped");
         assert_eq!(seen.1, staged, "the captured scope resolves on that thread");
+    }
+}
+
+/// CLOACINA-T-1354: the retry hint of a failed outcome reaches the task
+/// error; an outcome with no hint gives the error of before.
+#[cfg(test)]
+mod outcome_error_tests {
+    use super::*;
+    use cloacina_constructor_contract::{ConstructorError, RetryHint};
+
+    #[test]
+    fn the_retry_hint_of_the_outcome_goes_on_the_task_error() {
+        let never = outcome_error(
+            "ns::t",
+            TaskOutcome::from_error(&ConstructorError::msg("HTTP 429").never_retry()),
+        );
+        assert_eq!(never.retry_hint(), Some(RetryHint::Never));
+        assert_eq!(never.to_string(), "Task execution failed: HTTP 429");
+
+        let after = outcome_error(
+            "ns::t",
+            TaskOutcome::from_error(&ConstructorError::msg("HTTP 429").retry_after(4)),
+        );
+        assert_eq!(after.retry_hint(), Some(RetryHint::After { secs: 4 }));
+
+        // The JSON of an old provider: no hint, the error of before.
+        let old: TaskOutcome = serde_json::from_str(r#"{"success":false,"error":"boom"}"#).unwrap();
+        let plain = outcome_error("ns::t", old);
+        assert!(matches!(plain, TaskError::ExecutionFailed { .. }));
+        assert_eq!(plain.retry_hint(), None);
     }
 }
 

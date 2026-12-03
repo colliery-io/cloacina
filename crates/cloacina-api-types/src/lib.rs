@@ -47,6 +47,7 @@ pub mod operations;
 pub mod priority;
 pub mod reactor;
 pub mod resources;
+pub mod retry_hint;
 pub mod secrets;
 pub mod tenants;
 pub mod triggers;
@@ -92,6 +93,7 @@ pub use priority::{
     DEFAULT_PRIORITY, DEFAULT_PRIORITY_AGING_INTERVAL, HIGHEST_PRIORITY, LOWEST_PRIORITY,
     PriorityGrant, aged_priority, aging_steps, clamp_priority, validate_priority,
 };
+pub use retry_hint::RetryHint;
 pub use reactor::{
     FireMode, FireModeInfo, FireReactorRequest, FireReactorResponse, InjectAccumulatorRequest,
     InjectAccumulatorResponse, ReactorCommand, ReactorResponse,

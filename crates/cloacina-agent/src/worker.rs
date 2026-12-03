@@ -821,6 +821,7 @@ mod spawn {
         PacketEnd::Report(AgentOutcome::Failure {
             message,
             classification,
+            retry_hint: None,
         })
     }
 
@@ -2310,6 +2311,7 @@ pub(crate) mod tests {
                     AgentOutcome::Failure {
                         message: "printed and failed".into(),
                         classification: FailureClassification::TaskError,
+                        retry_hint: None,
                     }
                 } else {
                     ok(serde_json::json!({ "pid": std::process::id() }))
@@ -2606,6 +2608,7 @@ pub(crate) mod tests {
             PacketEnd::Report(AgentOutcome::Failure {
                 message,
                 classification,
+                ..
             }) => (classification, message),
             other => panic!("expected a failure, got {other:?}"),
         }

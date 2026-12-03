@@ -1038,6 +1038,7 @@ fn log_reported_result(req: &AgentResultRequest) {
         AgentOutcome::Failure {
             message,
             classification,
+            ..
         } => (format!("failure({classification:?})"), message.len()),
         AgentOutcome::Refused { reason, message } => {
             (format!("refused({reason:?})"), message.len())
@@ -1184,6 +1185,7 @@ mod tests {
         report(AgentOutcome::Failure {
             message: "row for robin has text-from-the-task-error".into(),
             classification: cloacina::fleet::FailureClassification::TaskError,
+            retry_hint: None,
         })
     }
 
@@ -1242,6 +1244,7 @@ mod tests {
                 "é".repeat(cloacina::task_logs::MAX_LOGGED_ERROR_CHARS)
             ),
             classification: cloacina::fleet::FailureClassification::TaskError,
+            retry_hint: None,
         })
     }
 

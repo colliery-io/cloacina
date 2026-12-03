@@ -46,6 +46,7 @@
 //! cross-target `dlopen` that would crash mysteriously. v1 fleet is
 //! homogeneous; this is the guard that makes a misconfiguration loud.
 
+use crate::retry::RetryHint;
 use serde::{Deserialize, Serialize};
 
 /// Wire-protocol version for the agent fleet. Bumped on backwards-incompatible
@@ -640,6 +641,12 @@ pub enum AgentOutcome {
     Failure {
         message: String,
         classification: FailureClassification,
+        /// CLOACINA-T-1354 — how the server retries the task, when the task
+        /// said (a provider member's `RetryHint`). `None` ⇒ the task's retry
+        /// policy alone decides, or an agent from before the field. A server
+        /// from before the field ignores it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_hint: Option<RetryHint>,
     },
     /// Agent refused to run the work packet (pre-execution). Server should
     /// treat as transient and reschedule onto a different agent.
@@ -889,6 +896,7 @@ mod tests {
         let failure = AgentOutcome::Failure {
             message: "oops".into(),
             classification: FailureClassification::Transient,
+            retry_hint: None,
         };
         let json = serde_json::to_string(&failure).unwrap();
         assert!(json.contains("\"kind\":\"failure\""));
@@ -916,6 +924,60 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// CLOACINA-T-1354: the retry hint of a failure is optional on the wire.
+    /// An old agent's report (no field) decodes as no hint; an old server,
+    /// whose `Failure` has no such field, still decodes a new agent's report.
+    #[test]
+    fn the_retry_hint_of_a_failure_crosses_old_and_new() {
+        let old_agent = r#"{"kind":"failure","message":"boom","classification":"task_error"}"#;
+        let AgentOutcome::Failure { retry_hint, .. } =
+            serde_json::from_str::<AgentOutcome>(old_agent).unwrap()
+        else {
+            panic!("a failure");
+        };
+        assert_eq!(retry_hint, None);
+
+        let plain = AgentOutcome::Failure {
+            message: "boom".into(),
+            classification: FailureClassification::TaskError,
+            retry_hint: None,
+        };
+        assert!(!serde_json::to_string(&plain).unwrap().contains("retry_hint"));
+
+        let hinted = AgentOutcome::Failure {
+            message: "HTTP 429".into(),
+            classification: FailureClassification::TaskError,
+            retry_hint: Some(RetryHint::After { secs: 30 }),
+        };
+        let json = serde_json::to_string(&hinted).unwrap();
+        assert!(
+            json.contains(r#""retry_hint":{"kind":"after","secs":30}"#),
+            "{json}"
+        );
+        let AgentOutcome::Failure { retry_hint, .. } =
+            serde_json::from_str::<AgentOutcome>(&json).unwrap()
+        else {
+            panic!("a failure");
+        };
+        assert_eq!(retry_hint, Some(RetryHint::After { secs: 30 }));
+
+        /// `AgentOutcome` of a server from before the field.
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum OldAgentOutcome {
+            Failure {
+                message: String,
+                classification: FailureClassification,
+            },
+        }
+        let OldAgentOutcome::Failure {
+            message,
+            classification,
+        } = serde_json::from_str(&json).unwrap();
+        assert_eq!(message, "HTTP 429");
+        assert_eq!(classification, FailureClassification::TaskError);
     }
 
     /// CLOACINA-T-1028: the cancel message, and a payload with no reason.

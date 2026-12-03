@@ -79,3 +79,6 @@
 pub use cloacina_workflow::retry::{
     BackoffStrategy, RetryCondition, RetryPolicy, RetryPolicyBuilder,
 };
+
+/// The retry hint of a failed task (CLOACINA-T-1354).
+pub use cloacina_workflow::RetryHint;

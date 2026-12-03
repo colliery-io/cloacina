@@ -619,6 +619,7 @@ pub async fn fail_undecodable_packet(
         outcome: AgentOutcome::Failure {
             message,
             classification: FailureClassification::TaskError,
+            retry_hint: None,
         },
         output: None,
     };

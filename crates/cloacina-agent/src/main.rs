@@ -2067,6 +2067,7 @@ async fn fire_python_graph(packet: &GraphWorkPacket) -> cloacina::fleet::AgentOu
                 return cloacina::fleet::AgentOutcome::Failure {
                     message: format!("rebuild cache entry '{}': {}", source, e),
                     classification: cloacina::fleet::FailureClassification::TaskError,
+                    retry_hint: None,
                 };
             }
         };
@@ -2094,6 +2095,7 @@ async fn fire_python_graph(packet: &GraphWorkPacket) -> cloacina::fleet::AgentOu
                 return cloacina::fleet::AgentOutcome::Failure {
                     message: format!("python graph '{}' execution failed: {}", graph_name, e),
                     classification: cloacina::fleet::FailureClassification::TaskError,
+                    retry_hint: None,
                 };
             }
         }
@@ -2666,6 +2668,7 @@ pub(crate) async fn run_graph_job(
                     packet.timeout_seconds
                 ),
                 classification: cloacina::fleet::FailureClassification::Timeout,
+                retry_hint: None,
             }
         }),
         None => fire.await,
@@ -2742,16 +2745,19 @@ async fn fire_rust_graph(
                         .error
                         .unwrap_or_else(|| "unknown FFI graph execution error".to_string()),
                     classification: cloacina::fleet::FailureClassification::TaskError,
+                    retry_hint: None,
                 }
             }
         }
         Ok(Err(e)) => cloacina::fleet::AgentOutcome::Failure {
             message: format!("execute_graph FFI call failed: {}", e),
             classification: cloacina::fleet::FailureClassification::TaskError,
+            retry_hint: None,
         },
         Err(join_err) => cloacina::fleet::AgentOutcome::Failure {
             message: format!("execute_graph panicked: {}", join_err),
             classification: cloacina::fleet::FailureClassification::TaskError,
+            retry_hint: None,
         },
     }
 }
@@ -3255,6 +3261,7 @@ async fn load_rust_cdylib(
             cloacina::fleet::AgentOutcome::Failure {
                 message: format!("parse_namespace({}): {}", packet.task_name, e),
                 classification: cloacina::fleet::FailureClassification::Validation,
+                retry_hint: None,
             }
         })?;
         resolve_agent_constructor_nodes(decls, &ns.tenant_id, &ns.package_name, runtime)
@@ -3585,6 +3592,7 @@ async fn process_work_packet(
             return Report(cloacina::fleet::AgentOutcome::Failure {
                 message: "work packet carries wrapped_secrets but no secret_key_id".to_string(),
                 classification: cloacina::fleet::FailureClassification::Validation,
+                retry_hint: None,
             });
         };
         // One-time discard: remove the key from the pool. An unknown key_id (e.g.
@@ -3599,6 +3607,7 @@ async fn process_work_packet(
                     key_id
                 ),
                 classification: cloacina::fleet::FailureClassification::Validation,
+                retry_hint: None,
             });
         };
         match InMemorySecretResolver::from_wrapped(
@@ -3612,6 +3621,7 @@ async fn process_work_packet(
                 return Report(cloacina::fleet::AgentOutcome::Failure {
                     message: format!("unwrap secrets: {}", e),
                     classification: cloacina::fleet::FailureClassification::Validation,
+                    retry_hint: None,
                 });
             }
         }
@@ -3727,6 +3737,7 @@ pub(crate) async fn run_job(
             return cloacina::fleet::AgentOutcome::Failure {
                 message: format!("parse_namespace({}): {}", packet.task_name, e),
                 classification: cloacina::fleet::FailureClassification::Validation,
+                retry_hint: None,
             };
         }
     };
@@ -3742,6 +3753,7 @@ pub(crate) async fn run_job(
                     .collect::<Vec<_>>()
             ),
             classification: cloacina::fleet::FailureClassification::Validation,
+            retry_hint: None,
         };
     };
 
@@ -3752,6 +3764,7 @@ pub(crate) async fn run_job(
             return cloacina::fleet::AgentOutcome::Failure {
                 message: format!("build context: {}", e),
                 classification: cloacina::fleet::FailureClassification::Validation,
+                retry_hint: None,
             };
         }
     };
@@ -3790,13 +3803,16 @@ pub(crate) async fn run_job(
             }
         }
         // CLOACINA-T-1261: a context error from `?` names the task.
+        // CLOACINA-T-1354: the task's retry hint goes to the server.
         Ok(Err(e)) => cloacina::fleet::AgentOutcome::Failure {
+            retry_hint: e.retry_hint(),
             message: e.with_task_id(task.id()).to_string(),
             classification: cloacina::fleet::FailureClassification::TaskError,
         },
         Err(_) => cloacina::fleet::AgentOutcome::Failure {
             message: format!("task exceeded timeout of {}s", packet.timeout_seconds),
             classification: cloacina::fleet::FailureClassification::Timeout,
+            retry_hint: None,
         },
     }
 }

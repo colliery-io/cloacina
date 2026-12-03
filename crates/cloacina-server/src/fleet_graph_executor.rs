@@ -466,10 +466,7 @@ impl FleetGraphExecutor {
                     );
                     Ok(GraphResult::completed_with_json(outputs, outputs_json))
                 }
-                AgentOutcome::Failure {
-                    message,
-                    classification: _,
-                } => Ok(GraphResult::error(GraphError::NodeExecution(format!(
+                AgentOutcome::Failure { message, .. } => Ok(GraphResult::error(GraphError::NodeExecution(format!(
                     "graph firing failed on agent {}: {}",
                     result.agent_id, message
                 )))),
