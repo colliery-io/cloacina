@@ -19,6 +19,7 @@ it mechanically.
 |---|---|---|---|---|---|
 | `cloacina-provider-kafka` | 0.1.1 | native stream accumulator | `kafka_source` | 0.10 (in-repo build) | pre-publication (`publish = false` until first wave) |
 | `cloacina-provider-fs` | 0.1.1 | WASM task suite | `read_file`, `write_file` | 0.10 (in-repo build) | pre-publication (`publish = false` until first wave) |
+| `cloacina-provider-s3` | 0.1.0 | native task and trigger suite | `get_object`, `put_object`, `list`, `copy`, `delete`, `presign_get`, `presign_put`, `new_objects` (trigger) | core by path until the async-contract release | pre-publication (`publish = false` until first wave) |
 
 ## Seed providers (in `examples/constructor-contract/`, not yet promoted)
 
