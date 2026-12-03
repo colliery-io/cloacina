@@ -140,6 +140,23 @@ pub mod granted {
 To select the other member, set `constructor = "write_file"` and the grant `fs = ["rw:/data"]`. An upstream task gives its `contents` param. The two members come from the **same** provider package, and the loader gets the package one time. The `@<version>` suffix is a version pin (see
 [Consume a Constructor Provider](../consume-a-provider/)).
 
+## Credentials: read them from the environment
+
+A member reads its credentials (a password, a token, a key) from environment
+variables of the agent. On Kubernetes, the deployment team puts them in the
+`cloacina-tenant-env` Secret of the tenant (see [Give the agents of a tenant
+their provider
+credentials](../../service/deploy-an-execution-agent-fleet/#give-the-agents-of-a-tenant-their-provider-credentials)).
+
+- Give the names of the variables that each member reads, and their pattern,
+  in the README of the provider. For example: `POSTGRES_<CONNECTION>_HOST`,
+  `POSTGRES_<CONNECTION>_USER` and `POSTGRES_<CONNECTION>_PASSWORD`, with
+  `<CONNECTION>` from a `#[config]` field.
+- Keep a password in its own variable, not in a URL, so that the deployment
+  team can rotate it alone.
+- A WASM member reads only the variables that the `env` grant of the consumer
+  names. List the names, so that the consumer can grant them.
+
 ## Trigger members: the cursor
 
 A trigger member has one `poll` method. It returns `Ok(true)` to fire and

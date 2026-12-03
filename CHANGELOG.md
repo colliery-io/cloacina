@@ -680,6 +680,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The agents of a tenant get the `cloacina-tenant-env` Secret as
+  environment variables** (CLOACINA-T-1290). The Kubernetes actuator adds an
+  optional `envFrom` reference to the Secret `cloacina-tenant-env` in the
+  namespace of the tenant. The deployment team creates and fills the Secret;
+  providers read their credentials from it. With no Secret, an agent starts as
+  before. A variable that the actuator sets keeps its value. The Docker
+  actuator does not pass a tenant Secret.
+
 - **A poll trigger keeps a cursor between polls** (CLOACINA-T-1307,
   CLOACINA-T-1308, CLOACINA-T-1309). A poll returns a JSON value, and the
   next poll gets it back, also after a restart. Thus a trigger can fire on
@@ -1237,6 +1245,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fire.
 
 ### Upgrade notes
+
+- **Agent pods roll one time** (CLOACINA-T-1290): the agent pod template has a
+  new `envFrom` reference, so each agent Deployment of each tenant rolls on the
+  upgrade, together with the new agent image.
 
 - **Build every Rust package and every native provider again**
   (CLOACINA-T-1303, CLOACINA-T-1310, COLLIERY-I-0700). This release moves
