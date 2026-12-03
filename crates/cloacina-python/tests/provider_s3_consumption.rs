@@ -181,7 +181,8 @@ async fn the_python_package_uses_each_s3_member_and_new_objects() {
     ctx = find("delete_copy").execute(ctx).await.expect("delete");
     assert_eq!(ctx.get("deleted"), Some(&json!(["archive/daily.txt"])));
 
-    // The trigger: every key under reports/ fires once, then it skips.
+    // The trigger (`fire_on_existing` true): the key already under reports/
+    // fires at the first poll, then it skips.
     let trigger = runtime
         .get_trigger("new_reports")
         .expect("the trigger is registered");

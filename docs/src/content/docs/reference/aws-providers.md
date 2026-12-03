@@ -59,7 +59,7 @@ arrive.
 | `delete` | task | `region`, `bucket`, `prefix`, `endpoint`, `key` | `object_keys` or `object_key` | `deleted`, `deleted_count` |
 | `presign_get` | task | `region`, `bucket`, `prefix`, `endpoint`, `key`, `expires_secs` | `object_key` | `url`, `method`, `headers`, `expires_at`, `object_key` |
 | `presign_put` | task | `region`, `bucket`, `prefix`, `endpoint`, `key`, `expires_secs` | `object_key` | `url`, `method`, `headers`, `expires_at`, `object_key` |
-| `new_objects` | trigger | `region`, `bucket`, `prefix`, `endpoint`, `start_after`, `max_keys` | none | `keys`, `key_count`, `bucket` |
+| `new_objects` | trigger | `region`, `bucket`, `prefix`, `endpoint`, `start_after`, `fire_on_existing`, `max_keys` | none | `keys`, `key_count`, `bucket` |
 
 Give each config field. Give an empty string for a text field that you do
 not use.
@@ -79,7 +79,8 @@ not use.
 | `source_key`, `dest_key` | string | `copy`: the source and the destination keys, relative to `prefix`. Empty: the key comes from `from_key` or `to_key`. |
 | `dest_bucket` | string | `copy`: the destination bucket. Empty: `bucket`. |
 | `expires_secs` | integer | `presign_get`, `presign_put`: the life of the URL in seconds, from 1 to 604800 (7 days). |
-| `start_after` | string | `new_objects`: with no cursor, the trigger starts after this key (relative to `prefix`). Empty: the trigger starts at the first key. |
+| `start_after` | string | `new_objects`: with no cursor, the trigger starts after this key (relative to `prefix`). Empty: see `fire_on_existing`. |
+| `fire_on_existing` | boolean | `new_objects`: with no cursor and an empty `start_after`. `false`: the first poll does not fire on the keys already under `prefix`. `true`: the first poll fires on them. |
 | `object_key` | string, optional | The key of one run, when `key` is empty. |
 | `object_keys` | array of strings, optional | `delete`: the keys of one run, when `key` is empty. |
 | `body` | string or JSON, optional | `put_object`: the body to write. A string is written as it is. Another JSON value is written as JSON text. |
@@ -159,7 +160,15 @@ Each poll lists the keys under `prefix` that sort after the cursor:
    after them.
 
 With no cursor, the first poll starts after `start_after`. With an empty
-`start_after`, the first poll fires on the keys that are under `prefix` now.
+`start_after`, `fire_on_existing` decides what the first poll does with the
+keys that are under `prefix` now:
+
+- `false`: the first poll does not fire. It stores the last of these keys
+  as the cursor (`""` when there is none), so only keys added after it
+  fire. This is the same as `new_rows` of the postgres provider and
+  `schema_changed` of the glue provider. To find the last key, the first
+  poll lists the whole prefix: one S3 list call for each 1000 keys.
+- `true`: the first poll fires on these keys, `max_keys` at a time.
 
 The engine stores the cursor with the fire, so a restart of the runner does
 not fire again on the same keys. A failed poll keeps the cursor.
@@ -204,7 +213,7 @@ constructor!(
     runtime = "native",
     config = {
         region = "eu-west-1", bucket = "acme-data", prefix = "orders/", endpoint = "",
-        start_after = "", max_keys = 100
+        start_after = "", fire_on_existing = false, max_keys = 100
     },
 )]
 pub struct NewOrders;

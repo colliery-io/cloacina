@@ -26,8 +26,10 @@
 //! 5. `presign`: `presign_put` makes a URL that takes an upload with plain
 //!    HTTP; `presign_get` makes a URL that gives it back.
 //! 6. `NewFiles` (`new_objects`) fires `on_new_files` on each new key under
-//!    `inbox/`. The runner stops and a new runner starts on the same
-//!    database; the next fire has only the key added after the restart.
+//!    `inbox/`. A key there before the first poll does not fire
+//!    (`fire_on_existing = false`). The runner stops and a new runner starts
+//!    on the same database; the next fire has only the key added after the
+//!    restart.
 //!
 //! Needs the AWS Emulator and its variables:
 //! `angreal aws-emulator up` and `eval "$(angreal aws-emulator env)"`.
@@ -312,7 +314,8 @@ pub mod on_new_files {
     runtime = "native",
     config = {
         region = "us-east-1", bucket = "certify-s3", prefix = "inbox/",
-        endpoint = "https://127.0.0.1:9297", start_after = "", max_keys = 100
+        endpoint = "https://127.0.0.1:9297", start_after = "",
+        fire_on_existing = false, max_keys = 100
     },
 )]
 pub struct NewFiles;
@@ -540,21 +543,23 @@ async fn certify() {
     );
 
     // ---- new_objects ----
+    // a.txt is there before the trigger starts: with `fire_on_existing`
+    // false, the first poll stores it as the cursor and does not fire.
     drop_file(&runner, "2026-12-03T10-00-a.txt").await;
     let id = schedule_trigger(&runner).await;
-    wait_for("new_objects to fire on a.txt", || {
-        !NEW_FILE_FIRES.lock().unwrap().is_empty()
-    })
-    .await;
     wait_for_cursor(
         &runner,
         id,
         json!({ "last_key": "inbox/2026-12-03T10-00-a.txt" }),
     )
     .await;
+    if !NEW_FILE_FIRES.lock().unwrap().is_empty() {
+        fail("new_objects fired on a key that was there before it started");
+    }
+    println!("ok   new_objects skipped a.txt, there before the first poll");
     drop_file(&runner, "2026-12-03T10-05-b.txt").await;
     wait_for("new_objects to fire on b.txt", || {
-        NEW_FILE_FIRES.lock().unwrap().len() >= 2
+        !NEW_FILE_FIRES.lock().unwrap().is_empty()
     })
     .await;
     wait_for_cursor(
@@ -567,7 +572,7 @@ async fn certify() {
         .shutdown()
         .await
         .unwrap_or_else(|e| fail(format!("shutdown: {e}")));
-    println!("ok   new_objects fired on a.txt, then on b.txt; the runner stopped");
+    println!("ok   new_objects fired on b.txt; the runner stopped");
 
     // ---- Second runner, same database ----
     let runner = start_runner(&url).await;
@@ -578,7 +583,7 @@ async fn certify() {
     }
     drop_file(&runner, "2026-12-03T10-10-c.txt").await;
     wait_for("new_objects to fire on c.txt", || {
-        NEW_FILE_FIRES.lock().unwrap().len() >= 3
+        NEW_FILE_FIRES.lock().unwrap().len() >= 2
     })
     .await;
     // A few more polls: nothing fires again.
@@ -589,7 +594,6 @@ async fn certify() {
         .unwrap_or_else(|e| fail(format!("shutdown: {e}")));
     let fires = NEW_FILE_FIRES.lock().unwrap().clone();
     let want = vec![
-        vec!["2026-12-03T10-00-a.txt".to_string()],
         vec!["2026-12-03T10-05-b.txt".to_string()],
         vec!["2026-12-03T10-10-c.txt".to_string()],
     ];

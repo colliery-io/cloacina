@@ -240,3 +240,82 @@ async fn a_presigned_put_url_takes_an_upload_and_a_presigned_get_url_returns_it(
     assert!(ok, "the presigned GET failed");
     assert_eq!(body, "presigned body");
 }
+
+/// A prefix no earlier run used, so the bucket's old keys stay out.
+fn fresh_prefix(name: &str) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    format!("{name}-{nanos}/")
+}
+
+fn keys_of(polled: &ops::Polled) -> Vec<&str> {
+    polled.keys.iter().map(|o| o.key.as_str()).collect()
+}
+
+#[tokio::test]
+async fn new_objects_skips_the_keys_already_there_by_default() {
+    let bucket = "t1339-first-poll";
+    let Some(client) = setup(bucket).await else {
+        return;
+    };
+    let p = fresh_prefix("skip");
+    for k in ["a", "b"] {
+        put_text(&client, bucket, &format!("{p}{k}"), "x").await;
+    }
+    let start = spec::new_objects_start(None, &p, "", false).unwrap();
+    let first = ops::poll_new_objects(&client, bucket, &p, &start, 10)
+        .await
+        .unwrap();
+    assert!(first.keys.is_empty(), "the keys already there do not fire");
+    let cursor = first.cursor.expect("the first poll stores a cursor");
+    assert_eq!(cursor, spec::cursor_after(&format!("{p}b")));
+
+    put_text(&client, bucket, &format!("{p}c"), "x").await;
+    let start = spec::new_objects_start(Some(&cursor), &p, "", false).unwrap();
+    let next = ops::poll_new_objects(&client, bucket, &p, &start, 10)
+        .await
+        .unwrap();
+    assert_eq!(keys_of(&next), [format!("{p}c")]);
+
+    // An empty prefix stores `""`: its first key fires.
+    let empty = fresh_prefix("empty");
+    let start = spec::new_objects_start(None, &empty, "", false).unwrap();
+    let first = ops::poll_new_objects(&client, bucket, &empty, &start, 10)
+        .await
+        .unwrap();
+    assert!(first.keys.is_empty());
+    let cursor = first.cursor.expect("a cursor for an empty prefix");
+    assert_eq!(cursor, spec::cursor_after(""));
+    put_text(&client, bucket, &format!("{empty}a"), "x").await;
+    let start = spec::new_objects_start(Some(&cursor), &empty, "", false).unwrap();
+    let next = ops::poll_new_objects(&client, bucket, &empty, &start, 10)
+        .await
+        .unwrap();
+    assert_eq!(keys_of(&next), [format!("{empty}a")]);
+}
+
+#[tokio::test]
+async fn new_objects_fires_on_the_keys_already_there_with_fire_on_existing() {
+    let bucket = "t1339-first-poll";
+    let Some(client) = setup(bucket).await else {
+        return;
+    };
+    let p = fresh_prefix("fire");
+    for k in ["a", "b"] {
+        put_text(&client, bucket, &format!("{p}{k}"), "x").await;
+    }
+    let start = spec::new_objects_start(None, &p, "", true).unwrap();
+    let first = ops::poll_new_objects(&client, bucket, &p, &start, 10)
+        .await
+        .unwrap();
+    assert_eq!(keys_of(&first), [format!("{p}a"), format!("{p}b")]);
+    let cursor = first.cursor.expect("a fire stores a cursor");
+    assert_eq!(cursor, spec::cursor_after(&format!("{p}b")));
+    let start = spec::new_objects_start(Some(&cursor), &p, "", true).unwrap();
+    let next = ops::poll_new_objects(&client, bucket, &p, &start, 10)
+        .await
+        .unwrap();
+    assert!(next.keys.is_empty() && next.cursor.is_none(), "no new key");
+}

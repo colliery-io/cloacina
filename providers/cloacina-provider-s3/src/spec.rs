@@ -129,25 +129,44 @@ pub fn trigger_page(max_keys: u64) -> Result<i32, ConstructorError> {
     Ok(max_keys as i32)
 }
 
-/// The S3 key that `new_objects` lists after: the `last_key` of the cursor,
-/// else `start_after` under the prefix, else none (list from the start).
-pub fn start_after(
+/// Where one poll of `new_objects` starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NewObjectsStart {
+    /// The first poll with `start_after` empty and `fire_on_existing` off:
+    /// store the newest key under the prefix as the cursor and do not fire.
+    Baseline,
+    /// Fire on the keys after this S3 key. `None`: from the first key.
+    After(Option<String>),
+}
+
+/// Where `new_objects` starts: after the `last_key` of the cursor, else after
+/// `start_after` under the prefix. With neither, the first poll records the
+/// newest key and does not fire, unless `fire_on_existing` is on: then it
+/// fires on the keys already there. An empty `last_key` (the baseline of an
+/// empty prefix) lists from the first key.
+pub fn new_objects_start(
     cursor: Option<&Value>,
     prefix: &str,
     start_after: &str,
-) -> Result<Option<String>, ConstructorError> {
+    fire_on_existing: bool,
+) -> Result<NewObjectsStart, ConstructorError> {
     if let Some(c) = cursor {
         return match c.get("last_key") {
-            Some(Value::String(k)) => Ok(Some(k.clone())),
+            Some(Value::String(k)) if k.is_empty() => Ok(NewObjectsStart::After(None)),
+            Some(Value::String(k)) => Ok(NewObjectsStart::After(Some(k.clone()))),
             _ => Err(err(format!(
                 "the cursor {c} has no string `last_key`; clear the cursor of this trigger"
             ))),
         };
     }
-    if start_after.is_empty() {
-        Ok(None)
+    if !start_after.is_empty() {
+        Ok(NewObjectsStart::After(Some(format!(
+            "{prefix}{start_after}"
+        ))))
+    } else if fire_on_existing {
+        Ok(NewObjectsStart::After(None))
     } else {
-        Ok(Some(format!("{prefix}{start_after}")))
+        Ok(NewObjectsStart::Baseline)
     }
 }
 
@@ -280,17 +299,46 @@ mod tests {
     #[test]
     fn the_cursor_wins_over_start_after() {
         let c = json!({ "last_key": "in/2026-12-02/b" });
-        assert_eq!(
-            start_after(Some(&c), "in/", "2026-12-01/").unwrap(),
-            Some("in/2026-12-02/b".to_string())
-        );
-        assert_eq!(
-            start_after(None, "in/", "2026-12-01/").unwrap(),
-            Some("in/2026-12-01/".to_string())
-        );
-        assert_eq!(start_after(None, "in/", "").unwrap(), None);
-        assert!(start_after(Some(&json!({ "last": 3 })), "in/", "").is_err());
+        for fire_on_existing in [false, true] {
+            assert_eq!(
+                new_objects_start(Some(&c), "in/", "2026-12-01/", fire_on_existing).unwrap(),
+                NewObjectsStart::After(Some("in/2026-12-02/b".to_string()))
+            );
+            assert_eq!(
+                new_objects_start(None, "in/", "2026-12-01/", fire_on_existing).unwrap(),
+                NewObjectsStart::After(Some("in/2026-12-01/".to_string()))
+            );
+        }
+        assert!(new_objects_start(Some(&json!({ "last": 3 })), "in/", "", false).is_err());
         assert_eq!(cursor_after("in/x"), json!({ "last_key": "in/x" }));
+    }
+
+    #[test]
+    fn the_first_poll_skips_the_keys_already_there_by_default() {
+        assert_eq!(
+            new_objects_start(None, "in/", "", false).unwrap(),
+            NewObjectsStart::Baseline
+        );
+    }
+
+    #[test]
+    fn the_first_poll_fires_on_the_keys_already_there_with_fire_on_existing() {
+        assert_eq!(
+            new_objects_start(None, "in/", "", true).unwrap(),
+            NewObjectsStart::After(None)
+        );
+    }
+
+    #[test]
+    fn an_empty_last_key_lists_from_the_first_key() {
+        // The baseline of an empty prefix stores `""`: the next key fires.
+        let c = cursor_after("");
+        for fire_on_existing in [false, true] {
+            assert_eq!(
+                new_objects_start(Some(&c), "in/", "", fire_on_existing).unwrap(),
+                NewObjectsStart::After(None)
+            );
+        }
     }
 
     #[test]

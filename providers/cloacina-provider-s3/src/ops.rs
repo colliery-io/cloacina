@@ -243,6 +243,73 @@ pub async fn list(
     }
 }
 
+/// The last key under `prefix`, in S3 key order, or `None` when there is
+/// none. S3 lists only forward, so this reads every page of the prefix.
+pub async fn last_key(
+    client: &Client,
+    bucket: &str,
+    prefix: &str,
+) -> Result<Option<String>, ConstructorError> {
+    let mut last = None;
+    let mut token: Option<String> = None;
+    loop {
+        let mut req = client
+            .list_objects_v2()
+            .bucket(bucket)
+            .prefix(prefix)
+            .max_keys(spec::LIST_PAGE_MAX as i32);
+        if let Some(t) = &token {
+            req = req.continuation_token(t);
+        }
+        let page = req
+            .send()
+            .await
+            .map_err(|e| s3_error(&format!("list_objects_v2 {bucket}/{prefix}"), e))?;
+        if let Some(k) = page.contents().last().and_then(|o| o.key()) {
+            last = Some(k.to_string());
+        }
+        match page.next_continuation_token() {
+            Some(t) if page.is_truncated() == Some(true) => token = Some(t.to_string()),
+            _ => return Ok(last),
+        }
+    }
+}
+
+/// What one poll of `new_objects` found.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Polled {
+    /// The keys to fire on, in key order. Empty: do not fire.
+    pub keys: Vec<Listed>,
+    /// The cursor to store, or `None` to keep the stored one.
+    pub cursor: Option<serde_json::Value>,
+}
+
+/// One poll of `new_objects` from `start`. A baseline stores the newest key
+/// under `prefix` (`""` when there is none) and fires on nothing; else the
+/// poll takes at most `page` keys after the start.
+pub async fn poll_new_objects(
+    client: &Client,
+    bucket: &str,
+    prefix: &str,
+    start: &spec::NewObjectsStart,
+    page: u64,
+) -> Result<Polled, ConstructorError> {
+    match start {
+        spec::NewObjectsStart::Baseline => {
+            let last = last_key(client, bucket, prefix).await?;
+            Ok(Polled {
+                keys: Vec::new(),
+                cursor: Some(spec::cursor_after(last.as_deref().unwrap_or(""))),
+            })
+        }
+        spec::NewObjectsStart::After(after) => {
+            let keys = list(client, bucket, prefix, after.as_deref(), page, false).await?;
+            let cursor = keys.last().map(|l| spec::cursor_after(&l.key));
+            Ok(Polled { keys, cursor })
+        }
+    }
+}
+
 /// Copies `source_bucket/source_key` to `dest_bucket/dest_key`. Gives the
 /// ETag of the copy.
 pub async fn copy(

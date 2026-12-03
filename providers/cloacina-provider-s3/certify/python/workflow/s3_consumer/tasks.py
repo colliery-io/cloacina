@@ -97,7 +97,7 @@ cloaca.constructor(
     from_=FROM,
     constructor="new_objects",
     runtime="native",
-    config={**WHERE, "start_after": "", "max_keys": 100},
+    config={**WHERE, "start_after": "", "fire_on_existing": True, "max_keys": 100},
 )
 def new_reports():
     """Not called: the provider member polls."""

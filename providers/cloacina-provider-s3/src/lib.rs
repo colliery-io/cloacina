@@ -507,9 +507,12 @@ impl PresignPut {
 /// Fires on the keys under `prefix` that sort after its cursor. The cursor
 /// keeps the last S3 key that fired: `{"last_key": "<prefix><key>"}`.
 ///
-/// - No cursor and `start_after` empty: every key under `prefix` is new.
+/// - No cursor and `start_after` empty (the first poll): the keys already
+///   under `prefix` do not fire. The trigger stores the newest of them as
+///   its cursor; only keys after it fire. With `fire_on_existing` on, the
+///   keys already there fire instead.
 /// - No cursor and `start_after` set: keys after `<prefix><start_after>`
-///   fire.
+///   fire, whatever `fire_on_existing` is.
 /// - One fire takes at most `max_keys` keys (1 to 1000), in key order; the
 ///   rest fire on the next polls.
 ///
@@ -543,6 +546,10 @@ pub struct NewObjects {
     /// With no cursor, start after this key (under `prefix`). Empty: from the start.
     #[config]
     start_after: String,
+    /// With no cursor and `start_after` empty: `true` fires on the keys
+    /// already under `prefix`; `false` skips them and fires only on new keys.
+    #[config]
+    fire_on_existing: bool,
     /// The most keys one fire takes: 1 to 1000.
     #[config]
     max_keys: u64,
@@ -552,22 +559,23 @@ impl NewObjects {
     async fn poll(&self) -> Result<bool, ConstructorError> {
         let page = spec::trigger_page(self.max_keys)?;
         let cursor = self.cursor();
-        let after = spec::start_after(cursor.as_ref(), &self.prefix, &self.start_after)?;
-        let client = ops::client(&self.region, &self.endpoint).await;
-        let listed = ops::list(
-            &client,
-            &self.bucket,
+        let start = spec::new_objects_start(
+            cursor.as_ref(),
             &self.prefix,
-            after.as_deref(),
-            page as u64,
-            false,
-        )
-        .await?;
-        let Some(last) = listed.last() else {
+            &self.start_after,
+            self.fire_on_existing,
+        )?;
+        let client = ops::client(&self.region, &self.endpoint).await;
+        let polled =
+            ops::poll_new_objects(&client, &self.bucket, &self.prefix, &start, page as u64).await?;
+        if let Some(c) = polled.cursor {
+            self.set_cursor(c);
+        }
+        if polled.keys.is_empty() {
             return Ok(false);
-        };
-        self.set_cursor(spec::cursor_after(&last.key));
-        let keys: Vec<&str> = listed
+        }
+        let keys: Vec<&str> = polled
+            .keys
             .iter()
             .map(|o| spec::relative_key(&self.prefix, &o.key))
             .collect();

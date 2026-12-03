@@ -68,6 +68,7 @@ struct NewObjectsConfig {
     prefix: String,
     endpoint: String,
     start_after: String,
+    fire_on_existing: bool,
     max_keys: u64,
 }
 
@@ -198,6 +199,7 @@ async fn s3_members_run_through_the_loader_with_credentials_from_the_chain() {
             prefix,
             endpoint,
             start_after: format!("{}", stamp - 1),
+            fire_on_existing: false,
             max_keys: 10,
         }),
         TriggerBinding::default(),
@@ -214,4 +216,30 @@ async fn s3_members_run_through_the_loader_with_credentials_from_the_chain() {
     assert_eq!(cursor, Some(json!({ "last_key": format!("loader/{key}") })));
     let (result, _) = trigger.poll_with_cursor(cursor).await.expect("poll");
     assert!(matches!(result, TriggerResult::Skip), "no new key: skip");
+
+    // With `start_after` empty and `fire_on_existing` false, the first poll
+    // does not fire on the keys already there: it stores the newest one.
+    let first = load_trigger_constructor(
+        &search_path,
+        PROVIDER,
+        "new_objects",
+        &cfg(|region, bucket, prefix, endpoint| NewObjectsConfig {
+            region,
+            bucket,
+            prefix,
+            endpoint,
+            start_after: String::new(),
+            fire_on_existing: false,
+            max_keys: 10,
+        }),
+        TriggerBinding::default(),
+        &grants,
+    )
+    .expect("load new_objects");
+    let (result, cursor) = first.poll_with_cursor(None).await.expect("poll");
+    assert!(
+        matches!(result, TriggerResult::Skip),
+        "the keys already there do not fire, got {result:?}"
+    );
+    assert_eq!(cursor, Some(json!({ "last_key": format!("loader/{key}") })));
 }
