@@ -165,3 +165,42 @@ pub struct NewPaidOrders;
 
 The agents of the tenant need `POSTGRES_WAREHOUSE_HOST`,
 `POSTGRES_WAREHOUSE_USER` and `POSTGRES_WAREHOUSE_PASSWORD`.
+
+## `cloacina-provider-mysql`
+
+The MySQL provider has the members of the postgres provider, with the same
+config, params and context keys. The `new_rows` cursor works in the same way.
+These items are different:
+
+- The SQL is MySQL SQL. Each `?` takes the next value of `sql_params`.
+- The variables start with `MYSQL_<CONNECTION>_`. A member needs `HOST`,
+  `USER` and `PASSWORD`. The defaults of the others: `PORT` `3306`,
+  `DATABASE` the user name, `SSLMODE` `require`, `POOL_SIZE` `4`.
+  `SSLROOTCERT` has no default.
+- With `SSLMODE=require`, the member checks the server certificate against
+  the Mozilla roots that the driver carries and the PEM file in `SSLROOTCERT`.
+- Each connection sets `time_zone = '+00:00'`, so `TIMESTAMP` values are in
+  UTC.
+- MySQL does not tell the client the types of the parameters. Thus a JSON
+  value binds by its own kind. A number binds as a number and a string as a
+  string. `true` binds as `1`, and an array or an object as JSON text. The
+  server converts the value to the type of the column.
+
+### Types
+
+| MySQL | JSON in the context | In a file |
+|---|---|---|
+| `TINYINT` (and `BOOL`), `SMALLINT`, `MEDIUMINT`, `INT`, `BIGINT`, `YEAR` | number | `Int64` (`UInt64` for `BIGINT UNSIGNED`) |
+| `BIT` | number | `UInt64` |
+| `FLOAT`, `DOUBLE` | number | `Float64` |
+| `DECIMAL` | string with each digit (`"12.50"`) | text |
+| `CHAR`, `VARCHAR`, `TEXT`, `ENUM`, `SET` | string | text |
+| `BINARY`, `VARBINARY`, `BLOB` | hex with a `\x` prefix | binary |
+| `JSON` | any JSON value | text |
+| `DATE` | `YYYY-MM-DD` | `Date32` |
+| `TIME` | `[-]HH:MM:SS[.ffffff]`, also above 24 hours | text |
+| `DATETIME` | `YYYY-MM-DDTHH:MM:SS[.ffffff]` | `Timestamp` (microseconds) |
+| `TIMESTAMP` | RFC 3339 in UTC (`2026-12-03T04:05:06Z`) | `Timestamp` (microseconds, UTC) |
+
+A spatial type fails, and the message names the column. Cast it in the SQL,
+for example `ST_AsText(g)`.

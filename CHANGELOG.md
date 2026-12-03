@@ -694,6 +694,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   provider wave. A CI job runs its tests and its certify harness against a
   Postgres service.
 
+- **`cloacina-provider-mysql`** (CLOACINA-T-1332): the same members for
+  MySQL, with `MYSQL_<CONNECTION>_*` variables. `angreal services up` starts a
+  MySQL container (`cloacina-mysql`, port 13306, volume
+  `cloacina_mysql_data`) for its tests.
+
 - **The agents of a tenant get the `cloacina-tenant-env` Secret as
   environment variables** (CLOACINA-T-1290). The Kubernetes actuator adds an
   optional `envFrom` reference to the Secret `cloacina-tenant-env` in the
