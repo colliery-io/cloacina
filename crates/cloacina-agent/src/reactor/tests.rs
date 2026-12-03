@@ -574,13 +574,6 @@ async fn an_injected_event_is_kept_until_a_stored_checkpoint_covers_it() {
     // server says that checkpoint is stored.
     let data = BASE64.encode(r#"{"v":1}"#);
     assert!(deliver_event(Some("public"), &reactor, "alpha", &data, 501));
-    assert!(!deliver_event(
-        Some("public"),
-        "another_reactor",
-        "alpha",
-        &data,
-        599
-    ));
     wait_for("a checkpoint that covers the event", || {
         covering(&sent, 501).is_some()
     })

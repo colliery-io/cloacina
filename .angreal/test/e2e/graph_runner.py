@@ -1,0 +1,160 @@
+"""Fleet e2e test of the graph runner (COLLIERY-I-0689, CLOACINA-A-0024).
+
+One live stack from `_fleet_stack.py` with `CLOACINA_REACTIVE_GRAPHS=runner`,
+and the fixture `demo-routing-rust` (reactor `market_maker_reactor`, socket
+accumulators `orderbook` and `pricing`).
+
+1. An agent connects: the server gives it the reactor at epoch 1, and its
+   worker loads the package library.
+2. Events are injected through the server. Each is acked only after the
+   server has stored a checkpoint that covers it; the reactor fires and its
+   firings are written.
+3. A second agent connects and the first is killed. The server gives the
+   reactor to the second at epoch 2. An event injected while the reactor had
+   no live owner is not lost: it is acked by the second agent.
+
+The reactor's row is read with `psql` (there is no API for it yet,
+CLOACINA-T-1321).
+
+Run with: `angreal test e2e graph-runner`.
+"""
+
+import subprocess
+import time
+
+import angreal  # type: ignore
+
+from .._utils import print_final_success, print_section_header
+from ._fleet_stack import DB_URL, FleetStack
+
+test = angreal.command_group(
+    name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
+)
+e2e = angreal.command_group(name="e2e", about="end-to-end tests against a live server")
+
+REACTOR = "market_maker_reactor"
+EVENT_KIND = f"agent_reactor_event:{REACTOR}"
+ORDERBOOK = {"best_bid": 100.0, "best_ask": 100.1}
+PRICING = {"mid_price": 100.05}
+
+
+def _sql(query: str) -> list[list[str]]:
+    """Rows of a query, as text columns."""
+    out = subprocess.run(
+        ["psql", DB_URL, "-At", "-F", "\t", "-c", query],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return [line.split("\t") for line in out.splitlines() if line]
+
+
+def _assignment() -> dict | None:
+    rows = _sql(
+        "select coalesce(agent_id, ''), epoch, coalesce(checkpoint_version, 0), "
+        "coalesce(octet_length(checkpoint), 0) "
+        f"from cloacina_global.reactor_assignments where reactor_name = '{REACTOR}'"
+    )
+    if not rows:
+        return None
+    agent, epoch, version, size = rows[0]
+    return {"agent": agent or None, "epoch": int(epoch), "version": int(version), "size": int(size)}
+
+
+def _events() -> dict[str, int]:
+    """The reactor's event rows by state."""
+    rows = _sql(
+        "select delivery_state, count(*) from cloacina_global.delivery_outbox "
+        f"where kind = '{EVENT_KIND}' group by 1"
+    )
+    return {state: int(count) for state, count in rows}
+
+
+def _firings() -> int:
+    return int(_sql(f"select count(*) from reactor_firings where reactor_name = '{REACTOR}'")[0][0])
+
+
+def _wait(what: str, ready, timeout_s: float = 120.0):
+    deadline = time.time() + timeout_s
+    last = None
+    while time.time() < deadline:
+        last = ready()
+        if last:
+            return last
+        time.sleep(1.0)
+    raise AssertionError(f"timed out after {timeout_s:.0f} s waiting for {what}; last: {last!r}")
+
+
+def _inject(stack: FleetStack, accumulator: str, event: dict) -> int:
+    body = stack.api("POST", f"/v1/health/accumulators/{accumulator}/inject", {"event": event})
+    return body["delivered"]
+
+
+@test()
+@e2e()
+@angreal.command(
+    name="graph-runner",
+    about="fleet e2e: a reactor runs on an agent, checkpoints to the server, and moves when its agent dies",
+    when_to_use=[
+        "checking that a reactor of a package runs in a worker on an agent with --reactive-graphs runner",
+        "checking that an injected event is acked after a stored checkpoint",
+        "checking that a reactor moves to a live agent at a new epoch with no lost event",
+    ],
+    when_not_to_use=["unit testing", "running without docker"],
+)
+def graph_runner():
+    print_section_header("graph runner: a reactor on an agent, with failover")
+    with FleetStack(
+        "graph-runner", 18094, 19014, server_env={"CLOACINA_REACTIVE_GRAPHS": "runner"}
+    ) as stack:
+        print("  publishing demo-routing-rust")
+        stack.compile_fixture("demo-routing-rust", timeout_s=1800.0)
+
+        # The package is loaded: the reactor has a row, and no owner.
+        row = _wait("the reactor's row", _assignment)
+        assert row["agent"] is None and row["epoch"] == 0, row
+        # An event with no owner waits.
+        assert _inject(stack, "orderbook", ORDERBOOK) == 0
+        assert _events() == {"pending": 1}, _events()
+        print("  ok: with no agent the reactor is unassigned and an event waits")
+
+        # 1. An agent: the reactor is placed and its worker runs.
+        log_a = stack.start_agent(max_concurrency=2)
+        row = _wait("the reactor to be given to the agent", lambda: (_assignment() or {}).get("agent") and _assignment())
+        assert row["epoch"] == 1, row
+        agent_a = row["agent"]
+        _wait("the worker of the first agent to run", lambda: "the reactor's worker runs" in log_a.read_text())
+        print(f"  ok: the reactor is on {agent_a} at epoch 1 and its worker runs")
+
+        # 2. Events: acked after a stored checkpoint; the reactor fires.
+        assert _inject(stack, "pricing", PRICING) == 1
+        _wait("the two events to be acked", lambda: _events() == {"acked": 2}, timeout_s=60.0)
+        row = _assignment()
+        assert row["version"] > 0 and row["size"] > 0, row
+        fired = _wait("a firing row", lambda: _firings() or None, timeout_s=30.0)
+        print(f"  ok: both events acked; checkpoint {row['version']} of {row['size']} bytes stored; {fired} firing(s)")
+
+        # 3. Failover: a second agent, the first is killed.
+        log_b = stack.start_agent(max_concurrency=2)
+        stack.agent_procs[0].kill()
+        stack.agent_procs[0].wait(timeout=10)
+        killed_at = time.time()
+        # Injected while the reactor's owner is dead.
+        _inject(stack, "pricing", {"mid_price": 101.0})
+        row = _wait(
+            "the reactor to move to the second agent",
+            lambda: (_assignment() or {}).get("epoch") == 2 and _assignment(),
+            timeout_s=180.0,
+        )
+        assert row["agent"] and row["agent"] != agent_a, row
+        _wait("the worker of the second agent to run", lambda: "the reactor's worker runs" in log_b.read_text())
+        print(f"  ok: the reactor moved to {row['agent']} at epoch 2, {time.time() - killed_at:.0f} s after the kill")
+        _wait("the third event to be acked", lambda: _events() == {"acked": 3}, timeout_s=60.0)
+        assert _inject(stack, "orderbook", {"best_bid": 101.0, "best_ask": 101.2}) == 1
+        _wait("the fourth event to be acked", lambda: _events() == {"acked": 4}, timeout_s=60.0)
+        assert _firings() > fired, (_firings(), fired)
+        after = _assignment()
+        assert after["agent"] == row["agent"] and after["epoch"] == 2, after
+        print(f"  ok: no event lost; {_firings()} firing(s); checkpoint of {after['size']} bytes from the second agent")
+
+    print_final_success("graph runner e2e passed")

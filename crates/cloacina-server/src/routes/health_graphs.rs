@@ -844,13 +844,23 @@ async fn runner_inject(
         )
         .into_response()
     };
-    // A key with no tenant names no tenant's accumulator.
-    let Some(tenant) = auth.tenant_id.as_deref() else {
+    // A key of a tenant reaches that tenant's accumulators. A platform admin
+    // key with no tenant reaches the one tenant that has the name. Any other
+    // key with no tenant reaches none (CLOACINA-T-1053).
+    if auth.tenant_id.is_none() && !auth.is_admin {
         return denied();
+    }
+    let tenant = match assigner
+        .reactor_of_accumulator(auth.tenant_id.as_deref(), &name)
+        .await
+    {
+        Ok(Some(row)) => row.tenant_id,
+        Ok(None) => return denied(),
+        Err(e) => return ApiError::bad_request("accumulator_ambiguous", e).into_response(),
     };
     // The declared type of the accumulator's input, as for an accumulator
     // in the server.
-    if let Some(registry) = tenant_registry(state, tenant).await
+    if let Some(registry) = tenant_registry(state, &tenant).await
         && let Ok(Some(slot)) = registry.find_accumulator_input_slot(&name).await
         && let Some(err) = validate_value_against_schema(value, &slot.schema)
     {
@@ -867,7 +877,7 @@ async fn runner_inject(
                 .into_response();
         }
     };
-    match assigner.route_event(tenant, &name, &event).await {
+    match assigner.route_event(Some(&tenant), &name, &event).await {
         Ok(route @ (EventRoute::Sent { .. } | EventRoute::Held { .. })) => {
             let delivered = usize::from(matches!(route, EventRoute::Sent { .. }));
             audit::log_accumulator_manual_inject(

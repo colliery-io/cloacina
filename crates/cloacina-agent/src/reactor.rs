@@ -235,6 +235,11 @@ pub(crate) async fn run_reactor_job(
                 () = store.changed() => {}
                 () = kick.notified() => {}
             }
+            // A wake with nothing new: wait again, take no checkpoint.
+            let waiting = handed.lock().expect("handed lock").has_waiting();
+            if store.version() == sent_version && !waiting {
+                continue;
+            }
         }
         if let Some(at) = last_sent {
             let since = at.elapsed();
@@ -464,13 +469,50 @@ pub(crate) fn deliver_event(
     };
     let running = runners();
     let Some(runner) = running.get(&key) else {
-        return false;
+        // The server moves a reactor's waiting events to its new owner
+        // before it sends the start, so an event can come first. It is kept
+        // for a short time for the start; with no start it is let go, and
+        // the server sends it to the reactor's owner.
+        early_events()
+            .entry(key.clone())
+            .or_default()
+            .push((push_id, line));
+        tokio::spawn(async move {
+            tokio::time::sleep(EARLY_EVENT_WAIT).await;
+            let mut early = early_events();
+            if let Some(events) = early.get_mut(&key) {
+                let before = events.len();
+                events.retain(|(id, _)| *id != push_id);
+                if events.len() < before {
+                    crate::push_registry().abandon(push_id);
+                }
+                if events.is_empty() {
+                    early.remove(&key);
+                }
+            }
+        });
+        return true;
     };
     // The list and the channel take the event together: a worker that
     // starts now gets it once, from the list.
     let mut unacked = runner.unacked.lock().expect("unacked lock");
     unacked.push_back((push_id, line.clone()));
     runner.control.send(line).is_ok()
+}
+
+/// How long an event for a reactor this agent does not run is kept for the
+/// reactor's start.
+const EARLY_EVENT_WAIT: Duration = Duration::from_secs(30);
+
+/// The events that came before the start of their reactor, by tenant and
+/// reactor name: the push and the control line of each, in their order.
+fn early_events() -> MutexGuard<'static, HashMap<(String, String), Vec<(i64, String)>>> {
+    type Early = Mutex<HashMap<(String, String), Vec<(i64, String)>>>;
+    static EARLY: OnceLock<Early> = OnceLock::new();
+    EARLY
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Ack the push of an event a stored checkpoint covers.
@@ -944,6 +986,14 @@ pub(crate) fn spawn_reactor_runner(
             crate::finish_and_ack(&ack_tx, push_id);
             return;
         };
+        // The events that came before this start go to the reactor first.
+        if let Some(early) = early_events().remove(&key) {
+            let mut kept = unacked.lock().expect("unacked lock");
+            for (id, line) in early {
+                kept.push_back((id, line.clone()));
+                let _ = control_tx.send(line);
+            }
+        }
         running.insert(
             key.clone(),
             Running {

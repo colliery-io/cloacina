@@ -164,26 +164,29 @@ pub async fn accumulator_ws(
     // The name is looked for in the key's own tenant; each frame becomes an
     // outbox row for the reactor's owner agent.
     if let Some(assigner) = crate::reactor_assigner::current() {
-        let known = match auth.tenant_id.as_deref() {
-            Some(tenant) => assigner
-                .reactor_of_accumulator(tenant, &name)
+        // A key of a tenant: that tenant's accumulators. A platform admin
+        // key with no tenant: the one tenant that has the name.
+        let tenant = if auth.tenant_id.is_some() || auth.is_admin {
+            assigner
+                .reactor_of_accumulator(auth.tenant_id.as_deref(), &name)
                 .await
                 .ok()
                 .flatten()
-                .is_some(),
-            None => false,
+                .map(|row| row.tenant_id)
+        } else {
+            None
         };
-        if !known {
+        let Some(tenant) = tenant else {
             record_ws_auth_failure("tenant_mismatch");
             return ApiError::forbidden(
                 "endpoint_access_denied",
                 format!("not authorized for accumulator '{}'", name),
             )
             .into_response();
-        }
+        };
         info!(accumulator = %name, key = %auth.name, "WebSocket upgrade accepted for accumulator (graph runner)");
         return ws.on_upgrade(move |socket| {
-            handle_runner_accumulator_socket(socket, name, auth, assigner)
+            handle_runner_accumulator_socket(socket, name, auth, tenant, assigner)
         });
     }
     // CLOACINA-T-1312: an accumulator in service that this replica has not
@@ -363,18 +366,18 @@ async fn handle_runner_accumulator_socket(
     mut socket: axum::extract::ws::WebSocket,
     name: String,
     auth: AuthenticatedKey,
+    tenant: String,
     assigner: std::sync::Arc<crate::reactor_assigner::ReactorAssigner>,
 ) {
     use crate::reactor_assigner::EventRoute;
     debug!(accumulator = %name, key = %auth.name, "accumulator WebSocket connected (graph runner)");
     let _conn_guard = WsConnectionGuard::new("accumulator");
-    let tenant = auth.tenant_id.clone().unwrap_or_default();
     while let Some(msg) = socket.recv().await {
         match msg {
             Ok(axum::extract::ws::Message::Binary(data)) => {
                 record_ws_message("accumulator", "in");
                 let bytes: Vec<u8> = data.into();
-                match assigner.route_event(&tenant, &name, &bytes).await {
+                match assigner.route_event(Some(&tenant), &name, &bytes).await {
                     Ok(EventRoute::Sent { .. } | EventRoute::Held { .. }) => {}
                     other => {
                         warn!(accumulator = %name, result = ?other, "the frame was not sent to the accumulator; closing");

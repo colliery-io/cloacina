@@ -336,10 +336,15 @@ impl MemoryStateStore {
         self.changed.notified().await
     }
 
-    fn write(&self, apply: impl FnOnce(&mut MemoryState)) {
+    /// Apply a write. `apply` says whether it changed the state: a write
+    /// of what is there already raises no version and wakes no waiter, so a
+    /// runner does not take a checkpoint for it.
+    fn write(&self, apply: impl FnOnce(&mut MemoryState) -> bool) {
         {
             let mut state = self.state.lock().expect("state lock");
-            apply(&mut state);
+            if !apply(&mut state) {
+                return;
+            }
             self.version.fetch_add(1, Ordering::SeqCst);
         }
         self.changed.notify_one();
@@ -359,6 +364,15 @@ impl MemoryStateStore {
             .and_then(|by_name| by_name.get(accumulator))
             .and_then(read)
     }
+}
+
+/// Put `new` in `slot`; whether that changed it.
+fn replace<T: PartialEq>(slot: &mut T, new: T) -> bool {
+    if *slot == new {
+        return false;
+    }
+    *slot = new;
+    true
 }
 
 fn accumulator_mut<'a>(
@@ -394,7 +408,12 @@ impl StateStore for MemoryStateStore {
         accumulator: &str,
         data: Vec<u8>,
     ) -> Result<(), String> {
-        self.write(|s| accumulator_mut(s, graph, accumulator).checkpoint = Some(data));
+        self.write(|s| {
+            replace(
+                &mut accumulator_mut(s, graph, accumulator).checkpoint,
+                Some(data),
+            )
+        });
         Ok(())
     }
 
@@ -414,7 +433,10 @@ impl StateStore for MemoryStateStore {
         sequence_number: i64,
     ) -> Result<(), String> {
         self.write(|s| {
-            accumulator_mut(s, graph, accumulator).boundary = Some((data, sequence_number))
+            replace(
+                &mut accumulator_mut(s, graph, accumulator).boundary,
+                Some((data, sequence_number)),
+            )
         });
         Ok(())
     }
@@ -427,7 +449,10 @@ impl StateStore for MemoryStateStore {
         capacity: i32,
     ) -> Result<(), String> {
         self.write(|s| {
-            accumulator_mut(s, graph, accumulator).state_buffer = Some((data, capacity))
+            replace(
+                &mut accumulator_mut(s, graph, accumulator).state_buffer,
+                Some((data, capacity)),
+            )
         });
         Ok(())
     }
@@ -448,9 +473,12 @@ impl StateStore for MemoryStateStore {
         sequential_queue: Option<Vec<u8>>,
     ) -> Result<(), String> {
         self.write(|s| {
-            s.snapshot
-                .reactors
-                .insert(graph.to_string(), (cache, dirty, sequential_queue));
+            let new = (cache, dirty, sequential_queue);
+            if s.snapshot.reactors.get(graph) == Some(&new) {
+                return false;
+            }
+            s.snapshot.reactors.insert(graph.to_string(), new);
+            true
         });
         Ok(())
     }
@@ -478,7 +506,10 @@ impl StateStore for MemoryStateStore {
             payload,
             fired_at_unix_ms: chrono::Utc::now().timestamp_millis(),
         };
-        self.write(|s| s.firings.push(record));
+        self.write(|s| {
+            s.firings.push(record);
+            true
+        });
         Ok(())
     }
 }
@@ -535,6 +566,25 @@ mod tests {
         assert_eq!(firings[0].reactor, "rx");
         assert_eq!(firings[0].payload, Some(vec![9]));
         assert!(store.take_firings().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_write_of_what_is_there_raises_no_version() {
+        let store = MemoryStateStore::new();
+        store
+            .save_reactor_state("rx", vec![1], vec![2], None)
+            .await
+            .unwrap();
+        store.save_boundary("rx", "a", vec![3], 1).await.unwrap();
+        let version = store.version();
+        store
+            .save_reactor_state("rx", vec![1], vec![2], None)
+            .await
+            .unwrap();
+        store.save_boundary("rx", "a", vec![3], 1).await.unwrap();
+        assert_eq!(store.version(), version);
+        store.save_boundary("rx", "a", vec![3], 2).await.unwrap();
+        assert_eq!(store.version(), version + 1);
     }
 
     #[tokio::test]

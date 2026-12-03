@@ -297,11 +297,13 @@ impl ReactorAssigner {
         ))
     }
 
-    /// The reactor of `tenant` that the accumulator `name` feeds, with its
-    /// row.
+    /// The reactor that the accumulator `name` feeds, with its row. With a
+    /// `tenant`: of that tenant only. With none (a platform admin key with
+    /// no tenant): of any tenant, when exactly one has an accumulator of
+    /// that name; more than one is an error that names them.
     pub async fn reactor_of_accumulator(
         &self,
-        tenant: &str,
+        tenant: Option<&str>,
         accumulator: &str,
     ) -> Result<Option<ReactorAssignment>, String> {
         let rows = self
@@ -310,10 +312,22 @@ impl ReactorAssigner {
             .list()
             .await
             .map_err(|e| e.to_string())?;
-        Ok(rows.into_iter().find(|row| {
-            row.tenant_id == tenant
-                && ReactorSpec::from_json(&row.spec).is_ok_and(|s| s.has_accumulator(accumulator))
-        }))
+        let mut found: Vec<ReactorAssignment> = rows
+            .into_iter()
+            .filter(|row| {
+                tenant.is_none_or(|t| row.tenant_id == t)
+                    && ReactorSpec::from_json(&row.spec)
+                        .is_ok_and(|s| s.has_accumulator(accumulator))
+            })
+            .collect();
+        if found.len() > 1 {
+            let tenants: Vec<&str> = found.iter().map(|r| r.tenant_id.as_str()).collect();
+            return Err(format!(
+                "accumulator '{accumulator}' is in more than one tenant ({}); use a key of the tenant",
+                tenants.join(", ")
+            ));
+        }
+        Ok(found.pop())
     }
 
     /// Send an event to the accumulator `name` of a reactor of `tenant`
@@ -322,7 +336,7 @@ impl ReactorAssigner {
     /// stored checkpoint covers the event.
     pub async fn route_event(
         &self,
-        tenant: &str,
+        tenant: Option<&str>,
         accumulator: &str,
         event: &[u8],
     ) -> Result<EventRoute, String> {
@@ -344,7 +358,7 @@ impl ReactorAssigner {
             .enqueue(NewDeliveryOutbox {
                 recipient,
                 kind: reactor_event_kind(&row.reactor_name),
-                tenant_id: tenant_of(tenant),
+                tenant_id: tenant_of(&row.tenant_id),
                 payload,
             })
             .await
@@ -1096,14 +1110,14 @@ mod tests {
         // No such accumulator in the tenant; and none in another tenant.
         assert_eq!(
             f.assigner
-                .route_event(TENANT, "other", b"{}")
+                .route_event(Some(TENANT), "other", b"{}")
                 .await
                 .unwrap(),
             EventRoute::NoSuchAccumulator
         );
         assert_eq!(
             f.assigner
-                .route_event("globex", "ticks", b"{}")
+                .route_event(Some("globex"), "ticks", b"{}")
                 .await
                 .unwrap(),
             EventRoute::NoSuchAccumulator
@@ -1111,7 +1125,10 @@ mod tests {
 
         // No agent yet: the event waits.
         assert_eq!(
-            f.assigner.route_event(TENANT, "ticks", b"1").await.unwrap(),
+            f.assigner
+                .route_event(Some(TENANT), "ticks", b"1")
+                .await
+                .unwrap(),
             EventRoute::Held {
                 reactor: "rx".to_string()
             }
@@ -1123,7 +1140,7 @@ mod tests {
         register(&f.registry, "agent-a", TENANT, true).await;
         assert_eq!(f.assigner.tick().await, 1);
         assert_eq!(
-            f.assigner.route_event(TENANT, "ticks", b"2").await.unwrap(),
+            f.assigner.route_event(None, "ticks", b"2").await.unwrap(),
             EventRoute::Sent {
                 reactor: "rx".to_string(),
                 agent_id: "agent-a".to_string()
