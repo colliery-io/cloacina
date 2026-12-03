@@ -1,0 +1,27 @@
+# Smoke test of the AWS Emulator setup (CLOACINA-T-1338).
+#
+# Run it with `angreal aws-emulator smoke`, after `angreal aws-emulator up`.
+# It calls S3, Glue, Athena and STS through the AWS SDK for Rust at
+# AWS_ENDPOINT_URL. When the emulator does not answer, it prints SKIP and
+# exits 0.
+[package]
+name = "aws-emulator-smoke"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+license = "Apache-2.0"
+
+[workspace]
+
+[dependencies]
+aws-config = { version = "1", features = ["behavior-version-latest"] }
+# aws-sdk-athena 1.134.0 (2026-12-01) sends Athena calls as REST JSON
+# (POST /query-executions). AWS Emulator 1.0.1031 serves Athena only with
+# X-Amz-Target JSON and refuses them. Move this pin with the emulator pin.
+aws-sdk-athena = "=1.133.0"
+aws-sdk-glue = "1"
+aws-sdk-s3 = "1"
+aws-sdk-sts = "1"
+aws-smithy-types = "1"
+tokio = { version = "1", default-features = false, features = ["macros", "rt-multi-thread", "time"] }

@@ -1,0 +1,70 @@
+---
+# CLOACINA-T-1338: the AWS Emulator for the AWS provider tests.
+#
+# Builds the pinned emulator image (providers/aws-emulator/Dockerfile), starts
+# it with the same angreal task as on a development machine, and runs the AWS
+# SDK smoke test against it: STS, an S3 bucket and object, a Glue database
+# and an Athena query. No AWS account is used.
+name: AWS Emulator
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'providers/aws-emulator/**'
+      - '.angreal/task_aws_emulator.py'
+      - '.github/workflows/aws-emulator.yml'
+  pull_request:
+    paths:
+      - 'providers/aws-emulator/**'
+      - '.angreal/task_aws_emulator.py'
+      - '.github/workflows/aws-emulator.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aws-emulator-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: AWS Emulator smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install angreal
+        uses: ./.github/actions/install-angreal
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.100.0
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "providers/aws-emulator/smoke -> target"
+
+      - name: Start the AWS Emulator
+        run: angreal aws-emulator up
+
+      - name: Smoke test
+        env:
+          # In CI an emulator that does not answer is a failure, not a skip.
+          CLOACINA_AWS_EMULATOR_REQUIRED: "1"
+        run: angreal aws-emulator smoke
+
+      - name: Emulator log
+        if: failure()
+        run: docker logs cloacina-aws-emulator
+
+      - name: Stop the AWS Emulator
+        if: always()
+        run: angreal aws-emulator down
