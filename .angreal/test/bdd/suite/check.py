@@ -48,9 +48,10 @@ writes a key or the database password to the report or to a snapshot.
 
 What it keeps in `--out`: the state of each rule in `state.json`, so a
 restart of the checker does not reset "held since"; the pods' output lines
-in `logs/`, for three hours, so the lines of a pod that a disturbance deleted
-stay in later passes (a rule that needs an older line says its count is
-not known); the snapshots of `--record` in `snapshots/`, the newest
+in `logs/`, so the lines of a pod that a disturbance deleted stay in later
+passes: the agents' marks for six hours, the failure rules' lookback, the
+server's lines for three (`sources.LOG_KEEP_BY_SOURCE`; a rule that needs an
+older line says its count is not known); the snapshots of `--record` in `snapshots/`, the newest
 `--keep-snapshots` of them (default 200; no rule reads an old one). It reads
 `deployed.json` there, which the bring-up writes (the commit and the image
 digests it deployed), and the report names them.
@@ -84,7 +85,7 @@ DEFAULT_PORT = 8377
 # CLOACINA-T-1316: snapshots kept by `--record`. No rule reads an old
 # snapshot (time across passes is in state.json, the disturbance record and
 # logs/); they serve `--replay`. 200 passes of 60 s is 3 h 20 min, more than
-# the three hours of the log store and of most rules' queries.
+# the three hours of most rules' queries.
 DEFAULT_KEEP_SNAPSHOTS = 200
 
 

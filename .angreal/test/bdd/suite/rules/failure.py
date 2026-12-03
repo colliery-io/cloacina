@@ -29,7 +29,7 @@ from __future__ import annotations
 import math
 import re
 
-from .. import workload
+from .. import sources, workload
 from ..engine import Missing, broken, format_time, holds, parse_time, unknown
 from . import _shared, run_once
 
@@ -140,9 +140,10 @@ def describe(run, starts=None):
 
 class BodyStarts:
     """How many times the task bodies of each run started, from the marks the
-    checker keeps (`run_once`). The store keeps the marks for a few hours,
-    and the rules read runs of more: a run that started before the first
-    kept line has a count that is not known, never 0 (CLOACINA-T-1352)."""
+    checker keeps (`run_once`). The store keeps the marks for the rules'
+    lookback (CLOACINA-T-1353); a run that started before the first kept
+    line (a store started later, an older snapshot) has a count that is not
+    known, never 0 (CLOACINA-T-1352)."""
 
     def __init__(self, counts, kept_from=None, away=None):
         self.counts = counts  # (run key, workflow) -> starts; None when not read
@@ -164,14 +165,15 @@ class BodyStarts:
 
 def body_starts(snapshot, tenant):
     """The BodyStarts of a tenant. A log entry that does not say from when
-    its lines are kept is taken as kept for `workload.LOG_KEEP_SECONDS`."""
+    its lines are kept (a snapshot from before CLOACINA-T-1352) is taken as
+    kept for 3 hours, the keep of that time (`sources.LOG_KEEP_SECONDS`)."""
     try:
         lines = snapshot.logs(tenant, "marks")
         kept_from = snapshot.log_kept_from(tenant, "marks")
     except Missing as exc:
         return BodyStarts(None, away=str(exc))
     if kept_from is None:
-        kept_from = snapshot.now - workload.LOG_KEEP_SECONDS
+        kept_from = snapshot.now - sources.LOG_KEEP_SECONDS
     found = {}
     for line in lines:
         mark = run_once.parse_mark(line.get("text"))

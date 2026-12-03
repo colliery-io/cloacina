@@ -67,8 +67,8 @@ def stored_for_replica(snapshot):
     return len(by_pod), sums
 
 _IN = ", ".join(f"'{name}'" for name in WORKFLOWS)
-# The tasks of the row's workflows of the last 170 minutes (the marks are kept
-# for three hours), with what names their run and what the long task wrote.
+# The tasks of the row's workflows of the last 170 minutes (inside the keep
+# of the marks), with what names their run and what the long task wrote.
 TASKS_SQL = (
     "SELECT te.id AS task_id, we.id AS run_id, we.workflow_name, te.task_name, te.status, "
     "te.attempt, te.created_at, te.started_at, te.completed_at, te.waiting_since, "
