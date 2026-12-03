@@ -1,0 +1,433 @@
+/*
+ *  Copyright 2026 Colliery Software
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+//! `cloacina-provider-mysql`: MySQL members for cloacina workflows
+//! (COLLIERY-I-0696, CLOACINA-T-1332). The members and their config are the
+//! members of `cloacina-provider-postgres`; the SQL is MySQL's, with `?` for
+//! a parameter.
+//!
+//! - `query` runs SQL and puts the rows in the context.
+//! - `execute` runs SQL and puts the count of rows changed in the context.
+//! - `query_to_file` runs SQL and writes the rows to a Parquet or CSV file.
+//! - `rows_present` is a trigger: it fires when a query returns rows.
+//! - `new_rows` is a trigger: it fires on rows past the last value of a
+//!   column that it saw, and keeps that value in its cursor.
+//!
+//! The provider is native: it runs on the agents of the tenant. A member reads
+//! its credentials from the agent's environment (see the README).
+
+// The macros emit wasm-guest glue that the host build does not use.
+#![allow(dead_code)]
+// fidius's `#[plugin_interface]` emits a check-cfg that the lint flags.
+#![allow(unexpected_cfgs)]
+
+pub mod conn;
+pub mod convert;
+pub mod file;
+
+use cloacina_constructor_contract::ConstructorError;
+use cloacina_macros::{constructor, constructor_provider};
+use mysql_async::prelude::Queryable;
+use mysql_async::{Params, Statement, Value as MyValue};
+use serde_json::Value;
+
+fn sql_error(connection: &str, e: impl std::fmt::Display) -> ConstructorError {
+    ConstructorError::msg(format!("connection `{connection}`: {e}"))
+}
+
+/// Gives a connection from the pool of `connection`.
+async fn client(connection: &str) -> Result<mysql_async::Conn, ConstructorError> {
+    conn::pool(connection)?
+        .get_conn()
+        .await
+        .map_err(|e| sql_error(connection, e))
+}
+
+/// Prepares `sql` and checks the count of its parameters.
+async fn prepare(
+    connection: &str,
+    c: &mut mysql_async::Conn,
+    sql: &str,
+    n_values: usize,
+) -> Result<Statement, ConstructorError> {
+    let stmt = c.prep(sql).await.map_err(|e| sql_error(connection, e))?;
+    if usize::from(stmt.num_params()) != n_values {
+        return Err(ConstructorError::msg(format!(
+            "the statement has {} parameters, and `sql_params` has {} values",
+            stmt.num_params(),
+            n_values
+        )));
+    }
+    Ok(stmt)
+}
+
+fn bind(values: Vec<MyValue>) -> Params {
+    if values.is_empty() {
+        Params::Empty
+    } else {
+        Params::Positional(values)
+    }
+}
+
+/// Runs `sql` and gives at most `max_rows` rows; one more row is an error.
+pub async fn run_query(
+    connection: &str,
+    sql: &str,
+    sql_params: &[Value],
+    max_rows: u64,
+) -> Result<Vec<serde_json::Map<String, Value>>, ConstructorError> {
+    run_query_values(connection, sql, convert::params(sql_params), max_rows).await
+}
+
+async fn run_query_values(
+    connection: &str,
+    sql: &str,
+    values: Vec<MyValue>,
+    max_rows: u64,
+) -> Result<Vec<serde_json::Map<String, Value>>, ConstructorError> {
+    let mut c = client(connection).await?;
+    let stmt = prepare(connection, &mut c, sql, values.len()).await?;
+    let mut result = c
+        .exec_iter(&stmt, bind(values))
+        .await
+        .map_err(|e| sql_error(connection, e))?;
+    let mut rows = Vec::new();
+    while let Some(row) = result.next().await.map_err(|e| sql_error(connection, e))? {
+        if rows.len() as u64 >= max_rows {
+            return Err(ConstructorError::msg(format!(
+                "the query returned more than max_rows ({max_rows}) rows; \
+                 add a LIMIT, raise max_rows, or use query_to_file"
+            )));
+        }
+        rows.push(convert::row_to_json(&row)?);
+    }
+    Ok(rows)
+}
+
+/// Runs `sql` and gives the count of rows it changed.
+pub async fn run_execute(
+    connection: &str,
+    sql: &str,
+    sql_params: &[Value],
+) -> Result<u64, ConstructorError> {
+    let mut c = client(connection).await?;
+    let values = convert::params(sql_params);
+    let stmt = prepare(connection, &mut c, sql, values.len()).await?;
+    c.exec_drop(&stmt, bind(values))
+        .await
+        .map_err(|e| sql_error(connection, e))?;
+    Ok(c.affected_rows())
+}
+
+/// Runs a query and puts its rows in the context.
+///
+/// Context out: `rows` (an array of objects, keyed by column name) and
+/// `row_count`. A result with more than `max_rows` rows fails the task.
+#[constructor(
+    kind = task,
+    name = "query",
+    version = "0.1.0",
+    contract = cloacina_constructor_contract,
+    description = "Runs a MySQL query; puts `rows` and `row_count` in the context.",
+    author = "cloacina"
+)]
+pub struct Query {
+    /// The name of the connection: the variables are `MYSQL_<CONNECTION>_*`.
+    #[config]
+    connection: String,
+    /// The SQL. Each `?` takes the next value of `sql_params`.
+    #[config]
+    sql: String,
+    /// The most rows the task takes; one more fails the task.
+    #[config]
+    max_rows: u64,
+    /// The values of the parameters, in order.
+    #[param(optional)]
+    sql_params: Option<Vec<Value>>,
+}
+
+impl Query {
+    async fn execute(&self) -> Result<(), ConstructorError> {
+        let params = self.sql_params.clone().unwrap_or_default();
+        let rows = run_query(&self.connection, &self.sql, &params, self.max_rows).await?;
+        self.set("row_count", rows.len() as u64);
+        self.set(
+            "rows",
+            Value::Array(rows.into_iter().map(Value::Object).collect()),
+        );
+        Ok(())
+    }
+}
+
+/// Runs a statement and puts the count of rows it changed in the context.
+///
+/// Context out: `rows_affected`.
+#[constructor(
+    kind = task,
+    name = "execute",
+    version = "0.1.0",
+    contract = cloacina_constructor_contract,
+    description = "Runs a MySQL statement; puts `rows_affected` in the context.",
+    author = "cloacina"
+)]
+pub struct Execute {
+    /// The name of the connection: the variables are `MYSQL_<CONNECTION>_*`.
+    #[config]
+    connection: String,
+    /// The SQL. Each `?` takes the next value of `sql_params`.
+    #[config]
+    sql: String,
+    /// The values of the parameters, in order.
+    #[param(optional)]
+    sql_params: Option<Vec<Value>>,
+}
+
+impl Execute {
+    async fn execute(&self) -> Result<(), ConstructorError> {
+        let params = self.sql_params.clone().unwrap_or_default();
+        let n = run_execute(&self.connection, &self.sql, &params).await?;
+        self.set("rows_affected", n);
+        Ok(())
+    }
+}
+
+/// Runs a query and writes its rows to a Parquet or CSV file. The context
+/// gets the path and the row count, not the rows, so a large result does not
+/// go into the context.
+///
+/// Context out: `file_path`, `row_count`.
+#[constructor(
+    kind = task,
+    name = "query_to_file",
+    version = "0.1.0",
+    contract = cloacina_constructor_contract,
+    description = "Runs a MySQL query and writes the rows to a Parquet or CSV file.",
+    author = "cloacina"
+)]
+pub struct QueryToFile {
+    /// The name of the connection: the variables are `MYSQL_<CONNECTION>_*`.
+    #[config]
+    connection: String,
+    /// The SQL. Each `?` takes the next value of `sql_params`.
+    #[config]
+    sql: String,
+    /// `parquet` or `csv`.
+    #[config]
+    format: String,
+    /// The file to write. Its directory must exist. An existing file is replaced.
+    #[config]
+    path: String,
+    /// The values of the parameters, in order.
+    #[param(optional)]
+    sql_params: Option<Vec<Value>>,
+    /// A path for this run, in place of `path`.
+    #[param(optional)]
+    output_path: Option<String>,
+}
+
+impl QueryToFile {
+    async fn execute(&self) -> Result<(), ConstructorError> {
+        let params = self.sql_params.clone().unwrap_or_default();
+        let path = self
+            .output_path
+            .clone()
+            .unwrap_or_else(|| self.path.clone());
+        let written = file::run_query_to_file(
+            &self.connection,
+            &self.sql,
+            &params,
+            &self.format,
+            std::path::Path::new(&path),
+        )
+        .await?;
+        self.set("file_path", written.path.display().to_string());
+        self.set("row_count", written.rows);
+        Ok(())
+    }
+}
+
+/// Fires when a query returns rows. The fire context gets `rows` and
+/// `row_count`. A result with more than `max_rows` rows fails the poll.
+///
+/// It has no memory: it fires on each poll while the query returns rows.
+/// For "rows since the last fire", use `new_rows`.
+#[constructor(
+    kind = trigger,
+    name = "rows_present",
+    version = "0.1.0",
+    contract = cloacina_constructor_contract,
+    description = "Fires when a MySQL query returns rows.",
+    author = "cloacina"
+)]
+pub struct RowsPresent {
+    /// The name of the connection: the variables are `MYSQL_<CONNECTION>_*`.
+    #[config]
+    connection: String,
+    /// The SQL, with no parameters.
+    #[config]
+    sql: String,
+    /// The most rows one poll takes; one more fails the poll.
+    #[config]
+    max_rows: u64,
+}
+
+impl RowsPresent {
+    async fn poll(&self) -> Result<bool, ConstructorError> {
+        let rows = run_query(&self.connection, &self.sql, &[], self.max_rows).await?;
+        if rows.is_empty() {
+            return Ok(false);
+        }
+        self.set("row_count", rows.len() as u64);
+        self.set(
+            "rows",
+            Value::Array(rows.into_iter().map(Value::Object).collect()),
+        );
+        Ok(true)
+    }
+}
+
+/// Fires on the rows of a table whose `column` is above the last value that
+/// the trigger saw. The cursor keeps that value: `{"last": <value>}`.
+///
+/// - No cursor and `start` empty: the first poll stores the largest value
+///   of `column` now, and does not fire. Later rows fire.
+/// - No cursor and `start` set: rows above `start` fire. `start` is JSON
+///   text when it parses as JSON (`0`), else a string (`2026-01-01T00:00:00Z`).
+/// - One fire takes at most `max_rows` rows, in `column` order; the rest
+///   fire on the next polls.
+///
+/// The fire context gets `rows` and `row_count`.
+#[constructor(
+    kind = trigger,
+    name = "new_rows",
+    version = "0.1.0",
+    contract = cloacina_constructor_contract,
+    description = "Fires on rows past the last value of a column that it saw.",
+    author = "cloacina"
+)]
+pub struct NewRows {
+    /// The name of the connection: the variables are `MYSQL_<CONNECTION>_*`.
+    #[config]
+    connection: String,
+    /// The table, as SQL: `orders` or `sales.orders`.
+    #[config]
+    table: String,
+    /// The column that only goes up: an id or a time the row was written.
+    #[config]
+    column: String,
+    /// The select list of the rows in the fire context, for example `*`.
+    #[config]
+    select: String,
+    /// A SQL condition that the rows must also meet, or empty.
+    #[config]
+    filter: String,
+    /// The value to start above, or empty to start above the largest value now.
+    #[config]
+    start: String,
+    /// The most rows one fire takes.
+    #[config]
+    max_rows: u64,
+}
+
+/// The column alias that carries the cursor value of each row.
+const CURSOR_ALIAS: &str = "__cloacina_cursor";
+
+impl NewRows {
+    fn filter_sql(&self, joiner: &str) -> String {
+        if self.filter.trim().is_empty() {
+            String::new()
+        } else {
+            format!(" {joiner} ({})", self.filter)
+        }
+    }
+
+    async fn poll(&self) -> Result<bool, ConstructorError> {
+        let last = match self.cursor() {
+            Some(c) => c.get("last").cloned().unwrap_or(Value::Null),
+            None if self.start.trim().is_empty() => {
+                // First poll: remember the largest value now, and skip.
+                let sql = format!(
+                    "SELECT max({col}) AS {CURSOR_ALIAS} FROM {table}{filter}",
+                    col = self.column,
+                    table = self.table,
+                    filter = self.filter_sql("WHERE"),
+                );
+                let rows = run_query(&self.connection, &sql, &[], 1).await?;
+                let max = rows
+                    .into_iter()
+                    .next()
+                    .and_then(|mut r| r.remove(CURSOR_ALIAS))
+                    .unwrap_or(Value::Null);
+                self.set_cursor(serde_json::json!({ "last": max }));
+                return Ok(false);
+            }
+            None => serde_json::from_str(&self.start)
+                .unwrap_or_else(|_| Value::String(self.start.clone())),
+        };
+
+        // `last` null: the table was empty, so every row is new.
+        let (sql, params) = if last.is_null() {
+            (
+                format!(
+                    "SELECT {select}, {col} AS {CURSOR_ALIAS} FROM {table}{filter} \
+                     ORDER BY {CURSOR_ALIAS} LIMIT {limit}",
+                    select = self.select,
+                    col = self.column,
+                    table = self.table,
+                    filter = self.filter_sql("WHERE"),
+                    limit = self.max_rows,
+                ),
+                vec![],
+            )
+        } else {
+            (
+                format!(
+                    "SELECT {select}, {col} AS {CURSOR_ALIAS} FROM {table} \
+                     WHERE {col} > ?{filter} ORDER BY {CURSOR_ALIAS} LIMIT {limit}",
+                    select = self.select,
+                    col = self.column,
+                    table = self.table,
+                    filter = self.filter_sql("AND"),
+                    limit = self.max_rows,
+                ),
+                vec![convert::cursor_param(&last)],
+            )
+        };
+        let mut rows = run_query_values(&self.connection, &sql, params, self.max_rows).await?;
+        let Some(newest) = rows.last().and_then(|r| r.get(CURSOR_ALIAS)).cloned() else {
+            return Ok(false);
+        };
+        for r in &mut rows {
+            r.remove(CURSOR_ALIAS);
+        }
+        self.set_cursor(serde_json::json!({ "last": newest }));
+        self.set("row_count", rows.len() as u64);
+        self.set(
+            "rows",
+            Value::Array(rows.into_iter().map(Value::Object).collect()),
+        );
+        Ok(true)
+    }
+}
+
+constructor_provider!(
+    contract = cloacina_constructor_contract,
+    task = [Query, Execute, QueryToFile],
+    trigger = [RowsPresent, NewRows],
+);
+
+#[cfg(test)]
+mod tests;

@@ -446,8 +446,14 @@ impl<'a> TaskExecutionDAL<'a> {
 
     /// Atomically claim a task for a specific runner.
     ///
-    /// Only succeeds if `claimed_by` is currently NULL. Sets `claimed_by` to
-    /// the runner's UUID and `heartbeat_at` to now.
+    /// Only succeeds if `claimed_by` is currently NULL and the task is
+    /// `Ready`. Sets `claimed_by` to the runner's UUID and `heartbeat_at` to
+    /// now.
+    ///
+    /// CLOACINA-T-1350: the scheduler reads Ready tasks without a lock, and
+    /// a dispatch can reach its claim after another runner claimed, ran and
+    /// completed the task and released the claim. Only a Ready task is
+    /// claimed, so that late dispatch does not run the task again.
     pub async fn claim_for_runner(
         &self,
         task_id: UniversalUuid,
@@ -459,8 +465,9 @@ impl<'a> TaskExecutionDAL<'a> {
                 task_executions::table
                     .find(task_id)
                     .filter(task_executions::claimed_by.is_null())
-                    // CLOACINA-T-1166: a task of a cancelled run is not run.
-                    .filter(task_executions::status.ne(super::state::CANCELLED)),
+                    // A task of a cancelled run (CLOACINA-T-1166) or a task
+                    // that has ended is not Ready: it is not run.
+                    .filter(task_executions::status.eq("Ready")),
             )
             .set((
                 task_executions::claimed_by.eq(Some(runner_id)),
@@ -1619,5 +1626,36 @@ mod fleet_dispatch_tests {
             .unwrap();
         assert_eq!(swept.len(), 1);
         assert_eq!(swept[0].claimed_by, old);
+    }
+
+    /// CLOACINA-T-1350: the scheduler of a second replica read the task as
+    /// Ready, and its dispatch comes to the claim after the first dispatch
+    /// completed the task and released its claim. The task is not claimed
+    /// again: its body does not start a second time.
+    #[tokio::test]
+    async fn a_completed_task_is_not_claimed_by_a_late_dispatch() {
+        let dal = unique_dal().await;
+        let first = UniversalUuid::new_v4();
+        let task_id = dispatched_task(&dal, first).await;
+        let tasks = dal.task_execution();
+        assert!(tasks.mark_completed(task_id, Some(first)).await.unwrap());
+        tasks.release_runner_claim(task_id).await.unwrap();
+
+        let late = UniversalUuid::new_v4();
+        assert_eq!(
+            tasks.claim_for_runner(task_id, late).await.unwrap(),
+            crate::dal::unified::task_execution::RunnerClaimResult::AlreadyClaimed,
+            "a completed task is not claimed again"
+        );
+        assert!(
+            !tasks
+                .mark_started_in_fleet_dispatch(task_id, late, "d2", 8)
+                .await
+                .unwrap()
+        );
+        let task = row(&dal, task_id).await;
+        assert_eq!(task.status, "Completed");
+        assert_eq!(task.claimed_by, None);
+        assert_eq!(task.fleet_dispatch_id, None);
     }
 }

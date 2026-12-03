@@ -47,6 +47,7 @@ jobs:
       ui: ${{ steps.filter.outputs.ui }}
       scripts: ${{ steps.filter.outputs.scripts }}
       compiler: ${{ steps.filter.outputs.compiler }}
+      providers: ${{ steps.filter.outputs.providers }}
       crates: ${{ steps.crates.outputs.crates }}
     steps:
       - uses: actions/checkout@v4
@@ -133,6 +134,16 @@ jobs:
               - 'scripts/**'
             # CLOACINA-T-1131: the compiler, the packaging code and the
             # plugin interface; the compiler's tests run when one changes.
+            # COLLIERY-I-0696: the database providers and the crates they
+            # build against.
+            providers:
+              - 'providers/cloacina-provider-postgres/**'
+              - 'providers/cloacina-provider-mysql/**'
+              - 'providers/cloacina-provider-duckdb/**'
+              - 'crates/cloacina-tabular/**'
+              - 'crates/cloacina-constructor-contract/**'
+              - 'crates/cloacina-macros/**'
+              - 'crates/cloacina/tests/constructor_provider_postgres_native.rs'
             compiler:
               - 'crates/cloacina-compiler/**'
               - 'crates/cloacina/src/packaging/**'
@@ -204,6 +215,10 @@ jobs:
               - 'crates/cloacina-api-types/**'
               - 'Cargo.*'
               - 'rust-toolchain.toml'
+            crate-cloacina-tabular:
+              - 'crates/cloacina-tabular/**'
+              - 'Cargo.*'
+              - 'rust-toolchain.toml'
 
       # The crates of the `crate-tests` matrix: every one on a push, or when a
       # workflow changes; else the ones whose filter matched.
@@ -218,7 +233,7 @@ jobs:
             crates=$(jq -cn '$ARGS.positional' --args \
               cloacina-agent cloacina-macros cloacina-workflow-plugin \
               cloacina-api-types cloacina-testing cloacina-constructor-contract \
-              cloacina-python cloacina-client)
+              cloacina-python cloacina-client cloacina-tabular)
           else
             crates=$(jq -c '[.[] | select(startswith("crate-")) | ltrimstr("crate-")]' <<<"$CHANGED")
           fi
@@ -544,6 +559,92 @@ jobs:
             *) targets="--all-targets" ;;
           esac
           cargo test -p "$CRATE" $targets
+
+  # COLLIERY-I-0696: the database providers' own tests, against a real
+  # database. Provider crates are outside the workspace, so no other lane
+  # runs them. The postgres leg also runs the loader test, which builds the
+  # provider as a native library and runs its members through cloacina.
+  provider-tests:
+    name: Provider Tests (${{ matrix.provider }})
+    needs: changes
+    if: |
+      github.event_name == 'push' ||
+      needs.changes.outputs.providers == 'true' ||
+      needs.changes.outputs.workflows == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [cloacina-provider-postgres, cloacina-provider-mysql, cloacina-provider-duckdb]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: ${{ matrix.provider == 'cloacina-provider-postgres' && 'postgres:16' || '' }}
+        env:
+          POSTGRES_USER: cloacina
+          POSTGRES_PASSWORD: cloacina
+          POSTGRES_DB: cloacina
+        ports:
+          - 15432:5432
+        options: >-
+          --health-cmd "pg_isready -U cloacina"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      mysql:
+        image: ${{ matrix.provider == 'cloacina-provider-mysql' && 'mysql:8.4' || '' }}
+        env:
+          MYSQL_ROOT_PASSWORD: cloacina
+          MYSQL_DATABASE: cloacina
+          MYSQL_USER: cloacina
+          MYSQL_PASSWORD: cloacina
+        ports:
+          - 13306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -ucloacina -pcloacina --silent"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/free-disk-space
+
+      - name: Install PostgreSQL dev libraries
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libpq-dev
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.100.0
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "cloacina-provider-tests-${{ matrix.provider }}"
+          workspaces: |
+            providers/${{ matrix.provider }} -> target
+            . -> target
+
+      - name: fmt, clippy and tests of the provider
+        working-directory: providers/${{ matrix.provider }}
+        run: |
+          set -euo pipefail
+          cargo fmt -- --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
+      - name: Loader test
+        if: matrix.provider == 'cloacina-provider-postgres'
+        run: cargo test -p cloacina --features constructors-wasm --test constructor_provider_postgres_native
+
+      # The certify harness is also the consumer fixture: it packages the
+      # provider and runs each member on an embedded runner.
+      - name: Certify harness
+        working-directory: providers/${{ matrix.provider }}/certify
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: cargo run
 
   # Tutorial / feature demo matrix — verifies the `angreal demos …` surface
   examples-docs:

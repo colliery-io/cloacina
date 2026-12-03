@@ -1,0 +1,58 @@
+# `cloacina-provider-duckdb`: a native provider of DuckDB task and trigger
+# members (COLLIERY-I-0696, CLOACINA-T-1333). It follows the pattern of
+# `cloacina-provider-postgres`. No extensions; no credentials (decision 26).
+#
+# Standalone crate (empty [workspace], under providers/*, excluded from the
+# cloacina workspace). Core is a path dependency until the release that carries
+# the async provider contract (COLLIERY-I-0696, decision 32).
+[workspace]
+
+[package]
+exclude = ["certify"]
+name = "cloacina-provider-duckdb"
+version = "0.1.0"
+description = "DuckDB provider for cloacina: query, execute, query_to_file, rows_present and new_rows members (native)."
+license = "Apache-2.0"
+repository = "https://github.com/colliery-io/cloacina"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+# Used by macro output, which cargo-machete cannot see.
+[package.metadata.cargo-machete]
+ignored = ["cloacina-constructor-contract", "fidius-core", "fidius-macro", "serde"]
+
+[package.metadata.cloacina]
+runtime = "native"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "emit_manifest"
+path = "src/bin/emit_manifest.rs"
+
+[features]
+default = ["native"]
+native = []
+
+[dependencies]
+cloacina-macros = { path = "../../crates/cloacina-macros" }
+cloacina-constructor-contract = { path = "../../crates/cloacina-constructor-contract" }
+fidius-core = { version = "=0.6.0", features = ["async"] }
+fidius-macro = "=0.6.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+tokio = { version = "1", features = ["rt", "time"] }
+# `bundled` builds DuckDB from source into the provider: no system library.
+duckdb = { version = "1.20001", features = ["bundled"] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tempfile = "3"
+
+[profile.release]
+opt-level = "s"
+strip = true
