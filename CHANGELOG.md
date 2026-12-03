@@ -708,6 +708,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   DuckDB, with `database` (a file path or `:memory:`) in place of
   `connection`. DuckDB is built from source into the provider, with no
   extensions.
+- **The PagerDuty provider, `cloacina-provider-pagerduty`**
+  (CLOACINA-T-1337, COLLIERY-I-0698). Its task members `trigger_incident`
+  and `resolve_incident` send events to the PagerDuty Events API v2 and put
+  the `dedup_key` that PagerDuty returns in the context. They read the
+  routing key from `PAGERDUTY_<CONNECTION>_ROUTING_KEY`. They are built for
+  `wasm32-wasip3` and published in the provider wave. The docs page "HTTP
+  Providers" describes them, and the CI job of the HTTP providers runs their
+  tests.
+
+- **The Slack provider, `cloacina-provider-slack`** (CLOACINA-T-1336,
+  COLLIERY-I-0698). Its task member `post_message` posts a message through
+  the Slack Web API and puts `channel` and `ts` in the context. It reads the
+  token from `SLACK_<CONNECTION>_TOKEN`. It is built for `wasm32-wasip3` and
+  published in the provider wave. The docs page "HTTP Providers" describes
+  it, and the CI job of the HTTP providers runs its tests.
+
+- **The first HTTP provider, `cloacina-provider-http`, and the docs page
+  "HTTP Providers"** (CLOACINA-T-1335, COLLIERY-I-0698). The provider has the
+  task member `request` and the trigger member `url_matches`, built for
+  `wasm32-wasip3`. It reads credentials from `HTTP_<CONNECTION>_<KEY>`
+  variables of the agent. It is published in the provider wave. A CI job runs
+  its tests, its loader test and its certify harness.
+  `cloacina_testing::http_server::TestServer::start_on(port)` starts the test
+  server on a set port, for a harness whose URLs and grants are literals.
+
+- **The shared HTTP base of the HTTP providers** (CLOACINA-T-1334).
+  `cloacina-constructor-contract` has the new feature `http`: the module
+  `http` sends a request from a `wasm32-wasip3` member through WASI 0.3
+  `wasi:http`, inside the `http` grant. A response body of 1 MiB or less
+  stays in memory; a larger body goes to a file in a directory of the
+  member's `rw` grant. A 429 fails with the `Retry-After` wait; another 4xx
+  or 5xx fails with the status and a body excerpt; nothing is retried. The
+  new module `credentials` reads a credential by the pattern
+  `<PROVIDER>_<CONNECTION>_<KEY>`. `cloacina-testing` has the new module
+  `http_server`: a local HTTP test server with scripted answers. Pinned:
+  `wasip3 = "=0.9.0"` (WASI 0.3.0, as fidius-guest 0.6.0 and wasmtime 51).
+  The host trusts only public certificate authorities for HTTPS.
+
 
 - **The agents of a tenant get the `cloacina-tenant-env` Secret as
   environment variables** (CLOACINA-T-1290). The Kubernetes actuator adds an

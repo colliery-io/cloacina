@@ -22,6 +22,9 @@ it mechanically.
 | `cloacina-provider-postgres` | 0.1.0 | native task and trigger suite | `query`, `execute`, `query_to_file`, `rows_present`, `new_rows` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0696) |
 | `cloacina-provider-mysql` | 0.1.0 | native task and trigger suite | `query`, `execute`, `query_to_file`, `rows_present`, `new_rows` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0696) |
 | `cloacina-provider-duckdb` | 0.1.0 | native task and trigger suite | `query`, `execute`, `query_to_file`, `rows_present`, `new_rows` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0696) |
+| `cloacina-provider-http` | 0.1.0 | WASM (wasm32-wasip3) task and trigger suite | `request`, `url_matches` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0698) |
+| `cloacina-provider-slack` | 0.1.0 | WASM (wasm32-wasip3) task suite | `post_message` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0698) |
+| `cloacina-provider-pagerduty` | 0.1.0 | WASM (wasm32-wasip3) task suite | `trigger_incident`, `resolve_incident` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0698) |
 
 ## Seed providers (in `examples/constructor-contract/`, not yet promoted)
 

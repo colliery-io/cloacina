@@ -1,0 +1,24 @@
+# The Python consumer package of `cloacina-provider-http` (CLOACINA-T-1335).
+# It uses both members: `cloaca.constructor` for `request` and
+# `@cloaca.trigger(from_=...)` for `url_matches`. The test
+# `crates/cloacina-python/tests/provider_http_consumption.rs` imports it with
+# the package loader and runs the members against the local test server.
+#
+# TEMPLATE: `__WORKSPACE__` is the path of the cloacina repository. Write it
+# in before you pack the package.
+[package]
+name = "http-consumer-py"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "http_consumer"
+language = "python"
+description = "Uses the request and url_matches members of cloacina-provider-http"
+author = "CLOACINA-T-1335"
+entry_module = "http_consumer.tasks"
+
+[metadata.providers]
+cloacina-provider-http = { path = "__WORKSPACE__/providers/cloacina-provider-http" }
