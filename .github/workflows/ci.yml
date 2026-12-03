@@ -395,6 +395,9 @@ jobs:
       - name: Version lockstep (server + SDKs + UI)
         run: python3 scripts/check_sdk_versions.py
 
+      - name: Seed harness tests
+        run: node --test ui/harness/test/ready.test.mjs
+
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
         with:

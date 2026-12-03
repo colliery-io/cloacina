@@ -39,6 +39,7 @@ import path from "node:path";
 import { CloacinaClient } from "@cloacina/client";
 
 import { produce } from "./produce.mjs";
+import { executeWhenReady, failedBuildOf } from "./ready.mjs";
 
 const env = process.env;
 const cfg = {
@@ -97,6 +98,10 @@ function rangeEnv(name, dflt) {
 
 const log = (...args) => console.log(`[seed-harness]`, ...args);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** The package ids this run's uploads answered: their build status tells a
+ *  failed build from one still going on. */
+const uploadedPackageIds = [];
 
 function makeClient() {
   if (!cfg.apiKey) throw new Error("HARNESS_API_KEY is required");
@@ -184,6 +189,7 @@ async function uploadPackages(client) {
     const bytes = new Uint8Array(await readFile(path.join(cfg.packageDir, file)));
     try {
       const res = await client.uploadWorkflow(bytes);
+      if (res.package_id) uploadedPackageIds.push(res.package_id);
       log(`uploaded ${file} → ${res.package_id ?? "(registered)"}`);
     } catch (err) {
       if (err && typeof err.status === "number") {
@@ -201,26 +207,19 @@ async function execute(client, workflow, context) {
   return res.execution_id;
 }
 
-/** Execute, retrying while the workflow isn't in the runtime registry yet.
- *  Packages build asynchronously after upload and the reconciler loads them
- *  on a periodic tick, so the first executes can 400 with "not found in
- *  registry" until that lands (same race the e2e harness polls through). */
+/** Execute once the workflow is built and loaded. Packages build after their
+ *  upload and the server loads them after the build, so the first executes
+ *  answer 404 `workflow_not_found` / `workflow_not_loaded` until then. The
+ *  wait lasts at most HARNESS_REGISTER_TIMEOUT_MS; a failed build of an
+ *  uploaded package of this workflow, or any other error, stops it at once
+ *  (see ready.mjs). */
 async function executeReady(client, workflow, context) {
-  const deadline = Date.now() + cfg.registerTimeoutMs;
-  for (;;) {
-    try {
-      return await execute(client, workflow, context);
-    } catch (err) {
-      // The package builds asynchronously and the reconciler loads it on a
-      // periodic tick, so early executes 400 with "not found in registry".
-      // Match on the message text (robust across module boundaries) rather
-      // than `instanceof`.
-      const msg = err && err.message ? String(err.message) : String(err);
-      const notReady = /not found in registry/i.test(msg);
-      if (!notReady || Date.now() > deadline) throw err;
-      await sleep(2000);
-    }
-  }
+  return executeWhenReady({
+    execute: () => execute(client, workflow, context),
+    buildFailure: () => failedBuildOf(client, uploadedPackageIds, workflow),
+    timeoutMs: cfg.registerTimeoutMs,
+    sleep,
+  });
 }
 
 /** Poll an execution until it reaches a terminal status or times out. */

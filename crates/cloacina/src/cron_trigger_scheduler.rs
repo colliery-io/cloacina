@@ -3921,6 +3921,7 @@ mod tests {
         use crate::runner::{DefaultRunner, DefaultRunnerConfig};
         use crate::{Task, TaskError, TaskNamespace, Workflow};
         use async_trait::async_trait;
+        use chrono::Timelike;
 
         /// What one run saw: its fire time and its interval.
         #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4026,37 +4027,63 @@ mod tests {
                 .expect("runner")
         }
 
-        /// An every-minute `run_all` schedule whose row says that its last
-        /// fire was `missed` minutes before the current minute. Returns the
-        /// schedule and that last fire time.
-        async fn schedule_with_missed_minutes(
+        /// A `run_all` backlog of `missed` fire times, one a day, of a
+        /// schedule whose next fire is far from any test.
+        struct Backlog {
+            schedule: Schedule,
+            /// The cron expression of the schedule: a time of day.
+            expression: String,
+            /// The fire before the backlog. Fire `n` (1 to `missed`) is `n`
+            /// days after it.
+            last_fire: DateTime<Utc>,
+        }
+
+        impl Backlog {
+            /// Fire `n` of the backlog: `n` days after `last_fire`.
+            fn fire(&self, n: i64) -> DateTime<Utc> {
+                self.last_fire + chrono::Duration::days(n)
+            }
+        }
+
+        /// A daily `run_all` schedule that missed `missed` fires. The
+        /// scheduler reads the real clock, so the backlog is placed against
+        /// it: the schedule fires at a time of day 12 hours from now, its
+        /// last missed fire was 12 hours ago, and its next fire is 12 hours
+        /// ahead. No fire becomes due while a test runs, at any time of day
+        /// (CLOACINA-T-1315: an every-minute backlog that ended at the
+        /// current minute got a fire more when a test crossed a minute).
+        async fn schedule_with_missed_fires(
             dal: &DAL,
             workflow: &str,
             missed: i64,
             max_active_runs: Option<i32>,
-        ) -> (Schedule, DateTime<Utc>) {
-            let this_minute = DateTime::<Utc>::from_timestamp(Utc::now().timestamp() / 60 * 60, 0)
-                .expect("minute");
-            let last_fire = this_minute - chrono::Duration::minutes(missed);
+        ) -> Backlog {
+            let anchor = DateTime::<Utc>::from_timestamp(
+                (Utc::now() - chrono::Duration::hours(12)).timestamp() / 60 * 60,
+                0,
+            )
+            .expect("minute");
+            let expression = format!("{} {} * * *", anchor.minute(), anchor.hour());
+            let last_fire = anchor - chrono::Duration::days(missed);
             // Created not due, so the scheduler leaves it until the row has
             // its backlog.
             let mut new = NewSchedule::cron(
                 workflow,
-                "* * * * *",
+                &expression,
                 UniversalTimestamp(Utc::now() + chrono::Duration::hours(1)),
             );
             new.catchup_policy = Some("run_all".to_string());
             new.max_active_runs = max_active_runs;
             let created = dal.schedule().create(new).await.expect("schedule");
             dal.schedule()
-                .update_schedule_times(
-                    created.id,
-                    last_fire,
-                    last_fire + chrono::Duration::minutes(1),
-                )
+                .update_schedule_times(created.id, last_fire, last_fire + chrono::Duration::days(1))
                 .await
                 .expect("backlog");
-            (created, last_fire)
+            Backlog {
+                schedule: created,
+                expression,
+                last_fire,
+            }
         }
 
         async fn wait_until<F, Fut>(timeout: Duration, mut check: F) -> bool
@@ -4088,8 +4115,8 @@ mod tests {
             let runner = start_runner(&runtime, &dir, 3).await;
             let dal = runner.dal();
 
-            let (schedule, last_fire) =
-                schedule_with_missed_minutes(&dal, "history_workflow", 8, None).await;
+            let backlog = schedule_with_missed_fires(&dal, "history_workflow", 8, None).await;
+            let schedule = backlog.schedule.clone();
             runner.notify_cron_change();
 
             // Wait for 8 finished runs. On each look, count the active runs:
@@ -4143,10 +4170,9 @@ mod tests {
                 "one active run at a time"
             );
 
-            // The first 8 runs, in the order they ran, are the 8 missed fire
-            // times in order, each with its own interval. (A ninth can follow
-            // when the test crosses a minute.)
-            let fire = |n: i64| (last_fire + chrono::Duration::minutes(n)).to_rfc3339();
+            // The 8 runs, in the order they ran, are the 8 missed fire times
+            // in order, each with its own interval.
+            let fire = |n: i64| backlog.fire(n).to_rfc3339();
             let expected: Vec<SeenRun> = (1..=8)
                 .map(|n| SeenRun {
                     scheduled_time: fire(n),
@@ -4155,19 +4181,14 @@ mod tests {
                 })
                 .collect();
             let seen_runs = seen.lock().clone();
-            assert_eq!(&seen_runs[..8], &expected[..]);
+            assert_eq!(seen_runs, expected);
 
-            // The row moved to the last fire taken; nothing points back.
+            // The row moved to the last fire taken, and waits for the next
+            // one; nothing points back.
             let after = dal.schedule().get_by_id(schedule.id).await.expect("row");
-            let taken = seen_runs.len() as i64;
-            assert_eq!(
-                after.last_run_at.map(|t| t.0),
-                Some(last_fire + chrono::Duration::minutes(taken))
-            );
-            assert_eq!(
-                after.next_run_at.map(|t| t.0),
-                Some(last_fire + chrono::Duration::minutes(taken + 1))
-            );
+            assert_eq!(after.last_run_at.map(|t| t.0), Some(backlog.fire(8)));
+            assert_eq!(after.next_run_at.map(|t| t.0), Some(backlog.fire(9)));
+            let taken = 8;
 
             let mut scheduled: Vec<DateTime<Utc>> = dal
                 .schedule_execution()
@@ -4198,8 +4219,8 @@ mod tests {
             let runner = start_runner(&runtime, &dir, 100).await;
             let dal = runner.dal();
 
-            let (held, last_fire) =
-                schedule_with_missed_minutes(&dal, "held_workflow", 5, None).await;
+            let backlog = schedule_with_missed_fires(&dal, "held_workflow", 5, None).await;
+            let held = backlog.schedule.clone();
             runner.notify_cron_change();
             assert!(
                 wait_until(Duration::from_secs(15), || async {
@@ -4276,11 +4297,10 @@ mod tests {
             assert_eq!(rows.len(), 1, "no second run while the first is active");
             assert_eq!(held_seen.lock().len(), 1);
             let row = dal.schedule().get_by_id(held.id).await.expect("held row");
-            let first_fire = last_fire + chrono::Duration::minutes(1);
-            assert_eq!(row.last_run_at.map(|t| t.0), Some(first_fire));
+            assert_eq!(row.last_run_at.map(|t| t.0), Some(backlog.fire(1)));
             assert_eq!(
                 row.next_run_at.map(|t| t.0),
-                Some(first_fire + chrono::Duration::minutes(1)),
+                Some(backlog.fire(2)),
                 "the schedule stays due at its next missed fire"
             );
 
@@ -4305,13 +4325,16 @@ mod tests {
                 held_seen.lock()
             );
             let seen_runs = held_seen.lock().clone();
-            for (index, run) in seen_runs.iter().take(5).enumerate() {
-                let n = index as i64 + 1;
-                assert_eq!(
-                    run.scheduled_time,
-                    (last_fire + chrono::Duration::minutes(n)).to_rfc3339()
-                );
-            }
+            let seen_times: Vec<String> = seen_runs
+                .iter()
+                .map(|run| run.scheduled_time.clone())
+                .collect();
+            assert_eq!(
+                seen_times,
+                (1..=5)
+                    .map(|n| backlog.fire(n).to_rfc3339())
+                    .collect::<Vec<_>>()
+            );
             println!("next fire taken {waited:?} after the run was released");
 
             let _ = dal.schedule().delete(held.id).await;
@@ -4331,8 +4354,8 @@ mod tests {
             let runner = start_runner(&runtime, &dir, 100).await;
             let dal = runner.dal();
 
-            let (schedule, last_fire) =
-                schedule_with_missed_minutes(&dal, "wide_workflow", 7, Some(3)).await;
+            let backlog = schedule_with_missed_fires(&dal, "wide_workflow", 7, Some(3)).await;
+            let schedule = backlog.schedule.clone();
             runner.notify_cron_change();
 
             let rows = || {
@@ -4365,7 +4388,7 @@ mod tests {
                 .filter_map(|row| row.scheduled_time.map(|t| t.0))
                 .collect();
             taken.sort();
-            let fire = |n: i64| last_fire + chrono::Duration::minutes(n);
+            let fire = |n: i64| backlog.fire(n);
             assert_eq!(taken, vec![fire(1), fire(2), fire(3)]);
             let row = dal.schedule().get_by_id(schedule.id).await.expect("row");
             assert_eq!(row.last_run_at.map(|t| t.0), Some(fire(3)));
@@ -4381,7 +4404,6 @@ mod tests {
             let mut seen_times: Vec<String> = seen
                 .lock()
                 .iter()
-                .take(7)
                 .map(|run| run.scheduled_time.clone())
                 .collect();
             seen_times.sort();
@@ -4597,12 +4619,13 @@ mod tests {
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn run_all_fires_missed_over_a_restart_run_after_the_package_loads() {
             let dir = tempfile::tempdir().expect("temp dir");
-            let (schedule, last_fire) = {
+            let backlog = {
                 let dal = stopped_database(&dir).await;
-                let made = schedule_with_missed_minutes(&dal, "packaged_history", 4, None).await;
+                let made = schedule_with_missed_fires(&dal, "packaged_history", 4, None).await;
                 stop(dal).await;
                 made
             };
+            let schedule = backlog.schedule.clone();
 
             let runtime = Arc::new(Runtime::empty());
             let runner = start_runner(&runtime, &dir, 100).await;
@@ -4615,7 +4638,8 @@ mod tests {
                 .expect("rows");
             assert!(rows.is_empty(), "no fire is taken before the load");
 
-            let (seen, _gate) = load_package(&dal, &runtime, "packaged_history", "* * * * *").await;
+            let (seen, _gate) =
+                load_package(&dal, &runtime, "packaged_history", &backlog.expression).await;
             runner.notify_cron_change();
 
             assert!(
@@ -4625,13 +4649,10 @@ mod tests {
             );
             dal.schedule().disable(schedule.id).await.expect("disable");
 
-            // (A fifth can follow when the test crosses a minute.)
-            let fire = |n: i64| (last_fire + chrono::Duration::minutes(n)).to_rfc3339();
-            let expected: Vec<String> = (1..=4).map(fire).collect();
+            let expected: Vec<String> = (1..=4).map(|n| backlog.fire(n).to_rfc3339()).collect();
             let seen_times: Vec<String> = seen
                 .lock()
                 .iter()
-                .take(4)
                 .map(|run| run.scheduled_time.clone())
                 .collect();
             assert_eq!(seen_times, expected);

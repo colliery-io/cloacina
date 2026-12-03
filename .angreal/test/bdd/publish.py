@@ -33,6 +33,7 @@ import angreal  # type: ignore
 
 from .._utils import print_section_header
 from . import gherkin
+from .suite import rollout
 from .world import PublishWorld, TENANTS
 
 # The e2e k3s harness. We reuse its bring-up verbatim.
@@ -122,15 +123,17 @@ def _server_values_with_fleet(tag, agent_ref, chart_actuator, compiler_ref=None)
         # built (it carries the workspace and a warm target directory, and
         # runs as root, so not hardened), a release build, the workspace for
         # the unpublished crates. The long cooldown keeps the compiler pod,
-        # and its log, for the whole run.
+        # and its log, for the whole run. The ref may carry a digest
+        # (CLOACINA-T-1293): the tag keeps it.
+        compiler_repository, compiler_tag = rollout.split_ref(compiler_ref)
         base = base.replace(
             "  actuator: kubernetes\n",
             "  actuator: kubernetes\n"
             "  compiler:\n"
             "    enabled: true\n"
             "    image:\n"
-            f"      repository: {compiler_ref.rsplit(':', 1)[0]}\n"
-            f"      tag: {compiler_ref.rsplit(':', 1)[1]}\n"
+            f"      repository: {compiler_repository}\n"
+            f"      tag: {compiler_tag}\n"
             "    cargoFlags: [build, --release, --lib]\n"
             "    devWorkspace: /workspace\n"
             "    targetDir: /workspace/target\n"

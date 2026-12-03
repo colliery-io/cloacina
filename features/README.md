@@ -60,6 +60,13 @@ own on port 18110. Do not run them while `--disturb` runs a disturbance: the
 runner's lock makes the second a skip, and the scenario fails with that
 reason.
 
+Each bring-up of the standing deployment builds the images from the
+checkout, tags them with the commit, and deploys them by digest. On a
+deployment that is up, the server, the agents and the compilers roll to the
+new images, and the bring-up fails unless each of their pods runs the pushed
+digest. The roll is a `roll` window in the disturbance record, and it holds
+the runner's lock. Each chapter report begins with the commit it tested.
+
 ```
 angreal test bdd standing --dry-run     # every feature parsed, every step resolved; no cluster
 angreal test bdd standing --self-test   # unit tests of the checker and the fixtures; no server

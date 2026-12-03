@@ -1218,8 +1218,8 @@ def _run_workflow(home: Path, workflow: str, timeout_s: float = 120.0,
     has loaded the workflow into the registry. Returns the execution id.
     `context`, if given, is a path to a JSON context file (`--context`).
 
-    The reconciler loads packages on a periodic tick, so the first runs may
-    fail with 'Workflow not found in registry' until that lands.
+    The package builds and then loads, so the first runs may fail with 404
+    `workflow_not_found` / `workflow_not_loaded` until that lands.
 
     `workflow run` prints the BARE execution_id via `println!` (workflow/
     mod.rs:102) — a plain UUID line, NOT a JSON object, even under `-o json`.
