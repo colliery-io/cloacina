@@ -680,6 +680,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The first HTTP provider, `cloacina-provider-http`, and the docs page
+  "HTTP Providers"** (CLOACINA-T-1335, COLLIERY-I-0698). The provider has the
+  task member `request` and the trigger member `url_matches`, built for
+  `wasm32-wasip3`. It reads credentials from `HTTP_<CONNECTION>_<KEY>`
+  variables of the agent. It is published in the provider wave. A CI job runs
+  its tests, its loader test and its certify harness.
+  `cloacina_testing::http_server::TestServer::start_on(port)` starts the test
+  server on a set port, for a harness whose URLs and grants are literals.
+
 - **The shared HTTP base of the HTTP providers** (CLOACINA-T-1334).
   `cloacina-constructor-contract` has the new feature `http`: the module
   `http` sends a request from a `wasm32-wasip3` member through WASI 0.3

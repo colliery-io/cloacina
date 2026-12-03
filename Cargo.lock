@@ -880,6 +880,7 @@ dependencies = [
  "cloacina",
  "cloacina-build",
  "cloacina-computation-graph",
+ "cloacina-testing",
  "cloacina-workflow",
  "cloacina-workflow-plugin",
  "fidius-core",

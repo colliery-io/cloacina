@@ -186,7 +186,20 @@ impl TestServer {
     ///
     /// When no port can be bound.
     pub fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the HTTP test server");
+        Self::start_on(0)
+    }
+
+    /// Start a server on `127.0.0.1` and `port`. Port 0: a free port.
+    ///
+    /// A fixed port is for a harness whose URLs and grants are literals, as
+    /// in `constructor!(config = {..}, grants = {..})`.
+    ///
+    /// # Panics
+    ///
+    /// When the port cannot be bound.
+    pub fn start_on(port: u16) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", port))
+            .unwrap_or_else(|e| panic!("bind the HTTP test server on 127.0.0.1:{port}: {e}"));
         let addr = listener.local_addr().expect("the test server address");
         let state = Arc::new(Mutex::new(State::default()));
         let stop = Arc::new(AtomicBool::new(false));
@@ -538,6 +551,19 @@ mod tests {
         let server = TestServer::start();
         let (status, _, body) = exchange(&server, b"DELETE /nothing HTTP/1.1\r\n\r\n");
         assert_eq!((status, body.as_slice()), (404, b"no route".as_slice()));
+    }
+
+    #[test]
+    fn it_starts_on_a_set_port() {
+        let port = {
+            let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+            probe.local_addr().unwrap().port()
+        };
+        let server = TestServer::start_on(port);
+        assert_eq!(server.addr().port(), port);
+        server.on("GET", "/ok", Reply::status(204));
+        let (status, _, _) = exchange(&server, b"GET /ok HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert_eq!(status, 204);
     }
 
     #[test]

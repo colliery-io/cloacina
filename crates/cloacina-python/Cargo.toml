@@ -59,6 +59,7 @@ cloacina-build = { workspace = true }
 toml = "1"
 fidius-core = { workspace = true }
 serial_test = "4"
+cloacina-testing = { workspace = true }
 tempfile = "3.2"
 tokio = { version = "1.0", features = ["full"] }
 uuid = { version = "1.0", features = ["v4"] }

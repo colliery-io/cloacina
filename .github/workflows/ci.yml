@@ -47,6 +47,7 @@ jobs:
       ui: ${{ steps.filter.outputs.ui }}
       scripts: ${{ steps.filter.outputs.scripts }}
       compiler: ${{ steps.filter.outputs.compiler }}
+      http-providers: ${{ steps.filter.outputs.http-providers }}
       crates: ${{ steps.crates.outputs.crates }}
     steps:
       - uses: actions/checkout@v4
@@ -131,6 +132,14 @@ jobs:
             # when they change.
             scripts:
               - 'scripts/**'
+            # COLLIERY-I-0698: the HTTP providers and the crates they build
+            # against.
+            http-providers:
+              - 'providers/cloacina-provider-http/**'
+              - 'crates/cloacina-constructor-contract/**'
+              - 'crates/cloacina-macros/**'
+              - 'crates/cloacina-testing/**'
+              - 'crates/cloacina/tests/constructor_provider_http.rs'
             # CLOACINA-T-1131: the compiler, the packaging code and the
             # plugin interface; the compiler's tests run when one changes.
             compiler:
@@ -189,6 +198,10 @@ jobs:
               - 'rust-toolchain.toml'
             crate-cloacina-python:
               - 'crates/cloacina-python/**'
+              # CLOACINA-T-1335: the Python consumer test of the HTTP provider.
+              - 'crates/cloacina-testing/**'
+              - 'crates/cloacina-constructor-contract/**'
+              - 'providers/cloacina-provider-http/**'
               - 'crates/cloacina/**'
               - 'crates/cloacina-build/**'
               - 'crates/cloacina-workflow/**'
@@ -546,6 +559,65 @@ jobs:
             *) targets="--all-targets" ;;
           esac
           cargo test -p "$CRATE" $targets
+
+  # COLLIERY-I-0698: the HTTP providers' own tests. Provider crates are
+  # outside the workspace, so no other lane runs them. The loader test builds
+  # the provider for wasm32-wasip3 and runs its members through cloacina; the
+  # certify harness (also the Rust consumer fixture) runs them on an embedded
+  # runner. Both use the local HTTP test server of cloacina-testing.
+  http-provider-tests:
+    name: HTTP Provider Tests (${{ matrix.provider }})
+    needs: changes
+    if: |
+      github.event_name == 'push' ||
+      needs.changes.outputs.http-providers == 'true' ||
+      needs.changes.outputs.workflows == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [cloacina-provider-http]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/free-disk-space
+
+      - name: Install PostgreSQL dev libraries
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libpq-dev
+
+      - name: Set up Rust (with wasm32-wasip3)
+        uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          targets: wasm32-wasip3
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "cloacina-http-provider-tests-${{ matrix.provider }}"
+          workspaces: |
+            providers/${{ matrix.provider }} -> target
+            . -> target
+
+      - name: fmt, clippy and tests of the provider
+        working-directory: providers/${{ matrix.provider }}
+        run: |
+          set -euo pipefail
+          cargo fmt -- --check
+          cargo clippy --all-targets -- -D warnings
+          cargo clippy --target wasm32-wasip3 --lib -- -D warnings
+          cargo test
+
+      - name: Loader test
+        run: cargo test -p cloacina --features constructors-wasm --test constructor_provider_http
+
+      - name: Certify harness
+        working-directory: providers/${{ matrix.provider }}/certify
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: cargo run
 
   # Tutorial / feature demo matrix — verifies the `angreal demos …` surface
   examples-docs:

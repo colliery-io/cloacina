@@ -319,7 +319,9 @@ To test a provider without a real service, use the local test server of
 `cloacina-testing`: `cloacina_testing::http_server::TestServer`. It runs in the
 test process, on `127.0.0.1`, over plain HTTP. It gives scripted status codes,
 headers, JSON bodies, large bodies, delays and 429s, and it records each
-request.
+request. `TestServer::start()` uses a free port. `TestServer::start_on(port)`
+uses a set port, for a harness whose URLs and grants are literals in
+`constructor!` or `#[trigger]`.
 
 ## Native providers: the trusted tier
 
