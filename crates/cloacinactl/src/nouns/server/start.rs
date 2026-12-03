@@ -866,8 +866,8 @@ agent_key_rotate_days = 20
         assert_eq!(flags[7], "--database-wait-timeout-s");
         assert_eq!(flags[11], "--task-output-max-bytes");
         assert_eq!(flags[19], "--verification-org-id");
-        assert_eq!(flags[37], "--max-unpacked-bytes");
-        assert_eq!(flags[39], "--agent-key-rotate-days");
+        assert_eq!(flags[36], "--max-unpacked-bytes");
+        assert_eq!(flags[38], "--agent-key-rotate-days");
     }
 
     /// CLOACINA-T-1106: each flag of [`ServerSettingArgs`] is forwarded under
