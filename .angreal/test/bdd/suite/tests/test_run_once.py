@@ -208,7 +208,7 @@ class RuleTest(unittest.TestCase):
     def test_the_tasks_read_are_inside_the_kept_marks(self):
         # A task older than the kept marks would count no mark it could see.
         self.assertIn("interval '170 minutes'", run_once_rules.TASKS_SQL)
-        self.assertLess(170 * 60, workload.LOG_KEEP_SECONDS)
+        self.assertLess(170 * 60, sources.log_keep_seconds("marks"))
 
     def test_a_stored_result_that_nobody_took(self):
         data = healthy()
@@ -323,15 +323,15 @@ class LogSourceTest(unittest.TestCase):
                                 self.OUTPUT])
                 first = logs.read("agents", "team_a", "marks", "STANDING_MARK", now=now)
                 args = called.call_args_list[1][0][0]
-                self.assertIn("--since=10800s", args)
+                self.assertIn("--since=21600s", args)
                 self.assertIn("cloacina-tenant-team-a", args)
                 # The pod a1 is gone; a2 prints nothing new.
                 answers.extend(["cloacina-agent-7d4b9-a2 true\n", ""])
                 second = logs.read("agents", "team_a", "marks", "STANDING_MARK", now=now + 60)
                 self.assertIn("--since=300s", called.call_args_list[3][0][0])
             self.assertEqual(len(first["rows"]), 2)
-            self.assertEqual(first["kept_from"], now - workload.LOG_KEEP_SECONDS)
-            self.assertEqual(second["kept_from"], now + 60 - workload.LOG_KEEP_SECONDS)
+            self.assertEqual(first["kept_from"], now - 6 * 3600)
+            self.assertEqual(second["kept_from"], now + 60 - 6 * 3600)
             self.assertEqual(second["rows"], first["rows"])
             self.assertEqual(second["pods"], ["cloacina-agent-7d4b9-a2"])
 
