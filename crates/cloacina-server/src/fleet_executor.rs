@@ -3034,24 +3034,32 @@ mod tests {
         /// `stack`: its own coordinator and executor (its own runner id), the
         /// same roster and the same loaded task.
         fn another_replica(stack: &Stack) -> Stack {
+            another_replica_with(stack, FleetTaskTimeLimits::default())
+        }
+
+        /// [`another_replica`] with the server's fleet task time limits.
+        fn another_replica_with(stack: &Stack, time_limits: FleetTaskTimeLimits) -> Stack {
             let coordinator = Arc::new(FleetCoordinator::new());
-            let executor = Arc::new(FleetExecutor::new(
-                stack.dal.clone(),
-                stack.dal.clone(),
-                Arc::new(AgentRegistry::new(
-                    stack.db.clone(),
-                    Duration::from_secs(60),
-                )),
-                coordinator.clone(),
-                cloacina::delivery::WakeHandle::default(),
-                TaskResultHandler::new(
+            let executor = Arc::new(
+                FleetExecutor::new(
                     stack.dal.clone(),
-                    Arc::new(std::sync::atomic::AtomicU64::new(0)),
-                    Arc::new(std::sync::atomic::AtomicU64::new(0)),
-                    None,
-                ),
-                stack.runtime.clone(),
-            ));
+                    stack.dal.clone(),
+                    Arc::new(AgentRegistry::new(
+                        stack.db.clone(),
+                        Duration::from_secs(60),
+                    )),
+                    coordinator.clone(),
+                    cloacina::delivery::WakeHandle::default(),
+                    TaskResultHandler::new(
+                        stack.dal.clone(),
+                        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                        None,
+                    ),
+                    stack.runtime.clone(),
+                )
+                .with_task_time_limits(time_limits),
+            );
             Stack {
                 dal: stack.dal.clone(),
                 coordinator,
@@ -5094,6 +5102,173 @@ mod tests {
                 let after = until_status(&a.dal, &event, "Completed").await;
                 assert_eq!(after.status, "Completed");
                 assert_eq!(packets(&a, &event).await.len(), 1);
+            }
+
+            // ── CLOACINA-T-1349: the database goes away during a dispatch ──
+
+            /// Rename the task table away (`away = true`) or back. While it is
+            /// away every read and write of a task row fails, as while the
+            /// database is away.
+            async fn tasks_away(db: &Database, away: bool) {
+                use diesel::RunQueryDsl;
+                let sql = if away {
+                    "ALTER TABLE task_executions RENAME TO task_executions_away"
+                } else {
+                    "ALTER TABLE task_executions_away RENAME TO task_executions"
+                };
+                let conn = db.get_sqlite_connection().await.expect("connection");
+                conn.interact(move |c| diesel::sql_query(sql).execute(c))
+                    .await
+                    .expect("interact")
+                    .expect("rename");
+            }
+
+            /// Replica A dispatches the task, the agent takes the packet, and A
+            /// waits for the report. Then the database goes away: a takeover
+            /// pass of `during` fails, and A's claim heartbeat is not written.
+            /// The database comes back with A's heartbeat older than
+            /// [`TAKEOVER_STALE_AFTER`]. A still waits. Returns A's dispatch,
+            /// the packet's row and the packet.
+            async fn dispatched_then_database_away(
+                a: &Stack,
+                event: &TaskReadyEvent,
+                during: &Stack,
+            ) -> (
+                tokio::task::JoinHandle<Result<ExecutionResult, DispatchError>>,
+                i64,
+                WorkPacket,
+            ) {
+                let executor = a.executor.clone();
+                let dispatched = event.clone();
+                let run = tokio::spawn(async move { executor.execute(dispatched).await });
+                let mut sent = None;
+                for _ in 0..400 {
+                    if let Some(first) = packets(a, event).await.into_iter().next()
+                        && row(&a.dal, event).await.started_at.is_some()
+                    {
+                        sent = Some(first);
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let (row_id, packet) =
+                    sent.expect("replica A sends the packet and stamps the start");
+                a.dal
+                    .delivery_outbox()
+                    .mark_delivered(row_id)
+                    .await
+                    .unwrap();
+
+                tasks_away(&a.db, true).await;
+                assert!(
+                    during
+                        .executor
+                        .take_over_stale_dispatches()
+                        .await
+                        .is_empty(),
+                    "no takeover while the database is away"
+                );
+                tasks_away(&a.db, false).await;
+                // The heartbeats that the outage stopped.
+                age_claim(&a.dal, event, 120).await;
+                assert!(!run.is_finished(), "replica A still waits for the report");
+                (run, row_id, packet)
+            }
+
+            /// CLOACINA-T-1349, run 0b6a4fba of the standing deployment: after
+            /// the outage replica B takes over the wait of A's dispatch, while
+            /// A still waits. The agent's report reaches A. The task must end,
+            /// or be sent again: it is not left `Running` with no claim, where
+            /// no sweep and no takeover finds it.
+            #[tokio::test]
+            async fn a_dispatch_taken_over_after_an_outage_ends_when_the_report_reaches_the_first_replica()
+             {
+                let limits = FleetTaskTimeLimits::from_seconds(1, 60).unwrap();
+                let a = stack_with(
+                    RetryPolicy::builder().max_attempts(1).build(),
+                    Duration::from_secs(DEFAULT_ARTIFACT_FETCH_WAIT_SECONDS),
+                    limits,
+                    host_target_triple(),
+                )
+                .await;
+                let b = another_replica_with(&a, limits);
+                let event = waiting_task(&a.dal).await;
+                let (run, row_id, packet) = dispatched_then_database_away(&a, &event, &b).await;
+
+                // The database is back: B's next takeover pass.
+                let taken = b.executor.take_over_stale_dispatches().await;
+
+                // The agent's report goes through the Service and reaches A.
+                // Then the agent acks its packet.
+                let accepted = a
+                    .coordinator
+                    .accept(&a.dal, event.task_execution_id, report(&packet, done()))
+                    .await;
+                a.dal.delivery_outbox().mark_acked(row_id).await.unwrap();
+                let _ = run.await;
+
+                // Each wait of the task ends: a wait on B at the time limit
+                // plus the grace, then one poll of the late wait.
+                let ends = Instant::now()
+                    + limits.limit_for(None).result_wait()
+                    + LATE_REPORT_POLL
+                    + Duration::from_secs(10);
+                while b.coordinator.pending_count() > 0 && Instant::now() < ends {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+
+                // What every replica runs.
+                sweep(&b.dal).await;
+                let again = b.executor.take_over_stale_dispatches().await;
+
+                let after = row(&a.dal, &event).await;
+                assert!(
+                    matches!(after.status.as_str(), "Completed" | "Failed" | "Ready"),
+                    "the task is left {} with claim {:?} and dispatch {:?}: nothing ends it \
+                     (takeover after the outage {taken:?}, report to A {accepted:?}, \
+                     takeover at the end {again:?})",
+                    after.status,
+                    after.claimed_by,
+                    after.fleet_dispatch_id
+                );
+            }
+
+            /// CLOACINA-T-1349, run 67f7fccd of the standing deployment: after
+            /// the outage replica A's own takeover pass finds the claim
+            /// heartbeat of its own dispatch old, while A still waits for the
+            /// report. The agent ran the task, and its report completes it.
+            #[tokio::test]
+            async fn after_an_outage_the_report_to_the_replica_that_still_waits_completes_the_task()
+            {
+                let a = stack(RetryPolicy::builder().max_attempts(1).build()).await;
+                let event = waiting_task(&a.dal).await;
+                let (mut run, row_id, packet) = dispatched_then_database_away(&a, &event, &a).await;
+
+                // The database is back: A's own next takeover pass.
+                let taken = a.executor.take_over_stale_dispatches().await;
+                let first_wait = tokio::time::timeout(Duration::from_secs(2), &mut run).await;
+                let first_wait_ended = first_wait.is_ok();
+
+                // The agent's report reaches A; then the agent acks its packet.
+                let accepted = a
+                    .coordinator
+                    .accept(&a.dal, event.task_execution_id, report(&packet, done()))
+                    .await;
+                a.dal.delivery_outbox().mark_acked(row_id).await.unwrap();
+                if !first_wait_ended {
+                    let _ = run.await;
+                }
+
+                let after = until_status(&a.dal, &event, "Completed").await;
+                assert_eq!(
+                    after.status, "Completed",
+                    "the agent's success report does not complete the task: last error {:?} \
+                     (takeover after the outage {taken:?}, first wait ended before the report: \
+                     {first_wait_ended}, report {accepted:?})",
+                    after.last_error
+                );
+                assert_eq!(after.attempt, 1);
             }
         }
 
