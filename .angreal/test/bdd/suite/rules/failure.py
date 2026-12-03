@@ -128,38 +128,66 @@ def judged_windows(snapshot, kind, now):
 
 def describe(run, starts=None):
     ended = format_time(run["end_epoch"]) or "not ended"
-    started = starts_of(run, starts)
-    bodies = f", bodies started {started}" if started is not None else ""
+    bodies = ""
+    if starts is not None:
+        started, why = starts.of(run)
+        bodies = (f", bodies started {started}" if started is not None
+                  else f", bodies started not known ({why})")
     return (f"{run['tenant']} {run.get('workflow_name')} {_short(run.get('id'))}: "
             f"{run.get('status')} ({ended}), tasks {run.get('tasks')}, "
             f"attempt {run.get('max_attempt')}, sent again {run.get('recoveries')}{bodies}")
 
 
+class BodyStarts:
+    """How many times the task bodies of each run started, from the marks the
+    checker keeps (`run_once`). The store keeps the marks for a few hours,
+    and the rules read runs of more: a run that started before the first
+    kept line has a count that is not known, never 0 (CLOACINA-T-1352)."""
+
+    def __init__(self, counts, kept_from=None, away=None):
+        self.counts = counts  # (run key, workflow) -> starts; None when not read
+        self.kept_from = kept_from
+        self.away = away
+
+    def of(self, run):
+        """(starts, None), or (None, why the count is not known)."""
+        if self.counts is None:
+            return None, self.away or "the marks are not read"
+        key = run_once.run_key(run)
+        if key is None:
+            return None, "the run names neither a schedule nor a tag"
+        if self.kept_from is not None and run.get("start_epoch") is not None \
+                and run["start_epoch"] < self.kept_from:
+            return None, f"the marks kept start at {format_time(self.kept_from)}"
+        return self.counts.get((key, run.get("workflow_name")), 0), None
+
+
 def body_starts(snapshot, tenant):
-    """(run key, workflow) -> how many times a task body of that run started,
-    from the marks the checker keeps (`run_once`). None when the marks are
-    not read."""
+    """The BodyStarts of a tenant. A log entry that does not say from when
+    its lines are kept is taken as kept for `workload.LOG_KEEP_SECONDS`."""
     try:
         lines = snapshot.logs(tenant, "marks")
-    except Missing:
-        return None
+        kept_from = snapshot.log_kept_from(tenant, "marks")
+    except Missing as exc:
+        return BodyStarts(None, away=str(exc))
+    if kept_from is None:
+        kept_from = snapshot.now - workload.LOG_KEEP_SECONDS
     found = {}
     for line in lines:
         mark = run_once.parse_mark(line.get("text"))
         key = run_once.run_key(mark) if mark else None
         if key is not None:
             found[(key, mark.get("workflow"))] = found.get((key, mark.get("workflow")), 0) + 1
-    return found
+    return BodyStarts(found, kept_from)
 
 
 def starts_of(run, starts):
     """How many times the bodies of a run's tasks started, or None when that
-    is not known (no marks read, or the run names neither a schedule nor a
-    tag)."""
-    key = run_once.run_key(run)
-    if starts is None or key is None:
+    is not known (no marks read, a run older than the kept marks, or a run
+    that names neither a schedule nor a tag)."""
+    if starts is None:
         return None
-    return starts.get((key, run.get("workflow_name")), 0)
+    return starts.of(run)[0]
 
 
 def sent_again(run, starts=None):
@@ -167,7 +195,7 @@ def sent_again(run, starts=None):
     stale-claim recovery (`recovery_attempts`), also of a task that was not
     on an agent yet; the marks say whether a body started more times than
     the attempts. A recovery is a fault when the marks show a second start,
-    or when the marks are not known."""
+    or when the count is not known or 0."""
     if int(run.get("recoveries") or 0) <= 0:
         return False
     started = starts_of(run, starts)

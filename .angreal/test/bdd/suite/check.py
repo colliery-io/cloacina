@@ -49,7 +49,8 @@ writes a key or the database password to the report or to a snapshot.
 What it keeps in `--out`: the state of each rule in `state.json`, so a
 restart of the checker does not reset "held since"; the pods' output lines
 in `logs/`, for three hours, so the lines of a pod that a disturbance deleted
-stay in later passes; the snapshots of `--record` in `snapshots/`, the newest
+stay in later passes (a rule that needs an older line says its count is
+not known); the snapshots of `--record` in `snapshots/`, the newest
 `--keep-snapshots` of them (default 200; no rule reads an old one). It reads
 `deployed.json` there, which the bring-up writes (the commit and the image
 digests it deployed), and the report names them.
