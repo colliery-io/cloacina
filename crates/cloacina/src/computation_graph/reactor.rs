@@ -188,6 +188,16 @@ pub enum ManualCommand {
     FireWith(InputCache),
 }
 
+/// The source name of a persist barrier on a reactor's boundary channel
+/// (CLOACINA-T-1320). It is not a boundary: the reactor's receiver persists
+/// the reactor's state when it reaches it and answers the oldest waiter of
+/// [`ReactorHandle::barriers`]. The channel is first in, first out, so every
+/// boundary sent before the barrier is in the persisted state.
+pub const PERSIST_BARRIER_SOURCE: &str = "\u{0}cloacina.persist-barrier";
+
+/// The waiters of a reactor's persist barriers, oldest first.
+pub type PersistBarriers = Arc<std::sync::Mutex<VecDeque<tokio::sync::oneshot::Sender<()>>>>;
+
 // Client-facing WS command protocol — moved to `cloacina-api-types` in
 // T-0642 (CLOACI-I-0113); re-exported here so existing paths keep working.
 pub use cloacina_api_types::reactor::{ReactorCommand, ReactorResponse};
@@ -394,6 +404,9 @@ pub struct ReactorHandle {
     pub paused: Arc<AtomicBool>,
     /// Live fire counters (CLOACI-I-0124 / WS-10).
     pub stats: Arc<ReactorStats>,
+    /// The waiters of the reactor's persist barriers (CLOACINA-T-1320). The
+    /// scheduler adds one before it sends a barrier on the boundary channel.
+    pub barriers: PersistBarriers,
 }
 
 impl ReactorHandle {
@@ -492,6 +505,8 @@ pub struct Reactor {
     batch_flush_senders: Vec<mpsc::Sender<()>>,
     /// Live fire counters, shared with the `ReactorHandle` (WS-10).
     stats: Arc<ReactorStats>,
+    /// The waiters of persist barriers, shared with the `ReactorHandle`.
+    barriers: PersistBarriers,
     /// Optional pluggable firing-decision hook (CLOACI-T-0828). When set, the
     /// executor consults this instead of the `WhenAny`/`WhenAll` dirty-flag
     /// criteria, under `Latest` and `Sequential` (CLOACINA-T-1257) — this is
@@ -531,6 +546,7 @@ impl Reactor {
             accumulator_health_rxs: Vec::new(),
             batch_flush_senders: Vec::new(),
             stats: Arc::new(ReactorStats::default()),
+            barriers: Arc::new(std::sync::Mutex::new(VecDeque::new())),
             evaluator: None,
             graph_executor: super::graph_executor::in_process_graph_executor(),
         }
@@ -641,6 +657,7 @@ impl Reactor {
             cache: self.cache.clone(),
             paused: self.paused.clone(),
             stats: self.stats.clone(),
+            barriers: self.barriers.clone(),
         }
     }
 
@@ -888,11 +905,36 @@ impl Reactor {
         let strategy_tx_recv = strategy_tx.clone();
         let last_received_recv = last_received_at.clone();
         let graph_name_recv = self.graph_name.clone();
+        // Consecutive persist failures — drives the I-0108 / T-0590
+        // watchdog that flips the reactor to `Degraded` after 5 in a row.
+        let persist_streak = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let store_recv = self.store.clone();
+        let barriers_recv = self.barriers.clone();
+        let persist_streak_recv = persist_streak.clone();
+        let health_recv = self.health.clone();
 
         let receiver_handle = tokio::spawn(async move {
             loop {
                 tokio::select! {
                     Some((source, bytes)) = accumulator_rx.recv() => {
+                        // CLOACINA-T-1320: a persist barrier. Every boundary
+                        // sent before it was taken above; the state is
+                        // persisted with them, and the waiter is answered.
+                        if source.as_str() == PERSIST_BARRIER_SOURCE {
+                            persist_reactor_state(
+                                &store_recv, &graph_name_recv, &cache_recv, &dirty_recv,
+                                Some(&seq_queue_recv),
+                                &persist_streak_recv, &health_recv,
+                            ).await;
+                            let waiter = barriers_recv
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .pop_front();
+                            if let Some(waiter) = waiter {
+                                let _ = waiter.send(());
+                            }
+                            continue;
+                        }
                         // Record arrival timestamp + refresh `cache_age_seconds`
                         // for every known source. Refreshing all sources on
                         // every arrival is how silent sources show staleness
@@ -959,9 +1001,6 @@ impl Reactor {
         // Shared with the ReactorHandle so the scheduler/API can report live
         // fire counts + last-fire time (WS-10).
         let fire_counter = self.stats.clone();
-        // Consecutive persist failures — drives the I-0108 / T-0590
-        // watchdog that flips the reactor to `Degraded` after 5 in a row.
-        let persist_streak = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let health_exec = self.health.clone();
         // CLOACI-T-0828: when set, replaces the WhenAny/WhenAll criteria with
         // an external firing decision (a WASM reactor `evaluate`), under Latest

@@ -96,6 +96,34 @@ pub struct ReactorPackagePart {
     pub accumulator_overrides: Vec<AccumulatorConfig>,
 }
 
+/// The start of the substrate push `kind` of an event for an accumulator of
+/// a reactor that runs on an agent (CLOACINA-T-1320). The reactor's name
+/// follows it ([`reactor_event_kind`]), so the server can move the open
+/// events of one reactor to its new owner with one statement.
+pub const REACTOR_EVENT_KIND_PREFIX: &str = "agent_reactor_event:";
+
+/// The push `kind` of an event for an accumulator of `reactor`.
+pub fn reactor_event_kind(reactor: &str) -> String {
+    format!("{REACTOR_EVENT_KIND_PREFIX}{reactor}")
+}
+
+/// The recipient of the events of a reactor that has no owner agent now:
+/// nobody connects as it, so the rows wait. The server moves them to the
+/// owner when the reactor gets one.
+pub fn reactor_hold_recipient(reactor: &str) -> String {
+    format!("reactor-hold:{reactor}")
+}
+
+/// One event injected into an accumulator of a reactor that runs on an
+/// agent. The agent hands it to the reactor's worker and acks the push only
+/// after the server has stored a checkpoint that covers it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReactorEventPacket {
+    pub accumulator: String,
+    /// The base64 of the event's bytes.
+    pub data: String,
+}
+
 impl ReactorStartPacket {
     /// The id a stop of this start names.
     pub fn stop_id(&self) -> String {

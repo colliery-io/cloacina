@@ -569,6 +569,10 @@ pub(crate) enum WorkerEvent {
         /// The firings since the checkpoint before (CLOACINA-T-1319).
         #[serde(default)]
         firings: Vec<cloacina::computation_graph::state_store::FiringRecord>,
+        /// The pushes of the injected events this checkpoint covers
+        /// (CLOACINA-T-1320).
+        #[serde(default)]
+        covered: Vec<i64>,
     },
 }
 
@@ -1018,6 +1022,7 @@ mod spawn {
         settings: &WorkerSettings,
         cancel: &mut oneshot::Receiver<()>,
         control: &mut mpsc::UnboundedReceiver<String>,
+        replay: Vec<String>,
         on_event: &mut (dyn FnMut(crate::reactor::RunnerEvent) + Send),
     ) -> crate::reactor::RunnerEnd {
         use crate::reactor::{RunnerEnd, RunnerEvent};
@@ -1053,6 +1058,16 @@ mod spawn {
             retire(worker).await;
             return RunnerEnd::Exited("the worker did not take the reactor job".to_string());
         }
+        // CLOACINA-T-1320: the events the worker before this one had and
+        // that no stored checkpoint covers, in their order, before any new
+        // one.
+        for mut line in replay {
+            line.push('\n');
+            if let Some(pipe) = worker.stdin.as_mut() {
+                let _ = pipe.write_all(line.as_bytes()).await;
+                let _ = pipe.flush().await;
+            }
+        }
 
         let load_deadline = tokio::time::sleep(REACTOR_LOAD_ALLOWANCE);
         tokio::pin!(load_deadline);
@@ -1061,63 +1076,73 @@ mod spawn {
         let mut control_open = true;
         let end = loop {
             tokio::select! {
-                status = worker.child.wait() => {
-                    break RunnerEnd::Exited(match status {
-                        Ok(status) => match status.signal() {
-                            Some(signal) => format!("the worker was killed by signal {signal}"),
-                            None => format!("the worker exited with {status}"),
-                        },
-                        Err(e) => format!("wait for the worker: {e}"),
-                    });
-                }
-                event = worker.events.recv(), if events_open => match event {
-                    Some(WorkerEvent::Started) => {
-                        started = true;
-                        on_event(RunnerEvent::Started);
-                    }
-                    Some(WorkerEvent::Checkpoint { version, state, firings }) => {
-                        on_event(RunnerEvent::Checkpoint { version, state, firings });
-                    }
-                    // A reactor's worker gives a result only when it cannot
-                    // load or run the reactor.
-                    Some(WorkerEvent::Done { outcome, .. }) => {
-                        break RunnerEnd::Exited(match outcome {
-                            AgentOutcome::Failure { message, .. }
-                            | AgentOutcome::Refused { message, .. } => message,
-                            AgentOutcome::Success { .. } => "the reactor ended".to_string(),
-                        });
-                    }
-                    None => events_open = false,
-                },
-                line = control.recv(), if control_open => match line {
-                    Some(mut line) => {
-                        line.push('\n');
-                        if let Some(pipe) = worker.stdin.as_mut() {
-                            let _ = pipe.write_all(line.as_bytes()).await;
-                            let _ = pipe.flush().await;
+                            status = worker.child.wait() => {
+                                break RunnerEnd::Exited(match status {
+                                    Ok(status) => match status.signal() {
+                                        Some(signal) => format!("the worker was killed by signal {signal}"),
+                                        None => format!("the worker exited with {status}"),
+                                    },
+                                    Err(e) => format!("wait for the worker: {e}"),
+                                });
+                            }
+                            event = worker.events.recv(), if events_open => match event {
+                                Some(WorkerEvent::Started) => {
+                                    started = true;
+                                    on_event(RunnerEvent::Started);
+                                }
+            Some(WorkerEvent::Checkpoint {
+                                    version,
+                                    state,
+                                    firings,
+                                    covered,
+                                }) => {
+                                    on_event(RunnerEvent::Checkpoint {
+                                        version,
+                                        state,
+                                        firings,
+                                        covered,
+                                    });
+                                }
+                                // A reactor's worker gives a result only when it cannot
+                                // load or run the reactor.
+                                Some(WorkerEvent::Done { outcome, .. }) => {
+                                    break RunnerEnd::Exited(match outcome {
+                                        AgentOutcome::Failure { message, .. }
+                                        | AgentOutcome::Refused { message, .. } => message,
+                                        AgentOutcome::Success { .. } => "the reactor ended".to_string(),
+                                    });
+                                }
+                                None => events_open = false,
+                            },
+                            line = control.recv(), if control_open => match line {
+                                Some(mut line) => {
+                                    line.push('\n');
+                                    if let Some(pipe) = worker.stdin.as_mut() {
+                                        let _ = pipe.write_all(line.as_bytes()).await;
+                                        let _ = pipe.flush().await;
+                                    }
+                                }
+                                None => control_open = false,
+                            },
+                            Some(reason) = stop_rx.recv() => {
+                                info!(pid, reactor = %info.name, ?reason, "the agent stops the reactor's worker");
+                                break RunnerEnd::Exited(match reason {
+                                    StopReason::OverLimit { used, limit } => format!(
+                                        "the reactor's worker used {} of memory, over its limit of {}",
+                                        format_bytes(used),
+                                        format_bytes(limit)
+                                    ),
+                                    other => format!("the agent stopped the reactor's worker: {other:?}"),
+                                });
+                            }
+                            () = &mut load_deadline, if !started => {
+                                break RunnerEnd::Exited(format!(
+                                    "the reactor did not load within {} s",
+                                    REACTOR_LOAD_ALLOWANCE.as_secs()
+                                ));
+                            }
+                            _ = &mut *cancel => break RunnerEnd::Stopped,
                         }
-                    }
-                    None => control_open = false,
-                },
-                Some(reason) = stop_rx.recv() => {
-                    info!(pid, reactor = %info.name, ?reason, "the agent stops the reactor's worker");
-                    break RunnerEnd::Exited(match reason {
-                        StopReason::OverLimit { used, limit } => format!(
-                            "the reactor's worker used {} of memory, over its limit of {}",
-                            format_bytes(used),
-                            format_bytes(limit)
-                        ),
-                        other => format!("the agent stopped the reactor's worker: {other:?}"),
-                    });
-                }
-                () = &mut load_deadline, if !started => {
-                    break RunnerEnd::Exited(format!(
-                        "the reactor did not load within {} s",
-                        REACTOR_LOAD_ALLOWANCE.as_secs()
-                    ));
-                }
-                _ = &mut *cancel => break RunnerEnd::Stopped,
-            }
         };
         retire(worker).await;
         end

@@ -104,6 +104,7 @@ fn event(accumulator: &str, json: &str) -> String {
     serde_json::to_string(&ReactorControl::Event {
         accumulator: accumulator.to_string(),
         data: BASE64.encode(json),
+        id: None,
     })
     .unwrap()
 }
@@ -397,6 +398,7 @@ fn outgoing(number: u64, firings: usize) -> OutgoingCheckpoint {
                 fired_at_unix_ms: number as i64,
             })
             .collect(),
+        covered: Vec::new(),
     }
 }
 
@@ -470,4 +472,179 @@ async fn a_refused_checkpoint_stops_the_reactor() {
         .unwrap();
     assert_eq!(state.stored.load(Ordering::SeqCst), 0);
     worker::dispatch_registry().end(&stop_id);
+}
+
+/// A link that keeps each checkpoint it was asked to send, whole.
+type Sent = Arc<Mutex<Vec<(u64, String, Vec<i64>)>>>;
+
+fn keeping_link() -> (CheckpointLink, Sent) {
+    let sent: Sent = Default::default();
+    let link: CheckpointLink = {
+        let sent = sent.clone();
+        Arc::new(move |_packet, checkpoint| {
+            sent.lock().unwrap().push((
+                checkpoint.number,
+                checkpoint.state.clone(),
+                checkpoint.covered.clone(),
+            ));
+            true
+        })
+    };
+    (link, sent)
+}
+
+/// The number of the last sent checkpoint that covers `push_id`.
+fn covering(sent: &Sent, push_id: i64) -> Option<u64> {
+    sent.lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|(_, _, covered)| covered.contains(&push_id))
+        .map(|(number, _, _)| *number)
+}
+
+/// An injected event is kept until the server has stored a checkpoint that
+/// covers it. A worker that ends before that is followed by one that gets
+/// the event again.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_injected_event_is_kept_until_a_stored_checkpoint_covers_it() {
+    let graph = "event_graph";
+    let reactor = format!("__Reactor_{graph}");
+    let crash_file =
+        std::env::temp_dir().join(format!("reactor-event-crash-{}", std::process::id()));
+    let _ = std::fs::remove_file(&crash_file);
+    let mut settings = worker::tests::test_settings(
+        "reactor-events",
+        Watchdog::with_interval(AgentMemory::Unknown, Duration::from_millis(50)),
+    );
+    settings.env.push((
+        CRASH_FILE_ENV.to_string(),
+        crash_file.to_string_lossy().into_owned(),
+    ));
+    let packet = start_packet(graph, 1);
+    let state = Arc::new(RunnerState::default());
+    let (control_tx, control_rx) = mpsc::unbounded_channel::<String>();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let (link, sent) = keeping_link();
+    let (answers_tx, answers_rx) = mpsc::unbounded_channel::<CheckpointAnswer>();
+    // The reactor as the agent knows it, so an event push finds it.
+    runners().insert(
+        runner_key(&packet),
+        Running {
+            epoch: packet.epoch,
+            stop_id: packet.stop_id(),
+            control: control_tx,
+            answers: answers_tx.clone(),
+            unacked: state.unacked.clone(),
+        },
+    );
+    let runner = {
+        let state = state.clone();
+        let packet = packet.clone();
+        tokio::spawn(async move {
+            let source = PackageSource::Given(vec![given_package(graph)]);
+            run_reactor(
+                &packet,
+                &source,
+                Some((link, answers_rx)),
+                &settings,
+                &state,
+                control_rx,
+                stop_rx,
+            )
+            .await;
+        })
+    };
+    wait_for("the worker to say it runs", || {
+        state.starts.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    let unacked = |state: &RunnerState| -> Vec<i64> {
+        state
+            .unacked
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, _)| *id)
+            .collect()
+    };
+
+    // An event: a checkpoint covers it, and the agent keeps it until the
+    // server says that checkpoint is stored.
+    let data = BASE64.encode(r#"{"v":1}"#);
+    assert!(deliver_event(Some("public"), &reactor, "alpha", &data, 501));
+    assert!(!deliver_event(
+        Some("public"),
+        "another_reactor",
+        "alpha",
+        &data,
+        599
+    ));
+    wait_for("a checkpoint that covers the event", || {
+        covering(&sent, 501).is_some()
+    })
+    .await;
+    assert_eq!(unacked(&state), vec![501], "not stored yet: still kept");
+    answers_tx
+        .send(CheckpointAnswer::Stored(covering(&sent, 501).unwrap()))
+        .unwrap();
+    wait_for("the event to be let go", || unacked(&state).is_empty()).await;
+
+    // The worker ends in the middle of the firing of the next event. No
+    // checkpoint covers it; the next worker gets it again and fires.
+    std::fs::write(&crash_file, "crash").unwrap();
+    let data = BASE64.encode(r#"{"v":2}"#);
+    assert!(deliver_event(Some("public"), &reactor, "beta", &data, 502));
+    wait_for("the second worker to say it runs", || {
+        state.starts.load(Ordering::SeqCst) == 2
+    })
+    .await;
+    assert_eq!(unacked(&state), vec![502]);
+    wait_for(
+        "a checkpoint of the second worker that covers the event",
+        || covering(&sent, 502).is_some(),
+    )
+    .await;
+    let number = covering(&sent, 502).unwrap();
+    let text = sent
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(n, _, _)| *n == number)
+        .unwrap()
+        .1
+        .clone();
+    let snapshot = StateSnapshot::from_bytes(&BASE64.decode(text).unwrap()).unwrap();
+    let cache = cached_sources(&snapshot, &reactor);
+    assert!(cache.contains("alpha") && cache.contains("beta"), "{cache}");
+    answers_tx.send(CheckpointAnswer::Stored(number)).unwrap();
+    wait_for("the second event to be let go", || {
+        unacked(&state).is_empty()
+    })
+    .await;
+
+    stop_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(20), runner)
+        .await
+        .expect("the runner ends after a stop")
+        .unwrap();
+    runners().remove(&runner_key(&packet));
+}
+
+#[test]
+fn covered_events_are_those_their_accumulator_has_taken() {
+    let mut handed = Handed::default();
+    handed.waiting = vec![
+        ("alpha".to_string(), 1, 11),
+        ("alpha".to_string(), 2, 12),
+        ("beta".to_string(), 1, 21),
+    ];
+    handed.undeliverable = vec![99];
+    assert!(handed.has_waiting());
+    let consumed: HashMap<String, u64> = [("alpha".to_string(), 1)].into();
+    assert_eq!(handed.take_covered(&consumed), vec![99, 11]);
+    let consumed: HashMap<String, u64> = [("alpha".to_string(), 2), ("beta".to_string(), 1)].into();
+    assert_eq!(handed.take_covered(&consumed), vec![12, 21]);
+    assert!(!handed.has_waiting());
 }

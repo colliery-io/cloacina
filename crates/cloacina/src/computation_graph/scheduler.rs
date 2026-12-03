@@ -1650,6 +1650,47 @@ impl ComputationGraphScheduler {
         Ok(())
     }
 
+    /// Persist the state of every reactor of this scheduler now, with every
+    /// boundary its accumulators have sent (CLOACINA-T-1320). A barrier goes
+    /// on each reactor's boundary channel, behind the boundaries already in
+    /// it; the reactor persists when it reaches the barrier. Returns when
+    /// each reactor has done so. A graph runner calls it before it takes a
+    /// checkpoint, so the checkpoint holds what the reactor has taken in.
+    pub async fn persist_barrier(&self, wait: std::time::Duration) -> Result<(), String> {
+        let mut waits = Vec::new();
+        {
+            let reactors = self.reactors.read().await;
+            for (key, running) in reactors.iter() {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                running
+                    .reactor_shared
+                    .barriers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push_back(tx);
+                if running
+                    .boundary_tx
+                    .send((
+                        SourceName::new(super::reactor::PERSIST_BARRIER_SOURCE),
+                        Vec::new(),
+                    ))
+                    .await
+                    .is_err()
+                {
+                    return Err(format!("reactor '{key}' takes no boundaries"));
+                }
+                waits.push((key.to_string(), rx));
+            }
+        }
+        for (key, rx) in waits {
+            match tokio::time::timeout(wait, rx).await {
+                Ok(Ok(())) => {}
+                _ => return Err(format!("reactor '{key}' did not persist within {wait:?}")),
+            }
+        }
+        Ok(())
+    }
+
     /// Install cross-replica reactor ownership (CLOACI-T-0851).
     ///
     /// Only `cloacina-server` under multi-replica postgres should call this.

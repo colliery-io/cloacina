@@ -1692,6 +1692,40 @@ async fn handle_text_frame(
                 );
                 return Ok(());
             }
+            // CLOACINA-T-1320: an event for an accumulator of a reactor this
+            // agent runs. Its push stays in work until the server has stored
+            // a checkpoint that covers the event.
+            if let Some(reactor_name) =
+                kind.strip_prefix(cloacina::fleet::REACTOR_EVENT_KIND_PREFIX)
+            {
+                let tenant = env.get("tenant_id").and_then(|v| v.as_str());
+                match decode_payload::<cloacina::fleet::ReactorEventPacket>(&env) {
+                    Ok(event) => {
+                        if reactor::deliver_event(
+                            tenant,
+                            reactor_name,
+                            &event.accumulator,
+                            &event.data,
+                            push_id,
+                        ) {
+                            guard.hand_over();
+                        } else {
+                            // Not acked: the server sends it to the owner.
+                            debug!(
+                                reactor = %reactor_name,
+                                push_id,
+                                "an event for a reactor this agent does not run; not taken"
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        warn!(reactor = %reactor_name, push_id, "an event that does not decode is dropped: {e:#}");
+                        guard.hand_over();
+                        finish_and_ack(ack_tx, push_id);
+                    }
+                }
+                return Ok(());
+            }
             if kind != WORK_PACKET_KIND {
                 warn!(kind = %kind, push_id, "non-work push received; acking + ignoring");
                 guard.hand_over();

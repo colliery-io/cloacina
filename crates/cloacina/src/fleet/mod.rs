@@ -33,7 +33,8 @@ pub use poll::{
 };
 pub use protocol::*;
 pub use reactor::{
-    REACTOR_JOB_CAPABILITY, REACTOR_PACKET_KIND, ReactorPackagePart, ReactorStartPacket,
+    REACTOR_EVENT_KIND_PREFIX, REACTOR_JOB_CAPABILITY, REACTOR_PACKET_KIND, ReactorEventPacket,
+    ReactorPackagePart, ReactorStartPacket, reactor_event_kind, reactor_hold_recipient,
     reactor_stop_id,
 };
 

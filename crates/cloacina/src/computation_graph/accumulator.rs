@@ -584,56 +584,50 @@ async fn accumulator_runtime_inner<A: Accumulator, S: EventSource>(
         })
     };
 
-    // Spawn socket receiver task — forwards raw bytes without deserialization
-    let event_tx_socket = event_tx.clone();
-    let mut shutdown_socket = ctx.shutdown.clone();
-    let name_socket = ctx.name.clone();
-    let socket_handle = tokio::spawn(async move {
-        let mut socket_rx = socket_rx;
-        loop {
-            tokio::select! {
-                Some(bytes) = socket_rx.recv() => {
-                    if event_tx_socket.send(bytes).await.is_err() {
-                        break; // merge channel closed
-                    }
-                }
-                _ = shutdown_socket.changed() => {
-                    tracing::debug!(name = %name_socket, "socket task shutting down");
-                    break;
-                }
-            }
-        }
-    });
+    // The socket channel is read by the processor itself, not through the
+    // merge channel, so the processor knows which events came from it
+    // (CLOACINA-T-1320).
+    drop(event_tx);
+    let mut socket_rx = socket_rx;
+    let mut source_open = true;
 
     // Processor task (runs on current task — owns &mut acc)
     let mut shutdown_proc = ctx.shutdown.clone();
     loop {
-        tokio::select! {
-            Some(event) = event_rx.recv() => {
-                let emit_started = std::time::Instant::now();
-                if let Some(boundary) = acc.process(event) {
-                    if let Err(e) = ctx.output.send(&boundary).await {
-                        tracing::error!(name = %ctx.name, "boundary send failed: {}", e);
-                    } else {
-                        persist_boundary(&ctx, &boundary).await;
-                    }
+        let (event, from_socket) = tokio::select! {
+            event = event_rx.recv(), if source_open => match event {
+                Some(event) => (event, false),
+                None => {
+                    source_open = false;
+                    continue;
                 }
-                if let Err(e) = acc.save_state(&ctx).await {
-                    tracing::warn!(name = %ctx.name, "accumulator state save failed: {}", e);
-                    record_accumulator_persist_failure(&ctx, "checkpoint");
-                }
-                record_accumulator_event(&ctx, kind, emit_started);
-            }
+            },
+            Some(event) = socket_rx.recv() => (event, true),
             _ = shutdown_proc.changed() => {
                 tracing::debug!(name = %ctx.name, "processor task shutting down");
                 break;
             }
+        };
+        let emit_started = std::time::Instant::now();
+        if let Some(boundary) = acc.process(event) {
+            if let Err(e) = ctx.output.send(&boundary).await {
+                tracing::error!(name = %ctx.name, "boundary send failed: {}", e);
+            } else {
+                persist_boundary(&ctx, &boundary).await;
+            }
+        }
+        if let Err(e) = acc.save_state(&ctx).await {
+            tracing::warn!(name = %ctx.name, "accumulator state save failed: {}", e);
+            record_accumulator_persist_failure(&ctx, "checkpoint");
+        }
+        record_accumulator_event(&ctx, kind, emit_started);
+        if from_socket {
+            socket_event_consumed(&ctx);
         }
     }
 
     // Wait for spawned tasks to finish
     let _ = loop_handle.await;
-    let _ = socket_handle.await;
 }
 
 /// Create a shutdown signal pair.
@@ -750,6 +744,7 @@ pub async fn polling_accumulator_runtime<P: PollingAccumulator>(
                     }
                 }
                 record_accumulator_event(&ctx, "polling", emit_started);
+                socket_event_consumed(&ctx);
             }
             _ = shutdown.changed() => {
                 tracing::debug!(name = %ctx.name, "polling accumulator shutting down");
@@ -862,6 +857,7 @@ pub async fn batch_accumulator_runtime<B: BatchAccumulator>(
                         flush_batch(&mut acc, &mut buffer, &ctx).await;
                         set_accumulator_buffer_depth(&ctx, 0.0);
                     }
+                socket_event_consumed(&ctx);
             }
             Some(()) = flush_rx.recv() => {
                 flush_batch(&mut acc, &mut buffer, &ctx).await;
@@ -886,6 +882,16 @@ pub async fn batch_accumulator_runtime<B: BatchAccumulator>(
                 break;
             }
         }
+    }
+}
+
+/// Tell the accumulator's store that one event from the socket channel was
+/// taken all the way (CLOACINA-T-1320).
+fn socket_event_consumed(ctx: &AccumulatorContext) {
+    if let Some(ref handle) = ctx.checkpoint {
+        handle
+            .store()
+            .event_consumed(handle.graph_name(), handle.accumulator_name());
     }
 }
 
@@ -1250,6 +1256,7 @@ pub async fn state_accumulator_runtime<T: Serialize + DeserializeOwned + Send + 
                         tracing::warn!(name = %ctx.name, "state accumulator deserialize error: {}", e);
                     }
                 }
+                socket_event_consumed(&ctx);
             }
             _ = shutdown.changed() => {
                 tracing::debug!(name = %ctx.name, "state accumulator shutting down");

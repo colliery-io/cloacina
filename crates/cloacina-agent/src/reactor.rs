@@ -29,6 +29,15 @@
 //! one checkpoint, at most every [`CHECKPOINT_INTERVAL`] in a burst. Lines
 //! that follow the job on stdin are [`ReactorControl`] lines.
 //!
+//! **Injected events** (CLOACINA-T-1320): an event for an accumulator of the
+//! reactor comes as a push of its own. The agent hands it to the worker and
+//! keeps it until the server has stored a checkpoint that covers it; then
+//! it acks the push. A worker that starts again gets the events that are
+//! not covered yet, in their order. An event is covered when its
+//! accumulator has taken it all the way and the reactor has persisted with
+//! every boundary sent before: the worker puts a barrier on the reactor's
+//! boundary channel before each checkpoint.
+//!
 //! **In the agent** ([`spawn_reactor_runner`]): the worker has no time limit
 //! and no CPU limit; the memory watchdog holds it to the packet's request,
 //! else the default share. A worker that exits is started again from the
@@ -98,8 +107,15 @@ pub(crate) struct ReactorJob {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "control", rename_all = "snake_case")]
 pub(crate) enum ReactorControl {
-    /// An event for an accumulator of the reactor. `data` is base64.
-    Event { accumulator: String, data: String },
+    /// An event for an accumulator of the reactor. `data` is base64. `id`
+    /// is the push the event came in, when the agent acks it after a stored
+    /// checkpoint covers it.
+    Event {
+        accumulator: String,
+        data: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<i64>,
+    },
 }
 
 /// What a reactor's worker says to its agent.
@@ -113,6 +129,8 @@ pub(crate) enum RunnerEvent {
         version: u64,
         state: String,
         firings: Vec<FiringRecord>,
+        /// The pushes of the injected events the checkpoint covers.
+        covered: Vec<i64>,
     },
 }
 
@@ -190,21 +208,33 @@ pub(crate) async fn run_reactor_job(
             }
         }
     });
-    let control_registry = registry.clone();
-    let control_tenant = tenant.clone();
-    tokio::spawn(async move {
-        while let Some(line) = control_rx.recv().await {
-            apply_control(&control_registry, control_tenant.as_deref(), &line).await;
-        }
-    });
+    let handed = Arc::new(Mutex::new(Handed::default()));
+    let kick = Arc::new(tokio::sync::Notify::new());
+    {
+        let registry = registry.clone();
+        let tenant = tenant.clone();
+        let handed = handed.clone();
+        let kick = kick.clone();
+        tokio::spawn(async move {
+            while let Some(line) = control_rx.recv().await {
+                apply_control(&registry, tenant.as_deref(), &line, &handed).await;
+                kick.notify_one();
+            }
+        });
+    }
 
-    // The checkpoints: after a write, all the state at once, and no sooner
-    // than the interval after the one before.
+    // The checkpoints: after a write of the state or an injected event, all
+    // the state at once, and no sooner than the interval after the one
+    // before.
     let mut sent_version = store.version();
     let mut last_sent: Option<Instant> = None;
     loop {
-        if store.version() == sent_version {
-            store.changed().await;
+        let waiting = handed.lock().expect("handed lock").has_waiting();
+        if store.version() == sent_version && !waiting {
+            tokio::select! {
+                () = store.changed() => {}
+                () = kick.notified() => {}
+            }
         }
         if let Some(at) = last_sent {
             let since = at.elapsed();
@@ -212,8 +242,26 @@ pub(crate) async fn run_reactor_job(
                 tokio::time::sleep(CHECKPOINT_INTERVAL - since).await;
             }
         }
+        // What each accumulator has taken all the way, read before the
+        // barrier: the reactor then persists with the boundaries of those
+        // events, and the snapshot after it covers them.
+        let consumed = store.consumed();
+        let persisted = scheduler.persist_barrier(BARRIER_WAIT).await;
+        if let Err(e) = &persisted {
+            warn!(reactor = %packet.reactor_name, "no injected event is covered by this checkpoint: {e}");
+        }
         let (version, snapshot) = store.snapshot();
-        if version == sent_version {
+        let covered = {
+            let mut handed = handed.lock().expect("handed lock");
+            if persisted.is_ok() {
+                handed.take_covered(&consumed)
+            } else {
+                Vec::new()
+            }
+        };
+        if version == sent_version && covered.is_empty() {
+            // Events still on their way through an accumulator.
+            tokio::time::sleep(Duration::from_millis(20)).await;
             continue;
         }
         match snapshot.to_bytes() {
@@ -221,11 +269,48 @@ pub(crate) async fn run_reactor_job(
                 version,
                 state: BASE64.encode(bytes),
                 firings: store.take_firings(),
+                covered,
             }),
             Err(e) => warn!(reactor = %packet.reactor_name, "{e}"),
         }
         sent_version = version;
         last_sent = Some(Instant::now());
+    }
+}
+
+/// How long the worker waits for the reactor to reach a persist barrier.
+const BARRIER_WAIT: Duration = Duration::from_secs(5);
+
+/// The injected events the worker handed to the accumulators.
+#[derive(Default)]
+struct Handed {
+    /// By accumulator: how many events it was handed.
+    count: HashMap<String, u64>,
+    /// The events no checkpoint covers yet: the accumulator, the event's
+    /// number for that accumulator, and its push.
+    waiting: Vec<(String, u64, i64)>,
+    /// The pushes of events no accumulator of the reactor can take: covered
+    /// at once, so they are acked and not sent again.
+    undeliverable: Vec<i64>,
+}
+
+impl Handed {
+    fn has_waiting(&self) -> bool {
+        !self.waiting.is_empty() || !self.undeliverable.is_empty()
+    }
+
+    /// Take the pushes of the events that the accumulators have taken all
+    /// the way, by `consumed`.
+    fn take_covered(&mut self, consumed: &HashMap<String, u64>) -> Vec<i64> {
+        let mut covered = std::mem::take(&mut self.undeliverable);
+        self.waiting.retain(|(accumulator, number, id)| {
+            let done = consumed.get(accumulator).copied().unwrap_or(0) >= *number;
+            if done {
+                covered.push(*id);
+            }
+            !done
+        });
+        covered
     }
 }
 
@@ -297,19 +382,44 @@ async fn load_part(
     Ok(())
 }
 
-async fn apply_control(registry: &EndpointRegistry, tenant: Option<&str>, line: &str) {
+async fn apply_control(
+    registry: &EndpointRegistry,
+    tenant: Option<&str>,
+    line: &str,
+    handed: &Mutex<Handed>,
+) {
     match serde_json::from_str::<ReactorControl>(line) {
-        Ok(ReactorControl::Event { accumulator, data }) => match BASE64.decode(&data) {
-            Ok(bytes) => {
-                if let Err(e) = registry
+        Ok(ReactorControl::Event {
+            accumulator,
+            data,
+            id,
+        }) => {
+            let taken = match BASE64.decode(&data) {
+                Ok(bytes) => registry
                     .send_to_accumulator(&accumulator, EndpointScope::of(tenant), bytes)
                     .await
-                {
-                    warn!(accumulator = %accumulator, "the event was not taken: {e}");
+                    .map(|_| ())
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(format!("the event is not base64: {e}")),
+            };
+            let mut handed = handed.lock().expect("handed lock");
+            match taken {
+                Ok(()) => {
+                    let number = handed.count.entry(accumulator.clone()).or_default();
+                    *number += 1;
+                    let number = *number;
+                    if let Some(id) = id {
+                        handed.waiting.push((accumulator, number, id));
+                    }
+                }
+                Err(e) => {
+                    warn!(accumulator = %accumulator, "the event was not taken and is dropped: {e}");
+                    if let Some(id) = id {
+                        handed.undeliverable.push(id);
+                    }
                 }
             }
-            Err(e) => warn!(accumulator = %accumulator, "the event is not base64: {e}"),
-        },
+        }
         Err(e) => warn!("a control line of the reactor does not parse: {e}"),
     }
 }
@@ -325,6 +435,50 @@ struct Running {
     control: mpsc::UnboundedSender<String>,
     /// The server's answers to the reactor's checkpoints.
     answers: mpsc::UnboundedSender<CheckpointAnswer>,
+    /// The injected events no stored checkpoint covers yet.
+    unacked: Unacked,
+}
+
+/// The injected events of a reactor that no stored checkpoint covers yet,
+/// in their order: the push, and the control line of the event.
+pub(crate) type Unacked = Arc<Mutex<std::collections::VecDeque<(i64, String)>>>;
+
+/// Hand an event to the reactor it is for, when the reactor runs on this
+/// agent. The push stays in work until a stored checkpoint covers the event.
+/// Returns `false` when the reactor does not run here: the push is not
+/// acked, and the server sends the event to the reactor's owner.
+pub(crate) fn deliver_event(
+    tenant: Option<&str>,
+    reactor: &str,
+    accumulator: &str,
+    data: &str,
+    push_id: i64,
+) -> bool {
+    let key = (tenant.unwrap_or_default().to_string(), reactor.to_string());
+    let Ok(line) = serde_json::to_string(&ReactorControl::Event {
+        accumulator: accumulator.to_string(),
+        data: data.to_string(),
+        id: Some(push_id),
+    }) else {
+        return false;
+    };
+    let running = runners();
+    let Some(runner) = running.get(&key) else {
+        return false;
+    };
+    // The list and the channel take the event together: a worker that
+    // starts now gets it once, from the list.
+    let mut unacked = runner.unacked.lock().expect("unacked lock");
+    unacked.push_back((push_id, line.clone()));
+    runner.control.send(line).is_ok()
+}
+
+/// Ack the push of an event a stored checkpoint covers.
+fn ack_event(push_id: i64) {
+    crate::push_registry().finish(push_id);
+    if let (Some(out), Ok(ack)) = (socket().as_ref(), crate::make_ack(push_id)) {
+        let _ = out.send(crate::Message::Text(ack.into()));
+    }
 }
 
 /// The reactors this agent runs, by tenant and reactor name.
@@ -369,6 +523,9 @@ pub(crate) struct RunnerState {
     pub stored_number: std::sync::atomic::AtomicU64,
     /// The number of the last checkpoint a worker wrote.
     pub written: std::sync::atomic::AtomicU64,
+    /// The injected events no stored checkpoint covers yet
+    /// (CLOACINA-T-1320).
+    pub unacked: Unacked,
 }
 
 /// The server's answer to a checkpoint.
@@ -387,6 +544,8 @@ pub(crate) struct OutgoingCheckpoint {
     pub number: u64,
     pub state: String,
     pub firings: Vec<FiringRecord>,
+    /// The pushes of the injected events it covers: acked once it is stored.
+    pub covered: Vec<i64>,
 }
 
 /// How long the agent waits for the answer to a checkpoint before it sends
@@ -478,9 +637,9 @@ pub(crate) async fn send_checkpoints(
     mut answers: mpsc::UnboundedReceiver<CheckpointAnswer>,
 ) {
     // The newest checkpoint with no "stored" yet, and what was last sent:
-    // its number and how many firings went with it.
+    // its number, and how many firings and covered events went with it.
     let mut pending: Option<OutgoingCheckpoint> = None;
-    let mut sent: Option<(u64, usize)> = None;
+    let mut sent: Option<(u64, usize, usize)> = None;
     let mut resend = tokio::time::interval(RESEND_INTERVAL);
     resend.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut answers_open = true;
@@ -488,30 +647,52 @@ pub(crate) async fn send_checkpoints(
         let send_now = tokio::select! {
             next = incoming.recv() => match next {
                 Some(next) => {
-                    // The newest state, and every firing still held.
-                    let mut firings = pending.take().map(|p| p.firings).unwrap_or_default();
+                    // The newest state, and every firing and covered event
+                    // still held.
+                    let (mut firings, mut covered) = pending
+                        .take()
+                        .map(|p| (p.firings, p.covered))
+                        .unwrap_or_default();
                     firings.extend(next.firings);
-                    pending = Some(OutgoingCheckpoint { firings, ..next });
+                    covered.extend(next.covered);
+                    pending = Some(OutgoingCheckpoint { firings, covered, ..next });
                     true
                 }
                 None => return,
             },
             answer = answers.recv(), if answers_open => match answer {
                 Some(CheckpointAnswer::Stored(number)) => {
-                    if let Some((sent_number, sent_firings)) = sent
+                    if let Some((sent_number, sent_firings, sent_covered)) = sent
                         && sent_number == number
                     {
                         state.stored.fetch_add(1, Ordering::SeqCst);
                         state.stored_number.store(number, Ordering::SeqCst);
                         sent = None;
-                        match pending.as_mut() {
-                            Some(p) if p.number == number => pending = None,
-                            // A newer one came since: its first firings
-                            // went with the one now stored.
+                        // The firings and the covered events that went with
+                        // the one now stored are the first of those held.
+                        let acked: Vec<i64> = match pending.as_mut() {
                             Some(p) => {
                                 p.firings.drain(..sent_firings.min(p.firings.len()));
+                                p.covered
+                                    .drain(..sent_covered.min(p.covered.len()))
+                                    .collect()
                             }
-                            None => {}
+                            None => Vec::new(),
+                        };
+                        if pending.as_ref().is_some_and(|p| p.number == number) {
+                            pending = None;
+                        }
+                        // CLOACINA-T-1320: a stored checkpoint covers these
+                        // events: they are acked and no longer kept.
+                        if !acked.is_empty() {
+                            state
+                                .unacked
+                                .lock()
+                                .expect("unacked lock")
+                                .retain(|(id, _)| !acked.contains(id));
+                            for id in acked {
+                                ack_event(id);
+                            }
                         }
                     }
                     pending.is_some() && sent.is_none()
@@ -539,7 +720,11 @@ pub(crate) async fn send_checkpoints(
             && let Some(checkpoint) = pending.as_ref()
             && link(&packet, checkpoint)
         {
-            sent = Some((checkpoint.number, checkpoint.firings.len()));
+            sent = Some((
+                checkpoint.number,
+                checkpoint.firings.len(),
+                checkpoint.covered.len(),
+            ));
             resend.reset();
         }
     }
@@ -628,6 +813,14 @@ pub(crate) async fn run_reactor(
     loop {
         let began = Instant::now();
         let packages = source.packages(packet).await;
+        // CLOACINA-T-1320: the events a worker before this one had and that
+        // no stored checkpoint covers go to this worker first. The lines
+        // still in the channel are those same events.
+        let replay: Vec<String> = {
+            let unacked = state.unacked.lock().expect("unacked lock");
+            while control.try_recv().is_ok() {}
+            unacked.iter().map(|(_, line)| line.clone()).collect()
+        };
         let end = match packages {
             Ok(packages) => {
                 let job = ReactorJob {
@@ -648,6 +841,7 @@ pub(crate) async fn run_reactor(
                     RunnerEvent::Checkpoint {
                         state: text,
                         firings,
+                        covered,
                         ..
                     } => {
                         *state.checkpoint.lock().expect("checkpoint lock") = Some(text.clone());
@@ -657,6 +851,7 @@ pub(crate) async fn run_reactor(
                                 number,
                                 state: text,
                                 firings,
+                                covered,
                             });
                         }
                     }
@@ -668,13 +863,14 @@ pub(crate) async fn run_reactor(
                         settings,
                         &mut cancel,
                         &mut control,
+                        replay,
                         &mut on_event,
                     )
                     .await
                 }
                 #[cfg(not(unix))]
                 {
-                    let _ = (job, &mut control, &mut on_event);
+                    let _ = (job, &mut control, replay, &mut on_event);
                     RunnerEnd::Exited("a reactor's worker needs a Unix system".to_string())
                 }
             }
@@ -725,6 +921,7 @@ pub(crate) fn spawn_reactor_runner(
     let stop_id = packet.stop_id();
     let (control_tx, control_rx) = mpsc::unbounded_channel::<String>();
     let (answers_tx, answers_rx) = mpsc::unbounded_channel::<CheckpointAnswer>();
+    let unacked: Unacked = Default::default();
     let cancel = {
         let mut running = runners();
         if let Some(old) = running.get(&key) {
@@ -754,6 +951,7 @@ pub(crate) fn spawn_reactor_runner(
                 stop_id: stop_id.clone(),
                 control: control_tx,
                 answers: answers_tx,
+                unacked: unacked.clone(),
             },
         );
         cancel
@@ -766,7 +964,10 @@ pub(crate) fn spawn_reactor_runner(
             api_key,
             cache_dir,
         };
-        let state = Arc::new(RunnerState::default());
+        let state = Arc::new(RunnerState {
+            unacked: unacked.clone(),
+            ..Default::default()
+        });
         run_reactor(
             &packet,
             &source,
@@ -783,6 +984,11 @@ pub(crate) fn spawn_reactor_runner(
             if running.get(&key).is_some_and(|r| r.epoch == packet.epoch) {
                 running.remove(&key);
             }
+        }
+        // The events no stored checkpoint covers are not acked: the server
+        // sends them to the reactor's next owner.
+        for (id, _) in unacked.lock().expect("unacked lock").drain(..) {
+            crate::push_registry().abandon(id);
         }
         if crate::drain::draining() {
             // The agent stops: the start stays open, and the server gives

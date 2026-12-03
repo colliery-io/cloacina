@@ -86,6 +86,15 @@ pub trait StateStore: Send + Sync + 'static {
 
     async fn load_reactor_state(&self, graph: &str) -> Result<Option<ReactorStateRow>, String>;
 
+    /// An accumulator has taken one event from its socket channel all the
+    /// way: processed, its boundary (if any) sent to the reactor, and its
+    /// own state saved (CLOACINA-T-1320). A graph runner counts these to
+    /// know which injected events a checkpoint covers. A database store
+    /// does nothing.
+    fn event_consumed(&self, graph: &str, accumulator: &str) {
+        let _ = (graph, accumulator);
+    }
+
     /// Record one firing of `reactor` for the tenant's subscribed workflows.
     async fn insert_firing(
         &self,
@@ -274,6 +283,8 @@ impl StateSnapshot {
 struct MemoryState {
     snapshot: StateSnapshot,
     firings: Vec<FiringRecord>,
+    /// By accumulator name: the socket events it has taken all the way.
+    consumed: HashMap<String, u64>,
 }
 
 /// The store of a graph runner: the state is in memory, and the runner sends
@@ -312,6 +323,12 @@ impl MemoryStateStore {
     /// The firings recorded since the last call.
     pub fn take_firings(&self) -> Vec<FiringRecord> {
         std::mem::take(&mut self.state.lock().expect("state lock").firings)
+    }
+
+    /// By accumulator name: how many events from its socket channel it has
+    /// taken all the way (CLOACINA-T-1320).
+    pub fn consumed(&self) -> HashMap<String, u64> {
+        self.state.lock().expect("state lock").consumed.clone()
     }
 
     /// Wait for the next write.
@@ -360,6 +377,17 @@ fn accumulator_mut<'a>(
 
 #[async_trait]
 impl StateStore for MemoryStateStore {
+    fn event_consumed(&self, _graph: &str, accumulator: &str) {
+        *self
+            .state
+            .lock()
+            .expect("state lock")
+            .consumed
+            .entry(accumulator.to_string())
+            .or_default() += 1;
+        self.changed.notify_one();
+    }
+
     async fn save_checkpoint(
         &self,
         graph: &str,
