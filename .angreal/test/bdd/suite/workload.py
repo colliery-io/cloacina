@@ -90,6 +90,9 @@ RUN_TAG_KEY = "run_once_tag"
 AGENT_SELECTOR = "app.kubernetes.io/name=cloacina-agent"
 SERVER_SELECTOR = "app.kubernetes.io/name=cloacina-server"
 SERVER_REPLICAS = 2
+# How long the checker keeps the lines it read from the pods (`sources.Logs`).
+# A line older than this is gone from the store.
+LOG_KEEP_SECONDS = 3 * 3600
 
 # The interpreter of the agent image, for the suite's own pods on it.
 # `docker/Dockerfile.agent` installs the Debian package `python3.11`, which

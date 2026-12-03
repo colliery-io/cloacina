@@ -102,10 +102,13 @@ class Logs:
     keeps the lines it has seen in a file of its own under `store`, for
     `keep_s` seconds: a line read once stays in later snapshots after its pod
     is gone. The first read of a source asks for `keep_s` of output; later
-    reads ask for the time since the last one, with a margin.
+    reads ask for the time since the last one, with a margin. Each entry
+    says from when its lines are kept (`kept_from`, an epoch): a line older
+    than that is gone, so a rule cannot count it (CLOACINA-T-1352).
     """
 
-    def __init__(self, kubeconfig, namespace, store, kubectl="kubectl", keep_s=3 * 3600,
+    def __init__(self, kubeconfig, namespace, store, kubectl="kubectl",
+                 keep_s=workload.LOG_KEEP_SECONDS,
                  timeout_s=60):
         self.env = dict(os.environ)
         if kubeconfig:
@@ -176,7 +179,7 @@ class Logs:
         with open(temporary, "w", encoding="utf-8") as handle:
             json.dump({"read_at": now, "rows": fresh}, handle)
         os.replace(temporary, path)
-        return {"rows": fresh, "pods": pods}
+        return {"rows": fresh, "pods": pods, "kept_from": now - self.keep_s}
 
 
 FORWARDING = re.compile(r"Forwarding from 127\.0\.0\.1:(\d+)")
