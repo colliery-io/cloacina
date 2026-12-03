@@ -19,16 +19,24 @@ guards can run it directly:
     python scripts/provider_wave.py compat --wave <wave-id> [--certified <name>...] [--verdicts <dir>]
     python scripts/provider_wave.py pr-check --base <git-ref>
     python scripts/provider_wave.py matrix [--json]
-    python scripts/provider_wave.py core-version
-    python scripts/provider_wave.py ship-form <provider-dir-name> --core <X.Y>
-    python scripts/provider_wave.py notes --wave <wave-id> --verdicts <dir>
+    python scripts/provider_wave.py boundary <provider-dir-name>
+    python scripts/provider_wave.py dev-patch on|off|status
+    python scripts/provider_wave.py notes --wave <wave-id> --verdicts <dir> [--dry-run]
 
 COLLIERY-I-0699 (CLOACINA-T-1345): the wave workflow runs one matrix leg per
 provider. `matrix` gives the legs: each `providers/cloacina-provider-*` folder
 with a Cargo.toml, with the runtime, WASM target and certify services that its
-`[package.metadata.cloacina]` names. `ship-form` changes path deps on
-`crates/*` to the released core minor in the checkout of the workflow.
-`notes` writes the wave notes from the verdict file of each leg.
+`[package.metadata.cloacina]` names. `notes` writes the wave notes from the
+verdict files of the legs.
+
+The build boundary (Dylan, note n-6 on COLLIERY-I-0699): a provider's
+committed manifest names the published core range it supports
+(`cloacina-constructor-contract = "0.13"`), and a release builds the tagged
+commit as committed. `dev-patch on` writes the git-ignored
+`providers/.cargo/config.toml`, a `[patch.crates-io]` to the core crates in
+`crates/`, for development and CI against unreleased core; cargo reads it
+when it runs in a folder under providers/. The release never turns it on, and
+`boundary` fails when it is on or a manifest has a path dep on `crates/`.
 
 `pr-check` is the PR guard: any provider whose src/ changed relative to
 --base must carry a version bump (vs crates.io) and a matching CHANGELOG
@@ -203,6 +211,10 @@ def guard(provider_dir: Path) -> list:
     # Ship form: no path deps anywhere in the provider manifest.
     for m in re.finditer(r"^\s*[\w-]+\s*=\s*\{[^}]*path\s*=", text, re.MULTILINE):
         fails.append(f"path dep in Cargo.toml: {m.group(0).strip()[:60]}")
+    # The build boundary: the certify harness resolves core from crates.io and
+    # the dev patch is off. (Path deps of the provider manifest: just above.)
+    own = f"{cargo.relative_to(REPO)}: path dep"
+    fails += [f for f in boundary(provider_dir) if not f.startswith(own)]
 
     if re.search(r"^publish\s*=\s*false", text, re.MULTILINE):
         fails.append("publish = false still set (wave prep must flip it)")
@@ -277,72 +289,70 @@ def changed_providers(base: str):
     return [PROVIDERS_DIR / h for h in sorted(hit) if (PROVIDERS_DIR / h / "Cargo.toml").exists()]
 
 
-def core_version() -> str:
-    """Major.minor of the workspace version (the core release of this commit)."""
-    text = (REPO / "Cargo.toml").read_text()
-    m = re.search(r"^\[workspace\.package\](.*?)(?=^\[|\Z)", text, re.MULTILINE | re.DOTALL)
-    v = re.search(r'^version\s*=\s*"(\d+)\.(\d+)\.\d+', m.group(1) if m else "", re.MULTILINE)
-    if not v:
-        raise ValueError("no [workspace.package] version in Cargo.toml")
-    return f"{v.group(1)}.{v.group(2)}"
-
-
-# A dep line whose inline table has `path = "../crates/<name>"` (any depth).
-PATH_DEP = re.compile(
-    r'^(?P<indent>[ \t]*)(?P<dep>[\w-]+)(?P<eq>\s*=\s*)\{(?P<body>[^}\n]*)\}',
+# A dep whose inline table has `path = "../crates/<name>"` (any depth).
+CORE_PATH_DEP = re.compile(
+    r'^[ \t]*(?P<dep>[\w-]+)\s*=\s*\{[^}\n]*\bpath\s*=\s*"(?:\.\./)+crates/[\w-]+/?"',
     re.MULTILINE,
 )
-CORE_PATH = re.compile(r'\s*\bpath\s*=\s*"(?:\.\./)+crates/(?P<crate>[\w-]+)/?"\s*')
+DEV_PATCH = PROVIDERS_DIR / ".cargo" / "config.toml"
 
 
-def ship_form_text(text: str, core: str, drop_publish: bool = True):
-    """Return (new_text, changes): each path dep on `crates/*` becomes a
-    `"<core>"` version dep (other keys stay). With `drop_publish`,
-    `publish = false` goes."""
-    changes = []
-
-    def repl(m):
-        body = m.group("body")
-        pm = CORE_PATH.search(body)
-        if not pm:
-            return m.group(0)
-        if re.search(r"\bversion\s*=", body):
-            # path + version: drop the path, keep the version the author wrote.
-            rest = CORE_PATH.sub(" ", body, count=1)
-        else:
-            rest = CORE_PATH.sub(f' version = "{core}" ', body, count=1)
-        parts = [x.strip() for x in rest.split(",") if x.strip()]
-        changes.append(f"{m.group('dep')}: path ../crates/{pm.group('crate')} -> {', '.join(parts)}")
-        if len(parts) == 1 and parts[0].startswith("version"):
-            value = parts[0].split("=", 1)[1].strip()
-            return f"{m.group('indent')}{m.group('dep')}{m.group('eq')}{value}"
-        return f"{m.group('indent')}{m.group('dep')}{m.group('eq')}{{ {', '.join(parts)} }}"
-
-    new = PATH_DEP.sub(repl, text)
-    if not drop_publish:
-        return new, changes
-    new2 = re.sub(r"^publish\s*=\s*false[ \t]*(#[^\n]*)?\n", "", new, flags=re.MULTILINE)
-    if new2 != new:
-        changes.append("publish = false removed")
-    return new2, changes
-
-
-def ship_form(provider_dir: Path, core: str) -> list:
-    """Put a provider and its certify/ harness in ship form, in place.
-    Idempotent. Returns the changes, one line each."""
-    if not re.fullmatch(r"\d+\.\d+", core):
-        raise ValueError(f"--core must be MAJOR.MINOR, not {core!r}")
-    out = []
+def boundary(provider_dir: Path) -> list:
+    """The build boundary of a release: the provider and its certify harness
+    resolve core from crates.io, as committed. Returns the failures."""
+    fails = []
+    if DEV_PATCH.exists():
+        fails.append(f"{DEV_PATCH.relative_to(REPO)} exists: the dev patch is on "
+                     "(`provider_wave.py dev-patch off`)")
     for cargo in (provider_dir / "Cargo.toml", provider_dir / "certify" / "Cargo.toml"):
         if not cargo.exists():
             continue
         text = cargo.read_text()
-        # The certify harness is never published: it keeps `publish = false`.
-        new, changes = ship_form_text(text, core, drop_publish=cargo.parent.name != "certify")
-        if new != text:
-            cargo.write_text(new)
-        out += [f"{cargo.relative_to(REPO)}: {c}" for c in changes]
+        rel = cargo.relative_to(REPO)
+        for m in CORE_PATH_DEP.finditer(text):
+            fails.append(f"{rel}: path dep on core: {m.group('dep')}")
+        if re.search(r"^\[patch[.\]]", text, re.MULTILINE):
+            fails.append(f"{rel}: has a [patch] table")
+    return fails
+
+
+def core_crates() -> list:
+    """(name, dir) of each publishable crate in crates/."""
+    out = []
+    for cargo in sorted((REPO / "crates").glob("*/Cargo.toml")):
+        text = cargo.read_text()
+        name = manifest_field(cargo, "name")
+        if name and not re.search(r"^publish\s*=\s*false", text, re.MULTILINE):
+            out.append((name, cargo.parent))
     return out
+
+
+def dev_patch_text() -> str:
+    lines = [
+        "# GENERATED by `scripts/provider_wave.py dev-patch on` (COLLIERY-I-0699).",
+        "# Development and CI only: providers build against the core crates in",
+        "# crates/. A release never turns this on. Remove: `dev-patch off`.",
+        "# The patch applies only when the crate version in crates/ is in the",
+        "# provider's range; cargo warns about each patch that a provider does not use.",
+        "",
+        "[patch.crates-io]",
+    ]
+    lines += [f'{name} = {{ path = "{d.resolve()}" }}' for name, d in core_crates()]
+    return "\n".join(lines) + "\n"
+
+
+def dev_patch(action: str) -> str:
+    if action == "on":
+        DEV_PATCH.parent.mkdir(exist_ok=True)
+        DEV_PATCH.write_text(dev_patch_text())
+        return f"dev patch on: {DEV_PATCH.relative_to(REPO)} ({len(core_crates())} core crates)"
+    if action == "off":
+        if DEV_PATCH.exists():
+            DEV_PATCH.unlink()
+        if DEV_PATCH.parent.exists() and not any(DEV_PATCH.parent.iterdir()):
+            DEV_PATCH.parent.rmdir()
+        return "dev patch off"
+    return "dev patch " + ("on" if DEV_PATCH.exists() else "off")
 
 
 def matrix_rows(published_lookup=crates_io_version) -> list:
@@ -366,7 +376,7 @@ def matrix_rows(published_lookup=crates_io_version) -> list:
     return rows
 
 
-# The state of a provider in a wave, from its verdict file.
+# The state of a provider in a wave, from its verdicts.
 def provider_state(v) -> str:
     if v is None:
         return "left out: the wave leg wrote no verdict"
@@ -379,15 +389,19 @@ def provider_state(v) -> str:
         return f"certified; `cargo publish --dry-run` of {v.get('version')} passed"
     if published == "failed":
         return f"certified; publish of {v.get('version')} failed"
+    if published == "pending":
+        return f"certified; {v.get('version')} not published (the publish job did not run)"
     return "certified (no new version)"
 
 
 def read_verdicts(verdict_dir: Path) -> dict:
-    """{provider name: verdict} from the `*.json` verdict files of the legs."""
+    """{provider name: verdict} from the `*.json` verdict files of the legs.
+    A certify verdict comes first; a publish verdict (`"stage": "publish"`)
+    then sets `published`."""
+    files = [json.loads(f.read_text()) for f in sorted(Path(verdict_dir).rglob("*.json"))]
     out = {}
-    for f in sorted(Path(verdict_dir).rglob("*.json")):
-        v = json.loads(f.read_text())
-        out[v["name"]] = v
+    for v in sorted(files, key=lambda v: v.get("stage") == "publish"):
+        out.setdefault(v["name"], {}).update(v)
     return out
 
 
@@ -461,24 +475,21 @@ def cmd_matrix(args) -> int:
     return 0
 
 
-def cmd_core_version(_args) -> int:
-    print(core_version())
-    return 0
-
-
-def cmd_ship_form(args) -> int:
+def cmd_boundary(args) -> int:
     d = PROVIDERS_DIR / args.provider
     if not (d / "Cargo.toml").exists():
         print(f"no such provider: {args.provider}", file=sys.stderr)
         return 2
-    try:
-        changes = ship_form(d, args.core)
-    except ValueError as e:
-        print(f"ship-form: {e}", file=sys.stderr)
-        return 2
-    for c in changes:
-        print(f"  {c}")
-    print(f"{args.provider}: ship form against core {args.core} ({len(changes)} changes)")
+    fails = boundary(d)
+    for f in fails:
+        print(f"✗ {args.provider}: {f}", file=sys.stderr)
+    if not fails:
+        print(f"✓ {args.provider}: builds as committed, core from crates.io")
+    return 1 if fails else 0
+
+
+def cmd_dev_patch(args) -> int:
+    print(dev_patch(args.action))
     return 0
 
 
@@ -565,10 +576,10 @@ def main(argv) -> int:
     pc.add_argument("--base", required=True)
     m = sub.add_parser("matrix")
     m.add_argument("--json", action="store_true")
-    sub.add_parser("core-version")
-    sf = sub.add_parser("ship-form")
-    sf.add_argument("provider")
-    sf.add_argument("--core", required=True, help="the released core minor, MAJOR.MINOR")
+    b = sub.add_parser("boundary")
+    b.add_argument("provider")
+    dp = sub.add_parser("dev-patch")
+    dp.add_argument("action", choices=["on", "off", "status"])
     n = sub.add_parser("notes")
     n.add_argument("--wave", required=True)
     n.add_argument("--verdicts", required=True)
@@ -576,8 +587,8 @@ def main(argv) -> int:
     args = ap.parse_args(argv)
     return {"classify": cmd_classify, "guard": cmd_guard,
             "compat": cmd_compat, "pr-check": cmd_pr_check,
-            "matrix": cmd_matrix, "core-version": cmd_core_version,
-            "ship-form": cmd_ship_form, "notes": cmd_notes}[args.cmd](args)
+            "matrix": cmd_matrix, "boundary": cmd_boundary,
+            "dev-patch": cmd_dev_patch, "notes": cmd_notes}[args.cmd](args)
 
 
 if __name__ == "__main__":

@@ -78,21 +78,23 @@ class WaveTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = Path(self.tmp.name)
         self.providers = self.repo / "providers"
-        self.saved = (wave.REPO, wave.PROVIDERS_DIR, wave.COMPAT)
+        self.saved = (wave.REPO, wave.PROVIDERS_DIR, wave.COMPAT, wave.DEV_PATCH)
         wave.REPO = self.repo
         wave.PROVIDERS_DIR = self.providers
         wave.COMPAT = self.providers / "COMPAT.toml"
+        wave.DEV_PATCH = self.providers / ".cargo" / "config.toml"
+        for name, extra in (("cloacina-macros", ""), ("cloacina-testing", "publish = false\n")):
+            (self.repo / "crates" / name).mkdir(parents=True)
+            (self.repo / "crates" / name / "Cargo.toml").write_text(
+                f'[package]\nname = "{name}"\nversion = "0.13.0"\n{extra}')
         self.demo = self.write("cloacina-provider-demo", PATH_FORM, CERTIFY)
         self.db = self.write("cloacina-provider-db", NATIVE)
         # Not a provider: no Cargo.toml at its root, and not the prefix.
         (self.providers / "aws-emulator" / "smoke").mkdir(parents=True)
         (self.providers / "aws-emulator" / "smoke" / "Cargo.toml").write_text("[package]\n")
-        (self.repo / "Cargo.toml").write_text(
-            '[workspace]\n\n[workspace.package]\nversion = "0.13.2"\nedition = "2024"\n'
-        )
 
     def tearDown(self):
-        wave.REPO, wave.PROVIDERS_DIR, wave.COMPAT = self.saved
+        wave.REPO, wave.PROVIDERS_DIR, wave.COMPAT, wave.DEV_PATCH = self.saved
         self.tmp.cleanup()
 
     def write(self, name, manifest, certify=None):
@@ -132,44 +134,46 @@ class WaveTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             wave.certify_services(self.db / "Cargo.toml")
 
-    def test_core_version_is_major_minor(self):
-        self.assertEqual(wave.core_version(), "0.13")
+    # --- build boundary and dev patch ---------------------------------
 
-    # --- ship form ----------------------------------------------------
+    def test_boundary_refuses_path_deps_on_core(self):
+        fails = wave.boundary(self.demo)
+        self.assertEqual(len([f for f in fails if "path dep on core" in f]), 6)
+        self.assertTrue(any("certify/Cargo.toml: path dep on core: cloacina-build" in f
+                            for f in fails))
+        self.assertEqual(wave.boundary(self.db), [])
 
-    def test_ship_form(self):
-        changes = wave.ship_form(self.demo, "0.13")
-        text = (self.demo / "Cargo.toml").read_text()
-        self.assertIn('cloacina-macros = "0.13"\n', text)
-        self.assertIn(
-            'cloacina-constructor-contract = { version = "0.13", features = ["http"] }\n', text)
-        # path + version: the path goes, the version the author wrote stays.
-        self.assertIn('cloacina-testing = "0.13"\n', text)
-        self.assertNotIn("path =", text)
-        self.assertNotIn("publish = false", text)
-        self.assertIn('serde = { version = "1", features = ["derive"] }', text)
-        certify = (self.demo / "certify" / "Cargo.toml").read_text()
-        self.assertIn('cloacina = { version = "0.13", features = ["constructors-wasm"] }', certify)
-        self.assertIn('cloacina-build = "0.13"', certify)
-        self.assertIn("publish = false", certify)  # the harness is never published
-        self.assertEqual(len(changes), 7)
-        # The guard now passes the ship-form checks, and the pin is read.
-        self.assertEqual(wave.core_pin(self.demo / "Cargo.toml"), "0.13")
-        self.assertEqual(
-            [f for f in wave.guard(self.demo) if "CHANGELOG" not in f], [])
+    def test_boundary_refuses_a_patch_table(self):
+        (self.db / "Cargo.toml").write_text(NATIVE + '\n[patch.crates-io]\nx = { path = "y" }\n')
+        self.assertEqual(len(wave.boundary(self.db)), 1)
 
-    def test_ship_form_is_idempotent_and_keeps_version_deps(self):
-        wave.ship_form(self.demo, "0.13")
-        self.assertEqual(wave.ship_form(self.demo, "0.13"), [])
-        self.assertEqual(wave.ship_form(self.db, "0.14"), [])
-        self.assertIn('cloacina-constructor-contract = "0.13"', (self.db / "Cargo.toml").read_text())
+    def test_dev_patch_on_and_off(self):
+        self.assertIn("off", wave.dev_patch("status"))
+        wave.dev_patch("on")
+        text = wave.DEV_PATCH.read_text()
+        self.assertIn("[patch.crates-io]", text)
+        self.assertIn(f'cloacina-macros = {{ path = "{(self.repo / "crates" / "cloacina-macros").resolve()}" }}', text)
+        self.assertNotIn("cloacina-testing", text)  # publish = false: not on crates.io
+        # A release refuses to build with the dev patch on.
+        self.assertTrue(any("dev patch is on" in f for f in wave.boundary(self.db)))
+        self.assertTrue(any("dev patch is on" in f for f in wave.guard(self.db)))
+        wave.dev_patch("off")
+        self.assertFalse(wave.DEV_PATCH.exists())
+        self.assertFalse(wave.DEV_PATCH.parent.exists())
+        self.assertEqual(wave.boundary(self.db), [])
 
-    def test_ship_form_needs_major_minor(self):
-        with self.assertRaises(ValueError):
-            wave.ship_form(self.demo, "0.13.0")
+    def test_guard_names_each_path_dep_once(self):
+        fails = wave.guard(self.demo)
+        self.assertEqual(len([f for f in fails if "cloacina-macros" in f]), 1)
+        self.assertTrue(any("publish = false" in f for f in fails))
 
-    def test_core_pin_of_a_path_dep_is_none(self):
+    def test_core_pin(self):
         self.assertIsNone(wave.core_pin(self.demo / "Cargo.toml"))
+        self.assertEqual(wave.core_pin(self.db / "Cargo.toml"), "0.13")
+        table = NATIVE.replace('cloacina-constructor-contract = "0.13"',
+                               'cloacina-constructor-contract = { version = "0.14", features = ["http"] }')
+        (self.db / "Cargo.toml").write_text(table)
+        self.assertEqual(wave.core_pin(self.db / "Cargo.toml"), "0.14")
 
     # --- verdicts, notes and COMPAT -------------------------------------
 
@@ -201,6 +205,20 @@ class WaveTest(unittest.TestCase):
         self.assertEqual(rows["cloacina-provider-db"]["certified_core"], "0.13")
         self.assertEqual(rows["cloacina-provider-demo"]["wave"], "never-certified")
 
+    def test_publish_verdict_updates_the_certify_verdict(self):
+        d = self.verdicts(
+            {"name": "cloacina-provider-demo", "version": "0.1.0", "certified": False,
+             "published": "no", "failed_step": "guard"},
+            {"name": "cloacina-provider-db", "version": "0.2.0", "certified": True,
+             "published": "pending"},
+        )
+        # "0-publish" sorts first: the order of the files does not matter.
+        (d / "0-publish.json").write_text(json.dumps(
+            {"name": "cloacina-provider-db", "stage": "publish", "published": "yes"}))
+        v = wave.read_verdicts(d)
+        self.assertEqual(v["cloacina-provider-db"]["published"], "yes")
+        self.assertTrue(v["cloacina-provider-db"]["certified"])
+
     def test_states(self):
         self.assertIn("no verdict", wave.provider_state(None))
         self.assertEqual(wave.provider_state({"certified": True, "published": "no"}),
@@ -211,6 +229,8 @@ class WaveTest(unittest.TestCase):
             {"certified": True, "published": "failed", "version": "1.0.0"}))
         self.assertEqual(wave.provider_state({"certified": False, "failed_step": "guard"}),
                          "left out: guard failed")
+        self.assertIn("did not run", wave.provider_state(
+            {"certified": True, "published": "pending", "version": "1.0.0"}))
 
 
 if __name__ == "__main__":

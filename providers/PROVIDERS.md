@@ -55,10 +55,8 @@ contract breaks consumers invisibly.
 - Standalone crate, own `[workspace]`, own semver, excluded from the core
   workspace (`providers/*` in the root `exclude`).
 - Core deps pinned to a released minor (`cloacina-constructor-contract = "0.10"`,
-  `cloacina-macros = "0.10"`) — never path deps in ship form. A provider can
-  keep path deps on `crates/*` on main while it waits for a core release. The
-  wave changes them to the released minor in its own checkout (see "Ship
-  form" below).
+  `cloacina-macros = "0.10"`) — never path deps in ship form. The committed
+  manifest is what the wave builds (see "The build boundary" below).
 - Any PR touching `providers/<name>/src` must bump the provider version and add
   a CHANGELOG entry (config-schema changes are breaking even when no Rust
   signature moves). Enforced by the **Provider Guard** workflow
@@ -102,10 +100,10 @@ contract breaks consumers invisibly.
 
 ## How a wave is cut and published
 
-A wave publishes providers to crates.io. It uses the same token as the core
-release: the repository secret `CARGO_REGISTRY_TOKEN`. It uses the same
-publish rule as the core release: `cargo publish` for each crate, and
-"already exists" is a success.
+A wave publishes providers to crates.io. It does this as the core release
+does: in the GitHub environment `production`, with the repository secret
+`CARGO_REGISTRY_TOKEN`, with `cargo publish` for each crate. "Already
+exists" is a success.
 
 ### The providers in a wave
 
@@ -132,43 +130,48 @@ The values of `certify-services` are:
 `python3 scripts/provider_wave.py matrix` shows the wave: one row for each
 provider, with its runtime, target, services and candidate state.
 
-### Ship form
+### The build boundary
 
-On main, a provider can have path deps on `crates/*`, and `publish = false`.
-Before it certifies, each matrix leg runs:
+A release builds the tagged commit as it is committed. It changes no file.
+
+- The manifest of a provider names the published core range that it
+  supports, for example `cloacina-constructor-contract = "0.13"`. Its
+  `certify/` manifest names the same range for `cloacina`.
+- To move a provider to a new core minor, change the range and the version
+  of the provider in a commit, with a CHANGELOG entry. A person reviews it.
+- A manifest has no path dep on `crates/*` and no `[patch]` table.
+
+To build a provider against the core crates in `crates/` (for example
+before a core release), turn on the dev patch:
 
 ```sh
-python3 scripts/provider_wave.py ship-form <provider-dir> --core <X.Y>
+python3 scripts/provider_wave.py dev-patch on    # writes providers/.cargo/config.toml
+python3 scripts/provider_wave.py dev-patch off   # removes it
 ```
 
-This command changes, in the checkout of the workflow only:
+The dev patch is a `[patch.crates-io]` table to each core crate in
+`crates/`. Git ignores the file. Cargo reads it when it runs in a folder
+under `providers/`, so run cargo in the provider folder, not with
+`--manifest-path` from the root. The patch applies only when the version
+of the crate in `crates/` is in the range of the provider. Cargo shows a
+warning for each patch that a provider does not use.
 
-- Each path dep on `crates/<name>` in the provider manifest and in its
-  `certify/` manifest to the version requirement `"<X.Y>"`. Other keys of the
-  dep (for example `features`) stay.
-- `publish = false` in the provider manifest: the command removes it.
-
-Version deps do not change. A provider that already pins core (for example
-`"0.10"`) certifies against that pin. To move it to a new core minor, change
-the pin and the version of the provider in a commit.
-
-`<X.Y>` is the `core_version` input of a workflow dispatch. On a tag push, it
-is the major and minor of the workspace version at the tagged commit. Thus
-cut the wave after the core release that it certifies against.
-
-The published crate has version deps. The source on main keeps its path
-deps.
+The release workflow never turns on the dev patch.
+`python3 scripts/provider_wave.py boundary <provider-dir>` fails when the
+dev patch is on, or when a manifest has a path dep on core or a `[patch]`
+table. Each wave leg runs it first.
 
 ### The steps of one provider
 
-1. Ship form.
+1. Build boundary.
 2. Classify: if the local version is not on crates.io, the provider is a
    candidate.
 3. Guards (candidates only): a CHANGELOG entry, no path deps, no
    `publish = false`, a pin of `cloacina-constructor-contract`.
 4. Certify: `cargo run --release` in `certify/`, with the services of the
    manifest.
-5. Publish (certified candidates only).
+5. Publish (certified candidates only): a separate job in the environment
+   `production`. A required reviewer on the environment approves it.
 
 Each provider has its own matrix leg. A provider that fails a step is not
 published. The other providers continue. A provider that is not certified
@@ -181,7 +184,7 @@ After all legs, the `record` job:
 - Regenerates `COMPAT.toml` from the certified providers and opens a PR.
 - Creates the GitHub release of the wave tag. The notes give each provider
   one state: published, certified (no new version), certified (publish
-  failed), or left out.
+  failed or not run), or left out with the step that failed.
 
 ### Cut a wave
 
@@ -195,8 +198,9 @@ After all legs, the `record` job:
 A workflow dispatch with `publish` off (the default) is a dry run. It
 certifies each provider. For each certified candidate, it runs
 `cargo publish --dry-run`. It writes the COMPAT diff and the notes to the
-job summary. It opens no PR and creates no release.
+job summary. It does not run the publish job, opens no PR and creates no
+release.
 
 ```sh
-gh workflow run provider_release.yml --ref <branch> -f core_version=0.13
+gh workflow run provider_release.yml --ref <branch>
 ```
