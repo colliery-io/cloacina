@@ -204,3 +204,44 @@ These items are different:
 
 A spatial type fails, and the message names the column. Cast it in the SQL,
 for example `ST_AsText(g)`.
+
+## `cloacina-provider-duckdb`
+
+The DuckDB provider has the members of the postgres provider. These items
+are different:
+
+- Each member takes `database` in place of `connection`: the path of the
+  database file, or `:memory:`. DuckDB makes the file when it does not exist.
+  The members of one process that name `:memory:` share one database.
+- The provider reads no environment variables: DuckDB has no credentials.
+  The build has no DuckDB extensions.
+- The SQL is DuckDB SQL. Each `?` takes the next value of `sql_params`. A
+  JSON value binds by its own kind, as in the MySQL provider.
+- `query_to_file` writes with DuckDB's `COPY ... TO`. A Parquet file has
+  DuckDB's types. A CSV file has a header row and DuckDB's text forms.
+- One agent runs calls on one file at the same time. A second agent that
+  opens the same file fails with DuckDB's lock error. Give each agent its own
+  file.
+- DuckDB has no async API. Each call runs on a blocking thread, so a long
+  query does not stop the other members of the agent.
+
+### Types
+
+| DuckDB | JSON in the context |
+|---|---|
+| `BOOLEAN` | boolean |
+| `TINYINT` to `BIGINT`, `UTINYINT` to `UBIGINT` | number |
+| `HUGEINT`, `UHUGEINT` | number; a string when the value does not fit 64 bits |
+| `FLOAT`, `DOUBLE` | number |
+| `DECIMAL` | string with each digit (`"12.50"`) |
+| `VARCHAR`, `ENUM` | string |
+| `BLOB` | hex with a `\x` prefix |
+| `DATE` | `YYYY-MM-DD` |
+| `TIME` | `HH:MM:SS[.ffffff]` |
+| `TIMESTAMP` | `YYYY-MM-DDTHH:MM:SS[.ffffff]` |
+| `TIMESTAMPTZ` | RFC 3339 in UTC (`2026-12-03T04:05:06Z`) |
+| `LIST`, `ARRAY` | array |
+| `STRUCT` | object |
+
+Another type (an `INTERVAL`, a `MAP`) fails, and the message names the
+column. Cast it in the SQL, for example `CAST(col AS VARCHAR)`.

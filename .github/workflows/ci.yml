@@ -139,6 +139,7 @@ jobs:
             providers:
               - 'providers/cloacina-provider-postgres/**'
               - 'providers/cloacina-provider-mysql/**'
+              - 'providers/cloacina-provider-duckdb/**'
               - 'crates/cloacina-tabular/**'
               - 'crates/cloacina-constructor-contract/**'
               - 'crates/cloacina-macros/**'
@@ -573,7 +574,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        provider: [cloacina-provider-postgres, cloacina-provider-mysql]
+        provider: [cloacina-provider-postgres, cloacina-provider-mysql, cloacina-provider-duckdb]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     services:

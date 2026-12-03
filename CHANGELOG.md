@@ -699,6 +699,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   MySQL container (`cloacina-mysql`, port 13306, volume
   `cloacina_mysql_data`) for its tests.
 
+- **`cloacina-provider-duckdb`** (CLOACINA-T-1333): the same members for
+  DuckDB, with `database` (a file path or `:memory:`) in place of
+  `connection`. DuckDB is built from source into the provider, with no
+  extensions.
+
 - **The agents of a tenant get the `cloacina-tenant-env` Secret as
   environment variables** (CLOACINA-T-1290). The Kubernetes actuator adds an
   optional `envFrom` reference to the Secret `cloacina-tenant-env` in the
