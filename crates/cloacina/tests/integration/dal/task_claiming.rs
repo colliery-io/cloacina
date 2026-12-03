@@ -213,7 +213,7 @@ async fn test_release_claim_clears_fields() {
 
         // Release
         dal.task_execution()
-            .release_runner_claim(task_id)
+            .release_runner_claim(task_id, runner)
             .await
             .expect("release");
 
@@ -254,7 +254,7 @@ async fn test_reclaim_after_release() {
             .await
             .expect("claim A");
         dal.task_execution()
-            .release_runner_claim(task_id)
+            .release_runner_claim(task_id, runner_a)
             .await
             .expect("release A");
 
@@ -573,7 +573,7 @@ async fn test_fleet_placement_and_waiting_by_pool() {
 
         // The end of the dispatch releases the claim: the task is on no agent.
         dal.task_execution()
-            .release_runner_claim(task_id)
+            .release_runner_claim(task_id, runner)
             .await
             .expect("release_runner_claim");
         assert!(

@@ -491,6 +491,24 @@ pub struct FleetExecutor {
     /// CLOACINA-T-1064: how long a task waits, per attempt, while agents
     /// cannot fetch its package artifact. Zero: no wait.
     artifact_fetch_wait: Duration,
+    /// CLOACINA-T-1349: whether the takeover holds after a database outage.
+    /// See [`FleetExecutor::take_over_stale_dispatches`].
+    takeover_hold: std::sync::Mutex<TakeoverHold>,
+    /// CLOACINA-T-1349: how long the takeover holds once the database is
+    /// back: [`TAKEOVER_STALE_AFTER`].
+    takeover_hold_for: Duration,
+}
+
+/// The takeover's view of the database (CLOACINA-T-1349), as the agent
+/// sweep's (CLOACINA-T-1191).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TakeoverHold {
+    /// The last pass read the database: dispatches are taken over as usual.
+    Off,
+    /// A pass failed: the database is away. Nothing is taken over.
+    Outage,
+    /// The database came back: nothing is taken over before this instant.
+    Until(Instant),
 }
 
 /// Why the secrets of a dispatch were not wrapped (CLOACINA-T-1172).
@@ -537,7 +555,21 @@ impl FleetExecutor {
             secret_resolver_factory: None,
             time_limits: FleetTaskTimeLimits::default(),
             artifact_fetch_wait: Duration::from_secs(DEFAULT_ARTIFACT_FETCH_WAIT_SECONDS),
+            takeover_hold: std::sync::Mutex::new(TakeoverHold::Off),
+            takeover_hold_for: TAKEOVER_STALE_AFTER,
         }
+    }
+
+    /// CLOACINA-T-1349: set how long the takeover holds after a database
+    /// outage, once the database is back. The server uses
+    /// [`TAKEOVER_STALE_AFTER`]; tests set a shorter hold.
+    pub fn with_takeover_hold(mut self, hold: Duration) -> Self {
+        self.takeover_hold_for = hold;
+        self
+    }
+
+    fn set_takeover_hold(&self, hold: TakeoverHold) {
+        *self.takeover_hold.lock().unwrap_or_else(|e| e.into_inner()) = hold;
     }
 
     /// CLOACINA-T-1064: set how long a task waits, per attempt, while agents
@@ -1857,6 +1889,8 @@ impl TaskExecutor for FleetExecutor {
 
         // Stop heartbeating and release the claim on EVERY exit path so retries
         // + dead-agent reclaim can re-claim the row. No-op if we never claimed.
+        // CLOACINA-T-1349: only this executor's claim; a claim another
+        // replica took over stays its own.
         if let Some(h) = heartbeat {
             h.abort();
         }
@@ -1864,7 +1898,7 @@ impl TaskExecutor for FleetExecutor {
             && let Err(e) = self
                 .dal
                 .task_execution()
-                .release_runner_claim(task_execution_id)
+                .release_runner_claim(task_execution_id, self.instance_id)
                 .await
         {
             warn!(task_id = %task_execution_id, error = %e, "fleet: release claim failed");
@@ -2064,7 +2098,21 @@ impl FleetExecutor {
     /// (CLOACINA-T-1136). A runner of the previous release claims and sends a
     /// task without writing the dispatch columns, so its row can name an
     /// older dispatch; the stale claim sweeper recovers that row.
+    ///
+    /// A dispatch this executor still waits for is not taken over
+    /// (CLOACINA-T-1349): its claim heartbeat is renewed instead.
+    ///
+    /// After a database outage (CLOACINA-T-1349): while the database is
+    /// away no claim heartbeat is written, so the heartbeat of every
+    /// dispatch in flight is old when it comes back. A pass that fails on
+    /// the database starts an outage. The first pass that reads the
+    /// database again starts a hold of [`TAKEOVER_STALE_AFTER`], and
+    /// nothing is taken over until the hold ends, so the replica that still
+    /// waits for a dispatch renews its claim heartbeat first. A failure
+    /// during the hold starts the outage again. The dispatch of a replica
+    /// that stopped during the outage is taken over one hold later.
     pub async fn take_over_stale_dispatches(self: &Arc<Self>) -> Vec<(UniversalUuid, Takeover)> {
+        let hold = *self.takeover_hold.lock().unwrap_or_else(|e| e.into_inner());
         let stale = match self
             .dal
             .task_execution()
@@ -2073,10 +2121,29 @@ impl FleetExecutor {
         {
             Ok(rows) => rows,
             Err(e) => {
+                self.set_takeover_hold(TakeoverHold::Outage);
                 warn!(error = %e, "fleet: could not read the dispatches whose replica stopped");
                 return Vec::new();
             }
         };
+        if hold != TakeoverHold::Off {
+            let until = match hold {
+                TakeoverHold::Until(until) => until,
+                _ => {
+                    info!(
+                        hold_s = self.takeover_hold_for.as_secs(),
+                        "fleet: the database is back; no dispatch is taken over until the \
+                         hold ends"
+                    );
+                    Instant::now() + self.takeover_hold_for
+                }
+            };
+            if Instant::now() < until {
+                self.set_takeover_hold(TakeoverHold::Until(until));
+                return Vec::new();
+            }
+            self.set_takeover_hold(TakeoverHold::Off);
+        }
         let mut done = Vec::new();
         for task in stale {
             let task_id = task.id;
@@ -2090,12 +2157,16 @@ impl FleetExecutor {
                     done.push((task_id, how));
                 }
                 Ok(None) => {}
-                Err(e) => warn!(
-                    task_id = %task_id,
-                    error = %e,
-                    "fleet: could not take over a dispatch whose replica stopped; the next \
-                     pass tries again"
-                ),
+                Err(e) => {
+                    // A database error: hold as after an outage.
+                    self.set_takeover_hold(TakeoverHold::Outage);
+                    warn!(
+                        task_id = %task_id,
+                        error = %e,
+                        "fleet: could not take over a dispatch whose replica stopped; the next \
+                         pass tries again"
+                    );
+                }
             }
         }
         done
@@ -2112,6 +2183,28 @@ impl FleetExecutor {
         else {
             return Ok(None);
         };
+        // CLOACINA-T-1349: this executor's own dispatch, whose wait is still
+        // live here. Its heartbeat is old only because it could not be
+        // written (a database outage, a stall): renew it, do not take over.
+        if old_runner == self.instance_id && self.coordinator.is_waiting_for(task.id, &dispatch_id)
+        {
+            let renewed = self
+                .dal
+                .task_execution()
+                .heartbeat(task.id, self.instance_id)
+                .await
+                .map_err(|e| format!("renew the claim heartbeat: {e}"))?;
+            debug!(
+                task_id = %task.id,
+                dispatch_id = %dispatch_id,
+                renewed = matches!(
+                    renewed,
+                    cloacina::dal::unified::task_execution::HeartbeatResult::Ok
+                ),
+                "fleet: this replica still waits for the dispatch; claim heartbeat renewed"
+            );
+            return Ok(None);
+        }
         let namespace = cloacina::parse_namespace(&task.task_name).ok();
         let how = match (&namespace, &task.fleet_agent_id) {
             (Some(_), Some(_)) => self.judge_stale_dispatch(&task, &dispatch_id).await?,
@@ -2364,7 +2457,7 @@ impl FleetExecutor {
         if let Err(e) = self
             .dal
             .task_execution()
-            .release_runner_claim(task_id)
+            .release_runner_claim(task_id, self.instance_id)
             .await
         {
             warn!(task_id = %task_id, error = %e, "fleet: release claim failed");
@@ -3034,24 +3127,43 @@ mod tests {
         /// `stack`: its own coordinator and executor (its own runner id), the
         /// same roster and the same loaded task.
         fn another_replica(stack: &Stack) -> Stack {
+            another_replica_with(stack, FleetTaskTimeLimits::default())
+        }
+
+        /// [`another_replica`] with the server's fleet task time limits.
+        fn another_replica_with(stack: &Stack, time_limits: FleetTaskTimeLimits) -> Stack {
+            another_replica_with_hold(stack, time_limits, TAKEOVER_STALE_AFTER)
+        }
+
+        /// [`another_replica_with`] whose takeover holds `takeover_hold`
+        /// after a database outage (CLOACINA-T-1349).
+        fn another_replica_with_hold(
+            stack: &Stack,
+            time_limits: FleetTaskTimeLimits,
+            takeover_hold: Duration,
+        ) -> Stack {
             let coordinator = Arc::new(FleetCoordinator::new());
-            let executor = Arc::new(FleetExecutor::new(
-                stack.dal.clone(),
-                stack.dal.clone(),
-                Arc::new(AgentRegistry::new(
-                    stack.db.clone(),
-                    Duration::from_secs(60),
-                )),
-                coordinator.clone(),
-                cloacina::delivery::WakeHandle::default(),
-                TaskResultHandler::new(
+            let executor = Arc::new(
+                FleetExecutor::new(
                     stack.dal.clone(),
-                    Arc::new(std::sync::atomic::AtomicU64::new(0)),
-                    Arc::new(std::sync::atomic::AtomicU64::new(0)),
-                    None,
-                ),
-                stack.runtime.clone(),
-            ));
+                    stack.dal.clone(),
+                    Arc::new(AgentRegistry::new(
+                        stack.db.clone(),
+                        Duration::from_secs(60),
+                    )),
+                    coordinator.clone(),
+                    cloacina::delivery::WakeHandle::default(),
+                    TaskResultHandler::new(
+                        stack.dal.clone(),
+                        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                        None,
+                    ),
+                    stack.runtime.clone(),
+                )
+                .with_task_time_limits(time_limits)
+                .with_takeover_hold(takeover_hold),
+            );
             Stack {
                 dal: stack.dal.clone(),
                 coordinator,
@@ -5094,6 +5206,292 @@ mod tests {
                 let after = until_status(&a.dal, &event, "Completed").await;
                 assert_eq!(after.status, "Completed");
                 assert_eq!(packets(&a, &event).await.len(), 1);
+            }
+
+            // ── CLOACINA-T-1349: the database goes away during a dispatch ──
+
+            /// Rename the task table away (`away = true`) or back. While it is
+            /// away every read and write of a task row fails, as while the
+            /// database is away.
+            async fn tasks_away(db: &Database, away: bool) {
+                use diesel::RunQueryDsl;
+                let sql = if away {
+                    "ALTER TABLE task_executions RENAME TO task_executions_away"
+                } else {
+                    "ALTER TABLE task_executions_away RENAME TO task_executions"
+                };
+                let conn = db.get_sqlite_connection().await.expect("connection");
+                conn.interact(move |c| diesel::sql_query(sql).execute(c))
+                    .await
+                    .expect("interact")
+                    .expect("rename");
+            }
+
+            /// Replica A dispatches the task, the agent takes the packet, and A
+            /// waits for the report. Then the database goes away: a takeover
+            /// pass of `during` fails, and A's claim heartbeat is not written.
+            /// The database comes back with A's heartbeat older than
+            /// [`TAKEOVER_STALE_AFTER`]. A still waits. Returns A's dispatch,
+            /// the packet's row and the packet.
+            async fn dispatched_then_database_away(
+                a: &Stack,
+                event: &TaskReadyEvent,
+                during: &Stack,
+            ) -> (
+                tokio::task::JoinHandle<Result<ExecutionResult, DispatchError>>,
+                i64,
+                WorkPacket,
+            ) {
+                let executor = a.executor.clone();
+                let dispatched = event.clone();
+                let run = tokio::spawn(async move { executor.execute(dispatched).await });
+                let mut sent = None;
+                for _ in 0..400 {
+                    if let Some(first) = packets(a, event).await.into_iter().next()
+                        && row(&a.dal, event).await.started_at.is_some()
+                    {
+                        sent = Some(first);
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let (row_id, packet) =
+                    sent.expect("replica A sends the packet and stamps the start");
+                a.dal
+                    .delivery_outbox()
+                    .mark_delivered(row_id)
+                    .await
+                    .unwrap();
+
+                tasks_away(&a.db, true).await;
+                assert!(
+                    during
+                        .executor
+                        .take_over_stale_dispatches()
+                        .await
+                        .is_empty(),
+                    "no takeover while the database is away"
+                );
+                tasks_away(&a.db, false).await;
+                // The heartbeats that the outage stopped.
+                age_claim(&a.dal, event, 120).await;
+                assert!(!run.is_finished(), "replica A still waits for the report");
+                (run, row_id, packet)
+            }
+
+            /// CLOACINA-T-1349, run 0b6a4fba of the standing deployment: after
+            /// the outage replica B takes over the wait of A's dispatch, while
+            /// A still waits. The agent's report reaches A. The task must end,
+            /// or be sent again: it is not left `Running` with no claim, where
+            /// no sweep and no takeover finds it.
+            #[tokio::test]
+            async fn a_dispatch_taken_over_after_an_outage_ends_when_the_report_reaches_the_first_replica()
+             {
+                let limits = FleetTaskTimeLimits::from_seconds(1, 60).unwrap();
+                let a = stack_with(
+                    RetryPolicy::builder().max_attempts(1).build(),
+                    Duration::from_secs(DEFAULT_ARTIFACT_FETCH_WAIT_SECONDS),
+                    limits,
+                    host_target_triple(),
+                )
+                .await;
+                let b = another_replica_with(&a, limits);
+                let event = waiting_task(&a.dal).await;
+                let (run, row_id, packet) = dispatched_then_database_away(&a, &event, &b).await;
+
+                // The database is back: B's next takeover pass.
+                let taken = b.executor.take_over_stale_dispatches().await;
+
+                // The agent's report goes through the Service and reaches A.
+                // Then the agent acks its packet.
+                let accepted = a
+                    .coordinator
+                    .accept(&a.dal, event.task_execution_id, report(&packet, done()))
+                    .await;
+                a.dal.delivery_outbox().mark_acked(row_id).await.unwrap();
+                let _ = run.await;
+
+                // Each wait of the task ends: a wait on B at the time limit
+                // plus the grace, then one poll of the late wait.
+                let ends = Instant::now()
+                    + limits.limit_for(None).result_wait()
+                    + LATE_REPORT_POLL
+                    + Duration::from_secs(10);
+                while b.coordinator.pending_count() > 0 && Instant::now() < ends {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+
+                // What every replica runs.
+                sweep(&b.dal).await;
+                let again = b.executor.take_over_stale_dispatches().await;
+
+                let after = row(&a.dal, &event).await;
+                assert!(
+                    matches!(after.status.as_str(), "Completed" | "Failed" | "Ready"),
+                    "the task is left {} with claim {:?} and dispatch {:?}: nothing ends it \
+                     (takeover after the outage {taken:?}, report to A {accepted:?}, \
+                     takeover at the end {again:?})",
+                    after.status,
+                    after.claimed_by,
+                    after.fleet_dispatch_id
+                );
+            }
+
+            /// CLOACINA-T-1349, run 67f7fccd of the standing deployment: after
+            /// the outage replica A's own takeover pass finds the claim
+            /// heartbeat of its own dispatch old, while A still waits for the
+            /// report. The agent ran the task, and its report completes it.
+            #[tokio::test]
+            async fn after_an_outage_the_report_to_the_replica_that_still_waits_completes_the_task()
+            {
+                let a = stack(RetryPolicy::builder().max_attempts(1).build()).await;
+                let event = waiting_task(&a.dal).await;
+                let (mut run, row_id, packet) = dispatched_then_database_away(&a, &event, &a).await;
+
+                // The database is back: A's own next takeover pass.
+                let taken = a.executor.take_over_stale_dispatches().await;
+                let first_wait = tokio::time::timeout(Duration::from_secs(2), &mut run).await;
+                let first_wait_ended = first_wait.is_ok();
+
+                // The agent's report reaches A; then the agent acks its packet.
+                let accepted = a
+                    .coordinator
+                    .accept(&a.dal, event.task_execution_id, report(&packet, done()))
+                    .await;
+                a.dal.delivery_outbox().mark_acked(row_id).await.unwrap();
+                if !first_wait_ended {
+                    let _ = run.await;
+                }
+
+                let after = until_status(&a.dal, &event, "Completed").await;
+                assert_eq!(
+                    after.status, "Completed",
+                    "the agent's success report does not complete the task: last error {:?} \
+                     (takeover after the outage {taken:?}, first wait ended before the report: \
+                     {first_wait_ended}, report {accepted:?})",
+                    after.last_error
+                );
+                assert_eq!(after.attempt, 1);
+            }
+
+            /// CLOACINA-T-1349: a replica does not take over a dispatch it
+            /// still waits for. With no outage, the claim heartbeat of A's
+            /// own dispatch is old (a stall); A's takeover pass renews it, and
+            /// the report completes the task through A's first wait.
+            #[tokio::test]
+            async fn a_replica_does_not_take_over_a_dispatch_it_still_waits_for() {
+                let a = stack(RetryPolicy::builder().max_attempts(1).build()).await;
+                let event = waiting_task(&a.dal).await;
+                let executor = a.executor.clone();
+                let dispatched = event.clone();
+                let run = tokio::spawn(async move { executor.execute(dispatched).await });
+                let mut sent = None;
+                for _ in 0..400 {
+                    if let Some(first) = packets(&a, &event).await.into_iter().next()
+                        && row(&a.dal, &event).await.started_at.is_some()
+                    {
+                        sent = Some(first);
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let (row_id, packet) =
+                    sent.expect("replica A sends the packet and stamps the start");
+                let claim = row(&a.dal, &event).await.claimed_by;
+                age_claim(&a.dal, &event, 120).await;
+
+                assert_eq!(
+                    a.executor.take_over_stale_dispatches().await,
+                    vec![],
+                    "A took over its own dispatch"
+                );
+                let renewed = row(&a.dal, &event).await;
+                assert_eq!(renewed.claimed_by, claim, "the claim stays A's");
+                let age = chrono::Utc::now() - renewed.heartbeat_at.expect("a claim heartbeat").0;
+                assert!(
+                    age < chrono::Duration::seconds(10),
+                    "the claim heartbeat is renewed: {age}"
+                );
+                assert!(!run.is_finished(), "A's first wait goes on");
+
+                assert_eq!(
+                    a.coordinator
+                        .accept(&a.dal, event.task_execution_id, report(&packet, done()))
+                        .await,
+                    Ok(crate::fleet_coordinator::Accepted::Local)
+                );
+                a.dal.delivery_outbox().mark_acked(row_id).await.unwrap();
+                let _ = run.await;
+                let after = until_status(&a.dal, &event, "Completed").await;
+                assert_eq!(after.status, "Completed");
+                assert_eq!(after.attempt, 1);
+            }
+
+            /// CLOACINA-T-1349: after a database outage, no dispatch is taken
+            /// over until the hold ends; then the dispatch of a replica that
+            /// really stopped is taken over, and its report completes the
+            /// task. The hold is short here; the server's is
+            /// [`TAKEOVER_STALE_AFTER`].
+            #[tokio::test]
+            async fn after_an_outage_the_takeover_holds_then_takes_over_a_stopped_replica() {
+                let hold = Duration::from_secs(1);
+                let a = stack(policy(3, RetryCondition::AllErrors)).await;
+                let b = another_replica_with_hold(&a, FleetTaskTimeLimits::default(), hold);
+                let event = waiting_task(&a.dal).await;
+                let (_, first) = dispatched_then_replica_stops(&a, &event).await;
+
+                tasks_away(&a.db, true).await;
+                assert!(b.executor.take_over_stale_dispatches().await.is_empty());
+                tasks_away(&a.db, false).await;
+
+                // The database is back: the hold starts, nothing is taken.
+                let first_hold = Instant::now();
+                assert!(
+                    b.executor.take_over_stale_dispatches().await.is_empty(),
+                    "taken over at once after the outage"
+                );
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                assert!(
+                    b.executor.take_over_stale_dispatches().await.is_empty(),
+                    "taken over during the hold"
+                );
+                let held = row(&a.dal, &event).await;
+                assert_eq!(held.status, "Running");
+                assert_eq!(held.fleet_dispatch_id, first.dispatch_id);
+
+                // A failure during the hold starts it again: past the end of
+                // the first hold, nothing is taken yet.
+                tasks_away(&a.db, true).await;
+                assert!(b.executor.take_over_stale_dispatches().await.is_empty());
+                tasks_away(&a.db, false).await;
+                let second_hold = Instant::now();
+                assert!(b.executor.take_over_stale_dispatches().await.is_empty());
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                if first_hold.elapsed() > hold && second_hold.elapsed() < hold {
+                    assert!(
+                        b.executor.take_over_stale_dispatches().await.is_empty(),
+                        "the failure during the hold did not start it again"
+                    );
+                }
+
+                // After the hold: A stopped, so B takes over its wait.
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                assert!(second_hold.elapsed() > hold);
+                assert_eq!(
+                    b.executor.take_over_stale_dispatches().await,
+                    vec![(event.task_execution_id, Takeover::Waiting)]
+                );
+                assert_eq!(
+                    b.coordinator
+                        .accept(&b.dal, event.task_execution_id, report(&first, done()))
+                        .await,
+                    Ok(crate::fleet_coordinator::Accepted::Local)
+                );
+                let after = until_status(&b.dal, &event, "Completed").await;
+                assert_eq!(after.status, "Completed");
+                assert_eq!(after.attempt, 1);
+                assert_eq!(after.recovery_attempts, 0);
             }
         }
 

@@ -434,7 +434,7 @@ mod waiting_task_stats_tests {
                     .unwrap()
             );
             dal.task_execution()
-                .release_runner_claim(task)
+                .release_runner_claim(task, runner)
                 .await
                 .unwrap();
 

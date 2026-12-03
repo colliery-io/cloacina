@@ -119,7 +119,8 @@ graphs show in `GET /v1/health/graphs` and the metrics.
 
 **State held by one replica:** the wait for a fleet result is in the memory
 of the dispatching replica. When the replica stops, another one takes over
-the wait 60 to 75 seconds later. See
+the wait 60 to 75 seconds later; after a database outage, 60 seconds after
+the database is back at the earliest. See
 [A replica that stops](../execution-agent-fleet/#a-replica-that-stops-another-one-takes-over-the-wait).
 
 ## See also

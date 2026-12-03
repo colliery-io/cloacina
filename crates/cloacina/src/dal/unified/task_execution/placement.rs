@@ -634,7 +634,7 @@ mod tests {
 
         // The dispatch of the first ended without a result: claim released.
         dal.task_execution()
-            .release_runner_claim(ids[0])
+            .release_runner_claim(ids[0], me)
             .await
             .unwrap();
         // The second completed (its claim is still on the row).
