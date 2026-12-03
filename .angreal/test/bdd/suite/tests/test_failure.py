@@ -244,6 +244,68 @@ class PostgresRunsEndTest(unittest.TestCase):
         self.assertEqual(judge(data, "failure.postgres_runs_end").state, engine.BROKEN)
 
 
+class BodyStartsTest(unittest.TestCase):
+    """The count of body starts in the details (CLOACINA-T-1352). The log
+    store keeps the marks for three hours; the rules read runs of six. A
+    start the store no longer holds is not known, never 0."""
+
+    def _tagged(self, data, ident_end, tag):
+        row = run(data, "team_b", ident_end)
+        row["run_once_tag"] = tag
+        return row
+
+    def _detail(self, verdict, ident):
+        return next(d for d in verdict.details if ident in d)
+
+    def test_a_run_older_than_the_kept_marks_is_not_known(self):
+        # The snapshot is from 12:20; the marks of 09:00 are gone. The case
+        # of team_b standing_hold 67f7fccd on 2026-12-03.
+        data = healthy()
+        self._tagged(data, "b0902", "hold-b0902")
+        detail = self._detail(judge(data, "failure.postgres_runs_end"), "f1b00000")
+        self.assertNotIn("bodies started 0", detail)
+        self.assertIn("bodies started not known (the marks kept start at 2026-11-27T09:20:00Z)",
+                      detail)
+
+    def test_a_run_inside_the_kept_marks_with_no_mark_started_0_times(self):
+        data = healthy()
+        self._tagged(data, "b1001", "hold-b1001")
+        detail = self._detail(judge(data, "failure.server_restart"), "f1b00000")
+        self.assertIn("bodies started 0", detail)
+
+    def test_the_log_source_says_from_when_its_marks_are_kept(self):
+        data = healthy()
+        self._tagged(data, "b1001", "hold-b1001")
+        data["tenants"]["team_b"]["logs"]["marks"]["kept_from"] = 1795773630.0  # 10:00:30
+        detail = self._detail(judge(data, "failure.server_restart"), "f1b00000")
+        self.assertIn("bodies started not known (the marks kept start at 2026-11-27T10:00:30Z)",
+                      detail)
+
+    def test_marks_not_read_are_not_known(self):
+        data = healthy()
+        self._tagged(data, "b1001", "hold-b1001")
+        data["tenants"]["team_b"]["logs"]["marks"] = {"error": "no kubeconfig was given"}
+        detail = self._detail(judge(data, "failure.server_restart"), "f1b00000")
+        self.assertIn("bodies started not known (logs source 'marks' of team_b is away", detail)
+
+    def test_a_double_start_inside_the_kept_marks_is_still_found(self):
+        # T-1350's cases: one attempt, two body starts.
+        data = ServerRestartTest()._recovered_with_marks(2)
+        data["tenants"]["team_b"]["logs"]["marks"]["kept_from"] = "2026-11-27T09:20:00Z"
+        verdict = judge(data, "failure.server_restart")
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("bodies started 2: a task was sent again across the restart",
+                      verdict.details[0])
+
+    def test_a_recovery_whose_marks_are_gone_is_still_a_fault(self):
+        data = healthy()
+        row = self._tagged(data, "b0902", "hold-b0902")
+        row["recoveries"] = 1
+        verdict = judge(data, "failure.postgres_runs_end")
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("bodies started not known", verdict.details[0])
+
+
 class FireTimesTest(unittest.TestCase):
     def test_the_forms_of_the_workload(self):
         start = engine.parse_time("2026-11-27T09:02:00Z")

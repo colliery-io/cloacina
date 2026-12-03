@@ -707,7 +707,9 @@ impl<'a> SchedulerLoop<'a> {
         //   single-process/low-concurrency, so the serial cost is a non-issue.
         //
         // Exactly-once holds for both: `claim_for_runner`'s atomic CAS
-        // (`WHERE claimed_by IS NULL`) is the guard, and `get_ready_for_retry` now
+        // (`WHERE claimed_by IS NULL AND status = 'Ready'`; the status since
+        // CLOACINA-T-1350, so a dispatch that comes after the task ended does
+        // not claim it) is the guard, and `get_ready_for_retry` now
         // excludes claimed (in-flight) tasks. In the small window before a spawned
         // dispatch claims, a re-select could re-spawn it; the CAS lets one claim
         // win, the other no-ops. Spawns/serial dispatch are bounded per tick

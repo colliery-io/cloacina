@@ -446,8 +446,14 @@ impl<'a> TaskExecutionDAL<'a> {
 
     /// Atomically claim a task for a specific runner.
     ///
-    /// Only succeeds if `claimed_by` is currently NULL. Sets `claimed_by` to
-    /// the runner's UUID and `heartbeat_at` to now.
+    /// Only succeeds if `claimed_by` is currently NULL and the task is
+    /// `Ready`. Sets `claimed_by` to the runner's UUID and `heartbeat_at` to
+    /// now.
+    ///
+    /// CLOACINA-T-1350: the scheduler reads Ready tasks without a lock, and
+    /// a dispatch can reach its claim after another runner claimed, ran and
+    /// completed the task and released the claim. Only a Ready task is
+    /// claimed, so that late dispatch does not run the task again.
     pub async fn claim_for_runner(
         &self,
         task_id: UniversalUuid,
@@ -459,8 +465,9 @@ impl<'a> TaskExecutionDAL<'a> {
                 task_executions::table
                     .find(task_id)
                     .filter(task_executions::claimed_by.is_null())
-                    // CLOACINA-T-1166: a task of a cancelled run is not run.
-                    .filter(task_executions::status.ne(super::state::CANCELLED)),
+                    // A task of a cancelled run (CLOACINA-T-1166) or a task
+                    // that has ended is not Ready: it is not run.
+                    .filter(task_executions::status.eq("Ready")),
             )
             .set((
                 task_executions::claimed_by.eq(Some(runner_id)),
@@ -514,26 +521,36 @@ impl<'a> TaskExecutionDAL<'a> {
     /// fleet dispatch (`fleet_dispatch_id`, `fleet_packet_row_id`,
     /// CLOACINA-T-1084, `fleet_dispatch_claimed_by`, CLOACINA-T-1136): a
     /// dispatch lasts as long as its claim.
+    ///
+    /// Only the claim of `runner_id` is released (CLOACINA-T-1349): a runner
+    /// whose claim moved to another runner (a takeover, a sweep) leaves the
+    /// new claim and its dispatch as they are. Returns `true` when this call
+    /// released the claim.
     pub async fn release_runner_claim(
         &self,
         task_id: UniversalUuid,
-    ) -> Result<(), ValidationError> {
+        runner_id: UniversalUuid,
+    ) -> Result<bool, ValidationError> {
         let now = UniversalTimestamp::now();
-        crate::interact_on_backend!(self.dal, |conn| {
-            diesel::update(task_executions::table.find(task_id))
-                .set((
-                    task_executions::claimed_by.eq(None::<UniversalUuid>),
-                    task_executions::heartbeat_at.eq(None::<UniversalTimestamp>),
-                    task_executions::fleet_agent_id.eq(None::<String>),
-                    task_executions::fleet_dispatch_id.eq(None::<String>),
-                    task_executions::fleet_packet_row_id.eq(None::<i64>),
-                    task_executions::fleet_dispatch_claimed_by.eq(None::<UniversalUuid>),
-                    task_executions::updated_at.eq(now),
-                ))
-                .execute(conn)
+        let rows: usize = crate::interact_on_backend!(self.dal, |conn| {
+            diesel::update(
+                task_executions::table
+                    .find(task_id)
+                    .filter(task_executions::claimed_by.eq(Some(runner_id))),
+            )
+            .set((
+                task_executions::claimed_by.eq(None::<UniversalUuid>),
+                task_executions::heartbeat_at.eq(None::<UniversalTimestamp>),
+                task_executions::fleet_agent_id.eq(None::<String>),
+                task_executions::fleet_dispatch_id.eq(None::<String>),
+                task_executions::fleet_packet_row_id.eq(None::<i64>),
+                task_executions::fleet_dispatch_claimed_by.eq(None::<UniversalUuid>),
+                task_executions::updated_at.eq(now),
+            ))
+            .execute(conn)
         })?;
 
-        Ok(())
+        Ok(rows > 0)
     }
 
     /// Stamp the start of a fleet dispatch and record the dispatch
@@ -1051,7 +1068,7 @@ mod defer_dispatch_after_start_tests {
         let stats = dal.task_execution().waiting_task_stats().await.unwrap();
         assert_eq!(stats.count, 1);
         dal.task_execution()
-            .release_runner_claim(task_id)
+            .release_runner_claim(task_id, runner)
             .await
             .unwrap();
         let ready = dal.task_execution().get_ready_for_retry().await.unwrap();
@@ -1216,7 +1233,7 @@ mod defer_dispatch_after_start_tests {
         // The next refusal, and a refusal for capacity between them, keep
         // the first time.
         dal.task_execution()
-            .release_runner_claim(task_id)
+            .release_runner_claim(task_id, runner)
             .await
             .unwrap();
         let waiting_before = claim_and_start(&dal, task_id, runner).await;
@@ -1226,7 +1243,7 @@ mod defer_dispatch_after_start_tests {
             .unwrap();
         assert_eq!(row(&dal, task_id).await.artifact_fetch_wait_since, stamped);
         dal.task_execution()
-            .release_runner_claim(task_id)
+            .release_runner_claim(task_id, runner)
             .await
             .unwrap();
         let waiting_before = claim_and_start(&dal, task_id, runner).await;
@@ -1407,14 +1424,50 @@ mod fleet_dispatch_tests {
             Some("d1")
         );
 
-        dal.task_execution()
-            .release_runner_claim(task_id)
-            .await
-            .unwrap();
+        assert!(
+            dal.task_execution()
+                .release_runner_claim(task_id, runner)
+                .await
+                .unwrap()
+        );
         let task = row(&dal, task_id).await;
         assert_eq!(task.fleet_dispatch_id, None);
         assert_eq!(task.fleet_packet_row_id, None);
         assert_eq!(task.fleet_dispatch_claimed_by, None);
+    }
+
+    /// CLOACINA-T-1349: a runner whose claim moved to another runner (a
+    /// takeover) releases nothing: the new claim and its dispatch stay.
+    #[tokio::test]
+    async fn a_runner_releases_only_its_own_claim() {
+        let dal = unique_dal().await;
+        let first = UniversalUuid::new_v4();
+        let task_id = dispatched_task(&dal, first).await;
+        age_heartbeat(&dal, task_id, 120).await;
+        let second = UniversalUuid::new_v4();
+        let tasks = dal.task_execution();
+        assert!(
+            tasks
+                .take_over_stale_claim(task_id, first, second, STALE)
+                .await
+                .unwrap()
+        );
+
+        assert!(
+            !tasks.release_runner_claim(task_id, first).await.unwrap(),
+            "the first runner's claim is gone: nothing to release"
+        );
+        let task = row(&dal, task_id).await;
+        assert_eq!(task.claimed_by, Some(second));
+        assert!(task.heartbeat_at.is_some());
+        assert_eq!(task.fleet_dispatch_id.as_deref(), Some("d1"));
+        assert_eq!(task.fleet_packet_row_id, Some(7));
+        assert_eq!(task.fleet_dispatch_claimed_by, Some(second));
+
+        assert!(tasks.release_runner_claim(task_id, second).await.unwrap());
+        let task = row(&dal, task_id).await;
+        assert_eq!(task.claimed_by, None);
+        assert_eq!(task.fleet_dispatch_id, None);
     }
 
     /// Write the claim as a runner of the previous release does: it knows
@@ -1619,5 +1672,36 @@ mod fleet_dispatch_tests {
             .unwrap();
         assert_eq!(swept.len(), 1);
         assert_eq!(swept[0].claimed_by, old);
+    }
+
+    /// CLOACINA-T-1350: the scheduler of a second replica read the task as
+    /// Ready, and its dispatch comes to the claim after the first dispatch
+    /// completed the task and released its claim. The task is not claimed
+    /// again: its body does not start a second time.
+    #[tokio::test]
+    async fn a_completed_task_is_not_claimed_by_a_late_dispatch() {
+        let dal = unique_dal().await;
+        let first = UniversalUuid::new_v4();
+        let task_id = dispatched_task(&dal, first).await;
+        let tasks = dal.task_execution();
+        assert!(tasks.mark_completed(task_id, Some(first)).await.unwrap());
+        tasks.release_runner_claim(task_id, first).await.unwrap();
+
+        let late = UniversalUuid::new_v4();
+        assert_eq!(
+            tasks.claim_for_runner(task_id, late).await.unwrap(),
+            crate::dal::unified::task_execution::RunnerClaimResult::AlreadyClaimed,
+            "a completed task is not claimed again"
+        );
+        assert!(
+            !tasks
+                .mark_started_in_fleet_dispatch(task_id, late, "d2", 8)
+                .await
+                .unwrap()
+        );
+        let task = row(&dal, task_id).await;
+        assert_eq!(task.status, "Completed");
+        assert_eq!(task.claimed_by, None);
+        assert_eq!(task.fleet_dispatch_id, None);
     }
 }
