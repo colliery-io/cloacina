@@ -95,15 +95,25 @@ impl ReactorSpec {
         self.parts.iter().any(|p| p.package_name == package_name)
     }
 
+    /// The names of the accumulators that feed the reactor, in order.
+    pub fn accumulator_names(&self) -> Vec<String> {
+        let names: std::collections::BTreeSet<String> = self
+            .parts
+            .iter()
+            .flat_map(|part| {
+                part.reactor
+                    .iter()
+                    .flat_map(|r| r.accumulators.iter())
+                    .chain(part.graph.iter().flat_map(|g| g.accumulators.iter()))
+            })
+            .map(|a| a.name.clone())
+            .collect();
+        names.into_iter().collect()
+    }
+
     /// Whether an accumulator of this name feeds the reactor.
     pub fn has_accumulator(&self, name: &str) -> bool {
-        self.parts.iter().any(|part| {
-            part.reactor
-                .iter()
-                .flat_map(|r| r.accumulators.iter())
-                .chain(part.graph.iter().flat_map(|g| g.accumulators.iter()))
-                .any(|a| a.name == name)
-        })
+        self.accumulator_names().iter().any(|n| n == name)
     }
 
     /// Whether an agent can run the reactor from this spec: a part brings

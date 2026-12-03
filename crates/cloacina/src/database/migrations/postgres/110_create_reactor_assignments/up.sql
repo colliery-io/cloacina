@@ -7,6 +7,8 @@
 -- `checkpoint` is the last checkpoint the owner stored: the reactor and its
 -- accumulators together, written only by the owner of the row's epoch
 -- (CLOACINA-T-1319). `checkpoint_version` is the owner's count of it.
+-- `status` is the last report of the owner: the JSON the reactor API
+-- answers from (CLOACINA-T-1321).
 -- `needs_placement` is 1 from a change of the spec until the reactor is
 -- given to an agent with that spec.
 CREATE TABLE reactor_assignments (
@@ -20,6 +22,8 @@ CREATE TABLE reactor_assignments (
     checkpoint BYTEA NULL,
     checkpoint_version BIGINT NULL,
     checkpoint_at TIMESTAMP NULL,
+    status TEXT NULL,
+    status_at TIMESTAMP NULL,
     assigned_at TIMESTAMP NULL,
     updated_at TIMESTAMP NOT NULL,
     PRIMARY KEY (tenant_id, reactor_name)

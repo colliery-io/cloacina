@@ -60,8 +60,8 @@ use cloacina::dal::unified::fleet_agents::FleetAgent;
 use cloacina::dal::unified::reactor_assignments::ReactorAssignment;
 use cloacina::fleet::{
     AGENT_RECIPIENT_PREFIX, ArtifactRef, REACTOR_JOB_CAPABILITY, REACTOR_PACKET_KIND,
-    ReactorEventPacket, ReactorPackagePart, ReactorStartPacket, reactor_event_kind,
-    reactor_hold_recipient, reactor_stop_id,
+    ReactorEventPacket, ReactorPackagePart, ReactorStartPacket, reactor_command_kind,
+    reactor_event_kind, reactor_hold_recipient, reactor_stop_id,
 };
 use cloacina::models::delivery_outbox::NewDeliveryOutbox;
 use tracing::{debug, info, warn};
@@ -109,6 +109,31 @@ pub fn current() -> Option<Arc<ReactorAssigner>> {
 }
 
 static CURRENT: std::sync::OnceLock<Arc<ReactorAssigner>> = std::sync::OnceLock::new();
+
+/// A reactor as the server knows it: its row, its spec, and the last report
+/// of its owner agent (CLOACINA-T-1321). The report is absent until an owner
+/// has sent one.
+#[derive(Debug, Clone)]
+pub struct ReportedReactor {
+    pub row: ReactorAssignment,
+    pub spec: ReactorSpec,
+    pub report: Option<cloacina::computation_graph::report::RunnerReport>,
+}
+
+impl ReportedReactor {
+    /// The tenant, as the API names it.
+    pub fn tenant(&self) -> Option<&str> {
+        (!self.row.tenant_id.is_empty()).then_some(self.row.tenant_id.as_str())
+    }
+
+    /// What the server says of a reactor's health when its owner has not
+    /// said, or when it has no owner: `unassigned`, or `starting`.
+    pub fn placeholder_health(&self) -> serde_json::Value {
+        serde_json::json!({
+            "state": if self.row.agent_id.is_some() { "starting" } else { "unassigned" }
+        })
+    }
+}
 
 /// Where an injected event went.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -375,26 +400,103 @@ impl ReactorAssigner {
         })
     }
 
-    /// Move the open events of a reactor from one recipient to another.
-    async fn move_events(&self, row: &ReactorAssignment, from: &str, to: &str) {
-        match self
+    /// The reactor `name`, with its row and the last report of its owner.
+    /// With a `tenant`: of that tenant only. With none (a platform admin
+    /// key with no tenant): of any tenant, when exactly one has a reactor of
+    /// that name.
+    pub async fn reactor(
+        &self,
+        tenant: Option<&str>,
+        name: &str,
+    ) -> Result<Option<ReportedReactor>, String> {
+        let mut found: Vec<ReportedReactor> = self
+            .reactors()
+            .await?
+            .into_iter()
+            .filter(|r| r.row.reactor_name == name && tenant.is_none_or(|t| r.row.tenant_id == t))
+            .collect();
+        if found.len() > 1 {
+            return Err(format!(
+                "reactor '{name}' is in more than one tenant; use a key of the tenant"
+            ));
+        }
+        Ok(found.pop())
+    }
+
+    /// Every reactor, with its row and the last report of its owner.
+    pub async fn reactors(&self) -> Result<Vec<ReportedReactor>, String> {
+        let rows = self
             .dal
-            .delivery_outbox()
-            .reassign_open_rows_of_kind(
-                from,
-                to,
-                &reactor_event_kind(&row.reactor_name),
-                tenant_of(&row.tenant_id).as_deref(),
-            )
+            .reactor_assignments()
+            .list_with_status()
             .await
-        {
-            Ok(0) => {}
-            Ok(moved) => {
-                debug!(reactor = %row.reactor_name, moved, from, to, "the reactor's open events moved");
-                self.delivery_wake.wake();
-            }
-            Err(e) => {
-                warn!(reactor = %row.reactor_name, error = %e, "could not move the reactor's open events")
+            .map_err(|e| e.to_string())?;
+        Ok(rows
+            .into_iter()
+            .map(|(row, status)| ReportedReactor {
+                spec: ReactorSpec::from_json(&row.spec).unwrap_or_default(),
+                report: status.and_then(|text| serde_json::from_str(&text).ok()),
+                row,
+            })
+            .collect())
+    }
+
+    /// Send a command (fire, pause, resume) to the reactor's owner agent
+    /// (CLOACINA-T-1321): an outbox row, as an event is. With no owner it
+    /// waits for one.
+    pub async fn send_command(
+        &self,
+        row: &ReactorAssignment,
+        command: &cloacina_api_types::reactor::ReactorCommand,
+    ) -> Result<EventRoute, String> {
+        let payload = serde_json::to_vec(command).map_err(|e| e.to_string())?;
+        let recipient = match &row.agent_id {
+            Some(agent_id) => format!("{AGENT_RECIPIENT_PREFIX}{agent_id}"),
+            None => reactor_hold_recipient(&row.reactor_name),
+        };
+        self.dal
+            .delivery_outbox()
+            .enqueue(NewDeliveryOutbox {
+                recipient,
+                kind: reactor_command_kind(&row.reactor_name),
+                tenant_id: tenant_of(&row.tenant_id),
+                payload,
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        self.delivery_wake.wake();
+        Ok(match &row.agent_id {
+            Some(agent_id) => EventRoute::Sent {
+                reactor: row.reactor_name.clone(),
+                agent_id: agent_id.clone(),
+            },
+            None => EventRoute::Held {
+                reactor: row.reactor_name.clone(),
+            },
+        })
+    }
+
+    /// Move the open events and commands of a reactor from one recipient to
+    /// another.
+    async fn move_events(&self, row: &ReactorAssignment, from: &str, to: &str) {
+        for kind in [
+            reactor_event_kind(&row.reactor_name),
+            reactor_command_kind(&row.reactor_name),
+        ] {
+            match self
+                .dal
+                .delivery_outbox()
+                .reassign_open_rows_of_kind(from, to, &kind, tenant_of(&row.tenant_id).as_deref())
+                .await
+            {
+                Ok(0) => {}
+                Ok(moved) => {
+                    debug!(reactor = %row.reactor_name, moved, from, to, "the reactor's open rows moved");
+                    self.delivery_wake.wake();
+                }
+                Err(e) => {
+                    warn!(reactor = %row.reactor_name, error = %e, "could not move the reactor's open rows")
+                }
             }
         }
     }

@@ -116,6 +116,10 @@ pub(crate) enum ReactorControl {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<i64>,
     },
+    /// A command for the reactor: fire, pause or resume (CLOACINA-T-1321).
+    Command {
+        command: cloacina::computation_graph::reactor::ReactorCommand,
+    },
 }
 
 /// What a reactor's worker says to its agent.
@@ -123,6 +127,8 @@ pub(crate) enum ReactorControl {
 pub(crate) enum RunnerEvent {
     /// The packages are loaded and the reactor runs.
     Started,
+    /// What the reactor API shows of the reactor: the JSON of a report.
+    Status(String),
     /// All the state of the reactor and its accumulators, and the firings
     /// since the checkpoint before.
     Checkpoint {
@@ -211,13 +217,14 @@ pub(crate) async fn run_reactor_job(
     let handed = Arc::new(Mutex::new(Handed::default()));
     let kick = Arc::new(tokio::sync::Notify::new());
     {
+        let reactor_name = packet.reactor_name.clone();
         let registry = registry.clone();
         let tenant = tenant.clone();
         let handed = handed.clone();
         let kick = kick.clone();
         tokio::spawn(async move {
             while let Some(line) = control_rx.recv().await {
-                apply_control(&registry, tenant.as_deref(), &line, &handed).await;
+                apply_control(&registry, tenant.as_deref(), &reactor_name, &line, &handed).await;
                 kick.notify_one();
             }
         });
@@ -228,12 +235,24 @@ pub(crate) async fn run_reactor_job(
     // before.
     let mut sent_version = store.version();
     let mut last_sent: Option<Instant> = None;
+    // CLOACINA-T-1321: what the reactor API shows, when it changes, and at
+    // least every `STATUS_REFRESH`.
+    let mut status = StatusReporter::default();
+    let mut status_tick = tokio::time::interval(STATUS_INTERVAL);
+    status
+        .report(&scheduler, &registry, tenant.as_deref(), write_event)
+        .await;
     loop {
         let waiting = handed.lock().expect("handed lock").has_waiting();
         if store.version() == sent_version && !waiting {
             tokio::select! {
                 () = store.changed() => {}
                 () = kick.notified() => {}
+                _ = status_tick.tick() => {
+                    status
+                        .report(&scheduler, &registry, tenant.as_deref(), write_event)
+                        .await;
+                }
             }
             // A wake with nothing new: wait again, take no checkpoint.
             let waiting = handed.lock().expect("handed lock").has_waiting();
@@ -280,6 +299,45 @@ pub(crate) async fn run_reactor_job(
         }
         sent_version = version;
         last_sent = Some(Instant::now());
+        status
+            .report(&scheduler, &registry, tenant.as_deref(), write_event)
+            .await;
+    }
+}
+
+/// How often the worker looks whether its report changed, and after how
+/// long it sends an unchanged one again.
+const STATUS_INTERVAL: Duration = Duration::from_secs(2);
+const STATUS_REFRESH: Duration = Duration::from_secs(30);
+
+/// Writes the worker's report when it changed.
+#[derive(Default)]
+struct StatusReporter {
+    last: String,
+    at: Option<Instant>,
+}
+
+impl StatusReporter {
+    async fn report(
+        &mut self,
+        scheduler: &ComputationGraphScheduler,
+        registry: &EndpointRegistry,
+        tenant: Option<&str>,
+        write_event: &dyn Fn(&WorkerEvent),
+    ) {
+        let report =
+            cloacina::computation_graph::report::runner_report(scheduler, registry, tenant).await;
+        let Ok(text) = serde_json::to_string(&report) else {
+            return;
+        };
+        let stale = self.at.is_none_or(|at| at.elapsed() >= STATUS_REFRESH);
+        if text != self.last || stale {
+            write_event(&WorkerEvent::Status {
+                report: text.clone(),
+            });
+            self.last = text;
+            self.at = Some(Instant::now());
+        }
     }
 }
 
@@ -390,10 +448,50 @@ async fn load_part(
 async fn apply_control(
     registry: &EndpointRegistry,
     tenant: Option<&str>,
+    reactor: &str,
     line: &str,
     handed: &Mutex<Handed>,
 ) {
+    use cloacina::computation_graph::reactor::ManualCommand;
+    use cloacina::computation_graph::reactor::ReactorCommand;
+    let scope = EndpointScope::of(tenant);
     match serde_json::from_str::<ReactorControl>(line) {
+        Ok(ReactorControl::Command { command }) => {
+            let done = match command {
+                ReactorCommand::ForceFire => registry
+                    .send_to_reactor(reactor, scope, ManualCommand::ForceFire)
+                    .await
+                    .map_err(|e| e.to_string()),
+                ReactorCommand::FireWith { cache } => {
+                    let mut inputs = cloacina::computation_graph::InputCache::new();
+                    for (source, bytes) in cache {
+                        inputs.update(cloacina::computation_graph::SourceName::new(&source), bytes);
+                    }
+                    registry
+                        .send_to_reactor(reactor, scope, ManualCommand::FireWith(inputs))
+                        .await
+                        .map_err(|e| e.to_string())
+                }
+                ReactorCommand::Pause | ReactorCommand::Resume => {
+                    match registry.get_reactor_handle(reactor, scope).await {
+                        Some(handle) => {
+                            if matches!(command, ReactorCommand::Pause) {
+                                handle.pause();
+                            } else {
+                                handle.resume();
+                            }
+                            Ok(())
+                        }
+                        None => Err("the reactor has no handle".to_string()),
+                    }
+                }
+                // The server answers the state from the worker's report.
+                ReactorCommand::GetState => Ok(()),
+            };
+            if let Err(e) = done {
+                warn!(reactor, "the command was not applied: {e}");
+            }
+        }
         Ok(ReactorControl::Event {
             accumulator,
             data,
@@ -515,6 +613,24 @@ fn early_events() -> MutexGuard<'static, HashMap<(String, String), Vec<(i64, Str
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Hand a command (fire, pause, resume) to the reactor it is for
+/// (CLOACINA-T-1321). Returns whether the reactor runs on this agent; a
+/// command for one that does not is not acked, and the server sends it to
+/// the reactor's owner.
+pub(crate) fn deliver_command(
+    tenant: Option<&str>,
+    reactor: &str,
+    command: cloacina::computation_graph::reactor::ReactorCommand,
+) -> bool {
+    let key = (tenant.unwrap_or_default().to_string(), reactor.to_string());
+    let Ok(line) = serde_json::to_string(&ReactorControl::Command { command }) else {
+        return false;
+    };
+    runners()
+        .get(&key)
+        .is_some_and(|runner| runner.control.send(line).is_ok())
+}
+
 /// Ack the push of an event a stored checkpoint covers.
 fn ack_event(push_id: i64) {
     crate::push_registry().finish(push_id);
@@ -568,6 +684,22 @@ pub(crate) struct RunnerState {
     /// The injected events no stored checkpoint covers yet
     /// (CLOACINA-T-1320).
     pub unacked: Unacked,
+    /// The last report of the worker (CLOACINA-T-1321).
+    pub status: Mutex<Option<String>>,
+}
+
+/// Send a reactor's report to the server on the delivery socket. No answer
+/// comes; a report that is not sent is followed by the next one.
+fn send_status(packet: &ReactorStartPacket, status: &str) {
+    let frame = ClientMessage::ReactorStatus {
+        protocol_version: DELIVERY_PROTOCOL_VERSION,
+        reactor_name: packet.reactor_name.clone(),
+        epoch: packet.epoch,
+        status: status.to_string(),
+    };
+    if let (Some(out), Ok(text)) = (socket().as_ref(), serde_json::to_string(&frame)) {
+        let _ = out.send(crate::Message::Text(text.into()));
+    }
 }
 
 /// The server's answer to a checkpoint.
@@ -879,6 +1011,10 @@ pub(crate) async fn run_reactor(
                     RunnerEvent::Started => {
                         state.starts.fetch_add(1, Ordering::SeqCst);
                         info!(reactor = %packet.reactor_name, epoch = packet.epoch, "the reactor's worker runs");
+                    }
+                    RunnerEvent::Status(report) => {
+                        send_status(packet, &report);
+                        *state.status.lock().expect("status lock") = Some(report);
                     }
                     RunnerEvent::Checkpoint {
                         state: text,

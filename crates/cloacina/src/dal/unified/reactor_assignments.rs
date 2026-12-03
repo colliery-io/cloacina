@@ -298,6 +298,79 @@ impl<'a> ReactorAssignmentsDAL<'a> {
         Ok(row.map(|state| state.map(|b| b.into_inner())))
     }
 
+    /// Keep the owner's report of the reactor (CLOACINA-T-1321), when
+    /// `agent_id` is still the owner at `epoch`. Returns `false` for a
+    /// report of an agent that is not.
+    pub async fn store_status(
+        &self,
+        tenant_id: &str,
+        reactor_name: &str,
+        agent_id: &str,
+        epoch: i64,
+        status: &str,
+    ) -> Result<bool, ValidationError> {
+        let (tenant, reactor, agent, status) = (
+            tenant_id.to_string(),
+            reactor_name.to_string(),
+            agent_id.to_string(),
+            status.to_string(),
+        );
+        let stored: usize = crate::interact_on_backend!(self.dal, |conn| {
+            diesel::update(
+                reactor_assignments::table
+                    .filter(reactor_assignments::tenant_id.eq(&tenant))
+                    .filter(reactor_assignments::reactor_name.eq(&reactor))
+                    .filter(reactor_assignments::agent_id.eq(&agent))
+                    .filter(reactor_assignments::epoch.eq(epoch)),
+            )
+            .set((
+                reactor_assignments::status.eq(Some(status.clone())),
+                reactor_assignments::status_at.eq(Some(UniversalTimestamp::now())),
+            ))
+            .execute(conn)
+        })?;
+        Ok(stored == 1)
+    }
+
+    /// Every reactor with the last report of its owner, by tenant and name.
+    /// The report is of the current owner's epoch or of an owner before.
+    pub async fn list_with_status(
+        &self,
+    ) -> Result<Vec<(ReactorAssignment, Option<String>)>, ValidationError> {
+        type WithStatus = (
+            String,
+            String,
+            String,
+            Option<String>,
+            i64,
+            Option<i64>,
+            i32,
+            Option<String>,
+        );
+        let rows: Vec<WithStatus> = crate::interact_on_backend!(self.dal, |conn| {
+            reactor_assignments::table
+                .order((
+                    reactor_assignments::tenant_id.asc(),
+                    reactor_assignments::reactor_name.asc(),
+                ))
+                .select((
+                    reactor_assignments::tenant_id,
+                    reactor_assignments::reactor_name,
+                    reactor_assignments::spec,
+                    reactor_assignments::agent_id,
+                    reactor_assignments::epoch,
+                    reactor_assignments::start_push_id,
+                    reactor_assignments::needs_placement,
+                    reactor_assignments::status,
+                ))
+                .load(conn)
+        })?;
+        Ok(rows
+            .into_iter()
+            .map(|r| (from_row((r.0, r.1, r.2, r.3, r.4, r.5, r.6)), r.7))
+            .collect())
+    }
+
     /// Record the outbox row of the start of `epoch`. Returns `false` when
     /// the reactor has moved on from that epoch.
     pub async fn set_start_push(

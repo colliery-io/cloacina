@@ -333,6 +333,8 @@ mod unified_schema {
             checkpoint -> Nullable<DbBinary>,
             checkpoint_version -> Nullable<BigInt>,
             checkpoint_at -> Nullable<DbTimestamp>,
+            status -> Nullable<Text>,
+            status_at -> Nullable<DbTimestamp>,
             assigned_at -> Nullable<DbTimestamp>,
             updated_at -> DbTimestamp,
         }

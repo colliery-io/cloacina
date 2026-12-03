@@ -1,0 +1,157 @@
+/*
+ *  Copyright 2026 Colliery Software
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+//! What a graph runner says of the reactors it runs (CLOACINA-T-1321).
+//!
+//! With the graph runner the reactors of a server run on agents, so the
+//! server cannot read their health, counters and state from its own
+//! scheduler. The runner's worker builds a [`RunnerReport`] from its
+//! scheduler and its endpoint registry, in the shapes the reactor API
+//! answers with, and the agent sends it to the server. The server keeps the
+//! last report of each reactor and answers the API from it.
+
+use std::collections::HashMap;
+
+use cloacina_api_types::{AccumulatorStatus, GraphStatus, ReactorFire, ReactorStatus};
+use serde::{Deserialize, Serialize};
+
+use super::registry::{EndpointRegistry, EndpointScope};
+use super::scheduler::ComputationGraphScheduler;
+
+/// How many of a reactor's last fires a report carries.
+pub const REPORTED_FIRES: usize = 20;
+
+/// The reactors, graphs and accumulators of one runner, as the reactor API
+/// shows them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RunnerReport {
+    pub reactors: Vec<ReactorStatus>,
+    pub graphs: Vec<GraphStatus>,
+    pub accumulators: Vec<AccumulatorStatus>,
+    /// By reactor name: its last fires, the newest first.
+    #[serde(default)]
+    pub fires: HashMap<String, Vec<ReactorFire>>,
+    /// By reactor name: its fires in each of the last 60 minutes.
+    #[serde(default)]
+    pub timeseries: HashMap<String, Vec<u32>>,
+    /// By reactor name: the last value of each source, as JSON text.
+    #[serde(default)]
+    pub state: HashMap<String, HashMap<String, String>>,
+}
+
+fn rfc3339(unix_ms: i64) -> Option<String> {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(unix_ms).map(|dt| dt.to_rfc3339())
+}
+
+fn health_json(health: Option<&super::reactor::ReactorHealth>, running: bool) -> serde_json::Value {
+    health
+        .map(|h| serde_json::to_value(h).unwrap_or(serde_json::json!("unknown")))
+        .unwrap_or(serde_json::json!({"state": if running { "running" } else { "stopped" }}))
+}
+
+/// Build the report of everything `scheduler` runs. `tenant` is the tenant
+/// of the runner's reactors.
+pub async fn runner_report(
+    scheduler: &ComputationGraphScheduler,
+    registry: &EndpointRegistry,
+    tenant: Option<&str>,
+) -> RunnerReport {
+    let scope = EndpointScope::of(tenant);
+    let mut report = RunnerReport::default();
+
+    for r in scheduler.list_reactors().await {
+        if let Some(handle) = registry.get_reactor_handle(&r.name, scope).await {
+            report.fires.insert(
+                r.name.clone(),
+                handle
+                    .stats
+                    .recent_fires(REPORTED_FIRES)
+                    .into_iter()
+                    .map(|f| ReactorFire {
+                        fired_at: rfc3339(f.fired_at_ms).unwrap_or_default(),
+                        ok: f.ok,
+                        error: f.error,
+                        duration_ms: f.duration_ms,
+                        inputs: f.inputs,
+                        outputs: f.outputs,
+                        manual: f.manual,
+                    })
+                    .collect(),
+            );
+            report
+                .timeseries
+                .insert(r.name.clone(), handle.stats.fire_timeseries());
+            report
+                .state
+                .insert(r.name.clone(), handle.get_state().await);
+        }
+        report.reactors.push(ReactorStatus {
+            health: health_json(r.health.as_ref(), r.running),
+            name: r.name,
+            accumulators: r.accumulators,
+            reaction_mode: Some(r.reaction_mode),
+            input_strategy: Some(r.input_strategy),
+            bound_graphs: r.bound_graphs,
+            paused: r.paused,
+            fires: r.fires,
+            last_fired_at: r.last_fire_unix_ms.and_then(rfc3339),
+        });
+    }
+
+    for g in scheduler.list_graphs().await {
+        report.graphs.push(GraphStatus {
+            health: health_json(g.health.as_ref(), g.running),
+            name: g.name,
+            accumulators: g.accumulators,
+            paused: g.paused,
+            topology: g
+                .topology
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok()),
+            reactor: g.reactor,
+            reaction_mode: Some(g.reaction_mode),
+            input_strategy: Some(g.input_strategy),
+            fires: g.fires,
+            last_fired_at: g.last_fire_unix_ms.and_then(rfc3339),
+            source_package: None,
+        });
+    }
+
+    for (name, health, freshness) in registry.list_accumulators_with_health().await {
+        let descriptor = registry.accumulator_descriptor(&name, scope).await;
+        report.accumulators.push(AccumulatorStatus {
+            state: Some(health.to_string()),
+            status: serde_json::to_value(&health).unwrap_or(serde_json::Value::Null),
+            reactor: descriptor.as_ref().map(|d| d.reactor.clone()),
+            tenant_id: descriptor.and_then(|d| d.tenant_id),
+            last_event_at: freshness
+                .as_ref()
+                .and_then(|f| f.last_event_ms())
+                .and_then(rfc3339),
+            events_total: freshness.as_ref().map(|f| f.events_total()),
+            buffer_depth: freshness.as_ref().and_then(|f| f.buffer_depth()),
+            buffer_capacity: freshness.as_ref().and_then(|f| f.buffer_capacity()),
+            error: None,
+            operator_injects: 0,
+            last_operator_inject_at: None,
+            name,
+        });
+    }
+    report.reactors.sort_by(|a, b| a.name.cmp(&b.name));
+    report.graphs.sort_by(|a, b| a.name.cmp(&b.name));
+    report.accumulators.sort_by(|a, b| a.name.cmp(&b.name));
+    report
+}

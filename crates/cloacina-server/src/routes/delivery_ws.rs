@@ -457,7 +457,10 @@ async fn owned_reactor_event(
     let ServerMessage::Push { id, kind, .. } = &frame else {
         return Some(frame);
     };
-    let Some(reactor) = kind.strip_prefix(cloacina::fleet::REACTOR_EVENT_KIND_PREFIX) else {
+    let Some(reactor) = kind
+        .strip_prefix(cloacina::fleet::REACTOR_EVENT_KIND_PREFIX)
+        .or_else(|| kind.strip_prefix(cloacina::fleet::REACTOR_COMMAND_KIND_PREFIX))
+    else {
         return Some(frame);
     };
     let Some((agent_id, tenant)) = agent_of(scope) else {
@@ -658,6 +661,23 @@ async fn handle_client_frame(text: &str, dal: &DAL, scope: &DeliveryScope) -> Fr
         }
         // Taken by `reactor_checkpoint_frame` before this function.
         ClientMessage::ReactorCheckpoint { .. } => {}
+        // CLOACINA-T-1321: the report of a reactor the agent runs. Kept
+        // only when the agent is the owner at that epoch.
+        ClientMessage::ReactorStatus {
+            reactor_name,
+            epoch,
+            status,
+            ..
+        } => {
+            if let Some((agent_id, tenant)) = agent_of(scope)
+                && let Err(e) = dal
+                    .reactor_assignments()
+                    .store_status(tenant, &reactor_name, agent_id, epoch, &status)
+                    .await
+            {
+                warn!(agent_id, reactor = %reactor_name, error = %e, "delivery WS: the reactor's report was not kept");
+            }
+        }
     }
     FrameOutcome::Ok
 }

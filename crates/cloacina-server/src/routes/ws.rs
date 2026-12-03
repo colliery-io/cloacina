@@ -326,6 +326,25 @@ pub async fn reactor_ws(
     Extension(auth): Extension<AuthenticatedKey>,
     ws: WebSocketUpgrade,
 ) -> Response {
+    // CLOACINA-T-1321: with the graph runner the reactor is on an agent. The
+    // key must be able to see it; its commands go to the owner agent.
+    if let Some(assigner) = crate::reactor_assigner::current() {
+        if crate::routes::health_graphs::runner_reactor(&assigner, &auth, &name)
+            .await
+            .is_err()
+        {
+            record_ws_auth_failure("tenant_mismatch");
+            return ApiError::forbidden(
+                "endpoint_access_denied",
+                format!("not authorized for reactor '{}'", name),
+            )
+            .into_response();
+        }
+        info!(reactor = %name, key = %auth.name, "WebSocket upgrade accepted for reactor (graph runner)");
+        let registry = state.endpoint_registry.clone();
+        return ws
+            .on_upgrade(move |socket| handle_reactor_socket(socket, name, auth, registry, state));
+    }
     // CLOACINA-T-1312: a reactor in service that this replica has not loaded
     // yet is loaded before the handshake is checked.
     crate::routes::health_graphs::load_reactor_if_missing(&state, &auth, &name).await;
@@ -569,16 +588,23 @@ async fn handle_reactor_socket(
                                 ),
                             }
                         } else {
-                            let response = process_reactor_command(
-                                &name,
-                                cmd,
-                                &registry,
-                                &handle,
-                                auth.key_id,
-                                auth.tenant_id.clone(),
-                                auth.is_admin,
-                            )
-                            .await;
+                            let response = match crate::reactor_assigner::current() {
+                                Some(assigner) => {
+                                    runner_reactor_command(&assigner, &auth, &name, cmd).await
+                                }
+                                None => {
+                                    process_reactor_command(
+                                        &name,
+                                        cmd,
+                                        &registry,
+                                        &handle,
+                                        auth.key_id,
+                                        auth.tenant_id.clone(),
+                                        auth.is_admin,
+                                    )
+                                    .await
+                                }
+                            };
                             if let Some(action) = action
                                 && !matches!(response, ReactorResponse::Error { .. })
                             {
@@ -639,6 +665,43 @@ fn command_action(cmd: &ReactorCommand) -> Option<audit_record::Action> {
         ReactorCommand::Pause => Some(actions::REACTOR_PAUSE),
         ReactorCommand::Resume => Some(actions::REACTOR_RESUME),
         ReactorCommand::GetState => None,
+    }
+}
+
+/// One command of the reactor socket for a reactor that runs on an agent
+/// (CLOACINA-T-1321). The state is the last the owner reported. A fire, a
+/// pause or a resume becomes an outbox row for the owner agent; the answer
+/// says it was sent, not that the reactor has done it.
+async fn runner_reactor_command(
+    assigner: &crate::reactor_assigner::ReactorAssigner,
+    auth: &AuthenticatedKey,
+    name: &str,
+    cmd: ReactorCommand,
+) -> ReactorResponse {
+    let reactor = match crate::routes::health_graphs::runner_reactor(assigner, auth, name).await {
+        Ok(reactor) => reactor,
+        Err(e) => {
+            return ReactorResponse::Error {
+                message: e.message.clone(),
+            };
+        }
+    };
+    if matches!(cmd, ReactorCommand::GetState) {
+        return ReactorResponse::State {
+            cache: reactor
+                .report
+                .and_then(|mut r| r.state.remove(name))
+                .unwrap_or_default(),
+        };
+    }
+    let answer = match &cmd {
+        ReactorCommand::Pause => ReactorResponse::Paused,
+        ReactorCommand::Resume => ReactorResponse::Resumed,
+        _ => ReactorResponse::Fired,
+    };
+    match assigner.send_command(&reactor.row, &cmd).await {
+        Ok(_) => answer,
+        Err(message) => ReactorResponse::Error { message },
     }
 }
 

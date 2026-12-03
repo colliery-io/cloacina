@@ -1692,6 +1692,33 @@ async fn handle_text_frame(
                 );
                 return Ok(());
             }
+            // CLOACINA-T-1321: a command (fire, pause, resume) for a reactor
+            // this agent runs. Acked once the worker has it.
+            if let Some(reactor_name) =
+                kind.strip_prefix(cloacina::fleet::REACTOR_COMMAND_KIND_PREFIX)
+            {
+                let tenant = env.get("tenant_id").and_then(|v| v.as_str());
+                match decode_payload::<cloacina::computation_graph::reactor::ReactorCommand>(&env) {
+                    Ok(command) => {
+                        if reactor::deliver_command(tenant, reactor_name, command) {
+                            guard.hand_over();
+                            finish_and_ack(ack_tx, push_id);
+                        } else {
+                            debug!(
+                                reactor = %reactor_name,
+                                push_id,
+                                "a command for a reactor this agent does not run; not taken"
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        warn!(reactor = %reactor_name, push_id, "a command that does not decode is dropped: {e:#}");
+                        guard.hand_over();
+                        finish_and_ack(ack_tx, push_id);
+                    }
+                }
+                return Ok(());
+            }
             // CLOACINA-T-1320: an event for an accumulator of a reactor this
             // agent runs. Its push stays in work until the server has stored
             // a checkpoint that covers the event.

@@ -13,8 +13,12 @@ accumulators `orderbook` and `pricing`).
    reactor to the second at epoch 2. An event injected while the reactor had
    no live owner is not lost: it is acked by the second agent.
 
-The reactor's row is read with `psql` (there is no API for it yet,
-CLOACINA-T-1321).
+4. The reactor API answers from what the owner agent reports: the reactor,
+   its graph and its accumulators with their health and counters, its last
+   fires, and a manual fire that reaches the agent.
+
+The owner and the epoch of the reactor are read with `psql`: the API does
+not show them.
 
 Run with: `angreal test e2e graph-runner`.
 """
@@ -85,6 +89,11 @@ def _wait(what: str, ready, timeout_s: float = 120.0):
     raise AssertionError(f"timed out after {timeout_s:.0f} s waiting for {what}; last: {last!r}")
 
 
+def _reactor(stack: FleetStack) -> dict | None:
+    items = stack.api("GET", "/v1/health/reactors")["items"]
+    return next((r for r in items if r["name"] == REACTOR), None)
+
+
 def _inject(stack: FleetStack, accumulator: str, event: dict) -> int:
     body = stack.api("POST", f"/v1/health/accumulators/{accumulator}/inject", {"event": event})
     return body["delivered"]
@@ -116,6 +125,10 @@ def graph_runner():
         # An event with no owner waits.
         assert _inject(stack, "orderbook", ORDERBOOK) == 0
         assert _events() == {"pending": 1}, _events()
+        listed = _reactor(stack)
+        assert listed and listed["health"] == {"state": "unassigned"}, listed
+        assert sorted(listed["accumulators"]) == ["orderbook", "pricing"], listed
+        assert listed["bound_graphs"] == ["market_maker"], listed
         print("  ok: with no agent the reactor is unassigned and an event waits")
 
         # 1. An agent: the reactor is placed and its worker runs.
@@ -133,6 +146,34 @@ def graph_runner():
         assert row["version"] > 0 and row["size"] > 0, row
         fired = _wait("a firing row", lambda: _firings() or None, timeout_s=30.0)
         print(f"  ok: both events acked; checkpoint {row['version']} of {row['size']} bytes stored; {fired} firing(s)")
+
+        # The API, from the owner's report.
+        listed = _wait(
+            "the reactor's fires in the API",
+            lambda: (_reactor(stack) or {}).get("fires", 0) >= 1 and _reactor(stack),
+            timeout_s=30.0,
+        )
+        assert listed["health"] != {"state": "unassigned"} and not listed["paused"], listed
+        graph = stack.api("GET", "/v1/health/graphs/market_maker")
+        assert graph["reactor"] == REACTOR and graph["fires"] >= 1, graph
+        accumulators = {a["name"]: a for a in stack.api("GET", "/v1/health/accumulators")["items"]}
+        assert accumulators["pricing"]["reactor"] == REACTOR, accumulators
+        assert accumulators["pricing"]["events_total"] >= 1, accumulators["pricing"]
+        fires = stack.api("GET", f"/v1/health/reactors/{REACTOR}/fires")["items"]
+        assert fires and fires[0]["ok"], fires
+        # A manual fire goes to the agent and shows as one.
+        before = listed["fires"]
+        stack.api("POST", f"/v1/health/reactors/{REACTOR}/fire", {"mode": "force_fire"})
+        _wait(
+            "the manual fire in the API",
+            lambda: any(
+                f.get("manual") for f in stack.api("GET", f"/v1/health/reactors/{REACTOR}/fires")["items"]
+            ),
+            timeout_s=30.0,
+        )
+        assert _reactor(stack)["fires"] > before
+        fired = _firings()
+        print(f"  ok: the API shows the reactor, its graph, accumulators and fires; a manual fire ran ({fired} firings)")
 
         # 3. Failover: a second agent, the first is killed.
         log_b = stack.start_agent(max_concurrency=2)

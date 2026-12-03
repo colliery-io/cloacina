@@ -107,6 +107,17 @@ pub fn reactor_event_kind(reactor: &str) -> String {
     format!("{REACTOR_EVENT_KIND_PREFIX}{reactor}")
 }
 
+/// The start of the push `kind` of a command for a reactor that runs on an
+/// agent (CLOACINA-T-1321): fire, pause, resume. The reactor's name follows
+/// it. The payload is the JSON of a `ReactorCommand`. The agent hands it to
+/// the reactor's worker and acks the push.
+pub const REACTOR_COMMAND_KIND_PREFIX: &str = "agent_reactor_command:";
+
+/// The push `kind` of a command for `reactor`.
+pub fn reactor_command_kind(reactor: &str) -> String {
+    format!("{REACTOR_COMMAND_KIND_PREFIX}{reactor}")
+}
+
 /// The recipient of the events of a reactor that has no owner agent now:
 /// nobody connects as it, so the rows wait. The server moves them to the
 /// owner when the reactor gets one.

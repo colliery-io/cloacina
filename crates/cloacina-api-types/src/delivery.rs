@@ -156,6 +156,16 @@ pub enum ClientMessage {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         firings: Vec<ReactorFiring>,
     },
+    /// What an agent reports of a reactor it runs (CLOACINA-T-1321): the
+    /// health, the counters and the state the reactor API shows, as JSON
+    /// text. The server keeps the last one of the owner at `epoch`. No
+    /// answer is sent.
+    ReactorStatus {
+        protocol_version: u32,
+        reactor_name: String,
+        epoch: i64,
+        status: String,
+    },
 }
 
 /// One firing of a reactor that runs on an agent, sent with a checkpoint.

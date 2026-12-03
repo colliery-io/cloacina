@@ -563,6 +563,9 @@ pub(crate) enum WorkerEvent {
     /// A reactor's worker: all its state at one moment (CLOACINA-T-1318).
     /// `state` is the base64 of a `StateSnapshot`; `version` rises with each
     /// write of the state.
+    /// A reactor's worker: what the reactor API shows of its reactors
+    /// (CLOACINA-T-1321), as the JSON of a `RunnerReport`.
+    Status { report: String },
     Checkpoint {
         version: u64,
         state: String,
@@ -1089,6 +1092,9 @@ mod spawn {
                                 Some(WorkerEvent::Started) => {
                                     started = true;
                                     on_event(RunnerEvent::Started);
+                                }
+            Some(WorkerEvent::Status { report }) => {
+                                    on_event(RunnerEvent::Status(report));
                                 }
             Some(WorkerEvent::Checkpoint {
                                     version,
@@ -1878,8 +1884,8 @@ mod spawn {
                             stopped: stop.is_some(),
                         };
                     }
-                    // Only a reactor's worker writes one.
-                    Some(WorkerEvent::Checkpoint { .. }) => {}
+                    // Only a reactor's worker writes these.
+                    Some(WorkerEvent::Checkpoint { .. } | WorkerEvent::Status { .. }) => {}
                     None => events_open = false,
                 },
                 Some(reason) = stop_rx.recv(), if stop.is_none() => {
