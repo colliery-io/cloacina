@@ -240,7 +240,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
         with:
           components: rustfmt, clippy
 
@@ -316,7 +316,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -399,7 +399,7 @@ jobs:
         run: node --test ui/harness/test/ready.test.mjs
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: wasm32-unknown-unknown
 
@@ -462,7 +462,7 @@ jobs:
           python-version: '3.12'
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -527,7 +527,7 @@ jobs:
           python-version: '3.12'
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -677,7 +677,7 @@ jobs:
           packages: libpq-dev
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -884,12 +884,14 @@ jobs:
               "/tmp/helm-e2e/versions-${fixture}.json")
             echo "${build_error}"
             # The Rust fixture builds against the cloacina crates of
-            # crates.io. When this checkout's plugin interface is ahead of the
-            # last release, the describe refuses the library: the fetch and
-            # the compile still ran. Any other error fails.
+            # crates.io. When this checkout's plugin interface or fidius ABI
+            # is ahead of the last release (CLOACINA-T-1303: ABI 600, 0.12 has
+            # 500), the describe refuses the library: the fetch and the
+            # compile still ran. Any other error fails.
             if [ "${fixture}" = helm-e2e-fetch-rust ] \
-              && grep -q "plugin interface mismatch" <<< "${build_error}"; then
-              echo "build of ${fixture}: compiled; describe refused the older plugin interface"
+              && grep -qE "plugin interface mismatch|incompatible ABI version" \
+                <<< "${build_error}"; then
+              echo "build of ${fixture}: compiled; describe refused the older interface or ABI"
               continue
             fi
             exit 1

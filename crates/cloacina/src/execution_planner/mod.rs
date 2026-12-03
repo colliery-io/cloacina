@@ -138,12 +138,13 @@ use crate::dal::unified::models::{
     NewUnifiedTaskExecution, NewUnifiedWorkflowExecution, WorkflowExecutionPackagePin,
 };
 use crate::database::schema::unified::{
-    task_executions, workflow_execution_package_pins, workflow_executions,
+    schedules, task_executions, workflow_execution_package_pins, workflow_executions,
 };
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use crate::dispatcher::Dispatcher;
 use crate::error::ValidationError;
 use crate::task::TaskNamespace;
+use crate::trigger::CursorSave;
 use crate::{Context, Database, Workflow};
 
 use scheduler_loop::SchedulerLoop;
@@ -470,6 +471,22 @@ impl TaskScheduler {
         input_context: Context<serde_json::Value>,
         run: RunPriority,
     ) -> Result<(Uuid, cloacina_api_types::PriorityGrant), ValidationError> {
+        self.schedule_workflow_execution_saving_cursor(workflow_name, input_context, run, None)
+            .await
+    }
+
+    /// [`schedule_workflow_execution_with_priority`](Self::schedule_workflow_execution_with_priority)
+    /// for a run that a trigger fires (CLOACINA-T-1307): `cursor`, when
+    /// given, is written on the trigger's schedule row in the transaction
+    /// that creates the run. When the run is not created, the old cursor
+    /// stays.
+    pub async fn schedule_workflow_execution_saving_cursor(
+        &self,
+        workflow_name: &str,
+        input_context: Context<serde_json::Value>,
+        run: RunPriority,
+        cursor: Option<CursorSave>,
+    ) -> Result<(Uuid, cloacina_api_types::PriorityGrant), ValidationError> {
         info!("Scheduling workflow execution: {}", workflow_name);
 
         // Look up workflow in scoped runtime registry
@@ -570,6 +587,7 @@ impl TaskScheduler {
                 task_data,
                 workflow_priority,
                 pins,
+                cursor.clone(),
             )
             .await?,
             self.create_workflow_execution_sqlite(
@@ -581,6 +599,7 @@ impl TaskScheduler {
                 task_data,
                 workflow_priority,
                 pins,
+                cursor,
             )
             .await?
         );
@@ -741,6 +760,7 @@ impl TaskScheduler {
         task_data: Vec<PlannedTaskRow>,
         workflow_priority: cloacina_api_types::PriorityGrant,
         pins: Vec<WorkflowExecutionPackagePin>,
+        cursor: Option<CursorSave>,
     ) -> Result<Vec<(String, String)>, ValidationError> {
         let conn = self
             .dal
@@ -752,6 +772,13 @@ impl TaskScheduler {
         let unpinned = conn
             .interact(move |conn| {
                 conn.transaction(|conn| {
+                    // CLOACINA-T-1307: the trigger's cursor, with the run.
+                    if let Some(save) = cursor {
+                        diesel::update(schedules::table.find(save.schedule_id))
+                            .set(schedules::trigger_cursor.eq(save.cursor))
+                            .execute(conn)?;
+                    }
+
                     // Insert workflow execution
                     diesel::insert_into(workflow_executions::table)
                         .values(&NewUnifiedWorkflowExecution {
@@ -844,6 +871,7 @@ impl TaskScheduler {
         task_data: Vec<PlannedTaskRow>,
         workflow_priority: cloacina_api_types::PriorityGrant,
         pins: Vec<WorkflowExecutionPackagePin>,
+        cursor: Option<CursorSave>,
     ) -> Result<Vec<(String, String)>, ValidationError> {
         let conn = self
             .dal
@@ -854,6 +882,13 @@ impl TaskScheduler {
 
         conn.interact(move |conn| {
             conn.transaction(|conn| {
+                // CLOACINA-T-1307: the trigger's cursor, with the run.
+                if let Some(save) = cursor {
+                    diesel::update(schedules::table.find(save.schedule_id))
+                        .set(schedules::trigger_cursor.eq(save.cursor))
+                        .execute(conn)?;
+                }
+
                 // Insert workflow execution
                 diesel::insert_into(workflow_executions::table)
                     .values(&NewUnifiedWorkflowExecution {

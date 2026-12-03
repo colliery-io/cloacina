@@ -58,6 +58,9 @@ pub struct TriggerAttributes {
     pub grants: Vec<(String, Vec<String>)>,
     /// `runtime = "wasm" | "native"`, the trust-tier pin of `constructor!(..)`.
     pub runtime: Option<String>,
+    /// `poll_timeout = "90s"`: the time limit of one poll of the member
+    /// (CLOACINA-T-1306). Default 60 s. Member triggers only.
+    pub poll_timeout: Option<String>,
 }
 
 impl Parse for TriggerAttributes {
@@ -75,6 +78,7 @@ impl Parse for TriggerAttributes {
         let mut config: Vec<(String, Expr)> = Vec::new();
         let mut grants: Vec<(String, Vec<String>)> = Vec::new();
         let mut runtime: Option<String> = None;
+        let mut poll_timeout: Option<String> = None;
 
         while !input.is_empty() {
             let field_name: Ident = input.parse()?;
@@ -160,11 +164,24 @@ impl Parse for TriggerAttributes {
                 "runtime" => {
                     runtime = Some(crate::workflow_attr::parse_runtime_pin(input)?);
                 }
+                "poll_timeout" => {
+                    let lit: LitStr = input.parse()?;
+                    match parse_duration_ms(&lit.value()) {
+                        Ok(0) => {
+                            return Err(syn::Error::new(
+                                lit.span(),
+                                "Invalid poll_timeout: use a time longer than 0, e.g. \"90s\"",
+                            ));
+                        }
+                        Ok(_) => poll_timeout = Some(lit.value()),
+                        Err(e) => return Err(syn::Error::new(lit.span(), e)),
+                    }
+                }
                 _ => {
                     return Err(syn::Error::new(
                         field_name.span(),
                         format!(
-                            "Unknown attribute: '{}'. Valid: on, poll_interval, cron, timezone, catchup, max_active_runs, allow_concurrent, name, from, constructor, config, grants, runtime",
+                            "Unknown attribute: '{}'. Valid: on, poll_interval, cron, timezone, catchup, max_active_runs, allow_concurrent, name, from, constructor, config, grants, runtime, poll_timeout",
                             field_name
                         ),
                     ));
@@ -214,11 +231,15 @@ impl Parse for TriggerAttributes {
                 "#[trigger] needs both 'from' and 'constructor' to use a provider member (e.g. from = \"cloacina-provider-sensor@0.1.0\", constructor = \"file_present\")",
             ));
         }
-        if constructor.is_none() && (!config.is_empty() || !grants.is_empty() || runtime.is_some())
+        if constructor.is_none()
+            && (!config.is_empty()
+                || !grants.is_empty()
+                || runtime.is_some()
+                || poll_timeout.is_some())
         {
             return Err(syn::Error::new(
                 Span::call_site(),
-                "#[trigger] 'config', 'grants' and 'runtime' are only valid with 'from' and 'constructor'",
+                "#[trigger] 'config', 'grants', 'runtime' and 'poll_timeout' are only valid with 'from' and 'constructor'",
             ));
         }
         if constructor.is_some() && cron.is_some() {
@@ -242,6 +263,7 @@ impl Parse for TriggerAttributes {
             config,
             grants,
             runtime,
+            poll_timeout,
         })
     }
 }
@@ -344,6 +366,12 @@ fn generate_member_trigger(attrs: TriggerAttributes, item: syn::ItemStruct) -> T
         Ok(ms) => ms,
         Err(e) => return syn::Error::new(Span::call_site(), e).to_compile_error(),
     };
+    // CLOACINA-T-1306: the time limit of one poll; 60 s when not set.
+    let poll_timeout_ms = match attrs.poll_timeout.as_deref().map(parse_duration_ms) {
+        None => 60_000u64,
+        Some(Ok(ms)) => ms,
+        Some(Err(e)) => return syn::Error::new(Span::call_site(), e).to_compile_error(),
+    };
     let from = attrs.from.as_ref().expect("checked in parse");
     let constructor = attrs.constructor.as_ref().expect("checked in parse");
 
@@ -406,6 +434,7 @@ fn generate_member_trigger(attrs: TriggerAttributes, item: syn::ItemStruct) -> T
                                         allow_concurrent: #allow_concurrent,
                                         workflow_name: #workflow_name.to_string(),
                                         cron_expression: ::std::option::Option::None,
+                                        poll_timeout: ::std::time::Duration::from_millis(#poll_timeout_ms),
                                     },
                                 )
                                 .unwrap_or_else(|e| {
@@ -427,6 +456,7 @@ fn generate_member_trigger(attrs: TriggerAttributes, item: syn::ItemStruct) -> T
                             workflow: #workflow_name,
                             poll_interval_ms: #poll_interval_ms,
                             allow_concurrent: #allow_concurrent,
+                            poll_timeout_ms: #poll_timeout_ms,
                         },
                     ) as ::std::sync::Arc<dyn cloacina_workflow::Trigger>,
                 }
@@ -492,11 +522,62 @@ fn generate_custom_trigger(attrs: TriggerAttributes, input_fn: ItemFn) -> TokenS
         }
     };
 
+    // CLOACINA-T-1308: an optional parameter takes the trigger's cursor.
+    // With it, the body returns the cursor for the next poll beside the
+    // result: `Result<(TriggerResult, Option<Value>), TriggerError>`.
+    let cursor_param = match cursor_parameter(&input_fn) {
+        Ok(p) => p,
+        Err(e) => return e.to_compile_error(),
+    };
+
     // Generate struct name from function name
     let struct_name = syn::Ident::new(
         &format!("{}Trigger", to_pascal_case(&fn_name.to_string())),
         fn_name.span(),
     );
+
+    let cursor_value = quote! { ::cloacina_workflow::__private::serde_json::Value };
+    let (poll_methods, poll_impl, preserved_fn) = match &cursor_param {
+        None => (
+            quote! {
+                async fn poll(&self) -> Result<cloacina_workflow::TriggerResult, cloacina_workflow::TriggerError> {
+                    _trigger_poll_impl().await
+                }
+            },
+            quote! {
+                async fn _trigger_poll_impl() -> Result<cloacina_workflow::TriggerResult, cloacina_workflow::TriggerError> {
+                    #fn_block
+                }
+            },
+            quote! {
+                #fn_vis async fn #fn_name() -> Result<cloacina_workflow::TriggerResult, cloacina_workflow::TriggerError>
+                    #fn_block
+            },
+        ),
+        Some((pat, ty)) => (
+            quote! {
+                async fn poll(&self) -> Result<cloacina_workflow::TriggerResult, cloacina_workflow::TriggerError> {
+                    Ok(_trigger_poll_impl(None).await?.0)
+                }
+
+                async fn poll_with_cursor(
+                    &self,
+                    cursor: Option<#cursor_value>,
+                ) -> Result<(cloacina_workflow::TriggerResult, Option<#cursor_value>), cloacina_workflow::TriggerError> {
+                    _trigger_poll_impl(cursor).await
+                }
+            },
+            quote! {
+                async fn _trigger_poll_impl(#pat: #ty) -> Result<(cloacina_workflow::TriggerResult, Option<#cursor_value>), cloacina_workflow::TriggerError> {
+                    #fn_block
+                }
+            },
+            quote! {
+                #fn_vis async fn #fn_name(#pat: #ty) -> Result<(cloacina_workflow::TriggerResult, Option<#cursor_value>), cloacina_workflow::TriggerError>
+                    #fn_block
+            },
+        ),
+    };
 
     // Trigger emission targets cdylib-reachable paths.
     // `cloacina_workflow::Trigger` is the (relocated) trait; its `poll()`
@@ -523,14 +604,10 @@ fn generate_custom_trigger(attrs: TriggerAttributes, input_fn: ItemFn) -> TokenS
                 #workflow_name
             }
 
-            async fn poll(&self) -> Result<cloacina_workflow::TriggerResult, cloacina_workflow::TriggerError> {
-                _trigger_poll_impl().await
-            }
+            #poll_methods
         }
 
-        async fn _trigger_poll_impl() -> Result<cloacina_workflow::TriggerResult, cloacina_workflow::TriggerError> {
-            #fn_block
-        }
+        #poll_impl
 
         // T-0552: TriggerEntry inventory submission emits in BOTH
         // packaged and embedded modes so the unified `cloacina::package!()`
@@ -556,8 +633,7 @@ fn generate_custom_trigger(attrs: TriggerAttributes, input_fn: ItemFn) -> TokenS
 
     quote! {
         // Preserve original function for direct calls/testing
-        #fn_vis async fn #fn_name() -> Result<cloacina_workflow::TriggerResult, cloacina_workflow::TriggerError>
-            #fn_block
+        #preserved_fn
 
         // T-0552: emission un-gated — fires in both packaged and embedded
         // modes. The unified shell macro consumes inventory in packaged
@@ -566,6 +642,30 @@ fn generate_custom_trigger(attrs: TriggerAttributes, input_fn: ItemFn) -> TokenS
         const _: () = {
             #embedded_code
         };
+    }
+}
+
+/// The cursor parameter of a poll trigger function, if it has one
+/// (CLOACINA-T-1308): at most one typed parameter, e.g.
+/// `cursor: Option<serde_json::Value>`.
+fn cursor_parameter(input_fn: &ItemFn) -> SynResult<Option<(Box<syn::Pat>, Box<syn::Type>)>> {
+    let mut params = input_fn.sig.inputs.iter();
+    let first = match params.next() {
+        None => return Ok(None),
+        Some(p) => p,
+    };
+    if let Some(extra) = params.next() {
+        return Err(syn::Error::new_spanned(
+            extra,
+            "#[trigger] function takes at most one parameter: the cursor, e.g. `cursor: Option<serde_json::Value>`",
+        ));
+    }
+    match first {
+        syn::FnArg::Typed(t) => Ok(Some((t.pat.clone(), t.ty.clone()))),
+        syn::FnArg::Receiver(r) => Err(syn::Error::new_spanned(
+            r,
+            "#[trigger] function cannot take `self`; its one parameter is the cursor, e.g. `cursor: Option<serde_json::Value>`",
+        )),
     }
 }
 
@@ -895,10 +995,118 @@ mod tests {
         assert!(err.to_string().contains("needs 'poll_interval'"), "{err}");
     }
 
+    /// CLOACINA-T-1306: a member trigger's poll limit is 60 s, or its
+    /// `poll_timeout`; it goes to the embedded binding and the packaged trigger.
+    #[test]
+    fn a_member_trigger_poll_limit_is_60_seconds_or_its_poll_timeout() {
+        let item =
+            || -> syn::ItemStruct { syn::parse2(quote! { pub struct OrdersReady; }).unwrap() };
+        let attrs: TriggerAttributes = syn::parse2(member_attrs()).unwrap();
+        let out = generate_member_trigger(attrs, item()).to_string();
+        assert!(out.contains("poll_timeout_ms : 60000u64"), "{out}");
+        assert!(
+            out.contains("poll_timeout : :: std :: time :: Duration :: from_millis (60000u64)"),
+            "{out}"
+        );
+
+        let mut tokens = member_attrs();
+        tokens.extend(quote! { poll_timeout = "90s", });
+        let attrs: TriggerAttributes = syn::parse2(tokens).unwrap();
+        let out = generate_member_trigger(attrs, item()).to_string();
+        assert!(out.contains("poll_timeout_ms : 90000u64"), "{out}");
+    }
+
+    #[test]
+    fn poll_timeout_without_a_member_or_of_zero_is_refused() {
+        let err = syn::parse2::<TriggerAttributes>(quote! {
+            on = "w", poll_interval = "5s", poll_timeout = "90s",
+        })
+        .err()
+        .expect("poll_timeout alone is refused");
+        assert!(err.to_string().contains("only valid with 'from'"), "{err}");
+
+        let err = syn::parse2::<TriggerAttributes>(quote! {
+            on = "w", poll_interval = "5s", from = "p@0.1.0", constructor = "c",
+            poll_timeout = "0s",
+        })
+        .err()
+        .expect("a zero poll_timeout is refused");
+        assert!(err.to_string().contains("longer than 0"), "{err}");
+    }
+
     #[test]
     fn a_member_trigger_on_a_function_is_refused() {
         let out = trigger_attr_tokens(member_attrs(), quote! { async fn f() {} });
         assert!(out.contains("compile_error"), "{out}");
         assert!(out.contains("unit struct"), "{out}");
+    }
+
+    /// CLOACINA-T-1308: a poll trigger function with no parameter keeps the
+    /// old form: it implements `poll` only, so the trait's default gives back
+    /// the cursor it got.
+    #[test]
+    fn a_poll_trigger_without_a_cursor_keeps_the_old_form() {
+        let out = trigger_attr_tokens(
+            quote! { on = "w", poll_interval = "5s" },
+            quote! { async fn f() -> Result<TriggerResult, TriggerError> { Ok(TriggerResult::Skip) } },
+        )
+        .replace(' ', "");
+        assert!(!out.contains("compile_error"), "{out}");
+        assert!(out.contains("asyncfnpoll(&self)"), "{out}");
+        assert!(!out.contains("poll_with_cursor"), "{out}");
+    }
+
+    /// CLOACINA-T-1308: a cursor parameter makes the trigger implement
+    /// `poll_with_cursor`; the body returns the result and the next cursor.
+    #[test]
+    fn a_poll_trigger_with_a_cursor_parameter_takes_and_returns_it() {
+        let out = trigger_attr_tokens(
+            quote! { on = "w", poll_interval = "5s" },
+            quote! {
+                async fn f(cursor: Option<serde_json::Value>) -> Result<(TriggerResult, Option<serde_json::Value>), TriggerError> {
+                    Ok((TriggerResult::Skip, cursor))
+                }
+            },
+        )
+        .replace(' ', "");
+        assert!(!out.contains("compile_error"), "{out}");
+        assert!(
+            out.contains("asyncfnpoll_with_cursor(&self,cursor:Option<"),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "async fn _trigger_poll_impl(cursor:Option<serde_json::Value>)"
+                    .replace(' ', "")
+                    .as_str()
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("Ok(_trigger_poll_impl(None).await?.0)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("pubasyncfnf(cursor:Option<serde_json::Value>)")
+                || out.contains("asyncfnf(cursor:Option<serde_json::Value>)"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_poll_trigger_with_two_parameters_or_self_is_refused() {
+        let out = trigger_attr_tokens(
+            quote! { on = "w", poll_interval = "5s" },
+            quote! { async fn f(a: Option<serde_json::Value>, b: u8) {} },
+        );
+        assert!(out.contains("compile_error"), "{out}");
+        assert!(out.contains("at most one parameter"), "{out}");
+
+        let out = trigger_attr_tokens(
+            quote! { on = "w", poll_interval = "5s" },
+            quote! { async fn f(&self) {} },
+        );
+        assert!(out.contains("compile_error"), "{out}");
+        assert!(out.contains("cannot take `self`"), "{out}");
     }
 }

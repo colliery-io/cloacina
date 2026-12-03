@@ -20,27 +20,21 @@
 //! ## Why blocking here is safe
 //!
 //! These methods are synchronous (fidius's boundary is sync by design) while
-//! the operations behind them are async, so each bridges with
-//! `Handle::block_on`. That is safe *specifically* because of where the call
-//! lands: the host invokes packaged tasks through
-//! `tokio::task::spawn_blocking` (`registry/loader/task_registrar/dynamic_task.rs`),
-//! so a callback runs on the BLOCKING pool, never on a runtime worker. Runtime
-//! workers keep draining, other tasks keep completing, and the slot this call
-//! is waiting for keeps being freed.
+//! the operations behind them are async, so each bridges with `block_on` on
+//! the executor's runtime (kept in the deferral entry). A packaged task runs
+//! on its library's own async runtime (CLOACINA-T-1310), and its
+//! `TaskHandle` makes each callback on a blocking thread of that runtime: no
+//! thread of this process's runtime waits, and no runtime worker of the
+//! package does either. The property to preserve: **never call these from a
+//! runtime worker.**
 //!
-//! An earlier reading of this had it backwards and predicted a self-deadlock;
-//! see the ticket for the retraction. The property to preserve is the one that
-//! makes it safe: **never call these from a runtime worker.**
-//!
-//! Residual cost, accepted and documented: a deferred task holds its
-//! blocking-pool thread for the whole wait. It has released its concurrency
-//! slot, so it is not blocking other work — it is just parked.
+//! Residual cost, accepted and documented: a reclaim that waits for a free
+//! slot holds one blocking thread of the package for the wait.
 
 use std::str::FromStr;
 
 use cloacina_workflow_plugin::CloacinaHost;
 use cloacina_workflow_plugin::fidius::PluginError;
-use tokio::runtime::Handle;
 
 use super::deferral_registry;
 use crate::database::universal_types::UniversalUuid;
@@ -76,7 +70,8 @@ impl EngineHost {
 impl CloacinaHost for EngineHost {
     fn release_slot(&self, task_execution_id: String) -> Result<(), PluginError> {
         let entry = Self::entry(&task_execution_id)?;
-        Handle::current().block_on(async move {
+        let runtime = entry.runtime.clone();
+        runtime.block_on(async move {
             // `release` is idempotent — releasing an already-released slot
             // returns false rather than erroring, so a task that defers twice
             // is not punished for it.
@@ -87,7 +82,8 @@ impl CloacinaHost for EngineHost {
 
     fn reclaim_slot(&self, task_execution_id: String) -> Result<(), PluginError> {
         let entry = Self::entry(&task_execution_id)?;
-        Handle::current().block_on(async move {
+        let runtime = entry.runtime.clone();
+        runtime.block_on(async move {
             entry.slot.lock().await.reclaim().await.map_err(|e| {
                 // The semaphore is closed only when the executor is shutting
                 // down. Surfacing it lets the deferred task fail cleanly
@@ -109,7 +105,8 @@ impl CloacinaHost for EngineHost {
         } else {
             Some(sub_status)
         };
-        Handle::current().block_on(async move {
+        let runtime = entry.runtime.clone();
+        runtime.block_on(async move {
             entry
                 .dal
                 .task_execution()

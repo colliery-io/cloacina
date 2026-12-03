@@ -31,7 +31,8 @@ Providers use Cargo's dependency model; there is no provider registry:
    member with `constructor!(from = "...", constructor = "...")` /
    `cloaca.constructor(...)`.
 3. **Build**: the compiler discovers the reference, resolves the provider from
-   the dependency graph, builds it to a `wasm32-wasip2` component, and **packs
+   the dependency graph, builds it to a `wasm32-wasip2` component (or
+   `wasm32-wasip3` for a provider with async members), and **packs
    it into the workflow package**, so the deployed artifact is hermetic.
 4. **Run**: the server (or an agent; fleet dispatch is transparent) unpacks the
    packed provider at load, resolves the member, binds the consumer's config,

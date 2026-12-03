@@ -389,6 +389,32 @@ pub trait WorkflowExecutor: Send + Sync {
         ))
     }
 
+    /// [`execute_async_with_priority`](Self::execute_async_with_priority)
+    /// for a run that a trigger fires (CLOACINA-T-1307): `cursor`, when
+    /// given, is saved on the trigger's schedule row in the transaction that
+    /// creates the run, so a fire that fails keeps the old cursor.
+    ///
+    /// The default implementation has no such transaction: it runs the
+    /// workflow when `cursor` is `None` and refuses the fire when it is
+    /// `Some`, so no cursor is dropped or saved apart from its run. An
+    /// executor that creates runs in the database overrides it.
+    async fn execute_async_saving_cursor(
+        &self,
+        workflow_name: &str,
+        context: Context<serde_json::Value>,
+        priority: crate::execution_planner::RunPriority,
+        cursor: Option<crate::trigger::CursorSave>,
+    ) -> Result<(WorkflowExecution, cloacina_api_types::PriorityGrant), WorkflowExecutionError>
+    {
+        if cursor.is_some() {
+            return Err(WorkflowExecutionError::ExecutionFailed {
+                message: "this executor cannot save a trigger cursor with the run".to_string(),
+            });
+        }
+        self.execute_async_with_priority(workflow_name, context, priority)
+            .await
+    }
+
     /// Gets the current status of a running execution.
     ///
     /// # Arguments

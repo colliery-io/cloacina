@@ -1,0 +1,53 @@
+# CLOACINA-T-1305: a WASM provider with async members, built for
+# `wasm32-wasip3` as a WASI 0.3 component.
+#
+# `[package.metadata.cloacina] wasm-target` tells the packaging step
+# (`cloacinactl constructor package` and the compiler's bundling) to build for
+# `wasm32-wasip3`. On that target the provider shell declares the task and
+# trigger methods `async fn`: they build as WASI 0.3 async exports, so a
+# member can wait on a timer or on I/O and the host awaits it.
+#
+# Standalone crate, outside the cloacina workspace (empty [workspace] table).
+[workspace]
+
+[package]
+name = "async-provider-fixture"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[package.metadata.cloacina]
+wasm-target = "wasm32-wasip3"
+
+# Used by macro output, which cargo-machete cannot see.
+[package.metadata.cargo-machete]
+ignored = ["serde", "serde_json", "fidius-guest", "fidius-macro", "wit-bindgen"]
+
+[lib]
+# cdylib → the wasm component; rlib → so `emit_manifest` (host) can link it.
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "emit_manifest"
+path = "src/bin/emit_manifest.rs"
+
+[dependencies]
+cloacina-macros = { path = "../../../crates/cloacina-macros" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+cloacina-constructor-contract = { path = "../../../crates/cloacina-constructor-contract" }
+
+# WASI 0.3 guest: the `wasi-p3` feature of fidius-guest and fidius-macro, and
+# wit-bindgen 0.62 (what fidius-macro's async exports use).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+fidius-guest = { version = "=0.6.0", features = ["wasi-p3"] }
+fidius-macro = { version = "=0.6.0", features = ["wasi-p3"] }
+wit-bindgen = "0.62"
+# WASI 0.3 clocks and filesystem. The same pin as fidius-guest.
+wasip3 = "=0.9.0"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

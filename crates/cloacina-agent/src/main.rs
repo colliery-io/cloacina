@@ -2458,7 +2458,13 @@ pub(crate) async fn run_poll_job(
                 Err(outcome) => return outcome,
             };
             started();
-            poll::run_poll(trigger, time_limit, packet.timeout_seconds).await
+            poll::run_poll(
+                trigger,
+                packet.cursor.clone(),
+                time_limit,
+                packet.timeout_seconds,
+            )
+            .await
         },
         span,
     )

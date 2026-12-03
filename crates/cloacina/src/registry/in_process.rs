@@ -503,6 +503,7 @@ mod tests {
             catchup_policy: None,
             max_active_runs: None,
             member: None,
+            poll_timeout: None,
         }];
         assert!(in_process_reasons(&doc, &[]).is_empty());
         doc.in_process = vec![InProcessReason {

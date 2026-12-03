@@ -30,6 +30,9 @@
 //!   [`run_poll`]. The agent holds the worker to the poll's time limit and to
 //!   the agent's default memory share, and kills its process group at either.
 //!
+//! CLOACINA-T-1309: the packet carries the trigger's last cursor; the agent
+//! gives it to the trigger and answers with the next cursor.
+//!
 //! CLOACINA-T-1156: a packet with `accumulator_name` is a poll of a Python
 //! polling accumulator. The worker imports the package into the same
 //! per-build runtime and calls the accumulator's poll function
@@ -44,7 +47,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use cloacina::cloacina_workflow::Trigger;
 use cloacina::fleet::{
     AgentOutcome, FailureClassification, PollWorkPacket, RefusalReason, WorkPacket,
-    accumulator_poll_outcome, poll_outcome,
+    accumulator_poll_outcome, poll_outcome_with_cursor,
 };
 
 /// Read the packet of an `agent_poll` push.
@@ -196,19 +199,21 @@ pub(crate) async fn run_accumulator_poll(
     }
 }
 
-/// Call the trigger and give the outcome. With `time_limit` (a poll in the
+/// Call the trigger with the packet's cursor and give the outcome, with the
+/// trigger's next cursor (CLOACINA-T-1309). With `time_limit` (a poll in the
 /// agent process) the poll is dropped at the limit; in a worker the agent
 /// holds the clock and kills the worker, with the same text.
 pub(crate) async fn run_poll(
     trigger: Arc<dyn Trigger>,
+    cursor: Option<serde_json::Value>,
     time_limit: Option<Duration>,
     timeout_seconds: u32,
 ) -> AgentOutcome {
     let Some(limit) = time_limit else {
-        return poll_outcome(trigger.poll().await);
+        return poll_outcome_with_cursor(trigger.poll_with_cursor(cursor).await);
     };
-    match tokio::time::timeout(limit, trigger.poll()).await {
-        Ok(result) => poll_outcome(result),
+    match tokio::time::timeout(limit, trigger.poll_with_cursor(cursor)).await {
+        Ok(result) => poll_outcome_with_cursor(result),
         Err(_) => AgentOutcome::Failure {
             message: format!("poll exceeded timeout of {timeout_seconds}s"),
             classification: FailureClassification::Timeout,
@@ -239,6 +244,7 @@ mod tests {
             language: Some("rust".into()),
             not_after_unix_ms: not_after,
             accumulator_name: None,
+            cursor: None,
         }
     }
 
@@ -327,9 +333,91 @@ mod tests {
         }
     }
 
+    /// A trigger of the release before cursors: `poll` only.
+    #[derive(Debug)]
+    struct Plain;
+
+    #[async_trait::async_trait]
+    impl Trigger for Plain {
+        fn name(&self) -> &str {
+            "plain"
+        }
+        fn poll_interval(&self) -> Duration {
+            Duration::from_secs(1)
+        }
+        fn allow_concurrent(&self) -> bool {
+            false
+        }
+        async fn poll(&self) -> Result<TriggerResult, TriggerError> {
+            Ok(TriggerResult::Skip)
+        }
+    }
+
+    /// Counts its polls in the cursor and fires on the third.
+    #[derive(Debug)]
+    struct Counter;
+
+    #[async_trait::async_trait]
+    impl Trigger for Counter {
+        fn name(&self) -> &str {
+            "counter"
+        }
+        fn poll_interval(&self) -> Duration {
+            Duration::from_secs(1)
+        }
+        fn allow_concurrent(&self) -> bool {
+            false
+        }
+        async fn poll(&self) -> Result<TriggerResult, TriggerError> {
+            unreachable!("the agent polls with the cursor")
+        }
+        async fn poll_with_cursor(
+            &self,
+            cursor: Option<serde_json::Value>,
+        ) -> Result<(TriggerResult, Option<serde_json::Value>), TriggerError> {
+            let n = cursor.and_then(|c| c.as_u64()).unwrap_or(0) + 1;
+            let result = if n == 3 {
+                TriggerResult::Fire(None)
+            } else {
+                TriggerResult::Skip
+            };
+            Ok((result, Some(serde_json::json!(n))))
+        }
+    }
+
+    /// CLOACINA-T-1309: the agent gives the packet's cursor to the trigger
+    /// and answers with the next one, in the agent process and with no time
+    /// limit (a worker) alike; the server reads it back.
+    #[tokio::test]
+    async fn the_agent_gives_the_packets_cursor_to_the_trigger_and_answers_the_next() {
+        let mut p = packet(None);
+        let mut fired = Vec::new();
+        for limit in [Some(Duration::from_secs(5)), None, None] {
+            let sent = p.cursor.clone();
+            let outcome = run_poll(Arc::new(Counter), p.cursor.clone(), limit, 5).await;
+            let (result, next) =
+                cloacina::fleet::poll_answer_from_outcome(outcome, sent).expect("an answer");
+            fired.push(result.should_fire());
+            p.cursor = next;
+        }
+        assert_eq!(p.cursor, Some(serde_json::json!(3)));
+        assert_eq!(fired, vec![false, false, true]);
+
+        // A trigger with no cursor of its own gives back the one it got.
+        let outcome = run_poll(
+            Arc::new(Plain),
+            Some(serde_json::json!("kept")),
+            Some(Duration::from_secs(10)),
+            10,
+        )
+        .await;
+        let (_, next) = cloacina::fleet::poll_answer_from_outcome(outcome, None).unwrap();
+        assert_eq!(next, Some(serde_json::json!("kept")));
+    }
+
     #[tokio::test]
     async fn a_poll_past_its_time_limit_is_a_timeout() {
-        let outcome = run_poll(Arc::new(Slow), Some(Duration::from_secs(1)), 1).await;
+        let outcome = run_poll(Arc::new(Slow), None, Some(Duration::from_secs(1)), 1).await;
         assert!(matches!(
             &outcome,
             AgentOutcome::Failure {

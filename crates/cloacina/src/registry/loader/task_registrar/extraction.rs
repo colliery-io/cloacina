@@ -50,8 +50,8 @@ impl TaskRegistrar {
             })?;
 
         // Load via fidius-host — validates magic, ABI version, wire format, etc.
-        let loaded = fidius_host::loader::load_library(&temp_path).map_err(
-            |e: fidius_host::LoadError| LoaderError::LibraryLoad {
+        let loaded = crate::registry::loader::load_native_library(&temp_path).map_err(
+            |e: crate::registry::loader::NativeLoadError| LoaderError::LibraryLoad {
                 path: temp_path.to_string_lossy().to_string(),
                 error: e.to_string(),
             },

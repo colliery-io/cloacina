@@ -55,8 +55,10 @@
 //! its package loaded, for the next job of the same [`WarmKey`]: the same
 //! kind, package version, tenant, language and memory limit. Each job is a
 //! line on stdin and gets its own `started` and `done`. The memory limit,
-//! the time limit and the cancel are per job; a kill ends the worker. The
-//! agent leaves the worker's `TMPDIR` empty between jobs (it checks it, and
+//! the time limit and the cancel are per job; a kill ends the worker. A
+//! task's worker drops the task's call at its time limit and stays warm when
+//! the task stopped (CLOACINA-T-1310); the agent kills it [`KILL_GRACE`]
+//! later if it did not report. The agent leaves the worker's `TMPDIR` empty between jobs (it checks it, and
 //! empties it when a job wrote there), and does not use a worker again whose
 //! job changed its environment or left a process running. At its job cap a
 //! worker is replaced by one that loaded the package in the background
@@ -84,6 +86,18 @@ pub(crate) const RESULT_FD_ENV: &str = "CLOACINA_AGENT_WORKER_RESULT_FD";
 /// starts. The worker ends no later than the task's time limit plus this
 /// after its start. The server waits 30 s past the time limit for the report.
 pub(crate) const LOAD_ALLOWANCE: Duration = Duration::from_secs(20);
+
+/// How long a worker waits, after a task's call was dropped at its time
+/// limit, for the task's code to stop (CLOACINA-T-1310). A task that awaits
+/// stops at once; one stuck in code that does not await does not, and its
+/// worker is not used again.
+pub(crate) const DROPPED_CALL_WAIT: Duration = Duration::from_secs(1);
+
+/// How long past a task's time limit the agent waits before it kills the
+/// worker (CLOACINA-T-1310): the worker drops the task's call at the limit
+/// and reports, and its report wins. Still within the limit plus
+/// [`LOAD_ALLOWANCE`] after the job's start (CLOACINA-A-0021).
+pub(crate) const KILL_GRACE: Duration = Duration::from_secs(3);
 
 /// The CPU seconds one job may use: its time limit and the load allowance,
 /// times the host's CPUs, plus 60 s. A worker that may take more jobs sets
@@ -924,11 +938,13 @@ mod spawn {
                     if worker.key.is_none() || stopped {
                         retire(worker).await;
                     } else if !reusable {
-                        debug!(
+                        // Info: a task stuck past its time limit in code
+                        // that does not await ends here (CLOACINA-T-1310).
+                        info!(
                             pid = worker.pid,
                             job = %info.name,
-                            "the job changed the environment or left a process running; \
-                             the worker is not used again"
+                            "the job changed the environment, left a process running, or \
+                             did not stop at its time limit; the worker is not used again"
                         );
                         pool.count_retired("dirty");
                         retire(worker).await;
@@ -1661,7 +1677,10 @@ mod spawn {
                 event = worker.events.recv(), if events_open => match event {
                     Some(WorkerEvent::Started) => {
                         started = true;
-                        deadline = (Instant::now() + time_limit).min(hard_deadline);
+                        // A task's worker holds the task to its limit itself
+                        // (CLOACINA-T-1310): its report gets a moment first.
+                        let grace = if noun == "task" { KILL_GRACE } else { Duration::ZERO };
+                        deadline = (Instant::now() + time_limit + grace).min(hard_deadline);
                     }
                     // The result stands, even when the agent was stopping
                     // the worker at the same time.
@@ -2056,15 +2075,28 @@ pub(crate) fn worker_main() -> ! {
         let output_end = job.output_end().map(str::to_string);
         // CLOACINA-T-1126: what a job could leave for the next one.
         let env_before = environment();
-        let outcome = runtime.block_on(async {
+        let (outcome, calls_stopped) = runtime.block_on(async {
             let started = || write_event(&WorkerEvent::Started);
             match job {
-                WorkerInput::Task(job) => crate::run_job(job, None, started).await,
-                WorkerInput::Graph(job) => crate::run_graph_job(job, None, started).await,
-                WorkerInput::Poll(job) => crate::run_poll_job(job, None, started).await,
+                // CLOACINA-T-1310: the worker holds a task to its time limit
+                // itself: the dropped call stops the task at its next await,
+                // and the worker can take the next job. The agent's kill
+                // stays for a task stuck in code that does not await.
+                WorkerInput::Task(job) => {
+                    let limit = Duration::from_secs(u64::from(job.packet.timeout_seconds.max(1)));
+                    let outcome = crate::run_job(job, Some(limit), started).await;
+                    let stopped =
+                        cloacina::task_logs::wait_for_dropped_calls(DROPPED_CALL_WAIT).await;
+                    (outcome, stopped)
+                }
+                WorkerInput::Graph(job) => (crate::run_graph_job(job, None, started).await, true),
+                WorkerInput::Poll(job) => (crate::run_poll_job(job, None, started).await, true),
             }
         });
-        let reusable = environment() == env_before && !has_live_children();
+        // A dropped call whose code still runs (stuck in code that does not
+        // await) ends the worker: the agent retires it and kills its process
+        // group (CLOACINA-A-0021).
+        let reusable = environment() == env_before && !has_live_children() && calls_stopped;
         // CLOACINA-T-1091: what the task wrote goes out first, then the end
         // line of its output, then the result.
         if let Some(end_line) = &output_end {
@@ -3922,6 +3954,7 @@ pub(crate) mod tests {
                 language: Some("rust".into()),
                 not_after_unix_ms: None,
                 accumulator_name: None,
+                cursor: None,
             },
             package: PreparedPackage {
                 digest: "none".into(),
@@ -4029,6 +4062,141 @@ pub(crate) mod tests {
             assert!(path.exists(), "built library at {}", path.display());
             path
         })
+    }
+
+    /// Build the fixture `examples/fixtures/async-tasks-rust` once per test
+    /// process and give the path of its library (CLOACINA-T-1310).
+    fn async_tasks_library() -> &'static std::path::Path {
+        static LIBRARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        LIBRARY.get_or_init(|| {
+            let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/fixtures/async-tasks-rust");
+            let target = std::env::var_os("CARGO_TARGET_DIR")
+                .map(|d| PathBuf::from(d).join("fixture-async-tasks-rust"))
+                .unwrap_or_else(|| dir.join("target"));
+            let status = std::process::Command::new(env!("CARGO"))
+                .arg("build")
+                .current_dir(&dir)
+                .env("CARGO_TARGET_DIR", &target)
+                .status()
+                .expect("start cargo build of the async-tasks-rust fixture");
+            assert!(status.success(), "the async-tasks-rust fixture builds");
+            let ext = if cfg!(target_os = "macos") {
+                "dylib"
+            } else {
+                "so"
+            };
+            let path = target
+                .join("debug")
+                .join(format!("libasync_tasks_rust.{ext}"));
+            assert!(path.exists(), "built library at {}", path.display());
+            path
+        })
+    }
+
+    /// A job that runs the task `local` of the async-tasks-rust fixture,
+    /// with `context`, under a time limit of `timeout_seconds`.
+    fn async_task_job(
+        settings: &WorkerSettings,
+        name: &str,
+        local: &str,
+        context: serde_json::Value,
+        timeout_seconds: u32,
+    ) -> WorkerJob {
+        let library = settings.work_root.join(
+            async_tasks_library()
+                .file_name()
+                .expect("the library has a file name"),
+        );
+        if !library.exists() {
+            std::fs::create_dir_all(&settings.work_root).unwrap();
+            std::fs::copy(async_tasks_library(), &library).unwrap();
+        }
+        let digest = format!("async-tasks-{}", std::process::id());
+        let mut job = job(name, TestAction::Report { secret: None });
+        job.test_action = None;
+        job.packet.task_name = format!("public::async-tasks-rust::async_tasks_workflow::{local}");
+        job.packet.context = context;
+        job.packet.timeout_seconds = timeout_seconds;
+        job.packet.artifact.digest = digest.clone();
+        job.package.digest = digest;
+        job.package.library = Some(library);
+        job
+    }
+
+    /// CLOACINA-T-1310: a packaged task past its time limit fails with the
+    /// time-limit error, and its worker, which dropped the call and saw the
+    /// task stop, takes the next job of the package.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_packaged_task_past_its_time_limit_fails_and_its_worker_stays_warm() {
+        let settings = warm_settings("warm-async-limit", warm_config());
+        let slow = async_task_job(
+            &settings,
+            "nap-slow",
+            "nap",
+            serde_json::json!({ "ms": 60_000 }),
+            1,
+        );
+        let (class, message) = failure(run_here_or_in_worker(slow, &settings).await);
+        assert_eq!(class, FailureClassification::Timeout);
+        assert_eq!(message, "task exceeded timeout of 1s");
+
+        let quick = async_task_job(
+            &settings,
+            "nap-quick",
+            "nap",
+            serde_json::json!({ "ms": 10 }),
+            60,
+        );
+        let out = success(run_here_or_in_worker(quick, &settings).await);
+        assert_eq!(out["napped"], serde_json::json!(10));
+        let counts = counts(&settings);
+        assert_eq!(
+            (counts.cold_starts, counts.warm_starts),
+            (1, 1),
+            "the second job ran in the warm worker: {counts:?}"
+        );
+    }
+
+    /// CLOACINA-T-1310: a packaged task stuck in code that does not await
+    /// cannot be stopped by the dropped call: it fails at its time limit, and
+    /// its worker is not used again (CLOACINA-A-0021).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_packaged_task_stuck_without_an_await_ends_its_worker() {
+        let settings = warm_settings("warm-async-stuck", warm_config());
+        let stuck = async_task_job(
+            &settings,
+            "block-long",
+            "block",
+            serde_json::json!({ "ms": 60_000 }),
+            1,
+        );
+        let started = std::time::Instant::now();
+        let (class, message) = failure(run_here_or_in_worker(stuck, &settings).await);
+        assert_eq!(class, FailureClassification::Timeout);
+        assert_eq!(message, "task exceeded timeout of 1s");
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "stopped, not run out: {:?}",
+            started.elapsed()
+        );
+
+        let quick = async_task_job(
+            &settings,
+            "nap-after",
+            "nap",
+            serde_json::json!({ "ms": 10 }),
+            60,
+        );
+        success(run_here_or_in_worker(quick, &settings).await);
+        let counts = counts(&settings);
+        assert_eq!(
+            (counts.cold_starts, counts.warm_starts),
+            (2, 0),
+            "the next job started a new worker: {counts:?}"
+        );
     }
 
     /// CLOACINA-T-1158: a Rust poll trigger's `tracing` line reaches the

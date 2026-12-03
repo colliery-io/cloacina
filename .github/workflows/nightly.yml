@@ -73,6 +73,7 @@ jobs:
   # release-blocking.
   #
   # The packaging path shells out to `cargo build --target wasm32-wasip2`
+  # (and wasm32-wasip3 for async-provider-fixture, CLOACINA-T-1305)
   # on the fixture crates under examples/constructor-contract (and builds
   # host cdylibs for the native provider fixtures under providers/), so the
   # wasm target must be installed. Targets are scoped ('*constructor*' +
@@ -88,10 +89,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Rust (with wasm32-wasip2)
-        uses: dtolnay/rust-toolchain@1.99.0
+      - name: Set up Rust (with wasm32-wasip2 and wasm32-wasip3)
+        uses: dtolnay/rust-toolchain@1.100.0
         with:
-          targets: wasm32-wasip2
+          targets: wasm32-wasip2, wasm32-wasip3
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -136,7 +137,7 @@ jobs:
           python-version: '3.12'
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -174,7 +175,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
         with:
           components: llvm-tools-preview
 
@@ -275,7 +276,7 @@ jobs:
           echo "PKG_CONFIG_PATH=$(brew --prefix libpq)/lib/pkgconfig" >> $GITHUB_ENV
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -308,7 +309,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -403,7 +404,7 @@ jobs:
 
       - name: Set up Rust
         if: steps.tag.outputs.run == 'true'
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         if: steps.tag.outputs.run == 'true'
@@ -528,7 +529,7 @@ jobs:
           packages: libpq-dev
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -651,7 +652,7 @@ jobs:
 
       - name: Set up Rust
         if: steps.plan.outputs.run == 'true'
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         if: steps.plan.outputs.run == 'true'
@@ -748,7 +749,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: wasm32-unknown-unknown
 

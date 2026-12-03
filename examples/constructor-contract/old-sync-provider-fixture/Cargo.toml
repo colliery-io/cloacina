@@ -1,0 +1,47 @@
+# CLOACINA-T-1306 — an OLD synchronous WASM provider: built with the released
+# cloacina 0.12.0 macros and contract (fidius 0.5.10, interface version 1,
+# sync `execute` and `poll`), as a provider built before CLOACINA-T-1304 is.
+# The `constructor_provider_old_sync_wasm` test loads it with this host and
+# runs it on fidius's fallback for sync methods.
+#
+# The counters show the instance rule (COLLIERY-I-0700, D10): a task run gets
+# a new WASM instance, a trigger keeps one.
+#
+# Standalone crate, EXCLUDED from the cloacina workspace (under examples/* plus
+# the empty [workspace] table).
+[workspace]
+
+[package]
+name = "old-sync-provider-fixture"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+# Used by macro output, which cargo-machete cannot see.
+[package.metadata.cargo-machete]
+ignored = ["serde", "serde_json"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "emit_manifest"
+path = "src/bin/emit_manifest.rs"
+
+[dependencies]
+# The released crates, from crates.io: not the ones of this checkout.
+cloacina-macros = "=0.12.0"
+cloacina-constructor-contract = "=0.12.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+fidius-guest = "=0.5.10"
+fidius-macro = "=0.5.10"
+wit-bindgen = "0.44"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

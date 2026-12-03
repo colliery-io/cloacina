@@ -44,8 +44,9 @@ thread_local! {
     /// The task-execution id for the invocation running on this thread.
     ///
     /// A thread-local rather than a parameter because the handle is
-    /// constructed by macro-generated code that has no other way to see it, and
-    /// each `execute_task` invocation is serviced on one thread.
+    /// constructed by macro-generated code that has no other way to see it.
+    /// The task can move between threads at each await, so the shell sets it
+    /// for each poll ([`with_task_execution_id`]).
     static CURRENT_TASK_EXECUTION_ID: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
@@ -70,6 +71,66 @@ impl Drop for TaskExecutionIdGuard {
 /// The current invocation's task-execution id, if the shell installed one.
 fn current_task_execution_id() -> Option<String> {
     CURRENT_TASK_EXECUTION_ID.with(|c| c.borrow().clone())
+}
+
+/// A future that runs with a task-execution id (CLOACINA-T-1310). See
+/// [`with_task_execution_id`].
+pub struct WithTaskExecutionId<F> {
+    id: Option<String>,
+    inner: std::pin::Pin<Box<F>>,
+}
+
+/// Run `inner` with `task_execution_id` as the current invocation's id.
+///
+/// The task runs on the library's async runtime and can move between its
+/// threads at each await, so the id is set on the thread for each poll, not
+/// once for the call.
+pub fn with_task_execution_id<F: std::future::Future>(
+    task_execution_id: impl Into<String>,
+    inner: F,
+) -> WithTaskExecutionId<F> {
+    WithTaskExecutionId {
+        id: Some(task_execution_id.into()),
+        inner: Box::pin(inner),
+    }
+}
+
+impl<F: std::future::Future> std::future::Future for WithTaskExecutionId<F> {
+    type Output = F::Output;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<F::Output> {
+        let id = self.id.clone();
+        let before = CURRENT_TASK_EXECUTION_ID.with(|c| c.replace(id));
+        let polled = self.inner.as_mut().poll(cx);
+        CURRENT_TASK_EXECUTION_ID.with(|c| *c.borrow_mut() = before);
+        polled
+    }
+}
+
+/// Call the host on a blocking thread of the library's runtime
+/// (CLOACINA-T-1310). A host call blocks until the host is done, and
+/// `reclaim_slot` waits for a free slot: on a runtime worker it would stop
+/// every other task of the library, also the one that frees the slot.
+async fn call_host<T, F>(call: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(CloacinaHostClient) -> Result<T, String> + Send + 'static,
+{
+    let run = move || {
+        let host = CloacinaHostClient::bound().map_err(|e| format!("host unavailable: {e}"))?;
+        call(host)
+    };
+    match cloacina_workflow::__private::tokio::runtime::Handle::try_current() {
+        Ok(runtime) => runtime
+            .spawn_blocking(run)
+            .await
+            .map_err(|e| format!("host call thread: {e}"))?,
+        // No runtime around (a direct call): call here.
+        Err(_) => run(),
+    }
 }
 
 /// Execution-control handle for a task inside a packaged workflow.
@@ -126,14 +187,21 @@ impl TaskHandle {
         F: Fn() -> Fut,
         Fut: std::future::Future<Output = bool>,
     {
-        let host = CloacinaHostClient::bound().map_err(|e| self.err("host unavailable", e))?;
+        let id = self.task_execution_id.clone();
 
         // Mark deferred BEFORE releasing, so an operator watching the row never
         // sees a task holding no slot while still reported Active.
-        host.set_sub_status(&self.task_execution_id, &"Deferred".to_string())
-            .map_err(|e| self.err("set sub_status Deferred", e))?;
-        host.release_slot(&self.task_execution_id)
-            .map_err(|e| self.err("release slot", e))?;
+        call_host({
+            let id = id.clone();
+            move |host| {
+                host.set_sub_status(&id, &"Deferred".to_string())
+                    .map_err(|e| format!("set sub_status Deferred failed: {e}"))?;
+                host.release_slot(&id)
+                    .map_err(|e| format!("release slot failed: {e}"))
+            }
+        })
+        .await
+        .map_err(|e| self.err(&e))?;
 
         // Poll here in the plugin — this is the part that cannot cross the
         // boundary, and the reason a callback channel was needed at all.
@@ -148,16 +216,21 @@ impl TaskHandle {
         // afterwards: if the status write fails the task is still correctly
         // running with a slot, so failing it here would be worse than a stale
         // sub_status.
-        host.reclaim_slot(&self.task_execution_id)
-            .map_err(|e| self.err("reclaim slot", e))?;
-        let _ = host.set_sub_status(&self.task_execution_id, &"Active".to_string());
+        call_host(move |host| {
+            host.reclaim_slot(&id)
+                .map_err(|e| format!("reclaim slot failed: {e}"))?;
+            let _ = host.set_sub_status(&id, &"Active".to_string());
+            Ok(())
+        })
+        .await
+        .map_err(|e| self.err(&e))?;
 
         Ok(())
     }
 
-    fn err(&self, what: &str, e: impl std::fmt::Display) -> TaskError {
+    fn err(&self, what: &str) -> TaskError {
         TaskError::ExecutionFailed {
-            message: format!("defer_until: {what} failed: {e}"),
+            message: format!("defer_until: {what}"),
             task_id: self.task_execution_id.clone(),
             timestamp: cloacina_workflow::__private::chrono::Utc::now(),
         }

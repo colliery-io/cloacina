@@ -25,6 +25,13 @@ subscribe to its name. There are two kinds of firing rule:
 - Each poll runs off the scheduler loop. If the last poll still runs at the
   next interval, that interval is skipped. Of several schedulers on one
   database, one takes each poll.
+- A poll can keep a **cursor**: a JSON value that the next poll gets back,
+  for example the last row ID that the trigger saw. The cursor is on the
+  schedule row, so it stays after a restart. A fire saves it with the run, in
+  one transaction; a skip saves it; a failed poll keeps the old value. See
+  [Keep a Trigger Cursor](../../../../how-to/workflows/keep-a-trigger-cursor/).
+- A poll has a time limit: `trigger_poll_timeout` (30 s) for a trigger
+  function, or `poll_timeout` (60 s by default) for a provider member.
 - **On a server** a poll trigger's code runs on an agent of the tenant, in a
   worker process with a memory limit and a kill at the poll time limit. A poll
   trigger needs a running agent and costs one dispatch per poll; a tenant with

@@ -452,8 +452,8 @@ impl PackageLoader {
         library_path: &Path,
     ) -> Result<PackageMetadata, LoaderError> {
         // Load via fidius-host — validates magic, ABI version, wire format, etc.
-        let loaded = fidius_host::loader::load_library(library_path).map_err(
-            |e: fidius_host::LoadError| LoaderError::LibraryLoad {
+        let loaded = crate::registry::loader::load_native_library(library_path).map_err(
+            |e: crate::registry::loader::NativeLoadError| LoaderError::LibraryLoad {
                 path: library_path.to_string_lossy().to_string(),
                 error: e.to_string(),
             },
@@ -628,8 +628,8 @@ impl PackageLoader {
                 error: e.to_string(),
             })?;
 
-        let loaded = fidius_host::loader::load_library(&temp_path).map_err(
-            |e: fidius_host::LoadError| LoaderError::LibraryLoad {
+        let loaded = crate::registry::loader::load_native_library(&temp_path).map_err(
+            |e: crate::registry::loader::NativeLoadError| LoaderError::LibraryLoad {
                 path: temp_path.to_string_lossy().to_string(),
                 error: e.to_string(),
             },
@@ -680,8 +680,8 @@ impl PackageLoader {
                 error: e.to_string(),
             })?;
 
-        let loaded = fidius_host::loader::load_library(&temp_path).map_err(
-            |e: fidius_host::LoadError| LoaderError::LibraryLoad {
+        let loaded = crate::registry::loader::load_native_library(&temp_path).map_err(
+            |e: crate::registry::loader::NativeLoadError| LoaderError::LibraryLoad {
                 path: temp_path.to_string_lossy().to_string(),
                 error: e.to_string(),
             },
@@ -727,8 +727,8 @@ impl PackageLoader {
                 error: e.to_string(),
             })?;
 
-        let loaded = fidius_host::loader::load_library(&temp_path).map_err(
-            |e: fidius_host::LoadError| LoaderError::LibraryLoad {
+        let loaded = crate::registry::loader::load_native_library(&temp_path).map_err(
+            |e: crate::registry::loader::NativeLoadError| LoaderError::LibraryLoad {
                 path: temp_path.to_string_lossy().to_string(),
                 error: e.to_string(),
             },
@@ -771,8 +771,8 @@ impl PackageLoader {
                 error: e.to_string(),
             })?;
 
-        let loaded = fidius_host::loader::load_library(&temp_path).map_err(
-            |e: fidius_host::LoadError| LoaderError::LibraryLoad {
+        let loaded = crate::registry::loader::load_native_library(&temp_path).map_err(
+            |e: crate::registry::loader::NativeLoadError| LoaderError::LibraryLoad {
                 path: temp_path.to_string_lossy().to_string(),
                 error: e.to_string(),
             },
@@ -818,8 +818,8 @@ impl PackageLoader {
                 error: e.to_string(),
             })?;
 
-        let loaded = fidius_host::loader::load_library(&temp_path).map_err(
-            |e: fidius_host::LoadError| LoaderError::LibraryLoad {
+        let loaded = crate::registry::loader::load_native_library(&temp_path).map_err(
+            |e: crate::registry::loader::NativeLoadError| LoaderError::LibraryLoad {
                 path: temp_path.to_string_lossy().to_string(),
                 error: e.to_string(),
             },
@@ -879,8 +879,8 @@ impl PackageLoader {
         };
         use crate::registry::package_description::{PackageDescription, RustLibraryMetadata};
 
-        let loaded = fidius_host::loader::load_library(library_path).map_err(
-            |e: fidius_host::LoadError| LoaderError::LibraryLoad {
+        let loaded = crate::registry::loader::load_native_library(library_path).map_err(
+            |e: crate::registry::loader::NativeLoadError| LoaderError::LibraryLoad {
                 path: library_path.to_string_lossy().to_string(),
                 error: e.to_string(),
             },
@@ -1009,8 +1009,8 @@ impl PackageLoader {
 
         // Load via fidius-host — if this succeeds the plugin is valid.
         // Keep the loaded library alive to prevent dlclose.
-        let loaded = fidius_host::loader::load_library(&temp_path).map_err(
-            |e: fidius_host::LoadError| LoaderError::LibraryLoad {
+        let loaded = crate::registry::loader::load_native_library(&temp_path).map_err(
+            |e: crate::registry::loader::NativeLoadError| LoaderError::LibraryLoad {
                 path: temp_path.to_string_lossy().to_string(),
                 error: e.to_string(),
             },

@@ -108,6 +108,22 @@ pub trait Trigger: Send + Sync + fmt::Debug {
     /// Errors are logged and polling continues on the next interval.
     async fn poll(&self) -> Result<TriggerResult, TriggerError>;
 
+    /// Polls the trigger with its cursor (COLLIERY-I-0700 D2, CLOACINA-T-1308).
+    ///
+    /// `cursor` is the cursor this trigger returned from its last poll, or
+    /// `None` when it has none. The answer gives the cursor for the next poll;
+    /// `None` means no cursor. The scheduler saves the cursor with a fire or a
+    /// skip, and keeps the old one when the poll fails.
+    ///
+    /// The default calls [`Trigger::poll`] and gives back the cursor it got,
+    /// so a trigger that does not use a cursor keeps the stored one.
+    async fn poll_with_cursor(
+        &self,
+        cursor: Option<serde_json::Value>,
+    ) -> Result<(TriggerResult, Option<serde_json::Value>), TriggerError> {
+        Ok((self.poll().await?, cursor))
+    }
+
     /// Returns this trigger's cron expression, if any. Cron-shaped triggers
     /// override this to return `Some(expr)`; their `poll_interval` is ignored
     /// and the reconciler routes them to the cron scheduler instead of the
@@ -160,5 +176,83 @@ pub trait Trigger: Send + Sync + fmt::Debug {
     /// agent's answer (CLOACINA-T-1077).
     fn poll_wait(&self) -> Option<Duration> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A trigger in the form from before the cursor: it implements `poll`
+    /// only (CLOACINA-T-1308).
+    #[derive(Debug)]
+    struct OldForm;
+
+    #[async_trait]
+    impl Trigger for OldForm {
+        fn name(&self) -> &str {
+            "old_form"
+        }
+        fn poll_interval(&self) -> Duration {
+            Duration::from_secs(1)
+        }
+        fn allow_concurrent(&self) -> bool {
+            false
+        }
+        async fn poll(&self) -> Result<TriggerResult, TriggerError> {
+            Ok(TriggerResult::Fire(None))
+        }
+    }
+
+    /// A trigger that counts its polls in the cursor.
+    #[derive(Debug)]
+    struct Counter;
+
+    #[async_trait]
+    impl Trigger for Counter {
+        fn name(&self) -> &str {
+            "counter"
+        }
+        fn poll_interval(&self) -> Duration {
+            Duration::from_secs(1)
+        }
+        fn allow_concurrent(&self) -> bool {
+            false
+        }
+        async fn poll(&self) -> Result<TriggerResult, TriggerError> {
+            Ok(self.poll_with_cursor(None).await?.0)
+        }
+        async fn poll_with_cursor(
+            &self,
+            cursor: Option<serde_json::Value>,
+        ) -> Result<(TriggerResult, Option<serde_json::Value>), TriggerError> {
+            let n = cursor.and_then(|c| c["polls"].as_u64()).unwrap_or(0) + 1;
+            Ok((TriggerResult::Skip, Some(json!({ "polls": n }))))
+        }
+    }
+
+    #[tokio::test]
+    async fn an_old_form_trigger_polls_and_keeps_the_cursor_it_got() {
+        let t = OldForm;
+        assert!(t.poll().await.unwrap().should_fire());
+        let (result, cursor) = t.poll_with_cursor(Some(json!({"a": 1}))).await.unwrap();
+        assert!(result.should_fire());
+        assert_eq!(cursor, Some(json!({"a": 1})));
+        let (_, cursor) = t.poll_with_cursor(None).await.unwrap();
+        assert_eq!(cursor, None);
+    }
+
+    #[tokio::test]
+    async fn a_trigger_gets_its_last_cursor_and_returns_a_new_one() {
+        let t = Counter;
+        let mut cursor = None;
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let (_, next) = t.poll_with_cursor(cursor).await.unwrap();
+            seen.push(next.as_ref().unwrap()["polls"].as_u64().unwrap());
+            cursor = next;
+        }
+        assert_eq!(seen, vec![1, 2, 3]);
     }
 }

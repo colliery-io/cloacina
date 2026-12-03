@@ -619,6 +619,9 @@ pub struct UnifiedSchedule {
     /// agent, no answer in time, a refusal, the trigger's error); None after
     /// a poll that answered fire or skip, and on every other row.
     pub last_poll_error: Option<String>,
+    /// CLOACINA-T-1307: the cursor of a trigger, as JSON text; None when the
+    /// trigger has none, and on every other row.
+    pub trigger_cursor: Option<String>,
 }
 
 #[derive(Debug, Insertable)]
@@ -1257,6 +1260,7 @@ impl From<UnifiedSchedule> for Schedule {
             max_active_runs: u.max_active_runs,
             backfill: u.backfill,
             last_poll_error: u.last_poll_error,
+            trigger_cursor: u.trigger_cursor,
         }
     }
 }

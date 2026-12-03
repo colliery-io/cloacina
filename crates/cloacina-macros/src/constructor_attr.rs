@@ -20,9 +20,9 @@
 //! fidius constructor contract the loader (`crates/cloacina/src/registry/loader/
 //! constructor_loader.rs`) already consumes:
 //!
-//! 1. the SYNC `#[plugin_interface] <Kind>Constructor` trait + a
-//!    `#[plugin_impl(config = <generated Config>)]` impl whose single sync
-//!    method deserializes the per-primitive `*Invocation`, pulls the declared
+//! 1. the `#[plugin_interface] <Kind>Constructor` trait + a
+//!    `#[plugin_impl(config = <generated Config>)]` impl (both now made by
+//!    `constructor_provider!`) whose single method deserializes the per-primitive `*Invocation`, pulls the declared
 //!    `#[param]` fields out of the task context (required/optional honored),
 //!    runs the author body with `#[config]` fields bound, and serializes the
 //!    `*Outcome`;
@@ -48,6 +48,19 @@
 //!     }
 //! }
 //! ```
+//!
+//! ## `fn` or `async fn` (CLOACINA-T-1304)
+//!
+//! A `task` `execute` body and a `trigger` `poll` body may be written as `fn`
+//! or as `async fn`. The macro does not see the body (it is in another `impl`
+//! block): it makes a future from the value the call gives
+//! (`__private::Body`). The member's `TaskObject::execute` /
+//! `TriggerObject::poll` is async in both cases.
+//!
+//! A `trigger` body also has a cursor (COLLIERY-I-0700 D2): `self.cursor()`
+//! gives the value the last poll returned, and `self.set_cursor(v)` sets the
+//! value for the next poll. A poll that does not call `set_cursor` keeps the
+//! cursor it got. A failed poll returns no cursor.
 //!
 //! The fidius guest glue is emitted under `#[cfg(target_arch = "wasm32")]` so the
 //! same crate compiles on the host (where only the struct + `set`/`get` + the
@@ -143,7 +156,8 @@ struct ConstructorArgs {
     /// fidius guest crate string passed to the fidius macros (default `fidius_guest`).
     fidius_crate: String,
     interface: Option<String>,
-    interface_version: u32,
+    /// `None`: the kind's version from the contract crate.
+    interface_version: Option<u32>,
     description: Option<String>,
     author: Option<String>,
     /// CLOACI-T-0904: `mode = stream` on `kind = accumulator` makes the member a
@@ -161,7 +175,7 @@ impl Parse for ConstructorArgs {
         let mut contract: Option<Path> = None;
         let mut fidius_crate: Option<String> = None;
         let mut interface: Option<String> = None;
-        let mut interface_version: u32 = 1;
+        let mut interface_version: Option<u32> = None;
         let mut description: Option<String> = None;
         let mut author: Option<String> = None;
         let mut stream = false;
@@ -197,7 +211,7 @@ impl Parse for ConstructorArgs {
                 "fidius_crate" => fidius_crate = Some(input.parse::<LitStr>()?.value()),
                 "interface" => interface = Some(input.parse::<LitStr>()?.value()),
                 "interface_version" => {
-                    interface_version = input.parse::<syn::LitInt>()?.base10_parse()?
+                    interface_version = Some(input.parse::<syn::LitInt>()?.base10_parse()?)
                 }
                 "description" => description = Some(input.parse::<LitStr>()?.value()),
                 "author" => author = Some(input.parse::<LitStr>()?.value()),
@@ -244,6 +258,43 @@ impl Parse for ConstructorArgs {
             author,
             stream,
         })
+    }
+}
+
+impl ConstructorArgs {
+    /// The manifest's `interface_version`: the value the author gave, else the
+    /// kind's version constant of the contract crate (task and trigger are 2
+    /// since CLOACINA-T-1304; the other kinds are 1).
+    fn interface_version_tokens(&self) -> TokenStream2 {
+        if let Some(v) = self.interface_version {
+            return quote! { #v };
+        }
+        let contract = &self.contract;
+        let constant = format_ident!(
+            "{}",
+            match self.kind {
+                Kind::Task => "TASK_CONSTRUCTOR_INTERFACE_VERSION",
+                Kind::Trigger => "TRIGGER_CONSTRUCTOR_INTERFACE_VERSION",
+                Kind::Accumulator if self.stream =>
+                    "STREAM_ACCUMULATOR_CONSTRUCTOR_INTERFACE_VERSION",
+                Kind::Accumulator => "ACCUMULATOR_CONSTRUCTOR_INTERFACE_VERSION",
+                Kind::Reactor => "REACTOR_CONSTRUCTOR_INTERFACE_VERSION",
+            }
+        );
+        quote! { #contract::#constant }
+    }
+}
+
+/// The call of a member body, as a future: the body may be written as `fn` or
+/// as `async fn` (CLOACINA-T-1304). `call` is the body call, for example
+/// `__op.execute()`. The result is an expression to `.await`.
+fn body_future(contract: &Path, call: TokenStream2) -> TokenStream2 {
+    quote! {
+        {
+            #[allow(unused_imports)]
+            use #contract::__private::{AsyncBody as _, SyncBody as _};
+            #contract::__private::Body(::std::option::Option::Some(#call)).into_member_future()
+        }
     }
 }
 
@@ -380,7 +431,7 @@ fn expand_task(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStrea
         .interface
         .clone()
         .unwrap_or_else(|| args.kind.interface().to_string());
-    let interface_version = args.interface_version;
+    let interface_version = args.interface_version_tokens();
     let primitive_variant = args.kind.primitive_kind_variant();
 
     let description_tokens = opt_string(&args.description);
@@ -389,7 +440,7 @@ fn expand_task(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStrea
     // ----- The author struct, re-emitted clean + an output buffer. -----
     let outputs_field = quote! {
         __constructor_outputs:
-            ::std::cell::RefCell<::serde_json::Map<::std::string::String, ::serde_json::Value>>
+            ::std::sync::Mutex<::serde_json::Map<::std::string::String, ::serde_json::Value>>
     };
     let clean_struct = quote! {
         #struct_vis struct #struct_ident {
@@ -409,14 +460,19 @@ fn expand_task(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStrea
                 value: impl ::std::convert::Into<::serde_json::Value>,
             ) {
                 self.__constructor_outputs
-                    .borrow_mut()
+                    .lock()
+                    .unwrap_or_else(::std::sync::PoisonError::into_inner)
                     .insert(key.into(), value.into());
             }
 
             /// Read back a value previously written via `set`.
             #[allow(dead_code)]
             fn get(&self, key: &str) -> ::std::option::Option<::serde_json::Value> {
-                self.__constructor_outputs.borrow().get(key).cloned()
+                self.__constructor_outputs
+                    .lock()
+                    .unwrap_or_else(::std::sync::PoisonError::into_inner)
+                    .get(key)
+                    .cloned()
             }
         }
     };
@@ -552,21 +608,24 @@ fn expand_task(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStrea
     // `#[plugin_impl]` glue that DRIVES this lives in the `constructor_provider!`
     // shell, so members carry no per-struct fidius interface and N can share one
     // component). The shell holds the selected member as `Box<dyn TaskObject>`.
+    let task_body = body_future(contract, quote! { __op.execute() });
     let member_impl = quote! {
         pub struct #configured_ident {
             cfg: #config_ident,
         }
 
         impl #contract::TaskObject for #configured_ident {
-            fn execute(&self, invocation_json: String) -> String {
-                let __outcome = self.__constructor_run(&invocation_json);
-                ::serde_json::to_string(&__outcome)
-                    .unwrap_or_else(|e| format!(r#"{{"success":false,"error":"encode: {}"}}"#, e))
+            fn execute(&self, invocation_json: String) -> #contract::MemberFuture<'_> {
+                ::std::boxed::Box::pin(async move {
+                    let __outcome = self.__constructor_run(&invocation_json).await;
+                    ::serde_json::to_string(&__outcome)
+                        .unwrap_or_else(|e| format!(r#"{{"success":false,"error":"encode: {}"}}"#, e))
+                })
             }
         }
 
         impl #configured_ident {
-            fn __constructor_run(&self, invocation_json: &str) -> #contract::TaskOutcome {
+            async fn __constructor_run(&self, invocation_json: &str) -> #contract::TaskOutcome {
                 let __inv: #contract::TaskInvocation = match ::serde_json::from_str(invocation_json) {
                     ::std::result::Result::Ok(v) => v,
                     ::std::result::Result::Err(e) =>
@@ -585,13 +644,16 @@ fn expand_task(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStrea
                 let __op = #struct_ident {
                     #(#config_binds,)*
                     #(#param_binds,)*
-                    __constructor_outputs: ::std::cell::RefCell::new(::serde_json::Map::new()),
+                    __constructor_outputs: ::std::sync::Mutex::new(::serde_json::Map::new()),
                 };
 
-                // Run the ONLY thing the author wrote.
-                match __op.execute() {
+                // Run the ONLY thing the author wrote (`fn` or `async fn`).
+                match #task_body.await {
                     ::std::result::Result::Ok(()) => {
-                        for (__k, __v) in __op.__constructor_outputs.into_inner() {
+                        for (__k, __v) in __op
+                            .__constructor_outputs
+                            .into_inner()
+                            .unwrap_or_else(::std::sync::PoisonError::into_inner) {
                             __ctx.insert(__k, __v);
                         }
                         match ::serde_json::to_string(&::serde_json::Value::Object(__ctx)) {
@@ -725,7 +787,7 @@ fn expand_trigger(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenSt
         .interface
         .clone()
         .unwrap_or_else(|| args.kind.interface().to_string());
-    let interface_version = args.interface_version;
+    let interface_version = args.interface_version_tokens();
     let primitive_variant = args.kind.primitive_kind_variant();
     let description_tokens = opt_string(&args.description);
     let author_tokens = opt_string(&args.author);
@@ -733,12 +795,16 @@ fn expand_trigger(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenSt
     // ----- The author struct, re-emitted clean + a fire-context output buffer. -----
     let outputs_field = quote! {
         __constructor_outputs:
-            ::std::cell::RefCell<::serde_json::Map<::std::string::String, ::serde_json::Value>>
+            ::std::sync::Mutex<::serde_json::Map<::std::string::String, ::serde_json::Value>>
     };
+    // The cursor (COLLIERY-I-0700 D2): the value from the last poll, which the
+    // body reads with `cursor()` and replaces with `set_cursor(..)`.
     let clean_struct = quote! {
         #struct_vis struct #struct_ident {
             #(#clean_field_defs,)*
             #outputs_field,
+            __constructor_cursor:
+                ::std::sync::Mutex<::std::option::Option<::serde_json::Value>>,
         }
     };
 
@@ -753,14 +819,42 @@ fn expand_trigger(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenSt
                 value: impl ::std::convert::Into<::serde_json::Value>,
             ) {
                 self.__constructor_outputs
-                    .borrow_mut()
+                    .lock()
+                    .unwrap_or_else(::std::sync::PoisonError::into_inner)
                     .insert(key.into(), value.into());
             }
 
             /// Read back a value previously written via `set`.
             #[allow(dead_code)]
             fn get(&self, key: &str) -> ::std::option::Option<::serde_json::Value> {
-                self.__constructor_outputs.borrow().get(key).cloned()
+                self.__constructor_outputs
+                    .lock()
+                    .unwrap_or_else(::std::sync::PoisonError::into_inner)
+                    .get(key)
+                    .cloned()
+            }
+
+            /// The cursor: the value of the last `set_cursor` of this poll,
+            /// else the value the last poll returned. `None` when there is
+            /// none.
+            #[allow(dead_code)]
+            fn cursor(&self) -> ::std::option::Option<::serde_json::Value> {
+                self.__constructor_cursor
+                    .lock()
+                    .unwrap_or_else(::std::sync::PoisonError::into_inner)
+                    .clone()
+            }
+
+            /// Set the cursor that the next poll gets. JSON `null` clears it.
+            /// A poll that does not call this keeps the cursor it got.
+            #[allow(dead_code)]
+            fn set_cursor(&self, value: impl ::std::convert::Into<::serde_json::Value>) {
+                let value = value.into();
+                *self
+                    .__constructor_cursor
+                    .lock()
+                    .unwrap_or_else(::std::sync::PoisonError::into_inner) =
+                    if value.is_null() { ::std::option::Option::None } else { ::std::option::Option::Some(value) };
             }
         }
     };
@@ -837,39 +931,49 @@ fn expand_trigger(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenSt
         }
     };
 
+    let trigger_body = body_future(contract, quote! { __op.poll() });
     let member_impl = quote! {
         pub struct #configured_ident {
             cfg: #config_ident,
         }
 
         impl #contract::TriggerObject for #configured_ident {
-            fn poll(&self, invocation_json: String) -> String {
-                let __outcome = self.__constructor_run(&invocation_json);
-                ::serde_json::to_string(&__outcome)
-                    .unwrap_or_else(|e| format!(r#"{{"fire":false,"error":"encode: {}"}}"#, e))
+            fn poll(&self, invocation_json: String) -> #contract::MemberFuture<'_> {
+                ::std::boxed::Box::pin(async move {
+                    let __outcome = self.__constructor_run(&invocation_json).await;
+                    ::serde_json::to_string(&__outcome)
+                        .unwrap_or_else(|e| format!(r#"{{"fire":false,"error":"encode: {}"}}"#, e))
+                })
             }
         }
 
         impl #configured_ident {
-            fn __constructor_run(&self, invocation_json: &str) -> #contract::PollOutcome {
-                // Decode the (currently-empty) invocation envelope — proves the
-                // wire shape even though the fire decision ignores it.
-                if let ::std::result::Result::Err(e) =
-                    ::serde_json::from_str::<#contract::TriggerInvocation>(invocation_json)
-                {
-                    return #contract::PollOutcome::err(format!("decode invocation: {}", e));
-                }
-
-                // Build the author constructor: #[config] bound, fire-context empty.
-                let __op = #struct_ident {
-                    #(#config_binds,)*
-                    __constructor_outputs: ::std::cell::RefCell::new(::serde_json::Map::new()),
+            async fn __constructor_run(&self, invocation_json: &str) -> #contract::PollOutcome {
+                // Decode the invocation envelope: it carries the last cursor.
+                let __inv = match ::serde_json::from_str::<#contract::TriggerInvocation>(invocation_json) {
+                    ::std::result::Result::Ok(v) => v,
+                    ::std::result::Result::Err(e) =>
+                        return #contract::PollOutcome::err(format!("decode invocation: {}", e)),
                 };
 
-                // Run the ONLY thing the author wrote: the fire decision.
-                match __op.poll() {
+                // Build the author constructor: #[config] bound, fire-context empty,
+                // the cursor of the last poll.
+                let __op = #struct_ident {
+                    #(#config_binds,)*
+                    __constructor_outputs: ::std::sync::Mutex::new(::serde_json::Map::new()),
+                    __constructor_cursor: ::std::sync::Mutex::new(__inv.cursor),
+                };
+
+                // Run the ONLY thing the author wrote (`fn` or `async fn`): the
+                // fire decision.
+                let __decision = #trigger_body.await;
+                let __cursor = __op.cursor();
+                let __outcome = match __decision {
                     ::std::result::Result::Ok(true) => {
-                        let __ctx = ::serde_json::Value::Object(__op.__constructor_outputs.into_inner());
+                        let __ctx = ::serde_json::Value::Object(__op
+                            .__constructor_outputs
+                            .into_inner()
+                            .unwrap_or_else(::std::sync::PoisonError::into_inner));
                         match ::serde_json::to_string(&__ctx) {
                             ::std::result::Result::Ok(s) =>
                                 #contract::PollOutcome::fire(::std::option::Option::Some(s)),
@@ -878,7 +982,13 @@ fn expand_trigger(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenSt
                         }
                     }
                     ::std::result::Result::Ok(false) => #contract::PollOutcome::skip(),
-                    ::std::result::Result::Err(e) => #contract::PollOutcome::err(format!("{}", e)),
+                    ::std::result::Result::Err(e) =>
+                        return #contract::PollOutcome::err(format!("{}", e)),
+                };
+                // A failed poll returns no cursor; the host keeps the old one.
+                match (__outcome.error.is_none(), __cursor) {
+                    (true, ::std::option::Option::Some(c)) => __outcome.with_cursor(c),
+                    _ => __outcome,
                 }
             }
         }
@@ -985,7 +1095,7 @@ fn expand_event_kind(args: ConstructorArgs, item: DeriveInput) -> SynResult<Toke
         .interface
         .clone()
         .unwrap_or_else(|| args.kind.interface().to_string());
-    let interface_version = args.interface_version;
+    let interface_version = args.interface_version_tokens();
     let primitive_variant = args.kind.primitive_kind_variant();
     let description_tokens = opt_string(&args.description);
     let author_tokens = opt_string(&args.author);
@@ -1244,7 +1354,7 @@ fn expand_stream_accumulator(args: ConstructorArgs, item: DeriveInput) -> SynRes
         .interface
         .clone()
         .unwrap_or_else(|| "stream-accumulator-constructor".to_string());
-    let interface_version = args.interface_version;
+    let interface_version = args.interface_version_tokens();
     let description_tokens = opt_string(&args.description);
     let author_tokens = opt_string(&args.author);
 

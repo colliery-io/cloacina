@@ -522,6 +522,7 @@ mod unified_schema {
             max_active_runs -> Nullable<Integer>,
             backfill -> Nullable<Text>,
             last_poll_error -> Nullable<Text>,
+            trigger_cursor -> Nullable<Text>,
         }
     }
 

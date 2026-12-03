@@ -188,9 +188,9 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fidius-core"
-version = "0.5.10"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e69dc8caf6c8e6bcc319d7fdbea85629fdeed5bee1b999ba7d09741c62bb0c6"
+checksum = "b5ec024c58e382cfa438563406254f94c8a4fcd6b737480cecc29bd56ff2a89b"
 dependencies = [
  "bincode",
  "bzip2",
@@ -208,9 +208,9 @@ dependencies = [
 
 [[package]]
 name = "fidius-guest"
-version = "0.5.10"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "640b81fb0b19becab6d0a3089c3d357811bca6cc9298c6c18dd1cb30629866bf"
+checksum = "84ddaa763209b8f64d0c95258f95eaec422ebb02c19ab21c28584eac53c4623b"
 dependencies = [
  "bincode",
  "serde",
@@ -221,9 +221,9 @@ dependencies = [
 
 [[package]]
 name = "fidius-macro"
-version = "0.5.10"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77a6cc41f301a55a1107a1d36e85a7f53cb7ac15840eae80993b9e2ce2b2a38d"
+checksum = "874b7850f4ca69eaae7d9bc489ca02767d51bfb5d7eaf811580744c12dedb1a4"
 dependencies = [
  "fidius-core",
  "fidius-wit",
@@ -234,9 +234,9 @@ dependencies = [
 
 [[package]]
 name = "fidius-wit"
-version = "0.5.10"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4198fd6fd33ba35d7100315936068bdfff7888fd3fadf4e4935415f4799c9f1"
+checksum = "f6b4639d332c2ea2de83c326612483aa92cab807577c1c442e89484ffb90a3e3"
 dependencies = [
  "proc-macro2",
  "quote",

@@ -38,6 +38,7 @@ The rustdoc gives each variant and its fields:
 | `CronError::InvalidExpression` | The cron expression has a bad format. | Give 5 fields (minute, hour, day of month, month, day of week), or 6 with a seconds field first. The parser refuses a year field. |
 | `CronError::InvalidTimezone` | The timezone is not an IANA name. | Use names such as `"America/New_York"` or `"UTC"`. Windows timezone names are not valid. |
 | `TriggerError::TriggerNotFound` | The trigger name in `package.toml` matches no registered `#[trigger]` function. | Correct the name. |
+| `TriggerError::CursorTooLarge` | The poll returned a cursor of more than 64 KiB of JSON text. The poll fails and the old cursor stays. | Keep less data in the cursor, for example an ID in place of a list. |
 
 ## Context errors in task code
 

@@ -26,7 +26,7 @@ description = "Sandboxed file I/O constructor suite for cloacina — read_file/w
 license = "Apache-2.0"
 repository = "https://github.com/colliery-io/cloacina"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 
 # Used by macro output, which cargo-machete cannot see.
 [package.metadata.cargo-machete]
@@ -53,8 +53,8 @@ cloacina-constructor-contract = "0.10"
 # guest glue is `#[cfg(target_arch = "wasm32")]`). Target-gating it keeps the
 # host build (the `emit_manifest` bin) free of wasm-only deps.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-fidius-guest = "0.5.10"
-fidius-macro = "0.5.10"
+fidius-guest = "0.6.0"
+fidius-macro = "0.6.0"
 wit-bindgen = "0.44"
 
 [profile.release]

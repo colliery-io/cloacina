@@ -482,6 +482,7 @@ pub fn workflow(args: TokenStream, input: TokenStream) -> TokenStream {
 /// | `max_active_runs` | integer literal | not declared | The maximum number of active runs of the cron schedule, from 1 to 2147483647. At the limit, the scheduler starts no new run, and the schedule stays due. If not declared, a `run_all` schedule runs one fire time at a time, and a `skip` schedule has no limit. |
 /// | `allow_concurrent` | boolean | `false` | If `true`, two or more firings can run at the same time. |
 /// | `name` | string literal | the function name | The trigger name. Registration and schedule records use it. |
+/// | `poll_timeout` | string literal | `"60s"` | The time limit of one poll of a provider member (`from` and `constructor`). At the limit, the host stops the call and the poll fails. |
 ///
 /// # Compile-time rules
 ///
@@ -495,6 +496,21 @@ pub fn workflow(args: TokenStream, input: TokenStream) -> TokenStream {
 /// - `catchup` other than `"skip"` or `"run_all"` is a compile error.
 /// - `max_active_runs = 0` is a compile error.
 /// - `catchup` or `max_active_runs` with `poll_interval` is a compile error.
+/// - `poll_timeout` without `from` and `constructor`, or of 0, is a compile
+///   error.
+/// - A poll trigger function has no parameter or one parameter (the cursor).
+///   Two parameters, or `self`, is a compile error.
+///
+/// # Cursor
+///
+/// A poll trigger function can take one parameter, the cursor:
+/// `cursor: Option<serde_json::Value>`. It is the cursor that the last poll
+/// returned, or `None`. With the parameter, the function returns
+/// `Result<(TriggerResult, Option<serde_json::Value>), TriggerError>`: the
+/// result and the cursor for the next poll (`None`: no cursor). The
+/// scheduler saves the cursor with a fire or a skip. A function without the
+/// parameter returns `Result<TriggerResult, TriggerError>` and keeps its
+/// cursor.
 ///
 /// `#[trigger]` does not bind a workflow to a reactor. A packaged workflow
 /// declares its reactor subscriptions in `#[workflow(triggers = [reactor(..)])]`;

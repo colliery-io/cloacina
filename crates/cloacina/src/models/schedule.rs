@@ -246,9 +246,24 @@ pub struct Schedule {
     /// `None` after a poll that answered fire or skip, and on a cron row.
     #[serde(default)]
     pub last_poll_error: Option<String>,
+
+    /// The cursor of this trigger, as JSON text (CLOACINA-T-1307): the value
+    /// its last poll returned, given back to the next poll. `None` when the
+    /// trigger has none, and on a cron row. Read it with
+    /// [`Schedule::trigger_cursor_value`].
+    #[serde(default)]
+    pub trigger_cursor: Option<String>,
 }
 
 impl Schedule {
+    /// The cursor of this trigger (CLOACINA-T-1307), decoded from
+    /// [`Schedule::trigger_cursor`]. `None` when it has none.
+    pub fn trigger_cursor_value(
+        &self,
+    ) -> Result<Option<serde_json::Value>, crate::trigger::TriggerError> {
+        crate::trigger::cursor::decode_cursor(self.trigger_cursor.as_deref())
+    }
+
     /// Returns true if this is a backfill: a bounded second schedule for
     /// one workflow (CLOACINA-T-1020).
     pub fn is_backfill(&self) -> bool {
@@ -547,6 +562,7 @@ mod tests {
             max_active_runs: None,
             backfill: None,
             last_poll_error: None,
+            trigger_cursor: None,
         };
 
         assert!(schedule.is_trigger());

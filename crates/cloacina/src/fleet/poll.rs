@@ -28,6 +28,15 @@
 //! - `Failure`: the trigger returned an error;
 //! - `Refused`: the agent did not run the trigger.
 //!
+//! The trigger cursor (CLOACINA-T-1309, COLLIERY-I-0700 D7): the packet
+//! carries the trigger's last cursor in [`PollWorkPacket::cursor`], and the
+//! agent gives it to the trigger. A fire or a skip of an agent of this
+//! release also has the key `"cursor"`: the next cursor, `null` for none.
+//! Both are optional, so each side reads the other's older release: an older
+//! agent ignores the packet's cursor and answers with no key, and the server
+//! then keeps the stored cursor; an older server reads only `decision` and
+//! `context` and ignores the key.
+//!
 //! An agent that can run polls says so at registration with the capability
 //! [`POLL_JOB_CAPABILITY`]. The server sends polls only to such an agent, so
 //! an agent of a release before this one is never sent one.
@@ -95,6 +104,11 @@ pub struct PollWorkPacket {
     /// (CLOACINA-T-1156). `trigger_name` is then empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accumulator_name: Option<String>,
+    /// The trigger's last cursor (CLOACINA-T-1309): the agent gives it to
+    /// the trigger's poll. Absent: the trigger has none, or the server is of
+    /// a release before trigger cursors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<serde_json::Value>,
 }
 
 impl PollWorkPacket {
@@ -182,6 +196,24 @@ pub fn poll_outcome(result: Result<TriggerResult, TriggerError>) -> AgentOutcome
     }
 }
 
+/// The outcome an agent reports for one poll of a trigger with its cursor
+/// (CLOACINA-T-1309): as [`poll_outcome`], and a fire or a skip also carries
+/// the key `"cursor"` with the next cursor (`null`: no cursor).
+pub fn poll_outcome_with_cursor(
+    result: Result<(TriggerResult, Option<serde_json::Value>), TriggerError>,
+) -> AgentOutcome {
+    match result {
+        Ok((result, cursor)) => match poll_outcome(Ok(result)) {
+            AgentOutcome::Success { mut context } => {
+                context["cursor"] = cursor.unwrap_or(serde_json::Value::Null);
+                AgentOutcome::Success { context }
+            }
+            other => other,
+        },
+        Err(e) => poll_outcome(Err(e)),
+    }
+}
+
 /// Why a poll gave no answer the scheduler can use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PollFailure {
@@ -238,6 +270,26 @@ pub fn poll_result_from_outcome(outcome: AgentOutcome) -> Result<TriggerResult, 
     }
 }
 
+/// Read an agent's outcome for a poll as fire or skip and the trigger's next
+/// cursor (CLOACINA-T-1309). `sent` is the cursor the packet carried. An
+/// answer with no key `"cursor"` (an agent of a release before trigger
+/// cursors) gives `sent` back, so the stored cursor is kept; `null` is no
+/// cursor.
+pub fn poll_answer_from_outcome(
+    outcome: AgentOutcome,
+    sent: Option<serde_json::Value>,
+) -> Result<(TriggerResult, Option<serde_json::Value>), PollFailure> {
+    let cursor = match &outcome {
+        AgentOutcome::Success { context } => match context.get("cursor") {
+            None => sent,
+            Some(serde_json::Value::Null) => None,
+            Some(value) => Some(value.clone()),
+        },
+        _ => None,
+    };
+    poll_result_from_outcome(outcome).map(|result| (result, cursor))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,7 +312,141 @@ mod tests {
             language: Some("python".into()),
             not_after_unix_ms: not_after,
             accumulator_name: None,
+            cursor: None,
         }
+    }
+
+    // CLOACINA-T-1309: the cursor on the wire, both ways, each side with the
+    // other's older release.
+
+    /// A packet of a server of the release before trigger cursors, as JSON.
+    const OLD_SERVER_PACKET: &str = r#"{
+        "protocol_version": 1,
+        "poll_id": "p1",
+        "trigger_name": "watch_rows",
+        "workflow_name": "wf",
+        "package_name": "pkg",
+        "artifact": {
+            "digest": "abc",
+            "fetch_url": "/v1/agent/artifact/abc",
+            "build_target_triple": "aarch64-macos"
+        },
+        "timeout_seconds": 30,
+        "tenant_id": "acme",
+        "language": "rust",
+        "not_after_unix_ms": 1000
+    }"#;
+
+    /// The packet as an agent of the release before trigger cursors reads
+    /// it: the fields of that release, and serde's default for the rest.
+    #[derive(Deserialize)]
+    #[allow(dead_code)]
+    struct OldAgentPacket {
+        protocol_version: u32,
+        poll_id: String,
+        trigger_name: String,
+        #[serde(default)]
+        workflow_name: String,
+        package_name: String,
+        artifact: ArtifactRef,
+        timeout_seconds: u32,
+        tenant_id: Option<String>,
+        #[serde(default)]
+        language: Option<String>,
+        #[serde(default)]
+        not_after_unix_ms: Option<i64>,
+        #[serde(default)]
+        accumulator_name: Option<String>,
+    }
+
+    #[test]
+    fn a_packet_of_an_older_server_decodes_with_no_cursor() {
+        let packet: PollWorkPacket = serde_json::from_str(OLD_SERVER_PACKET).unwrap();
+        assert_eq!(packet.trigger_name, "watch_rows");
+        assert_eq!(packet.cursor, None);
+    }
+
+    #[test]
+    fn a_packet_with_a_cursor_decodes_on_an_older_agent() {
+        let mut p = packet(Some(1_000));
+        p.cursor = Some(serde_json::json!({"last_id": 7}));
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(json.contains(r#""cursor":{"last_id":7}"#), "{json}");
+        let old: OldAgentPacket = serde_json::from_str(&json).unwrap();
+        assert_eq!(old.poll_id, "p1");
+        assert_eq!(old.trigger_name, "watch_inbox");
+        let back: PollWorkPacket = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.cursor, Some(serde_json::json!({"last_id": 7})));
+        // No cursor: no field, so the packet is as before.
+        assert!(
+            !serde_json::to_string(&packet(None))
+                .unwrap()
+                .contains("cursor")
+        );
+    }
+
+    /// Agent answers as JSON, as they reach the server.
+    fn answer(json: &str) -> AgentOutcome {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn the_answer_of_an_older_agent_keeps_the_cursor_the_server_sent() {
+        let sent = Some(serde_json::json!({"last_id": 7}));
+        let old_skip = answer(r#"{"kind":"success","context":{"decision":"skip"}}"#);
+        let (result, cursor) = poll_answer_from_outcome(old_skip, sent.clone()).unwrap();
+        assert!(!result.should_fire());
+        assert_eq!(cursor, sent);
+        let old_fire =
+            answer(r#"{"kind":"success","context":{"decision":"fire","context":{"id":8}}}"#);
+        let (result, cursor) = poll_answer_from_outcome(old_fire, sent.clone()).unwrap();
+        assert!(result.should_fire());
+        assert_eq!(cursor, sent);
+    }
+
+    #[test]
+    fn the_answer_of_a_new_agent_carries_the_next_cursor_and_an_older_server_reads_it() {
+        let sent = Some(serde_json::json!({"last_id": 7}));
+        let mut ctx = Context::new();
+        ctx.insert("rows", serde_json::json!([8])).unwrap();
+        let fire = poll_outcome_with_cursor(Ok((
+            TriggerResult::Fire(Some(ctx)),
+            Some(serde_json::json!({"last_id": 8})),
+        )));
+        let wire = serde_json::to_string(&fire).unwrap();
+        assert!(wire.contains(r#""cursor":{"last_id":8}"#), "{wire}");
+
+        // A new server: the result and the next cursor.
+        let (result, cursor) = poll_answer_from_outcome(answer(&wire), sent.clone()).unwrap();
+        assert_eq!(
+            result.into_context().unwrap().get("rows"),
+            Some(&serde_json::json!([8]))
+        );
+        assert_eq!(cursor, Some(serde_json::json!({"last_id": 8})));
+        // An older server reads `decision` and `context` only.
+        let result = poll_result_from_outcome(answer(&wire)).unwrap();
+        assert_eq!(
+            result.into_context().unwrap().get("rows"),
+            Some(&serde_json::json!([8]))
+        );
+
+        // A trigger with no cursor: `null`, read as no cursor.
+        let skip = poll_outcome_with_cursor(Ok((TriggerResult::Skip, None)));
+        let wire = serde_json::to_string(&skip).unwrap();
+        assert!(wire.contains(r#""cursor":null"#), "{wire}");
+        let (result, cursor) = poll_answer_from_outcome(answer(&wire), sent.clone()).unwrap();
+        assert!(!result.should_fire());
+        assert_eq!(cursor, None);
+        assert!(poll_result_from_outcome(answer(&wire)).is_ok());
+
+        // An error carries no cursor, and is a failure.
+        let failed = poll_outcome_with_cursor(Err(TriggerError::PollError {
+            message: "down".into(),
+        }));
+        assert!(matches!(
+            poll_answer_from_outcome(failed, sent),
+            Err(PollFailure::TriggerFailed(_))
+        ));
     }
 
     /// A poll of a polling accumulator names it, and an older packet with no

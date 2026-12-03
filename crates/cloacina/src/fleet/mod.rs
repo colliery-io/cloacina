@@ -27,8 +27,8 @@ pub mod protocol;
 
 pub use poll::{
     ACCUMULATOR_POLL_CAPABILITY, POLL_JOB_CAPABILITY, POLL_PACKET_KIND, PollFailure,
-    PollWorkPacket, accumulator_poll_from_outcome, accumulator_poll_outcome, poll_outcome,
-    poll_result_from_outcome,
+    PollWorkPacket, accumulator_poll_from_outcome, accumulator_poll_outcome,
+    poll_answer_from_outcome, poll_outcome, poll_outcome_with_cursor, poll_result_from_outcome,
 };
 pub use protocol::*;
 

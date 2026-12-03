@@ -39,7 +39,7 @@ pub mod constructor_demo {
 `constructor!` requires `id`, `from` and `constructor`, and accepts `config`,
 `dependencies`, `grants` and `runtime`.
 
-The compiler finds each `constructor!`, each `#[reactor(... from = ...)]` and each `#[trigger(... from = ...)]` in the source. It finds each named provider in the **resolved Cargo graph** of the crate. It builds the provider to a `wasm32-wasip2` component and puts it in the workflow package. If a provider is **not** a dependency, or the graph does not have the pinned version, the build fails.
+The compiler finds each `constructor!`, each `#[reactor(... from = ...)]` and each `#[trigger(... from = ...)]` in the source. It finds each named provider in the **resolved Cargo graph** of the crate. It builds the provider to a `wasm32-wasip2` component (or `wasm32-wasip3`, when the provider sets `wasm-target`) and puts it in the workflow package. If a provider is **not** a dependency, or the graph does not have the pinned version, the build fails.
 
 ## Python: `[metadata.providers]` and `cloaca.constructor`
 

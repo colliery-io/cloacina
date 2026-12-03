@@ -18,7 +18,7 @@
 #   docker build -t cloacina-demo-server   --target server    -f docker/Dockerfile.demo .
 #   docker build -t cloacina-demo-workspace --target workspace -f docker/Dockerfile.demo .
 
-ARG RUST_VERSION=1.99.0
+ARG RUST_VERSION=1.100.0
 
 # ---------------------------------------------------------------------------
 # Shared builder — ONE workspace compile produces all three binaries.
@@ -123,8 +123,9 @@ RUN apt-get update \
 #
 # CLOACI-T-0836: constructor providers build to WASM components at package build
 # time (`pack_providers` → `cargo build --target wasm32-wasip2`), so the compiler
-# runtime needs the target.
-RUN rustup target add wasm32-wasip2
+# runtime needs the target. A provider with `wasm-target = "wasm32-wasip3"`
+# builds for wasm32-wasip3 (CLOACINA-T-1305).
+RUN rustup target add wasm32-wasip2 wasm32-wasip3
 COPY --from=builder /workspace /workspace
 COPY --from=builder /usr/local/bin/cloacina-compiler /usr/local/bin/cloacina-compiler
 COPY --from=builder /usr/local/bin/cloacinactl /usr/local/bin/cloacinactl

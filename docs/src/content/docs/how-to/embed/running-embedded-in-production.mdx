@@ -126,6 +126,10 @@ On an error, the scheduler waits longer before the next try, up to 30 seconds. A
 
 `workflow_timeout` is the longest time of one execution. Set it to `None` for no limit.
 
+`trigger_poll_timeout` (30 s) is the longest time of one poll of a trigger function. A poll of a provider member trigger has its own limit, 60 s by default. To change it, set `poll_timeout` on the trigger: `#[trigger(from = .., constructor = .., poll_timeout = "90s")]` or `@cloaca.trigger(from_=..., constructor=..., poll_timeout="90s")`. At the limit, the poll fails, and the trigger keeps its cursor.
+
+At the time limit of a task, the runner drops the call of a Rust task. An async task stops at its next `.await`. Code that does not await runs on.
+
 When a task passes its limit, the runner sets it to `Failed`. If its retry policy allows, the task goes back to `Ready` after a backoff delay. Each retry counts toward the limit of the execution. If `workflow_timeout` expires while a task waits for a retry, the execution fails. Make the limit of the execution large enough for the worst case:
 
 ```

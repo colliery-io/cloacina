@@ -11,6 +11,9 @@ cloacina core (ADR A-0010); config-schema changes are breaking changes.
   behavior or config-schema change (CLOACINA-T-0954).
 - fidius 0.5.10 (`fidius-guest`, `fidius-macro`), the version the cloacina host
   loads; no behavior or config-schema change (CLOACINA-T-1288).
+- fidius 0.6.0 (`fidius-guest`, `fidius-macro`) and `rust-version = "1.100"`;
+  the WASM component loads as before. No behavior or config-schema change
+  (CLOACINA-T-1303).
 
 ## [0.1.0] - UNRELEASED
 

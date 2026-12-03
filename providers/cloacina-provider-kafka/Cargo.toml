@@ -25,7 +25,7 @@ description = "Kafka event-source provider for cloacina — kafka_source native 
 license = "Apache-2.0"
 repository = "https://github.com/colliery-io/cloacina"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 
 # CLOACI-T-0907: tells the provider BUNDLER (compiler `pack_providers` /
 # `bundle_providers`) to build this provider as a NATIVE host cdylib —
@@ -64,8 +64,8 @@ serde_json = "1"
 cloacina-constructor-contract = "0.10"
 
 # fidius HOST SDK — the native suite shell is emitted with `crate = fidius_core`.
-fidius-core = "0.5.10"
-fidius-macro = "0.5.10"
+fidius-core = "0.6.0"
+fidius-macro = "0.6.0"
 
 # The whole point of this provider: the Kafka consumer lives HERE, not in core.
 # Plain (non-tokio) rdkafka — `source()` is a synchronous poll-loop iterator on

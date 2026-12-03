@@ -178,3 +178,68 @@ fn unknown_manifest_spec_fails_closed() {
         "error should surface the resolution failure, got: {err}"
     );
 }
+
+/// CLOACINA-T-1305: the compiler's bundling packs a `wasm32-wasip3` provider
+/// (async members, `wasm-target` key) and a `wasm32-wasip2` provider (no key)
+/// for one package. Each archive carries a component of its own target.
+#[test]
+fn packs_a_wasip3_and_a_wasip2_provider_together() {
+    use cloacina::packaging::provider_bundle::pack_providers_from_specs;
+
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let path_spec = |rel: &str| {
+        let dir = root.join(rel).canonicalize().unwrap();
+        format!("{{ path = {:?} }}", dir.display().to_string())
+    };
+    let specs = vec![
+        (
+            "cloacina-provider-fs".to_string(),
+            path_spec("providers/cloacina-provider-fs"),
+        ),
+        (
+            "async-provider-fixture".to_string(),
+            path_spec("examples/constructor-contract/async-provider-fixture"),
+        ),
+    ];
+
+    let packed = pack_providers_from_specs(&specs, false).expect("pack both providers");
+    assert_eq!(packed.len(), 2);
+
+    // The component of each archive: WASI 0.3 imports (`@0.3.0`) or not.
+    let imports_wasi_03 = |archive: &[u8]| {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let file = tmp.path().join("p.cloacina");
+        std::fs::write(&file, archive).unwrap();
+        let dir = cloacina_workflow_plugin::unpack_limit::unpack_package(&file, tmp.path())
+            .expect("unpack");
+        let wasm = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().and_then(|x| x.to_str()) == Some("wasm"))
+            .expect("a .wasm component in the archive");
+        std::fs::read(wasm)
+            .unwrap()
+            .windows(6)
+            .any(|w| w == b"@0.3.0")
+    };
+
+    let fs = packed
+        .iter()
+        .find(|p| p.from == "cloacina-provider-fs")
+        .unwrap();
+    assert!(!imports_wasi_03(&fs.archive), "fs is a WASI 0.2 component");
+
+    let async_p = packed
+        .iter()
+        .find(|p| p.from == "async-provider-fixture")
+        .unwrap();
+    assert_eq!(
+        async_p.constructors,
+        vec!["nap", "read_text", "shout", "slow_tick"]
+    );
+    assert!(
+        imports_wasi_03(&async_p.archive),
+        "the async provider is a WASI 0.3 component"
+    );
+}

@@ -1870,6 +1870,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap()
             .__call__(py, watch.unbind())
@@ -1966,6 +1967,7 @@ mod tests {
                 false,
                 Some("run_all".to_string()),
                 Some(2),
+                None,
                 None,
                 None,
                 None,

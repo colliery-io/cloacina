@@ -232,6 +232,12 @@ pub struct TaskExecutionRequest {
     /// refuses to exist rather than deferring against an anonymous task.
     #[serde(default)]
     pub task_execution_id: String,
+    /// CLOACINA-T-1310: the host's log context for this call. The package
+    /// sends it with each log line, so the host writes the line in the span
+    /// of the task, also from a thread of the package's own runtime. 0: the
+    /// span current on the calling thread.
+    #[serde(default)]
+    pub log_context: u64,
 }
 
 // Secret values must never appear in logs — a manual Debug keeps names only.
@@ -443,6 +449,9 @@ pub struct TriggerlessGraphInvokeResult {
 pub struct TriggerInvokeRequest {
     /// Inventory-registered trigger name to poll.
     pub trigger_name: String,
+    /// The trigger's last cursor as JSON text, or `None` when it has none
+    /// (CLOACINA-T-1308). Last field: the wire form is positional.
+    pub cursor_json: Option<String>,
 }
 
 /// Result of a cross-FFI trigger poll. Mirrors `cloacina_workflow::TriggerResult`
@@ -463,6 +472,9 @@ pub struct TriggerInvokeResult {
     /// converts it to `TriggerError::PollError` so the polling supervisor
     /// can log + back off.
     pub error: Option<String>,
+    /// The cursor for the next poll as JSON text, or `None` for no cursor
+    /// (CLOACINA-T-1308). Last field: the wire form is positional.
+    pub cursor_json: Option<String>,
 }
 
 /// Metadata for a single trigger declared by this package, returned by
@@ -516,6 +528,14 @@ pub struct TriggerPackageMetadata {
     /// stored package document written before the field.
     #[serde(default)]
     pub member: Option<ProviderMemberRef>,
+    /// The time limit of one poll, as `"<n>ms"` (the `#[trigger(poll_timeout
+    /// = "..")]` attribute of a trigger that a provider member runs,
+    /// CLOACINA-T-1306). `None`: the trigger sets none; a member trigger then
+    /// has 60 s. Last field: the FFI wire is positional bincode (interface
+    /// version 8, not released). `default` reads a stored package document
+    /// written before the field.
+    #[serde(default)]
+    pub poll_timeout: Option<String>,
 }
 
 /// A consumer's reference to one member of a provider (CLOACINA-T-1292): the
@@ -843,11 +863,13 @@ mod tests {
             context_json: r#"{"key": "value"}"#.to_string(),
             resolved_secrets: secrets,
             task_execution_id: "11111111-1111-4111-8111-111111111111".to_string(),
+            log_context: 7,
         };
 
         let json = serde_json::to_string(&request).unwrap();
         let roundtrip: TaskExecutionRequest = serde_json::from_str(&json).unwrap();
         assert_eq!(roundtrip.task_name, "extract_data");
+        assert_eq!(roundtrip.log_context, 7);
         assert_eq!(
             roundtrip.resolved_secrets["oncall_api"]["token"],
             "v".to_string()

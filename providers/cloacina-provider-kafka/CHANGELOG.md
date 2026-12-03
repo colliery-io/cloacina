@@ -11,6 +11,10 @@ cloacina core (ADR A-0010); config-schema changes are breaking changes.
   rustfmt style. No behavior or config-schema change (CLOACINA-T-0954).
 - fidius 0.5.10 (`fidius-core`, `fidius-macro`), the version the cloacina host
   loads; no behavior or config-schema change (CLOACINA-T-1288).
+- fidius 0.6.0 (`fidius-core`, `fidius-macro`) and `rust-version = "1.100"`.
+  fidius 0.6 uses ABI 600: a cloacina host on fidius 0.6 does not load a
+  build of this provider on fidius 0.5. Build it again. No behavior or
+  config-schema change (CLOACINA-T-1303).
 
 ## [0.1.0] - UNRELEASED
 
