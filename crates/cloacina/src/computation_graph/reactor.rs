@@ -506,8 +506,6 @@ pub struct Reactor {
         String,
         watch::Receiver<super::accumulator::AccumulatorHealth>,
     )>,
-    /// Flush senders for batch accumulators — signalled after graph execution.
-    batch_flush_senders: Vec<mpsc::Sender<()>>,
     /// Live fire counters, shared with the `ReactorHandle` (WS-10).
     stats: Arc<ReactorStats>,
     /// The waiters of persist barriers, shared with the `ReactorHandle`.
@@ -545,7 +543,6 @@ impl Reactor {
             firing_tenant: None,
             health: None,
             accumulator_health_rxs: Vec::new(),
-            batch_flush_senders: Vec::new(),
             stats: Arc::new(ReactorStats::default()),
             barriers: Arc::new(std::sync::Mutex::new(VecDeque::new())),
             evaluator: None,
@@ -560,12 +557,6 @@ impl Reactor {
     /// `evaluate` becomes the reactor's firing criteria.
     pub fn with_evaluator(mut self, evaluator: Arc<dyn ReactorFireDecider>) -> Self {
         self.evaluator = Some(evaluator);
-        self
-    }
-
-    /// Add batch flush senders — reactor will signal these after each graph execution.
-    pub fn with_batch_flush_senders(mut self, senders: Vec<mpsc::Sender<()>>) -> Self {
-        self.batch_flush_senders = senders;
         self
     }
 
@@ -996,7 +987,6 @@ impl Reactor {
         let dal_exec = self.store.clone();
         let firing_tenant_exec = self.tenant_id.clone().or(self.firing_tenant.clone());
         let graph_name_exec = self.graph_name.clone();
-        let batch_flush = self.batch_flush_senders.clone();
         // Shared with the ReactorHandle so the scheduler/API can report live
         // fire counts + last-fire time (WS-10).
         let fire_counter = self.stats.clone();
@@ -1071,9 +1061,6 @@ impl Reactor {
                                             &dal_exec, &graph_name_exec, &cache_exec, &dirty_exec, None,
                                             &persist_streak, &health_exec,
                                         ).await;
-                                        for sender in &batch_flush {
-                                            let _ = sender.try_send(());
-                                        }
                                     }
                                     GraphResult::Error(e) => {
                                         fire_counter.record_failure(
@@ -1177,10 +1164,6 @@ impl Reactor {
                                                     &dirty_exec, Some(&seq_queue_exec),
                                                     &persist_streak, &health_exec,
                                                 ).await;
-                                                // Signal batch accumulators to flush
-                                                for sender in &batch_flush {
-                                                    let _ = sender.try_send(());
-                                                }
                                             }
                                             GraphResult::Error(e) => {
                                                 fire_counter.record_failure(

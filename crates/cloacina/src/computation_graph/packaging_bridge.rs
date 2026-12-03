@@ -831,7 +831,7 @@ impl AccumulatorFactory for BatchAccumulatorFactory {
             max_buffer_size: self.max_buffer_size,
         };
         let handle = tokio::spawn(async move {
-            // The packaged path has no external reactor-driven flusher, so
+            // Nothing sends a flush for a packaged accumulator, so
             // flushes come from the timer / size threshold. Hold `flush_tx` for
             // the runtime's lifetime so `flush_rx` stays open (its select arm
             // simply never fires) rather than closing and busy-spinning.

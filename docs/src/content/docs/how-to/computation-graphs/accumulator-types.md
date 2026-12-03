@@ -87,7 +87,7 @@ The first poll occurs after one full interval, not at startup. One poll runs at 
 
 ## Batch
 
-`#[batch_accumulator(flush_interval = "...")]` keeps the socket events in a buffer and flushes them as a `Vec<Event>`. A flush occurs on the `flush_interval` timer, at the optional `max_buffer_size`, or on a signal from the reactor after a traversal. Return `None` to emit no boundary for a batch. The runtime does not call the function for an empty buffer. The generated accumulator drops an event that is not valid JSON for the event type.
+`#[batch_accumulator(flush_interval = "...")]` keeps the socket events in a buffer and flushes them as a `Vec<Event>`. A flush occurs on the `flush_interval` timer or at the optional `max_buffer_size`. Return `None` to emit no boundary for a batch. The runtime does not call the function for an empty buffer. The generated accumulator drops an event that is not valid JSON for the event type.
 
 ```rust
 use cloacina_macros::batch_accumulator;
@@ -100,7 +100,7 @@ fn aggregate_audit(events: Vec<AuditEvent>) -> Option<AuditBatch> {
 
 The macro generates the unit struct `AggregateAuditAccumulator`. Its function `config()` returns a `BatchAccumulatorConfig` with the values of the macro arguments. Run it with `batch_accumulator_runtime`. Create the flush channel with `flush_signal()`, and give the sender to `Reactor::with_batch_flush_senders`.
 
-The reactor signals after each successful traversal; the timer and the size limit are fallbacks. At shutdown, the runtime flushes the events that stay in the buffer.
+At shutdown, the runtime flushes the events that stay in the buffer.
 
 ## State
 

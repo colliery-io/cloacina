@@ -679,11 +679,6 @@ impl FleetExecutor {
         self.defer_for_capacity(event, why).await
     }
 
-    pub fn with_name(mut self, name: impl Into<String>) -> Self {
-        self.name = name.into();
-        self
-    }
-
     /// Tell the agent to stop the work of a dispatch the server gave up on
     /// (CLOACINA-T-1028, amends CLOACINA-A-0017 rule 5).
     ///

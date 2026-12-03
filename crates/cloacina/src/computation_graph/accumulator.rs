@@ -795,9 +795,9 @@ pub fn flush_signal() -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
 
 /// Run a batch accumulator that buffers events and flushes on signal, timer, or size threshold.
 ///
-/// Primary flush trigger is the `flush_rx` channel — typically sent by the reactor
-/// after each graph execution ("give me everything since last run").
-/// Timer and size threshold are secondary/fallback triggers.
+/// A message on `flush_rx` flushes at once; the caller that holds the sender
+/// decides when. A packaged batch accumulator flushes on its timer and its
+/// size threshold only: no reactor sends on this channel.
 pub async fn batch_accumulator_runtime<B: BatchAccumulator>(
     mut acc: B,
     ctx: AccumulatorContext,
