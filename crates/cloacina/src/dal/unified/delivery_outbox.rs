@@ -139,6 +139,35 @@ impl<'a> DeliveryOutboxDAL<'a> {
         transition_result(id, "pending|delivered", STATE_ACKED, affected)
     }
 
+    /// Close every open row of `kind` addressed to `recipient`
+    /// (CLOACINA-T-1317): `pending|delivered → acked`. The dead-agent sweep
+    /// closes a dead agent's reactor starts with it before it moves the
+    /// agent's other rows: a start carries the epoch of its owner, so it is
+    /// not moved to another agent. Returns how many rows were closed.
+    pub async fn close_open_rows_of_kind(
+        &self,
+        recipient: &str,
+        kind: &str,
+    ) -> Result<usize, ValidationError> {
+        let (recipient, kind) = (recipient.to_string(), kind.to_string());
+        let now = UniversalTimestamp::now();
+        let closed: usize = crate::interact_on_backend!(self.dal, |conn| {
+            diesel::update(
+                delivery_outbox::table
+                    .filter(delivery_outbox::recipient.eq(&recipient))
+                    .filter(delivery_outbox::kind.eq(&kind))
+                    .filter(delivery_outbox::delivery_state.ne(STATE_ACKED)),
+            )
+            .set((
+                delivery_outbox::delivery_state.eq(STATE_ACKED),
+                delivery_outbox::acked_at.eq(Some(now)),
+            ))
+            .execute(conn)
+        })
+        .map_err(ValidationError::from)?;
+        Ok(closed)
+    }
+
     /// `pending|delivered → acked` for an ack that a client sent
     /// (CLOACINA-T-1052): the row must be addressed to `recipient` in
     /// `tenant_id` (`None` matches a row with no tenant). The filter is in

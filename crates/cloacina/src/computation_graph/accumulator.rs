@@ -163,26 +163,30 @@ pub trait EventSource: Send + 'static {
     ) -> Result<(), AccumulatorError>;
 }
 
-/// Handle for persisting accumulator state via the DAL.
+/// Handle for persisting accumulator state in a [`StateStore`]: the database,
+/// or the memory store of a graph runner (CLOACINA-T-1318).
 ///
 /// Wraps simple key-value checkpoint storage keyed by (graph_name, accumulator_name).
 /// Serialization uses bincode wire format.
+///
+/// [`StateStore`]: super::state_store::StateStore
 #[derive(Clone)]
 pub struct CheckpointHandle {
-    dal: crate::dal::unified::DAL,
+    store: super::state_store::StateHandle,
     graph_name: String,
     accumulator_name: String,
 }
 
 impl CheckpointHandle {
     /// Create a new checkpoint handle for the given graph and accumulator.
+    /// `store` is a DAL or a [`StateHandle`](super::state_store::StateHandle).
     pub fn new(
-        dal: crate::dal::unified::DAL,
+        store: impl Into<super::state_store::StateHandle>,
         graph_name: String,
         accumulator_name: String,
     ) -> Self {
         Self {
-            dal,
+            store: store.into(),
             graph_name,
             accumulator_name,
         }
@@ -193,11 +197,10 @@ impl CheckpointHandle {
         let bytes = types::serialize(state)
             .map_err(|e| AccumulatorError::Checkpoint(format!("serialization failed: {}", e)))?;
         let result = self
-            .dal
-            .checkpoint()
+            .store
             .save_checkpoint(&self.graph_name, &self.accumulator_name, bytes)
             .await
-            .map_err(|e| AccumulatorError::Checkpoint(e.to_string()));
+            .map_err(AccumulatorError::Checkpoint);
         // Only count successful writes — failed checkpoints surface via
         // `cloacina_accumulator_events_total` already (the event still
         // emitted) plus the warning log emitted by the caller.
@@ -215,11 +218,10 @@ impl CheckpointHandle {
     /// Load previously persisted accumulator state.
     pub async fn load<T: DeserializeOwned>(&self) -> Result<Option<T>, AccumulatorError> {
         let bytes = self
-            .dal
-            .checkpoint()
+            .store
             .load_checkpoint(&self.graph_name, &self.accumulator_name)
             .await
-            .map_err(|e| AccumulatorError::Checkpoint(e.to_string()))?;
+            .map_err(AccumulatorError::Checkpoint)?;
         match bytes {
             Some(data) => {
                 let state = types::deserialize(&data).map_err(|e| {
@@ -231,9 +233,9 @@ impl CheckpointHandle {
         }
     }
 
-    /// Access the underlying DAL for direct checkpoint operations.
-    pub fn dal(&self) -> &crate::dal::unified::DAL {
-        &self.dal
+    /// The store, for direct checkpoint operations.
+    pub fn store(&self) -> &super::state_store::StateHandle {
+        &self.store
     }
 
     /// Get the graph name this handle is scoped to.
@@ -1034,8 +1036,7 @@ async fn persist_boundary<T: Serialize>(ctx: &AccumulatorContext, boundary: &T) 
         };
         let seq = ctx.output.sequence_number() as i64;
         match handle
-            .dal()
-            .checkpoint()
+            .store()
             .save_boundary(handle.graph_name(), handle.accumulator_name(), bytes, seq)
             .await
         {
@@ -1110,8 +1111,7 @@ pub async fn state_accumulator_runtime<T: Serialize + DeserializeOwned + Send + 
     // Load from DAL on startup
     if let Some(ref handle) = ctx.checkpoint {
         match handle
-            .dal()
-            .checkpoint()
+            .store()
             .load_state_buffer(handle.graph_name(), handle.accumulator_name())
             .await
         {
@@ -1216,8 +1216,7 @@ pub async fn state_accumulator_runtime<T: Serialize + DeserializeOwned + Send + 
                                 }
                             };
                             if let Err(e) = handle
-                                .dal()
-                                .checkpoint()
+                                .store()
                                 .save_state_buffer(
                                     handle.graph_name(),
                                     handle.accumulator_name(),

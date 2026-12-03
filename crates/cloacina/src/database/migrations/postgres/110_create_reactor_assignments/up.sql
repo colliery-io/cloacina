@@ -1,0 +1,19 @@
+-- CLOACINA-T-1317 (CLOACINA-A-0024): the owner of each reactor that runs on
+-- an agent. One row per reactor of a tenant ('' is no tenant). `agent_id`
+-- is the owner agent, null while the reactor has none. `epoch` rises by one
+-- each time the reactor is given to an agent; a checkpoint of an older epoch
+-- is refused. `spec` is the JSON of what the agent needs to run the reactor.
+-- `start_push_id` is the outbox row of the start sent to the owner.
+CREATE TABLE reactor_assignments (
+    tenant_id TEXT NOT NULL DEFAULT '',
+    reactor_name TEXT NOT NULL,
+    spec TEXT NOT NULL,
+    agent_id TEXT NULL,
+    epoch BIGINT NOT NULL DEFAULT 0,
+    start_push_id BIGINT NULL,
+    assigned_at TIMESTAMP NULL,
+    updated_at TIMESTAMP NOT NULL,
+    PRIMARY KEY (tenant_id, reactor_name)
+);
+
+CREATE INDEX idx_reactor_assignments_agent ON reactor_assignments (agent_id);

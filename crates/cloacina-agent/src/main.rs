@@ -45,6 +45,7 @@ mod tls;
 mod worker;
 
 mod poll;
+mod reactor;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -873,6 +874,14 @@ async fn connect_and_serve(
     {
         capabilities.push(cloacina::fleet::ACCUMULATOR_POLL_CAPABILITY.to_string());
     }
+    // CLOACINA-T-1318: and reactors, each in a worker process of its own.
+    if cfg!(unix)
+        && !capabilities
+            .iter()
+            .any(|c| c == cloacina::fleet::REACTOR_JOB_CAPABILITY)
+    {
+        capabilities.push(cloacina::fleet::REACTOR_JOB_CAPABILITY.to_string());
+    }
     // CLOACINA-T-1027: the agent's total CPU and memory, when it was given
     // them. The server places tasks by their requests against these.
     // CLOACINA-T-1028: the memory it reports is what it offers to tasks, its
@@ -1609,6 +1618,52 @@ async fn handle_text_frame(
                     api_key.to_string(),
                     agent_id.to_string(),
                     target_triple.to_string(),
+                    packet,
+                    in_flight.clone(),
+                    ack_tx.clone(),
+                    push_id,
+                    cache_dir.clone(),
+                    worker::settings(),
+                );
+                return Ok(());
+            }
+            // CLOACINA-T-1318: a reactor to run on this agent until the
+            // server stops it. It holds one slot and its push stays in work.
+            if kind == cloacina::fleet::REACTOR_PACKET_KIND {
+                let packet = match decode_payload::<cloacina::fleet::ReactorStartPacket>(&env)
+                    .context("decode reactor start packet")
+                {
+                    Ok(packet) => packet,
+                    Err(e) => {
+                        guard.hand_over();
+                        spawn_undecodable(
+                            http.clone(),
+                            server.to_string(),
+                            api_key.to_string(),
+                            agent_id.to_string(),
+                            format!("{e:#}"),
+                            ack_tx.clone(),
+                            push_id,
+                        );
+                        return Ok(());
+                    }
+                };
+                let cur = in_flight.load(Ordering::SeqCst);
+                if cur >= max_concurrency || drain::draining() {
+                    // Not acked: the start stays open and is pushed again.
+                    warn!(
+                        in_flight = cur,
+                        max_concurrency,
+                        reactor = %packet.reactor_name,
+                        "saturated or stopping; the reactor is not started now"
+                    );
+                    return Ok(());
+                }
+                guard.hand_over();
+                reactor::spawn_reactor_runner(
+                    http.clone(),
+                    server.to_string(),
+                    api_key.to_string(),
                     packet,
                     in_flight.clone(),
                     ack_tx.clone(),

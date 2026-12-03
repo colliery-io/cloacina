@@ -218,6 +218,8 @@ pub(crate) enum WorkerInput {
     Task(WorkerJob),
     Graph(GraphJob),
     Poll(PollJob),
+    /// A reactor that runs until its agent stops it (CLOACINA-T-1318).
+    Reactor(crate::reactor::ReactorJob),
 }
 
 /// What the agent needs to hold a worker to its limits.
@@ -232,6 +234,9 @@ struct JobInfo {
     name: String,
     /// "task", "graph firing" or "poll", for the error texts.
     noun: &'static str,
+    /// The job has no time limit and no CPU limit: a reactor
+    /// (CLOACINA-T-1318).
+    long_lived: bool,
 }
 
 impl WorkerInput {
@@ -243,6 +248,7 @@ impl WorkerInput {
                 memory_request: job.packet.memory_bytes,
                 name: job.packet.task_name.clone(),
                 noun: "task",
+                long_lived: false,
             },
             WorkerInput::Graph(job) => JobInfo {
                 stop_id: Some(job.packet.firing_id.clone()),
@@ -250,6 +256,7 @@ impl WorkerInput {
                 memory_request: None,
                 name: job.packet.graph_name.clone(),
                 noun: "graph firing",
+                long_lived: false,
             },
             WorkerInput::Poll(job) => JobInfo {
                 stop_id: Some(job.packet.poll_id.clone()),
@@ -257,6 +264,15 @@ impl WorkerInput {
                 memory_request: None,
                 name: job.packet.target_name().to_string(),
                 noun: "poll",
+                long_lived: false,
+            },
+            WorkerInput::Reactor(job) => JobInfo {
+                stop_id: Some(job.packet.stop_id()),
+                timeout_seconds: 0,
+                memory_request: job.packet.memory_bytes,
+                name: job.packet.reactor_name.clone(),
+                noun: "reactor",
+                long_lived: true,
             },
         }
     }
@@ -279,6 +295,11 @@ impl WorkerInput {
                 &mut job.log_format,
                 &mut job.max_unpacked_bytes,
             ),
+            WorkerInput::Reactor(job) => (
+                &mut job.work_dir,
+                &mut job.log_format,
+                &mut job.max_unpacked_bytes,
+            ),
         };
         *dir = work_dir;
         *format = log_format;
@@ -290,6 +311,7 @@ impl WorkerInput {
             WorkerInput::Task(job) => job.max_unpacked_bytes,
             WorkerInput::Graph(job) => job.max_unpacked_bytes,
             WorkerInput::Poll(job) => job.max_unpacked_bytes,
+            WorkerInput::Reactor(job) => job.max_unpacked_bytes,
         }
     }
 
@@ -298,6 +320,7 @@ impl WorkerInput {
             WorkerInput::Task(job) => &job.log_format,
             WorkerInput::Graph(job) => &job.log_format,
             WorkerInput::Poll(job) => &job.log_format,
+            WorkerInput::Reactor(job) => &job.log_format,
         }
     }
 
@@ -306,7 +329,7 @@ impl WorkerInput {
     fn output_end(&self) -> Option<&str> {
         match self {
             WorkerInput::Task(job) => job.output_end.as_deref(),
-            WorkerInput::Graph(_) | WorkerInput::Poll(_) => None,
+            WorkerInput::Graph(_) | WorkerInput::Poll(_) | WorkerInput::Reactor(_) => None,
         }
     }
 
@@ -358,7 +381,8 @@ impl WorkerInput {
                     test_action: job.test_action.clone(),
                 })
             }
-            WorkerInput::Poll(_) => return None,
+            // A reactor's worker is never a warm worker.
+            WorkerInput::Poll(_) | WorkerInput::Reactor(_) => return None,
         })
     }
 
@@ -395,6 +419,14 @@ impl WorkerInput {
                 digest: job.package.digest.clone(),
                 tenant: job.packet.tenant_id.clone().unwrap_or_default(),
                 language: job.packet.language.clone().unwrap_or_default(),
+                memory_limit,
+            },
+            // Not used: a reactor's worker is started with no key.
+            WorkerInput::Reactor(job) => WarmKey {
+                kind: "reactor",
+                digest: job.packet.stop_id(),
+                tenant: job.packet.tenant_id.clone().unwrap_or_default(),
+                language: String::new(),
                 memory_limit,
             },
         }
@@ -528,6 +560,10 @@ pub(crate) enum WorkerEvent {
         #[serde(default)]
         reusable: bool,
     },
+    /// A reactor's worker: all its state at one moment (CLOACINA-T-1318).
+    /// `state` is the base64 of a `StateSnapshot`; `version` rises with each
+    /// write of the state.
+    Checkpoint { version: u64, state: String },
 }
 
 /// How a packet ended on the agent.
@@ -962,6 +998,125 @@ mod spawn {
         }
     }
 
+    /// How long a reactor's worker may take to load its packages.
+    const REACTOR_LOAD_ALLOWANCE: Duration = Duration::from_secs(300);
+
+    /// Start a worker for a reactor and keep it until it ends
+    /// (CLOACINA-T-1318). No time limit and no CPU limit; the memory
+    /// watchdog holds it to its request, else the default share. The worker
+    /// is never a warm worker. `on_event` gets what the worker says;
+    /// each line of `control` is written to the worker. Returns when the
+    /// worker process has exited and its process group was killed.
+    pub(crate) async fn run_reactor_worker(
+        job: crate::reactor::ReactorJob,
+        settings: &WorkerSettings,
+        cancel: &mut oneshot::Receiver<()>,
+        control: &mut mpsc::UnboundedReceiver<String>,
+        on_event: &mut (dyn FnMut(crate::reactor::RunnerEvent) + Send),
+    ) -> crate::reactor::RunnerEnd {
+        use crate::reactor::{RunnerEnd, RunnerEvent};
+        let mut input = WorkerInput::Reactor(job);
+        let info = input.info();
+        let memory_limit = settings.memory_limit_for(info.memory_request);
+        let mut worker = match start_worker(&info, settings, memory_limit, None).await {
+            Ok(worker) => worker,
+            Err(end) => return RunnerEnd::Exited(format!("{end:?}")),
+        };
+        let pid = worker.pid;
+        input.set_run(
+            worker.work_dir.clone(),
+            settings.log_format.to_string(),
+            settings.max_unpacked_bytes,
+        );
+        let mut line = match serde_json::to_vec(&input) {
+            Ok(line) => line,
+            Err(e) => {
+                retire(worker).await;
+                return RunnerEnd::Exited(format!("serialize the reactor job: {e}"));
+            }
+        };
+        line.push(b'\n');
+        let (stop_tx, mut stop_rx) = mpsc::unbounded_channel::<StopReason>();
+        let _watch = settings.watchdog.watch(pid, memory_limit, stop_tx);
+        let taken = match worker.stdin.as_mut() {
+            Some(pipe) => pipe.write_all(&line).await.is_ok() && pipe.flush().await.is_ok(),
+            None => false,
+        };
+        drop(line);
+        if !taken {
+            retire(worker).await;
+            return RunnerEnd::Exited("the worker did not take the reactor job".to_string());
+        }
+
+        let load_deadline = tokio::time::sleep(REACTOR_LOAD_ALLOWANCE);
+        tokio::pin!(load_deadline);
+        let mut started = false;
+        let mut events_open = true;
+        let mut control_open = true;
+        let end = loop {
+            tokio::select! {
+                status = worker.child.wait() => {
+                    break RunnerEnd::Exited(match status {
+                        Ok(status) => match status.signal() {
+                            Some(signal) => format!("the worker was killed by signal {signal}"),
+                            None => format!("the worker exited with {status}"),
+                        },
+                        Err(e) => format!("wait for the worker: {e}"),
+                    });
+                }
+                event = worker.events.recv(), if events_open => match event {
+                    Some(WorkerEvent::Started) => {
+                        started = true;
+                        on_event(RunnerEvent::Started);
+                    }
+                    Some(WorkerEvent::Checkpoint { version, state }) => {
+                        on_event(RunnerEvent::Checkpoint { version, state });
+                    }
+                    // A reactor's worker gives a result only when it cannot
+                    // load or run the reactor.
+                    Some(WorkerEvent::Done { outcome, .. }) => {
+                        break RunnerEnd::Exited(match outcome {
+                            AgentOutcome::Failure { message, .. }
+                            | AgentOutcome::Refused { message, .. } => message,
+                            AgentOutcome::Success { .. } => "the reactor ended".to_string(),
+                        });
+                    }
+                    None => events_open = false,
+                },
+                line = control.recv(), if control_open => match line {
+                    Some(mut line) => {
+                        line.push('\n');
+                        if let Some(pipe) = worker.stdin.as_mut() {
+                            let _ = pipe.write_all(line.as_bytes()).await;
+                            let _ = pipe.flush().await;
+                        }
+                    }
+                    None => control_open = false,
+                },
+                Some(reason) = stop_rx.recv() => {
+                    info!(pid, reactor = %info.name, ?reason, "the agent stops the reactor's worker");
+                    break RunnerEnd::Exited(match reason {
+                        StopReason::OverLimit { used, limit } => format!(
+                            "the reactor's worker used {} of memory, over its limit of {}",
+                            format_bytes(used),
+                            format_bytes(limit)
+                        ),
+                        other => format!("the agent stopped the reactor's worker: {other:?}"),
+                    });
+                }
+                () = &mut load_deadline, if !started => {
+                    break RunnerEnd::Exited(format!(
+                        "the reactor did not load within {} s",
+                        REACTOR_LOAD_ALLOWANCE.as_secs()
+                    ));
+                }
+                _ = &mut *cancel => break RunnerEnd::Stopped,
+            }
+        };
+        retire(worker).await;
+        end
+    }
+
     /// End a worker: kill its process group, wait for it, take what it left
     /// out of the process table, and remove its directory.
     async fn retire(mut worker: Worker) {
@@ -1240,6 +1395,7 @@ mod spawn {
                 memory_request: info.memory_request,
                 name: info.name.clone(),
                 noun: info.noun,
+                long_lived: false,
             };
             let key = input.warm_key(memory_limit);
             let shared = state.clone();
@@ -1411,7 +1567,7 @@ mod spawn {
         // CPU seconds count for the life of the process. A worker that may
         // take more jobs gets no ceiling here; it sets its own soft limit
         // before each job (`limit_cpu_for_job`).
-        if key.is_some() {
+        if key.is_some() || info.long_lived {
             rlimits.cpu_s = u64::MAX;
         }
         let rlimits = rlimits.capped_at_own_limits();
@@ -1691,6 +1847,8 @@ mod spawn {
                             stopped: stop.is_some(),
                         };
                     }
+                    // Only a reactor's worker writes one.
+                    Some(WorkerEvent::Checkpoint { .. }) => {}
                     None => events_open = false,
                 },
                 Some(reason) = stop_rx.recv(), if stop.is_none() => {
@@ -1894,7 +2052,7 @@ mod spawn {
 }
 
 #[cfg(unix)]
-pub(crate) use spawn::run_in_worker;
+pub(crate) use spawn::{run_in_worker, run_reactor_worker};
 
 // ────────────────────────────────────────────────────────────────────
 // The worker side
@@ -2069,6 +2227,20 @@ pub(crate) fn worker_main() -> ! {
                 cloacina_python::install();
             });
         }
+        // CLOACINA-T-1318: a reactor runs until the agent ends this worker.
+        // The lines that follow its job on stdin are its control lines.
+        let job = match job {
+            WorkerInput::Reactor(job) => {
+                let outcome =
+                    runtime.block_on(crate::reactor::run_reactor_job(job, &write_event, job_rx));
+                write_event(&WorkerEvent::Done {
+                    outcome,
+                    reusable: false,
+                });
+                std::process::exit(1)
+            }
+            job => job,
+        };
         #[cfg(target_os = "linux")]
         limit_cpu_for_job(cpu_allowance(job.info().timeout_seconds));
 
@@ -2091,6 +2263,7 @@ pub(crate) fn worker_main() -> ! {
                 }
                 WorkerInput::Graph(job) => (crate::run_graph_job(job, None, started).await, true),
                 WorkerInput::Poll(job) => (crate::run_poll_job(job, None, started).await, true),
+                WorkerInput::Reactor(_) => unreachable!("a reactor job does not return"),
             }
         });
         // A dropped call whose code still runs (stuck in code that does not

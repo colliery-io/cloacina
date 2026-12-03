@@ -319,6 +319,25 @@ mod unified_schema {
         use diesel::sql_types::*;
         use crate::database::universal_types::{DbUuid, DbTimestamp, DbBool, DbBinary};
 
+        /// The owner of each reactor that runs on an agent (CLOACINA-T-1317,
+        /// CLOACINA-A-0024): the agent and an epoch. `tenant_id` is `''` for
+        /// no tenant. `spec` is the JSON of a `ReactorSpec`.
+        reactor_assignments (tenant_id, reactor_name) {
+            tenant_id -> Text,
+            reactor_name -> Text,
+            spec -> Text,
+            agent_id -> Nullable<Text>,
+            epoch -> BigInt,
+            start_push_id -> Nullable<BigInt>,
+            assigned_at -> Nullable<DbTimestamp>,
+            updated_at -> DbTimestamp,
+        }
+    }
+
+    diesel::table! {
+        use diesel::sql_types::*;
+        use crate::database::universal_types::{DbUuid, DbTimestamp, DbBool, DbBinary};
+
         /// Agent pools (CLOACINA-T-1021). One row per (tenant, pool) that has
         /// settings; `settings` is a JSON object. The pool `default` needs
         /// no row.

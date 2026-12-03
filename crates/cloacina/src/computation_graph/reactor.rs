@@ -472,7 +472,7 @@ pub struct Reactor {
     /// Graph name (for DAL persistence keying).
     graph_name: String,
     /// DAL handle for cache persistence. None in embedded mode.
-    dal: Option<crate::dal::unified::DAL>,
+    store: Option<super::state_store::StateHandle>,
     /// Tenant scope for the reactor's package, used as the
     /// `reactor_firings.tenant_id` row key (CLOACI-I-0100 / T-0599).
     /// `None` for cross-tenant or embedded reactors.
@@ -524,7 +524,7 @@ impl Reactor {
             expected_sources: Vec::new(),
             criteria_sources: Vec::new(),
             graph_name: String::new(),
-            dal: None,
+            store: None,
             tenant_id: None,
             firing_tenant: None,
             health: None,
@@ -571,8 +571,14 @@ impl Reactor {
     }
 
     /// Set the DAL handle for cache persistence.
-    pub fn with_dal(mut self, dal: crate::dal::unified::DAL) -> Self {
-        self.dal = Some(dal);
+    pub fn with_dal(self, dal: crate::dal::unified::DAL) -> Self {
+        self.with_state_store(dal.into())
+    }
+
+    /// Set where the reactor keeps its state and writes its firings
+    /// (CLOACINA-T-1318): the database, or a graph runner's memory store.
+    pub fn with_state_store(mut self, store: super::state_store::StateHandle) -> Self {
+        self.store = Some(store);
         self
     }
 
@@ -665,10 +671,10 @@ impl Reactor {
         let cache = self.cache.clone();
         let mut restored_dirty: Option<HashMap<SourceName, bool>> = None;
         let mut restored_seq: Option<VecDeque<(SourceName, Vec<u8>)>> = None;
-        if let Some(ref dal) = self.dal
+        if let Some(ref store) = self.store
             && !self.graph_name.is_empty()
         {
-            match dal.checkpoint().load_reactor_state(&self.graph_name).await {
+            match store.load_reactor_state(&self.graph_name).await {
                 Ok(Some((cache_data, dirty_data, seq_data))) => {
                     // Restore cache — deserialize the entries map
                     if let Ok(entries) =
@@ -945,7 +951,7 @@ impl Reactor {
         let mut shutdown_exec = self.shutdown.clone();
         let graph = self.graph.clone();
         let criteria = self.criteria;
-        let dal_exec = self.dal.clone();
+        let dal_exec = self.store.clone();
         let tenant_id_exec = self.tenant_id.clone();
         let firing_tenant_exec = self.tenant_id.clone().or(self.firing_tenant.clone());
         let graph_name_exec = self.graph_name.clone();
@@ -1200,7 +1206,7 @@ impl Reactor {
 /// and an untenanted reactor writes under the runner's tenant
 /// (CLOACINA-T-1224).
 async fn write_reactor_firing(
-    dal: &Option<crate::dal::unified::DAL>,
+    dal: &Option<super::state_store::StateHandle>,
     tenant_id: &Option<String>,
     reactor_name: &str,
     snapshot: &cloacina_computation_graph::InputCache,
@@ -1230,12 +1236,7 @@ async fn write_reactor_firing(
         }
     };
 
-    let fired_at = crate::database::universal_types::UniversalTimestamp::now();
-    if let Err(e) = dal
-        .reactor_subscriptions()
-        .insert_firing(reactor_name, tenant, payload, fired_at)
-        .await
-    {
+    if let Err(e) = dal.insert_firing(reactor_name, tenant, payload).await {
         tracing::warn!(
             reactor = reactor_name,
             tenant = tenant.as_str(),
@@ -1267,7 +1268,7 @@ const PERSIST_FAILURE_DEGRADE_THRESHOLD: u32 = 5;
 /// reset and the reactor reports `Live` again — operators see persist
 /// trouble on `/v1/health/graphs/{name}` without tailing logs.
 async fn persist_reactor_state(
-    dal: &Option<crate::dal::unified::DAL>,
+    dal: &Option<super::state_store::StateHandle>,
     graph_name: &str,
     cache: &Arc<RwLock<InputCache>>,
     dirty: &Arc<RwLock<DirtyFlags>>,
@@ -1326,7 +1327,6 @@ async fn persist_reactor_state(
     };
 
     if let Err(e) = dal
-        .checkpoint()
         .save_reactor_state(graph_name, cache_bytes, dirty_bytes, seq_bytes)
         .await
     {

@@ -72,8 +72,9 @@ pub struct AccumulatorDeclaration {
 
 /// Configuration passed to [`AccumulatorFactory::spawn`] for resilience wiring.
 pub struct AccumulatorSpawnConfig {
-    /// DAL handle for checkpoint persistence. None in embedded/test mode.
-    pub dal: Option<crate::dal::unified::DAL>,
+    /// Where the accumulator keeps its checkpoints: the database, or a graph
+    /// runner's memory store. None in embedded/test mode.
+    pub dal: Option<super::state_store::StateHandle>,
     /// Health state reporter. None when health tracking is not needed.
     pub health_tx: Option<watch::Sender<AccumulatorHealth>>,
     /// Graph name (used as key for checkpoint persistence).
@@ -591,6 +592,9 @@ pub struct ComputationGraphScheduler {
     /// [`Self::with_dal`], or by a runner's `set_graph_scheduler` through
     /// [`Self::adopt_runner_store`] (CLOACINA-T-1224).
     dal: std::sync::OnceLock<crate::dal::unified::DAL>,
+    /// A store that replaces the database for reactive state
+    /// (CLOACINA-T-1318). Set by [`Self::with_state_store`].
+    state_store: Option<super::state_store::StateHandle>,
     /// The tenant under which a reactor with no tenant writes its
     /// `reactor_firings` rows (CLOACINA-T-1224). Set with the runner's DAL,
     /// so an embedded reactor's firings reach the runner's subscriptions.
@@ -627,6 +631,7 @@ impl ComputationGraphScheduler {
             graph_topologies: Arc::new(RwLock::new(HashMap::new())),
             dal: std::sync::OnceLock::new(),
             firing_tenant: std::sync::OnceLock::new(),
+            state_store: None,
             tenant_dals: None,
             ownership: None,
             foreign_reactors: Arc::new(RwLock::new(std::collections::HashSet::new())),
@@ -648,6 +653,7 @@ impl ComputationGraphScheduler {
             graph_topologies: Arc::new(RwLock::new(HashMap::new())),
             dal: std::sync::OnceLock::from(dal),
             firing_tenant: std::sync::OnceLock::new(),
+            state_store: None,
             tenant_dals: None,
             ownership: None,
             foreign_reactors: Arc::new(RwLock::new(std::collections::HashSet::new())),
@@ -686,6 +692,35 @@ impl ComputationGraphScheduler {
             },
             _ => self.dal.get().cloned(),
         }
+    }
+
+    /// Where a reactor of `tenant` and its accumulators keep their state:
+    /// the store [`Self::with_state_store`] set, else the database of
+    /// [`Self::state_dal_for`].
+    pub async fn state_store_for(
+        &self,
+        tenant: Option<&str>,
+    ) -> Option<super::state_store::StateHandle> {
+        match &self.state_store {
+            Some(store) => Some(store.clone()),
+            None => self.state_dal_for(tenant).await.map(Into::into),
+        }
+    }
+
+    /// Keep the state of every reactor and accumulator of this scheduler in
+    /// `store`, not in a database (CLOACINA-T-1318). A graph runner on an
+    /// agent sets its memory store. `firing_tenant` is the tenant of the
+    /// firings of a reactor with no tenant.
+    pub fn with_state_store(
+        mut self,
+        store: super::state_store::StateHandle,
+        firing_tenant: Option<&str>,
+    ) -> Self {
+        self.state_store = Some(store);
+        if let Some(tenant) = firing_tenant {
+            let _ = self.firing_tenant.set(tenant.to_string());
+        }
+        self
     }
 
     /// Give this scheduler a runner's database and tenant, when it has no
@@ -998,7 +1033,7 @@ impl ComputationGraphScheduler {
             criteria_sources.iter().map(SourceName::new).collect();
         // CLOACINA-T-1080: the reactor and its accumulators keep their state
         // in the tenant's own schema.
-        let state_dal = self.state_dal_for(tenant_id.as_deref()).await;
+        let state_dal = self.state_store_for(tenant_id.as_deref()).await;
 
         // CLOACI-T-0830: resolve the reactor-constructor reference (if any) into a
         // live firing decider BEFORE we spawn anything, so a bad constructor ref
@@ -1132,7 +1167,7 @@ impl ComputationGraphScheduler {
         }
 
         if let Some(ref dal) = state_dal {
-            reactor = reactor.with_dal(dal.clone());
+            reactor = reactor.with_state_store(dal.clone());
         }
 
         let reactor_shared = reactor.handle();
@@ -2273,7 +2308,7 @@ impl ComputationGraphScheduler {
         // Labels/log fields stay bare names; the lookup uses the full key.
         let reactor_name = reactor_key.name.as_str();
         // CLOACINA-T-1080: opened before the lock is taken.
-        let state_dal = self.state_dal_for(reactor_key.tenant_id.as_deref()).await;
+        let state_dal = self.state_store_for(reactor_key.tenant_id.as_deref()).await;
         let mut graphs = self.reactors.write().await;
         let Some(running) = graphs.get_mut(reactor_key) else {
             info!(
@@ -2395,7 +2430,7 @@ impl ComputationGraphScheduler {
             reactor = reactor.with_evaluator(ev.clone());
         }
         if let Some(ref dal) = state_dal {
-            reactor = reactor.with_dal(dal.clone());
+            reactor = reactor.with_state_store(dal.clone());
         }
         let reactor_shared = reactor.handle();
         let reactor_handle = tokio::spawn(reactor.run());
@@ -2483,7 +2518,7 @@ impl ComputationGraphScheduler {
     ) -> bool {
         let reactor_name = reactor_key.name.as_str();
         // CLOACINA-T-1080: opened before the lock is taken.
-        let state_dal = self.state_dal_for(reactor_key.tenant_id.as_deref()).await;
+        let state_dal = self.state_store_for(reactor_key.tenant_id.as_deref()).await;
         let mut graphs = self.reactors.write().await;
         let Some(running) = graphs.get_mut(reactor_key) else {
             info!(

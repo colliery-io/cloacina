@@ -34,6 +34,7 @@ pub mod reactor_ownership;
 pub mod reactor_routing;
 pub mod registry;
 pub mod scheduler;
+pub mod state_store;
 pub mod stream_backend;
 pub mod triggerless;
 pub mod types;
