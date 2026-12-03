@@ -36,8 +36,8 @@ Each member that sends a request as a task (`request`, `post_message`,
 
 The member sends one request for each attempt. Another error status keeps
 the retry policy of the task, with either value. The `url_matches` trigger
-has no `retry_on_429`: a failed poll is not retried, and the trigger polls
-again at its next interval.
+has no `retry_on_429`: the engine does not retry a failed poll, and the
+trigger polls again at its next interval.
 
 ### Config and params
 
@@ -263,8 +263,8 @@ context.
   example ``Slack error `channel_not_found` ``. When Slack names a missing
   scope, the message names it too.
 - A 429 fails with the wait of its `Retry-After` header. With
-  `retry_on_429 = false` the task is not retried; with `true` it is retried
-  after the `Retry-After` time. Another status from 400 to 599 fails with the
+  `retry_on_429 = false` the engine does not retry the task; with `true` it
+  retries the task after the `Retry-After` time. Another status from 400 to 599 fails with the
   status and the first 256 bytes of the body.
 - The member does not retry. The retry policy of the task decides.
 
@@ -382,8 +382,8 @@ Both members put the `dedup_key` of the answer of PagerDuty in the context.
   PagerDuty, for example `PagerDuty rejected the event (HTTP 400): Event
   object is invalid: ...`.
 - A 429 fails with the wait of its `Retry-After` header. With
-  `retry_on_429 = false` the task is not retried; with `true` it is retried
-  after the `Retry-After` time. A status from 500 to 599 fails with the
+  `retry_on_429 = false` the engine does not retry the task; with `true` it
+  retries the task after the `Retry-After` time. A status from 500 to 599 fails with the
   status and the first 256 bytes of the body.
 - The members do not retry. The retry policy of the task decides.
 

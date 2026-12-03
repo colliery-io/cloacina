@@ -229,9 +229,10 @@ return Err(ConstructorError::msg("rate limited").retry_after(30));
 | `retry_after(secs)` | Retries the task if the policy allows it. The retry waits the longer of the delay of the policy and `secs`. |
 
 The hint crosses the contract on the failed `TaskOutcome`, in the field
-`retry_hint`, and an execution agent sends it to the server with its report.
-An engine from before the hint does not read it: there the policy alone
-decides. A trigger member has no hint: a failed poll is not retried.
+`retry_hint`, and an agent sends it to the server with its report. An
+engine from before the hint does not read it: there the policy alone
+decides. A trigger member has no hint: the engine does not retry a failed
+poll.
 
 ## Members that wait: build for wasm32-wasip3
 
