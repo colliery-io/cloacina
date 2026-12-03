@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **`TaskError` has a new variant, `ExecutionFailedWithHint`**
+  (CLOACINA-T-1354). It carries the retry hint of a provider member. A `match`
+  on `cloacina_workflow::TaskError` with no wildcard arm needs the arm. Its
+  message is the same as `ExecutionFailed`.
+
 - **fidius 0.6.0 and Rust 1.100** (CLOACINA-T-1303). Every crate has
   `rust-version = "1.100"`. A crate that depends on Cloacina needs Rust
   1.100 or later. The fidius crates move from 0.5.10 to `=0.6.0`, and the
