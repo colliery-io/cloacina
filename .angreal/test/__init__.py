@@ -21,5 +21,6 @@ from .e2e import measure_cache as e2e_measure_cache  # noqa: F401
 from .e2e import signed_publish as e2e_signed_publish  # noqa: F401
 from .soak import daemon, server  # noqa: F401
 from .soak import fleet as soak_fleet  # noqa: F401
+from .soak import graph_runner as soak_graph_runner  # noqa: F401
 from .soak import fleet_actuator as soak_fleet_actuator  # noqa: F401
 from .soak import k8s_fleet as soak_k8s_fleet  # noqa: F401

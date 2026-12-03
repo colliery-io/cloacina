@@ -82,18 +82,18 @@ class FleetStack:
         env = os.environ.copy()
         env["CLOACINA_DEFAULT_EXECUTOR"] = "fleet"
         env.update(self.server_env)
-        server = self._spawn(
-            "server.log",
-            [
-                f"{BIN_DIR}/cloacina-server",
-                "--home", str(self.home),
-                "--database-url", DB_URL,
-                "--bind", self.server_bind,
-                "--bootstrap-key", self.bootstrap_key,
-                "--verbose",
-            ],
-            env,
-        )
+        self._server_argv = [
+            f"{BIN_DIR}/cloacina-server",
+            "--home", str(self.home),
+            "--database-url", DB_URL,
+            "--bind", self.server_bind,
+            "--bootstrap-key", self.bootstrap_key,
+            "--verbose",
+        ]
+        self._server_env = env
+        self._server_starts = 1
+        server = self._spawn("server.log", self._server_argv, env)
+        self._server = server
         _wait_http(f"{self.server_url}/health", "server", proc=server)
         print("  ok: server up, default executor = fleet")
 
@@ -137,6 +137,17 @@ class FleetStack:
         for proc in reversed(self._procs):
             _kill(proc)
         return False
+
+    def restart_server(self) -> None:
+        """Kill the server (SIGKILL, no drain) and start it again with the
+        same arguments. The new server writes `server-<n>.log`."""
+        self._server.kill()
+        self._server.wait(timeout=10)
+        self._server_starts += 1
+        self._server = self._spawn(
+            f"server-{self._server_starts}.log", self._server_argv, self._server_env
+        )
+        _wait_http(f"{self.server_url}/health", "server", proc=self._server)
 
     def _spawn(self, log_name: str, argv: list[str], env) -> subprocess.Popen:
         log = open(self.home / log_name, "w")  # noqa: SIM115 - stays open for the subprocess

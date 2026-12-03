@@ -1117,7 +1117,13 @@ impl Reactor {
                             // queued boundary, criteria and evaluator not read.
                             let mut absorbed = false;
                             loop {
-                                let item = seq_queue_exec.write().await.pop_front();
+                                // The boundary stays at the front of the
+                                // queue until it is done with: a persist
+                                // while its firing runs (a runner's
+                                // checkpoint barrier) still has it, so a
+                                // crash in the firing runs it again and
+                                // does not lose it (CLOACINA-T-1320).
+                                let item = seq_queue_exec.read().await.front().cloned();
                                 match item {
                                     Some((source, bytes)) => {
                                         cache_exec.write().await.update(source.clone(), bytes);
@@ -1139,6 +1145,7 @@ impl Reactor {
                                         };
                                         if !should_run {
                                             absorbed = true;
+                                            seq_queue_exec.write().await.pop_front();
                                             continue;
                                         }
                                         absorbed = false;
@@ -1171,6 +1178,9 @@ impl Reactor {
                                             "reactor" => graph_name_exec.clone(),
                                         )
                                         .record(fire_started.elapsed().as_secs_f64());
+                                        // The firing is over: the boundary
+                                        // leaves the queue.
+                                        seq_queue_exec.write().await.pop_front();
                                         match &result {
                                             GraphResult::Completed { outputs_json, .. } => {
                                                 let fires = fire_counter.record_fire(
