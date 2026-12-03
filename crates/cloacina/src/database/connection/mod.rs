@@ -681,6 +681,37 @@ impl Database {
         self.pool.close();
     }
 
+    /// The connections of the pool, idle and in use.
+    pub fn open_connections(&self) -> usize {
+        #[cfg(all(feature = "postgres", feature = "sqlite"))]
+        {
+            match &self.pool {
+                AnyPool::Postgres(p) => p.status().size,
+                AnyPool::Sqlite(p) => p.status().size,
+            }
+        }
+        #[cfg(not(all(feature = "postgres", feature = "sqlite")))]
+        {
+            self.pool.status().size
+        }
+    }
+
+    /// Closes the pool, then waits up to `max` for the connections in use to
+    /// come back and close (CLOACINA-T-1363). `close` drops only the idle
+    /// ones; a connection that a task still holds stays open until the task
+    /// gives it back. Gives the count of connections still open at the end.
+    pub async fn close_and_wait(&self, max: std::time::Duration) -> usize {
+        self.close();
+        let deadline = std::time::Instant::now() + max;
+        loop {
+            let open = self.open_connections();
+            if open == 0 || std::time::Instant::now() >= deadline {
+                return open;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
     /// Builds a PostgreSQL connection URL.
     ///
     /// Respects an explicit database name already present in `base_url` (e.g.
@@ -812,15 +843,17 @@ impl Database {
                 conn.interact(|conn| {
                     use diesel::prelude::*;
 
-                    // Set SQLite pragmas for better concurrency before running migrations
+                    // busy_timeout first: SQLite then waits up to 30 s for a
+                    // lock, also for the WAL switch below. Another runner on
+                    // the file (one that is shutting down) can hold a lock
+                    // for a moment (CLOACINA-T-1363).
+                    diesel::sql_query("PRAGMA busy_timeout=30000;")
+                        .execute(conn)
+                        .map_err(|e| format!("Failed to set busy_timeout: {}", e))?;
                     // WAL mode allows concurrent reads during writes
                     diesel::sql_query("PRAGMA journal_mode=WAL;")
                         .execute(conn)
                         .map_err(|e| format!("Failed to set WAL mode: {}", e))?;
-                    // busy_timeout makes SQLite wait 30s instead of immediately failing on locks
-                    diesel::sql_query("PRAGMA busy_timeout=30000;")
-                        .execute(conn)
-                        .map_err(|e| format!("Failed to set busy_timeout: {}", e))?;
 
                     // With the release guard (CLOACINA-T-1087).
                     crate::database::schema_release::run_pending_sqlite_migrations_guarded(conn)
@@ -849,12 +882,14 @@ impl Database {
             conn.interact(|conn| {
                 use diesel::prelude::*;
 
-                diesel::sql_query("PRAGMA journal_mode=WAL;")
-                    .execute(conn)
-                    .map_err(|e| format!("Failed to set WAL mode: {}", e))?;
+                // busy_timeout first, so the WAL switch waits for a lock
+                // (CLOACINA-T-1363).
                 diesel::sql_query("PRAGMA busy_timeout=30000;")
                     .execute(conn)
                     .map_err(|e| format!("Failed to set busy_timeout: {}", e))?;
+                diesel::sql_query("PRAGMA journal_mode=WAL;")
+                    .execute(conn)
+                    .map_err(|e| format!("Failed to set WAL mode: {}", e))?;
 
                 // With the release guard (CLOACINA-T-1087).
                 crate::database::schema_release::run_pending_sqlite_migrations_guarded(conn)
@@ -1231,8 +1266,10 @@ impl Database {
         // and may be lost if the pool recycles the connection.
         conn.interact(|conn| {
             use diesel::prelude::*;
-            let _ = diesel::sql_query("PRAGMA journal_mode=WAL;").execute(conn);
+            // busy_timeout first, so the WAL switch waits for a lock
+            // (CLOACINA-T-1363).
             let _ = diesel::sql_query("PRAGMA busy_timeout=30000;").execute(conn);
+            let _ = diesel::sql_query("PRAGMA journal_mode=WAL;").execute(conn);
         })
         .await
         .ok();
