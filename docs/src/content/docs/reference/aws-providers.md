@@ -219,3 +219,150 @@ use each member.
 | `delete` | `s3:DeleteObject` |
 
 A presigned URL can do only what the credentials that signed it can do.
+
+## `cloacina-provider-athena`
+
+Use it to run an Athena query as a step of a workflow, and to start a
+workflow when a query returns rows. The result of a query stays on S3: the
+context gets its path, not its rows. To read the rows, add a `get_object`
+node of `cloacina-provider-s3` after the query.
+
+| Member | Kind | Config | Params (context in) | Context out |
+|---|---|---|---|---|
+| `run_query` | task | `region`, `endpoint`, `workgroup`, `database`, `output_location`, `query`, `timeout_secs` | `query_text` | `query_execution_id`, `state`, `data_scanned_bytes`, `result_location`, `result_bucket`, `result_key`, `object_key` |
+| `query_returns_rows` | trigger | `region`, `endpoint`, `workgroup`, `database`, `output_location`, `query`, `timeout_secs` | none | the same as `run_query` |
+
+Give each config field. Give an empty string for a text field that you do
+not use.
+
+### Config and params
+
+| Name | Type | Meaning |
+|---|---|---|
+| `region` | string | The AWS region. Empty: the default chain gives the region. |
+| `endpoint` | string | The URL of the Athena endpoint. Empty: AWS, or `AWS_ENDPOINT_URL` when it is set. |
+| `workgroup` | string | The Athena workgroup. Empty: `primary`. |
+| `database` | string | The database of the query, in the Glue Data Catalog. Empty: the query names its tables with their database, or Athena uses `default`. |
+| `output_location` | string | The S3 URI for the result, for example `s3://acme-athena/results/`. Empty: the output location of the workgroup. A query with no output location in the config or in the workgroup fails. |
+| `query` | string | The SQL. `run_query`: empty, the query comes from the `query_text` param. `query_returns_rows`: required. |
+| `timeout_secs` | integer | How long the member waits for the query, in seconds; 1 or more. |
+| `query_text` | string, optional | `run_query`: the SQL of one run, when `query` is empty. |
+
+The member uses a query that you set in the config, also when an earlier
+task put `query_text` in the context.
+
+### What `run_query` puts in the context
+
+| Key | Value |
+|---|---|
+| `query_execution_id` | The id of the query in Athena. |
+| `state` | `SUCCEEDED`. |
+| `data_scanned_bytes` | The bytes that the query scanned. Athena charges by this number. |
+| `result_location` | The S3 URI of the result file, for example `s3://acme-athena/results/<id>.csv`. |
+| `result_bucket` | The bucket of the result file. |
+| `result_key` | The key of the result file. |
+| `object_key` | The same as `result_key`. |
+
+`object_key` lets a `get_object` node with an empty `key` and an empty
+`prefix` read the result. Set its `bucket` to the bucket of
+`output_location`. The result of a `SELECT` is a CSV file with a header row.
+A result over 1 MiB needs `output_dir` on `get_object`. Athena also writes a
+`.csv.metadata` file beside the result.
+
+### When `run_query` fails
+
+The member asks Athena for the state of the query. The first request is
+after 250 ms. Then the time between two requests doubles, to at most 2 s.
+
+- A query that Athena refuses at the start, for example for a syntax error,
+  fails the task with Athena's error.
+- A query that ends `FAILED` or `CANCELLED` fails the task. The error gives
+  the id of the query, its state and Athena's reason, for example
+  `athena query <id> FAILED: TABLE_NOT_FOUND: ...`.
+- When a query has not ended after `timeout_secs`, the member stops it. The
+  task fails with `athena query <id> did not end in <n> s (state RUNNING); it was
+  stopped`.
+
+The task retries as its retry policy says. Each retry starts a new query.
+
+### When `query_returns_rows` fires
+
+Each poll runs the query, waits for it as `run_query` does, and reads the
+first page of the result: the header row and one row.
+
+1. A result with a row fires. The fire context has what `run_query` puts in
+   the context.
+2. A result with no row skips.
+3. A query that fails, or that does not end in `timeout_secs`, fails the
+   poll.
+
+The trigger keeps no cursor. A query that returns rows fires on each poll.
+Write the query so that it returns rows only when the workflow must run, for
+example over the rows since the last run.
+
+Each poll is one Athena query, and Athena charges for the data that each
+query scans, also for a query that returns no rows. A trigger that polls a
+large table every minute scans it 1440 times a day. Use a long
+`poll_interval`, partitions, and a narrow `WHERE`.
+
+### Example
+
+```rust
+constructor!(
+    id = "daily_totals",
+    from = "cloacina-provider-athena@0.1.0",
+    constructor = "run_query",
+    runtime = "native",
+    config = {
+        region = "eu-west-1", endpoint = "", workgroup = "", database = "sales",
+        output_location = "s3://acme-athena/results/",
+        query = "SELECT day, sum(total) FROM orders GROUP BY day", timeout_secs = 600
+    },
+);
+
+constructor!(
+    id = "read_totals",
+    from = "cloacina-provider-s3@0.1.0",
+    constructor = "get_object",
+    runtime = "native",
+    config = {
+        region = "eu-west-1", bucket = "acme-athena", prefix = "", endpoint = "",
+        key = "", output_dir = "/data/athena"
+    },
+    dependencies = ["daily_totals"],
+);
+
+#[trigger(
+    on = "load_late_orders",
+    poll_interval = "1h",
+    from = "cloacina-provider-athena@0.1.0",
+    constructor = "query_returns_rows",
+    runtime = "native",
+    config = {
+        region = "eu-west-1", endpoint = "", workgroup = "", database = "sales",
+        output_location = "s3://acme-athena/triggers/",
+        query = "SELECT id FROM orders WHERE status = 'late' AND day = current_date",
+        timeout_secs = 300
+    },
+)]
+pub struct LateOrders;
+```
+
+The Rust and Python consumers in `providers/cloacina-provider-athena/certify`
+use each member.
+
+### IAM permissions
+
+| Member | Actions |
+|---|---|
+| `run_query` | `athena:StartQueryExecution`, `athena:GetQueryExecution`, `athena:StopQueryExecution` |
+| `query_returns_rows` | the actions of `run_query`, and `athena:GetQueryResults` |
+
+The query also needs these permissions:
+
+- The Glue Data Catalog actions for the tables that it reads, for example
+  `glue:GetDatabase`, `glue:GetTable` and `glue:GetPartitions`.
+- `s3:GetObject` and `s3:ListBucket` on the data.
+- `s3:PutObject` and `s3:GetBucketLocation` on the output location. `query_returns_rows` reads
+the result through Athena, so it also needs `s3:GetObject` on the output
+location.

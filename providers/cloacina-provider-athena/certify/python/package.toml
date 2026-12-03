@@ -1,0 +1,24 @@
+# The Python consumer package of `cloacina-provider-athena` (CLOACINA-T-1340).
+# It uses `run_query` with `cloaca.constructor` and the `query_returns_rows`
+# trigger with `@cloaca.trigger(from_=...)`. The test
+# `crates/cloacina-python/tests/provider_athena_consumption.rs` imports it
+# with the package loader and runs the members against the AWS Emulator.
+#
+# TEMPLATE: `__WORKSPACE__` is the path of the cloacina repository. Write it
+# in before you pack the package.
+[package]
+name = "athena-consumer-py"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "athena_consumer"
+language = "python"
+description = "Uses run_query and the query_returns_rows trigger of cloacina-provider-athena"
+author = "CLOACINA-T-1340"
+entry_module = "athena_consumer.tasks"
+
+[metadata.providers]
+cloacina-provider-athena = { path = "__WORKSPACE__/providers/cloacina-provider-athena" }

@@ -1,0 +1,39 @@
+# The certify harness and Rust consumer fixture of `cloacina-provider-athena`
+# (CLOACINA-T-1340).
+#
+# It packages the provider (and `cloacina-provider-s3`, to read a result) as
+# native providers, stages them, and runs workflows on an embedded runner
+# against the AWS Emulator that use each member: `run_query` (DDL, a query
+# whose result `get_object` reads from S3, a query that fails) and the
+# `query_returns_rows` trigger (skips with no row, fires when a row arrives).
+# Exit 0 earns the compat claim.
+#
+# Core is a path dependency until the release that carries the async provider
+# contract (COLLIERY-I-0696, decision 32). The wave (COLLIERY-I-0699) changes
+# these to crates.io versions, as the fs and kafka harnesses have.
+#
+# `python/` is the Python consumer package of the provider; the test
+# `crates/cloacina-python/tests/provider_athena_consumption.rs` loads it.
+[package]
+name = "certify-athena"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+# Used by macro output, which cargo-machete cannot see.
+[package.metadata.cargo-machete]
+ignored = ["cloacina-workflow"]
+
+[workspace]
+
+[dependencies]
+cloacina = { path = "../../../crates/cloacina", features = ["constructors-wasm"] }
+cloacina-workflow = { path = "../../../crates/cloacina-workflow" }
+tokio = { version = "1.0", features = ["full"] }
+serde_json = "1.0"
+tempfile = "3"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[build-dependencies]
+cloacina-build = { path = "../../../crates/cloacina-build" }
