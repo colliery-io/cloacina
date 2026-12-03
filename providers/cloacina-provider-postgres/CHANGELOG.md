@@ -11,6 +11,10 @@ cloacina core (ADR A-0010); config-schema changes are breaking changes.
   context. Config: `connection`, `sql`, `max_rows` (CLOACINA-T-1328).
 - `execute`: runs SQL with parameters and puts `rows_affected` in the context.
   Config: `connection`, `sql` (CLOACINA-T-1328).
+- `query_to_file`: runs SQL and writes the rows to a Parquet or CSV file;
+  puts `file_path` and `row_count` in the context. Config: `connection`,
+  `sql`, `format`, `path`; the `output_path` param replaces `path` for one
+  run (CLOACINA-T-1330).
 - Connection settings from `POSTGRES_<CONNECTION>_*` environment variables,
   TLS with rustls, and one connection pool for each set of settings
   (CLOACINA-T-1328).

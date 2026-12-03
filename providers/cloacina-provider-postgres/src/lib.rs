@@ -19,6 +19,7 @@
 //!
 //! - `query` runs SQL and puts the rows in the context.
 //! - `execute` runs SQL and puts the count of rows changed in the context.
+//! - `query_to_file` runs SQL and writes the rows to a Parquet or CSV file.
 //!
 //! The provider is native: it runs on the agents of the tenant. A member reads
 //! its credentials from the agent's environment (see the README). Grants are
@@ -31,6 +32,7 @@
 
 pub mod conn;
 pub mod convert;
+pub mod file;
 
 use cloacina_constructor_contract::ConstructorError;
 use cloacina_macros::{constructor, constructor_provider};
@@ -201,9 +203,64 @@ impl Execute {
     }
 }
 
+/// Runs a query and writes its rows to a Parquet or CSV file. The context
+/// gets the path and the row count, not the rows, so a large result does not
+/// go into the context.
+///
+/// Context out: `file_path`, `row_count`.
+#[constructor(
+    kind = task,
+    name = "query_to_file",
+    version = "0.1.0",
+    contract = cloacina_constructor_contract,
+    description = "Runs a Postgres query and writes the rows to a Parquet or CSV file.",
+    author = "cloacina"
+)]
+pub struct QueryToFile {
+    /// The name of the connection: the variables are `POSTGRES_<CONNECTION>_*`.
+    #[config]
+    connection: String,
+    /// The SQL. `$1`, `$2`, ... take the values of `sql_params`.
+    #[config]
+    sql: String,
+    /// `parquet` or `csv`.
+    #[config]
+    format: String,
+    /// The file to write. Its directory must exist. An existing file is replaced.
+    #[config]
+    path: String,
+    /// The values of the parameters, in order.
+    #[param(optional)]
+    sql_params: Option<Vec<Value>>,
+    /// A path for this run, in place of `path`.
+    #[param(optional)]
+    output_path: Option<String>,
+}
+
+impl QueryToFile {
+    async fn execute(&self) -> Result<(), ConstructorError> {
+        let params = self.sql_params.clone().unwrap_or_default();
+        let path = self
+            .output_path
+            .clone()
+            .unwrap_or_else(|| self.path.clone());
+        let written = file::run_query_to_file(
+            &self.connection,
+            &self.sql,
+            &params,
+            &self.format,
+            std::path::Path::new(&path),
+        )
+        .await?;
+        self.set("file_path", written.path.display().to_string());
+        self.set("row_count", written.rows);
+        Ok(())
+    }
+}
+
 constructor_provider!(
     contract = cloacina_constructor_contract,
-    task = [Query, Execute],
+    task = [Query, Execute, QueryToFile],
 );
 
 #[cfg(test)]

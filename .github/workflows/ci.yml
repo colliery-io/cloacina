@@ -138,6 +138,7 @@ jobs:
             # build against.
             providers:
               - 'providers/cloacina-provider-postgres/**'
+              - 'crates/cloacina-tabular/**'
               - 'crates/cloacina-constructor-contract/**'
               - 'crates/cloacina-macros/**'
               - 'crates/cloacina/tests/constructor_provider_postgres_native.rs'

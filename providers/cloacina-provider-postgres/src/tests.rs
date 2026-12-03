@@ -333,3 +333,216 @@ db_test!(a_param_of_the_wrong_kind_names_its_position, {
         "{err}"
     );
 });
+
+// ----- query_to_file (CLOACINA-T-1330) -----
+
+fn read_parquet(path: &std::path::Path) -> Vec<arrow_array::RecordBatch> {
+    let file = std::fs::File::open(path).unwrap();
+    parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file)
+        .unwrap()
+        .build()
+        .unwrap()
+        .map(|b| b.unwrap())
+        .collect()
+}
+
+fn to_file_member(sql: &str, format: &str, path: &str) -> Box<dyn TaskObject> {
+    let cfg = __QueryToFileConfig {
+        connection: CONN.into(),
+        sql: sql.into(),
+        format: format.into(),
+        path: path.into(),
+    };
+    QueryToFile::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
+}
+
+db_test!(query_to_file_writes_parquet_that_matches_the_rows, {
+    use arrow_array::Array;
+    use arrow_array::cast::AsArray;
+    use arrow_array::types::{Int64Type, TimestampMicrosecondType};
+    let t = fresh_table(
+        "to_parquet",
+        "id int8 primary key, name text, amount numeric, doc jsonb, at timestamptz",
+    )
+    .await;
+    run_execute(
+        CONN,
+        &format!(
+            "INSERT INTO {t} VALUES \
+             (1, 'robin', 12.50, '{{\"a\": 1}}', '2026-12-03T04:05:06Z'), \
+             (2, NULL, NULL, NULL, NULL)"
+        ),
+        &[],
+    )
+    .await
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rows.parquet");
+    let out = run_member(
+        to_file_member(
+            &format!("SELECT id, name, amount, doc, at FROM {t} WHERE id >= $1 ORDER BY id"),
+            "parquet",
+            path.to_str().unwrap(),
+        ),
+        json!({ "sql_params": [1] }),
+    )
+    .await;
+    let ctx = context_of(&out);
+    assert_eq!(ctx["row_count"], 2);
+    assert_eq!(ctx["file_path"], path.to_str().unwrap());
+    assert!(
+        ctx.get("rows").is_none(),
+        "the rows stay out of the context"
+    );
+
+    let batches = read_parquet(&path);
+    let b = &batches[0];
+    assert_eq!(b.num_rows(), 2);
+    assert_eq!(
+        b.column(0).as_primitive::<Int64Type>().values().to_vec(),
+        [1, 2]
+    );
+    assert_eq!(b.column(1).as_string::<i32>().value(0), "robin");
+    assert!(b.column(1).is_null(1));
+    assert_eq!(b.column(2).as_string::<i32>().value(0), "12.50");
+    assert_eq!(b.column(3).as_string::<i32>().value(0), r#"{"a":1}"#);
+    assert_eq!(
+        b.column(4)
+            .as_primitive::<TimestampMicrosecondType>()
+            .value(0),
+        chrono::DateTime::parse_from_rfc3339("2026-12-03T04:05:06Z")
+            .unwrap()
+            .timestamp_micros()
+    );
+});
+
+db_test!(query_to_file_writes_csv_with_a_header, {
+    setup();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rows.csv");
+    let w = file::run_query_to_file(
+        CONN,
+        "SELECT n, 'row ' || n AS label FROM generate_series(1, 3) n",
+        &[],
+        "csv",
+        &path,
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.rows, 3);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "n,label\n1,row 1\n2,row 2\n3,row 3\n"
+    );
+});
+
+db_test!(output_path_in_the_context_replaces_the_configured_path, {
+    setup();
+    let dir = tempfile::tempdir().unwrap();
+    let configured = dir.path().join("configured.csv");
+    let per_run = dir.path().join("run-42.csv");
+    let out = run_member(
+        to_file_member("SELECT 1 AS one", "csv", configured.to_str().unwrap()),
+        json!({ "output_path": per_run.to_str().unwrap() }),
+    )
+    .await;
+    assert_eq!(context_of(&out)["file_path"], per_run.to_str().unwrap());
+    assert!(per_run.exists());
+    assert!(!configured.exists());
+});
+
+db_test!(a_result_larger_than_a_batch_writes_every_row, {
+    use arrow_array::cast::AsArray;
+    use arrow_array::types::Int64Type;
+    setup();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.parquet");
+    let n = 20_000;
+    let w = file::run_query_to_file(
+        CONN,
+        "SELECT n::int8 FROM generate_series(1, $1) n",
+        &[json!(n)],
+        "parquet",
+        &path,
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.rows, n as u64);
+    let values: Vec<i64> = read_parquet(&path)
+        .iter()
+        .flat_map(|b| b.column(0).as_primitive::<Int64Type>().values().to_vec())
+        .collect();
+    assert_eq!(values, (1..=n as i64).collect::<Vec<_>>());
+});
+
+db_test!(a_query_that_fails_part_way_leaves_no_file, {
+    setup();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fails.parquet");
+    // Division by zero at row 5000, after rows went to the writer.
+    let err = file::run_query_to_file(
+        CONN,
+        "SELECT 1 / (n - 5000) AS x FROM generate_series(1, 10000) n",
+        &[],
+        "parquet",
+        &path,
+    )
+    .await
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(err.contains("division by zero"), "{err}");
+    // The writer thread removes its temporary file when it sees the closed
+    // channel; give it a moment.
+    for _ in 0..50 {
+        if std::fs::read_dir(dir.path()).unwrap().count() == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(!path.exists());
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        0,
+        "no temporary file stays"
+    );
+});
+
+db_test!(a_path_that_cannot_be_written_is_named, {
+    setup();
+    let err = file::run_query_to_file(
+        CONN,
+        "SELECT 1 AS one",
+        &[],
+        "csv",
+        std::path::Path::new("/no/such/dir/t1330.csv"),
+    )
+    .await
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(err.contains("/no/such/dir/t1330.csv"), "{err}");
+});
+
+db_test!(a_column_with_no_file_type_fails_before_a_file_is_made, {
+    setup();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("arr.csv");
+    let err = file::run_query_to_file(CONN, "SELECT ARRAY[1] AS arr", &[], "csv", &path)
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        err.contains("column `arr`") && err.contains("::text"),
+        "{err}"
+    );
+    assert!(!path.exists());
+
+    let err = file::run_query_to_file(CONN, "SELECT 1", &[], "json", &path)
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(err.contains("`json`"), "{err}");
+});

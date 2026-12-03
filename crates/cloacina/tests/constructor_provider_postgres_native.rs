@@ -15,8 +15,8 @@
  */
 
 //! CLOACINA-T-1328: `cloacina-provider-postgres` loads as a native provider
-//! and its `execute` and `query` members run through the loader, with their
-//! credentials from the environment.
+//! and its `execute`, `query` and `query_to_file` members run through the
+//! loader, with their credentials from the environment.
 //!
 //! The members run on the provider's own async runtime, as on an agent. The
 //! test runs more calls at once than the pool has connections, to show that
@@ -42,6 +42,14 @@ struct QueryConfig {
     connection: String,
     sql: String,
     max_rows: u64,
+}
+
+#[derive(Serialize)]
+struct QueryToFileConfig {
+    connection: String,
+    sql: String,
+    format: String,
+    path: String,
 }
 
 #[derive(Serialize)]
@@ -202,4 +210,34 @@ async fn postgres_members_run_through_the_loader_with_credentials_from_the_envir
         assert_eq!(rows[0]["name"], want, "call {i}");
         assert_eq!(out.get("row_count"), Some(&serde_json::json!(1)));
     }
+
+    // CLOACINA-T-1330: `query_to_file` writes on a blocking thread of the
+    // provider's runtime and puts the path in the context.
+    let file = work.path().join("rows.csv");
+    let to_file = load_task_constructor(
+        &search_path,
+        PROVIDER,
+        "query_to_file",
+        &QueryToFileConfig {
+            connection: "t1328_loader".into(),
+            sql: "SELECT id, name FROM t1328_loader ORDER BY id".into(),
+            format: "csv".into(),
+            path: file.display().to_string(),
+        },
+        &grants,
+    )
+    .expect("load query_to_file");
+    let out = to_file
+        .execute(Context::new())
+        .await
+        .expect("query_to_file");
+    assert_eq!(out.get("row_count"), Some(&serde_json::json!(2)));
+    assert_eq!(
+        out.get("file_path"),
+        Some(&serde_json::json!(file.display().to_string()))
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "id,name\n1,robin\n2,sam\n"
+    );
 }

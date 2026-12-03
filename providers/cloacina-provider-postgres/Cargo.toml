@@ -11,7 +11,7 @@
 exclude = ["certify"]
 name = "cloacina-provider-postgres"
 version = "0.1.0"
-description = "Postgres provider for cloacina: query and execute task members (native)."
+description = "Postgres provider for cloacina: query, execute and query_to_file task members (native)."
 license = "Apache-2.0"
 repository = "https://github.com/colliery-io/cloacina"
 edition = "2024"
@@ -43,12 +43,13 @@ native = []
 [dependencies]
 cloacina-macros = { path = "../../crates/cloacina-macros" }
 cloacina-constructor-contract = { path = "../../crates/cloacina-constructor-contract" }
+cloacina-tabular = { path = "../../crates/cloacina-tabular" }
 fidius-core = { version = "=0.6.0", features = ["async"] }
 fidius-macro = "=0.6.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-tokio = { version = "1", features = ["rt", "time"] }
+tokio = { version = "1", features = ["rt", "time", "sync"] }
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1", "with-uuid-1", "with-chrono-0_4"] }
 deadpool-postgres = "0.15"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
@@ -64,6 +65,11 @@ rustls-pemfile = "2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+# The tests read written files back.
+parquet = { version = "60", default-features = false, features = ["arrow", "snap"] }
+arrow-array = "60"
+csv = "1"
+tempfile = "3"
 
 [profile.release]
 opt-level = "s"

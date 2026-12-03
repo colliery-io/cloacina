@@ -9,6 +9,7 @@ on the agents of the tenant, and its grants are advisory.
 |---|---|---|---|---|
 | `query` | task | `connection`, `sql`, `max_rows` | `sql_params` (optional) | `rows`, `row_count` |
 | `execute` | task | `connection`, `sql` | `sql_params` (optional) | `rows_affected` |
+| `query_to_file` | task | `connection`, `sql`, `format`, `path` | `sql_params`, `output_path` (both optional) | `file_path`, `row_count` |
 
 - `connection`: the name of the connection. It selects the environment
   variables, see below. Letters, digits and `_` only.
@@ -17,6 +18,16 @@ on the agents of the tenant, and its grants are advisory.
   the task. Add a `LIMIT`, or write a large result to a file.
 - `sql_params`: a JSON array in the context. JSON `null` is SQL `NULL`.
 - `rows`: an array of objects, one for each row, keyed by column name.
+- `format`: `parquet` or `csv`.
+- `path`: the file that `query_to_file` writes. Its directory must exist. An
+  existing file is replaced. `output_path` in the context replaces `path` for
+  one run, for example a path with the date of the run.
+
+`query_to_file` has no row cap: it writes the rows as they come, and the
+context gets only the path and the count. It writes to a temporary file in the
+same directory and renames it at the end, so a failed query leaves no file at
+the path. Put the file where the next task can read it, for example on a
+volume of the agent or a mounted bucket.
 
 ```rust
 constructor!(
@@ -84,6 +95,12 @@ the type that the server expects for its position.
 | `timestamp` | string, `YYYY-MM-DDTHH:MM:SS[.ffffff]` |
 | `timestamptz` | string, RFC 3339 in UTC (`2026-12-03T04:05:06Z`) |
 | `bytea` | string, hex with a `\x` prefix |
+
+In a file (`query_to_file`), the types are written as follows: integers as
+`Int64`, floats as `Float64`, `numeric`, `json`, `jsonb` and `uuid` as text,
+`bytea` as binary, and the date and time types as Parquet dates, times and
+timestamps (`timestamptz` in UTC). In CSV, each value is written as in the
+JSON column above; `NULL` is an empty field.
 
 Another type (an array, an interval, a range) fails with a message that names
 the column or the parameter. Cast it in the SQL, for example `tags::text` or
