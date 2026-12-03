@@ -126,6 +126,8 @@ variables on the agents that they start:
   default.
 - `CLOACINA_AGENT_MAX_CONCURRENCY` from the `max_concurrency` of the pool, and
   `CLOACINA_AGENT_POOL` for a pool other than `default`.
+- `CLOACINA_AGENT_WARM_WORKER_IDLE_SECONDS` from the
+  `warm_worker_idle_seconds` of the pool, when the pool sets it.
 - `CLOACINA_AGENT_CPU` and `CLOACINA_AGENT_MEMORY`: the Kubernetes actuator
   sets them from the limit of the pool, or from its request when it sets no
   limit. The Docker actuator sets them from the limits of the container.
@@ -133,7 +135,7 @@ variables on the agents that they start:
   [Actuator selection](#actuator-selection) and [Autoscaler](#autoscaler).
 
 The actuators do not set `CLOACINA_AGENT_RESERVED_MEMORY`,
-`CLOACINA_AGENT_TASK_ADDRESS_SPACE_FACTOR`, the warm worker variables or
+`CLOACINA_AGENT_TASK_ADDRESS_SPACE_FACTOR`, the other warm worker variables or
 `CLOACINA_AGENT_TASK_OUTPUT_MASKING`. The agent does not delete the file of
 `CLOACINA_API_KEY_FILE`.
 

@@ -11,6 +11,10 @@ on:
         description: "Rolling upgrade: a git ref to upgrade from, in place of the last release tag (CLOACINA-T-1046)"
         type: string
         default: ''
+      release:
+        description: "Run the release-only jobs (macOS)"
+        type: boolean
+        default: false
   # Allow release workflow to trigger nightly as a prerequisite
   workflow_call:
     inputs:
@@ -18,13 +22,17 @@ on:
         description: "Rolling upgrade: a git ref to upgrade from, in place of the last release tag (CLOACINA-T-1046)"
         type: string
         default: ''
+      release:
+        description: "Run the release-only jobs (macOS)"
+        type: boolean
+        default: false
 
 concurrency:
   group: nightly
   cancel-in-progress: true
 
 # Resilience against transient crates.io download flakes ([56] connection reset /
-# SSL eof) that have repeatedly failed coverage (cargo install cargo-tarpaulin)
+# SSL eof) that have repeatedly failed coverage (cargo install of its tool)
 # and sdk-contract on otherwise-green code. cargo retries its own fetches.
 env:
   CARGO_NET_RETRY: "10"
@@ -42,6 +50,8 @@ jobs:
   cloacina-tests:
     name: Full Test Suite
     uses: ./.github/workflows/cloacina.yml
+    with:
+      include_macos: ${{ inputs.release == true }}
 
   # -----------------------------------------------------------------------
   # Examples & tutorials validation
@@ -63,6 +73,7 @@ jobs:
   # release-blocking.
   #
   # The packaging path shells out to `cargo build --target wasm32-wasip2`
+  # (and wasm32-wasip3 for async-provider-fixture, CLOACINA-T-1305)
   # on the fixture crates under examples/constructor-contract (and builds
   # host cdylibs for the native provider fixtures under providers/), so the
   # wasm target must be installed. Targets are scoped ('*constructor*' +
@@ -78,10 +89,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Rust (with wasm32-wasip2)
-        uses: dtolnay/rust-toolchain@1.99.0
+      - name: Set up Rust (with wasm32-wasip2 and wasm32-wasip3)
+        uses: dtolnay/rust-toolchain@1.100.0
         with:
-          targets: wasm32-wasip2
+          targets: wasm32-wasip2, wasm32-wasip3
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -126,7 +137,7 @@ jobs:
           python-version: '3.12'
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -137,7 +148,7 @@ jobs:
         run: cargo test -p cloacina-compiler --features sqlite --test interface_registry -- --ignored --nocapture
 
   # -----------------------------------------------------------------------
-  # Code coverage — cargo-tarpaulin on cloacina core
+  # Code coverage — cargo-llvm-cov on cloacina core
   # -----------------------------------------------------------------------
 
   coverage:
@@ -164,20 +175,22 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          components: llvm-tools-preview
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: "cloacina-coverage"
 
-      - name: Install cargo-tarpaulin
-        run: cargo install cargo-tarpaulin
+      - name: Install cargo-llvm-cov
+        run: cargo install cargo-llvm-cov --locked
 
       # Pre-build the primitive-only cdylib fixtures (T-0550 / I-0102 T-D).
       # `crates/cloacina/tests/integration/dal/reconciler_e2e_load.rs::read_fixture_dylib`
       # panics when these aren't on disk; the integration angreal task does
-      # this pre-build but tarpaulin invokes cargo directly and bypasses it.
+      # this pre-build but cargo-llvm-cov invokes cargo directly and bypasses it.
       # Mirrors `.angreal/test/integration.py::build_test_packages`.
       - name: Pre-build test fixtures
         run: |
@@ -186,17 +199,18 @@ jobs:
             (cd "examples/fixtures/$fixture" && cargo build -p "$fixture")
           done
 
+      # CLOACINA-T-1297: compile-time instrumentation. Tarpaulin's ptrace
+      # engine patched the test binary at run time, and a SQLite test read
+      # garbage values under it only.
       - name: Run coverage (cloacina core)
         run: |
-          cargo tarpaulin \
+          mkdir -p target/coverage
+          cargo llvm-cov \
             -p cloacina \
             --features postgres,sqlite,macros \
-            --out xml \
-            --output-dir target/coverage \
-            --skip-clean \
-            --timeout 300 \
-            --exclude-files "crates/cloacina/tests/*" \
-            --exclude-files "crates/cloacina/src/python/*" \
+            --cobertura \
+            --output-path target/coverage/cobertura.xml \
+            --ignore-filename-regex "(crates/cloacina/tests/|crates/cloacina/src/python/)" \
             -- --test-threads=1
         env:
           DATABASE_URL: postgres://cloacina:cloacina@localhost:15432/cloacina
@@ -229,13 +243,16 @@ jobs:
   # cloacina-server, the compiler service, and the Postgres they require
   # are Linux deployments and are not checked here — no Homebrew Postgres
   # cluster, no server lib/auth suites, no postgres integration leg. The
-  # PR lane (cloacina.yml unit-tests) already runs the macOS unit tests;
-  # this is the nightly integration pass for the library on its embedded
+  # macOS unit tests (cloacina.yml unit-tests) and this job run only for a
+  # release; this is the integration pass for the library on its embedded
   # backend. libpq is still installed: cloacina's default features link it.
   # -----------------------------------------------------------------------
 
   macos-library-daemon:
     name: macOS Library + Daemon (sqlite)
+    # Release only: macOS runners are scarce, and PRs and the scheduled
+    # nightly run Linux only.
+    if: inputs.release == true
     runs-on: macos-latest
     timeout-minutes: 45
 
@@ -259,7 +276,7 @@ jobs:
           echo "PKG_CONFIG_PATH=$(brew --prefix libpq)/lib/pkgconfig" >> $GITHUB_ENV
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -292,7 +309,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -387,7 +404,7 @@ jobs:
 
       - name: Set up Rust
         if: steps.tag.outputs.run == 'true'
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         if: steps.tag.outputs.run == 'true'
@@ -512,7 +529,7 @@ jobs:
           packages: libpq-dev
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -558,6 +575,15 @@ jobs:
             sleep 1
           done
           curl -fsS "$CLOACINA_SERVER_URL/health"
+
+      # CLOACINA-T-1296: a check that expects an answer the head changed on
+      # purpose (a "Changed (breaking)" line of the CHANGELOG) is rewritten
+      # to expect the new answer. Each one is named in the job's notices;
+      # every other check runs as released.
+      - name: Known breaks of the last release's client suites
+        env:
+          PREVIOUS_TAG: ${{ steps.tag.outputs.tag }}
+        run: python3 -I head/scripts/sdk_skew_known_breaks.py --previous-tag "$PREVIOUS_TAG" --previous-root previous
 
       - name: Rust client of the last release
         working-directory: previous
@@ -626,7 +652,7 @@ jobs:
 
       - name: Set up Rust
         if: steps.plan.outputs.run == 'true'
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         if: steps.plan.outputs.run == 'true'
@@ -723,7 +749,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: wasm32-unknown-unknown
 

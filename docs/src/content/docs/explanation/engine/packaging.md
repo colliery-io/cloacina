@@ -28,7 +28,7 @@ error, sizes the buffers and checks the ABI, so there are no hand-written
 `extern "C"` functions and no raw pointers in the types.
 
 The trait is `CloacinaPlugin` in `cloacina-workflow-plugin`, declared with
-`#[fidius::plugin_interface(version = 8, buffer = PluginAllocated)]`. Its
+`#[fidius::plugin_interface(version = 9, buffer = PluginAllocated)]`. Its
 eleven methods are called by index; the
 [FFI vtable reference](../../../reference/ffi-vtable/) lists them, the version
 since which each is optional, and the wire types. A plugin that lacks an
@@ -72,9 +72,18 @@ the process dies (on macOS, with SIGKILL). So the package loader keeps every
 handle it opens. The cost is memory: each version of a package that was loaded
 stays mapped until the process ends.
 
-A fidius call is synchronous and a handle must not be called from two threads
-at once. The host holds each graph plugin's handle behind a mutex and calls it
-in `spawn_blocking`, so a call does not block the async runtime. The library
+A synchronous fidius call must not use a handle from two threads at once. The
+host holds each graph plugin's handle behind a mutex and calls it in
+`spawn_blocking`, so a call does not block the async runtime.
+
+A task call is different. `execute_task` is an `async fn`, and the host calls
+it with fidius's `call_method_async`. The mutex covers only the start of the
+call, so the tasks of one package run at the same time. Each task runs on the
+async runtime of the package; the host sets one worker for each CPU. A task
+that waits holds no host thread. When the host drops the call (a time limit, a
+cancel), the task stops at its next `.await`. The task id and the log context
+go with the task future across each `.await`. A task that the package starts
+itself, for example with `tokio::spawn`, gets no task id and no log context. The library
 file is written to a temporary directory that lives as long as the handle.
 
 ## Packaged computation graphs

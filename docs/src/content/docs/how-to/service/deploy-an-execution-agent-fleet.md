@@ -303,9 +303,15 @@ A short task that uses little memory and runs often can skip the worker
 process: mark it `inline = true`. It then runs in the agent process, with no
 memory limit and no kill.
 
+A task that is slow to load and runs every few minutes can keep its warm
+worker longer: set `--warm-worker-idle-seconds 600` on the pool. Each idle
+worker keeps its memory for that time (78 MiB for a Python task with pandas,
+pyarrow and duckdb). See
+[warm workers](../../../explanation/service/execution-agent-fleet/#warm-workers).
+
 To use agents that you start by hand in a pool, create the pool with
 `--agents 0`. Then start each agent with `--pool large`, and its `--cpu`,
-`--memory` and `--max-concurrency`.
+`--memory`, `--max-concurrency` and `--warm-worker-idle-seconds`.
 
 To remove a pool:
 

@@ -33,6 +33,11 @@ cloacina-workflow = { workspace = true}
 tracing-core = "0.1"
 log = "0.4"
 
+# CLOACINA-T-1310: `execute_task` is an `async fn`; the package's async
+# runtime and its entry points come with fidius's `async` feature.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+fidius = { workspace = true, features = ["async"] }
+
 [dev-dependencies]
 tempfile = "3"
 tracing = "0.1"

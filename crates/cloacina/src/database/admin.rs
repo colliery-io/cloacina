@@ -136,6 +136,11 @@ mod postgres_impl {
         ///
         /// If `tenant_config.password` is empty, a secure 32-character password will be auto-generated.
         /// Returns the tenant credentials for distribution to the tenant.
+        ///
+        /// One transaction under the migration lock, taken before the
+        /// transaction starts (CLOACINA-T-1299): two creates of one tenant
+        /// at once make it once, and the other gets
+        /// [`AdminError::TenantExists`].
         pub async fn create_tenant(
             &self,
             tenant_config: TenantConfig,
@@ -189,6 +194,12 @@ mod postgres_impl {
             // Execute all tenant setup SQL in a transaction
             let txn_result = conn
                 .interact(move |conn| {
+                    // CLOACINA-T-1299: the migration lock is taken before the
+                    // transaction starts, so two creates of one tenant run
+                    // one after the other. The second one's check then sees
+                    // the first one's user and answers `TenantExists`; it no
+                    // longer fails on the schema the first one made.
+                    take_session_migration_lock(conn)?;
                     let result =
                         conn.transaction::<(), AdminError, _>(|conn: &mut diesel::PgConnection| {
                             // 0. Refuse a tenant that exists (CLOACINA-T-1035).
@@ -298,7 +309,9 @@ mod postgres_impl {
                     // the transaction, but never let a pooled admin connection
                     // escape with a tenant search_path under any code path.
                     let _ = diesel::sql_query("SET search_path TO public").execute(conn);
-                    result
+                    let released = release_session_migration_lock(conn);
+                    result?;
+                    released
                 })
                 .await
                 .map_err(|e| AdminError::SqlExecution {
@@ -726,6 +739,48 @@ mod postgres_impl {
             .map_err(|e| AdminError::SqlExecution {
                 message: format!("Failed to take the migration lock: {}", e),
             })
+    }
+
+    #[derive(diesel::QueryableByName)]
+    struct Unlocked {
+        #[diesel(sql_type = diesel::sql_types::Bool)]
+        unlocked: bool,
+    }
+
+    /// Takes the migration lock for the session, outside any transaction
+    /// (CLOACINA-T-1295). The transaction that follows starts after the
+    /// previous holder's commit, so it reads the catalog as that commit left
+    /// it. [`release_session_migration_lock`] gives it back.
+    fn take_session_migration_lock(conn: &mut diesel::PgConnection) -> Result<(), AdminError> {
+        diesel::sql_query("SELECT pg_advisory_lock($1)")
+            .bind::<diesel::sql_types::BigInt, _>(
+                crate::database::migration_lock::MIGRATION_LOCK_KEY,
+            )
+            .execute(conn)
+            .map(|_| ())
+            .map_err(|e| AdminError::SqlExecution {
+                message: format!("Failed to take the migration lock: {}", e),
+            })
+    }
+
+    /// Gives back the lock of [`take_session_migration_lock`].
+    fn release_session_migration_lock(conn: &mut diesel::PgConnection) -> Result<(), AdminError> {
+        let row = diesel::sql_query("SELECT pg_advisory_unlock($1) AS unlocked")
+            .bind::<diesel::sql_types::BigInt, _>(
+                crate::database::migration_lock::MIGRATION_LOCK_KEY,
+            )
+            .get_result::<Unlocked>(conn)
+            .map_err(|e| AdminError::SqlExecution {
+                message: format!("Failed to release the migration lock: {}", e),
+            })?;
+        if row.unlocked {
+            Ok(())
+        } else {
+            Err(AdminError::SqlExecution {
+                message: "Failed to release the migration lock: the session did not hold it"
+                    .to_string(),
+            })
+        }
     }
 
     /// Makes the build role of `schema_name` if it is absent and gives it the
@@ -1247,7 +1302,10 @@ mod postgres_impl {
         /// (CLOACINA-T-1080). The server runs it at start, after the
         /// migrations of `public`; embedded use and the daemon never do.
         ///
-        /// One transaction under the migration lock, safe to run again:
+        /// One transaction under the migration lock, safe to run again. The
+        /// lock is taken before the transaction starts, so servers that start
+        /// together run the step one after the other, each on the catalog the
+        /// one before left (CLOACINA-T-1295):
         /// - a schema `cloacina_global` with migrations (a tenant of that
         ///   name) stops it;
         /// - the mark [`GLOBAL_LAYOUT_TABLE`] is read with the release check
@@ -1267,9 +1325,21 @@ mod postgres_impl {
                 .await
                 .map_err(|e| AdminError::Pool(e.to_string()))?;
             conn.interact(|conn| {
-                conn.transaction::<GlobalSplit, AdminError, _>(|conn| {
+                // CLOACINA-T-1295: the lock is taken before the transaction
+                // starts. A session that waits for it inside its transaction
+                // keeps the catalog it had read before the wait, so it does
+                // not see the schema another server made meanwhile, and
+                // `CREATE SCHEMA IF NOT EXISTS` fails on a duplicate key. A
+                // transaction that starts after the lock reads the catalog
+                // afresh.
+                take_session_migration_lock(conn)?;
+                let split = conn.transaction::<GlobalSplit, AdminError, _>(|conn| {
                     split_global_schema_in(conn, crate::database::schema_release::RELEASE)
-                })
+                });
+                let released = release_session_migration_lock(conn);
+                let split = split?;
+                released?;
+                Ok(split)
             })
             .await
             .map_err(|e| AdminError::SqlExecution {

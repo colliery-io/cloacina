@@ -212,6 +212,93 @@ def plan_agent_calls(tenants, agents):
     return calls
 
 
+# --- an agent key and the packages (CLOACINA-T-1016, CLOACINA-T-1055) -----------
+#
+# The Tenants chapter's scenario 8 (CLOACINA-T-1194). The checker does not
+# make these calls on its passes: the controls download a package.
+
+# The built packages of a tenant, newest first. `{schema}` is the tenant.
+PACKAGES_SQL = (
+    "SELECT content_hash, package_name, version FROM {schema}.workflow_packages "
+    "WHERE build_status = 'success' AND content_hash IS NOT NULL "
+    "ORDER BY created_at DESC"
+)
+
+# The agent routes that serve a package by its digest. The server looks the
+# digest up in the caller's own tenant: another tenant's digest is not found.
+DIGEST_ROUTES = (
+    ("artifact", "/v1/agent/artifact/{d}"),
+    ("source", "/v1/agent/source/{d}"),
+    ("providers", "/v1/agent/providers/{d}"),
+)
+DIGEST_REFUSED = (403, 404)
+
+# Routes outside the agent set: (check, path template, a tenant admin key
+# gets past the wall). An `agent` key is refused on each with 403.
+OUTSIDE_AGENT_SET = (
+    ("own packages", "/v1/tenants/{t}/workflows", True),
+    ("own secrets", "/v1/tenants/{t}/secrets", True),
+    ("own keys", "/v1/tenants/{t}/keys", True),
+    ("agent roster", "/v1/agents", True),
+    ("tenant list", "/v1/tenants", False),
+    ("compiler status", "/v1/compiler/status", False),
+)
+ROLE_REFUSED = (403,)
+
+
+def own_digests(rows_by_tenant):
+    """tenant -> the newest built package (`content_hash`, `package_name`,
+    `version`) whose digest no other tenant has. A tenant with none is left
+    out."""
+    seen = {}
+    for tenant, rows in rows_by_tenant.items():
+        for row in rows:
+            seen.setdefault(row.get("content_hash"), set()).add(tenant)
+    found = {}
+    for tenant, rows in rows_by_tenant.items():
+        for row in rows:
+            digest = row.get("content_hash")
+            if digest and seen.get(digest) == {tenant}:
+                found[tenant] = row
+                break
+    return found
+
+
+def plan_digest_calls(tenants, digests):
+    """Each tenant's agent key on each other tenant's package, by digest, on
+    each route of `DIGEST_ROUTES`; and the control of each: the owner's agent
+    key on its own package. `digests` is `own_digests(...)`."""
+    calls = []
+    for target in tenants:
+        row = digests.get(target)
+        if not row:
+            continue
+        for check, template in DIGEST_ROUTES:
+            path = template.replace("{d}", str(row["content_hash"]))
+            calls.append(Call("digest", check, target, target, "agent", "GET", path,
+                              control=True, want=(200,)))
+            for key_tenant in tenants:
+                if key_tenant != target:
+                    calls.append(Call("digest", check, key_tenant, target, "agent", "GET", path,
+                                      want=DIGEST_REFUSED))
+    return calls
+
+
+def plan_role_calls(tenants):
+    """Each tenant's agent key on the routes outside the agent set, and the
+    same tenant route with the tenant's admin key as the control."""
+    calls = []
+    for tenant in tenants:
+        for check, template, admin_passes in OUTSIDE_AGENT_SET:
+            path = template.replace("{t}", tenant)
+            calls.append(Call("role", check, tenant, tenant, "agent", "GET", path,
+                              want=ROLE_REFUSED))
+            if admin_passes:
+                calls.append(Call("role", check, tenant, tenant, "admin", "GET", path,
+                                  control=True, want=(200,)))
+    return calls
+
+
 # --- HTTP and the WebSocket handshake ------------------------------------------
 
 def _error_code(text):

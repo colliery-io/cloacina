@@ -186,9 +186,12 @@ roster row.
   `--fleet-task-timeout-s`, never more than `--fleet-task-timeout-max-s`
   (with a warning).
 - **The agent enforces it.** The clock starts when the worker has loaded the
-  package (a load longer than 20 seconds comes off the limit). Past the
-  limit the agent kills the worker and every process the task started, and
-  reports a timeout. The server waits for the limit plus 30 seconds, then
+  package (a load longer than 20 seconds comes off the limit). At the limit
+  the worker drops the call of a Rust task, and the task stops at its next
+  `.await`. The worker waits 1 second. If the task stopped, the worker
+  reports a timeout and stays warm. If not, the agent ends the worker. At
+  the limit plus 3 seconds, the agent kills a worker that has not reported,
+  and every process the task started, and reports a timeout. The server waits for the limit plus 30 seconds, then
   sends the agent a cancel.
 - **A result the agent still holds is waited for.** If the agent still holds
   the packet after the cancel (its row is not acked and its heartbeat
@@ -356,6 +359,15 @@ the agent is above 80% of its memory. The `--warm-worker*` flags set these
 bounds; `--warm-workers 0` turns warm workers off. Idle warm workers hold no
 slot, but their memory counts for the agent.
 
+A pool sets the idle time of its agents' warm workers with
+`warm_worker_idle_seconds` (1 to 86400). With no value, the agent's
+`--warm-worker-idle-seconds` applies (60 s). A longer idle time helps a
+package that is slow to load and runs every few minutes. A Python task that
+imports pandas, pyarrow and duckdb took about 10.5 s on a new worker and
+2 ms on a warm worker. A longer idle time also keeps memory: one idle worker
+of that package held 78 MiB. The 80% check above still ends idle workers
+when the agent is short of memory.
+
 #### Graph firings
 
 `--fleet-graph-firings` is `inline` by default: the firing runs in the agent
@@ -482,14 +494,20 @@ poll runs on an agent of the tenant. The interval, the target workflow and
 4. **Fire.** The server starts the workflow as for a poll in process.
 
 A poll is held like a task with no memory request, and to
-`--fleet-poll-timeout-s`; the server waits that plus 10 seconds. A poll with
+`--fleet-poll-timeout-s` (30 s); the server waits that plus 10 seconds. A
+provider member trigger uses its own `poll_timeout` (60 s by default) in
+place of `--fleet-poll-timeout-s`. A poll with
 no answer (no agent, all full, no answer in time, a refusal, an error) fires
 nothing; the reason is in the trigger's `last_poll_error`, and the next
 interval polls again.
 
 A poll uses a warm worker of its own kind, so a trigger's state in memory
-lasts only as long as that worker. Keep state that must last outside the
-process. A tenant with a poll trigger keeps at least one agent in `default`
+lasts only as long as that worker. Keep state that must last in the
+trigger's cursor: the packet carries the stored cursor (`cursor`), and the
+answer of the agent carries the next one (the key `"cursor"` of the answer).
+The server saves it on the schedule row. An agent of an earlier release
+ignores the cursor; the server then keeps the stored value. See
+[Keep a Trigger Cursor](../../../how-to/workflows/keep-a-trigger-cursor/). A tenant with a poll trigger keeps at least one agent in `default`
 with an actuator; with agents you start yourself, keep one running. Each
 poll is one dispatch: a 10-second interval sends 360 packets an hour.
 

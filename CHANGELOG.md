@@ -9,6 +9,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **fidius 0.6.0 and Rust 1.100** (CLOACINA-T-1303). Every crate has
+  `rust-version = "1.100"`. A crate that depends on Cloacina needs Rust
+  1.100 or later. The fidius crates move from 0.5.10 to `=0.6.0`, and the
+  fidius ABI version goes from 500 to 600. The host refuses a native library
+  that fidius 0.5 built: `incompatible ABI version: got 500, expected 600:
+  ... build the package again with this Cloacina release`. This applies to
+  each packaged Rust workflow and each native provider.
+
+- **The workflow plugin interface goes from version 8 to 9**
+  (CLOACINA-T-1310, CLOACINA-T-1306, CLOACINA-T-1308). Version 8 was not
+  released: 0.12 has version 7. `execute_task` of `CloacinaPlugin` is an
+  `async fn`.
+  New last fields: `TaskExecutionRequest.log_context`,
+  `TriggerPackageMetadata.poll_timeout`, and `cursor_json` on
+  `TriggerInvokeRequest` and `TriggerInvokeResult`. The host refuses a Rust
+  package built for version 8 and marks it as needing a new build.
+
+- **`CloacinaLog` host interface version 2** (CLOACINA-T-1310). `write_line`
+  takes a log context id as its first argument, and the new `context_ended`
+  tells the host that a call stopped. The host does not bind a library built
+  for version 1, and the log lines of that library are lost. The log line of
+  a native provider member and of a packaged task again carries the span of
+  the caller (the task attempt ids), also when the member runs on its own
+  async runtime.
+
+- **Provider contract: task and trigger members are async**
+  (CLOACINA-T-1304). `TaskObject::execute` and `TriggerObject::poll` return
+  a `MemberFuture`. The task and trigger interface versions go from 1 to 2
+  (`TASK_CONSTRUCTOR_INTERFACE_VERSION`, `TRIGGER_CONSTRUCTOR_INTERFACE_VERSION`).
+  The host still loads a provider of version 1. `#[constructor]` accepts a
+  body written as `fn` or as `async fn`. In a native provider:
+  - the member future must be `Send`, so a body that holds an `Rc` across an
+    `.await` does not build;
+  - a provider with a task or trigger member needs
+    `fidius-core = { version = "0.6", features = ["async"] }`.
+
+- **`cloacina::trigger::TriggerError` has a new variant `CursorTooLarge
+  { size, limit }`** (CLOACINA-T-1307). A `match` on it with no wildcard arm
+  needs the arm.
+
 - **A context error keeps its kind and its task ID** (CLOACINA-T-1241).
   - `cloacina_workflow::ContextError` has a new variant `InvalidScope(String)`.
     A `match` on it with no wildcard arm needs the arm.
@@ -68,12 +108,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and a Python graph that its import does not register or whose
   `entry_module` is not set. The reactors the refused load started are
   stopped.
-
-- **`#[reactor(from = .., constructor = ..)]` is a compile error in a
-  packaged build** (CLOACINA-T-1207). Before, a packaged build dropped the
-  constructor reference with no word, and the reactor fired on its
-  `criteria`. A reactor constructor works only in an embedded build: remove
-  `from` and `constructor` from a packaged reactor.
 
 - **A `config.toml` that does not parse stops the command** (CLOACINA-T-1205).
   Before, `cloacinactl` used the defaults for the whole file when one key was
@@ -483,7 +517,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when no package matched; it now answers `404 workflow_not_found`. A version
   the compiler is building is refused with `409 package_building`, and
   nothing is removed. A version in any other build state is removed with its
-  stored archives.
+  stored archives. A 0.12 client (Rust, Python or TypeScript) that deletes a
+  package or version that does not exist now gets an error (`NotFound` in
+  Rust, `CloacinaApiError` with status 404 in Python and TypeScript) where it
+  got the deleted envelope (CLOACINA-T-1296).
 - **Fleet: poll triggers run in worker processes** (CLOACINA-T-1143). An
   agent runs each poll of a poll trigger in a worker process, as a task: with
   the agent's memory share for a task with no request, and a kill of its
@@ -643,6 +680,80 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A poll trigger keeps a cursor between polls** (CLOACINA-T-1307,
+  CLOACINA-T-1308, CLOACINA-T-1309). A poll returns a JSON value, and the
+  next poll gets it back, also after a restart. Thus a trigger can fire on
+  "new rows since the last poll".
+  - Rust: the new default method `Trigger::poll_with_cursor`. A `#[trigger]`
+    function can take `cursor: Option<serde_json::Value>` and return
+    `(TriggerResult, Option<serde_json::Value>)`.
+  - Python: a `@cloaca.trigger` function with a parameter gets the cursor.
+    `TriggerResult.skip(cursor=...)` and `TriggerResult.fire(ctx,
+    cursor=...)` give the next one.
+  - Provider trigger members: `self.cursor()` and `self.set_cursor(..)`;
+    `TriggerInvocation.cursor` and `PollOutcome.cursor` on the wire.
+  - The cursor is in the new column `schedules.trigger_cursor` (migration
+    109). A fire saves it in the transaction that creates the run. A skip
+    saves it. A failed poll or a failed fire keeps the old value. A fire
+    that the scheduler drops as a duplicate of an active run saves it as a
+    skip does. The limit is 64 KiB of JSON text; a larger value fails the
+    poll.
+  - On a server, the poll packet carries the cursor (`PollWorkPacket.cursor`)
+    and the agent's answer carries the next one (the key `"cursor"`). An
+    older server ignores the key. A new server keeps the stored cursor when
+    an older agent answers.
+  - Existing triggers do not change: a trigger that does not use the cursor
+    keeps it.
+
+- **Provider members that wait: `async fn` and `wasm32-wasip3`**
+  (CLOACINA-T-1304, CLOACINA-T-1305, CLOACINA-T-1306). The host calls task
+  and trigger members with fidius's `call_method_async`, so a member that
+  waits holds no host thread. A WASM provider builds for `wasm32-wasip3`
+  (WASI 0.3) when its `Cargo.toml` has `[package.metadata.cloacina]
+  wasm-target = "wasm32-wasip3"`; with no key it builds for
+  `wasm32-wasip2`. `cloacinactl constructor package` and the compiler use
+  the key. The grants apply to the WASI 0.3 interfaces. Cloacina pins
+  wasmtime `=51.0.0`.
+  - A task member stops at the task's time limit: the host drops the call.
+  - A trigger member keeps one WASM instance. A task member gets a new WASM
+    instance for each run.
+
+- **`poll_timeout` on a provider member trigger** (CLOACINA-T-1306). The
+  time limit of one poll of the member: `#[trigger(from, constructor,
+  poll_timeout = "90s")]` or `@cloaca.trigger(from_=..., constructor=...,
+  poll_timeout="90s")`. The default is 60 s. On a server, the poll packet
+  uses this limit in place of `--fleet-poll-timeout-s`.
+
+- **A package uses a provider member as a trigger or as a reactor**
+  (CLOACINA-T-1292).
+  - `#[trigger(from, constructor, config, grants, runtime)]` on a unit struct
+    names a provider's trigger member. It needs `poll_interval`.
+  - `#[reactor(from, constructor, ...)]` now works in a packaged build: the
+    host loads the member from the providers in the package. On a server a
+    native reactor member is refused (`native_reactor_provider`).
+  - Python: `@cloaca.trigger` and `@cloaca.reactor` take `from_`,
+    `constructor`, `config`, `grants` and `runtime`.
+  - The compiler bundles the providers that `#[trigger(from = ..)]` names.
+  - `TriggerPackageMetadata` and `ReactorPackageMetadata` have a new last
+    field, `member`. A package built from an earlier commit of plugin
+    interface version 8 must be built again.
+
+- **The SDKs call the tenant fleet and agent limit routes** (CLOACINA-T-1287).
+  The Rust, Python and TypeScript clients have `get_fleet`,
+  `provision_agent`, `deprovision_agent`, `get_tenant_limit`,
+  `set_tenant_limit` and `clear_tenant_limit` (TypeScript: `getFleet`,
+  `provisionAgent`, `deprovisionAgent`, `getTenantLimit`, `setTenantLimit`,
+  `clearTenantLimit`). `FleetScaleInfo`, `TenantAgentLimitInfo` and
+  `SetAgentLimitRequest` move to `cloacina-api-types`.
+
+- **A pool sets the warm worker idle time of its agents** (CLOACINA-T-1291).
+  New pool setting `warm_worker_idle_seconds` (1 to 86400) in
+  `PUT /v1/tenants/{tenant_id}/pools/{pool}`, and `cloacinactl tenant pool
+  set --warm-worker-idle-seconds`. The Kubernetes and Docker actuators give
+  it to the pool's agents as `CLOACINA_AGENT_WARM_WORKER_IDLE_SECONDS`. With
+  no value, the agent's default (60 s) applies and the manifests do not
+  change. An idle worker keeps its memory for that time.
+
 - **A `cloacinactl` profile holds a tenant** (CLOACINA-T-1243).
   `config profile set ... --tenant <TENANT>` writes `tenant` to the profile.
   Each command that acts on a tenant uses it when the command has no
@@ -740,6 +851,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The tasks of one Rust package now run at the same time**
+  (CLOACINA-T-1310). Before, a lock held over the whole call let the tasks
+  of one package run one at a time in a process (the embedded runner, the
+  server, an agent's inline tasks). Now the lock covers only the start of
+  the call. The tasks run on the async runtime of the package, with one
+  worker for each CPU, and a task that waits holds no host thread.
+  - The time limit stops a task at its next `.await`. Code that does not
+    await runs on.
+  - On an agent, the worker waits 1 s after it drops the call. If the task
+    stopped, the worker stays warm. If not, the agent ends the worker and
+    its processes. The agent kills a task's worker at the time limit plus
+    3 s.
+  - A task that the package starts itself (for example with `tokio::spawn`)
+    gets no log context and no task id.
+
+- **Execute answers 404 for a workflow the server cannot load**
+  (CLOACINA-T-1312). When a version of the workflow is in service and the
+  replica still cannot load it after the pass it runs at the request (the
+  package was refused at load, or the load did not end in 10 seconds), the
+  answer is `404 workflow_not_loaded`, not `400 execution_failed`. An execute
+  in `public` of a name that is neither loaded nor registered answers
+  `404 workflow_not_found`, as the other tenants do.
 - **fidius 0.5.10** (CLOACINA-T-1286). The workspace fidius crates move from
   0.5.7 to 0.5.10: one PyO3 version (0.29) in the lock. The plugin ABI is
   unchanged, so packages built against fidius 0.5.x load as before.
@@ -795,6 +928,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A run asked for right after a publish starts on any server replica**
+  (CLOACINA-T-1312). Each replica loads a new version at its own reconcile
+  pass, so a request that reached a replica before its pass got 400
+  `execution_failed` "Workflow not found in registry". Now a request that
+  needs a workflow, graph, reactor or accumulator the replica has not loaded
+  makes the tenant's reconciler on that replica run one pass at once, from
+  the stored metadata document, then looks again. This covers execute,
+  trigger fire (a subscriber is no longer skipped), the graph, reactor and
+  accumulator routes and sockets, a tenant runner made at the request, and a
+  pass between the unload of the old version and the load of the new one.
+  One pass per tenant runs at a time; a request waits 10 seconds at most. A
+  backfill no longer takes an interval of a workflow the replica has not
+  loaded, which closed the interval as failed with no run: it waits, as a
+  cron fire does. `RegistryReconciler::reconcile_now` and
+  `DefaultRunner::load_packages_now` are new.
+- **Two servers that start together on an empty database both start**
+  (CLOACINA-T-1295). One of them exited with `CREATE SCHEMA IF NOT EXISTS
+  cloacina_global: duplicate key value violates unique constraint
+  "pg_namespace_nspname_index"` and was restarted. The server that waited
+  for the migration lock inside its transaction still read the catalog as it
+  was before the wait. The move of the global tables now takes the lock
+  before its transaction starts, so each server runs it on the catalog the
+  one before left. The move and the migrations still run once.
+- **Two creates of one new tenant at once make it once** (CLOACINA-T-1299).
+  The second one failed with `Failed to create schema ...: duplicate key
+  value violates unique constraint "pg_namespace_nspname_index"`, a server
+  error. Tenant create now takes the migration lock before its transaction
+  starts, so the second one finds the tenant and answers that it exists.
+  The server role, the build role and the rewrite of stored secrets already
+  run once when two servers do them at once; they are unchanged.
 - **The server chart's selectors no longer match the chart's compiler pods**
   (CLOACINA-T-1285). The compiler pods carry the server's selector labels, so
   the PodDisruptionBudget could count a compiler pod as a server. The server
@@ -1075,6 +1238,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- **Build every Rust package and every native provider again**
+  (CLOACINA-T-1303, CLOACINA-T-1310, COLLIERY-I-0700). This release moves
+  to fidius ABI 600, plugin interface 9 and `CloacinaLog` version 2. The
+  host refuses each packaged Rust workflow and each native provider that an
+  earlier release built.
+  - To list the packages to build again, run
+    `cloacinactl package list --needs-new-build` (each tenant's: add
+    `--all-tenants`). Then follow the note "After a release that changes
+    the plugin interface" below.
+  - For a native provider, change the fidius dependencies to 0.6. Add the
+    `async` feature to `fidius-core` when the provider has a task or trigger
+    member. Then build the provider and the packages that bundle it again.
+  - A WASM provider of the earlier contract (interface version 1) loads and
+    runs with no change.
+  - Python packages are not affected.
+- **Rust 1.100 and the `wasm32-wasip3` target** (CLOACINA-T-1303,
+  CLOACINA-T-1305). The compiler images of this release have both. If you
+  build your own compiler image or CI image, install Rust 1.100 and run
+  `rustup target add wasm32-wasip2 wasm32-wasip3`. WASI 0.3 support in
+  wasmtime is not semver-stable: a later release can change the WASI 0.3
+  interfaces that a `wasm32-wasip3` provider uses.
+- **Database migration `109`** (CLOACINA-T-1307, Postgres and SQLite): the
+  nullable column `trigger_cursor` on `schedules`. Each row that exists gets
+  no cursor.
+- **The tasks of one Rust package run at the same time** (CLOACINA-T-1310).
+  Before the upgrade, check each package whose tasks share state in the
+  process (a static, a file, a connection). Such a task can now run beside
+  another task of its package.
+- **During the roll, a Python trigger on a server can get no cursor**
+  (CLOACINA-T-1309). An agent of the earlier release does not give the
+  cursor to the trigger and returns none; the server keeps the stored value.
+  A Rust package of interface 9 does not go to such an agent. Roll the
+  agents after the server, as the upgrade order says.
+
 - **Server chart: the Services select the new server label**
   (CLOACINA-T-1285). The server Deployment's own `selector` does not change,
   so `helm upgrade` works. The Services change at once, and the server pods
@@ -1149,7 +1346,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   they failed.
 - **After a release that changes the plugin interface: change the pin,
   publish again** (CLOACINA-T-1085). This release changes the plugin
-  interface from 7 (0.12) to 8. A Rust package built for the old interface
+  interface from 7 (0.12) to 9. A Rust package built for the old interface
   does not run on the new agents. The compiler rebuilds each such package once from its kept source;
   a package whose pins allow the new minor runs with no publish. A package
   that pins the old minor (`cloacina = "0.12"`, or its `Cargo.lock`) is

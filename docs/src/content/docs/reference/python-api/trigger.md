@@ -35,6 +35,7 @@ Rust's [`#[trigger]`](../../macros/) macro.
 | `catchup` (str) | The catch-up policy of the `cron` schedule: `"skip"` or `"run_all"`. With `"run_all"`, the schedule runs each fire time that it missed while no scheduler ran, the oldest first. If you do not give it, a new schedule gets `skip`, and a schedule that exists keeps its policy. |
 | `max_active_runs` (int) | The maximum number of runs of the `cron` schedule that can be active at the same time, 1 or more. At the limit, the scheduler starts no new run and keeps the schedule due. If you do not give it, a `"run_all"` schedule runs one fire time at a time, and a `"skip"` schedule has no limit. |
 | `allow_concurrent` (bool) | Whether the trigger can start an execution while another execution with the same context runs. The default is `False`. See [Deduplication](#deduplication). |
+| `poll_timeout` (str) | The time limit of one poll of a provider member (for example `"90s"`). The default is `"60s"`. At the limit, the host stops the call and the poll fails. Use it only with `from_` and `constructor`. |
 
 The decorator raises `ValueError` in these cases:
 
@@ -44,17 +45,18 @@ The decorator raises `ValueError` in these cases:
 - `catchup` is not one of the two values.
 - `max_active_runs` is 0.
 - `poll_interval` is not a valid duration.
+- You set `poll_timeout` without `from_` and `constructor`, or it is 0 or not a valid duration.
 
 In an embedded application, declare the cron trigger before you create the
 `DefaultRunner`. The runner then registers one cron schedule for the `on`
 workflow. A runner started again on the same database keeps that schedule
-and makes no second one. A cron trigger declared after the runner is created
+and makes no second one. A cron trigger that you declare after you create the runner
 gets no schedule from that runner. If the runner cannot register the
 schedule (for example, cron scheduling is off in its configuration), it logs
 a warning and starts without it.
 
 :::note[Make a cron package]
-`cloacinactl package new <name> --language python --kind cron` makes a
+`cloacinactl package new <name> --lang python --kind cron` makes a
 package with one `@cloaca.task` and one `@cloaca.trigger(on=..., cron=...)`
 declaration, ready to pack. For a full example, see
 `examples/features/workflows/python-cron`.
@@ -71,6 +73,26 @@ fails and fires nothing; the trigger polls again at the next interval.
 |--------|--------|
 | `TriggerResult.skip()` | The condition is false. The trigger polls again at the next interval. `is_skip_result()` is `True`. |
 | `TriggerResult.fire(context=None)` | The condition is true. The trigger fires the workflow, with the context if you give one. `is_fire_result()` is `True`. |
+| `cursor=` (keyword of `skip` and `fire`) | The cursor for the next poll: JSON data (a dict, a list, a str, a number or a bool). `cursor=None` clears the cursor. If you do not give it, the trigger keeps its cursor. |
+
+If the function has a parameter, it gets the cursor. This is the value that
+the last poll gave in `cursor=`, or `None` if the trigger has no cursor.
+
+```python
+@cloaca.trigger(on="load_new_rows", poll_interval="30s")
+def new_rows(cursor):
+    last_id = (cursor or {}).get("last_id", 0)
+    newest = newest_row_id()  # Your own code.
+    if newest <= last_id:
+        return cloaca.TriggerResult.skip()
+    ctx = cloaca.Context({"from_id": last_id + 1, "to_id": newest})
+    return cloaca.TriggerResult.fire(ctx, cursor={"last_id": newest})
+```
+
+The engine saves the cursor with a fire, in the transaction that creates the
+run, and on a skip. If the function raises an exception, or the fire fails,
+the old cursor stays. The limit is 64 KiB of JSON text; a larger cursor fails
+the poll. See [Keep a Trigger Cursor](../../../how-to/workflows/keep-a-trigger-cursor/).
 
 ## Deduplication
 
@@ -101,7 +123,7 @@ In the daemon and in embedded use, the poll function runs in the process that
 loaded the package. On a server without `--single-trust`, it runs in a worker
 process of an agent of the tenant. Thus a poll trigger on a server needs a
 running agent, and the module-level state of the package lasts only as long
-as that worker. See
+as that worker. Keep the state that must last in the cursor (see [TriggerResult](#triggerresult)). See
 [Poll triggers on agents](../../../explanation/service/execution-agent-fleet/#poll-triggers-on-agents).
 
 To list, enable, disable and read the history of triggers, use the

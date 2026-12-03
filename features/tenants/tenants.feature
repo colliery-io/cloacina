@@ -18,6 +18,12 @@
 # keys and the agent routes); CLOACINA-T-1081 (a task reads only the secrets
 # its package declares); CLOACINA-T-1033 (the agent's token and key).
 #
+# Scenarios 8 and 9 hold what the publish chapter's scenario 8 held alone
+# (CLOACINA-T-1194): an agent key on another team's packages by digest and on
+# the routes outside the agent set, and a task that names another team's
+# secret. Since CLOACINA-T-1033 a task has no agent key, so scenario 8 uses
+# the agent keys the suite holds. The checker does not make these calls.
+#
 # The ten claims of the ADR on tenant code, CLOACINA-A-0019, are in the same
 # row of the report. Their scenarios are in
 # `features/tenant_code/tenant_code_boundary.feature` (CLOACINA-T-1079,
@@ -39,7 +45,7 @@
 #  10. A query from a tenant's pool on another tenant's schema is refused by
 #      Postgres: scenario 10, and the rule `tenant_code.tenant_pool_role`.
 #
-# The last scenario needs a compiler made by the chart or by the server's
+# Scenario 7 needs a compiler made by the chart or by the server's
 # actuator: run it with `--chart-actuator`. The compilers the driver applies
 # itself have no NetworkPolicy.
 #
@@ -104,3 +110,19 @@ Feature: A key or a task of one team reaches nothing of another team
     Then that pod reaches both
     When a pod of a team's agent namespace tries the server API and Postgres
     Then that pod reaches the server API and not Postgres
+
+  Scenario: An agent key of one team fetches no package of another team and opens no route outside the agent routes
+    Given each team has an agent key that no agent uses
+    And each team has a built package that no other team has
+    When each team uses its agent key on the artifact, source and providers of each other team's package
+    Then each of those fetches is refused
+    And each team's agent key fetches its own team's package on the same routes
+    When each team uses its agent key on its own packages, secrets and keys, the agent roster, the tenant list and the compiler status
+    Then the agent key is refused on each of them
+    And the team's admin key reads its own packages, secrets, keys and agent roster
+
+  Scenario: A task cannot get another team's secret by naming it
+    Given team B keeps a secret whose name team A does not have
+    When team A runs the probe job with its declared secret bound to the name of team B's secret
+    Then the probe task did not read that secret
+    And team B's own key finds that secret in team B

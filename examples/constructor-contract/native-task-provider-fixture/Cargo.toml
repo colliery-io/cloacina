@@ -17,7 +17,7 @@
 name = "native-task-provider-fixture"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 publish = false
 
 # Used by macro output, which cargo-machete cannot see.
@@ -49,13 +49,17 @@ serde_json = "1"
 # CLOACINA-T-1150: the `prefix` member writes a `tracing` line that must reach
 # the host's log.
 tracing = "0.1"
+# CLOACINA-T-1304: the async members await `tokio::task::yield_now`.
+tokio = { version = "1", features = ["rt", "time"] }
 # Shared, language-neutral contract types (serde-only → host-safe).
 cloacina-constructor-contract = { path = "../../../crates/cloacina-constructor-contract" }
 
 # fidius HOST SDK — the native suite shell is emitted with `crate = fidius_core`
 # under `cfg(not(wasm32))`, so these are plain (non-target-gated) host deps.
-fidius-core = "0.5.6"
-fidius-macro = "0.5.6"
+# CLOACINA-T-1304: the task and trigger methods are `async fn`, so the shell
+# needs fidius-core's `async` feature (the plugin's own tokio runtime).
+fidius-core = { version = "0.6.0", features = ["async"] }
+fidius-macro = "0.6.0"
 
 [profile.release]
 opt-level = "s"

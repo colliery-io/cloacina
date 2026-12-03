@@ -42,7 +42,10 @@ the tenant through a secure channel.
 ### What `create_tenant` does
 
 `create_tenant` first checks the schema name and the username. It refuses the
-schema name `cloacina_global`. Then it does these steps in one transaction:
+schema name `cloacina_global`. Then it takes the migration lock and does
+these steps in one transaction. It takes the lock before the transaction
+starts. Two creates of one tenant at once then run one after the other: the
+first makes the tenant, the second gets `AdminError::TenantExists`.
 
 1. **Refuse a tenant that exists.** If a role with the username exists, the
    call returns `AdminError::TenantExists`.
@@ -111,9 +114,11 @@ runs `SET ROLE "tenant_xyz$server"` (`Database::with_session_role`).
 
 `split_global_schema()` moves the global tables (`SERVER_GLOBAL_TABLES`)
 from `public` into the schema `cloacina_global` (`GLOBAL_SCHEMA`). It does
-this in one transaction under the migration lock. The server runs it at each
-start, after the migrations of `public`. If there is nothing to move, it
-changes nothing.
+this in one transaction under the migration lock. It takes the lock before
+the transaction starts. Servers that start together then run it one after the
+other, and each reads the catalog as the one before left it. The server runs
+it at each start, after the migrations of `public`. If there is nothing to
+move, it changes nothing.
 
 `split_global_schema()` also makes `cloacina_global.delivery_outbox` one time.
 It moves to this table each row of `public.delivery_outbox` that is not a

@@ -1042,6 +1042,85 @@ export class CloacinaClient {
     );
   }
 
+  // ---- tenant fleet size and agent limit (CLOACINA-T-1287) ----
+
+  /** The tenant's fleet size: the desired count, the live count and the limit. */
+  async getFleet(tenant?: string): Promise<schemas["FleetScaleInfo"]> {
+    return unwrap(
+      await this.api.GET("/v1/tenants/{tenant_id}/fleet", {
+        params: { path: { tenant_id: this.#tenant(tenant) } },
+      }),
+    );
+  }
+
+  /**
+   * Raise the tenant's desired agent count by one. The server answers 409
+   * (`at_capacity`) when the count is at the limit. Needs a tenant admin key.
+   */
+  async provisionAgent(tenant?: string): Promise<schemas["FleetScaleInfo"]> {
+    return unwrap(
+      await this.api.POST("/v1/tenants/{tenant_id}/fleet/provision", {
+        params: { path: { tenant_id: this.#tenant(tenant) } },
+      }),
+    );
+  }
+
+  /**
+   * Lower the tenant's desired agent count by one; it does not go below
+   * zero. Needs a tenant admin key.
+   */
+  async deprovisionAgent(tenant?: string): Promise<schemas["FleetScaleInfo"]> {
+    return unwrap(
+      await this.api.POST("/v1/tenants/{tenant_id}/fleet/deprovision", {
+        params: { path: { tenant_id: this.#tenant(tenant) } },
+      }),
+    );
+  }
+
+  /**
+   * The tenant's agent limit: the default, the tenant's exception if one is
+   * set, and the limit that applies.
+   */
+  async getTenantLimit(
+    tenant?: string,
+  ): Promise<schemas["TenantAgentLimitInfo"]> {
+    return unwrap(
+      await this.api.GET("/v1/tenants/{tenant_id}/limits", {
+        params: { path: { tenant_id: this.#tenant(tenant) } },
+      }),
+    );
+  }
+
+  /**
+   * Set the tenant's agent limit, an exception to the default. Needs a
+   * platform admin key.
+   */
+  async setTenantLimit(
+    maxAgents: number,
+    tenant?: string,
+  ): Promise<schemas["TenantAgentLimitInfo"]> {
+    return unwrap(
+      await this.api.POST("/v1/tenants/{tenant_id}/limits", {
+        params: { path: { tenant_id: this.#tenant(tenant) } },
+        body: { max_agents: maxAgents },
+      }),
+    );
+  }
+
+  /**
+   * Clear the tenant's agent limit; the default applies again. Needs a
+   * platform admin key.
+   */
+  async clearTenantLimit(
+    tenant?: string,
+  ): Promise<schemas["TenantAgentLimitInfo"]> {
+    return unwrap(
+      await this.api.DELETE("/v1/tenants/{tenant_id}/limits", {
+        params: { path: { tenant_id: this.#tenant(tenant) } },
+      }),
+    );
+  }
+
   // ---- computation-graph health ----
 
   async listAccumulators(): Promise<schemas["ListResponse_AccumulatorStatus"]> {

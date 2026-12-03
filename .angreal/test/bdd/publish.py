@@ -33,6 +33,7 @@ import angreal  # type: ignore
 
 from .._utils import print_section_header
 from . import gherkin
+from .suite import rollout
 from .world import PublishWorld, TENANTS
 
 # The e2e k3s harness. We reuse its bring-up verbatim.
@@ -122,15 +123,17 @@ def _server_values_with_fleet(tag, agent_ref, chart_actuator, compiler_ref=None)
         # built (it carries the workspace and a warm target directory, and
         # runs as root, so not hardened), a release build, the workspace for
         # the unpublished crates. The long cooldown keeps the compiler pod,
-        # and its log, for the whole run.
+        # and its log, for the whole run. The ref may carry a digest
+        # (CLOACINA-T-1293): the tag keeps it.
+        compiler_repository, compiler_tag = rollout.split_ref(compiler_ref)
         base = base.replace(
             "  actuator: kubernetes\n",
             "  actuator: kubernetes\n"
             "  compiler:\n"
             "    enabled: true\n"
             "    image:\n"
-            f"      repository: {compiler_ref.rsplit(':', 1)[0]}\n"
-            f"      tag: {compiler_ref.rsplit(':', 1)[1]}\n"
+            f"      repository: {compiler_repository}\n"
+            f"      tag: {compiler_tag}\n"
             "    cargoFlags: [build, --release, --lib]\n"
             "    devWorkspace: /workspace\n"
             "    targetDir: /workspace/target\n"
@@ -152,7 +155,7 @@ def _server_values_with_fleet(tag, agent_ref, chart_actuator, compiler_ref=None)
     about="behaviour spec: a team publishes its own jobs, safely (CLOACINA-T-1026)",
     when_to_use=[
         "running the publishing behaviour spec against a k3s deployment",
-        "checking which of the eight publishing scenarios hold and which are gaps",
+        "checking which of the five publishing scenarios hold and which are gaps",
         "parsing the feature and checking step coverage with --dry-run (no cluster)",
     ],
     when_not_to_use=["unit testing", "a dry run needs no docker; a full run needs docker + k3s"],
@@ -164,7 +167,7 @@ def _server_values_with_fleet(tag, agent_ref, chart_actuator, compiler_ref=None)
 @angreal.argument(name="skip_build", long="skip-build", takes_value=False, is_flag=True,
                   help="Reuse existing server/agent/compiler images (no rebuild)")
 @angreal.argument(name="only", long="only", default_value="",
-                  help="Run only these scenario numbers, comma-separated (e.g. 2,6)")
+                  help="Run only these scenario numbers, comma-separated (e.g. 2,5)")
 @angreal.argument(name="tag", long="tag", default_value="bdd-publish",
                   help="Image tag pushed to the local registry")
 @angreal.argument(name="reuse_cluster", long="reuse-cluster", takes_value=False, is_flag=True,

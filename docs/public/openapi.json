@@ -7464,7 +7464,7 @@
             }
           },
           "404": {
-            "description": "No workflow of this name is registered in this tenant. Codes: `workflow_not_found`.",
+            "description": "No workflow of this name is registered in this tenant, or a version of it is in service and this server could not load it. Codes: `workflow_not_found`, `workflow_not_loaded`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9157,6 +9157,15 @@
               "null"
             ],
             "description": "Name of the Kubernetes ServiceAccount the agent pods run as. The\nactuator creates it in the tenant namespace. Absent: the namespace's\n`default` ServiceAccount."
+          },
+          "warm_worker_idle_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Seconds an idle warm worker stays alive before the agent ends it (the\nagent's `--warm-worker-idle-seconds`), 1 to 86400. Absent: the agent's\nown default, 60.",
+            "minimum": 0
           }
         },
         "additionalProperties": false
@@ -9277,6 +9286,15 @@
               "null"
             ],
             "description": "Name of the Kubernetes ServiceAccount the agent pods run as. Absent:\nthe namespace's `default` ServiceAccount."
+          },
+          "warm_worker_idle_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Seconds an idle warm worker stays alive. Absent: the agent's own\ndefault, 60.",
+            "minimum": 0
           }
         }
       },

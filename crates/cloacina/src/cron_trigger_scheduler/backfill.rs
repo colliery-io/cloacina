@@ -213,6 +213,21 @@ impl Scheduler {
             return Ok(());
         }
 
+        // No interval is taken for a workflow that this runner has not loaded
+        // (CLOACINA-T-1312), as for a cron fire (CLOACINA-T-1041): an interval
+        // taken then cannot start its run and is closed with none. The
+        // backfill stays due and held; it is looked at again each
+        // `cron_held_poll_interval`.
+        if self.runtime.get_workflow(&schedule.workflow_name).is_none() {
+            if self.backfill_held.lock().insert(schedule.id) {
+                warn!(
+                    "Backfill {} is due but its workflow '{}' is not loaded; it stays due",
+                    schedule.id, schedule.workflow_name
+                );
+            }
+            return Ok(());
+        }
+
         let outcome = self
             .dal
             .schedule()
@@ -881,6 +896,65 @@ mod tests {
                 order,
                 (0..12).map(|n| fire(n).to_rfc3339()).collect::<Vec<_>>()
             );
+            runner.shutdown().await.expect("shutdown");
+        }
+
+        /// CLOACINA-T-1312. A backfill of a workflow that this runner has not
+        /// loaded takes no interval: it stays due and held. Once the workflow
+        /// is loaded, each interval runs. Before, each interval was taken,
+        /// could not start its run, and was closed as failed with none.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn backfill_of_a_workflow_not_loaded_waits_for_it() {
+            let runtime = Arc::new(Runtime::empty());
+            let dir = tempfile::tempdir().expect("temp dir");
+            let runner = start_runner(&runtime, &dir, 100).await;
+            let dal = runner.dal();
+
+            let start = at(7, 0);
+            let new = NewBackfill::for_range(
+                "late_load",
+                "0 * * * *",
+                "UTC",
+                start,
+                start + chrono::Duration::hours(2),
+                Some(3),
+                None,
+            )
+            .expect("backfill");
+            let backfill = dal.schedule().create_backfill(new).await.expect("row");
+            runner.notify_cron_change();
+
+            // Several passes of the scheduler: nothing is taken.
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            assert_eq!(
+                counts(&dal, backfill.id).await,
+                BackfillCounts::default(),
+                "no interval is taken for a workflow that is not loaded"
+            );
+            assert!(
+                dal.schedule()
+                    .get_by_id(backfill.id)
+                    .await
+                    .expect("row")
+                    .is_enabled(),
+                "the backfill stays due"
+            );
+
+            // The workflow loads: the held backfill is looked at again.
+            let workflow = register_workflow(&runtime, "late_load", true);
+            let (done, _) = wait_disabled(&dal, backfill.id, Duration::from_secs(60)).await;
+            let end = counts(&dal, backfill.id).await;
+            assert!(done, "the backfill did not end after the load: {end:?}");
+            assert_eq!(
+                end,
+                BackfillCounts {
+                    taken: 3,
+                    completed: 3,
+                    failed: 0,
+                    running: 0,
+                }
+            );
+            assert_eq!(workflow.seen.lock().len(), 3, "each interval ran once");
             runner.shutdown().await.expect("shutdown");
         }
 

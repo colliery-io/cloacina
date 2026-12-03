@@ -668,6 +668,21 @@ pub fn python_load_view(
             reaction_mode,
             accumulators,
             criteria_accumulators: reg.criteria_accumulators.clone(),
+            // CLOACINA-T-1292: a Python reactor's provider member reaches the
+            // document, so a load from the document resolves it too.
+            member: reg
+                .constructor
+                .as_ref()
+                .map(|c| cloacina_workflow_plugin::ProviderMemberRef {
+                    from: c.from.clone(),
+                    constructor: c.constructor.clone(),
+                    config: c
+                        .config
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.to_string()))
+                        .collect(),
+                    grants: c.grants.clone(),
+                }),
         });
     }
 
@@ -691,6 +706,9 @@ pub fn python_load_view(
             timezone: impl_.cron_timezone(),
             catchup_policy: impl_.cron_catchup_policy(),
             max_active_runs: impl_.cron_max_active_runs(),
+            member: None,
+            // CLOACINA-T-1306: a provider member trigger has its own poll limit.
+            poll_timeout: impl_.poll_wait().map(|d| format!("{}ms", d.as_millis())),
         });
     }
 

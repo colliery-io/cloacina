@@ -3,6 +3,12 @@ name: Cloacina Tests
 
 on:
   workflow_call:
+    inputs:
+      # macOS runs only for a release (the release calls the nightly with
+      # release: true). PRs and the scheduled nightly run Linux only.
+      include_macos:
+        type: boolean
+        default: false
 
 concurrency:
   group: cloacina-tests-${{ github.ref }}
@@ -77,7 +83,7 @@ jobs:
           packages: libpq-dev
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -100,7 +106,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(inputs.include_macos && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -135,7 +141,7 @@ jobs:
           packages: libpq-dev
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -181,7 +187,7 @@ jobs:
         uses: ./.github/actions/install-angreal
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -384,7 +390,7 @@ jobs:
           python-version: '3.12'
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -392,10 +398,11 @@ jobs:
           workspaces: "cloacina -> target"
           shared-key: "cloacina-ubuntu-latest"
 
+      # psql: the check of the roles the tests leave (CLOACINA-T-1300).
       - name: Install PostgreSQL dev libraries
         uses: ./.github/actions/apt-install
         with:
-          packages: libpq-dev
+          packages: libpq-dev postgresql-client
 
       - name: Start PostgreSQL services
         uses: hoverkraft-tech/compose-action@v2.0.1
@@ -403,8 +410,16 @@ jobs:
           compose-file: ".angreal/docker-compose.yaml"
           services: postgres
 
+      - name: Roles before the tests
+        run: scripts/check_test_roles.sh save "$RUNNER_TEMP/roles-before.txt"
+
       - name: cargo test -p cloacina-server --features sqlite --lib
         run: cargo test -p cloacina-server --features sqlite --lib -- --test-threads=1
+
+      # CLOACINA-T-1300: each server test drops the tenants and roles it
+      # made. A role the run left fails the job and is named.
+      - name: No role left by the tests
+        run: scripts/check_test_roles.sh compare "$RUNNER_TEMP/roles-before.txt"
 
   # Macro tests - only need to run once per backend (ubuntu only)
   macro-tests:
@@ -432,7 +447,7 @@ jobs:
         uses: ./.github/actions/install-angreal
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -477,7 +492,7 @@ jobs:
         uses: ./.github/actions/install-angreal
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2

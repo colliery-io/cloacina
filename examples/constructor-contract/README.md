@@ -37,5 +37,7 @@ and e2e suites. Not examples; do not model user code on them.
 | `task-constructor-twocfg-fixture` | macro expansion tests (two `#[config]` fields) |
 | `trigger-constructor-macro-fixture` | macro expansion tests |
 | `native-task-provider-fixture` | native provider load path (T-0902) |
+| `old-sync-provider-fixture` | an old sync WASM provider, cloacina 0.12.0 (CLOACINA-T-1306) |
+| `async-provider-fixture` | a `wasm32-wasip3` provider with async members (CLOACINA-T-1305) |
 | `packaged-consumer-fixture` | packaged `constructor!` consumption tests |
 | `provider-consumer-fixture` | provider resolution tests |

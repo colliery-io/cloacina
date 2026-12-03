@@ -42,6 +42,7 @@ pub mod graph_library_lifetime;
 pub mod invoked_graph_outputs;
 pub mod logging;
 pub mod models;
+pub mod packaged_async_tasks;
 #[cfg(feature = "sqlite")]
 pub mod packaged_priority;
 pub mod packaged_task_logs;

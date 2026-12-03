@@ -137,7 +137,7 @@ RUST_CARGO_TOML = """\
 name = "standing-target-rust"
 version = "@VERSION@"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 
 [package.metadata.cargo-machete]
 ignored = ["cloacina-macros"]

@@ -258,6 +258,38 @@ def test_agent_pool_lifecycle(client: Client) -> None:
     assert exc.value.status == 404
 
 
+# ---- tenant fleet size and agent limit (CLOACINA-T-1287) ----
+
+
+def test_fleet_and_limit_lifecycle(client: Client, tenant_name: str) -> None:
+    """set limit → deprovision to zero → provision to the limit (then 409) → clear."""
+    limit = client.set_tenant_limit(1)
+    assert limit.tenant_id == tenant_name
+    assert limit.tenant_override == 1
+    assert limit.effective_limit == 1
+    assert client.get_tenant_limit().effective_limit == 1
+
+    fleet = client.get_fleet()
+    assert fleet.tenant_id == tenant_name
+    assert fleet.effective_limit == 1
+    # Down to zero, one step at a time; the count does not go below zero.
+    desired = fleet.desired_count
+    for _ in range(fleet.desired_count + 1):
+        step = client.deprovision_agent().desired_count
+        assert step == max(desired - 1, 0)
+        desired = step
+    assert desired == 0
+    assert client.provision_agent().desired_count == 1
+    with pytest.raises(CloacinaApiError) as exc:
+        client.provision_agent()
+    assert exc.value.status == 409
+    assert exc.value.code == "at_capacity"
+
+    cleared = client.clear_tenant_limit()
+    assert cleared.tenant_override is None
+    assert cleared.effective_limit == cleared.default_max_agents
+
+
 # ---- backfills (CLOACINA-T-1020) ----
 
 

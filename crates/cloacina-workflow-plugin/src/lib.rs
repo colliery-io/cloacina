@@ -54,7 +54,7 @@
 //! `FIDIUS\0\0`, the FNV-1a interface hash of the trait shape, and the
 //! wire format, bincode. The wire format is positional.
 //!
-//! The interface version is 8. The workflow loaders do not check the
+//! The interface version is 9. The workflow loaders do not check the
 //! interface hash. They read the interface version from the library
 //! descriptor and refuse a library of another version, with an error that
 //! starts with `plugin interface mismatch` and names both versions.
@@ -88,18 +88,18 @@ pub use host_log::CloacinaLogBinding;
 pub use host_log::{CloacinaLog, CloacinaLogClient};
 
 pub use inventory_entries::{
-    AccumulatorEntry, ComputationGraphEntry, ConstructorEntry, ReactorEntry, TaskEntry,
-    TriggerEntry, TriggerlessGraph, TriggerlessGraphEntry, TriggerlessGraphFn,
-    TriggerlessGraphRegistration, WorkflowDescriptorEntry,
+    AccumulatorEntry, ComputationGraphEntry, ConstructorEntry, ProviderMemberTrigger, ReactorEntry,
+    TaskEntry, TriggerEntry, TriggerMemberEntry, TriggerlessGraph, TriggerlessGraphEntry,
+    TriggerlessGraphFn, TriggerlessGraphRegistration, WorkflowDescriptorEntry,
 };
 
 // Re-export the interface types for convenience
 pub use types::{
     AccumulatorDeclarationEntry, CloacinaMetadata, ConstructorPackageMetadata,
     GraphExecutionRequest, GraphExecutionResult, GraphPackageMetadata, InputInterfaceDescriptor,
-    InputInterfaceEntry, PackageTasksMetadata, ProviderDep, ReactorPackageMetadata,
-    ReactorSubscriptionDecl, TaskExecutionRequest, TaskExecutionResult, TaskMetadataEntry,
-    TriggerInvokeRequest, TriggerInvokeResult, TriggerPackageMetadata,
+    InputInterfaceEntry, PackageTasksMetadata, ProviderDep, ProviderMemberRef,
+    ReactorPackageMetadata, ReactorSubscriptionDecl, TaskExecutionRequest, TaskExecutionResult,
+    TaskMetadataEntry, TriggerInvokeRequest, TriggerInvokeResult, TriggerPackageMetadata,
     TriggerlessGraphInvokeRequest, TriggerlessGraphInvokeResult, TriggerlessGraphMetadataEntry,
 };
 
@@ -146,6 +146,10 @@ mod host_interface_surface {
 pub use serde_json;
 
 // Re-export fidius modules needed by generated code when crate = "cloacina_workflow_plugin"
+// CLOACINA-T-1310: the async entry point of `execute_task` runs on this
+// library's async runtime.
+#[cfg(not(target_family = "wasm"))]
+pub use fidius_core::async_runtime;
 pub use fidius_core::descriptor;
 pub use fidius_core::inventory;
 pub use fidius_core::registry;
@@ -178,7 +182,7 @@ pub use cloacina_computation_graph as __cg;
 ///
 /// 1. `pub mod _ffi` with the unit struct `CloacinaPackagePlugin`.
 /// 2. A `#[plugin_impl]` block that exports the `CloacinaPlugin` trait
-///    (interface version 8). Its methods give the metadata of the tasks,
+///    (interface version 9). Its methods give the metadata of the tasks,
 ///    graphs, reactors, triggers, input interfaces and constructors of the
 ///    crate, and run the tasks, the graphs and the trigger polls. They read
 ///    the inventory entries that the cloacina macros register.
@@ -322,7 +326,11 @@ macro_rules! package {
                     })
                 }
 
-                fn execute_task(
+                // CLOACINA-T-1310: an `async fn`. The host calls it with
+                // `call_method_async`: the task runs on this library's async
+                // runtime and holds no host thread while it waits, and a dropped
+                // call stops it at its next await.
+                async fn execute_task(
                     &self,
                     request: $crate::TaskExecutionRequest,
                 ) -> ::core::result::Result<$crate::TaskExecutionResult, $crate::PluginError>
@@ -331,17 +339,6 @@ macro_rules! package {
                     // CLOACINA-T-1099: the task's `tracing` and `log` lines
                     // go to the host's log, in the host's span for the task.
                     $crate::host_log::install();
-                    static CDYLIB_RUNTIME: ::std::sync::OnceLock<
-                        cloacina_workflow::__private::tokio::runtime::Runtime,
-                    > = ::std::sync::OnceLock::new();
-                    let rt = CDYLIB_RUNTIME.get_or_init(|| {
-                        cloacina_workflow::__private::tokio::runtime::Builder::new_multi_thread()
-                            .enable_all()
-                            .worker_threads(2)
-                            .thread_name("package-shell-cdylib-worker")
-                            .build()
-                            .expect("Failed to create cdylib tokio runtime")
-                    });
 
                     // Resolve the named task by walking inventory.
                     let task_arc_opt = $crate::inventory::iter::<$crate::TaskEntry>
@@ -385,17 +382,19 @@ macro_rules! package {
                         ));
                     }
 
-                    // CLOACI-T-0897: publish this invocation's task-execution
-                    // id so a `defer_until` inside the task can name itself
-                    // when calling back into the host. The guard clears it on
-                    // drop, so one invocation cannot leak into the next on a
-                    // reused shell thread.
-                    let _task_id_guard =
-                        $crate::TaskExecutionIdGuard::set(request.task_execution_id.clone());
-
-                    let result = rt.block_on(async move {
-                        cloacina_workflow::Task::execute(&*task, context).await
-                    });
+                    // CLOACI-T-0897: this invocation's task-execution id, so a
+                    // `defer_until` inside the task can name itself when calling
+                    // back into the host. CLOACINA-T-1310: set for each poll of
+                    // the task (it moves between the runtime's threads), and the
+                    // task's log lines carry the host's log context.
+                    let result = $crate::host_log::in_context(
+                        request.log_context,
+                        $crate::task_handle::with_task_execution_id(
+                            request.task_execution_id.clone(),
+                            async move { cloacina_workflow::Task::execute(&*task, context).await },
+                        ),
+                    )
+                    .await;
 
                     match result {
                         Ok(updated) => {
@@ -630,6 +629,19 @@ macro_rules! package {
                             reaction_mode: reg.reaction_mode.as_str().to_string(),
                             accumulators,
                             criteria_accumulators: reg.criteria_accumulators,
+                            // CLOACINA-T-1292: the provider member that decides
+                            // when the reactor fires, if any. Config values are
+                            // JSON-encoded strings on the bincode wire.
+                            member: reg.constructor.map(|c| $crate::ProviderMemberRef {
+                                from: c.from,
+                                constructor: c.constructor,
+                                config: c
+                                    .config
+                                    .into_iter()
+                                    .map(|(k, v)| (k, v.to_string()))
+                                    .collect(),
+                                grants: c.grants,
+                            }),
                         });
                     }
                     Ok(out)
@@ -665,6 +677,15 @@ macro_rules! package {
                             max_active_runs: cloacina_workflow::Trigger::cron_max_active_runs(
                                 &*trigger,
                             ),
+                            // CLOACINA-T-1292: a trigger that a provider member runs.
+                            member: $crate::inventory::iter::<$crate::TriggerMemberEntry>
+                                .into_iter()
+                                .find(|m| m.name == entry.name)
+                                .map(|m| (m.member)()),
+                            // CLOACINA-T-1306: the time limit of one poll, when the
+                            // trigger sets one.
+                            poll_timeout: cloacina_workflow::Trigger::poll_wait(&*trigger)
+                                .map(|d| format!("{}ms", d.as_millis())),
                         });
                     }
                     Ok(out)
@@ -700,50 +721,87 @@ macro_rules! package {
                                 fire: false,
                                 context_json: None,
                                 error: Some(format!("Unknown trigger: {}", request.trigger_name)),
+                                cursor_json: None,
                             });
                         }
                     };
 
-                    let poll_result = rt
-                        .block_on(async move { cloacina_workflow::Trigger::poll(&*trigger).await });
-
-                    match poll_result {
-                        Ok(cloacina_workflow::TriggerResult::Skip) => {
-                            Ok($crate::TriggerInvokeResult {
+                    // CLOACINA-T-1308: the trigger gets its last cursor and
+                    // gives the next one back.
+                    let cursor = match request.cursor_json.as_deref().map($crate::serde_json::from_str) {
+                        None => None,
+                        Some(Ok(value)) => Some(value),
+                        Some(Err(e)) => {
+                            return Ok($crate::TriggerInvokeResult {
                                 fire: false,
                                 context_json: None,
-                                error: None,
-                            })
+                                error: Some(format!(
+                                    "Trigger '{}': read the cursor: {}",
+                                    request.trigger_name, e
+                                )),
+                                cursor_json: None,
+                            });
                         }
-                        Ok(cloacina_workflow::TriggerResult::Fire(None)) => {
+                    };
+
+                    let poll_result = rt.block_on(async move {
+                        cloacina_workflow::Trigger::poll_with_cursor(&*trigger, cursor).await
+                    });
+
+                    let (result, next_cursor) = match poll_result {
+                        Ok(polled) => polled,
+                        Err(e) => {
+                            return Ok($crate::TriggerInvokeResult {
+                                fire: false,
+                                context_json: None,
+                                error: Some(format!(
+                                    "Trigger '{}' poll failed: {:?}",
+                                    request.trigger_name, e
+                                )),
+                                cursor_json: None,
+                            });
+                        }
+                    };
+                    let cursor_json = match next_cursor.as_ref().map($crate::serde_json::to_string) {
+                        None => None,
+                        Some(Ok(text)) => Some(text),
+                        Some(Err(e)) => {
+                            return Err($crate::PluginError {
+                                code: "SERIALIZATION_ERROR".to_string(),
+                                message: format!("Failed to serialize trigger cursor: {}", e),
+                                details: None,
+                            });
+                        }
+                    };
+
+                    match result {
+                        cloacina_workflow::TriggerResult::Skip => Ok($crate::TriggerInvokeResult {
+                            fire: false,
+                            context_json: None,
+                            error: None,
+                            cursor_json,
+                        }),
+                        cloacina_workflow::TriggerResult::Fire(None) => {
                             Ok($crate::TriggerInvokeResult {
                                 fire: true,
                                 context_json: None,
                                 error: None,
+                                cursor_json,
                             })
                         }
-                        Ok(cloacina_workflow::TriggerResult::Fire(Some(ctx))) => {
-                            match ctx.to_json() {
-                                Ok(ctx_json) => Ok($crate::TriggerInvokeResult {
-                                    fire: true,
-                                    context_json: Some(ctx_json),
-                                    error: None,
-                                }),
-                                Err(e) => Err($crate::PluginError {
-                                    code: "SERIALIZATION_ERROR".to_string(),
-                                    message: format!("Failed to serialize trigger context: {}", e),
-                                    details: None,
-                                }),
-                            }
-                        }
-                        Err(e) => Ok($crate::TriggerInvokeResult {
-                            fire: false,
-                            context_json: None,
-                            error: Some(format!(
-                                "Trigger '{}' poll failed: {:?}",
-                                request.trigger_name, e
-                            )),
-                        }),
+                        cloacina_workflow::TriggerResult::Fire(Some(ctx)) => match ctx.to_json() {
+                            Ok(ctx_json) => Ok($crate::TriggerInvokeResult {
+                                fire: true,
+                                context_json: Some(ctx_json),
+                                error: None,
+                                cursor_json,
+                            }),
+                            Err(e) => Err($crate::PluginError {
+                                code: "SERIALIZATION_ERROR".to_string(),
+                                message: format!("Failed to serialize trigger context: {}", e),
+                                details: None,
+                            }),
+                        },
                     }
                 }
 
@@ -1040,13 +1098,14 @@ pub const METHOD_GET_CONSTRUCTOR_METADATA: usize = 10;
 ///
 /// Every method is keyed by the task-execution UUID as a string, because the
 /// host has no other way to know *which* running task is calling: the callback
-/// arrives on a tokio blocking-pool thread (the host invokes packaged tasks via
-/// `spawn_blocking`), where the executor's task-local handle is not visible.
+/// arrives on a thread of the package, where the executor's task-local handle
+/// is not visible.
 ///
 /// Calls are **synchronous** at the boundary by fidius's design; the host
-/// bridges to its async internals itself. That is safe here precisely because
-/// callbacks land on the blocking pool rather than a runtime worker — see the
-/// threading notes on CLOACI-T-0897.
+/// bridges to its async internals itself. The packaged `TaskHandle` makes each
+/// call on a blocking thread of the package's runtime (CLOACINA-T-1310), so a
+/// call that waits never holds a runtime worker of the package or a thread of
+/// the host's runtime.
 ///
 /// A plugin that never defers imports nothing and is completely unaffected;
 /// `bind` simply reports that this library does not use the interface.
@@ -1119,15 +1178,20 @@ pub trait CloacinaHost: Send + Sync {
 // No change here for CLOACINA-T-1099: log lines go through the separate host
 // interface `host_log::CloacinaLog`, bound by name, so this trait and its
 // version stay as they are.
-#[fidius::plugin_interface(version = 8, buffer = PluginAllocated)]
+// version 8 → 9 (CLOACINA-T-1310): `execute_task` is an `async fn` (fidius
+// async entry points; the host calls it with `call_method_async`), and
+// `TaskExecutionRequest` gained `log_context` at its end. Every package built
+// before must be built again.
+#[fidius::plugin_interface(version = 9, buffer = PluginAllocated)]
+#[allow(async_fn_in_trait)]
 pub trait CloacinaPlugin: Send + Sync {
     /// Returns metadata about all tasks in this workflow package.
     /// Method index 0.
     fn get_task_metadata(&self) -> Result<PackageTasksMetadata, PluginError>;
 
     /// Executes a task by name with the given context.
-    /// Method index 1.
-    fn execute_task(
+    /// Method index 1. Async since version 9 (CLOACINA-T-1310).
+    async fn execute_task(
         &self,
         request: TaskExecutionRequest,
     ) -> Result<TaskExecutionResult, PluginError>;

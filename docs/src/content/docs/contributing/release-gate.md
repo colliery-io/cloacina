@@ -70,7 +70,9 @@ The workflow switch `RELEASE_GATE_WARN_ONLY` set to `"true"` shows failures as w
 
 ## The upgrade test
 
-A release needs the job `rolling-upgrade` of `.github/workflows/nightly.yml` to be green. The release workflow runs the nightly workflow before it publishes, so a red upgrade test stops the release. The job installs the last release before the tag on k3s, with two server replicas and two teams at work, and upgrades it to the tag in the [upgrade order](../../reference/compatibility-promise/#upgrade-order). It reports each check by name (`angreal test bdd upgrade`, `features/upgrade/`). While the last release is before 0.13.0, the job only writes a notice: the upgrade to 0.13.0 is a full stop.
+A release needs the job `rolling-upgrade` of `.github/workflows/nightly.yml` to be green. Before it publishes, the release workflow starts the nightly workflow. A red upgrade test stops the release.
+
+The job installs the last release before the tag on k3s, with two server replicas and two teams that run executions. Then it upgrades the deployment to the tag in the [upgrade order](../../reference/compatibility-promise/#upgrade-order). It reports each check by name (`angreal test bdd upgrade`, `features/upgrade/`). While the last release is before 0.13.0, the job only writes a notice: the upgrade to 0.13.0 is a full stop.
 
 ## A release bump
 

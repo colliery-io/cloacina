@@ -10,7 +10,10 @@ What it does, by flag:
   No cluster, no server.
 - no flag: bring the deployment up (or attach to it), deploy the tenants and
   the workload, and run the workload's feature. The deployment is left
-  standing: this is not a test that tears down.
+  standing: this is not a test that tears down. The images are tagged with
+  the commit and deployed by digest; on a deployment that is up, the server,
+  the agents and the compilers roll to them, and the bring-up fails unless
+  every one of their pods runs the pushed digest (CLOACINA-T-1293).
 - `--chapter NAME`: run that chapter's features against the standing
   deployment (`all` for every chapter).
 - `--check`: forward the server and the database to localhost and run the
@@ -26,6 +29,7 @@ is the maintainer's to start. See `features/README.md`.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -44,7 +48,7 @@ from ..e2e import k8s_fleet as k8s
 from . import chapters, gherkin
 from . import publish as publish_chapter
 from .standing_world import StandingWorld
-from .suite import alerts, disturb, workload
+from .suite import alerts, disturb, rollout, workload
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
@@ -150,6 +154,43 @@ def _check_features(chosen):
             found, _ = gherkin.check(feature, chapter.steps)
             problems.extend(found)
     return problems
+
+
+def _kube_items(kubeconfig, kind):
+    """The items of `kubectl get <kind> -A`, or None. Quiet: the check reads
+    the pods every few seconds."""
+    proc = subprocess.run(["kubectl", "get", kind, "-A", "-o", "json"],
+                          env=k8s._kube_env(kubeconfig), capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        return None
+    try:
+        return json.loads(proc.stdout).get("items") or []
+    except ValueError:
+        return None
+
+
+def _pinned_images(kubeconfig, tag):
+    """The digest the registry holds for each image just pushed, and the ref
+    to deploy for it: `registry:5000/<name>:<tag>@<digest>`, or the live ref
+    of a Deployment that runs the same digest (CLOACINA-T-1293)."""
+    digests = {name: rollout.registry_digest(k8s.REGISTRY_HOST, name, tag) for name in rollout.IMAGES}
+    deployments = [d for d in (_kube_items(kubeconfig, "deployments") or [])
+                   if rollout.in_scope((d.get("metadata") or {}).get("namespace") or "", NS)]
+    live = rollout.live_refs(deployments)
+    refs = {name: rollout.choose_ref(rollout.pinned_ref(k8s.REGISTRY_K8S, name, tag, digests[name]), live)
+            for name in rollout.IMAGES}
+    return refs, digests
+
+
+def _update_actuator_compilers(world, compiler_ref):
+    """The compilers the server's actuator made: it applies their image only
+    on a tick with build work, so a compiler that is there gets the new
+    image now (the actuator applies the same one on its next tick)."""
+    for tenant in ("public", *world.tenants):
+        namespace = world.tenant_namespace(tenant)
+        deployment = world.kubectl_json("get", "deploy", rollout.COMPILER, "-n", namespace)
+        if deployment and world.update_images(namespace, deployment, {rollout.COMPILER: compiler_ref}):
+            print(f"  {namespace}/{rollout.COMPILER}: new image")
 
 
 class _Forward:
@@ -306,8 +347,9 @@ def _disturb():
                   help="Run only these scenario numbers of the chapter, comma-separated")
 @angreal.argument(name="skip_build", long="skip-build", takes_value=False, is_flag=True,
                   help="Reuse existing server/agent/compiler images (no rebuild)")
-@angreal.argument(name="tag", long="tag", default_value="bdd-standing",
-                  help="Image tag pushed to the local registry")
+@angreal.argument(name="tag", long="tag", default_value="",
+                  help="Image tag pushed to the local registry (default: the commit; "
+                       "with --skip-build, bdd-standing)")
 @angreal.argument(name="chart_actuator", long="chart-actuator", takes_value=False, is_flag=True,
                   help="Let the server's Kubernetes actuator make the agents and the compilers")
 @angreal.argument(name="interval", long="interval", default_value="60",
@@ -316,7 +358,7 @@ def _disturb():
                   help="With --check: the port on 127.0.0.1 that serves the report")
 def standing(dry_run=False, self_test=False, check=False, disturb_run=False, disturb_stop=False,
              server_replicas="2", down=False, chapter="standing", only="", skip_build=False,
-             tag="bdd-standing", chart_actuator=False, interval="60", port="8377"):
+             tag="", chart_actuator=False, interval="60", port="8377"):
     if disturb_stop:
         sys.exit(_disturb_stop())
     if disturb_run:
@@ -360,6 +402,11 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
     compose_env = os.environ.copy()
     compose_env["CLOACINA_K8S_E2E_HOSTDIR"] = str(hostdir)
 
+    # CLOACINA-T-1293: each build carries its commit.
+    revision, dirty = rollout.git_commit(PROJECT_ROOT)
+    tag = rollout.choose_tag(tag, skip_build, revision, dirty)
+    print(f"commit {revision}{' with changes not committed' if dirty else ''}; image tag {tag}")
+
     world = StandingWorld(
         project_root=PROJECT_ROOT,
         kubeconfig=kubeconfig,
@@ -373,42 +420,87 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
     )
     fwd = None
     failed = False
+    deployed = None
     try:
         print("\n--- bring up k3s + registry (or attach to them) ---\n")
         k8s.bring_up_cluster(PROJECT, hostdir, compose_env, kubeconfig, reuse=True)
 
         print("\n--- build/push server + agent images ---\n")
-        _server_ref, agent_ref = k8s._prepare_images(tag, skip_build)
+        k8s._prepare_images(tag, skip_build, fresh_agent=True)
         print("\n--- build/push the compiler image ---\n")
-        compiler_ref = world.prepare_compiler_image(skip_build)
+        world.prepare_compiler_image(skip_build, fresh=True)
 
-        print("\n--- helm install server (fleet executor, kept database, retention) ---\n")
-        k8s.helm_deploy_server(
-            kubeconfig, hostdir, tag, agent_ref,
-            release=RELEASE, ns=NS,
-            bootstrap_secret=BOOTSTRAP_SECRET, bootstrap_key=BOOTSTRAP_KEY,
-            values_text=_server_values(tag, agent_ref, chart_actuator, compiler_ref,
-                                       replicas=int(server_replicas)),
-            reuse=True,
-        )
+        print("\n--- the digests of the pushed images ---\n")
+        refs, digests = _pinned_images(kubeconfig, tag)
+        for name in rollout.IMAGES:
+            print(f"  {name}: {refs[name]}")
+        agent_ref, compiler_ref = refs[rollout.AGENT], refs[rollout.COMPILER]
+        _, server_tag = rollout.split_ref(refs[rollout.SERVER])
 
-        print("\n--- the alert receiver (CLOACINA-T-1115) ---\n")
-        world.deploy_alert_receiver(agent_ref)
+        # A roll of pods that run older images is planned: the disturbance
+        # record holds it, and the disturbance lock keeps the schedule out.
+        pods_before = _kube_items(kubeconfig, "pods") or []
+        stale = rollout.stale_pods(pods_before, digests, NS)
+        roll = rollout.Roll(disturb.Record(str(REPORT_DIR / "disturbances.jsonl"),
+                                           str(REPORT_DIR / "disturbance-log.jsonl")),
+                            disturb.Lock(str(hostdir / "disturb.lock")))
+        upgrade_started = time.time()
+        if stale:
+            print(f"\n--- a planned roll: {len(stale)} pod(s) run older images ---\n")
+            roll.begin("server, agents and compilers", commit=revision, pods=len(stale))
+        rolled = False
+        try:
+            print("\n--- helm install or upgrade the server (fleet executor, kept database, "
+                  "retention) ---\n")
+            k8s.helm_deploy_server(
+                kubeconfig, hostdir, server_tag, agent_ref,
+                release=RELEASE, ns=NS,
+                bootstrap_secret=BOOTSTRAP_SECRET, bootstrap_key=BOOTSTRAP_KEY,
+                values_text=_server_values(server_tag, agent_ref, chart_actuator, compiler_ref,
+                                           replicas=int(server_replicas)),
+                reuse=True, upgrade_existing=True,
+            )
 
-        print("\n--- port-forward the server API ---\n")
-        # A forward that starts again when its pod is replaced: the Failure
-        # chapter restarts server pods (CLOACINA-T-1112).
-        fwd = _Forward(kubeconfig, f"svc/{RELEASE}-cloacina-server", f"{SERVER_PORT}:8080", NS)
-        base = f"http://127.0.0.1:{SERVER_PORT}"
-        world.base_url = base
-        if not k8s._wait_http(f"{base}/ready", timeout_s=90):
-            print(k8s._server_logs(kubeconfig))
-            raise AssertionError("server /ready never became healthy via port-forward")
+            print("\n--- the alert receiver (CLOACINA-T-1115) ---\n")
+            world.deploy_alert_receiver(agent_ref)
 
-        print(f"\n--- the tenants ({', '.join(workload.TENANTS)}), their agents, keys and compilers ---\n")
-        world.chart_compilers = chart_actuator
-        world.agent_image = agent_ref
-        world.provision_workload_tenants(compiler_ref, agent_ref=None if chart_actuator else agent_ref)
+            print("\n--- port-forward the server API ---\n")
+            # A forward that starts again when its pod is replaced: the Failure
+            # chapter restarts server pods (CLOACINA-T-1112).
+            fwd = _Forward(kubeconfig, f"svc/{RELEASE}-cloacina-server", f"{SERVER_PORT}:8080", NS)
+            base = f"http://127.0.0.1:{SERVER_PORT}"
+            world.base_url = base
+            if not k8s._wait_http(f"{base}/ready", timeout_s=90):
+                print(k8s._server_logs(kubeconfig))
+                raise AssertionError("server /ready never became healthy via port-forward")
+
+            print(f"\n--- the tenants ({', '.join(workload.TENANTS)}), their agents, keys and compilers ---\n")
+            world.chart_compilers = chart_actuator
+            world.agent_image = agent_ref
+            world.provision_workload_tenants(compiler_ref, agent_ref=None if chart_actuator else agent_ref)
+            if chart_actuator:
+                _update_actuator_compilers(world, compiler_ref)
+
+            print("\n--- check: every server, agent and compiler pod runs the pushed images ---\n")
+            problems, counts = rollout.wait_for_images(lambda: _kube_items(kubeconfig, "pods"),
+                                                       digests, NS)
+            if problems:
+                raise AssertionError("the pods do not run the images just pushed:\n  "
+                                     + "\n  ".join(problems))
+            print("  " + ", ".join(f"{name}: {count} container(s)" for name, count in counts.items()))
+            rolled = True
+        finally:
+            if roll.entry is not None:
+                roll.end("rolled to the new images" if rolled else "the roll failed", commit=revision)
+        if not stale:
+            before = set(rollout.server_pods(pods_before, NS))
+            after = set(rollout.server_pods(_kube_items(kubeconfig, "pods") or [], NS))
+            if before - after:
+                roll.after_the_fact(upgrade_started, "server, agents and compilers",
+                                    "server pods restarted with no window open", commit=revision)
+        deployed = rollout.deployed_record(revision, dirty, tag, refs, digests, time.time())
+        rollout.write_deployed(str(REPORT_DIR / "deployed.json"), deployed)
+        print(rollout.describe(deployed))
 
         print("\n--- build cloacinactl (host) ---\n")
         world.build_cloacinactl()
@@ -416,7 +508,8 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
         for one in chosen:
             for feature in chapters.load_features(one, PROJECT_ROOT):
                 results = gherkin.run(feature, one.steps, world, only=only_set)
-                text = gherkin.report(feature, results)
+                # CLOACINA-T-1293: the report names the commit it tested.
+                text = rollout.describe(deployed) + "\n\n" + gherkin.report(feature, results)
                 print("\n" + "=" * 64)
                 print(text)
                 report_file = PROJECT_ROOT / f"bdd-{one.name}-report.txt"
@@ -434,6 +527,8 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
         sys.stderr.flush()
         if fwd is not None:
             fwd.close()
+        if deployed is not None:
+            print(f"\n{rollout.describe(deployed)}")
         print(f"\nThe deployment is left standing.\n"
               f"  KUBECONFIG={kubeconfig}\n"
               f"  checker:  angreal test bdd standing --check   (report: http://127.0.0.1:8377/)\n"

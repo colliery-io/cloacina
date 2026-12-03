@@ -91,6 +91,11 @@ AGENT_SELECTOR = "app.kubernetes.io/name=cloacina-agent"
 SERVER_SELECTOR = "app.kubernetes.io/name=cloacina-server"
 SERVER_REPLICAS = 2
 
+# The interpreter of the agent image, for the suite's own pods on it.
+# `docker/Dockerfile.agent` installs the Debian package `python3.11`, which
+# has no `python3` name (CLOACINA-T-1301).
+AGENT_PYTHON = "python3.11"
+
 
 def agent_namespace(tenant):
     """The namespace of a tenant's agents: the rule of the server's actuator

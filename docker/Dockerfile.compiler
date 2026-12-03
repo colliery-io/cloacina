@@ -25,7 +25,7 @@
 # Run:     docker run --rm -e DATABASE_URL=postgres://... cloacina-compiler:dev \
 #            --bind 0.0.0.0:9000 --cargo-flags-replace=build --cargo-flags-replace=--release --cargo-flags-replace=--lib
 
-ARG RUST_VERSION=1.99.0
+ARG RUST_VERSION=1.100.0
 # CLOACINA-T-1073: the compiler vendors the dependencies of a Python package
 # with uv. One version for the image; keep it in step with the uv that
 # `cloacinactl package build` is used with (the lock file is uv's).
@@ -66,8 +66,9 @@ COPY --from=uv /uv /usr/local/bin/uv
 
 # CLOACI-T-0836: constructor providers are built to WASM components at package
 # build time (`pack_providers` shells `cargo build --target wasm32-wasip2`), so
-# the compiler image needs the target installed.
-RUN rustup target add wasm32-wasip2
+# the compiler image needs the target installed. A provider with
+# `wasm-target = "wasm32-wasip3"` builds for wasm32-wasip3 (CLOACINA-T-1305).
+RUN rustup target add wasm32-wasip2 wasm32-wasip3
 
 # Bake the full workspace at /workspace so uploaded packages' `__WORKSPACE__`
 # path-deps resolve here, and so building the compiler warms cloacina + its

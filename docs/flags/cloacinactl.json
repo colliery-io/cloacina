@@ -2700,7 +2700,7 @@
           "default": null,
           "env": null,
           "global": false,
-          "help": "Package a NATIVE host cdylib provider (loaded in-process, trusted) instead of a sandboxed `wasm32-wasip2` component. The crate must declare a `native` cargo feature + `fidius-core`/`fidius-macro` host deps",
+          "help": "Package a NATIVE host cdylib provider (loaded in-process, trusted) instead of a sandboxed WASM component (`wasm32-wasip2`, or `wasm32-wasip3` when the crate's `[package.metadata.cloacina]` has `wasm-target = \"wasm32-wasip3\"`). The crate must declare a `native` cargo feature + `fidius-core`/`fidius-macro` host deps",
           "hidden": false,
           "id": "native",
           "long": "native",
@@ -3808,6 +3808,25 @@
           "value_delimiter": null,
           "value_names": [
             "MAX_CONCURRENCY"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "Seconds an idle warm worker stays alive on each agent, 1 to 86400. Not given: the agent's default, 60",
+          "hidden": false,
+          "id": "warm_worker_idle_seconds",
+          "long": "warm-worker-idle-seconds",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "WARM_WORKER_IDLE_SECONDS"
           ]
         },
         {

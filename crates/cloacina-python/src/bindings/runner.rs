@@ -874,10 +874,8 @@ async fn register_embedded_python_triggers(
     let runtime = runner.runtime();
     Python::attach(|_py| {
         for def in crate::trigger::drain_python_triggers() {
-            let wrapper = Arc::new(crate::trigger::PythonTriggerWrapper::new(&def));
-            runtime.register_trigger(def.name.clone(), move || {
-                wrapper.clone() as Arc<dyn cloacina::Trigger>
-            });
+            let wrapper = def.to_trigger();
+            runtime.register_trigger(def.name.clone(), move || wrapper.clone());
         }
     });
 
@@ -1867,6 +1865,12 @@ mod tests {
                 false,
                 None,
                 None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
             )
             .unwrap()
             .__call__(py, watch.unbind())
@@ -1963,6 +1967,12 @@ mod tests {
                 false,
                 Some("run_all".to_string()),
                 Some(2),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
             )
             .unwrap()
             .__call__(py, func.unbind())

@@ -77,7 +77,7 @@ impl LoadedGraphPlugin {
         std::fs::write(&temp_path, library_data)
             .map_err(|e| format!("Failed to write library: {}", e))?;
 
-        let loaded = fidius_host::loader::load_library(&temp_path)
+        let loaded = crate::registry::loader::load_native_library(&temp_path)
             .map_err(|e| format!("Failed to load library: {}", e))?;
         // CLOACINA-T-1099: the graph's log lines go to this process's log.
         crate::registry::loader::package_loader::bind_engine_log(&loaded, &temp_path);
@@ -1463,6 +1463,31 @@ pub async fn dispatch_package_reactors_into_scheduler_in(
 
 /// [`dispatch_package_reactors_into_scheduler_in`] where, with `polls`, each
 /// polling accumulator polls through the dispatcher (CLOACINA-T-1156).
+/// The scheduler's form of a packaged reactor's provider member
+/// (CLOACINA-T-1292). Config values cross the FFI wire as JSON strings; parse
+/// each back. The runtime pin is not on the wire (as for task members).
+pub(crate) fn reactor_constructor_ref(
+    reactor: &str,
+    member: &cloacina_workflow_plugin::ProviderMemberRef,
+) -> Result<cloacina_computation_graph::ReactorConstructorRef, String> {
+    let config = member
+        .config
+        .iter()
+        .map(|(k, v)| {
+            serde_json::from_str(v)
+                .map(|value| (k.clone(), value))
+                .map_err(|e| format!("reactor '{reactor}': config '{k}' is not JSON: {e}"))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(cloacina_computation_graph::ReactorConstructorRef {
+        from: member.from.clone(),
+        constructor: member.constructor.clone(),
+        config,
+        grants: member.grants.clone(),
+        runtime: None,
+    })
+}
+
 pub async fn dispatch_package_reactors_into_scheduler_with_polls(
     reactor_metadata: &[cloacina_workflow_plugin::ReactorPackageMetadata],
     scheduler: &super::scheduler::ComputationGraphScheduler,
@@ -1524,6 +1549,11 @@ pub async fn dispatch_package_reactors_into_scheduler_with_polls(
             Some((name, strategy)) if *name == meta.name => strategy.clone(),
             _ => InputStrategy::Latest,
         };
+        let constructor = meta
+            .member
+            .as_ref()
+            .map(|m| reactor_constructor_ref(&meta.name, m))
+            .transpose()?;
 
         scheduler
             .load_reactor_with_criteria(
@@ -1533,12 +1563,11 @@ pub async fn dispatch_package_reactors_into_scheduler_with_polls(
                 strategy,
                 tenant_id.clone(),
                 vec![],
-                // CLOACI-T-0830: threading a reactor-constructor reference through
-                // the FFI `ReactorPackageMetadata` shape is deferred (it needs new
-                // serialized fields + signing). Rust cdylib packages dispatch as
-                // native dirty-flag reactors for now.
-                None,
-                None,
+                // CLOACINA-T-1292: the provider member that decides when the
+                // reactor fires, resolved against this package's staged
+                // providers. With none, the declared criteria decide.
+                constructor,
+                provider_root,
                 // CLOACINA-T-1189: the accumulators the criteria read.
                 meta.criteria_accumulators.clone(),
             )

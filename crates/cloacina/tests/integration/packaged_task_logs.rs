@@ -286,6 +286,7 @@ fn sqlite_a_package_on_a_host_that_binds_no_log_interface_still_runs() {
                 context_json: "{}".into(),
                 resolved_secrets: Default::default(),
                 task_execution_id: String::new(),
+                log_context: 0,
             },),
         )
         .expect("execute_task");

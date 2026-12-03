@@ -73,16 +73,9 @@ NOT_CLIENT_API = {
 }
 
 # Client API that the SDKs do not call yet. Remove an entry when the three
-# SDKs wrap it (CLOACINA-T-1287). A path here that the SDKs do cover fails
-# the check, so the list cannot go stale.
-KNOWN_GAPS = {
-    ("get", "/v1/tenants/{tenant_id}/fleet"),
-    ("post", "/v1/tenants/{tenant_id}/fleet/provision"),
-    ("post", "/v1/tenants/{tenant_id}/fleet/deprovision"),
-    ("get", "/v1/tenants/{tenant_id}/limits"),
-    ("post", "/v1/tenants/{tenant_id}/limits"),
-    ("delete", "/v1/tenants/{tenant_id}/limits"),
-}
+# SDKs wrap it. A path here that the SDKs do cover fails the check, so the
+# list cannot go stale.
+KNOWN_GAPS: set[tuple[str, str]] = set()
 
 
 def not_client_api(path: str) -> bool:

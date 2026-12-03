@@ -29,6 +29,10 @@
 //!    poll id, and enqueues a [`PollWorkPacket`] on the delivery outbox;
 //! 4. reads the report as fire (with the trigger's context) or skip.
 //!
+//! The trigger's last cursor goes in the packet, and the agent's next cursor
+//! comes back in the report (CLOACINA-T-1309). The scheduler saves it only
+//! from an answer this wait got, so a late report saves no cursor.
+//!
 //! No agent, no answer in time, a refusal or the trigger's error is an error
 //! of the poll: the scheduler records it on the schedule row and fires
 //! nothing. A late report finds no wait and changes nothing. A packet that
@@ -51,7 +55,7 @@ use cloacina::database::universal_types::UniversalUuid;
 use cloacina::fleet::{
     ACCUMULATOR_POLL_CAPABILITY, AGENT_PROTOCOL_VERSION, AGENT_RECIPIENT_PREFIX, ArtifactRef,
     POLL_JOB_CAPABILITY, POLL_PACKET_KIND, PollFailure, PollWorkPacket,
-    accumulator_poll_from_outcome, poll_result_from_outcome,
+    accumulator_poll_from_outcome, poll_answer_from_outcome,
 };
 use cloacina::models::delivery_outbox::NewDeliveryOutbox;
 use cloacina::trigger::{AccumulatorPollRequest, PollDispatcher, PollRequest};
@@ -202,10 +206,12 @@ pub(crate) fn accumulator_poll_packet(
         language: Some(language),
         not_after_unix_ms: Some(not_after_unix_ms),
         accumulator_name: Some(request.accumulator_name.clone()),
+        cursor: None,
     }
 }
 
-/// The packet of one poll.
+/// The packet of one poll, with the trigger's last cursor (CLOACINA-T-1309).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn poll_work_packet(
     poll_id: UniversalUuid,
     request: &PollRequest,
@@ -214,6 +220,7 @@ pub(crate) fn poll_work_packet(
     language: String,
     poll_timeout: Duration,
     not_after_unix_ms: i64,
+    cursor: Option<serde_json::Value>,
 ) -> PollWorkPacket {
     PollWorkPacket {
         protocol_version: AGENT_PROTOCOL_VERSION,
@@ -227,6 +234,7 @@ pub(crate) fn poll_work_packet(
         language: Some(language),
         not_after_unix_ms: Some(not_after_unix_ms),
         accumulator_name: None,
+        cursor,
     }
 }
 
@@ -252,6 +260,23 @@ impl FleetPollDispatcher {
     /// How long the server waits for the agent's answer.
     fn answer_wait(&self) -> Duration {
         self.poll_timeout + POLL_ANSWER_GRACE
+    }
+
+    /// The time an agent lets one poll of `target` run.
+    fn poll_timeout_of(&self, target: &PollTarget<'_>) -> Duration {
+        poll_timeout_for(target, self.poll_timeout)
+    }
+}
+
+/// The time an agent lets one poll of `target` run: the trigger's own limit
+/// (a provider member trigger, CLOACINA-T-1306), else `server_limit`.
+pub(crate) fn poll_timeout_for(target: &PollTarget<'_>, server_limit: Duration) -> Duration {
+    match target {
+        PollTarget::Trigger(PollRequest {
+            poll_timeout: Some(limit),
+            ..
+        }) => (*limit).max(Duration::from_secs(1)),
+        _ => server_limit,
     }
 }
 
@@ -294,12 +319,20 @@ impl PollTarget<'_> {
 #[async_trait]
 impl PollDispatcher for FleetPollDispatcher {
     async fn poll(&self, request: &PollRequest) -> Result<TriggerResult, TriggerError> {
+        Ok(self.poll_with_cursor(request, None).await?.0)
+    }
+
+    async fn poll_with_cursor(
+        &self,
+        request: &PollRequest,
+        cursor: Option<serde_json::Value>,
+    ) -> Result<(TriggerResult, Option<serde_json::Value>), TriggerError> {
         let report = self
-            .send_poll(&PollTarget::Trigger(request))
+            .send_poll(&PollTarget::Trigger(request), cursor.clone())
             .await
             .map_err(|message| TriggerError::PollError { message })?;
-        match poll_result_from_outcome(report.outcome) {
-            Ok(result) => {
+        match poll_answer_from_outcome(report.outcome, cursor) {
+            Ok((result, next)) => {
                 let answer = if result.should_fire() { "fire" } else { "skip" };
                 metrics::counter!("cloacina_fleet_polls_total", "answer" => answer).increment(1);
                 debug!(
@@ -309,7 +342,7 @@ impl PollDispatcher for FleetPollDispatcher {
                     answer,
                     "fleet: poll answered"
                 );
-                Ok(result)
+                Ok((result, next))
             }
             Err(failure) => Err(TriggerError::PollError {
                 message: self.failure_reason(
@@ -326,7 +359,7 @@ impl PollDispatcher for FleetPollDispatcher {
         request: &AccumulatorPollRequest,
     ) -> Result<Option<serde_json::Value>, String> {
         let target = PollTarget::Accumulator(request);
-        let report = self.send_poll(&target).await?;
+        let report = self.send_poll(&target, None).await?;
         match accumulator_poll_from_outcome(report.outcome) {
             Ok(value) => {
                 let answer = if value.is_some() { "emit" } else { "skip" };
@@ -347,6 +380,12 @@ impl PollDispatcher for FleetPollDispatcher {
     fn wait(&self) -> Duration {
         // The lookups and the enqueue before the answer wait take a moment.
         self.answer_wait() + Duration::from_secs(5)
+    }
+
+    fn wait_for(&self, request: &PollRequest) -> Duration {
+        self.poll_timeout_of(&PollTarget::Trigger(request))
+            + POLL_ANSWER_GRACE
+            + Duration::from_secs(5)
     }
 }
 
@@ -376,10 +415,12 @@ impl FleetPollDispatcher {
     }
 
     /// Send one poll to an agent of the tenant and wait for its report. `Err`:
-    /// no report, with the reason, counted as missed.
+    /// no report, with the reason, counted as missed. `cursor`: the
+    /// trigger's last cursor, for the packet.
     async fn send_poll(
         &self,
         target: &PollTarget<'_>,
+        cursor: Option<serde_json::Value>,
     ) -> Result<cloacina::fleet::AgentResultRequest, String> {
         let what = target.what();
         let package_name = target.package_name().to_string();
@@ -494,7 +535,8 @@ impl FleetPollDispatcher {
                 dispatch_id: None,
             },
         );
-        let wait = self.answer_wait();
+        let poll_timeout = self.poll_timeout_of(target);
+        let wait = poll_timeout + POLL_ANSWER_GRACE;
         let not_after = chrono::Utc::now()
             + chrono::Duration::from_std(wait).unwrap_or(chrono::Duration::seconds(60));
         let artifact = ArtifactRef {
@@ -509,8 +551,9 @@ impl FleetPollDispatcher {
                 agent.tenant_id.clone(),
                 artifact,
                 active.language.clone(),
-                self.poll_timeout,
+                poll_timeout,
                 not_after.timestamp_millis(),
+                cursor,
             ),
             PollTarget::Accumulator(request) => accumulator_poll_packet(
                 poll_id,
@@ -518,7 +561,7 @@ impl FleetPollDispatcher {
                 agent.tenant_id.clone(),
                 artifact,
                 active.language.clone(),
-                self.poll_timeout,
+                poll_timeout,
                 not_after.timestamp_millis(),
             ),
         };
@@ -735,6 +778,7 @@ mod tests {
             package_version: "1.0.0".into(),
             trigger_name: "watch_inbox".into(),
             workflow_name: "wf".into(),
+            poll_timeout: None,
         }
     }
 
@@ -791,6 +835,29 @@ mod tests {
         assert!(r.contains("full"), "{r}");
     }
 
+    /// CLOACINA-T-1306: a trigger with its own poll limit (a provider
+    /// member) gets that limit, not the server's, and the scheduler waits
+    /// for it.
+    #[test]
+    fn a_trigger_with_its_own_poll_limit_gets_it() {
+        let server = Duration::from_secs(30);
+        let limit_of = |own: Option<Duration>| {
+            let mut r = request();
+            r.poll_timeout = own;
+            poll_timeout_for(&PollTarget::Trigger(&r), server)
+        };
+        assert_eq!(limit_of(None), server);
+        assert_eq!(
+            limit_of(Some(Duration::from_secs(90))),
+            Duration::from_secs(90)
+        );
+        let acc = accumulator_request();
+        assert_eq!(
+            poll_timeout_for(&PollTarget::Accumulator(&acc), server),
+            server
+        );
+    }
+
     #[test]
     fn the_packet_carries_the_trigger_the_limit_and_the_end_of_the_wait() {
         let id = UniversalUuid::new_v4();
@@ -806,8 +873,11 @@ mod tests {
             "rust".into(),
             Duration::from_secs(30),
             1_234,
+            Some(serde_json::json!({"last_id": 7})),
         );
         assert_eq!(packet.poll_id, id.0.to_string());
+        // CLOACINA-T-1309: the trigger's last cursor rides the packet.
+        assert_eq!(packet.cursor, Some(serde_json::json!({"last_id": 7})));
         assert_eq!(packet.trigger_name, "watch_inbox");
         assert_eq!(packet.package_name, "inbox");
         assert_eq!(packet.timeout_seconds, 30);
@@ -816,6 +886,7 @@ mod tests {
         let wire: serde_json::Value =
             serde_json::from_slice(&serde_json::to_vec(&packet).unwrap()).unwrap();
         assert_eq!(wire["poll_id"], id.0.to_string());
+        assert_eq!(wire["cursor"], serde_json::json!({"last_id": 7}));
     }
 
     fn accumulator_request() -> AccumulatorPollRequest {

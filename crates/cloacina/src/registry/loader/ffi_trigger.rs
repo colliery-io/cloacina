@@ -66,8 +66,8 @@ impl FfiTriggerImpl {
         poll_interval: Duration,
         allow_concurrent: bool,
     ) -> Result<Self, String> {
-        let loaded = fidius_host::loader::load_library(path)
-            .map_err(|e| format!("open the library {}: {:?}", path.display(), e))?;
+        let loaded = crate::registry::loader::load_native_library(path)
+            .map_err(|e| format!("open the library {}: {}", path.display(), e))?;
         crate::registry::loader::package_loader::bind_engine_log(&loaded, path);
         let plugin = loaded
             .plugins
@@ -85,6 +85,61 @@ impl FfiTriggerImpl {
             allow_concurrent,
             None,
         ))
+    }
+
+    /// Open the poll trigger `name` of the packaged library at `path` on an
+    /// agent (CLOACINA-T-1292). A trigger that a provider member runs loads
+    /// from `provider_root`, the package's staged providers; any other trigger
+    /// is polled through the library, as [`Self::open`] does.
+    pub fn open_poll_trigger(
+        path: &std::path::Path,
+        name: &str,
+        provider_root: Option<&std::path::Path>,
+    ) -> Result<Arc<dyn cloacina_workflow::Trigger>, String> {
+        let loaded = crate::registry::loader::load_native_library(path)
+            .map_err(|e| format!("open the library {}: {}", path.display(), e))?;
+        crate::registry::loader::package_loader::bind_engine_log(&loaded, path);
+        let plugin = loaded
+            .plugins
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("the library {} exposes no plugin", path.display()))?;
+        crate::registry::plugin_interface::check_plugin_interface(plugin.info.interface_version)
+            .map_err(|e| format!("open the library {}: {e}", path.display()))?;
+        let handle = Arc::new(fidius_host::PluginHandle::from_loaded(plugin));
+        let declared =
+            crate::computation_graph::packaging_bridge::call_get_trigger_metadata(&handle)?
+                .into_iter()
+                .find(|t| t.name == name);
+        if let Some(meta) = declared.filter(|t| t.member.is_some()) {
+            #[cfg(feature = "constructors-wasm")]
+            {
+                let root = provider_root.ok_or_else(|| {
+                    format!(
+                        "trigger '{name}' runs a provider member, but the package has no \
+                         bundled providers"
+                    )
+                })?;
+                return crate::registry::loader::load_packaged_member_trigger_in(root, &meta)
+                    .map_err(|e| e.to_string());
+            }
+            #[cfg(not(feature = "constructors-wasm"))]
+            {
+                let _ = (provider_root, meta);
+                return Err(format!(
+                    "trigger '{name}' runs a provider member, but this host was built \
+                     without the `constructors-wasm` feature"
+                ));
+            }
+        }
+        let _ = provider_root;
+        Ok(Arc::new(Self::new(
+            handle,
+            name.to_string(),
+            Duration::from_secs(60),
+            false,
+            None,
+        )))
     }
 
     pub fn new(
@@ -134,9 +189,27 @@ impl Trigger for FfiTriggerImpl {
     }
 
     async fn poll(&self) -> Result<TriggerResult, TriggerError> {
+        Ok(self.poll_with_cursor(None).await?.0)
+    }
+
+    /// Polls the packaged trigger with its last cursor and gives back the
+    /// next one (CLOACINA-T-1308). The cursor crosses the library call as
+    /// JSON text.
+    async fn poll_with_cursor(
+        &self,
+        cursor: Option<serde_json::Value>,
+    ) -> Result<(TriggerResult, Option<serde_json::Value>), TriggerError> {
         let handle = self.handle.clone();
+        let cursor_json = cursor
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| TriggerError::PollError {
+                message: format!("FFI trigger cursor serialize failed: {}", e),
+            })?;
         let request = TriggerInvokeRequest {
             trigger_name: self.name.clone(),
+            cursor_json,
         };
         // call_method is sync; bounce to a blocking thread so the host's
         // async runtime stays responsive while the cdylib's tokio runtime
@@ -161,7 +234,16 @@ impl Trigger for FfiTriggerImpl {
             return Err(TriggerError::PollError { message: err });
         }
 
-        if r.fire {
+        let next_cursor = r
+            .cursor_json
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|e| TriggerError::PollError {
+                message: format!("FFI trigger cursor parse failed: {}", e),
+            })?;
+
+        let result = if r.fire {
             let ctx = match r.context_json {
                 Some(json) => {
                     Some(
@@ -172,9 +254,10 @@ impl Trigger for FfiTriggerImpl {
                 }
                 None => None,
             };
-            Ok(TriggerResult::Fire(ctx))
+            TriggerResult::Fire(ctx)
         } else {
-            Ok(TriggerResult::Skip)
-        }
+            TriggerResult::Skip
+        };
+        Ok((result, next_cursor))
     }
 }

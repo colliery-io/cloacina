@@ -30,9 +30,11 @@ pub mod ffi_triggerless_graph;
 /// Default-OFF behind the `constructors-wasm` feature.
 #[cfg(feature = "constructors-wasm")]
 pub mod grants;
+pub mod native_library;
 pub mod package_loader;
 pub mod task_registrar;
 
+pub use native_library::{NativeLoadError, load_native_library};
 pub use package_loader::PackageLoader;
 pub use task_registrar::TaskRegistrar;
 
@@ -42,10 +44,11 @@ pub use constructor_loader::{
     ScopedProviderSearch, TriggerBinding, WasmTaskConstructor, WasmTriggerConstructor,
     clear_provider_search_path, current_provider_scope, load_constructor, load_constructor_node,
     load_constructor_node_in, load_constructor_node_pinned, load_constructor_node_pinned_in,
-    load_reactor_constructor_node, load_reactor_constructor_node_pinned,
-    load_reactor_constructor_node_pinned_in, load_task_constructor,
-    load_task_constructor_from_package, load_trigger_constructor, parse_runtime_pin,
-    provider_search_path, set_provider_search_path, unpack_provider_archive,
+    load_packaged_member_trigger_in, load_reactor_constructor_node,
+    load_reactor_constructor_node_pinned, load_reactor_constructor_node_pinned_in,
+    load_task_constructor, load_task_constructor_from_package, load_trigger_constructor,
+    load_trigger_constructor_node_pinned_in, parse_runtime_pin, provider_search_path,
+    set_provider_search_path, unpack_provider_archive,
 };
 
 /// CLOACI-T-0920: the trust tier a consumer can PIN with

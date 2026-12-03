@@ -59,6 +59,32 @@ pub struct PythonTriggerDef {
     /// Limit on active runs of the cron schedule
     /// (`@cloaca.trigger(max_active_runs=…)`), 1 or more (CLOACINA-T-1020).
     pub max_active_runs: Option<u32>,
+    /// The loaded provider member when the decorator names one
+    /// (`from_=…`, `constructor=…`; CLOACINA-T-1292). It runs the trigger in
+    /// place of the decorated function.
+    pub member: Option<std::sync::Arc<dyn Trigger>>,
+}
+
+impl PythonTriggerDef {
+    /// The trigger to register: the provider member when the decorator names
+    /// one, else a wrapper that calls the decorated function.
+    pub fn to_trigger(&self) -> std::sync::Arc<dyn Trigger> {
+        match &self.member {
+            Some(member) => member.clone(),
+            None => std::sync::Arc::new(PythonTriggerWrapper::new(self)),
+        }
+    }
+}
+
+/// The provider member of a `@cloaca.trigger(from_=…)` declaration
+/// (CLOACINA-T-1292).
+#[derive(Clone)]
+struct MemberDecl {
+    from: String,
+    constructor: String,
+    config: Vec<(String, serde_json::Value)>,
+    grants: Vec<(String, Vec<String>)>,
+    runtime: Option<cloacina::registry::loader::ProviderRuntime>,
 }
 
 /// Collect all registered Python triggers and clear the registry.
@@ -85,6 +111,9 @@ pub struct TriggerDecorator {
     timezone: Option<String>,
     catchup_policy: Option<String>,
     max_active_runs: Option<u32>,
+    member: Option<MemberDecl>,
+    /// The time limit of one poll of the member (CLOACINA-T-1306).
+    poll_timeout: Duration,
 }
 
 #[pymethods]
@@ -106,7 +135,42 @@ impl TriggerDecorator {
             timezone: self.timezone.clone(),
             catchup_policy: self.catchup_policy.clone(),
             max_active_runs: self.max_active_runs,
+            member: None,
         };
+        let mut def = def;
+        if let Some(m) = self.member.clone() {
+            // CLOACINA-T-1292: load the member now, against the provider search
+            // path of this import (the package's staged providers), as
+            // `cloaca.constructor` does. The decorated function is not called.
+            let binding = cloacina::registry::loader::TriggerBinding {
+                poll_interval: self.poll_interval,
+                allow_concurrent: self.allow_concurrent,
+                workflow_name: self.workflow_name.clone(),
+                cron_expression: None,
+                poll_timeout: self.poll_timeout,
+            };
+            let name = trigger_name.clone();
+            let loaded = py
+                .detach(|| {
+                    cloacina::registry::loader::load_trigger_constructor_node_pinned_in(
+                        &cloacina::registry::loader::provider_search_path(),
+                        &name,
+                        &m.from,
+                        &m.constructor,
+                        m.config.clone(),
+                        cloacina::registry::loader::grants::GrantSpec::from_pairs(m.grants.clone()),
+                        m.runtime,
+                        binding,
+                    )
+                })
+                .map_err(|e| {
+                    PyValueError::new_err(format!(
+                        "cloaca.trigger '{}': resolve '{}' from provider '{}': {e}",
+                        trigger_name, m.constructor, m.from
+                    ))
+                })?;
+            def.member = Some(loaded);
+        }
 
         PYTHON_TRIGGER_REGISTRY.lock().push(def);
 
@@ -138,7 +202,7 @@ impl TriggerDecorator {
 /// fire and leaves the schedule due. Not given: a `"run_all"` schedule runs
 /// one fire at a time, a `"skip"` schedule has no limit.
 #[pyfunction]
-#[pyo3(signature = (*, name = None, on = None, poll_interval = None, cron = None, timezone = None, allow_concurrent = false, catchup = None, max_active_runs = None))]
+#[pyo3(signature = (*, name = None, on = None, poll_interval = None, cron = None, timezone = None, allow_concurrent = false, catchup = None, max_active_runs = None, from_ = None, constructor = None, config = None, grants = None, runtime = None, poll_timeout = None))]
 #[allow(clippy::too_many_arguments)]
 pub fn trigger(
     name: Option<String>,
@@ -149,7 +213,37 @@ pub fn trigger(
     allow_concurrent: bool,
     catchup: Option<String>,
     max_active_runs: Option<u32>,
+    from_: Option<String>,
+    constructor: Option<String>,
+    config: Option<Bound<'_, pyo3::types::PyDict>>,
+    grants: Option<Bound<'_, pyo3::types::PyDict>>,
+    runtime: Option<String>,
+    poll_timeout: Option<String>,
 ) -> PyResult<TriggerDecorator> {
+    // CLOACINA-T-1306: the time limit of one poll of a provider member.
+    if poll_timeout.is_some() && (from_.is_none() || constructor.is_none()) {
+        return Err(PyValueError::new_err(
+            "@cloaca.trigger 'poll_timeout' is only valid with 'from_' and 'constructor'",
+        ));
+    }
+    let poll_timeout = match poll_timeout {
+        None => cloacina::trigger::DEFAULT_MEMBER_POLL_TIMEOUT,
+        Some(s) => match parse_duration_str(&s) {
+            Ok(d) if !d.is_zero() => d,
+            Ok(_) => {
+                return Err(PyValueError::new_err(
+                    "Invalid poll_timeout: use a time longer than 0, e.g. \"90s\"",
+                ));
+            }
+            Err(e) => {
+                return Err(PyValueError::new_err(format!(
+                    "Invalid poll_timeout '{}': {}",
+                    s, e
+                )));
+            }
+        },
+    };
+    let member = member_decl(from_, constructor, config, grants, runtime, cron.is_some())?;
     // Mirror the Rust macro's validation.
     if cron.is_some() && poll_interval.is_some() {
         return Err(PyValueError::new_err(
@@ -203,7 +297,89 @@ pub fn trigger(
         timezone,
         catchup_policy: catchup,
         max_active_runs,
+        member,
+        poll_timeout,
     })
+}
+
+/// Check and convert the provider-member keywords of `@cloaca.trigger`
+/// (CLOACINA-T-1292), with the rules of the Rust `#[trigger]`.
+fn member_decl(
+    from_: Option<String>,
+    constructor: Option<String>,
+    config: Option<Bound<'_, pyo3::types::PyDict>>,
+    grants: Option<Bound<'_, pyo3::types::PyDict>>,
+    runtime: Option<String>,
+    has_cron: bool,
+) -> PyResult<Option<MemberDecl>> {
+    let (from, constructor) = match (from_, constructor) {
+        (Some(f), Some(c)) => (f, c),
+        (None, None) => {
+            if config.is_some() || grants.is_some() || runtime.is_some() {
+                return Err(PyValueError::new_err(
+                    "@cloaca.trigger 'config', 'grants' and 'runtime' are only valid with 'from_' and 'constructor'",
+                ));
+            }
+            return Ok(None);
+        }
+        _ => {
+            return Err(PyValueError::new_err(
+                "@cloaca.trigger needs both 'from_' and 'constructor' to use a provider member",
+            ));
+        }
+    };
+    if has_cron {
+        return Err(PyValueError::new_err(
+            "@cloaca.trigger with a provider member needs 'poll_interval', not 'cron': a cron schedule has no poll",
+        ));
+    }
+    let mut config_pairs = Vec::new();
+    if let Some(cfg) = &config {
+        for (k, v) in cfg.iter() {
+            let key: String = k.extract().map_err(|_| {
+                PyValueError::new_err("@cloaca.trigger: config keys must be strings")
+            })?;
+            let value: serde_json::Value = pythonize::depythonize(&v).map_err(|e| {
+                PyValueError::new_err(format!(
+                    "@cloaca.trigger: config value for '{key}' is not JSON-convertible: {e}"
+                ))
+            })?;
+            config_pairs.push((key, value));
+        }
+    }
+    let mut grant_pairs = Vec::new();
+    if let Some(g) = &grants {
+        for (k, v) in g.iter() {
+            let kind: String = k.extract().map_err(|_| {
+                PyValueError::new_err(
+                    "@cloaca.trigger: grant keys must be strings (http/tcp/fs/env)",
+                )
+            })?;
+            let patterns: Vec<String> = v.extract().map_err(|_| {
+                PyValueError::new_err(format!(
+                    "@cloaca.trigger: grants['{kind}'] must be a list of strings"
+                ))
+            })?;
+            grant_pairs.push((kind, patterns));
+        }
+    }
+    let runtime = match runtime.as_deref() {
+        None => None,
+        Some("wasm") => Some(cloacina::registry::loader::ProviderRuntime::Wasm),
+        Some("native") => Some(cloacina::registry::loader::ProviderRuntime::Native),
+        Some(other) => {
+            return Err(PyValueError::new_err(format!(
+                "@cloaca.trigger: unknown runtime '{other}'; valid values are \"wasm\" and \"native\""
+            )));
+        }
+    };
+    Ok(Some(MemberDecl {
+        from,
+        constructor,
+        config: config_pairs,
+        grants: grant_pairs,
+        runtime,
+    }))
 }
 
 /// Rust wrapper that implements the `Trigger` trait by calling a Python function.
@@ -286,43 +462,78 @@ impl Trigger for PythonTriggerWrapper {
     }
 
     async fn poll(&self) -> Result<RustTriggerResult, TriggerError> {
+        Ok(self.poll_with_cursor(None).await?.0)
+    }
+
+    /// Calls the Python function; a function that takes a parameter gets
+    /// the cursor (CLOACINA-T-1308). The `cursor` keyword of the returned
+    /// `TriggerResult` gives the next cursor; without it the cursor stays.
+    async fn poll_with_cursor(
+        &self,
+        cursor: Option<serde_json::Value>,
+    ) -> Result<(RustTriggerResult, Option<serde_json::Value>), TriggerError> {
         let function = Python::attach(|py| self.python_function.clone_ref(py));
         let trigger_name = self.name.clone();
 
         let result = tokio::task::spawn_blocking(move || {
-            Python::attach(|py| -> Result<RustTriggerResult, TriggerError> {
-                let call_result = function.call0(py).map_err(|e| TriggerError::PollError {
-                    message: format!("Python trigger '{}' raised exception: {}", trigger_name, e),
-                })?;
+            Python::attach(
+                |py| -> Result<(RustTriggerResult, Option<serde_json::Value>), TriggerError> {
+                    let raised = |e: PyErr| TriggerError::PollError {
+                        message: format!(
+                            "Python trigger '{}' raised exception: {}",
+                            trigger_name, e
+                        ),
+                    };
+                    let call_result = if takes_cursor(py, &function) {
+                        let arg = match &cursor {
+                            None => py.None(),
+                            Some(value) => pythonize::pythonize(py, value)
+                                .map_err(|e| TriggerError::PollError {
+                                    message: format!(
+                                        "Python trigger '{}': give the cursor: {}",
+                                        trigger_name, e
+                                    ),
+                                })?
+                                .unbind(),
+                        };
+                        function.call1(py, (arg,)).map_err(raised)?
+                    } else {
+                        function.call0(py).map_err(raised)?
+                    };
 
-                // Accept either a TriggerResult object (skip/fire API) or a plain bool.
-                // T-0557 Bug 5: the older `should_fire`/`context` attribute shape
-                // was removed in favor of `TriggerResult.skip()` / `.fire(ctx)`.
-                let bound = call_result.bind(py);
-                if let Ok(py_result_bound) =
-                    bound.cast::<crate::bindings::trigger::PyTriggerResult>()
-                {
-                    let py_result = py_result_bound.borrow();
-                    Ok(py_result.clone_into_rust())
-                } else {
-                    match call_result.extract::<bool>(py) {
-                        Ok(should_fire) => {
-                            // Shorthand: return True/False
-                            if should_fire {
-                                Ok(RustTriggerResult::Fire(None))
-                            } else {
-                                Ok(RustTriggerResult::Skip)
+                    // Accept either a TriggerResult object (skip/fire API) or a plain bool.
+                    // T-0557 Bug 5: the older `should_fire`/`context` attribute shape
+                    // was removed in favor of `TriggerResult.skip()` / `.fire(ctx)`.
+                    let bound = call_result.bind(py);
+                    if let Ok(py_result_bound) =
+                        bound.cast::<crate::bindings::trigger::PyTriggerResult>()
+                    {
+                        let py_result = py_result_bound.borrow();
+                        let next = match py_result.cursor() {
+                            None => cursor,
+                            Some(next) => next,
+                        };
+                        Ok((py_result.clone_into_rust(), next))
+                    } else {
+                        match call_result.extract::<bool>(py) {
+                            Ok(should_fire) => {
+                                // Shorthand: return True/False
+                                if should_fire {
+                                    Ok((RustTriggerResult::Fire(None), cursor))
+                                } else {
+                                    Ok((RustTriggerResult::Skip, cursor))
+                                }
                             }
+                            _ => Err(TriggerError::PollError {
+                                message: format!(
+                                    "Python trigger must return TriggerResult or bool, got {:?}",
+                                    call_result.bind(py).get_type().name()
+                                ),
+                            }),
                         }
-                        _ => Err(TriggerError::PollError {
-                            message: format!(
-                                "Python trigger must return TriggerResult or bool, got {:?}",
-                                call_result.bind(py).get_type().name()
-                            ),
-                        }),
                     }
-                }
-            })
+                },
+            )
         })
         .await
         .map_err(|e| TriggerError::PollError {
@@ -333,12 +544,26 @@ impl Trigger for PythonTriggerWrapper {
     }
 }
 
+/// Whether the trigger function takes a parameter: the cursor
+/// (CLOACINA-T-1308). A function whose signature cannot be read takes none.
+fn takes_cursor(py: Python<'_>, function: &Py<PyAny>) -> bool {
+    (|| -> PyResult<bool> {
+        let signature = py
+            .import("inspect")?
+            .getattr("signature")?
+            .call1((function.bind(py),))?;
+        Ok(signature.getattr("parameters")?.len()? > 0)
+    })()
+    .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pyo3::ffi::c_str;
 
     #[test]
+    #[serial_test::serial]
     fn test_trigger_decorator_registers() {
         Python::initialize();
         Python::attach(|py| {
@@ -352,6 +577,12 @@ mod tests {
                 None,
                 None,
                 false,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
                 None,
                 None,
             )
@@ -369,6 +600,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn test_trigger_decorator_uses_function_name() {
         Python::initialize();
         Python::attach(|py| {
@@ -381,6 +613,12 @@ mod tests {
                 None,
                 None,
                 false,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
                 None,
                 None,
             )
@@ -403,6 +641,7 @@ mod tests {
     // workflow_name + cron_expression so build_view_python emits them and the
     // reconciler routes the trigger to the cron scheduler.
     #[test]
+    #[serial_test::serial]
     fn test_cron_trigger_decorator_carries_cron_and_workflow() {
         Python::initialize();
         Python::attach(|py| {
@@ -417,6 +656,12 @@ mod tests {
                 false,
                 Some("run_all".to_string()),
                 Some(4),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
             )
             .unwrap();
 
@@ -456,7 +701,13 @@ mod tests {
                 None,
                 false,
                 None,
-                None
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
             )
             .is_err()
         );
@@ -470,7 +721,13 @@ mod tests {
                 None,
                 false,
                 None,
-                None
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
             )
             .is_err()
         );
@@ -484,6 +741,12 @@ mod tests {
                 None,
                 false,
                 Some(catchup.to_string()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
                 None,
             )
         };
@@ -499,7 +762,13 @@ mod tests {
                 None,
                 false,
                 Some("run_all".to_string()),
-                None
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
             )
             .is_err()
         );
@@ -514,6 +783,12 @@ mod tests {
                 false,
                 None,
                 Some(max_active_runs),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
             )
         };
         assert!(cron(1).is_ok());
@@ -527,7 +802,13 @@ mod tests {
                 None,
                 false,
                 None,
-                Some(2)
+                Some(2),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
             )
             .is_err()
         );
@@ -549,6 +830,7 @@ mod tests {
                 timezone: None,
                 catchup_policy: None,
                 max_active_runs: None,
+                member: None,
             }
         });
 
@@ -575,6 +857,7 @@ mod tests {
                 timezone: None,
                 catchup_policy: None,
                 max_active_runs: None,
+                member: None,
             }
         });
 
@@ -605,6 +888,7 @@ mod tests {
                 timezone: None,
                 catchup_policy: None,
                 max_active_runs: None,
+                member: None,
             }
         });
 
@@ -612,5 +896,176 @@ mod tests {
         let result = wrapper.poll().await;
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("boom"));
+    }
+
+    /// A trigger definition from the Python source `code`, which defines
+    /// the function `name`; the source sees the class `TriggerResult`.
+    fn def_from_source(code: &std::ffi::CStr, name: &str) -> PythonTriggerDef {
+        Python::attach(|py| {
+            let globals = pyo3::types::PyDict::new(py);
+            globals
+                .set_item(
+                    "TriggerResult",
+                    py.get_type::<crate::bindings::trigger::PyTriggerResult>(),
+                )
+                .unwrap();
+            py.run(code, Some(&globals), None).unwrap();
+            let func = globals.get_item(name).unwrap().unwrap();
+            PythonTriggerDef {
+                name: name.to_string(),
+                poll_interval: Duration::from_secs(1),
+                allow_concurrent: false,
+                python_function: func.unbind(),
+                workflow_name: String::new(),
+                cron_expression: None,
+                timezone: None,
+                catchup_policy: None,
+                max_active_runs: None,
+                member: None,
+            }
+        })
+    }
+
+    /// CLOACINA-T-1308: a function that takes a parameter gets the cursor,
+    /// and the `cursor` keyword of its result is the next one. Counting its
+    /// polls in the cursor, it sees 1, 2, 3.
+    #[tokio::test]
+    async fn a_python_trigger_gets_its_cursor_and_returns_a_new_one() {
+        Python::initialize();
+        let def = def_from_source(
+            c_str!(
+                "def count(cursor):\n    n = (cursor or {}).get('polls', 0) + 1\n    return TriggerResult.skip(cursor={'polls': n})"
+            ),
+            "count",
+        );
+        let wrapper = PythonTriggerWrapper::new(&def);
+        let mut cursor = None;
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let (result, next) = wrapper.poll_with_cursor(cursor).await.unwrap();
+            assert!(!result.should_fire());
+            seen.push(next.as_ref().unwrap()["polls"].as_u64().unwrap());
+            cursor = next;
+        }
+        assert_eq!(seen, vec![1, 2, 3]);
+    }
+
+    /// CLOACINA-T-1308: without the `cursor` keyword the cursor stays;
+    /// `cursor=None` clears it; a function with no parameter still runs.
+    #[tokio::test]
+    async fn a_python_trigger_keeps_or_clears_its_cursor() {
+        Python::initialize();
+        let given = Some(serde_json::json!({"polls": 7}));
+
+        let keep = PythonTriggerWrapper::new(&def_from_source(
+            c_str!("def keep(cursor):\n    return TriggerResult.fire()"),
+            "keep",
+        ));
+        let (result, next) = keep.poll_with_cursor(given.clone()).await.unwrap();
+        assert!(result.should_fire());
+        assert_eq!(next, given);
+
+        let clear = PythonTriggerWrapper::new(&def_from_source(
+            c_str!("def clear(cursor):\n    return TriggerResult.skip(cursor=None)"),
+            "clear",
+        ));
+        let (_, next) = clear.poll_with_cursor(given.clone()).await.unwrap();
+        assert_eq!(next, None);
+
+        let old = PythonTriggerWrapper::new(&def_from_source(
+            c_str!("def old():\n    return TriggerResult.skip()"),
+            "old",
+        ));
+        let (_, next) = old.poll_with_cursor(given.clone()).await.unwrap();
+        assert_eq!(next, given);
+
+        let wrong = PythonTriggerWrapper::new(&def_from_source(
+            c_str!("def wrong(cursor):\n    return TriggerResult.skip(cursr=1)"),
+            "wrong",
+        ));
+        let err = wrong.poll_with_cursor(None).await.unwrap_err();
+        assert!(err.to_string().contains("cursr"), "{err}");
+    }
+
+    /// CLOACINA-T-1292: the provider-member keywords follow the rules of the
+    /// Rust `#[trigger]`.
+    #[test]
+    fn member_keywords_are_checked() {
+        Python::initialize();
+        Python::attach(|py| {
+            let call = |from_: Option<&str>,
+                        constructor: Option<&str>,
+                        cron: Option<&str>,
+                        runtime: Option<&str>| {
+                trigger(
+                    Some("t".to_string()),
+                    Some("wf".to_string()),
+                    cron.is_none().then(|| "5s".to_string()),
+                    cron.map(str::to_string),
+                    None,
+                    false,
+                    None,
+                    None,
+                    from_.map(str::to_string),
+                    constructor.map(str::to_string),
+                    None,
+                    None,
+                    runtime.map(str::to_string),
+                    None,
+                )
+                .err()
+                .map(|e| e.value(py).to_string())
+            };
+            let err = call(Some("p@0.1.0"), None, None, None).expect("from_ alone");
+            assert!(err.contains("both 'from_' and 'constructor'"), "{err}");
+            let err = call(None, None, None, Some("wasm")).expect("runtime alone");
+            assert!(err.contains("only valid with 'from_'"), "{err}");
+            let err =
+                call(Some("p@0.1.0"), Some("c"), Some("0 * * * *"), None).expect("cron member");
+            assert!(err.contains("needs 'poll_interval'"), "{err}");
+            let err = call(Some("p@0.1.0"), Some("c"), None, Some("jvm")).expect("bad runtime");
+            assert!(err.contains("unknown runtime 'jvm'"), "{err}");
+            assert!(call(Some("p@0.1.0"), Some("c"), None, None).is_none());
+        });
+    }
+
+    /// CLOACINA-T-1306: `poll_timeout` is for a provider member, longer than
+    /// 0, and 60 s when not given.
+    #[test]
+    fn poll_timeout_is_checked() {
+        Python::initialize();
+        Python::attach(|py| {
+            let call = |member: bool, poll_timeout: Option<&str>| {
+                trigger(
+                    Some("t".to_string()),
+                    Some("wf".to_string()),
+                    Some("5s".to_string()),
+                    None,
+                    None,
+                    false,
+                    None,
+                    None,
+                    member.then(|| "p@0.1.0".to_string()),
+                    member.then(|| "c".to_string()),
+                    None,
+                    None,
+                    None,
+                    poll_timeout.map(str::to_string),
+                )
+            };
+            let err = call(false, Some("90s")).err().expect("no member");
+            assert!(
+                err.value(py)
+                    .to_string()
+                    .contains("only valid with 'from_'"),
+                "{err}"
+            );
+            let err = call(true, Some("0s")).err().expect("zero");
+            assert!(err.value(py).to_string().contains("longer than 0"), "{err}");
+            let default = call(true, None).expect("default");
+            assert_eq!(default.poll_timeout, Duration::from_secs(60));
+            let set = call(true, Some("90s")).expect("90s");
+            assert_eq!(set.poll_timeout, Duration::from_secs(90));
+        });
     }
 }

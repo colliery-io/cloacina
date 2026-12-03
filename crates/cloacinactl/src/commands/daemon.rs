@@ -689,8 +689,8 @@ fn load_trigger_metadata(
     ));
     std::fs::write(&temp_path, library_data).map_err(|e| format!("write dylib: {}", e))?;
 
-    let loaded =
-        fidius_host::loader::load_library(&temp_path).map_err(|e| format!("load dylib: {}", e))?;
+    let loaded = cloacina::registry::loader::load_native_library(&temp_path)
+        .map_err(|e| format!("load dylib: {}", e))?;
     let plugin = loaded
         .plugins
         .into_iter()

@@ -48,6 +48,10 @@ pub(crate) struct DeferralEntry {
     /// For `sub_status` writes, so an operator can see a task is deferred
     /// rather than wedged.
     pub(crate) dal: DAL,
+    /// The runtime the task's executor runs on. A callback arrives on a
+    /// thread of the package (CLOACINA-T-1310), where no runtime of this
+    /// process is current: the host does its async work on this one.
+    pub(crate) runtime: tokio::runtime::Handle,
 }
 
 /// Process-wide, because the binding fidius installs is per loaded library and
@@ -59,15 +63,19 @@ fn registry() -> &'static Mutex<HashMap<UniversalUuid, DeferralEntry>> {
 }
 
 /// Publish a running task's slot so host callbacks can find it.
+///
+/// Call it on the executor's runtime: the entry keeps that runtime for the
+/// callbacks.
 pub(crate) fn register(
     task_execution_id: UniversalUuid,
     slot: Arc<AsyncMutex<SlotToken>>,
     dal: DAL,
 ) {
+    let runtime = tokio::runtime::Handle::current();
     registry()
         .lock()
         .expect("deferral registry poisoned")
-        .insert(task_execution_id, DeferralEntry { slot, dal });
+        .insert(task_execution_id, DeferralEntry { slot, dal, runtime });
 }
 
 /// Remove a finished task's entry. Idempotent — a task that never deferred is

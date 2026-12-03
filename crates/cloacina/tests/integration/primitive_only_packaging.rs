@@ -225,8 +225,8 @@ fn trigger_only_fixture_emits_cron_and_custom_metadata() {
 
     assert_eq!(
         triggers.len(),
-        2,
-        "trigger-only fixture should emit two triggers (one cron + one custom); got {:?}",
+        3,
+        "trigger-only fixture should emit three triggers (one cron + two custom); got {:?}",
         triggers
             .iter()
             .map(|t| (&t.name, &t.cron_expression))
@@ -245,11 +245,63 @@ fn trigger_only_fixture_emits_cron_and_custom_metadata() {
     );
     assert_eq!(cron.package_name, "trigger-only-rust");
 
-    let custom = triggers
+    let mut custom: Vec<&str> = triggers
         .iter()
-        .find(|t| t.cron_expression.is_none())
-        .expect("expected a custom-poll trigger entry");
-    assert_eq!(custom.name, "trigger_only_custom");
+        .filter(|t| t.cron_expression.is_none())
+        .map(|t| t.name.as_str())
+        .collect();
+    custom.sort();
+    assert_eq!(custom, ["trigger_only_count", "trigger_only_custom"]);
+}
+
+/// CLOACINA-T-1308: a packaged Rust trigger polled through the library gets
+/// its last cursor and gives the next one back. `trigger_only_count` counts
+/// its polls in the cursor: 1, 2, 3. A trigger without a cursor parameter
+/// gives back the cursor it got.
+#[tokio::test]
+async fn a_packaged_trigger_gets_its_cursor_through_the_library() {
+    use cloacina::cloacina_workflow::Trigger;
+    use cloacina::registry::loader::ffi_trigger::FfiTriggerImpl;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let Some(handle) = load_handle("trigger-only-rust") else {
+        eprintln!("Skipping: trigger-only-rust not built");
+        return;
+    };
+    let handle = Arc::new(handle);
+    let count = FfiTriggerImpl::new(
+        handle.clone(),
+        "trigger_only_count".to_string(),
+        Duration::from_secs(5),
+        false,
+        None,
+    );
+    let mut cursor = None;
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let (result, next) = count.poll_with_cursor(cursor).await.expect("poll");
+        let ctx = result.into_context().expect("fire with a context");
+        seen.push(ctx.get("polls").cloned().expect("polls"));
+        cursor = next;
+    }
+    assert_eq!(seen, [1, 2, 3].map(|n| serde_json::json!(n)));
+    assert_eq!(cursor, Some(serde_json::json!({"polls": 3})));
+
+    let old_form = FfiTriggerImpl::new(
+        handle,
+        "trigger_only_custom".to_string(),
+        Duration::from_secs(5),
+        false,
+        None,
+    );
+    let given = Some(serde_json::json!({"kept": true}));
+    let (result, next) = old_form
+        .poll_with_cursor(given.clone())
+        .await
+        .expect("poll");
+    assert!(!result.should_fire());
+    assert_eq!(next, given);
 }
 
 #[test]

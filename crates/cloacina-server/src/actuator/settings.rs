@@ -48,6 +48,8 @@ use super::kubernetes::AgentResources;
 pub const MAX_POOL_AGENTS: u32 = 1000;
 /// Upper bound on a pool's agent max concurrency.
 pub const MAX_CONCURRENCY_CEILING: u32 = 1024;
+/// Longest warm worker idle time a pool can set, in seconds (one day).
+pub const MAX_WARM_WORKER_IDLE_SECONDS: u32 = 86_400;
 /// Most extra egress rules a pool can have.
 pub const MAX_EGRESS_RULES: usize = 64;
 /// Most ports on one egress rule.
@@ -331,6 +333,14 @@ pub fn validate(
     {
         return Err(format!(
             "max_concurrency: {n} is not from 1 to {MAX_CONCURRENCY_CEILING}"
+        ));
+    }
+
+    if let Some(n) = settings.warm_worker_idle_seconds
+        && !(1..=MAX_WARM_WORKER_IDLE_SECONDS).contains(&n)
+    {
+        return Err(format!(
+            "warm_worker_idle_seconds: {n} is not from 1 to {MAX_WARM_WORKER_IDLE_SECONDS}"
         ));
     }
 
@@ -821,6 +831,7 @@ mod tests {
             cpu_limit: Some("8".into()),
             memory_limit: Some("32Gi".into()),
             max_concurrency: Some(1),
+            warm_worker_idle_seconds: Some(600),
             image: Some("registry.example/cloacina-agent:1.2.3".into()),
             service_account_name: Some("team-data".into()),
             service_account_annotations: annotations,
@@ -1014,6 +1025,25 @@ mod tests {
             max_concurrency: Some(MAX_CONCURRENCY_CEILING),
             ..Default::default()
         });
+    }
+
+    #[test]
+    fn validate_bounds_warm_worker_idle_seconds() {
+        for bad in [0, MAX_WARM_WORKER_IDLE_SECONDS + 1] {
+            assert!(
+                err(&AgentPoolSettings {
+                    warm_worker_idle_seconds: Some(bad),
+                    ..Default::default()
+                })
+                .starts_with("warm_worker_idle_seconds:")
+            );
+        }
+        for good in [1, 600, MAX_WARM_WORKER_IDLE_SECONDS] {
+            ok(&AgentPoolSettings {
+                warm_worker_idle_seconds: Some(good),
+                ..Default::default()
+            });
+        }
     }
 
     #[test]

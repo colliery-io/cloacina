@@ -127,3 +127,49 @@ impl Drop for Cleanup {
         }
     }
 }
+
+/// A test that fails after it made a tenant still drops its schema and its
+/// roles (CLOACINA-T-1300).
+#[test]
+#[serial_test::serial]
+fn a_failing_test_still_drops_its_roles() {
+    let name = format!(
+        "t1300_fails_{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..12]
+    );
+    let made = name.clone();
+    let outcome = std::panic::catch_unwind(move || {
+        let cleanup = Cleanup::new();
+        cleanup.tenant(&made);
+        PgConnection::establish(super::TEST_DB_URL)
+            .expect("connect")
+            .batch_execute(&format!(
+                "CREATE SCHEMA \"{made}\"; CREATE ROLE \"{made}\" NOLOGIN; \
+                 CREATE ROLE \"{}\" NOLOGIN; GRANT USAGE ON SCHEMA \"{made}\" TO \"{}\"",
+                server_role_name(&made),
+                server_role_name(&made)
+            ))
+            .expect("make the schema and roles");
+        panic!("the test fails after it made {made}");
+    });
+    assert!(outcome.is_err(), "the test body fails");
+
+    let mut conn = PgConnection::establish(super::TEST_DB_URL).expect("connect");
+    let left = diesel::sql_query(
+        "SELECT COUNT(*) AS n FROM pg_roles WHERE rolname = ANY($1) \
+         UNION ALL SELECT COUNT(*) AS n FROM pg_namespace WHERE nspname = $2",
+    )
+    .bind::<diesel::sql_types::Array<diesel::sql_types::Text>, _>(vec![
+        name.clone(),
+        server_role_name(&name),
+        build_role_name(&name),
+    ])
+    .bind::<diesel::sql_types::Text, _>(&name)
+    .load::<Count>(&mut conn)
+    .expect("count");
+    assert_eq!(
+        left.iter().map(|c| c.n).collect::<Vec<_>>(),
+        vec![0, 0],
+        "roles, then the schema, of {name}"
+    );
+}

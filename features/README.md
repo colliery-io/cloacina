@@ -7,7 +7,7 @@ deployment of server, compilers and agents.
 | Folder | Chapter | Driver |
 |---|---|---|
 | `capacity/` | Work waits when a team is full, and a task lands on an agent that fits it (CLOACINA-T-1114) | `angreal test bdd standing --chapter capacity` |
-| `publishing/` | A team publishes its own jobs to a shared orchestrator (CLOACINA-T-1026) | `angreal test bdd publish`, or `angreal test bdd standing --chapter publishing` |
+| `publishing/` | A team publishes its own jobs to a shared orchestrator: build with no server, publish, a bad build, a new version mid-run, going back (CLOACINA-T-1026) | `angreal test bdd publish`, or `angreal test bdd standing --chapter publishing` |
 | `operations/` | Alerts, the audit record, the backlog and the lag, retention, a server log with no task output (CLOACINA-T-1115) | `angreal test bdd standing --chapter operations` |
 | `standing/` | The standing workload of several teams (CLOACINA-T-1107) | `angreal test bdd standing` |
 | `tenants/` | A key or a task of one team reaches nothing of another: keys, agent routes, secrets, the agent's credentials, signing, network policies (CLOACINA-T-1113) | `angreal test bdd standing --chart-actuator --chapter tenants` |
@@ -39,8 +39,11 @@ reason.
 The `tenants` chapter publishes a signed ledger job to team A, adds one
 trusted signing key to team A and one to team B on each run, and starts
 short pods in the deployment's namespace and in team A's agent namespace to
-try the network policies. Its last scenario needs `--chart-actuator`: the
-compilers that the driver applies itself have no NetworkPolicy.
+try the network policies. It stores one secret in team B whose name team A
+does not have. Its scenario 7 needs `--chart-actuator`: the compilers that
+the driver applies itself have no NetworkPolicy. Signing, other teams' keys
+and other teams' secrets are judged here only; the `publishing` chapter
+stores no secret and has no signing scenario.
 
 The `failure` chapter makes its own disturbances through the runner of the
 disturbance schedule, so it acts on the suite's own cluster only. Its
@@ -56,6 +59,13 @@ writes each restart to the disturbance record
 own on port 18110. Do not run them while `--disturb` runs a disturbance: the
 runner's lock makes the second a skip, and the scenario fails with that
 reason.
+
+Each bring-up of the standing deployment builds the images from the
+checkout, tags them with the commit, and deploys them by digest. On a
+deployment that is up, the server, the agents and the compilers roll to the
+new images, and the bring-up fails unless each of their pods runs the pushed
+digest. The roll is a `roll` window in the disturbance record, and it holds
+the runner's lock. Each chapter report begins with the commit it tested.
 
 ```
 angreal test bdd standing --dry-run     # every feature parsed, every step resolved; no cluster

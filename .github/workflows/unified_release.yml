@@ -25,6 +25,8 @@ jobs:
   nightly-suite:
     name: Release Validation (Nightly Suite)
     uses: ./.github/workflows/nightly.yml
+    with:
+      release: true
     # The caller's permissions are the ceiling for the called workflow. The
     # workflow-level block above is intentionally minimal, so grant here the
     # superset the nested nightly jobs need: packages:write (nightly-docker),
@@ -50,7 +52,7 @@ jobs:
         with:
           # The release gate reads the files of the tag before this one.
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Verify version matches tag
         run: |
@@ -106,7 +108,7 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Publish to crates.io
         run: |
@@ -211,7 +213,7 @@ jobs:
           python-version: '3.12'
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: ${{ matrix.target }}
 
@@ -400,7 +402,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: ${{ matrix.target }}
 

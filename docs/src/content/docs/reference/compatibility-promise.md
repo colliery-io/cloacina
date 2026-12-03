@@ -46,7 +46,7 @@ against this page.
 | Part | Accepted by a server of minor N |
 |---|---|
 | Agents | Minor N up to the patch of the server, and minor N−1. The server refuses an older or a newer agent at register, with the two releases in the error. The agent waits, and its tasks wait for an agent that fits. See [Agent and server versions](../../how-to/service/deploy-an-execution-agent-fleet/#agent-and-server-versions). |
-| `cloacinactl` and the SDKs | Minor N and minor N−1, never newer than the server. The server refuses no client because of its version. `cloacinactl` writes a warning one time when its minor is different. See [`x-cloacina-version`](../http-api/#server-release-x-cloacina-version). |
+| `cloacinactl` and the SDKs | Minor N and minor N−1, never newer than the server. The server refuses no client because of its version. `cloacinactl` writes a warning one time when its minor is different. A client of minor N−1 gets the answers of minor N: `CHANGELOG.md` lists each changed answer under `### Changed (breaking)`. See [`x-cloacina-version`](../http-api/#server-release-x-cloacina-version). |
 | Rust packages | Each package whose recorded plugin interface version an agent of the tenant can load. The server dispatches a package only to such an agent. If there is no such agent, the task waits. |
 | Python packages | Any agent. A Python package is source and has no plugin interface version. |
 

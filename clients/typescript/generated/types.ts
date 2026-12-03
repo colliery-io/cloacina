@@ -2009,6 +2009,13 @@ export interface components {
              *     `default` ServiceAccount.
              */
             service_account_name?: string | null;
+            /**
+             * Format: int32
+             * @description Seconds an idle warm worker stays alive before the agent ends it (the
+             *     agent's `--warm-worker-idle-seconds`), 1 to 86400. Absent: the agent's
+             *     own default, 60.
+             */
+            warm_worker_idle_seconds?: number | null;
         };
         /**
          * @description The settings of one agent pool, as the pool routes return them. The same
@@ -2066,6 +2073,12 @@ export interface components {
              *     the namespace's `default` ServiceAccount.
              */
             service_account_name?: string | null;
+            /**
+             * Format: int32
+             * @description Seconds an idle warm worker stays alive. Absent: the agent's own
+             *     default, 60.
+             */
+            warm_worker_idle_seconds?: number | null;
         };
         /** @description One bundled constructor provider in a [`AgentProvidersResponse`]. */
         AgentProviderEntry: {
@@ -9849,7 +9862,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description No workflow of this name is registered in this tenant. Codes: `workflow_not_found`. */
+            /** @description No workflow of this name is registered in this tenant, or a version of it is in service and this server could not load it. Codes: `workflow_not_found`, `workflow_not_loaded`. */
             404: {
                 headers: {
                     [name: string]: unknown;

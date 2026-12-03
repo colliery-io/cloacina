@@ -136,7 +136,7 @@ async fn macro_authored_manifest_carries_the_declared_surface() {
     assert_eq!(manifest.version, "0.1.0");
     assert_eq!(manifest.primitive_kind, PrimitiveKind::Task);
     assert_eq!(manifest.interface, "task-constructor");
-    assert_eq!(manifest.interface_version, 1);
+    assert_eq!(manifest.interface_version, 2);
     assert_eq!(manifest.params.len(), 1);
     assert_eq!(manifest.params[0].name, "name");
     assert!(manifest.params[0].required);

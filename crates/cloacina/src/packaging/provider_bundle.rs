@@ -496,8 +496,8 @@ pub fn pack_providers_from_specs_with(
 }
 
 /// Discover the provider references a consumer's SOURCE declares: scan `.rs` files
-/// for `constructor!( ... from = "<ref>" ... )` and `#[reactor( ... from = "<ref>"
-/// ... )]` occurrences (the S-0015 discovery rule — build + bundle ONLY what the
+/// for `constructor!( ... from = "<ref>" ... )`, `#[reactor( ... from = "<ref>"
+/// ... )]` and `#[trigger( ... from = "<ref>" ... )]` (CLOACINA-T-1292) occurrences (the S-0015 discovery rule — build + bundle ONLY what the
 /// package references). Anchored on the macro tokens so stray `from = "..."`
 /// strings elsewhere don't false-positive; a wrong ref fails loudly at resolve.
 pub fn discover_provider_refs(source_dir: &Path) -> Vec<ProviderRef> {
@@ -529,11 +529,20 @@ pub fn discover_provider_refs(source_dir: &Path) -> Vec<ProviderRef> {
                     .filter(|l| !l.trim_start().starts_with("//"))
                     .collect::<Vec<_>>()
                     .join("\n");
-                for anchor in ["constructor!", "#[reactor("] {
+                for anchor in ["constructor!", "#[reactor(", "#[trigger("] {
                     let mut rest = text.as_str();
                     while let Some(pos) = rest.find(anchor) {
                         // Search a bounded window after the anchor for `from = "..."`.
-                        let window = &rest[pos..rest.len().min(pos + 2048)];
+                        let mut window = &rest[pos..rest.len().min(pos + 2048)];
+                        // CLOACINA-T-1292: most `#[trigger(..)]` attributes have
+                        // no `from` and sit on a function body, so the window ends
+                        // at the attribute's `)]`: a `from = ".."` further down must
+                        // not count.
+                        if anchor == "#[trigger("
+                            && let Some(end) = window.find(")]")
+                        {
+                            window = &window[..end];
+                        }
                         if let Some(from) = extract_from_literal(window) {
                             let parsed = ProviderRef::parse(&from);
                             if !refs.iter().any(|r| r == &parsed) {
@@ -592,6 +601,35 @@ mod tests {
                 version: Some("0.1.1".into())
             }],
             "the packaged consumer fixture declares exactly one provider ref"
+        );
+    }
+
+    /// CLOACINA-T-1292: a `#[trigger(from = ..)]` is a provider reference; a
+    /// `from = ..` after a trigger's attribute is not.
+    #[test]
+    fn discovers_trigger_from_refs_only_inside_the_attribute() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("lib.rs"),
+            r#"
+#[trigger(on = "w", poll_interval = "5s", from = "cloacina-provider-sensor@0.1.0", constructor = "file_present")]
+pub struct Ready;
+
+#[trigger(on = "w", poll_interval = "5s")]
+async fn own() -> Result<TriggerResult, TriggerError> {
+    let s = Sample { from = "not-a-provider" };
+    Ok(TriggerResult::Skip)
+}
+"#,
+        )
+        .unwrap();
+        let refs = discover_provider_refs(dir.path());
+        assert_eq!(
+            refs,
+            vec![ProviderRef {
+                name: "cloacina-provider-sensor".into(),
+                version: Some("0.1.0".into())
+            }]
         );
     }
 

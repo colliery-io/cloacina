@@ -1,6 +1,6 @@
 ---
 title: "FFI Vtable Reference"
-description: "Method-by-method specification of the CloacinaPlugin FFI vtable: indices 0-10, interface version 8, optional-since semantics, and wire types."
+description: "Method-by-method specification of the CloacinaPlugin FFI vtable: indices 0-10, interface version 9, optional-since semantics, and wire types."
 sidebar:
   order: 31
 ---
@@ -57,10 +57,14 @@ packaged task go to the placement of the fleet.
 ## Method Index 1 — `execute_task`
 
 This method runs a named task (`TaskExecutionRequest`: `task_name`,
-`context_json`, `resolved_secrets`, `task_execution_id`). The host calls it on a
-`tokio::task::spawn_blocking` thread. The plugin runs the task on its own
-tokio runtime. The `context_json` of the result holds the updated
-context.
+`context_json`, `resolved_secrets`, `task_execution_id`, `log_context`). The
+`context_json` of the result holds the updated context.
+
+It is an `async fn` since version 9. The host calls it with fidius's
+`call_method_async`. The task runs on the async runtime of the package, with
+one worker for each CPU. It holds no host thread while it waits. When the
+host drops the call (a time limit, a cancel), the task stops at its next
+await.
 
 `resolved_secrets` holds the value of each secret that the context
 references with `{"$secret"}`. The key is the concrete secret name. The
@@ -76,6 +80,11 @@ of `TaskExecutionRequest` shows the secret names only, never the values.
 packaged task that calls `handle.defer_until(..)` uses this ID when it
 calls back into the host. If the ID is empty, the packaged `TaskHandle`
 refuses to start.
+
+`log_context` is the host's log context of the call. The package sends it
+with each log line through the `CloacinaLog` host interface (version 2).
+The host writes the line in the span of the task. 0 means the span current
+on the calling thread.
 
 ## Method Index 2 — `get_graph_metadata`
 
@@ -209,12 +218,15 @@ not use a host interface does not import it.
 
 - `CloacinaHost` (version 1): `release_slot`, `reclaim_slot` and
   `set_sub_status`, for `handle.defer_until(..)` in a packaged task.
-- `CloacinaLog` (in `host_log`, version 1): the host writes the log lines of
-  the package with its own subscriber.
+- `CloacinaLog` (in `host_log`, version 2): the host writes the log lines of
+  the package with its own subscriber. `write_line` takes the log context id
+  of the call first. `context_ended` tells the host that the code of a call
+  stopped. The host does not bind a library built for version 1, and drops the
+  log lines of that library.
 
 ## Version history
 
-The interface version is **8**. The loader refuses a library of another
+The interface version is **9**. The loader refuses a library of another
 version (`plugin interface mismatch`); see the
 [generated reference](../api/rust/cloacina-workflow-plugin/) for the rules.
 
@@ -238,6 +250,11 @@ version (`plugin interface mismatch`); see the
   - `TaskMetadataEntry` got `priority` and `workflow_priority`.
 - Build again each package that you built from an earlier commit of
   version 8.
+- **8 → 9**: `execute_task` is an `async fn`, and `TaskExecutionRequest`
+  got `log_context` at its end. Also at their end:
+  `TriggerPackageMetadata` got `poll_timeout`, and `TriggerInvokeRequest`
+  and `TriggerInvokeResult` got `cursor_json`, the trigger cursor as JSON
+  text.
 
 The compiler records the interface version on each Rust package that it
 builds. An agent reports its version when it registers. The server sends a

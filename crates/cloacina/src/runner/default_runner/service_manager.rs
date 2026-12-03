@@ -64,6 +64,9 @@ pub(in crate::runner) struct ServiceManager {
     pub(super) cron_recovery: Option<Arc<CronRecoveryService>>,
     pub(super) workflow_registry: Option<Arc<dyn WorkflowRegistry>>,
     pub(super) unified_scheduler: Option<Arc<Scheduler>>,
+    /// The registry reconciler, so a caller can ask it for a pass now
+    /// (CLOACINA-T-1312).
+    pub(super) registry_reconciler: Option<Arc<RegistryReconciler>>,
     /// Shared graph-scheduler slot — set by `DefaultRunner::set_graph_scheduler`
     /// and observed by the registry reconciler. The slot is shared via Arc so
     /// updates are visible to whoever holds a clone.
@@ -80,6 +83,7 @@ impl ServiceManager {
             cron_recovery: None,
             workflow_registry: None,
             unified_scheduler: None,
+            registry_reconciler: None,
             graph_scheduler: Arc::new(RwLock::new(None)),
         }
     }
@@ -308,10 +312,11 @@ impl BackgroundService for CronRecoveryServiceWrapper {
     }
 }
 
-/// Wraps the registry reconciler loop. Owns the reconciler outright
-/// because `start_reconciliation_loop` consumes `self`.
+/// Wraps the registry reconciler loop. The reconciler is shared: the loop
+/// runs its timer passes and a caller may ask it for a pass now
+/// (CLOACINA-T-1312).
 pub(super) struct RegistryReconcilerService {
-    reconciler: Option<RegistryReconciler>,
+    reconciler: Option<Arc<RegistryReconciler>>,
     inner_shutdown_tx: watch::Sender<bool>,
     span: tracing::Span,
     handle: Option<JoinHandle<()>>,
@@ -319,7 +324,7 @@ pub(super) struct RegistryReconcilerService {
 
 impl RegistryReconcilerService {
     pub(super) fn new(
-        reconciler: RegistryReconciler,
+        reconciler: Arc<RegistryReconciler>,
         inner_shutdown_tx: watch::Sender<bool>,
         span: tracing::Span,
     ) -> Self {
@@ -353,7 +358,7 @@ impl BackgroundService for RegistryReconcilerService {
         let handle = tokio::spawn(
             async move {
                 tokio::select! {
-                    result = reconciler.start_reconciliation_loop() => {
+                    result = reconciler.run_reconciliation_loop() => {
                         if let Err(e) = result {
                             tracing::error!("Registry reconciler failed: {}", e);
                         } else {

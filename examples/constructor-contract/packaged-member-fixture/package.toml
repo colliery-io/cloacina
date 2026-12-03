@@ -1,0 +1,13 @@
+# CLOACINA-T-1292 packaged member fixture: a trigger and a reactor that
+# provider members run.
+[package]
+name = "packaged-member-fixture"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "member_consumer"
+language = "rust"
+description = "packaged trigger and reactor run by bundled provider members"

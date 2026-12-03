@@ -94,6 +94,11 @@ pub struct AgentPoolSettings {
     /// `--max-concurrency`). Absent: the agent's own default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrency: Option<u32>,
+    /// Seconds an idle warm worker stays alive before the agent ends it (the
+    /// agent's `--warm-worker-idle-seconds`), 1 to 86400. Absent: the agent's
+    /// own default, 60.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warm_worker_idle_seconds: Option<u32>,
     /// Agent image. Absent: the server-wide `CLOACINA_AGENT_IMAGE`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
@@ -185,6 +190,10 @@ pub struct AgentPoolSettingsInfo {
     /// own default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrency: Option<u32>,
+    /// Seconds an idle warm worker stays alive. Absent: the agent's own
+    /// default, 60.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warm_worker_idle_seconds: Option<u32>,
     /// Agent image. Absent: the server-wide `CLOACINA_AGENT_IMAGE`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
@@ -283,6 +292,7 @@ impl From<AgentPoolSettings> for AgentPoolSettingsInfo {
             cpu_limit: s.cpu_limit,
             memory_limit: s.memory_limit,
             max_concurrency: s.max_concurrency,
+            warm_worker_idle_seconds: s.warm_worker_idle_seconds,
             image: s.image,
             service_account_name: s.service_account_name,
             service_account_annotations: s.service_account_annotations,
@@ -306,6 +316,7 @@ impl From<AgentPoolSettingsInfo> for AgentPoolSettings {
             cpu_limit: s.cpu_limit,
             memory_limit: s.memory_limit,
             max_concurrency: s.max_concurrency,
+            warm_worker_idle_seconds: s.warm_worker_idle_seconds,
             image: s.image,
             service_account_name: s.service_account_name,
             service_account_annotations: s.service_account_annotations,
@@ -334,6 +345,44 @@ pub struct AgentPoolInfo {
     pub desired_agents: u32,
     /// How many agents of the pool are registered and alive now.
     pub live_agents: u32,
+}
+
+/// A tenant's fleet-scaling view: requested count, live count, and the ceiling.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct FleetScaleInfo {
+    pub tenant_id: String,
+    /// The tenant's requested agent count (self-service provisioning target).
+    pub desired_count: u32,
+    /// Agents currently live (heartbeat-recent) for this tenant, read from the
+    /// DB-backed roster — the WHOLE fleet, regardless of which server replica
+    /// each agent registered against.
+    pub actual_count: u32,
+    /// The hard ceiling provisioning clamps to: the per-tenant override if set,
+    /// else the platform default.
+    pub effective_limit: u32,
+    /// Platform-wide default (`CLOACINA_DEFAULT_MAX_AGENTS`).
+    pub default_max_agents: u32,
+}
+
+/// Set (or replace) a tenant's agent-capacity exception. God-only.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SetAgentLimitRequest {
+    pub max_agents: u32,
+}
+
+/// A tenant's effective agent-capacity limit and how it was derived.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct TenantAgentLimitInfo {
+    pub tenant_id: String,
+    /// Platform-wide default (`CLOACINA_DEFAULT_MAX_AGENTS`).
+    pub default_max_agents: u32,
+    /// Per-tenant exception, if one is set (else the default applies).
+    pub tenant_override: Option<u32>,
+    /// The limit actually enforced: the override if set, else the default.
+    pub effective_limit: u32,
 }
 
 #[cfg(test)]

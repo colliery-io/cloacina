@@ -64,8 +64,8 @@ impl LoadedWorkflowPlugin {
             timestamp: Utc::now(),
         })?;
 
-        let loaded = fidius_host::loader::load_library(&temp_path).map_err(
-            |e: fidius_host::LoadError| TaskError::ExecutionFailed {
+        let loaded = crate::registry::loader::load_native_library(&temp_path).map_err(
+            |e: crate::registry::loader::NativeLoadError| TaskError::ExecutionFailed {
                 task_id: package_name.to_string(),
                 message: format!("Failed to load plugin library: {}", e),
                 timestamp: Utc::now(),
@@ -81,6 +81,9 @@ impl LoadedWorkflowPlugin {
         // bind here `defer_until` fails with "not bound" even though the log
         // says a bind succeeded elsewhere. (Exactly what the e2e lane caught.)
         crate::registry::loader::package_loader::bind_engine_host(&loaded, &temp_path);
+        // CLOACINA-T-1310: tasks run on the library's async runtime; give it a
+        // worker per CPU, before its first call starts it.
+        set_package_async_workers(&loaded, &temp_path);
 
         let plugin =
             loaded
@@ -108,15 +111,72 @@ impl LoadedWorkflowPlugin {
         })
     }
 
-    /// Call execute_task on the loaded plugin.
-    fn execute_task(&self, request: TaskExecutionRequest) -> Result<TaskExecutionResult, String> {
+    /// Start `execute_task` on the loaded plugin (CLOACINA-T-1310).
+    ///
+    /// The lock is held only to start the call: the future owns what it
+    /// needs, so calls of one package run at the same time. The task runs on
+    /// the package's async runtime and holds no thread of this process while
+    /// it waits. Dropping the future (a time limit, a cancel) stops the task
+    /// at its next await; code that does not await runs on.
+    fn execute_task(
+        &self,
+        request: TaskExecutionRequest,
+    ) -> Result<
+        impl std::future::Future<Output = Result<TaskExecutionResult, String>> + Send + 'static,
+        String,
+    > {
         let handle = self
             .handle
             .lock()
             .map_err(|e| format!("Plugin mutex poisoned: {}", e))?;
-        handle
-            .call_method(cloacina_workflow_plugin::METHOD_EXECUTE_TASK, &(request,))
-            .map_err(|e| format!("execute_task FFI call failed: {}", e))
+        let call = handle.call_method_async::<_, TaskExecutionResult>(
+            cloacina_workflow_plugin::METHOD_EXECUTE_TASK,
+            &(request,),
+        );
+        Ok(async move {
+            call.await
+                .map_err(|e| format!("execute_task FFI call failed: {}", e))
+        })
+    }
+}
+
+/// The worker count of a package's async runtime (CLOACINA-T-1310): one per
+/// CPU, as many as there are threads to run tasks on. fidius's default is 1.
+pub(crate) fn package_async_workers() -> u32 {
+    std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, 256) as u32
+}
+
+/// Set the worker count of a freshly loaded package's async runtime, through
+/// the library's `fidius_set_async_workers` export. A library without the
+/// export (no async entry points) is left as it is. A refusal is logged: the
+/// package runs with the count it has.
+pub(crate) fn set_package_async_workers(
+    loaded: &fidius_host::loader::LoadedLibrary,
+    library_path: &std::path::Path,
+) {
+    type SetWorkers = unsafe extern "C" fn(u32) -> i32;
+    let workers = package_async_workers();
+    // SAFETY: the export has this signature in every fidius 0.6 library
+    // (`fidius_plugin_registry!`); a library without it gives an error here.
+    let set = match unsafe {
+        loaded
+            .library
+            .get::<SetWorkers>(b"fidius_set_async_workers")
+    } {
+        Ok(set) => set,
+        Err(_) => return,
+    };
+    // SAFETY: the export takes a count and returns a status; no pointers.
+    let status = unsafe { set(workers) };
+    if status != 0 {
+        tracing::debug!(
+            library = %library_path.display(),
+            workers,
+            status,
+            "the package's async runtime keeps its worker count"
+        );
     }
 }
 
@@ -290,29 +350,26 @@ impl Task for DynamicLibraryTask {
             task_execution_id: crate::executor::current_task_execution_id()
                 .map(|id| id.to_string())
                 .unwrap_or_default(),
+            log_context: 0,
         };
 
-        // Call via the shared plugin handle
-        let plugin = self.plugin.clone();
-        let task_name = self.task_name.clone();
-
-        // The blocking thread does not inherit the caller's span: enter it
-        // there, so host lines logged during the call keep the task's ids
-        // (CLOACINA-T-1024).
-        let span = tracing::Span::current();
-        let result = tokio::task::spawn_blocking(move || {
-            let _entered = span.enter();
-            plugin.execute_task(request)
-        })
-        .await
-        .map_err(|e| TaskError::ExecutionFailed {
-            task_id: task_name.clone(),
-            message: format!("spawn_blocking panicked: {}", e),
-            timestamp: Utc::now(),
-        })?
-        .map_err(|e| TaskError::ExecutionFailed {
-            task_id: task_name.clone(),
-            message: format!("Plugin call failed for task '{}': {}", task_name, e),
+        // CLOACINA-T-1310: the task runs on the package's async runtime, on a
+        // thread where this span is not current. Its log lines carry this
+        // context, and the host writes them in this span (D14).
+        let log_context = crate::task_logs::LogContext::current();
+        let request = TaskExecutionRequest {
+            log_context: log_context.id(),
+            ..request
+        };
+        let returned = match self.plugin.execute_task(request) {
+            Ok(call) => call.await,
+            Err(e) => Err(e),
+        };
+        // The call returned (or never started): no code of it runs on.
+        log_context.returned();
+        let result = returned.map_err(|e| TaskError::ExecutionFailed {
+            task_id: self.task_name.clone(),
+            message: format!("Plugin call failed for task '{}': {}", self.task_name, e),
             timestamp: Utc::now(),
         })?;
 

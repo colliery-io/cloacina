@@ -19,7 +19,7 @@ import json
 import os
 import threading
 
-from . import engine, promises, workload
+from . import engine, promises, rollout, workload
 
 NO_RULE = "no rule yet"
 
@@ -151,6 +151,8 @@ def build(registry, ledger, results, snapshot, interval_s=60):
         "interval_seconds": interval_s,
         "tenants": snapshot.tenants,
         "red": engine.is_red(results),
+        # CLOACINA-T-1293: the commit and images the deployment runs.
+        "deployed": snapshot.data.get("deployed"),
         "summary": counts,
         "disturbances": [_disturbance_view(w, at, states) for w in recent],
         "rows": rows,
@@ -293,6 +295,7 @@ def render(report):
     body.append(f'<div class="muted">Promises of the system, judged against a standing workload. '
                 f'Last pass {_esc(report["generated_at"])}, one pass every '
                 f'{report["interval_seconds"]} s. Tenants: {_esc(", ".join(report["tenants"]) or "none")}.</div>')
+    body.append(f'<div class="muted">{_esc(rollout.describe(report.get("deployed")))}</div>')
     body.append(f'<div class="bar">{bar}</div>')
     body.append('<div id="stale" role="alert"></div>')
     if report["disturbances"]:

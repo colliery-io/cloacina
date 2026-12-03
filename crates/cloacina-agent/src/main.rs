@@ -456,6 +456,24 @@ mod log_format_tests {
         assert!(parse(&["--log-format", "yaml"]).is_err());
     }
 
+    /// CLOACINA-T-1291: the server sends a pool's warm worker idle time in
+    /// this variable (both actuators); the agent must read it.
+    #[test]
+    fn the_warm_worker_idle_time_is_read_from_the_variable_the_server_sets() {
+        use clap::CommandFactory;
+        let command = Args::command();
+        let arg = command
+            .get_arguments()
+            .find(|a| a.get_id() == "warm_worker_idle_seconds")
+            .expect("the flag exists");
+        assert_eq!(
+            arg.get_env(),
+            Some(std::ffi::OsStr::new(
+                "CLOACINA_AGENT_WARM_WORKER_IDLE_SECONDS"
+            ))
+        );
+    }
+
     #[test]
     fn warm_workers_default_to_the_slots_and_zero_turns_them_off() {
         let warm = warm_config(&parse(&["--max-concurrency", "6"]).unwrap());
@@ -2440,7 +2458,13 @@ pub(crate) async fn run_poll_job(
                 Err(outcome) => return outcome,
             };
             started();
-            poll::run_poll(trigger, time_limit, packet.timeout_seconds).await
+            poll::run_poll(
+                trigger,
+                packet.cursor.clone(),
+                time_limit,
+                packet.timeout_seconds,
+            )
+            .await
         },
         span,
     )
@@ -2502,17 +2526,22 @@ async fn load_poll_trigger(
             message: "the poll's package has no fetched library".to_string(),
         })?;
     let name = packet.trigger_name.clone();
+    // CLOACINA-T-1292: a trigger that a provider member runs loads from the
+    // package's bundled providers.
+    let provider_root = match &package.providers {
+        worker::Providers::Staged(root) => Some(root.clone()),
+        _ => None,
+    };
     let opened = tokio::task::spawn_blocking(move || {
-        cloacina::registry::loader::ffi_trigger::FfiTriggerImpl::open(
+        cloacina::registry::loader::ffi_trigger::FfiTriggerImpl::open_poll_trigger(
             &path,
             &name,
-            Duration::from_secs(60),
-            false,
+            provider_root.as_deref(),
         )
     })
     .await;
     let trigger: Arc<dyn cloacina::cloacina_workflow::Trigger> = match opened {
-        Ok(Ok(trigger)) => Arc::new(trigger),
+        Ok(Ok(trigger)) => trigger,
         Ok(Err(e)) => {
             return Err(cloacina::fleet::AgentOutcome::Refused {
                 reason: RefusalReason::RuntimeLoadFailed,
@@ -3954,10 +3983,12 @@ const _: fn() = || {
 mod tests {
     use super::*;
 
-    /// The `NoNewPrivs:` value of this process's `/proc/self/status`.
+    /// The `NoNewPrivs:` value of the calling thread. `no_new_privs` is a
+    /// flag of each thread, and `/proc/self/status` shows the main thread;
+    /// the test harness runs each test on a thread of its own.
     #[cfg(target_os = "linux")]
     fn no_new_privs_of_self() -> Option<String> {
-        std::fs::read_to_string("/proc/self/status")
+        std::fs::read_to_string("/proc/thread-self/status")
             .ok()?
             .lines()
             .find_map(|line| line.strip_prefix("NoNewPrivs:"))
