@@ -227,6 +227,11 @@ async fn handle_delivery_socket(
                     let Some(frame) = fresh_reactor_start(frame, &dal, &scope).await else {
                         continue;
                     };
+                    // CLOACINA-T-1320: an event of a reactor goes only to
+                    // the reactor's owner.
+                    let Some(frame) = owned_reactor_event(frame, &dal, &scope, &wake).await else {
+                        continue;
+                    };
                     if !send_server_frame(&mut socket, &frame).await {
                         break;
                     }
@@ -431,6 +436,52 @@ async fn fresh_reactor_start(
         Err(e) => {
             // Not sent now; the row stays open and is pushed again.
             warn!(id, error = %e, "delivery WS: the reactor's checkpoint could not be read");
+            None
+        }
+    }
+}
+
+/// A `push` of an event for a reactor, when the agent of this connection
+/// owns the reactor (CLOACINA-T-1320). Every other frame is given back as it
+/// is. `None`: the agent is not the owner (the reactor moved while the event
+/// was on its way, or the sweep moved a dead agent's rows here): the row is
+/// addressed to the owner, or put on hold when there is none, and nothing is
+/// sent on this connection. An event of a reactor that no longer has a row
+/// is closed.
+async fn owned_reactor_event(
+    frame: ServerMessage,
+    dal: &DAL,
+    scope: &DeliveryScope,
+    wake: &WakeHandle,
+) -> Option<ServerMessage> {
+    let ServerMessage::Push { id, kind, .. } = &frame else {
+        return Some(frame);
+    };
+    let Some(reactor) = kind.strip_prefix(cloacina::fleet::REACTOR_EVENT_KIND_PREFIX) else {
+        return Some(frame);
+    };
+    let Some((agent_id, tenant)) = agent_of(scope) else {
+        return Some(frame);
+    };
+    match dal.reactor_assignments().get(tenant, reactor).await {
+        Ok(Some(row)) if row.agent_id.as_deref() == Some(agent_id) => Some(frame),
+        Ok(Some(row)) => {
+            let to = match &row.agent_id {
+                Some(owner) => format!("{}{owner}", cloacina::fleet::AGENT_RECIPIENT_PREFIX),
+                None => cloacina::fleet::reactor_hold_recipient(reactor),
+            };
+            debug!(id, reactor, agent_id, to = %to, "delivery WS: an event of a reactor this agent does not own is addressed again");
+            let _ = dal.delivery_outbox().readdress_open_row(*id, &to).await;
+            wake.wake();
+            None
+        }
+        Ok(None) => {
+            let _ = dal.delivery_outbox().mark_acked(*id).await;
+            None
+        }
+        Err(e) => {
+            // Not sent now; the row stays open and is pushed again.
+            warn!(id, error = %e, "delivery WS: the reactor's owner could not be read");
             None
         }
     }
@@ -939,6 +990,71 @@ mod tests {
             None
         );
         assert_eq!(state_of(&dal, id).await, "acked");
+    }
+
+    #[tokio::test]
+    async fn an_event_is_sent_only_to_the_owner_of_its_reactor() {
+        let dal = outbox_db().await;
+        owned_reactor(&dal).await;
+        let wake = WakeHandle::new();
+        let kind = cloacina::fleet::reactor_event_kind("rx");
+        let event = |id: i64, recipient: &str| {
+            ServerMessage::push(
+                id,
+                kind.clone(),
+                recipient,
+                Some("tenant-a".to_string()),
+                b"{}",
+            )
+        };
+        let recipient_of = |id: i64| {
+            let dal = dal.clone();
+            async move {
+                dal.delivery_outbox()
+                    .get(id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .recipient
+            }
+        };
+
+        // The owner gets it.
+        let id = enqueue(&dal, "agent:a1", Some("tenant-a")).await;
+        let mine = scope("agent:a1", Some("tenant-a"));
+        assert!(
+            owned_reactor_event(event(id, "agent:a1"), &dal, &mine, &wake)
+                .await
+                .is_some()
+        );
+
+        // Another agent of the tenant does not: the row goes to the owner.
+        let stray = enqueue(&dal, "agent:a2", Some("tenant-a")).await;
+        let theirs = scope("agent:a2", Some("tenant-a"));
+        assert!(
+            owned_reactor_event(event(stray, "agent:a2"), &dal, &theirs, &wake)
+                .await
+                .is_none()
+        );
+        assert_eq!(recipient_of(stray).await, "agent:a1");
+        assert_eq!(state_of(&dal, stray).await, "pending");
+
+        // The reactor has no owner: the row waits on hold.
+        assert!(
+            dal.reactor_assignments()
+                .place("tenant-a", "rx", 1, "{}", None)
+                .await
+                .unwrap()
+        );
+        assert!(
+            owned_reactor_event(event(id, "agent:a1"), &dal, &mine, &wake)
+                .await
+                .is_none()
+        );
+        assert_eq!(
+            recipient_of(id).await,
+            cloacina::fleet::reactor_hold_recipient("rx")
+        );
     }
 }
 

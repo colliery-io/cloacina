@@ -37,6 +37,15 @@
 //! rows. The next [`ReactorAssigner::tick`] gives each of its reactors to a
 //! live agent, with a new epoch.
 //!
+//! **Events** (CLOACINA-T-1320). An event injected into an accumulator of a
+//! reactor is an outbox row addressed to the reactor's owner, of a kind that
+//! names the reactor. With no owner it is addressed to a recipient nobody
+//! connects as, and waits. A placement moves the reactor's open events to
+//! the new owner; a dead agent's events are put on hold before its other
+//! rows move. An event that still reaches an agent that is not the owner is
+//! addressed again when the server is about to send it
+//! (`routes::delivery_ws`).
+//!
 //! **A stop.** A reactor that leaves an agent that is still live (its spec
 //! changed, or no package declares it any more) gets a cancel packet of the
 //! old start's stop id, and the old start is closed.
@@ -51,7 +60,8 @@ use cloacina::dal::unified::fleet_agents::FleetAgent;
 use cloacina::dal::unified::reactor_assignments::ReactorAssignment;
 use cloacina::fleet::{
     AGENT_RECIPIENT_PREFIX, ArtifactRef, REACTOR_JOB_CAPABILITY, REACTOR_PACKET_KIND,
-    ReactorPackagePart, ReactorStartPacket, reactor_stop_id,
+    ReactorEventPacket, ReactorPackagePart, ReactorStartPacket, reactor_event_kind,
+    reactor_hold_recipient, reactor_stop_id,
 };
 use cloacina::models::delivery_outbox::NewDeliveryOutbox;
 use tracing::{debug, info, warn};
@@ -91,8 +101,29 @@ pub struct LateReactorHost {
     assigner: std::sync::OnceLock<Arc<ReactorAssigner>>,
 }
 
+/// The assigner of this server, once it is made (CLOACINA-T-1320): the
+/// inject routes send events through it. `None`: reactive graphs run in the
+/// server.
+pub fn current() -> Option<Arc<ReactorAssigner>> {
+    CURRENT.get().cloned()
+}
+
+static CURRENT: std::sync::OnceLock<Arc<ReactorAssigner>> = std::sync::OnceLock::new();
+
+/// Where an injected event went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EventRoute {
+    /// To the owner agent of the accumulator's reactor.
+    Sent { reactor: String, agent_id: String },
+    /// The reactor has no owner now: the event waits for one.
+    Held { reactor: String },
+    /// No reactor of the tenant has an accumulator of that name.
+    NoSuchAccumulator,
+}
+
 impl LateReactorHost {
     pub fn set(&self, assigner: Arc<ReactorAssigner>) {
+        let _ = CURRENT.set(assigner.clone());
         let _ = self.assigner.set(assigner);
     }
 
@@ -266,10 +297,108 @@ impl ReactorAssigner {
         ))
     }
 
-    /// Close the open starts of a dead agent. The dead-agent sweep calls it
-    /// before it moves the agent's other open rows to a live agent.
+    /// The reactor of `tenant` that the accumulator `name` feeds, with its
+    /// row.
+    pub async fn reactor_of_accumulator(
+        &self,
+        tenant: &str,
+        accumulator: &str,
+    ) -> Result<Option<ReactorAssignment>, String> {
+        let rows = self
+            .dal
+            .reactor_assignments()
+            .list()
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(rows.into_iter().find(|row| {
+            row.tenant_id == tenant
+                && ReactorSpec::from_json(&row.spec).is_ok_and(|s| s.has_accumulator(accumulator))
+        }))
+    }
+
+    /// Send an event to the accumulator `name` of a reactor of `tenant`
+    /// (CLOACINA-T-1320): an outbox row for the reactor's owner agent, or on
+    /// hold when the reactor has none. The agent acks the row only after a
+    /// stored checkpoint covers the event.
+    pub async fn route_event(
+        &self,
+        tenant: &str,
+        accumulator: &str,
+        event: &[u8],
+    ) -> Result<EventRoute, String> {
+        use base64::Engine as _;
+        let Some(row) = self.reactor_of_accumulator(tenant, accumulator).await? else {
+            return Ok(EventRoute::NoSuchAccumulator);
+        };
+        let payload = serde_json::to_vec(&ReactorEventPacket {
+            accumulator: accumulator.to_string(),
+            data: base64::engine::general_purpose::STANDARD.encode(event),
+        })
+        .map_err(|e| e.to_string())?;
+        let recipient = match &row.agent_id {
+            Some(agent_id) => format!("{AGENT_RECIPIENT_PREFIX}{agent_id}"),
+            None => reactor_hold_recipient(&row.reactor_name),
+        };
+        self.dal
+            .delivery_outbox()
+            .enqueue(NewDeliveryOutbox {
+                recipient,
+                kind: reactor_event_kind(&row.reactor_name),
+                tenant_id: tenant_of(tenant),
+                payload,
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        self.delivery_wake.wake();
+        Ok(match row.agent_id {
+            Some(agent_id) => EventRoute::Sent {
+                reactor: row.reactor_name,
+                agent_id,
+            },
+            None => EventRoute::Held {
+                reactor: row.reactor_name,
+            },
+        })
+    }
+
+    /// Move the open events of a reactor from one recipient to another.
+    async fn move_events(&self, row: &ReactorAssignment, from: &str, to: &str) {
+        match self
+            .dal
+            .delivery_outbox()
+            .reassign_open_rows_of_kind(
+                from,
+                to,
+                &reactor_event_kind(&row.reactor_name),
+                tenant_of(&row.tenant_id).as_deref(),
+            )
+            .await
+        {
+            Ok(0) => {}
+            Ok(moved) => {
+                debug!(reactor = %row.reactor_name, moved, from, to, "the reactor's open events moved");
+                self.delivery_wake.wake();
+            }
+            Err(e) => {
+                warn!(reactor = %row.reactor_name, error = %e, "could not move the reactor's open events")
+            }
+        }
+    }
+
+    /// Close the open starts of a dead agent, and put the open events of its
+    /// reactors on hold. The dead-agent sweep calls it before it moves the
+    /// agent's other open rows to a live agent.
     pub async fn close_starts_of(&self, agent_id: &str) {
         let recipient = format!("{AGENT_RECIPIENT_PREFIX}{agent_id}");
+        if let Ok(rows) = self.dal.reactor_assignments().list().await {
+            for row in rows
+                .iter()
+                .filter(|r| r.agent_id.as_deref() == Some(agent_id))
+            {
+                self.move_events(row, &recipient, &reactor_hold_recipient(&row.reactor_name))
+                    .await;
+            }
+        }
         match self
             .dal
             .delivery_outbox()
@@ -362,6 +491,7 @@ impl ReactorAssigner {
                     .unwrap_or(false)
             {
                 self.end_old_start(row, owner.is_some()).await;
+                self.hold_events_of_old_owner(row).await;
                 info!(reactor, tenant = %row.tenant_id, "the reactor is stopped: no loaded package declares it");
             }
             return false;
@@ -397,6 +527,7 @@ impl ReactorAssigner {
                     .await
                     .unwrap_or(false)
             {
+                self.hold_events_of_old_owner(row).await;
                 info!(reactor, tenant = %row.tenant_id, "the reactor has no owner: no live agent of its tenant can take it");
             }
             return false;
@@ -440,6 +571,21 @@ impl ReactorAssigner {
             }
         }
         self.end_old_start(row, owner.is_some()).await;
+        // CLOACINA-T-1320: the reactor's open events follow it: those on
+        // hold, and those still addressed to the owner before.
+        let new_recipient = format!("{AGENT_RECIPIENT_PREFIX}{}", target.agent_id);
+        self.move_events(row, &reactor_hold_recipient(reactor), &new_recipient)
+            .await;
+        if let Some(old) = row.agent_id.as_deref()
+            && old != target.agent_id
+        {
+            self.move_events(
+                row,
+                &format!("{AGENT_RECIPIENT_PREFIX}{old}"),
+                &new_recipient,
+            )
+            .await;
+        }
         let outbox = self.dal.delivery_outbox();
         match outbox
             .enqueue(NewDeliveryOutbox {
@@ -473,6 +619,18 @@ impl ReactorAssigner {
                     .await;
                 false
             }
+        }
+    }
+
+    /// The reactor of `row` has no owner now: its open events wait on hold.
+    async fn hold_events_of_old_owner(&self, row: &ReactorAssignment) {
+        if let Some(old) = row.agent_id.as_deref() {
+            self.move_events(
+                row,
+                &format!("{AGENT_RECIPIENT_PREFIX}{old}"),
+                &reactor_hold_recipient(&row.reactor_name),
+            )
+            .await;
         }
     }
 
@@ -758,17 +916,15 @@ mod tests {
     async fn the_same_part_from_each_replica_gives_one_owner_and_one_start() {
         let f = fixture(Duration::from_secs(60)).await;
         register(&f.registry, "agent-a", TENANT, true).await;
-        // Every replica loads the package and hands in the same part.
-        let (one, two) = tokio::join!(
-            f.assigner.assign(TENANT, part("rx", "pkg", "1.0.0", true)),
-            f.assigner.assign(TENANT, part("rx", "pkg", "1.0.0", true)),
-        );
-        one.unwrap();
-        two.unwrap();
-        f.assigner
-            .assign(TENANT, part("rx", "pkg", "1.0.0", true))
-            .await
-            .unwrap();
+        // Every replica loads the package and hands in the same part, here
+        // one after the other: SQLite takes one writer at a time. Two at
+        // the same moment are the compare of `place`, tested in the DAL.
+        for _ in 0..3 {
+            f.assigner
+                .assign(TENANT, part("rx", "pkg", "1.0.0", true))
+                .await
+                .unwrap();
+        }
         let placed = row(&f, TENANT, "rx").await;
         assert_eq!(placed.epoch, 1);
         assert_eq!(starts(&open_rows(&f, "agent-a").await).len(), 1);
@@ -900,6 +1056,106 @@ mod tests {
         assert_eq!(
             row(&f, TENANT, "rx").await.agent_id.as_deref(),
             Some("agent-a")
+        );
+    }
+
+    fn part_with_accumulator(reactor: &str, package: &str, accumulator: &str) -> HostedReactorPart {
+        let mut part = part(reactor, package, "1.0.0", true);
+        part.reactor.as_mut().unwrap().accumulators = vec![
+            cloacina::cloacina_workflow_plugin::types::AccumulatorDeclarationEntry {
+                name: accumulator.to_string(),
+                accumulator_type: "passthrough".to_string(),
+                config: Default::default(),
+            },
+        ];
+        part
+    }
+
+    async fn events(f: &Fixture, recipient: &str) -> Vec<ReactorEventPacket> {
+        f.dal
+            .delivery_outbox()
+            .list_open_for_recipient(recipient, 100)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| {
+                r.kind
+                    .starts_with(cloacina::fleet::REACTOR_EVENT_KIND_PREFIX)
+            })
+            .map(|r| serde_json::from_slice(&r.payload).unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn an_event_goes_to_the_owner_waits_with_none_and_follows_the_reactor() {
+        let f = fixture(Duration::from_secs(1)).await;
+        f.assigner
+            .assign(TENANT, part_with_accumulator("rx", "pkg", "ticks"))
+            .await
+            .unwrap();
+        // No such accumulator in the tenant; and none in another tenant.
+        assert_eq!(
+            f.assigner
+                .route_event(TENANT, "other", b"{}")
+                .await
+                .unwrap(),
+            EventRoute::NoSuchAccumulator
+        );
+        assert_eq!(
+            f.assigner
+                .route_event("globex", "ticks", b"{}")
+                .await
+                .unwrap(),
+            EventRoute::NoSuchAccumulator
+        );
+
+        // No agent yet: the event waits.
+        assert_eq!(
+            f.assigner.route_event(TENANT, "ticks", b"1").await.unwrap(),
+            EventRoute::Held {
+                reactor: "rx".to_string()
+            }
+        );
+        assert_eq!(events(&f, &reactor_hold_recipient("rx")).await.len(), 1);
+
+        // An agent takes the reactor: the waiting event goes to it, then the
+        // next one, in order.
+        register(&f.registry, "agent-a", TENANT, true).await;
+        assert_eq!(f.assigner.tick().await, 1);
+        assert_eq!(
+            f.assigner.route_event(TENANT, "ticks", b"2").await.unwrap(),
+            EventRoute::Sent {
+                reactor: "rx".to_string(),
+                agent_id: "agent-a".to_string()
+            }
+        );
+        use base64::Engine as _;
+        let decode = |e: &ReactorEventPacket| {
+            base64::engine::general_purpose::STANDARD
+                .decode(&e.data)
+                .unwrap()
+        };
+        let at_a = events(&f, "agent:agent-a").await;
+        assert_eq!(
+            at_a.iter().map(decode).collect::<Vec<_>>(),
+            vec![b"1".to_vec(), b"2".to_vec()]
+        );
+        assert!(events(&f, &reactor_hold_recipient("rx")).await.is_empty());
+
+        // agent-a dies with both events open. They are put on hold, not
+        // moved with its other rows, and go to the new owner.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        register(&f.registry, "agent-b", TENANT, true).await;
+        for agent in f.registry.sweep_dead().await.unwrap() {
+            f.assigner.close_starts_of(&agent.agent_id).await;
+        }
+        assert!(events(&f, "agent:agent-a").await.is_empty());
+        assert_eq!(events(&f, &reactor_hold_recipient("rx")).await.len(), 2);
+        assert_eq!(f.assigner.tick().await, 1);
+        let at_b = events(&f, "agent:agent-b").await;
+        assert_eq!(
+            at_b.iter().map(decode).collect::<Vec<_>>(),
+            vec![b"1".to_vec(), b"2".to_vec()]
         );
     }
 }

@@ -824,6 +824,71 @@ pub async fn reactor_fire_timeseries(
     Json(ReactorFireTimeseries { buckets }).into_response()
 }
 
+/// An inject into an accumulator of a reactor that runs on an agent
+/// (CLOACINA-T-1320). The accumulator is looked for in the caller's own
+/// tenant only. The event becomes an outbox row for the reactor's owner
+/// agent; with no owner it waits and goes to the next one. `delivered` is 1
+/// when the reactor has an owner now, 0 when the event waits.
+async fn runner_inject(
+    state: &AppState,
+    auth: &AuthenticatedKey,
+    assigner: &crate::reactor_assigner::ReactorAssigner,
+    name: String,
+    value: &serde_json::Value,
+) -> axum::response::Response {
+    use crate::reactor_assigner::EventRoute;
+    let denied = || {
+        ApiError::forbidden(
+            "accumulator_access_denied",
+            format!("not authorized for accumulator '{}'", name),
+        )
+        .into_response()
+    };
+    // A key with no tenant names no tenant's accumulator.
+    let Some(tenant) = auth.tenant_id.as_deref() else {
+        return denied();
+    };
+    // The declared type of the accumulator's input, as for an accumulator
+    // in the server.
+    if let Some(registry) = tenant_registry(state, tenant).await
+        && let Ok(Some(slot)) = registry.find_accumulator_input_slot(&name).await
+        && let Some(err) = validate_value_against_schema(value, &slot.schema)
+    {
+        return ApiError::bad_request(
+            "accumulator_input_invalid",
+            format!("invalid event for accumulator '{}': {}", name, err),
+        )
+        .into_response();
+    }
+    let event = match serde_json::to_vec(value) {
+        Ok(b) => b,
+        Err(e) => {
+            return ApiError::bad_request("invalid_input", format!("encode event: {}", e))
+                .into_response();
+        }
+    };
+    match assigner.route_event(tenant, &name, &event).await {
+        Ok(route @ (EventRoute::Sent { .. } | EventRoute::Held { .. })) => {
+            let delivered = usize::from(matches!(route, EventRoute::Sent { .. }));
+            audit::log_accumulator_manual_inject(
+                &name,
+                auth.key_id.into(),
+                &auth.name,
+                auth.tenant_id.as_deref(),
+                delivered,
+            );
+            Json(InjectAccumulatorResponse {
+                accumulator: name,
+                delivered,
+            })
+            .into_response()
+        }
+        // The same answer as for an accumulator the key may not reach.
+        Ok(EventRoute::NoSuchAccumulator) => denied(),
+        Err(e) => ApiError::internal_logged("accumulator inject failed", &e).into_response(),
+    }
+}
+
 /// POST /v1/health/accumulators/{name}/inject — push a single typed event into
 /// a running accumulator (CLOACI-T-0753).
 ///
@@ -858,6 +923,10 @@ pub async fn inject_accumulator(
     Path(name): Path<String>,
     ApiJson(req): ApiJson<InjectAccumulatorRequest>,
 ) -> impl IntoResponse {
+    // CLOACINA-T-1320: with the graph runner the accumulator is on an agent.
+    if let Some(assigner) = crate::reactor_assigner::current() {
+        return runner_inject(&state, &auth, &assigner, name, &req.event).await;
+    }
     load_accumulator_if_missing(&state, &auth, &name).await;
     let ctx = key_context(&auth);
 

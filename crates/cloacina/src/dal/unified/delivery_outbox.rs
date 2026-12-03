@@ -139,6 +139,73 @@ impl<'a> DeliveryOutboxDAL<'a> {
         transition_result(id, "pending|delivered", STATE_ACKED, affected)
     }
 
+    /// Move every open row of `kind` and `tenant_id` from `from_recipient`
+    /// to `to_recipient`, back to `pending` (CLOACINA-T-1320). The events of
+    /// one reactor have a kind of their own, so this moves them, and nothing
+    /// else, to the reactor's new owner. The rows keep their ids, so their
+    /// order. Returns how many rows moved.
+    pub async fn reassign_open_rows_of_kind(
+        &self,
+        from_recipient: &str,
+        to_recipient: &str,
+        kind: &str,
+        tenant_id: Option<&str>,
+    ) -> Result<usize, ValidationError> {
+        let (from, to, kind) = (
+            from_recipient.to_string(),
+            to_recipient.to_string(),
+            kind.to_string(),
+        );
+        let tenant_id = tenant_id.map(str::to_string);
+        let moved: usize = crate::interact_on_backend!(self.dal, |conn| {
+            let base = delivery_outbox::table
+                .filter(delivery_outbox::recipient.eq(&from))
+                .filter(delivery_outbox::kind.eq(&kind))
+                .filter(delivery_outbox::delivery_state.ne(STATE_ACKED));
+            let set = (
+                delivery_outbox::recipient.eq(&to),
+                delivery_outbox::delivery_state.eq(STATE_PENDING),
+                delivery_outbox::delivered_at.eq(None::<UniversalTimestamp>),
+            );
+            match &tenant_id {
+                Some(t) => diesel::update(base.filter(delivery_outbox::tenant_id.eq(t)))
+                    .set(set)
+                    .execute(conn),
+                None => diesel::update(base.filter(delivery_outbox::tenant_id.is_null()))
+                    .set(set)
+                    .execute(conn),
+            }
+        })
+        .map_err(ValidationError::from)?;
+        Ok(moved)
+    }
+
+    /// Address one open row to `to_recipient`, back to `pending`
+    /// (CLOACINA-T-1320): an event that reached an agent that is not the
+    /// owner of its reactor. Returns whether the row moved.
+    pub async fn readdress_open_row(
+        &self,
+        id: i64,
+        to_recipient: &str,
+    ) -> Result<bool, ValidationError> {
+        let to = to_recipient.to_string();
+        let moved: usize = crate::interact_on_backend!(self.dal, |conn| {
+            diesel::update(
+                delivery_outbox::table
+                    .filter(delivery_outbox::id.eq(id))
+                    .filter(delivery_outbox::delivery_state.ne(STATE_ACKED)),
+            )
+            .set((
+                delivery_outbox::recipient.eq(&to),
+                delivery_outbox::delivery_state.eq(STATE_PENDING),
+                delivery_outbox::delivered_at.eq(None::<UniversalTimestamp>),
+            ))
+            .execute(conn)
+        })
+        .map_err(ValidationError::from)?;
+        Ok(moved == 1)
+    }
+
     /// Close every open row of `kind` addressed to `recipient`
     /// (CLOACINA-T-1317): `pending|delivered → acked`. The dead-agent sweep
     /// closes a dead agent's reactor starts with it before it moves the

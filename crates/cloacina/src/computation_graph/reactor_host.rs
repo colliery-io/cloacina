@@ -95,6 +95,17 @@ impl ReactorSpec {
         self.parts.iter().any(|p| p.package_name == package_name)
     }
 
+    /// Whether an accumulator of this name feeds the reactor.
+    pub fn has_accumulator(&self, name: &str) -> bool {
+        self.parts.iter().any(|part| {
+            part.reactor
+                .iter()
+                .flat_map(|r| r.accumulators.iter())
+                .chain(part.graph.iter().flat_map(|g| g.accumulators.iter()))
+                .any(|a| a.name == name)
+        })
+    }
+
     /// Whether an agent can run the reactor from this spec: a part brings
     /// the reactor. A spec with only graphs bound to a reactor that no
     /// loaded package declares waits for that package.
