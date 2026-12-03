@@ -20,6 +20,9 @@
 //! - `query` runs SQL and puts the rows in the context.
 //! - `execute` runs SQL and puts the count of rows changed in the context.
 //! - `query_to_file` runs SQL and writes the rows to a Parquet or CSV file.
+//! - `rows_present` is a trigger: it fires when a query returns rows.
+//! - `new_rows` is a trigger: it fires on rows past the last value of a
+//!   column that it saw, and keeps that value in its cursor.
 //!
 //! The provider is native: it runs on the agents of the tenant. A member reads
 //! its credentials from the agent's environment (see the README). Grants are
@@ -258,9 +261,174 @@ impl QueryToFile {
     }
 }
 
+/// Fires when a query returns rows. The fire context gets `rows` and
+/// `row_count`. A result with more than `max_rows` rows fails the poll.
+///
+/// It has no memory: it fires on each poll while the query returns rows.
+/// For "rows since the last fire", use `new_rows`.
+#[constructor(
+    kind = trigger,
+    name = "rows_present",
+    version = "0.1.0",
+    contract = cloacina_constructor_contract,
+    description = "Fires when a Postgres query returns rows.",
+    author = "cloacina"
+)]
+pub struct RowsPresent {
+    /// The name of the connection: the variables are `POSTGRES_<CONNECTION>_*`.
+    #[config]
+    connection: String,
+    /// The SQL, with no parameters.
+    #[config]
+    sql: String,
+    /// The most rows one poll takes; one more fails the poll.
+    #[config]
+    max_rows: u64,
+}
+
+impl RowsPresent {
+    async fn poll(&self) -> Result<bool, ConstructorError> {
+        let rows = run_query(&self.connection, &self.sql, &[], self.max_rows).await?;
+        if rows.is_empty() {
+            return Ok(false);
+        }
+        self.set("row_count", rows.len() as u64);
+        self.set(
+            "rows",
+            Value::Array(rows.into_iter().map(Value::Object).collect()),
+        );
+        Ok(true)
+    }
+}
+
+/// Fires on the rows of a table whose `column` is above the last value that
+/// the trigger saw. The cursor keeps that value: `{"last": <value>}`.
+///
+/// - No cursor and `start` empty: the first poll stores the largest value
+///   of `column` now, and does not fire. Later rows fire.
+/// - No cursor and `start` set: rows above `start` fire. `start` is JSON
+///   text when it parses as JSON (`0`), else a string (`2026-01-01T00:00:00Z`).
+/// - One fire takes at most `max_rows` rows, in `column` order; the rest
+///   fire on the next polls.
+///
+/// The fire context gets `rows` and `row_count`.
+#[constructor(
+    kind = trigger,
+    name = "new_rows",
+    version = "0.1.0",
+    contract = cloacina_constructor_contract,
+    description = "Fires on rows past the last value of a column that it saw.",
+    author = "cloacina"
+)]
+pub struct NewRows {
+    /// The name of the connection: the variables are `POSTGRES_<CONNECTION>_*`.
+    #[config]
+    connection: String,
+    /// The table, as SQL: `orders` or `sales.orders`.
+    #[config]
+    table: String,
+    /// The column that only goes up: an id or a time the row was written.
+    #[config]
+    column: String,
+    /// The select list of the rows in the fire context, for example `*`.
+    #[config]
+    select: String,
+    /// A SQL condition that the rows must also meet, or empty.
+    #[config]
+    filter: String,
+    /// The value to start above, or empty to start above the largest value now.
+    #[config]
+    start: String,
+    /// The most rows one fire takes.
+    #[config]
+    max_rows: u64,
+}
+
+/// The column alias that carries the cursor value of each row.
+const CURSOR_ALIAS: &str = "__cloacina_cursor";
+
+impl NewRows {
+    fn filter_sql(&self, joiner: &str) -> String {
+        if self.filter.trim().is_empty() {
+            String::new()
+        } else {
+            format!(" {joiner} ({})", self.filter)
+        }
+    }
+
+    async fn poll(&self) -> Result<bool, ConstructorError> {
+        let last = match self.cursor() {
+            Some(c) => c.get("last").cloned().unwrap_or(Value::Null),
+            None if self.start.trim().is_empty() => {
+                // First poll: remember the largest value now, and skip.
+                let sql = format!(
+                    "SELECT max({col}) AS {CURSOR_ALIAS} FROM {table}{filter}",
+                    col = self.column,
+                    table = self.table,
+                    filter = self.filter_sql("WHERE"),
+                );
+                let rows = run_query(&self.connection, &sql, &[], 1).await?;
+                let max = rows
+                    .into_iter()
+                    .next()
+                    .and_then(|mut r| r.remove(CURSOR_ALIAS))
+                    .unwrap_or(Value::Null);
+                self.set_cursor(serde_json::json!({ "last": max }));
+                return Ok(false);
+            }
+            None => serde_json::from_str(&self.start)
+                .unwrap_or_else(|_| Value::String(self.start.clone())),
+        };
+
+        // `last` null: the table was empty, so every row is new.
+        let (sql, params) = if last.is_null() {
+            (
+                format!(
+                    "SELECT {select}, {col} AS {CURSOR_ALIAS} FROM {table}{filter} \
+                     ORDER BY {CURSOR_ALIAS} LIMIT {limit}",
+                    select = self.select,
+                    col = self.column,
+                    table = self.table,
+                    filter = self.filter_sql("WHERE"),
+                    limit = self.max_rows,
+                ),
+                vec![],
+            )
+        } else {
+            (
+                format!(
+                    "SELECT {select}, {col} AS {CURSOR_ALIAS} FROM {table} \
+                     WHERE {col} > $1{filter} ORDER BY {CURSOR_ALIAS} LIMIT {limit}",
+                    select = self.select,
+                    col = self.column,
+                    table = self.table,
+                    filter = self.filter_sql("AND"),
+                    limit = self.max_rows,
+                ),
+                vec![last],
+            )
+        };
+        let mut rows = run_query(&self.connection, &sql, &params, self.max_rows).await?;
+        let Some(newest) = rows.last().and_then(|r| r.get(CURSOR_ALIAS)).cloned() else {
+            return Ok(false);
+        };
+        for r in &mut rows {
+            r.remove(CURSOR_ALIAS);
+        }
+        self.set_cursor(serde_json::json!({ "last": newest }));
+        self.set("row_count", rows.len() as u64);
+        self.set(
+            "rows",
+            Value::Array(rows.into_iter().map(Value::Object).collect()),
+        );
+        Ok(true)
+    }
+}
+
 constructor_provider!(
     contract = cloacina_constructor_contract,
     task = [Query, Execute, QueryToFile],
+    trigger = [RowsPresent, NewRows],
 );
 
 #[cfg(test)]

@@ -546,3 +546,193 @@ db_test!(a_column_with_no_file_type_fails_before_a_file_is_made, {
         .to_string();
     assert!(err.contains("`json`"), "{err}");
 });
+
+// ----- triggers (CLOACINA-T-1331) -----
+
+use cloacina_constructor_contract::{PollOutcome, TriggerInvocation, TriggerObject};
+
+async fn poll(member: &dyn TriggerObject, cursor: Option<serde_json::Value>) -> PollOutcome {
+    let inv = TriggerInvocation {
+        context_json: None,
+        cursor,
+        log_context: None,
+    };
+    let out = member.poll(serde_json::to_string(&inv).unwrap()).await;
+    serde_json::from_str(&out).unwrap()
+}
+
+fn fire_context(out: &PollOutcome) -> serde_json::Value {
+    assert!(out.error.is_none(), "poll failed: {:?}", out.error);
+    assert!(out.fire, "expected a fire");
+    serde_json::from_str(out.context_json.as_deref().unwrap()).unwrap()
+}
+
+fn rows_present(sql: &str, max_rows: u64) -> Box<dyn TriggerObject> {
+    let cfg = __RowsPresentConfig {
+        connection: CONN.into(),
+        sql: sql.into(),
+        max_rows,
+    };
+    RowsPresent::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
+}
+
+fn new_rows(table: &str, filter: &str, start: &str, max_rows: u64) -> Box<dyn TriggerObject> {
+    let cfg = __NewRowsConfig {
+        connection: CONN.into(),
+        table: table.into(),
+        column: "id".into(),
+        select: "id, name".into(),
+        filter: filter.into(),
+        start: start.into(),
+        max_rows,
+    };
+    NewRows::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
+}
+
+async fn insert(t: &str, ids: &[i64]) {
+    for id in ids {
+        run_execute(
+            CONN,
+            &format!("INSERT INTO {t} VALUES ($1, $2)"),
+            &[json!(id), json!(format!("row {id}"))],
+        )
+        .await
+        .unwrap();
+    }
+}
+
+fn ids(ctx: &serde_json::Value) -> Vec<i64> {
+    ctx["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_i64().unwrap())
+        .collect()
+}
+
+db_test!(rows_present_fires_on_rows_and_skips_on_none, {
+    let t = fresh_table("present", "id int8 primary key, name text").await;
+    let trigger = rows_present(&format!("SELECT id FROM {t}"), 10);
+    let out = poll(trigger.as_ref(), None).await;
+    assert!(!out.fire && out.error.is_none(), "{out:?}");
+
+    insert(&t, &[1, 2]).await;
+    let ctx = fire_context(&poll(trigger.as_ref(), None).await);
+    assert_eq!(ctx["row_count"], 2);
+    // No memory: the same rows fire again.
+    assert!(poll(trigger.as_ref(), None).await.fire);
+
+    let small = rows_present(&format!("SELECT id FROM {t}"), 1);
+    let out = poll(small.as_ref(), None).await;
+    assert!(out.error.unwrap().contains("max_rows (1)"));
+});
+
+db_test!(new_rows_with_no_start_skips_the_rows_there_now, {
+    let t = fresh_table("new_now", "id int8 primary key, name text").await;
+    insert(&t, &[1, 2, 3]).await;
+    let trigger = new_rows(&t, "", "", 100);
+
+    let out = poll(trigger.as_ref(), None).await;
+    assert!(!out.fire, "the first poll only stores the largest value");
+    assert_eq!(out.cursor, Some(json!({ "last": 3 })));
+
+    // Nothing new: skip, and the cursor stays.
+    let out = poll(trigger.as_ref(), out.cursor).await;
+    assert!(!out.fire);
+    assert_eq!(out.cursor, Some(json!({ "last": 3 })));
+
+    insert(&t, &[4, 5]).await;
+    let out = poll(trigger.as_ref(), out.cursor).await;
+    assert_eq!(ids(&fire_context(&out)), [4, 5]);
+    assert_eq!(out.cursor, Some(json!({ "last": 5 })));
+    let ctx = fire_context(&out);
+    assert!(ctx["rows"][0].get("__cloacina_cursor").is_none());
+});
+
+db_test!(new_rows_on_an_empty_table_fires_on_the_first_rows, {
+    let t = fresh_table("new_empty", "id int8 primary key, name text").await;
+    let trigger = new_rows(&t, "", "", 100);
+    let out = poll(trigger.as_ref(), None).await;
+    assert!(!out.fire);
+    assert_eq!(out.cursor, Some(json!({ "last": null })));
+
+    insert(&t, &[7]).await;
+    let out = poll(trigger.as_ref(), out.cursor).await;
+    assert_eq!(ids(&fire_context(&out)), [7]);
+    assert_eq!(out.cursor, Some(json!({ "last": 7 })));
+});
+
+db_test!(new_rows_starts_above_the_start_value, {
+    let t = fresh_table("new_start", "id int8 primary key, name text").await;
+    insert(&t, &[1, 2, 3]).await;
+    let trigger = new_rows(&t, "", "1", 100);
+    let out = poll(trigger.as_ref(), None).await;
+    assert_eq!(ids(&fire_context(&out)), [2, 3]);
+});
+
+db_test!(new_rows_takes_max_rows_per_fire_and_the_rest_next, {
+    let t = fresh_table("new_batches", "id int8 primary key, name text").await;
+    insert(&t, &[1, 2, 3, 4, 5]).await;
+    let trigger = new_rows(&t, "", "0", 2);
+    let mut cursor = None;
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let out = poll(trigger.as_ref(), cursor).await;
+        seen.push(ids(&fire_context(&out)));
+        cursor = out.cursor;
+    }
+    assert_eq!(seen, [vec![1, 2], vec![3, 4], vec![5]]);
+    assert!(!poll(trigger.as_ref(), cursor).await.fire);
+});
+
+db_test!(new_rows_applies_the_filter, {
+    let t = fresh_table("new_filter", "id int8 primary key, name text").await;
+    insert(&t, &[1, 2, 3, 4]).await;
+    let trigger = new_rows(&t, "id % 2 = 0", "0", 100);
+    let out = poll(trigger.as_ref(), None).await;
+    assert_eq!(ids(&fire_context(&out)), [2, 4]);
+});
+
+db_test!(new_rows_keeps_a_timestamp_cursor, {
+    let t = fresh_table("new_ts", "at timestamptz primary key, name text").await;
+    let cfg = __NewRowsConfig {
+        connection: CONN.into(),
+        table: t.clone(),
+        column: "at".into(),
+        select: "name".into(),
+        filter: String::new(),
+        start: "2026-01-01T00:00:00Z".into(),
+        max_rows: 100,
+    };
+    let trigger = NewRows::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap());
+    run_execute(
+        CONN,
+        &format!(
+            "INSERT INTO {t} VALUES ('2025-12-31T00:00:00Z', 'old'), \
+             ('2026-12-03T04:05:06.123456Z', 'new')"
+        ),
+        &[],
+    )
+    .await
+    .unwrap();
+    let out = poll(trigger.as_ref(), None).await;
+    assert_eq!(fire_context(&out)["rows"], json!([{ "name": "new" }]));
+    assert_eq!(
+        out.cursor,
+        Some(json!({ "last": "2026-12-03T04:05:06.123456Z" }))
+    );
+    let out = poll(trigger.as_ref(), out.cursor).await;
+    assert!(!out.fire, "the stored timestamp binds back exactly");
+});
+
+db_test!(a_failed_poll_keeps_no_new_cursor, {
+    setup();
+    let trigger = new_rows("no_such_table_t1331", "", "0", 10);
+    let out = poll(trigger.as_ref(), Some(json!({ "last": 9 }))).await;
+    assert!(out.error.unwrap().contains("no_such_table_t1331"));
+    assert!(!out.fire);
+    assert_eq!(
+        out.cursor, None,
+        "a failed poll returns no cursor; the host keeps the old one"
+    );
+});
