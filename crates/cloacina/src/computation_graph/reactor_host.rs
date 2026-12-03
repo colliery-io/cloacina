@@ -50,6 +50,10 @@ pub struct HostedReactorPart {
     /// The manifest's accumulator settings, for the reactor's declaration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accumulator_overrides: Vec<AccumulatorConfig>,
+    /// A Python package: the module its import starts from
+    /// (CLOACINA-T-1322).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_module: Option<String>,
 }
 
 impl HostedReactorPart {
@@ -205,6 +209,7 @@ mod tests {
                     .map(|(k, v)| (k.to_string(), v.to_string()))
                     .collect(),
             }],
+            entry_module: None,
         }
     }
 

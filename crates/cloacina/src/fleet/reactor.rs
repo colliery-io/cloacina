@@ -94,6 +94,10 @@ pub struct ReactorPackagePart {
     /// The manifest's accumulator settings, for the reactor's declaration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accumulator_overrides: Vec<AccumulatorConfig>,
+    /// A Python package: the module its import starts from
+    /// (CLOACINA-T-1322).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_module: Option<String>,
 }
 
 /// The start of the substrate push `kind` of an event for an accumulator of
@@ -169,6 +173,7 @@ mod tests {
                 reactor: None,
                 graph: None,
                 accumulator_overrides: Vec::new(),
+                entry_module: None,
             }],
             memory_bytes: None,
             checkpoint: None,

@@ -84,6 +84,7 @@ fn start_packet(graph: &str, epoch: i64) -> ReactorStartPacket {
                 graph_data_json: None,
             }),
             accumulator_overrides: Vec::new(),
+            entry_module: None,
         }],
         memory_bytes: None,
         checkpoint: None,

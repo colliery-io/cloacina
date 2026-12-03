@@ -801,6 +801,7 @@ impl ReactorAssigner {
                 reactor: part.reactor,
                 graph: part.graph,
                 accumulator_overrides: part.accumulator_overrides,
+                entry_module: part.entry_module,
             });
         }
         Ok(ReactorStartPacket {
@@ -964,6 +965,7 @@ mod tests {
             }),
             graph: None,
             accumulator_overrides: Vec::new(),
+            entry_module: None,
         }
     }
 

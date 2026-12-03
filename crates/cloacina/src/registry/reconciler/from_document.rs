@@ -352,6 +352,7 @@ impl RegistryReconciler {
                 reactor: Some(reactor.clone()),
                 graph: None,
                 accumulator_overrides: manifest.accumulators.clone(),
+                entry_module: manifest.entry_module.clone(),
             })
             .collect();
         if let (Some(graph), Some(reactor_name)) = (graph.as_ref(), graph_reactor) {
@@ -364,6 +365,7 @@ impl RegistryReconciler {
                     reactor: None,
                     graph: Some(graph.clone()),
                     accumulator_overrides: manifest.accumulators.clone(),
+                    entry_module: manifest.entry_module.clone(),
                 }),
             }
         }

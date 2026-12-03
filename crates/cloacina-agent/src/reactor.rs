@@ -388,7 +388,7 @@ async fn load_part(
     let packet = &job.packet;
     let tenant = packet.tenant_id.clone();
     if part.language.as_deref() == Some("python") {
-        return Err("a Python graph does not run in the graph runner yet (CLOACINA-T-1322)".into());
+        return load_python_part(job, part, package, scheduler).await;
     }
     let providers = match &package.providers {
         Providers::Staged(root) => Some(root.as_path()),
@@ -443,6 +443,103 @@ async fn load_part(
         scheduler.load_graph_in(declaration, providers).await?;
     }
     Ok(())
+}
+
+/// Load what a Python package gives to the reactor (CLOACINA-T-1322), as a
+/// daemon loads it: the package is imported once in this worker, with its
+/// vendored set; then its reactor is loaded from the stored document, and
+/// its graph from the import. A Python polling accumulator polls in this
+/// worker, next to its accumulator.
+async fn load_python_part(
+    job: &ReactorJob,
+    part: &cloacina::fleet::ReactorPackagePart,
+    package: &PreparedPackage,
+    scheduler: &ComputationGraphScheduler,
+) -> Result<(), String> {
+    let packet = &job.packet;
+    let tenant = packet.tenant_id.clone();
+    let graph = part
+        .graph
+        .as_ref()
+        .ok_or("a Python package gives a reactor its graph; this part has none")?;
+    let entry_module = part
+        .entry_module
+        .clone()
+        .ok_or("the Python package names no entry module")?;
+    let archive_path = package
+        .source_archive
+        .as_ref()
+        .ok_or("the package has no fetched source archive")?;
+    let archive = tokio::fs::read(archive_path)
+        .await
+        .map_err(|e| format!("read the source archive {archive_path:?}: {e}"))?;
+    let vendored_set = match &package.vendored_set {
+        Some(path) => Some(
+            tokio::fs::read(path)
+                .await
+                .map_err(|e| format!("read the vendored dependencies {path:?}: {e}"))?,
+        ),
+        None => None,
+    };
+    crate::use_providers(&package.providers)?;
+    let providers = match &package.providers {
+        Providers::Staged(root) => Some(root.clone()),
+        _ => None,
+    };
+    let python =
+        cloacina::python_runtime::python_runtime().ok_or("no Python runtime in this worker")?;
+    let staging = job.work_dir.join(format!("pysrc-{}", package.digest));
+    tokio::fs::create_dir_all(&staging)
+        .await
+        .map_err(|e| format!("create the Python staging directory {staging:?}: {e}"))?;
+    let import_tenant = tenant.clone().unwrap_or_else(|| "public".to_string());
+    let graph_name = graph.graph_name.clone();
+    let overrides = part.accumulator_overrides.clone();
+    // The import's registrations go to a runtime of this load.
+    let runtime = Arc::new(cloacina::Runtime::empty());
+    let mut declaration = tokio::task::spawn_blocking(move || {
+        python.load_cg_package(
+            &archive,
+            vendored_set.as_deref(),
+            &staging,
+            &import_tenant,
+            &graph_name,
+            &entry_module,
+            &overrides,
+            &runtime,
+        )
+    })
+    .await
+    .map_err(|e| format!("the Python import ended abnormally: {e}"))??
+    .ok_or_else(|| {
+        format!(
+            "the import registered no computation graph named '{}'",
+            graph.graph_name
+        )
+    })?;
+    // The stored document has the manifest's input strategy applied.
+    declaration.reactor.strategy = packaging_bridge::input_strategy_named(&graph.input_strategy);
+    let graph_reactor = declaration
+        .reactor_name
+        .clone()
+        .map(|name| (name, declaration.reactor.strategy.clone()));
+    if let Some(reactor) = &part.reactor {
+        packaging_bridge::dispatch_package_reactors_into_scheduler_in(
+            std::slice::from_ref(reactor),
+            scheduler,
+            &part.accumulator_overrides,
+            tenant.clone(),
+            providers.as_deref(),
+            graph_reactor
+                .as_ref()
+                .map(|(name, strategy)| (name.as_str(), strategy.clone())),
+        )
+        .await?;
+    }
+    declaration.tenant_id = tenant;
+    scheduler
+        .load_graph_in(declaration, providers.as_deref())
+        .await
 }
 
 async fn apply_control(

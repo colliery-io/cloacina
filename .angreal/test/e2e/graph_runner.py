@@ -17,6 +17,9 @@ accumulators `orderbook` and `pricing`).
    its graph and its accumulators with their health and counters, its last
    fires, and a manual fire that reaches the agent.
 
+5. A Python package (`demo-py-graph`): its reactor and graph run in a worker
+   of their own on the agent, and an injected event fires the Python graph.
+
 The owner and the epoch of the reactor are read with `psql`: the API does
 not show them.
 
@@ -40,6 +43,7 @@ REACTOR = "market_maker_reactor"
 EVENT_KIND = f"agent_reactor_event:{REACTOR}"
 ORDERBOOK = {"best_bid": 100.0, "best_ask": 100.1}
 PRICING = {"mid_price": 100.05}
+PY_REACTOR = "demo_py_graph_rx"
 
 
 def _sql(query: str) -> list[list[str]]:
@@ -53,11 +57,11 @@ def _sql(query: str) -> list[list[str]]:
     return [line.split("\t") for line in out.splitlines() if line]
 
 
-def _assignment() -> dict | None:
+def _assignment(reactor: str = REACTOR) -> dict | None:
     rows = _sql(
         "select coalesce(agent_id, ''), epoch, coalesce(checkpoint_version, 0), "
         "coalesce(octet_length(checkpoint), 0) "
-        f"from cloacina_global.reactor_assignments where reactor_name = '{REACTOR}'"
+        f"from cloacina_global.reactor_assignments where reactor_name = '{reactor}'"
     )
     if not rows:
         return None
@@ -89,9 +93,9 @@ def _wait(what: str, ready, timeout_s: float = 120.0):
     raise AssertionError(f"timed out after {timeout_s:.0f} s waiting for {what}; last: {last!r}")
 
 
-def _reactor(stack: FleetStack) -> dict | None:
+def _reactor(stack: FleetStack, reactor: str = REACTOR) -> dict | None:
     items = stack.api("GET", "/v1/health/reactors")["items"]
-    return next((r for r in items if r["name"] == REACTOR), None)
+    return next((r for r in items if r["name"] == reactor), None)
 
 
 def _inject(stack: FleetStack, accumulator: str, event: dict) -> int:
@@ -175,6 +179,29 @@ def graph_runner():
         fired = _firings()
         print(f"  ok: the API shows the reactor, its graph, accumulators and fires; a manual fire ran ({fired} firings)")
 
+        # 5. A Python package: its reactor in a worker of its own.
+        print("  publishing demo-py-graph")
+        stack.compile_fixture("demo-py-graph", timeout_s=900.0)
+        _wait(
+            "the Python reactor to be given to the agent",
+            lambda: (_assignment(PY_REACTOR) or {}).get("agent") == agent_a,
+        )
+        _wait(
+            "the Python reactor's worker to report",
+            lambda: (_reactor(stack, PY_REACTOR) or {}).get("health") not in (
+                None, {"state": "unassigned"}, {"state": "starting"}
+            ),
+            timeout_s=120.0,
+        )
+        assert _inject(stack, "py_alpha", {"bid": 100.0, "ask": 100.5}) == 1
+        py = _wait(
+            "the Python graph to fire",
+            lambda: (_reactor(stack, PY_REACTOR) or {}).get("fires", 0) >= 1 and _reactor(stack, PY_REACTOR),
+            timeout_s=60.0,
+        )
+        assert py["bound_graphs"] == ["demo_py_graph"], py
+        print(f"  ok: the Python reactor runs on the agent and fired {py['fires']} time(s)")
+
         # 3. Failover: a second agent, the first is killed.
         log_b = stack.start_agent(max_concurrency=2)
         stack.agent_procs[0].kill()
@@ -196,6 +223,12 @@ def graph_runner():
         assert _firings() > fired, (_firings(), fired)
         after = _assignment()
         assert after["agent"] == row["agent"] and after["epoch"] == 2, after
+        moved = _wait(
+            "the Python reactor to move too",
+            lambda: (_assignment(PY_REACTOR) or {}).get("epoch") == 2 and _assignment(PY_REACTOR),
+            timeout_s=60.0,
+        )
+        assert moved["agent"] == row["agent"], moved
         print(f"  ok: no event lost; {_firings()} firing(s); checkpoint of {after['size']} bytes from the second agent")
 
     print_final_success("graph runner e2e passed")
