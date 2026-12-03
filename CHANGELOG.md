@@ -685,6 +685,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The `new_rows` trigger of the database providers takes `key`**
+  (CLOACINA-T-1357): a unique column that orders rows with one `column`
+  value, so rows that share a timestamp are not missed.
+
 - **A task member reads any key of its incoming context with
   `self.input(key)`** (CLOACINA-T-1356). The database providers use it: each
   task member takes `params_key` (default `sql_params`), the context key of

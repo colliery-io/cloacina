@@ -18,7 +18,7 @@ Provider](../../how-to/constructors/consume-a-provider/).
 | `execute` | task | `connection`, `sql`, `params_key` | the parameters | `rows_affected` |
 | `query_to_file` | task | `connection`, `sql`, `format`, `path`, `params_key` | the parameters, `output_path` | `file_path`, `row_count` |
 | `rows_present` | trigger | `connection`, `sql`, `max_rows` | none | `rows`, `row_count` |
-| `new_rows` | trigger | `connection`, `table`, `column`, `select`, `filter`, `start`, `max_rows` | none | `rows`, `row_count` |
+| `new_rows` | trigger | `connection`, `table`, `column`, `select`, `filter`, `start`, `max_rows`, `key` | none | `rows`, `row_count` |
 
 A consumer can leave out a config field that has a default:
 
@@ -29,6 +29,7 @@ A consumer can leave out a config field that has a default:
 | `select` | `*` |
 | `filter` | none |
 | `start` | none: start above the largest value at the first poll |
+| `key` | none |
 
 ### Config and params
 
@@ -47,8 +48,9 @@ A consumer can leave out a config field that has a default:
 | `select` | string | `new_rows`: the select list of the rows in the fire context, for example `*`. |
 | `filter` | string | `new_rows`: a SQL condition that the rows must also meet, or empty. |
 | `start` | string | `new_rows`: the value to start above, or empty. See below. |
+| `key` | string | `new_rows`: a unique column that orders rows with one `column` value, or empty. See below. |
 
-`table`, `column`, `select` and `filter` are SQL text that the trigger puts
+`table`, `column`, `select`, `filter` and `key` are SQL text that the trigger puts
 in its query. They come from the workflow code, not from the context.
 
 By default, the task members read their parameters from the context key
@@ -71,10 +73,16 @@ has only the rows that came after the last fire.
   fire on the rest.
 - A row with `NULL` in `column` never fires.
 
-Use a column whose values are unique and increase in commit order, for
-example an identity column of a table that one writer fills. The trigger can
-miss two rows with one timestamp, or a transaction that commits after a later
-row.
+Use a column whose values increase in commit order, for example an identity
+column or a time of insert. If two rows can have one `column` value (two rows
+with one timestamp), set `key` to a unique column, for example the primary
+key. The trigger then orders on `column` and `key`, and its cursor is
+`{"last": <value>, "key": <key>}`. Without `key`, a fire that stops at
+`max_rows` between rows with one value loses the rest of them.
+
+The trigger can still miss a transaction that commits after a later row,
+with or without `key`. When you add `key` to a trigger that has a cursor,
+its next poll compares `column` only, and the cursor after it has the key.
 
 `rows_present` keeps no cursor: it fires on each poll while its query returns
 rows.

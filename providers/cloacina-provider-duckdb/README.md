@@ -15,7 +15,7 @@ in place of `connection`. The SQL is DuckDB SQL, with `?` for each parameter.
 | `execute` | task | `database`, `sql`, `params_key` | the parameters (optional) | `rows_affected` |
 | `query_to_file` | task | `database`, `sql`, `format`, `path`, `params_key` | the parameters, `output_path` (both optional) | `file_path`, `row_count` |
 | `rows_present` | trigger | `database`, `sql`, `max_rows` | none | `rows`, `row_count` |
-| `new_rows` | trigger | `database`, `table`, `column`, `select`, `filter`, `start`, `max_rows` | none | `rows`, `row_count` |
+| `new_rows` | trigger | `database`, `table`, `column`, `select`, `filter`, `start`, `max_rows`, `key` | none | `rows`, `row_count` |
 
 - `database`: the path of the database file, or `:memory:`. DuckDB makes the
   file when it does not exist. All members of one process that name
