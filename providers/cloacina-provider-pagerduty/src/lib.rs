@@ -25,7 +25,9 @@
 //! members are built for `wasm32-wasip3` on the shared HTTP base: each call
 //! goes through the member's `http` grant. The routing key is the credential
 //! `PAGERDUTY_<CONNECTION>_ROUTING_KEY`, read through the member's `env`
-//! grant. Nothing is retried: the retry policy of the task decides.
+//! grant. Nothing is retried in the member: the retry policy of the task
+//! decides. A 429 is not retried, unless `retry_on_429` is `true`: then the
+//! task is retried after the `Retry-After` wait (CLOACINA-T-1354).
 //!
 //! On the host (the `emit_manifest` build) only the structs and the manifest
 //! are used; the member bodies are for the wasm build.
@@ -44,6 +46,7 @@ async fn send_event(
     events_url: &str,
     event: &serde_json::Value,
     timeout_ms: u64,
+    retry_on_429: bool,
 ) -> Result<String, ConstructorError> {
     use cloacina_constructor_contract::http;
 
@@ -59,6 +62,7 @@ async fn send_event(
         response.status,
         response.header("retry-after"),
         response.body.as_bytes().unwrap_or(&[]),
+        retry_on_429,
     )
 }
 
@@ -94,6 +98,11 @@ pub struct TriggerIncident {
     /// The time limit in milliseconds. 0: the host's default.
     #[config]
     timeout_ms: u64,
+    /// `true`: a 429 answer fails the task with a retry after the
+    /// `Retry-After` wait (the retry policy still decides). `false`: a 429
+    /// fails the task with no retry.
+    #[config]
+    retry_on_429: bool,
     /// Replaces `summary` for one run.
     #[param(optional)]
     incident_summary: Option<String>,
@@ -131,7 +140,7 @@ impl TriggerIncident {
             key.as_deref(),
             self.incident_details.as_ref(),
         )?;
-        let dedup_key = send_event(&url, &event, self.timeout_ms).await?;
+        let dedup_key = send_event(&url, &event, self.timeout_ms, self.retry_on_429).await?;
         self.set("dedup_key", dedup_key);
         Ok(())
     }
@@ -168,6 +177,11 @@ pub struct ResolveIncident {
     /// The time limit in milliseconds. 0: the host's default.
     #[config]
     timeout_ms: u64,
+    /// `true`: a 429 answer fails the task with a retry after the
+    /// `Retry-After` wait (the retry policy still decides). `false`: a 429
+    /// fails the task with no retry.
+    #[config]
+    retry_on_429: bool,
     /// Replaces `dedup_key` for one run.
     #[param(optional)]
     incident_dedup_key: Option<String>,
@@ -183,7 +197,7 @@ impl ResolveIncident {
         spec::resolve_event("", key.as_deref())?;
         let routing_key = credentials::read(spec::PROVIDER, &self.connection, spec::ROUTING_KEY)?;
         let event = spec::resolve_event(&routing_key, key.as_deref())?;
-        let dedup_key = send_event(&url, &event, self.timeout_ms).await?;
+        let dedup_key = send_event(&url, &event, self.timeout_ms, self.retry_on_429).await?;
         self.set("dedup_key", dedup_key);
         Ok(())
     }

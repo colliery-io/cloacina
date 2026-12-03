@@ -154,7 +154,8 @@ pub fn resolve_event(
 /// Read the answer of the Events API. Gives the dedup key that PagerDuty
 /// returns. `label` is `<METHOD> <host>` for the error message.
 ///
-/// - 429: fails with the `Retry-After` wait.
+/// - 429: fails with the `Retry-After` wait; no retry, or with
+///   `retry_on_429` a retry after that wait (CLOACINA-T-1354).
 /// - Another status from 400 to 499: PagerDuty rejected the event. Fails with
 ///   PagerDuty's `message` and `errors`.
 /// - 500 to 599: fails with the status and a body excerpt.
@@ -164,6 +165,7 @@ pub fn read_answer(
     status: u16,
     retry_after: Option<&str>,
     body: &[u8],
+    retry_on_429: bool,
 ) -> Result<String, ConstructorError> {
     let answer: Option<Value> = serde_json::from_slice(body).ok();
     if (400..500).contains(&status)
@@ -175,7 +177,7 @@ pub fn read_answer(
         )));
     }
     if let Some(e) = status_error(label, status, retry_after, body) {
-        return Err(e.into());
+        return Err(e.into_constructor_error(retry_on_429));
     }
     let answer =
         answer.ok_or_else(|| err(format!("{label}: the answer of PagerDuty is not JSON")))?;
@@ -316,40 +318,54 @@ mod tests {
     #[test]
     fn a_success_answer_gives_the_dedup_key() {
         let body = br#"{"status": "success", "message": "Event processed", "dedup_key": "k-9"}"#;
-        assert_eq!(read_answer(LABEL, 202, None, body).unwrap(), "k-9");
+        assert_eq!(read_answer(LABEL, 202, None, body, false).unwrap(), "k-9");
     }
 
     #[test]
     fn a_rejected_event_fails_with_the_message_of_pagerduty() {
         let body = br#"{"status": "invalid event", "message": "Event object is invalid", "errors": ["'payload.summary' is missing or blank"]}"#;
-        let e = read_answer(LABEL, 400, None, body).unwrap_err();
+        let e = read_answer(LABEL, 400, None, body, false).unwrap_err();
         assert_eq!(
             e.to_string(),
             "POST https://events.pagerduty.com: PagerDuty rejected the event (HTTP 400): \
              Event object is invalid: 'payload.summary' is missing or blank"
         );
         // A 4xx with no PagerDuty JSON: the status and an excerpt.
-        let e = read_answer(LABEL, 404, None, b"not found").unwrap_err();
+        let e = read_answer(LABEL, 404, None, b"not found", false).unwrap_err();
         assert!(e.to_string().contains("HTTP 404: not found"), "{e}");
     }
 
     #[test]
     fn a_429_names_the_wait_and_a_5xx_the_status() {
-        let e = read_answer(LABEL, 429, Some("60"), br#"{"message": "slow down"}"#).unwrap_err();
+        let e = read_answer(
+            LABEL,
+            429,
+            Some("60"),
+            br#"{"message": "slow down"}"#,
+            false,
+        )
+        .unwrap_err();
         assert!(
             e.to_string().contains("wait 60 seconds (Retry-After: 60)"),
             "{e}"
         );
-        let e = read_answer(LABEL, 503, None, b"maintenance").unwrap_err();
+        // CLOACINA-T-1354: no retry by default; a retry after the wait with
+        // `retry_on_429`.
+        use cloacina_constructor_contract::RetryHint;
+        assert_eq!(e.retry_hint, Some(RetryHint::Never));
+        let e = read_answer(LABEL, 429, Some("60"), b"", true).unwrap_err();
+        assert_eq!(e.retry_hint, Some(RetryHint::After { secs: 60 }));
+        let e = read_answer(LABEL, 503, None, b"maintenance", false).unwrap_err();
+        assert_eq!(e.retry_hint, None);
         assert!(e.to_string().contains("HTTP 503: maintenance"), "{e}");
     }
 
     #[test]
     fn a_2xx_that_is_not_success_fails() {
-        let e = read_answer(LABEL, 202, None, br#"{"status": "queued"}"#).unwrap_err();
+        let e = read_answer(LABEL, 202, None, br#"{"status": "queued"}"#, false).unwrap_err();
         assert!(e.to_string().contains("did not accept"), "{e}");
-        let e = read_answer(LABEL, 202, None, br#"{"status": "success"}"#).unwrap_err();
+        let e = read_answer(LABEL, 202, None, br#"{"status": "success"}"#, false).unwrap_err();
         assert!(e.to_string().contains("no `dedup_key`"), "{e}");
-        assert!(read_answer(LABEL, 202, None, b"ok").is_err());
+        assert!(read_answer(LABEL, 202, None, b"ok", false).is_err());
     }
 }

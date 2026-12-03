@@ -944,7 +944,11 @@ mod tests {
             classification: FailureClassification::TaskError,
             retry_hint: None,
         };
-        assert!(!serde_json::to_string(&plain).unwrap().contains("retry_hint"));
+        assert!(
+            !serde_json::to_string(&plain)
+                .unwrap()
+                .contains("retry_hint")
+        );
 
         let hinted = AgentOutcome::Failure {
             message: "HTTP 429".into(),

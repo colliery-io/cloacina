@@ -7,6 +7,10 @@ cloacina core (ADR A-0010); config-schema changes are breaking changes.
 
 ### Added
 
+- `retry_on_429` (CLOACINA-T-1354): a 429 answer fails the task with no
+  retry when `false`; with `true` the engine retries the task after the
+  `Retry-After` wait (the retry policy of the task still decides). On
+  `request`.
 - `request`: sends one HTTP request and puts `status`, `headers`, `body_len`,
   and `body` (with `json` when the body is JSON) or `body_path` in the
   context. A status from 400 to 599 fails the task unless it is in

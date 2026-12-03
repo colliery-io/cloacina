@@ -26,8 +26,10 @@
 //! The members are built for `wasm32-wasip3` on the shared HTTP base: each
 //! call goes through the member's `http` grant. A `${KEY}` in `url` or in a
 //! header value is the credential `HTTP_<CONNECTION>_<KEY>`, read through the
-//! member's `env` grant. Nothing is retried: the retry policy of the task
-//! decides.
+//! member's `env` grant. Nothing is retried in the member: the retry policy
+//! of the task decides. A 429 answer to `request` is not retried, unless
+//! `retry_on_429` is `true`: then the task is retried after the `Retry-After`
+//! wait (CLOACINA-T-1354).
 //!
 //! On the host (the `emit_manifest` build) only the structs and the manifest
 //! are used; the member bodies are for the wasm build.
@@ -76,6 +78,11 @@ pub struct Request {
     /// The directory for a body over 1 MiB. Empty: a larger body fails.
     #[config]
     output_dir: String,
+    /// `true`: a 429 answer fails the task with a retry after the
+    /// `Retry-After` wait (the retry policy still decides). `false`: a 429
+    /// fails the task with no retry.
+    #[config]
+    retry_on_429: bool,
     /// Replaces `body`: a string is sent as it is, another JSON value as JSON.
     #[param(optional)]
     request_body: Option<serde_json::Value>,
@@ -117,7 +124,9 @@ impl Request {
 
         let response = http::send(request).await?;
         if !accepted.contains(&response.status) {
-            response.error_for_status()?;
+            response
+                .error_for_status()
+                .map_err(|e| e.into_constructor_error(self.retry_on_429))?;
         }
 
         self.set("status", response.status);

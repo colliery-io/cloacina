@@ -35,9 +35,13 @@
 //! | A timeout | [`HttpErrorKind::Timeout`] |
 //! | A host that the `http` grant does not name | [`HttpErrorKind::Denied`] |
 //!
-//! Nothing is retried. A failed call fails the task, and the retry policy of
-//! the task decides (COLLIERY-I-0698, H4). Redirects are not followed: a 3xx
-//! status comes back as a response.
+//! Nothing is retried in the call. A failed call fails the task, and the
+//! retry policy of the task decides (COLLIERY-I-0698, H4), with one rule for a
+//! 429 (CLOACINA-T-1354): the error of a 429 tells the host how to retry.
+//! [`HttpError::into_constructor_error`] with `retry_on_429` false (the
+//! default, and what `?` gives) says no retry; with true, a retry after the
+//! `Retry-After` wait. Redirects are not followed: a 3xx status comes back as
+//! a response.
 //!
 //! For a status from 400 to 599, at most [`INLINE_LIMIT`] bytes of the body
 //! are read, and the body never goes to a file.
@@ -277,10 +281,100 @@ impl fmt::Display for HttpError {
 
 impl std::error::Error for HttpError {}
 
+impl HttpError {
+    /// The member's error, with the retry hint of a 429 (CLOACINA-T-1354).
+    ///
+    /// - A 429 with `retry_on_429` false: [`RetryHint::Never`]; the task fails
+    ///   with no retry.
+    /// - A 429 with `retry_on_429` true: [`RetryHint::After`] the `Retry-After`
+    ///   wait (seconds, or an HTTP date from now; 0 when the header is missing
+    ///   or not valid, so the retry policy's delay applies). The retry policy
+    ///   still decides whether to retry.
+    /// - Any other error: no hint; the retry policy decides.
+    ///
+    /// [`RetryHint::Never`]: crate::RetryHint::Never
+    /// [`RetryHint::After`]: crate::RetryHint::After
+    pub fn into_constructor_error(self, retry_on_429: bool) -> ConstructorError {
+        let hint = match &self.kind {
+            HttpErrorKind::RateLimited { .. } if !retry_on_429 => Some(crate::RetryHint::Never),
+            HttpErrorKind::RateLimited { retry_after } => Some(crate::RetryHint::After {
+                secs: retry_after
+                    .as_deref()
+                    .and_then(|v| retry_after_secs(v, std::time::SystemTime::now()))
+                    .unwrap_or(0),
+            }),
+            _ => None,
+        };
+        ConstructorError::msg(self.message).with_retry_hint(hint)
+    }
+}
+
+/// `?` on an [`HttpError`]: [`HttpError::into_constructor_error`] with
+/// `retry_on_429` false, so a 429 is not retried.
 impl From<HttpError> for ConstructorError {
     fn from(err: HttpError) -> Self {
-        ConstructorError::msg(err.message)
+        err.into_constructor_error(false)
     }
+}
+
+/// The wait of a `Retry-After` value in seconds from `now`: a number of
+/// seconds, or an HTTP date (`Wed, 21 Oct 2026 07:28:00 GMT`). A date in the
+/// past is 0. `None` for a value that is neither.
+pub fn retry_after_secs(value: &str, now: std::time::SystemTime) -> Option<u64> {
+    let value = value.trim();
+    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+        return value.parse().ok();
+    }
+    let at = http_date_secs(value)?;
+    let now = now.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    Some(at.saturating_sub(now))
+}
+
+/// The Unix time of an IMF-fixdate (RFC 9110): `Sun, 06 Nov 1994 08:49:37 GMT`.
+fn http_date_secs(value: &str) -> Option<u64> {
+    let (_, rest) = value.split_once(", ")?;
+    let mut parts = rest.split(' ');
+    let day: u64 = parts.next()?.parse().ok()?;
+    let month = match parts.next()? {
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
+        _ => return None,
+    };
+    let year: u64 = parts.next()?.parse().ok()?;
+    let mut clock = parts.next()?.split(':');
+    let (h, m, s): (u64, u64, u64) = (
+        clock.next()?.parse().ok()?,
+        clock.next()?.parse().ok()?,
+        clock.next()?.parse().ok()?,
+    );
+    if parts.next()? != "GMT" || parts.next().is_some() || year < 1970 {
+        return None;
+    }
+    if !(1..=31).contains(&day) || h > 23 || m > 59 || s > 60 {
+        return None;
+    }
+    // Days from 1970-01-01 to the date (the civil-from-days rule, inverted).
+    let (y, mo) = if month <= 2 {
+        (year - 1, month + 9)
+    } else {
+        (year, month - 3)
+    };
+    let era = y / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * mo + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = (era * 146_097 + doe).checked_sub(719_468)?;
+    Some(days * 86_400 + h * 3_600 + m * 60 + s)
 }
 
 /// The error for `status`, or `None` when the status is not from 400 to 599.
@@ -501,6 +595,72 @@ mod tests {
 
         let err = status_error(LABEL, 429, None, b"").unwrap();
         assert!(err.message.contains("no Retry-After"), "{}", err.message);
+    }
+
+    /// CLOACINA-T-1354: a 429 is not retried by default; with `retry_on_429`
+    /// it is retried after the `Retry-After` wait.
+    #[test]
+    fn a_429_gives_its_retry_hint() {
+        use crate::RetryHint;
+        let err = || status_error(LABEL, 429, Some("30"), b"").unwrap();
+
+        let default: ConstructorError = err().into();
+        assert_eq!(default.retry_hint, Some(RetryHint::Never));
+        assert!(default.message.contains("HTTP 429"), "{}", default.message);
+        assert!(
+            default.message.contains("Retry-After: 30"),
+            "{}",
+            default.message
+        );
+        assert_eq!(
+            err().into_constructor_error(false).retry_hint,
+            Some(RetryHint::Never)
+        );
+        assert_eq!(
+            err().into_constructor_error(true).retry_hint,
+            Some(RetryHint::After { secs: 30 })
+        );
+        // No header: the policy delay applies.
+        let bare = status_error(LABEL, 429, None, b"").unwrap();
+        assert_eq!(
+            bare.into_constructor_error(true).retry_hint,
+            Some(RetryHint::After { secs: 0 })
+        );
+        // Another status: no hint, either way.
+        for on in [false, true] {
+            let e = status_error(LABEL, 503, None, b"").unwrap();
+            assert_eq!(e.into_constructor_error(on).retry_hint, None);
+        }
+    }
+
+    #[test]
+    fn retry_after_reads_seconds_and_dates() {
+        use std::time::{Duration, UNIX_EPOCH};
+        // 2026-10-21T07:28:00Z
+        let at = UNIX_EPOCH + Duration::from_secs(1_792_567_680);
+        assert_eq!(
+            http_date_secs("Wed, 21 Oct 2026 07:28:00 GMT"),
+            Some(1_792_567_680)
+        );
+        assert_eq!(http_date_secs("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
+        assert_eq!(
+            http_date_secs("Sun, 06 Nov 1994 08:49:37 GMT"),
+            Some(784_111_777)
+        );
+        assert_eq!(retry_after_secs(" 120 ", at), Some(120));
+        let before = at - Duration::from_secs(90);
+        assert_eq!(
+            retry_after_secs("Wed, 21 Oct 2026 07:28:00 GMT", before),
+            Some(90)
+        );
+        let after = at + Duration::from_secs(5);
+        assert_eq!(
+            retry_after_secs("Wed, 21 Oct 2026 07:28:00 GMT", after),
+            Some(0)
+        );
+        assert_eq!(retry_after_secs("soon", at), None);
+        assert_eq!(retry_after_secs("", at), None);
+        assert_eq!(retry_after_secs("Wed, 21 Foo 2026 07:28:00 GMT", at), None);
     }
 
     #[test]

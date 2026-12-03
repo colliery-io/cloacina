@@ -77,7 +77,10 @@ mod tests {
     #[test]
     fn the_delay_is_the_longer_wait() {
         let policy = Duration::from_secs(2);
-        assert_eq!(RetryHint::After { secs: 30 }.delay(policy), Duration::from_secs(30));
+        assert_eq!(
+            RetryHint::After { secs: 30 }.delay(policy),
+            Duration::from_secs(30)
+        );
         assert_eq!(RetryHint::After { secs: 1 }.delay(policy), policy);
         assert_eq!(RetryHint::Never.delay(policy), policy);
     }

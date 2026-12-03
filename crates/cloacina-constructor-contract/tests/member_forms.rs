@@ -25,8 +25,8 @@
 
 use cloacina_constructor_contract::__private::drive_without_runtime;
 use cloacina_constructor_contract::{
-    ConstructorError, PollOutcome, TASK_CONSTRUCTOR_INTERFACE_VERSION,
-    TRIGGER_CONSTRUCTOR_INTERFACE_VERSION, RetryHint, TaskInvocation, TaskObject, TaskOutcome,
+    ConstructorError, PollOutcome, RetryHint, TASK_CONSTRUCTOR_INTERFACE_VERSION,
+    TRIGGER_CONSTRUCTOR_INTERFACE_VERSION, TaskInvocation, TaskObject, TaskOutcome,
     TriggerInvocation, TriggerObject,
 };
 use cloacina_macros::{constructor, constructor_provider};

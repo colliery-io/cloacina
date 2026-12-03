@@ -93,7 +93,6 @@ pub use priority::{
     DEFAULT_PRIORITY, DEFAULT_PRIORITY_AGING_INTERVAL, HIGHEST_PRIORITY, LOWEST_PRIORITY,
     PriorityGrant, aged_priority, aging_steps, clamp_priority, validate_priority,
 };
-pub use retry_hint::RetryHint;
 pub use reactor::{
     FireMode, FireModeInfo, FireReactorRequest, FireReactorResponse, InjectAccumulatorRequest,
     InjectAccumulatorResponse, ReactorCommand, ReactorResponse,
@@ -102,6 +101,7 @@ pub use resources::{
     MAX_POOL_NAME_LEN, Quantity, TaskPlacement, parse_cpu_millis, parse_memory_bytes,
     validate_pool_name,
 };
+pub use retry_hint::RetryHint;
 pub use secrets::{
     CreateSecretRequest, RotateSecretRequest, SecretDeletedResponse, SecretMetadataResponse,
 };

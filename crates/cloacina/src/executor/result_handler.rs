@@ -92,8 +92,8 @@ use crate::executor::context_size::{ContextKind, ContextSizeLimits, check_contex
 use crate::executor::types::ClaimedTask;
 #[cfg(all(test, feature = "sqlite"))]
 use crate::retry::RetryCondition;
-use crate::retry::RetryPolicy;
 use crate::retry::RetryHint;
+use crate::retry::RetryPolicy;
 use cloacina_workflow::TASK_ATTEMPT_KEY;
 
 /// Bounded `reason` value of `cloacina_tasks_total` for a failed or retried
@@ -623,7 +623,11 @@ impl TaskResultHandler {
     /// The wait before the retry of `attempt`, which failed with `error`: the
     /// delay of the retry policy's backoff strategy, or the wait of the task's
     /// `RetryHint::After` when that is longer (CLOACINA-T-1354).
-    pub fn retry_delay(retry_policy: &RetryPolicy, attempt: i32, error: &ExecutorError) -> Duration {
+    pub fn retry_delay(
+        retry_policy: &RetryPolicy,
+        attempt: i32,
+        error: &ExecutorError,
+    ) -> Duration {
         let policy_delay = retry_policy.calculate_delay(attempt);
         match task_retry_hint(error) {
             Some(hint) => hint.delay(policy_delay),
@@ -700,7 +704,11 @@ mod retry_hint_tests {
 
     #[test]
     fn never_refuses_a_retry_the_policy_allows() {
-        assert!(TaskResultHandler::retry_allowed(&policy(), 1, &failed(None)));
+        assert!(TaskResultHandler::retry_allowed(
+            &policy(),
+            1,
+            &failed(None)
+        ));
         assert!(!TaskResultHandler::retry_allowed(
             &policy(),
             1,
@@ -719,8 +727,14 @@ mod retry_hint_tests {
     #[test]
     fn after_waits_the_longer_of_the_policy_delay_and_its_wait() {
         let delay = |hint| TaskResultHandler::retry_delay(&policy(), 1, &failed(hint));
-        assert_eq!(delay(Some(RetryHint::After { secs: 30 })), Duration::from_secs(30));
-        assert_eq!(delay(Some(RetryHint::After { secs: 1 })), Duration::from_secs(2));
+        assert_eq!(
+            delay(Some(RetryHint::After { secs: 30 })),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            delay(Some(RetryHint::After { secs: 1 })),
+            Duration::from_secs(2)
+        );
         assert_eq!(delay(None), Duration::from_secs(2));
     }
 
@@ -741,7 +755,11 @@ mod retry_hint_tests {
             limit_bytes: 1,
             largest_keys: String::new(),
         };
-        assert!(!TaskResultHandler::retry_allowed(&policy, 1, &context_too_large));
+        assert!(!TaskResultHandler::retry_allowed(
+            &policy,
+            1,
+            &context_too_large
+        ));
     }
 }
 

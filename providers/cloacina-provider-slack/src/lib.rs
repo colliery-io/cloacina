@@ -24,7 +24,9 @@
 //! The member is built for `wasm32-wasip3` on the shared HTTP base: each call
 //! goes through the member's `http` grant. The bot token is the credential
 //! `SLACK_<CONNECTION>_TOKEN`, read through the member's `env` grant. Nothing
-//! is retried: the retry policy of the task decides.
+//! is retried in the member: the retry policy of the task decides. A 429 is
+//! not retried, unless `retry_on_429` is `true`: then the task is retried
+//! after the `Retry-After` wait (CLOACINA-T-1354).
 //!
 //! On the host (the `emit_manifest` build) only the structs and the manifest
 //! are used; the member body is for the wasm build.
@@ -62,6 +64,11 @@ pub struct PostMessage {
     /// The time limit in milliseconds. 0: the host's default.
     #[config]
     timeout_ms: u64,
+    /// `true`: a 429 answer fails the task with a retry after the
+    /// `Retry-After` wait (the retry policy still decides). `false`: a 429
+    /// fails the task with no retry.
+    #[config]
+    retry_on_429: bool,
     /// Replaces `text` for one run.
     #[param(optional)]
     message_text: Option<String>,
@@ -93,7 +100,9 @@ impl PostMessage {
         }
 
         let response = http::send(request).await?;
-        response.error_for_status()?;
+        response
+            .error_for_status()
+            .map_err(|e| e.into_constructor_error(self.retry_on_429))?;
         let posted = spec::read_answer(&response.label, response.body.as_bytes().unwrap_or(&[]))?;
         self.set("channel", posted.channel);
         self.set("ts", posted.ts);

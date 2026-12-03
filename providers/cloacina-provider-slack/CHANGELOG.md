@@ -7,6 +7,10 @@ cloacina core (ADR A-0010); config-schema changes are breaking changes.
 
 ### Added
 
+- `retry_on_429` (CLOACINA-T-1354): a 429 answer fails the task with no
+  retry when `false`; with `true` the engine retries the task after the
+  `Retry-After` wait (the retry policy of the task still decides). On
+  `post_message`.
 - `post_message`: posts text, and optional Block Kit blocks, to a channel
   through the Slack Web API method `chat.postMessage`, and puts `channel` and
   `ts` in the context. An answer with `"ok": false` fails the task with
