@@ -1169,18 +1169,6 @@ pub fn build_authz_table() -> AuthzTable {
     ] {
         t.add(get.clone(), path, Row::caller(P::AgentAct));
     }
-    // CLOACINA-T-1319: the checkpoints of the reactors an agent runs.
-    t.add(
-        post.clone(),
-        "/v1/agent/reactor/checkpoint",
-        Row::caller(P::AgentAct)
-            .no_audit("up to two a second for each reactor; the reactor's row holds the last"),
-    );
-    t.add(
-        get.clone(),
-        "/v1/agent/reactor/checkpoint",
-        Row::caller(P::AgentAct),
-    );
 
     t
 }
@@ -2213,11 +2201,9 @@ mod tests {
                 "GET /v1/agent/artifact/{digest}",
                 "GET /v1/agent/providers/{digest}",
                 "GET /v1/agent/python-vendor/{digest}",
-                "GET /v1/agent/reactor/checkpoint",
                 "GET /v1/agent/source/{digest}",
                 "POST /v1/agent/heartbeat",
                 "POST /v1/agent/keys",
-                "POST /v1/agent/reactor/checkpoint",
                 "POST /v1/agent/register",
                 "POST /v1/agent/result",
                 "POST /v1/agent/undecodable",
@@ -2322,9 +2308,8 @@ mod tests {
         // `GET /v1/packages/needs-new-build` of CLOACINA-T-1085;
         // `PATCH /v1/tenants/{tenant_id}/keys/{key_id}` of CLOACINA-T-1123;
         // the task output route of CLOACINA-T-1091; the run cancel of
-        // CLOACINA-T-1166; the two reactor checkpoint routes of
-        // CLOACINA-T-1319.
-        assert_eq!(table.len(), 103);
+        // CLOACINA-T-1166.
+        assert_eq!(table.len(), 101);
         for permission in Permission::ALL {
             let by_row = table
                 .rows()
@@ -2467,7 +2452,6 @@ mod tests {
             unaudited,
             vec![
                 "POST /v1/agent/heartbeat",
-                "POST /v1/agent/reactor/checkpoint",
                 "POST /v1/agent/result",
                 "POST /v1/agent/undecodable",
                 "POST /v1/auth/refresh",

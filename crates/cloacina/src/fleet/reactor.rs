@@ -27,6 +27,11 @@
 //! A stop is a [`CancelPacket`](super::protocol::CancelPacket) whose
 //! `dispatch_id` is [`reactor_stop_id`].
 //!
+//! The agent sends each checkpoint of the reactor on its delivery socket
+//! (`ClientMessage::ReactorCheckpoint`), and the server answers on the same
+//! socket: stored, or refused when the agent is not the owner at that epoch
+//! (CLOACINA-T-1319).
+//!
 //! An agent that can run reactors registers [`REACTOR_JOB_CAPABILITY`]. The
 //! server assigns reactors only to such an agent, so an agent of a release
 //! before this one is never sent a start.
@@ -59,6 +64,13 @@ pub struct ReactorStartPacket {
     /// The memory limit of the worker. Absent: the agent's default share.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_bytes: Option<u64>,
+    /// Where the reactor starts from (CLOACINA-T-1319): the base64 of the
+    /// last checkpoint the server has stored, from this owner or the one
+    /// before. The server puts it in when it sends the start on the agent's
+    /// socket, so a start that is sent again has the checkpoint of that
+    /// moment. Absent: none is stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<String>,
 }
 
 /// What one package gives to a reactor. The agent has only the package's
@@ -83,49 +95,6 @@ pub struct ReactorPackagePart {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accumulator_overrides: Vec<AccumulatorConfig>,
 }
-
-/// `POST /v1/agent/reactor/checkpoint`: the owner's checkpoint of a reactor
-/// (CLOACINA-T-1319). The server stores it only when the agent is the owner
-/// at `epoch`; else it answers 409 [`REACTOR_EPOCH_STALE`], and the agent
-/// stops the reactor.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReactorCheckpointRequest {
-    pub protocol_version: u32,
-    pub agent_id: String,
-    pub reactor_name: String,
-    pub epoch: i64,
-    /// The owner's count of this checkpoint: it rises with each write of the
-    /// reactor's state.
-    pub version: u64,
-    /// The base64 of all the state of the reactor and its accumulators.
-    pub state: String,
-    /// The firings since the checkpoint before: the server writes each for
-    /// the tenant's subscribed workflows.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub firings: Vec<crate::computation_graph::state_store::FiringRecord>,
-}
-
-/// The answer to a stored checkpoint.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReactorCheckpointResponse {
-    pub protocol_version: u32,
-    /// The version that is stored now.
-    pub stored_version: u64,
-}
-
-/// The answer to `GET /v1/agent/reactor/checkpoint`: where the owner starts
-/// the reactor from.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReactorCheckpointRead {
-    pub protocol_version: u32,
-    /// The base64 of the last stored checkpoint. Absent: none is stored.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub state: Option<String>,
-}
-
-/// The error code of a checkpoint call by an agent that is not the owner of
-/// the reactor at the epoch it names.
-pub const REACTOR_EPOCH_STALE: &str = "reactor_epoch_stale";
 
 impl ReactorStartPacket {
     /// The id a stop of this start names.
@@ -163,6 +132,7 @@ mod tests {
                 accumulator_overrides: Vec::new(),
             }],
             memory_bytes: None,
+            checkpoint: None,
         };
         let json = serde_json::to_string(&packet).unwrap();
         let back: ReactorStartPacket = serde_json::from_str(&json).unwrap();

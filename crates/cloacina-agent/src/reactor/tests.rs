@@ -86,6 +86,7 @@ fn start_packet(graph: &str, epoch: i64) -> ReactorStartPacket {
             accumulator_overrides: Vec::new(),
         }],
         memory_bytes: None,
+        checkpoint: None,
     }
 }
 
@@ -230,7 +231,6 @@ async fn a_reactor_holds_one_slot_an_older_start_is_ignored_and_a_stop_frees_the
             reqwest::Client::new(),
             "http://127.0.0.1:1".to_string(),
             "key".to_string(),
-            "agent-under-test".to_string(),
             start_packet("slot_graph", epoch),
             in_flight.clone(),
             ack_tx.clone(),
@@ -285,75 +285,28 @@ async fn a_reactor_holds_one_slot_an_older_start_is_ignored_and_a_stop_frees_the
     assert_eq!(acked(ack), 9_000_003);
 }
 
-/// A server that answers each request with `status` and `body`, and gives
-/// the requests it got. Enough HTTP for the checkpoint calls.
-async fn checkpoint_server(
-    status: &'static str,
-    body: &'static str,
-) -> (String, mpsc::UnboundedReceiver<String>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = format!("http://{}", listener.local_addr().unwrap());
-    let (seen_tx, seen_rx) = mpsc::unbounded_channel::<String>();
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut socket, _)) = listener.accept().await else {
-                return;
-            };
-            let seen = seen_tx.clone();
-            tokio::spawn(async move {
-                let mut request = Vec::new();
-                let mut buffer = [0u8; 4096];
-                loop {
-                    let Ok(n) = socket.read(&mut buffer).await else {
-                        return;
-                    };
-                    if n == 0 {
-                        break;
-                    }
-                    request.extend_from_slice(&buffer[..n]);
-                    let text = String::from_utf8_lossy(&request);
-                    let Some(head_end) = text.find("\r\n\r\n") else {
-                        continue;
-                    };
-                    let length = text
-                        .lines()
-                        .find_map(|l| {
-                            l.to_ascii_lowercase()
-                                .strip_prefix("content-length:")
-                                .and_then(|v| v.trim().parse::<usize>().ok())
-                        })
-                        .unwrap_or(0);
-                    if request.len() >= head_end + 4 + length {
-                        break;
-                    }
-                }
-                let _ = seen.send(String::from_utf8_lossy(&request).into_owned());
-                let answer = format!(
-                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = socket.write_all(answer.as_bytes()).await;
-            });
-        }
+/// A link that keeps what it was asked to send.
+fn recording_link() -> (
+    CheckpointLink,
+    mpsc::UnboundedReceiver<(u64, String, usize)>,
+) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let link: CheckpointLink = Arc::new(move |_packet, checkpoint| {
+        tx.send((
+            checkpoint.number,
+            checkpoint.state.clone(),
+            checkpoint.firings.len(),
+        ))
+        .is_ok()
     });
-    (address, seen_rx)
+    (link, rx)
 }
 
-fn checkpoints_at(server: String) -> CheckpointServer {
-    CheckpointServer {
-        http: reqwest::Client::new(),
-        server,
-        api_key: "key".to_string(),
-        agent_id: "agent-under-test".to_string(),
-    }
-}
-
-/// The first worker starts from the checkpoint the server has stored, and
-/// each checkpoint of the worker goes to the server with its epoch.
+/// The first worker starts from the checkpoint in the start, and each
+/// checkpoint of the worker goes to the server with its firing.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_reactor_starts_from_the_stored_checkpoint_and_sends_its_own() {
+async fn a_reactor_starts_from_the_checkpoint_in_its_start_and_sends_its_own() {
     let graph = "stored_graph";
     let reactor = format!("__Reactor_{graph}");
     // What an owner before this one stored: alpha is in the reactor's cache.
@@ -370,30 +323,26 @@ async fn a_reactor_starts_from_the_stored_checkpoint_and_sends_its_own() {
             .await
             .unwrap();
     }
-    let stored = BASE64.encode(before.snapshot().1.to_bytes().unwrap());
-    let body: &'static str = Box::leak(
-        format!(r#"{{"protocol_version":1,"state":"{stored}","stored_version":1}}"#)
-            .into_boxed_str(),
-    );
-    let (server, mut seen) = checkpoint_server("200 OK", body).await;
+    let mut packet = start_packet(graph, 4);
+    packet.checkpoint = Some(BASE64.encode(before.snapshot().1.to_bytes().unwrap()));
 
     let settings = worker::tests::test_settings(
         "reactor-stored",
         Watchdog::with_interval(AgentMemory::Unknown, Duration::from_millis(50)),
     );
-    let packet = start_packet(graph, 4);
     let state = Arc::new(RunnerState::default());
     let (control_tx, control_rx) = mpsc::unbounded_channel::<String>();
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let (link, mut sent) = recording_link();
+    let (answers_tx, answers_rx) = mpsc::unbounded_channel::<CheckpointAnswer>();
     let runner = {
         let state = state.clone();
-        let checkpoints = checkpoints_at(server);
         tokio::spawn(async move {
             let source = PackageSource::Given(vec![given_package(graph)]);
             run_reactor(
                 &packet,
                 &source,
-                Some(checkpoints),
+                Some((link, answers_rx)),
                 &settings,
                 &state,
                 control_rx,
@@ -402,49 +351,32 @@ async fn a_reactor_starts_from_the_stored_checkpoint_and_sends_its_own() {
             .await;
         })
     };
-    let read = tokio::time::timeout(Duration::from_secs(20), seen.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(
-        read.starts_with("GET /v1/agent/reactor/checkpoint?"),
-        "{read}"
-    );
-    assert!(
-        read.contains("epoch=4") && read.contains("agent_id=agent-under-test"),
-        "{read}"
-    );
     wait_for("the worker to say it runs", || {
         state.starts.load(Ordering::SeqCst) == 1
     })
     .await;
 
-    // An event on beta: the checkpoint that goes to the server has alpha
-    // from the stored one, and beta.
+    // An event on beta: the checkpoint that goes out has alpha from the
+    // start's checkpoint, and beta, and the firing.
     control_tx.send(event("beta", r#"{"v":2}"#)).unwrap();
-    wait_for("a checkpoint stored on the server", || {
-        state.stored.load(Ordering::SeqCst) >= 1
-            && checkpoint_of(&state).is_some_and(|s| cached_sources(&s, &reactor).contains("beta"))
-    })
-    .await;
-    let cache = cached_sources(&checkpoint_of(&state).unwrap(), &reactor);
-    assert!(cache.contains("alpha") && cache.contains("beta"), "{cache}");
-    let mut posted = None;
-    while let Ok(request) = seen.try_recv() {
-        if request.starts_with("POST /v1/agent/reactor/checkpoint") {
-            posted = Some(request);
+    let mut with_beta = None;
+    while with_beta.is_none() {
+        let (number, text, firings) = tokio::time::timeout(Duration::from_secs(20), sent.recv())
+            .await
+            .expect("a checkpoint is sent")
+            .unwrap();
+        answers_tx.send(CheckpointAnswer::Stored(number)).unwrap();
+        let snapshot = StateSnapshot::from_bytes(&BASE64.decode(text).unwrap()).unwrap();
+        let cache = cached_sources(&snapshot, &reactor);
+        if cache.contains("beta") {
+            assert!(cache.contains("alpha"), "{cache}");
+            with_beta = Some(firings);
         }
     }
-    let posted = posted.expect("a checkpoint was posted");
-    let json: serde_json::Value =
-        serde_json::from_str(posted.split("\r\n\r\n").nth(1).unwrap()).unwrap();
-    assert_eq!(json["epoch"], 4);
-    assert_eq!(json["reactor_name"], reactor);
-    assert_eq!(json["agent_id"], "agent-under-test");
-    assert!(
-        !json["firings"].as_array().unwrap().is_empty(),
-        "the firing goes with it"
-    );
+    wait_for("the stored count", || {
+        state.stored.load(Ordering::SeqCst) >= 1
+    })
+    .await;
 
     stop_tx.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(20), runner)
@@ -453,64 +385,81 @@ async fn a_reactor_starts_from_the_stored_checkpoint_and_sends_its_own() {
         .unwrap();
 }
 
-/// An agent that the server says is not the owner does not start the
-/// reactor.
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_agent_that_is_not_the_owner_does_not_start_the_reactor() {
-    let (server, _seen) = checkpoint_server(
-        "409 Conflict",
-        r#"{"error":"not the owner","code":"reactor_epoch_stale"}"#,
-    )
-    .await;
-    let settings = worker::tests::test_settings(
-        "reactor-not-owner",
-        Watchdog::with_interval(AgentMemory::Unknown, Duration::from_millis(50)),
-    );
-    let packet = start_packet("fenced_graph", 2);
-    let state = Arc::new(RunnerState::default());
-    let (_control_tx, control_rx) = mpsc::unbounded_channel::<String>();
-    let (_stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
-    let source = PackageSource::Given(vec![given_package("fenced_graph")]);
-    tokio::time::timeout(
-        Duration::from_secs(20),
-        run_reactor(
-            &packet,
-            &source,
-            Some(checkpoints_at(server)),
-            &settings,
-            &state,
-            control_rx,
-            stop_rx,
-        ),
-    )
-    .await
-    .expect("the runner ends without a stop");
-    assert_eq!(state.starts.load(Ordering::SeqCst), 0);
+fn outgoing(number: u64, firings: usize) -> OutgoingCheckpoint {
+    OutgoingCheckpoint {
+        number,
+        state: format!("state-{number}"),
+        firings: (0..firings)
+            .map(|_| FiringRecord {
+                reactor: "rx".to_string(),
+                tenant: "public".to_string(),
+                payload: None,
+                fired_at_unix_ms: number as i64,
+            })
+            .collect(),
+    }
 }
 
-/// A checkpoint the server refuses as stale stops the reactor: the sender
-/// cancels the reactor's stop id.
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+/// The sender holds the newest state and every firing until the server says
+/// "stored"; a firing stored with an earlier checkpoint is not sent twice.
+#[tokio::test]
+async fn the_sender_sends_the_newest_state_and_keeps_firings_until_they_are_stored() {
+    let (link, mut sent) = recording_link();
+    let (tx, rx) = mpsc::unbounded_channel::<OutgoingCheckpoint>();
+    let (answers_tx, answers_rx) = mpsc::unbounded_channel::<CheckpointAnswer>();
+    let state = Arc::new(RunnerState::default());
+    let sender = tokio::spawn(send_checkpoints(
+        link,
+        start_packet("sender_graph", 1),
+        state.clone(),
+        rx,
+        answers_rx,
+    ));
+
+    tx.send(outgoing(1, 1)).unwrap();
+    assert_eq!(sent.recv().await.unwrap(), (1, "state-1".to_string(), 1));
+    // A second one before the answer to the first: it goes out with both
+    // firings, since the first is not stored yet.
+    tx.send(outgoing(2, 1)).unwrap();
+    assert_eq!(sent.recv().await.unwrap(), (2, "state-2".to_string(), 2));
+    // No answer: the newest one is sent again after the wait.
+    assert_eq!(sent.recv().await.unwrap(), (2, "state-2".to_string(), 2));
+    // The late answer to the first is not the one that was last sent:
+    // nothing changes.
+    answers_tx.send(CheckpointAnswer::Stored(1)).unwrap();
+    answers_tx.send(CheckpointAnswer::Stored(2)).unwrap();
+    tokio::task::yield_now().await;
+    // The next one has only its own firing.
+    tx.send(outgoing(3, 1)).unwrap();
+    assert_eq!(sent.recv().await.unwrap(), (3, "state-3".to_string(), 1));
+    assert_eq!(state.stored.load(Ordering::SeqCst), 1);
+    assert_eq!(state.stored_number.load(Ordering::SeqCst), 2);
+
+    drop(tx);
+    sender.await.unwrap();
+}
+
+/// A checkpoint the server refuses stops the reactor: the sender cancels the
+/// reactor's stop id.
+#[tokio::test]
 async fn a_refused_checkpoint_stops_the_reactor() {
-    let (server, _seen) = checkpoint_server(
-        "409 Conflict",
-        r#"{"error":"not the owner","code":"reactor_epoch_stale"}"#,
-    )
-    .await;
     let packet = start_packet("late_graph", 7);
     let stop_id = packet.stop_id();
     let mut stopped = worker::dispatch_registry().begin(&stop_id).unwrap();
+    let (link, mut sent) = recording_link();
     let (tx, rx) = mpsc::unbounded_channel::<OutgoingCheckpoint>();
+    let (answers_tx, answers_rx) = mpsc::unbounded_channel::<CheckpointAnswer>();
     let state = Arc::new(RunnerState::default());
-    let sender = tokio::spawn(checkpoints_at(server).send_all(packet, state.clone(), rx));
-    tx.send(OutgoingCheckpoint {
-        version: 1,
-        state: String::new(),
-        firings: Vec::new(),
-    })
-    .unwrap();
+    let sender = tokio::spawn(send_checkpoints(
+        link,
+        packet,
+        state.clone(),
+        rx,
+        answers_rx,
+    ));
+    tx.send(outgoing(1, 0)).unwrap();
+    sent.recv().await.unwrap();
+    answers_tx.send(CheckpointAnswer::Refused).unwrap();
     tokio::time::timeout(Duration::from_secs(10), &mut stopped)
         .await
         .expect("the reactor is told to stop")

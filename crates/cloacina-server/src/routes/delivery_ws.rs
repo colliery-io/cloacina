@@ -93,8 +93,19 @@ pub async fn delivery_ws(
     let dal = DAL::new(state.database.clone());
     let sink = state.delivery_sink.clone();
     let wake = state.delivery_wake.clone();
+    // CLOACINA-T-1319: an agent's connection also takes the checkpoints of
+    // the reactors it runs; their firings go to its tenant's own schema.
+    let firings = match &tenant {
+        Some(tenant) if recipient.starts_with(cloacina::fleet::AGENT_RECIPIENT_PREFIX) => state
+            .tenant_databases
+            .resolve(tenant, &state.database)
+            .await
+            .map(DAL::new)
+            .ok(),
+        _ => None,
+    };
     Ok(ws.on_upgrade(move |socket| {
-        handle_delivery_socket(socket, recipient, tenant, dal, sink, wake)
+        handle_delivery_socket(socket, recipient, tenant, dal, firings, sink, wake)
     }))
 }
 
@@ -160,6 +171,7 @@ async fn handle_delivery_socket(
     recipient: String,
     tenant: Option<String>,
     dal: DAL,
+    firings: Option<DAL>,
     sink: std::sync::Arc<crate::delivery_sink::WsDeliverySink>,
     wake: WakeHandle,
 ) {
@@ -209,6 +221,12 @@ async fn handle_delivery_socket(
         tokio::select! {
             push = rx.recv() => match push {
                 Some(frame) => {
+                    // CLOACINA-T-1319: a start of a reactor goes out with
+                    // the checkpoint stored at this moment; a start of an
+                    // owner that lost the reactor does not go out.
+                    let Some(frame) = fresh_reactor_start(frame, &dal, &scope).await else {
+                        continue;
+                    };
                     if !send_server_frame(&mut socket, &frame).await {
                         break;
                     }
@@ -223,6 +241,16 @@ async fn handle_delivery_socket(
             },
             incoming = socket.recv() => match incoming {
                 Some(Ok(Message::Text(text))) => {
+                    // CLOACINA-T-1319: a reactor checkpoint is answered on
+                    // this socket.
+                    if let Some(answer) =
+                        reactor_checkpoint_frame(&text, &dal, firings.as_ref(), &scope).await
+                    {
+                        if !send_server_frame(&mut socket, &answer).await {
+                            break;
+                        }
+                        continue;
+                    }
                     if let FrameOutcome::Close { code, reason } =
                         handle_client_frame(&text, &dal, &scope).await
                     {
@@ -323,6 +351,203 @@ pub(crate) async fn apply_client_ack(
     }
 }
 
+/// The agent of a connection, and its tenant as the reactor assignments
+/// name it (`""`: none). `None`: the recipient is not an agent.
+fn agent_of(scope: &DeliveryScope) -> Option<(&str, &str)> {
+    let agent_id = scope
+        .recipient
+        .strip_prefix(cloacina::fleet::AGENT_RECIPIENT_PREFIX)?;
+    Some((agent_id, scope.tenant_id.as_deref().unwrap_or("")))
+}
+
+/// A `push` of a reactor start, with the checkpoint the server has stored
+/// for the reactor now (CLOACINA-T-1319). Every other frame is given back as
+/// it is. `None`: the start is of an agent that is not the owner of the
+/// reactor at the start's epoch any more; its row is closed and nothing is
+/// sent.
+async fn fresh_reactor_start(
+    frame: ServerMessage,
+    dal: &DAL,
+    scope: &DeliveryScope,
+) -> Option<ServerMessage> {
+    use base64::Engine as _;
+    let ServerMessage::Push {
+        id,
+        kind,
+        recipient,
+        tenant_id,
+        ..
+    } = &frame
+    else {
+        return Some(frame);
+    };
+    if kind != cloacina::fleet::REACTOR_PACKET_KIND {
+        return Some(frame);
+    }
+    let Some((agent_id, tenant)) = agent_of(scope) else {
+        return Some(frame);
+    };
+    let Ok(mut packet) = frame
+        .decode_push_payload()
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| {
+            serde_json::from_slice::<cloacina::fleet::ReactorStartPacket>(&bytes)
+                .map_err(|e| e.to_string())
+        })
+    else {
+        // The agent reports a packet it cannot decode.
+        return Some(frame);
+    };
+    match dal
+        .reactor_assignments()
+        .load_checkpoint(tenant, &packet.reactor_name, agent_id, packet.epoch)
+        .await
+    {
+        Ok(Some(checkpoint)) => {
+            packet.checkpoint =
+                checkpoint.map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes));
+            match serde_json::to_vec(&packet) {
+                Ok(payload) => Some(ServerMessage::push(
+                    *id,
+                    kind.clone(),
+                    recipient.clone(),
+                    tenant_id.clone(),
+                    &payload,
+                )),
+                Err(_) => Some(frame),
+            }
+        }
+        Ok(None) => {
+            info!(
+                id,
+                reactor = %packet.reactor_name,
+                epoch = packet.epoch,
+                agent_id,
+                "delivery WS: a start of a reactor the agent no longer owns is closed, not sent"
+            );
+            let _ = dal.delivery_outbox().mark_acked(*id).await;
+            None
+        }
+        Err(e) => {
+            // Not sent now; the row stays open and is pushed again.
+            warn!(id, error = %e, "delivery WS: the reactor's checkpoint could not be read");
+            None
+        }
+    }
+}
+
+/// Take a reactor checkpoint an agent sent on its connection
+/// (CLOACINA-T-1319) and give the answer to send back. `None`: the frame is
+/// not a reactor checkpoint.
+///
+/// The checkpoint is stored only when the agent of the connection is the
+/// owner of the reactor at the frame's epoch: the compare and the write are
+/// one statement on the reactor's row. The firings of a stored checkpoint
+/// are then written for the tenant's subscribed workflows, in the tenant's
+/// schema. An error is answered with nothing stored: no answer is sent, and
+/// the agent sends the checkpoint again.
+async fn reactor_checkpoint_frame(
+    text: &str,
+    dal: &DAL,
+    firings_dal: Option<&DAL>,
+    scope: &DeliveryScope,
+) -> Option<ServerMessage> {
+    use base64::Engine as _;
+    // A cheap test first: the acks are many, the checkpoints few.
+    if !text.contains("\"reactor_checkpoint\"") {
+        return None;
+    }
+    let Ok(ClientMessage::ReactorCheckpoint {
+        reactor_name,
+        epoch,
+        version,
+        state,
+        firings,
+        ..
+    }) = serde_json::from_str::<ClientMessage>(text)
+    else {
+        return None;
+    };
+    let refused = ServerMessage::ReactorCheckpointRefused {
+        protocol_version: DELIVERY_PROTOCOL_VERSION,
+        reactor_name: reactor_name.clone(),
+        epoch,
+    };
+    let Some((agent_id, tenant)) = agent_of(scope) else {
+        warn!(recipient = %scope.recipient, "delivery WS: a reactor checkpoint from a recipient that is not an agent");
+        return Some(refused);
+    };
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&state) else {
+        warn!(agent_id, reactor = %reactor_name, "delivery WS: a reactor checkpoint whose state is not base64");
+        return Some(refused);
+    };
+    match dal
+        .reactor_assignments()
+        .store_checkpoint(
+            tenant,
+            &reactor_name,
+            agent_id,
+            epoch,
+            version as i64,
+            bytes,
+        )
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            info!(
+                agent_id,
+                reactor = %reactor_name,
+                epoch,
+                "delivery WS: a checkpoint of an agent that is not the owner at that epoch is refused"
+            );
+            return Some(refused);
+        }
+        Err(e) => {
+            warn!(agent_id, reactor = %reactor_name, error = %e, "delivery WS: the checkpoint was not stored");
+            return Some(ServerMessage::ReactorCheckpointStored {
+                protocol_version: DELIVERY_PROTOCOL_VERSION,
+                reactor_name,
+                epoch,
+                // Not this version: the agent sends it again.
+                version: 0,
+            });
+        }
+    }
+    if !firings.is_empty() {
+        match firings_dal {
+            Some(tenant_dal) => {
+                for firing in &firings {
+                    let fired_at = chrono::DateTime::from_timestamp_millis(firing.fired_at_unix_ms)
+                        .map(cloacina::database::universal_types::UniversalTimestamp)
+                        .unwrap_or_else(
+                            cloacina::database::universal_types::UniversalTimestamp::now,
+                        );
+                    if let Err(e) = tenant_dal
+                        .reactor_subscriptions()
+                        .insert_firing(&firing.reactor, tenant, firing.payload.clone(), fired_at)
+                        .await
+                    {
+                        warn!(agent_id, reactor = %firing.reactor, error = %e, "delivery WS: a firing was not written");
+                    }
+                }
+            }
+            None => warn!(
+                agent_id,
+                reactor = %reactor_name,
+                "delivery WS: the tenant's database is not open on this connection; {} firing(s) not written",
+                firings.len()
+            ),
+        }
+    }
+    Some(ServerMessage::ReactorCheckpointStored {
+        protocol_version: DELIVERY_PROTOCOL_VERSION,
+        reactor_name,
+        epoch,
+        version,
+    })
+}
+
 /// Parse and act on one client frame.
 async fn handle_client_frame(text: &str, dal: &DAL, scope: &DeliveryScope) -> FrameOutcome {
     // T-0629 diagnostic: log every inbound client frame at info so the e2e
@@ -380,6 +605,8 @@ async fn handle_client_frame(text: &str, dal: &DAL, scope: &DeliveryScope) -> Fr
             }
             debug!("delivery WS hello (cursor ignored in v1)");
         }
+        // Taken by `reactor_checkpoint_frame` before this function.
+        ClientMessage::ReactorCheckpoint { .. } => {}
     }
     FrameOutcome::Ok
 }
@@ -529,6 +756,189 @@ mod tests {
                 .unwrap(),
             AckOutcome::Applied
         );
+    }
+
+    // ── CLOACINA-T-1319: reactor checkpoints on an agent's connection ──────
+
+    fn checkpoint_frame(reactor: &str, epoch: i64, version: u64, state: &[u8]) -> String {
+        use base64::Engine as _;
+        serde_json::to_string(&ClientMessage::ReactorCheckpoint {
+            protocol_version: DELIVERY_PROTOCOL_VERSION,
+            reactor_name: reactor.to_string(),
+            epoch,
+            version,
+            state: base64::engine::general_purpose::STANDARD.encode(state),
+            firings: vec![cloacina::delivery::ReactorFiring {
+                reactor: reactor.to_string(),
+                payload: Some(vec![7]),
+                fired_at_unix_ms: 1_800_000_000_000,
+            }],
+        })
+        .unwrap()
+    }
+
+    /// A reactor `rx` of `tenant-a` owned by `agent:a1` at epoch 1.
+    async fn owned_reactor(dal: &DAL) {
+        let rows = dal.reactor_assignments();
+        assert!(rows.insert_if_absent("tenant-a", "rx", "{}").await.unwrap());
+        assert!(
+            rows.place("tenant-a", "rx", 0, "{}", Some("a1"))
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_owners_checkpoint_is_stored_with_its_firing_and_answered() {
+        let dal = outbox_db().await;
+        owned_reactor(&dal).await;
+        let mine = scope("agent:a1", Some("tenant-a"));
+        let frame = checkpoint_frame("rx", 1, 5, b"state-5");
+
+        let answer = reactor_checkpoint_frame(&frame, &dal, Some(&dal), &mine).await;
+        assert_eq!(
+            answer,
+            Some(ServerMessage::ReactorCheckpointStored {
+                protocol_version: DELIVERY_PROTOCOL_VERSION,
+                reactor_name: "rx".to_string(),
+                epoch: 1,
+                version: 5,
+            })
+        );
+        assert_eq!(
+            dal.reactor_assignments()
+                .load_checkpoint("tenant-a", "rx", "a1", 1)
+                .await
+                .unwrap(),
+            Some(Some(b"state-5".to_vec()))
+        );
+        // An ack is not a reactor checkpoint.
+        let ack = r#"{"type":"ack","protocol_version":1,"id":1}"#;
+        assert_eq!(
+            reactor_checkpoint_frame(ack, &dal, Some(&dal), &mine).await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_checkpoint_of_an_agent_that_is_not_the_owner_is_refused_and_not_stored() {
+        let dal = outbox_db().await;
+        owned_reactor(&dal).await;
+        let refused = Some(ServerMessage::ReactorCheckpointRefused {
+            protocol_version: DELIVERY_PROTOCOL_VERSION,
+            reactor_name: "rx".to_string(),
+            epoch: 1,
+        });
+        // Another agent of the tenant; the same agent id in another tenant;
+        // a recipient that is not an agent.
+        for other in [
+            scope("agent:a2", Some("tenant-a")),
+            scope("agent:a1", Some("tenant-b")),
+            scope("exec_events:1", Some("tenant-a")),
+        ] {
+            let frame = checkpoint_frame("rx", 1, 9, b"theirs");
+            assert_eq!(
+                reactor_checkpoint_frame(&frame, &dal, Some(&dal), &other).await,
+                refused,
+                "{other:?}"
+            );
+        }
+        // The reactor moves to a2: a1's late checkpoint of epoch 1 is refused.
+        assert!(
+            dal.reactor_assignments()
+                .place("tenant-a", "rx", 1, "{}", Some("a2"))
+                .await
+                .unwrap()
+        );
+        let late = checkpoint_frame("rx", 1, 10, b"late");
+        let mine = scope("agent:a1", Some("tenant-a"));
+        assert_eq!(
+            reactor_checkpoint_frame(&late, &dal, Some(&dal), &mine).await,
+            refused
+        );
+        assert_eq!(
+            dal.reactor_assignments()
+                .load_checkpoint("tenant-a", "rx", "a2", 2)
+                .await
+                .unwrap(),
+            Some(None),
+            "nothing of the refused checkpoints is stored"
+        );
+    }
+
+    fn start_push(id: i64, epoch: i64) -> ServerMessage {
+        let packet = cloacina::fleet::ReactorStartPacket {
+            protocol_version: 1,
+            tenant_id: Some("tenant-a".to_string()),
+            reactor_name: "rx".to_string(),
+            epoch,
+            packages: Vec::new(),
+            memory_bytes: None,
+            checkpoint: None,
+        };
+        ServerMessage::push(
+            id,
+            cloacina::fleet::REACTOR_PACKET_KIND,
+            "agent:a1",
+            Some("tenant-a".to_string()),
+            &serde_json::to_vec(&packet).unwrap(),
+        )
+    }
+
+    fn checkpoint_in(frame: &ServerMessage) -> Option<String> {
+        let bytes = frame.decode_push_payload().unwrap();
+        serde_json::from_slice::<cloacina::fleet::ReactorStartPacket>(&bytes)
+            .unwrap()
+            .checkpoint
+    }
+
+    #[tokio::test]
+    async fn a_start_goes_out_with_the_checkpoint_stored_at_that_moment() {
+        use base64::Engine as _;
+        let dal = outbox_db().await;
+        owned_reactor(&dal).await;
+        let mine = scope("agent:a1", Some("tenant-a"));
+        let id = enqueue(&dal, "agent:a1", Some("tenant-a")).await;
+
+        // Nothing stored yet: the start has no checkpoint.
+        let first = fresh_reactor_start(start_push(id, 1), &dal, &mine)
+            .await
+            .unwrap();
+        assert_eq!(checkpoint_in(&first), None);
+
+        // The same start, sent again after a checkpoint was stored (the
+        // agent restarted): it has that checkpoint.
+        dal.reactor_assignments()
+            .store_checkpoint("tenant-a", "rx", "a1", 1, 3, b"state-3".to_vec())
+            .await
+            .unwrap();
+        let again = fresh_reactor_start(start_push(id, 1), &dal, &mine)
+            .await
+            .unwrap();
+        assert_eq!(
+            checkpoint_in(&again),
+            Some(base64::engine::general_purpose::STANDARD.encode(b"state-3"))
+        );
+
+        // A frame of another kind is not touched.
+        let work = ServerMessage::push(id, "agent_work", "agent:a1", None, b"{}");
+        assert_eq!(
+            fresh_reactor_start(work.clone(), &dal, &mine).await,
+            Some(work)
+        );
+
+        // The reactor moves: the old owner's start is closed, not sent.
+        assert!(
+            dal.reactor_assignments()
+                .place("tenant-a", "rx", 1, "{}", Some("a2"))
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            fresh_reactor_start(start_push(id, 1), &dal, &mine).await,
+            None
+        );
+        assert_eq!(state_of(&dal, id).await, "acked");
     }
 }
 

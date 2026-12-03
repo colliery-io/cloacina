@@ -37,7 +37,9 @@
 
 pub mod envelope;
 pub mod sweeper;
-pub use envelope::{ClientMessage, DELIVERY_PROTOCOL_VERSION, EnvelopeError, ServerMessage};
+pub use envelope::{
+    ClientMessage, DELIVERY_PROTOCOL_VERSION, EnvelopeError, ReactorFiring, ServerMessage,
+};
 pub use sweeper::{DeliverySweeper, SweeperConfig};
 
 use std::sync::Arc;

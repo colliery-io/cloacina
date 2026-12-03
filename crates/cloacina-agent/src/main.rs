@@ -1401,6 +1401,9 @@ where
     // mpsc so per-packet tasks send acks back to the single WS sender without
     // contending for a mutex on the stream sink.
     let (ack_tx, mut ack_rx) = mpsc::unbounded_channel::<Message>();
+    // CLOACINA-T-1319: the reactors this agent runs send their checkpoints
+    // on this socket while it is open.
+    let _socket = reactor::SocketGuard::open(ack_tx.clone());
 
     loop {
         tokio::select! {
@@ -1470,6 +1473,22 @@ async fn handle_text_frame(
     match envelope_type {
         "welcome" => {
             debug!("substrate welcome frame");
+        }
+        // CLOACINA-T-1319: the server's answer to a checkpoint of a reactor
+        // this agent runs.
+        "reactor_checkpoint_stored" | "reactor_checkpoint_refused" => {
+            let reactor_name = env.get("reactor_name").and_then(|v| v.as_str());
+            let epoch = env.get("epoch").and_then(|v| v.as_i64());
+            if let (Some(reactor_name), Some(epoch)) = (reactor_name, epoch) {
+                let answer = if envelope_type == "reactor_checkpoint_stored" {
+                    reactor::CheckpointAnswer::Stored(
+                        env.get("version").and_then(|v| v.as_u64()).unwrap_or(0),
+                    )
+                } else {
+                    reactor::CheckpointAnswer::Refused
+                };
+                reactor::checkpoint_answer(reactor_name, epoch, answer);
+            }
         }
         "push" => {
             let push_id = env
@@ -1664,7 +1683,6 @@ async fn handle_text_frame(
                     http.clone(),
                     server.to_string(),
                     api_key.to_string(),
-                    agent_id.to_string(),
                     packet,
                     in_flight.clone(),
                     ack_tx.clone(),

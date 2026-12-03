@@ -74,6 +74,23 @@ pub enum ServerMessage {
         tenant_id: Option<String>,
         payload_b64: String,
     },
+    /// The answer to a [`ClientMessage::ReactorCheckpoint`] that the server
+    /// stored (CLOACINA-T-1319).
+    ReactorCheckpointStored {
+        protocol_version: u32,
+        reactor_name: String,
+        epoch: i64,
+        /// The version that is stored now.
+        version: u64,
+    },
+    /// The answer to a [`ClientMessage::ReactorCheckpoint`] of an agent that
+    /// is not the owner of the reactor at that epoch: nothing was stored,
+    /// and the agent stops the reactor.
+    ReactorCheckpointRefused {
+        protocol_version: u32,
+        reactor_name: String,
+        epoch: i64,
+    },
 }
 
 impl ServerMessage {
@@ -121,6 +138,35 @@ pub enum ClientMessage {
     },
     /// Recipient confirms it has processed row `id`. Idempotent.
     Ack { protocol_version: u32, id: i64 },
+    /// An agent's checkpoint of a reactor it runs (CLOACINA-T-1319,
+    /// CLOACINA-A-0024): all the state of the reactor and its accumulators,
+    /// and the firings since the checkpoint before. The server stores it
+    /// only when the agent of the connection is the owner of the reactor at
+    /// `epoch`, and answers with [`ServerMessage::ReactorCheckpointStored`]
+    /// or [`ServerMessage::ReactorCheckpointRefused`]. An agent sends it only
+    /// after a server sent it a start of a reactor.
+    ReactorCheckpoint {
+        protocol_version: u32,
+        reactor_name: String,
+        epoch: i64,
+        /// The agent's count of this checkpoint: it rises with each one.
+        version: u64,
+        /// Base64 of the state.
+        state: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        firings: Vec<ReactorFiring>,
+    },
+}
+
+/// One firing of a reactor that runs on an agent, sent with a checkpoint.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReactorFiring {
+    pub reactor: String,
+    /// The inputs of the firing, for the workflows subscribed to the reactor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<Vec<u8>>,
+    /// When the reactor fired (Unix milliseconds).
+    pub fired_at_unix_ms: i64,
 }
 
 /// Errors decoding/encoding substrate envelope frames.

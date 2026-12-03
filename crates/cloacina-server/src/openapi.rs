@@ -266,8 +266,6 @@ impl Modify for BodyErrorAddon {
         crate::routes::agent::fetch_source,
         crate::routes::agent::fetch_python_vendor,
         crate::routes::agent::fetch_providers,
-        crate::routes::agent::store_reactor_checkpoint,
-        crate::routes::agent::read_reactor_checkpoint,
         crate::routes::ws::accumulator_ws,
         crate::routes::ws::reactor_ws,
         crate::routes::delivery_ws::delivery_ws,

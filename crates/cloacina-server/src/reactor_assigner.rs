@@ -536,6 +536,8 @@ impl ReactorAssigner {
             epoch,
             packages,
             memory_bytes: spec.memory_bytes,
+            // Put in when the start is sent on the agent's socket.
+            checkpoint: None,
         })
     }
 }

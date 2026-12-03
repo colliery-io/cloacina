@@ -33,8 +33,7 @@ pub use poll::{
 };
 pub use protocol::*;
 pub use reactor::{
-    REACTOR_EPOCH_STALE, REACTOR_JOB_CAPABILITY, REACTOR_PACKET_KIND, ReactorCheckpointRead,
-    ReactorCheckpointRequest, ReactorCheckpointResponse, ReactorPackagePart, ReactorStartPacket,
+    REACTOR_JOB_CAPABILITY, REACTOR_PACKET_KIND, ReactorPackagePart, ReactorStartPacket,
     reactor_stop_id,
 };
 
