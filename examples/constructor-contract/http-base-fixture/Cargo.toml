@@ -1,0 +1,45 @@
+# CLOACINA-T-1334: a WASM provider that uses the shared HTTP base
+# (`cloacina-constructor-contract`, feature `http`), built for `wasm32-wasip3`.
+# `crates/cloacina/tests/constructor_provider_http_base.rs` runs it against
+# the in-process test server of `cloacina-testing`.
+#
+# Standalone crate, outside the cloacina workspace (empty [workspace] table).
+[workspace]
+
+[package]
+name = "http-base-fixture"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[package.metadata.cloacina]
+wasm-target = "wasm32-wasip3"
+
+# Used by macro output, which cargo-machete cannot see.
+[package.metadata.cargo-machete]
+ignored = ["serde", "serde_json", "fidius-guest", "fidius-macro", "wit-bindgen"]
+
+[lib]
+# cdylib → the wasm component; rlib → so `emit_manifest` (host) can link it.
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "emit_manifest"
+path = "src/bin/emit_manifest.rs"
+
+[dependencies]
+cloacina-macros = { path = "../../../crates/cloacina-macros" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+cloacina-constructor-contract = { path = "../../../crates/cloacina-constructor-contract", features = ["http"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+fidius-guest = { version = "=0.6.0", features = ["wasi-p3"] }
+fidius-macro = { version = "=0.6.0", features = ["wasi-p3"] }
+wit-bindgen = "0.62"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

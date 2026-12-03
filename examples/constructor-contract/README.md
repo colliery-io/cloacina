@@ -39,5 +39,6 @@ and e2e suites. Not examples; do not model user code on them.
 | `native-task-provider-fixture` | native provider load path (T-0902) |
 | `old-sync-provider-fixture` | an old sync WASM provider, cloacina 0.12.0 (CLOACINA-T-1306) |
 | `async-provider-fixture` | a `wasm32-wasip3` provider with async members (CLOACINA-T-1305) |
+| `http-base-fixture` | a `wasm32-wasip3` provider on the shared HTTP base (CLOACINA-T-1334) |
 | `packaged-consumer-fixture` | packaged `constructor!` consumption tests |
 | `provider-consumer-fixture` | provider resolution tests |
