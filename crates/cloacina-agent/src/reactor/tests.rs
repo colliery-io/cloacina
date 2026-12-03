@@ -189,6 +189,7 @@ async fn a_reactor_runs_in_a_worker_checkpoints_restarts_from_it_and_stops() {
     // The worker ends in the middle of a firing. The agent starts it again
     // from the last checkpoint: alpha is still in the cache, and was not
     // sent again.
+    let written = state.written.load(Ordering::SeqCst);
     std::fs::write(&crash_file, "crash").unwrap();
     control_tx.send(event("beta", r#"{"v":2}"#)).unwrap();
     wait_for("the second worker to say it runs", || {
@@ -196,6 +197,12 @@ async fn a_reactor_runs_in_a_worker_checkpoints_restarts_from_it_and_stops() {
     })
     .await;
     assert!(!crash_file.exists(), "the first worker took the crash file");
+    // The firing that was cut off runs again: the restored reactor fires
+    // once with its restored values, and a checkpoint follows it.
+    wait_for("the checkpoint after the restored firing", || {
+        state.written.load(Ordering::SeqCst) > written
+    })
+    .await;
     control_tx.send(event("beta", r#"{"v":3}"#)).unwrap();
     wait_for("a checkpoint with alpha and beta", || {
         checkpoint_of(&state).is_some_and(|s| {

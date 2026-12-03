@@ -95,6 +95,15 @@ pub trait StateStore: Send + Sync + 'static {
         let _ = (graph, accumulator);
     }
 
+    /// Whether a `latest` reactor that starts from state in this store fires
+    /// once with the restored values (CLOACINA-T-1320). A graph runner's
+    /// store says yes: a reactor starts again there after a crash or a move
+    /// to another agent, and a firing that was running then runs again. A
+    /// database store says no: a daemon that starts fires nothing by itself.
+    fn fire_after_restore(&self) -> bool {
+        false
+    }
+
     /// Record one firing of `reactor` for the tenant's subscribed workflows.
     async fn insert_firing(
         &self,
@@ -391,6 +400,10 @@ fn accumulator_mut<'a>(
 
 #[async_trait]
 impl StateStore for MemoryStateStore {
+    fn fire_after_restore(&self) -> bool {
+        true
+    }
+
     fn event_consumed(&self, _graph: &str, accumulator: &str) {
         *self
             .state

@@ -182,6 +182,9 @@ pub(crate) async fn run_reactor_job(
         }
         None => MemoryStateStore::new(),
     };
+    // What the store held before the reactor ran: a write since then (the
+    // firing of a restored reactor, at its start) is in the first checkpoint.
+    let loaded_version = store.version();
     let registry = EndpointRegistry::new();
     let scheduler = ComputationGraphScheduler::new(registry.clone())
         .with_state_store(store.clone().into(), tenant.as_deref());
@@ -233,7 +236,7 @@ pub(crate) async fn run_reactor_job(
     // The checkpoints: after a write of the state or an injected event, all
     // the state at once, and no sooner than the interval after the one
     // before.
-    let mut sent_version = store.version();
+    let mut sent_version = loaded_version;
     let mut last_sent: Option<Instant> = None;
     // CLOACINA-T-1321: what the reactor API shows, when it changes, and at
     // least every `STATUS_REFRESH`.

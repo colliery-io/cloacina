@@ -177,6 +177,11 @@ pub enum StrategySignal {
     /// Force-fire regardless of criteria (only sent for a manual operator
     /// command — `force_fire`/`fire_with`). CLOACI-T-0776.
     ForceFire,
+    /// Fire once with the values the reactor restored (CLOACINA-T-1320): a
+    /// `latest` reactor of a graph runner, after a restart. A firing that
+    /// was running when the reactor before it ended runs again. Not a manual
+    /// fire.
+    RestoredFire,
 }
 
 /// Manual commands accepted by the reactor.
@@ -686,6 +691,7 @@ impl Reactor {
         // making Sequential's no-loss promise and WhenAll's accumulated
         // dirty state per-process-lifetime only.
         let cache = self.cache.clone();
+        let mut restored_values = false;
         let mut restored_dirty: Option<HashMap<SourceName, bool>> = None;
         let mut restored_seq: Option<VecDeque<(SourceName, Vec<u8>)>> = None;
         if let Some(ref store) = self.store
@@ -698,6 +704,7 @@ impl Reactor {
                         serde_json::from_slice::<HashMap<SourceName, Vec<u8>>>(&cache_data)
                     {
                         let mut c = cache.write().await;
+                        restored_values = !entries.is_empty();
                         for (source, bytes) in entries {
                             c.update(source, bytes);
                         }
@@ -887,6 +894,15 @@ impl Reactor {
         let seq_queue: SeqQueue = Arc::new(RwLock::new(restored_seq.unwrap_or_default()));
 
         let (strategy_tx, mut strategy_rx) = mpsc::channel::<StrategySignal>(64);
+        // CLOACINA-T-1320: a `latest` reactor whose store asks for it fires
+        // once with what it restored. The dirty flags are cleared before a
+        // firing, so a firing that was cut off left no mark to fire from.
+        if restored_values
+            && matches!(self.input_strategy, InputStrategy::Latest)
+            && self.store.as_ref().is_some_and(|s| s.fire_after_restore())
+        {
+            let _ = strategy_tx.try_send(StrategySignal::RestoredFire);
+        }
 
         // Per-source last-arrival timestamps for `cloacina_reactor_cache_age_seconds`.
         // Shared between receiver and executor so both tasks can refresh the
@@ -1035,7 +1051,7 @@ impl Reactor {
                                         }
                                     }
                                 }
-                                StrategySignal::ForceFire => true,
+                                StrategySignal::ForceFire | StrategySignal::RestoredFire => true,
                             };
 
                             if should_run && !paused.load(Ordering::SeqCst) {
