@@ -82,3 +82,4 @@ node src/main.mjs
 | `HARNESS_FAIL_WORKFLOW`   | `demo_fail_workflow`     | Workflow name for the failing run.                 |
 | `HARNESS_HEALTH_TIMEOUT_MS` | `60000`                | How long to wait for `/health` on startup.         |
 | `HARNESS_RUN_TIMEOUT_MS`  | `60000`                  | Seed mode: how long to wait for a run to finish.   |
+| `HARNESS_REGISTER_TIMEOUT_MS` | `120000`             | How long a run waits for its uploaded workflow to be built and loaded (404 `workflow_not_found` / `workflow_not_loaded`). A failed build of that package stops the wait at once. |

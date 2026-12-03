@@ -12,7 +12,8 @@
     "cloacina-seed": "./src/main.mjs"
   },
   "scripts": {
-    "start": "node src/main.mjs"
+    "start": "node src/main.mjs",
+    "test": "node --test test/ready.test.mjs"
   },
   "dependencies": {
     "@cloacina/client": "file:../../clients/typescript",
