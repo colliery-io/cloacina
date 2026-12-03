@@ -10,6 +10,8 @@
 # cloacina-provider-s3 run against the same emulator.
 #
 # CLOACINA-T-1340: then those of cloacina-provider-athena.
+#
+# CLOACINA-T-1341: then those of cloacina-provider-glue.
 name: AWS Emulator
 
 on:
@@ -21,6 +23,7 @@ on:
       - '.github/workflows/aws-emulator.yml'
       - 'providers/cloacina-provider-s3/**'
       - 'providers/cloacina-provider-athena/**'
+      - 'providers/cloacina-provider-glue/**'
   pull_request:
     paths:
       - 'providers/aws-emulator/**'
@@ -28,6 +31,7 @@ on:
       - '.github/workflows/aws-emulator.yml'
       - 'providers/cloacina-provider-s3/**'
       - 'providers/cloacina-provider-athena/**'
+      - 'providers/cloacina-provider-glue/**'
   workflow_dispatch:
 
 permissions:
@@ -65,6 +69,8 @@ jobs:
             providers/cloacina-provider-s3/certify -> target
             providers/cloacina-provider-athena -> target
             providers/cloacina-provider-athena/certify -> target
+            providers/cloacina-provider-glue -> target
+            providers/cloacina-provider-glue/certify -> target
 
       # The certify harness builds cloacina core, which links libpq.
       - name: Install PostgreSQL dev libraries
@@ -104,6 +110,18 @@ jobs:
         run: |
           eval "$(angreal aws-emulator env)"
           cargo run --manifest-path providers/cloacina-provider-athena/certify/Cargo.toml
+
+      - name: Glue provider tests
+        env:
+          CLOACINA_AWS_EMULATOR_REQUIRED: "1"
+        run: |
+          eval "$(angreal aws-emulator env)"
+          cargo test --manifest-path providers/cloacina-provider-glue/Cargo.toml
+
+      - name: Glue provider certify harness
+        run: |
+          eval "$(angreal aws-emulator env)"
+          cargo run --manifest-path providers/cloacina-provider-glue/certify/Cargo.toml
 
       - name: Emulator log
         if: failure()

@@ -366,3 +366,208 @@ The query also needs these permissions:
 - `s3:PutObject` and `s3:GetBucketLocation` on the output location. `query_returns_rows` reads
 the result through Athena, so it also needs `s3:GetObject` on the output
 location.
+
+## `cloacina-provider-glue`
+
+Use it to keep tables in the Glue Data Catalog as steps of a workflow. It
+makes databases and tables over S3, changes the columns of a table, and
+adds and lists partitions. Its trigger starts a workflow when the schema of
+a table changes. Athena,
+Amazon EMR and Iceberg readers find the tables there. The provider covers
+the Data Catalog only. It has no member for Glue jobs, crawlers or Glue
+triggers.
+
+| Member | Kind | Config | Params (context in) | Context out |
+|---|---|---|---|---|
+| `create_database` | task | `region`, `endpoint`, `catalog_id`, `database`, `description`, `location_uri` | none | `database`, `created` |
+| `create_table` | task | `region`, `endpoint`, `catalog_id`, `database`, `table`, `columns`, `partition_keys`, `location`, `format`, `description` | `new_columns` | `created`, and the table keys |
+| `update_table_schema` | task | `region`, `endpoint`, `catalog_id`, `database`, `table`, `columns` | `new_columns` | `previous_version_id`, `changed`, and the table keys |
+| `get_table_schema` | task | `region`, `endpoint`, `catalog_id`, `database`, `table` | none | the table keys |
+| `add_partitions` | task | `region`, `endpoint`, `catalog_id`, `database`, `table`, `partitions` | `partition_values` | `added`, `existing`, `added_count` |
+| `list_partitions` | task | `region`, `endpoint`, `catalog_id`, `database`, `table`, `expression`, `max_partitions` | none | `partitions`, `partition_count` |
+| `schema_changed` | trigger | `region`, `endpoint`, `catalog_id`, `database`, `table` | none | `previous_version_id`, and the table keys |
+
+Give each config field. Give an empty string for a text field that you do
+not use.
+
+### Config and params
+
+| Name | Type | Meaning |
+|---|---|---|
+| `region` | string | The AWS region. Empty: the default chain gives the region. |
+| `endpoint` | string | The URL of the Glue endpoint. Empty: AWS, or `AWS_ENDPOINT_URL` when it is set. |
+| `catalog_id` | string | The catalog: the id of the AWS account that owns it. Empty: the catalog of the account of the credentials. |
+| `database` | string | The database. |
+| `table` | string | The table. Glue stores table names in lower case. |
+| `description` | string | A description of the database or the table. Can be empty. |
+| `location_uri` | string | The location of the database, for example `s3://acme-lake/sales/`. Can be empty. |
+| `columns` | string | A JSON list of columns: `[{"name": "id", "type": "bigint", "comment": "the order"}]`. The comment can be left out. The type is a Hive type, for example `string`, `bigint`, `double`, `decimal(10,2)`, `timestamp` or `array<struct<sku:string,qty:int>>`. Empty: the `new_columns` param. |
+| `partition_keys` | string | The partition keys, as a JSON list of columns, in order. Empty: the table has no partitions. |
+| `location` | string | The S3 URI of the data of the table, for example `s3://acme-lake/sales/orders/`. |
+| `format` | string | `parquet`, `csv`, `json` or `orc`. |
+| `partitions` | string | The partitions to add, as a JSON list with one list of values per partition: `[["2026-12-03", "eu"]]`. Each list gives one value per partition key, in key order. Empty: the `partition_values` param. |
+| `expression` | string | A Glue partition filter, for example `day >= '2026-12-01' AND region = 'eu'`. Empty: all partitions. |
+| `max_partitions` | integer | The most partitions that `list_partitions` puts in the context: 1 to 100000. |
+| `new_columns` | list of columns, optional | `create_table` and `update_table_schema`: the columns of one run, when `columns` is empty. The same shape as `columns`. |
+| `partition_values` | list of lists of strings, optional | `add_partitions`: the partitions of one run, when `partitions` is empty. |
+
+A value that you set in the config wins over the param in the context.
+
+### The table keys
+
+`create_table`, `update_table_schema`, `get_table_schema` and the fire
+context of `schema_changed` put these keys in the context:
+
+| Key | Value |
+|---|---|
+| `database` | The database. |
+| `table` | The table. |
+| `version_id` | Glue's version id of the table, for example `"3"`. Each update of the table makes a new version. |
+| `columns` | The columns: a list of `{"name", "type", "comment"}`. A column with no comment has no `comment` key. |
+| `partition_keys` | The partition keys, in the same shape. |
+| `location` | The S3 URI of the data. |
+| `format` | `parquet`, `csv`, `json` or `orc`. Empty for a table in another format, for example one that another tool made. |
+
+`columns` is the shape of the `new_columns` param. To change the columns
+from a task:
+
+1. Read them with `get_table_schema`.
+2. In a task, change the list and put it in the context as `new_columns`.
+3. Run `update_table_schema` with an empty `columns`.
+
+### Databases and tables
+
+`create_database` and `create_table` succeed when the database or the table
+is there already with the same settings. Then `created` is `false`. A
+database with another `description` or `location_uri` fails the task. A
+table with other columns, partition keys, location or format fails the task.
+The members compare names and types without case. They do not compare
+comments.
+
+`create_table` makes an external table (`EXTERNAL_TABLE`). The format sets
+the input format, the output format and the SerDe that Athena reads, and
+the table parameter `classification`:
+
+| `format` | SerDe |
+|---|---|
+| `parquet` | `org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe` |
+| `csv` | `org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe`, fields split by a comma, no header row |
+| `json` | `org.openx.data.jsonserde.JsonSerDe`, one JSON object a line |
+| `orc` | `org.apache.hadoop.hive.ql.io.orc.OrcSerde` |
+
+The member does not write data to S3 and does not check that the location
+exists.
+
+### Changing the schema
+
+`update_table_schema` replaces the list of columns of a table. The partition
+keys, the location, the format and the table parameters stay. To add a
+column, give the old columns and the new one. Glue keeps the old version of
+the table.
+
+- The member reads the table, then updates it with the version that it read.
+  When another tool changes the table between the two calls, Glue refuses
+  the update, and the task fails. A retry reads the table again.
+- When the table has these columns already (names, types and comments), the
+  member makes no new version, and `changed` is `false`.
+- A column with the name of a partition key fails the task.
+- Partitions keep the columns that they had when the member added them.
+  Athena reads the columns of the table.
+
+### Partitions
+
+`add_partitions` adds partitions in calls of 100. Each partition gets the
+storage settings of the table and the location
+`<table location>/<key>=<value>/...`, for example
+`s3://acme-lake/sales/orders/day=2026-12-03/region=eu/`. Write the data of a
+partition there. A partition that is there already is not an error: it is
+in `existing`. A list of values with the wrong length fails the task before
+any call.
+
+`list_partitions` puts `partitions` in the context: a list of
+`{"values": [...], "location": "s3://..."}`, in Glue's order. When more
+partitions than `max_partitions` match, the task fails: the list is not cut.
+Narrow `expression`, or raise `max_partitions`.
+
+### When `schema_changed` fires
+
+The trigger reads the table on each poll. Its cursor holds the version id
+that it saw last and a hash of the schema of that version:
+`{"version_id": "4", "schema": "<16 hex digits>"}`. The schema is the names
+and types of the columns and of the partition keys, in order. Comments are
+not part of it.
+
+1. The first poll (no cursor) stores the version of the table and does not
+   fire. The schema that the table has when the trigger starts is not a
+   change.
+2. The same version: the poll skips.
+3. A new version with the same schema, for example a new description: the
+   poll stores the new version and skips.
+4. A new version with another schema: the poll stores the new version and
+   fires. The fire context has the table keys of the new version, and
+   `previous_version_id`.
+
+The trigger compares the version that it saw last with the current version.
+Two changes between two polls fire once. A table that is not there fails the
+poll, and the cursor stays.
+
+The runner keeps the cursor with the schedule of the trigger. After a
+restart, the trigger does not fire again for a version that has fired. To fire on the
+schema that the table has now, clear the cursor of the trigger.
+
+### Example
+
+```rust
+constructor!(
+    id = "orders_table",
+    from = "cloacina-provider-glue@0.1.0",
+    constructor = "create_table",
+    runtime = "native",
+    config = {
+        region = "eu-west-1", endpoint = "", catalog_id = "", database = "sales",
+        table = "orders",
+        columns = r#"[{"name": "id", "type": "bigint"}, {"name": "total", "type": "decimal(10,2)"}]"#,
+        partition_keys = r#"[{"name": "day", "type": "string"}]"#,
+        location = "s3://acme-lake/sales/orders/", format = "parquet", description = ""
+    },
+);
+
+#[trigger(
+    on = "rebuild_reports",
+    poll_interval = "10m",
+    from = "cloacina-provider-glue@0.1.0",
+    constructor = "schema_changed",
+    runtime = "native",
+    config = {
+        region = "eu-west-1", endpoint = "", catalog_id = "", database = "sales",
+        table = "orders"
+    },
+)]
+pub struct OrdersSchemaChanged;
+```
+
+The Rust and Python consumers in `providers/cloacina-provider-glue/certify`
+use each member.
+
+### IAM permissions
+
+| Member | Actions |
+|---|---|
+| `create_database` | `glue:CreateDatabase`, `glue:GetDatabase` |
+| `create_table` | `glue:CreateTable`, `glue:GetTable` |
+| `update_table_schema` | `glue:GetTable`, `glue:UpdateTable` |
+| `get_table_schema` | `glue:GetTable` |
+| `add_partitions` | `glue:GetTable`, `glue:BatchCreatePartition` |
+| `list_partitions` | `glue:GetPartitions` |
+| `schema_changed` | `glue:GetTable` |
+
+Give the actions on the catalog, the database and the table, for example
+`arn:aws:glue:eu-west-1:111122223333:table/sales/orders`.
+
+When Lake Formation manages the catalog, the role also needs these Lake
+Formation rights:
+
+- `CREATE_DATABASE` on the catalog.
+- `CREATE_TABLE` on the database.
+- `ALTER` and `DESCRIBE` on the table. Without them, Glue refuses
+the call with `AccessDeniedException`.
