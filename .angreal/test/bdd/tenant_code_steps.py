@@ -521,7 +521,7 @@ def then_every_task_on_agent(world):
         _on_an_agent(world, TEAM_D, context.get("task_mark"), f"the task of {workflow}")
 
 
-# --- Scenario 4: a graph firing with no agent ----------------------------------------------
+# --- Scenario 4: a reactor with no agent -----------------------------------------------------
 
 def _fires(world):
     code, body = world.api("GET", f"/v1/health/reactors/{GRAPH_REACTOR}/fires?limit=20",
@@ -530,8 +530,8 @@ def _fires(world):
     return body.get("items", []) if isinstance(body, dict) else []
 
 
-def _fire_and_wait(world, timeout_s=240):
-    """Fire the reactor and wait for the fire to be recorded. Returns it."""
+def _fire(world):
+    """Fire the reactor. Returns the fires recorded before it."""
     before = {fire.get("fired_at") for fire in _fires(world)}
     deadline = time.time() + 120
     while True:
@@ -541,10 +541,28 @@ def _fire_and_wait(world, timeout_s=240):
             break
         time.sleep(3)  # the reactor is not registered yet
     assert code == 200, f"firing {GRAPH_REACTOR} answered {code}: {str(body)[:200]}"
-    found = _wait(timeout_s, lambda: [fire for fire in _fires(world)
-                                      if fire.get("fired_at") not in before])
+    return before
+
+
+def _new_fires(world, before):
+    return [fire for fire in _fires(world) if fire.get("fired_at") not in before]
+
+
+def _fire_and_wait(world, timeout_s=240):
+    """Fire the reactor and wait for the fire to be recorded. Returns it."""
+    before = _fire(world)
+    found = _wait(timeout_s, lambda: _new_fires(world, before))
     assert found, f"the fire of {GRAPH_REACTOR} was not recorded in {timeout_s} s"
     return found[0]
+
+
+def _reactor_health(world):
+    code, body = world.api("GET", "/v1/health/reactors", key=world.keys[TEAM_D], expect=None)
+    assert code == 200, f"the reactors of {TEAM_D} answered {code}"
+    for reactor in (body or {}).get("items", []):
+        if reactor.get("name") == GRAPH_REACTOR:
+            return reactor.get("health")
+    return None
 
 
 def _graph_where(fire):
@@ -585,17 +603,35 @@ def when_no_agent(world):
 
 @steps.when("team D fires its reactor")
 def when_fire(world):
-    world.scratch["fire"] = _fire_and_wait(world)
+    world.scratch["fires_before"] = _fire(world)
 
 
-@steps.then("the firing failed with a reason that names the missing agent")
-def then_fire_failed(world):
-    fire = world.scratch["fire"]
-    error = str(fire.get("error") or "")
-    world.note(f"fire with no agent: ok={fire.get('ok')}, error: {error[:300]}")
-    assert not fire.get("ok"), "the firing with no agent of the tenant succeeded"
-    assert "agent" in error, f"the reason does not name the missing agent: {error[:300]}"
-    assert _graph_where(fire) is None, "the firing with no agent has the graph node's output"
+@steps.then("the reactor has no owner and the firing does not run")
+def then_fire_waits(world):
+    # The server takes the reactor from its dead agent at the sweep.
+    unassigned = _wait(240, lambda: _reactor_health(world) == {"state": "unassigned"}, every=5)
+    world.note(f"the reactor with no agent: {_reactor_health(world)}")
+    assert unassigned, f"the reactor still has an owner 240 s after its agent left: {_reactor_health(world)}"
+    time.sleep(20)
+    ran = _new_fires(world, world.scratch["fires_before"])
+    assert not ran, f"a firing ran with no agent of the tenant: {str(ran)[:300]}"
+
+
+@steps.when("team D has an agent again")
+def when_agent_again(world):
+    _set_agents(world, TEAM_D, 1)
+    back = _wait(300, lambda: _live_agents(world, TEAM_D))
+    assert back, "team D has no agent in the roster 300 s after the scale to 1"
+
+
+@steps.then("the firing that waited ran on an agent of team D")
+def then_waited_fire_ran(world):
+    found = _wait(300, lambda: _new_fires(world, world.scratch["fires_before"]), every=5)
+    assert found, "the firing that waited did not run in 300 s after an agent came back"
+    fire = found[0]
+    world.note(f"the firing that waited: ok={fire.get('ok')}, error={fire.get('error')}")
+    assert fire.get("ok"), f"the firing that waited failed: {fire.get('error')}"
+    _on_an_agent(world, TEAM_D, _graph_where(fire), "the graph node")
 
 
 @steps.then("no log line of the server carries the mark of the graph")
@@ -671,11 +707,29 @@ def when_publish_native(world):
 @steps.when("team D publishes a Python package with a polling accumulator")
 def when_publish_polling(world):
     directory = world.stage_fixture(POLLING_FIXTURE)
-    world.scratch["row"] = _publish_and_settle(world, directory, POLLING_FIXTURE, "0.1.0")
-    world.scratch["refused_names"] = ("tc_poll",)
+    row = _publish_and_settle(world, directory, POLLING_FIXTURE, "0.1.0")
+    assert row.get("build_status") == "success", (
+        f"the package with a polling accumulator is {row.get('build_status')}: "
+        f"{str(row.get('build_error'))[-300:]}")
 
 
-@steps.then(r"the build of that package fails with a reason that names its (native provider|polling accumulator)")
+@steps.then("the polling accumulator's code ran in a process on an agent of team D")
+def then_accumulator_on_agent(world):
+    def marked():
+        for pod in sorted(_agent_pod_names(world, TEAM_D)):
+            marks = _log_marks(world, world.tenant_namespace(TEAM_D), pod, ACCUMULATOR_MARK)
+            if marks:
+                # The mark names its process; the pod is the one that logged it.
+                return [dict(mark, hostname=pod) for mark in marks]
+        return None
+
+    # The reactor is given to an agent, then the accumulator polls each 2 s.
+    marks = _wait(300, marked, every=10)
+    assert marks, "no agent of team D logged the polling accumulator's mark in 300 s"
+    _on_an_agent(world, TEAM_D, marks[-1], "the polling accumulator")
+
+
+@steps.then(r"the build of that package fails with a reason that names its (native provider)")
 def then_refused(world, kind):
     row = world.scratch["row"]
     error = str(row.get("build_error") or "")

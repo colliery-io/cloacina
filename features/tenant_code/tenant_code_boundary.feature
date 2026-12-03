@@ -48,13 +48,15 @@ Feature: Tenant code runs only on the tenant's agents and in the tenant's compil
     When team D runs both mark workflows
     Then every task of the mark packages ran on an agent
 
-  Scenario: A graph firing with no agent fails with a reason and does not run in the server
+  Scenario: A reactor with no agent waits for one and does not run in the server
     Given team D has the graph mark package in service
     And a firing of team D's reactor ran on an agent of team D
     When team D has no live agent
     And team D fires its reactor
-    Then the firing failed with a reason that names the missing agent
+    Then the reactor has no owner and the firing does not run
     And no log line of the server carries the mark of the graph
+    When team D has an agent again
+    Then the firing that waited ran on an agent of team D
 
   Scenario: A poll trigger's code runs on the tenant's agent, not in the server
     Given team D has the Rust mark package in service
@@ -66,7 +68,7 @@ Feature: Tenant code runs only on the tenant's agents and in the tenant's compil
     When team D publishes a package whose stream source is a native provider
     Then the build of that package fails with a reason that names its native provider
     When team D publishes a Python package with a polling accumulator
-    Then the build of that package fails with a reason that names its polling accumulator
+    Then the polling accumulator's code ran in a process on an agent of team D
     And no log line of the server carries the mark of the polling accumulator
     When team D publishes a package whose task uses a WASM provider
     Then that package is built and in service

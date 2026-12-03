@@ -2025,8 +2025,9 @@ pub async fn run(
             state.tenant_databases.clone(),
         );
         let mut loop_shutdown = substrate_shutdown_rx.clone();
-        // CLOACINA-T-1077: with packages loaded from their metadata, a poll
-        // trigger runs on its tenant's agents, so such a tenant keeps one.
+        // CLOACINA-T-1077, CLOACINA-A-0024: with packages loaded from their
+        // metadata, a poll trigger and a reactor run on the tenant's agents,
+        // so such a tenant keeps one.
         let loop_poll_floor =
             package_load_mode == cloacina::registry::PackageLoadMode::MetadataOnly;
         let loop_tenant_databases = state.tenant_databases.clone();
@@ -2071,9 +2072,9 @@ pub async fn run(
                         // Whole body is leader-gated: only the replica holding the
                         // advisory lock runs it; others skip this tick.
                         crate::autoscaler::leader::with_fleet_leadership(&loop_db, || async {
-                            // CLOACINA-T-1077, CLOACINA-T-1164: the tenants that
-                            // keep one agent for their poll triggers and Python
-                            // polling accumulators.
+                            // CLOACINA-T-1077, CLOACINA-A-0024: the tenants that
+                            // keep one agent for their poll triggers and their
+                            // reactors.
                             let poll_tenants: std::collections::HashSet<String> = if loop_poll_floor {
                                 match crate::fleet_poll_dispatcher::tenants_with_polls(
                                     &loop_db,
@@ -2083,7 +2084,7 @@ pub async fn run(
                                 {
                                     Ok(t) => t,
                                     Err(e) => {
-                                        warn!(error = %e, "fleet: tenants with poll triggers or polling accumulators could not be read; no poll floor this tick");
+                                        warn!(error = %e, "fleet: tenants with poll triggers or reactors could not be read; no poll floor this tick");
                                         std::collections::HashSet::new()
                                     }
                                 }

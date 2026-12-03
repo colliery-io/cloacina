@@ -70,17 +70,6 @@ use crate::registry::workflow_registry::StoredDescription;
 use crate::retry::RetryPolicy;
 use crate::task::{Task, TaskNamespace};
 
-/// The error a graph firing gets when this process is asked to run it
-/// (CLOACINA-T-1075): a server that loads from metadata has no code of the
-/// graph.
-pub(super) fn graph_runs_on_agents_reason(package_name: &str, graph_name: &str) -> String {
-    format!(
-        "graph '{graph_name}' of package '{package_name}' runs only on the tenant's agents: \
-         this server loads packages from their metadata and runs no tenant code; the firing \
-         could not be sent to an agent"
-    )
-}
-
 /// A task of a package that was loaded from its metadata document
 /// (CLOACINA-T-1075). It holds what the scheduler and an executor that sends
 /// work to agents read from a task, and no code: [`Task::execute`] fails
@@ -432,45 +421,27 @@ impl RegistryReconciler {
 
         // Cron schedules: data.
         created_schedule_ids.extend(self.step_load_cron_triggers(metadata, &view).await?);
-        // CLOACINA-T-1156: a Python polling accumulator keeps its timer, its
-        // boundary send and its checkpoint here; each poll goes to an agent
-        // of the tenant through the runner's dispatcher.
-        let polls = (document.language == "python").then(|| {
-            crate::computation_graph::packaging_bridge::DispatchedPolls {
-                tenant_id: self.config.default_tenant_id.clone(),
-                package_name: metadata.package_name.clone(),
-                package_version: metadata.version.clone(),
-                dispatcher: self.poll_dispatcher.clone(),
+        // CLOACINA-T-1317, CLOACINA-A-0024: the reactors run on agents of the
+        // tenant, in the graph runner. Nothing of them is loaded here. With
+        // no graph runner a package with a reactor or a graph is refused.
+        let graph_name = match self.reactor_host.clone() {
+            Some(host) => {
+                self.assign_reactors_to_host(host.as_ref(), metadata, &view, manifest)
+                    .await?
             }
-        });
-        let graph_name = if let Some(host) = self.reactor_host.clone() {
-            // CLOACINA-T-1317: the reactors run on agents of the tenant, in
-            // the graph runner. Nothing of them is loaded here.
-            self.assign_reactors_to_host(host.as_ref(), metadata, &view, manifest)
-                .await?
-        } else {
-            // Reactors: their accumulators are code of this crate.
-            self.step_load_reactors_with_polls(
-                metadata,
-                &view,
-                manifest,
-                provider_root.as_deref(),
-                polls.as_ref(),
-            )
-            .await?;
-            // The graph, with no code behind it: the graph executor sends
-            // each firing to an agent. A Python graph reaches here only from
-            // a document of format 2 (CLOACINA-T-1078); format 1 refused it
-            // above.
-            self.step_load_reactor_bound_cgs_with_polls(
-                metadata,
-                &view,
-                manifest,
-                None,
-                provider_root.as_deref(),
-                polls.as_ref(),
-            )
-            .await?
+            None if view.reactors.is_empty() && view.graph.is_none() => None,
+            None => {
+                return Err(self
+                    .refuse_for_code(
+                        metadata,
+                        &[
+                            "its reactors and its computation graph run in the graph runner, \
+                           and this process has none"
+                                .to_string(),
+                        ],
+                    )
+                    .await);
+            }
         };
 
         // Tasks and the workflow.
@@ -1605,48 +1576,28 @@ mod tests {
         doc
     }
 
-    /// A Python reactor and graph with no polling or stream accumulator load
-    /// from a document of format 2: the reactor runs in the scheduler, and
-    /// the graph has no code here, so a firing that is not sent to an agent
-    /// fails with where it runs.
+    /// With no graph runner (CLOACINA-A-0024) a package with a reactor and a
+    /// graph is refused, with the reason recorded; nothing of it is loaded.
     #[tokio::test]
-    async fn a_python_reactor_and_graph_load_from_a_format_2_document() {
+    async fn with_no_reactor_host_a_package_with_a_reactor_is_refused() {
         let registry = Arc::new(DocumentRegistry::default());
         let (reconciler, scheduler) = reconciler_with_graphs(registry.clone());
         let meta = metadata("pkg");
-        *registry.stored.lock().unwrap() = Some(stored(python_graph_document(vec![
-            accumulator("alpha", "passthrough", &[]),
-            accumulator("window", "state", &[("capacity", "5")]),
-            accumulator("bulk", "batch", &[("flush_interval", "1s")]),
-        ])));
+        *registry.stored.lock().unwrap() = Some(stored(python_graph_document(vec![accumulator(
+            "alpha",
+            "passthrough",
+            &[],
+        )])));
 
-        load(&reconciler, &meta, "python").await.expect("loads");
-        assert!(registry.refused.lock().unwrap().is_empty());
-
-        let graphs = scheduler.list_graphs().await;
-        let graph = graphs
-            .iter()
-            .find(|g| g.name == "py_graph")
-            .expect("the graph is loaded");
-        let mut accumulators = graph.accumulators.clone();
-        accumulators.sort();
-        assert_eq!(accumulators, vec!["alpha", "bulk", "window"]);
-        assert_eq!(graph.tenant_id.as_deref(), Some("acme"));
-
-        let runtime = reconciler.runtime.clone().unwrap();
-        let registration = runtime
-            .get_computation_graph("py_graph")
-            .expect("the graph in the runtime");
-        let result = (registration.graph_fn)(cloacina_computation_graph::InputCache::new()).await;
-        let text = format!("{result:?}");
-        assert!(text.contains("runs only on the tenant's agents"), "{text}");
-
-        let loaded = reconciler.loaded_packages.read().await;
-        let state = loaded.get(&meta.id).expect("tracked");
-        assert_eq!(state.graph_name.as_deref(), Some("py_graph"));
-        assert_eq!(state.reactor_names, vec!["rx"]);
-        drop(loaded);
-        scheduler.shutdown_all().await;
+        let err = load(&reconciler, &meta, "python")
+            .await
+            .expect_err("refused");
+        assert!(err.to_string().contains("graph runner"), "{err}");
+        let refused = registry.refused.lock().unwrap().clone();
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(scheduler.list_reactors().await.is_empty());
+        assert!(scheduler.list_graphs().await.is_empty());
+        assert!(reconciler.loaded_packages.read().await.is_empty());
     }
 
     /// What a reactor host was asked, in place of the server's.
@@ -1754,121 +1705,6 @@ mod tests {
         assert_eq!(assigned[0].1.reactor_name, "__Reactor_py_graph");
         assert!(assigned[0].1.reactor.is_none());
         assert!(assigned[0].1.declares_reactor());
-    }
-
-    /// Records each firing's input, in place of the fleet graph executor.
-    #[derive(Default)]
-    struct Firings(Mutex<Vec<std::collections::HashMap<String, String>>>);
-
-    #[async_trait]
-    impl crate::computation_graph::graph_executor::GraphExecutor for Firings {
-        async fn execute(
-            &self,
-            fire: crate::computation_graph::graph_executor::GraphFireEvent,
-        ) -> cloacina_computation_graph::GraphResult {
-            let cache = crate::computation_graph::packaging_bridge::input_cache_to_ffi_cache(
-                &fire.snapshot,
-            )
-            .unwrap();
-            self.0.lock().unwrap().push(cache);
-            cloacina_computation_graph::GraphResult::completed(Vec::new())
-        }
-    }
-
-    /// Stands in for the fleet: each poll of a polling accumulator answers
-    /// the next value of a count, then no change.
-    #[derive(Default)]
-    struct AccumulatorPolls(Mutex<Vec<crate::trigger::AccumulatorPollRequest>>);
-
-    #[async_trait]
-    impl crate::trigger::PollDispatcher for AccumulatorPolls {
-        async fn poll(
-            &self,
-            _request: &crate::trigger::PollRequest,
-        ) -> Result<cloacina_workflow::TriggerResult, cloacina_workflow::TriggerError> {
-            Ok(cloacina_workflow::TriggerResult::Skip)
-        }
-        async fn poll_accumulator(
-            &self,
-            request: &crate::trigger::AccumulatorPollRequest,
-        ) -> Result<Option<serde_json::Value>, String> {
-            let mut seen = self.0.lock().unwrap();
-            seen.push(request.clone());
-            Ok((seen.len() == 1).then(|| serde_json::json!({"price": 42, "from": "agent"})))
-        }
-        fn wait(&self) -> Duration {
-            Duration::from_secs(5)
-        }
-    }
-
-    /// A Python polling accumulator loads from a format 2 document
-    /// (CLOACINA-T-1156): the server keeps its timer, each poll asks the
-    /// runner's dispatcher with the tenant, the package and the accumulator,
-    /// and the value answered reaches the graph's firing. "No change" fires
-    /// nothing.
-    #[tokio::test]
-    async fn a_python_polling_accumulator_polls_through_the_dispatcher_into_the_graph() {
-        let registry = Arc::new(DocumentRegistry::default());
-        let (mut reconciler, scheduler) = reconciler_with_graphs(registry.clone());
-        let slot = crate::trigger::empty_poll_dispatcher_slot();
-        reconciler.set_poll_dispatcher_slot(slot.clone());
-        let polls = Arc::new(AccumulatorPolls::default());
-        *slot.write().unwrap() = Some(polls.clone());
-        let firings = Arc::new(Firings::default());
-        scheduler.set_graph_executor(firings.clone()).await;
-        let meta = metadata("pkg");
-        *registry.stored.lock().unwrap() = Some(stored(python_graph_document(vec![accumulator(
-            "ticks",
-            "polling",
-            &[("interval", "100ms")],
-        )])));
-
-        load(&reconciler, &meta, "python").await.expect("loads");
-        assert!(registry.refused.lock().unwrap().is_empty());
-
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while firings.0.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        // A few more intervals: each answers no change.
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        let fired = firings.0.lock().unwrap().clone();
-        assert_eq!(fired.len(), 1, "one value, one firing: {fired:?}");
-        let value: serde_json::Value = serde_json::from_str(&fired[0]["ticks"]).unwrap();
-        assert_eq!(value, serde_json::json!({"price": 42, "from": "agent"}));
-        let seen = polls.0.lock().unwrap().clone();
-        assert!(seen.len() >= 2, "{seen:?}");
-        assert_eq!(
-            seen[0],
-            crate::trigger::AccumulatorPollRequest {
-                tenant_id: "acme".to_string(),
-                package_name: "pkg".to_string(),
-                package_version: "1.0.0".to_string(),
-                accumulator_name: "ticks".to_string(),
-            }
-        );
-        scheduler.shutdown_all().await;
-    }
-
-    /// With no dispatcher, a polling accumulator emits nothing: its poll
-    /// function never runs in this process.
-    #[tokio::test]
-    async fn with_no_dispatcher_a_python_polling_accumulator_emits_nothing() {
-        let registry = Arc::new(DocumentRegistry::default());
-        let (reconciler, scheduler) = reconciler_with_graphs(registry.clone());
-        let firings = Arc::new(Firings::default());
-        scheduler.set_graph_executor(firings.clone()).await;
-        *registry.stored.lock().unwrap() = Some(stored(python_graph_document(vec![accumulator(
-            "ticks",
-            "polling",
-            &[("interval", "100ms")],
-        )])));
-        load(&reconciler, &metadata("pkg"), "python")
-            .await
-            .expect("loads");
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        assert!(firings.0.lock().unwrap().is_empty());
-        scheduler.shutdown_all().await;
     }
 
     /// Each kind that stays refused on a format 2 document is refused and

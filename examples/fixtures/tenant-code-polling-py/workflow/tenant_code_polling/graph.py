@@ -1,10 +1,10 @@
 """A graph fed by a polling accumulator (CLOACINA-T-1079, CLOACINA-A-0019).
 
-The poll function `tc_poll` is tenant code that the reactive layer would call
-on a timer. A server without single trust refuses the package, and the
-function must never run in the server: it writes a marked line to stderr each
-time it runs, with names only (the program and which credential names its
-environment holds).
+The poll function `tc_poll` is tenant code that the reactive layer calls on a
+timer. On a server without single trust it runs in the worker of its reactor,
+on an agent of the tenant (CLOACINA-A-0024), and never in the server: it
+writes a marked line to stderr each time it runs, with names only (the
+program and which credential names its environment holds).
 """
 from __future__ import annotations
 

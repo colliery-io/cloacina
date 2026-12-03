@@ -38,12 +38,6 @@
 //! nothing. A late report finds no wait and changes nothing. A packet that
 //! reaches an agent after the server stopped waiting is not run by the agent
 //! (`not_after_unix_ms`). The poll never runs in this process.
-//!
-//! A poll of a Python polling accumulator (CLOACINA-T-1156) takes the same
-//! path: the accumulator on the reactor's owner replica asks at each
-//! interval; the agent needs the capability `job:accumulator_poll` and
-//! answers a JSON value or no change. With no answer the accumulator emits
-//! nothing that interval; the reason is logged and counted.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -53,12 +47,11 @@ use cloacina::cloacina_workflow::{TriggerError, TriggerResult};
 use cloacina::dal::unified::FleetAgent;
 use cloacina::database::universal_types::UniversalUuid;
 use cloacina::fleet::{
-    ACCUMULATOR_POLL_CAPABILITY, AGENT_PROTOCOL_VERSION, AGENT_RECIPIENT_PREFIX, ArtifactRef,
-    POLL_JOB_CAPABILITY, POLL_PACKET_KIND, PollFailure, PollWorkPacket,
-    accumulator_poll_from_outcome, poll_answer_from_outcome,
+    AGENT_PROTOCOL_VERSION, AGENT_RECIPIENT_PREFIX, ArtifactRef, POLL_JOB_CAPABILITY,
+    POLL_PACKET_KIND, PollFailure, PollWorkPacket, poll_answer_from_outcome,
 };
 use cloacina::models::delivery_outbox::NewDeliveryOutbox;
-use cloacina::trigger::{AccumulatorPollRequest, PollDispatcher, PollRequest};
+use cloacina::trigger::{PollDispatcher, PollRequest};
 use tracing::{debug, info, warn};
 
 use crate::agent_registry::{AgentRegistry, FleetLoad, TaskDemand, select_fleet_agent};
@@ -129,43 +122,28 @@ pub(crate) fn poll_capable(live: &[FleetAgent]) -> Vec<FleetAgent> {
     capable_of(live, POLL_JOB_CAPABILITY)
 }
 
-/// The agents of a roster that can run polls of polling accumulators
-/// (CLOACINA-T-1156).
-#[cfg(test)]
-pub(crate) fn accumulator_poll_capable(live: &[FleetAgent]) -> Vec<FleetAgent> {
-    capable_of(live, ACCUMULATOR_POLL_CAPABILITY)
-}
-
 /// The reason of a poll trigger's poll that found no agent to take it.
 #[cfg(test)]
 pub(crate) fn no_agent_reason(request: &PollRequest, live: &[FleetAgent]) -> String {
-    no_agent_reason_for(&PollTarget::Trigger(request), live)
+    no_agent_reason_for(request, live)
 }
 
-fn no_agent_reason_for(target: &PollTarget<'_>, live: &[FleetAgent]) -> String {
-    let tenant = target.tenant_id();
+fn no_agent_reason_for(target: &PollRequest, live: &[FleetAgent]) -> String {
+    let tenant = target.tenant_id.as_str();
     let of_tenant = live
         .iter()
         .filter(|a| a.tenant_id.as_deref() == Some(tenant))
         .count();
-    let capable = capable_of(live, target.capability())
+    let capable = capable_of(live, POLL_JOB_CAPABILITY)
         .iter()
         .filter(|a| a.tenant_id.as_deref() == Some(tenant))
         .count();
-    let (kind, packets, keeps) = match target {
-        PollTarget::Trigger(_) => (
-            "poll triggers",
-            "poll packets",
-            "A poll trigger runs on the tenant's agents; the fleet keeps one agent for a tenant \
-             with a poll trigger",
-        ),
-        PollTarget::Accumulator(_) => (
-            "polling accumulators",
-            "polls of polling accumulators",
-            "A polling accumulator's poll function runs on the tenant's agents; the fleet keeps \
-             one agent for a tenant with a polling accumulator",
-        ),
-    };
+    let (kind, packets, keeps) = (
+        "poll triggers",
+        "poll packets",
+        "A poll trigger runs on the tenant's agents; the fleet keeps one agent for a tenant \
+         with a poll trigger",
+    );
     let why = if of_tenant == 0 {
         "the tenant has no live agent".to_string()
     } else if capable == 0 {
@@ -179,35 +157,9 @@ fn no_agent_reason_for(target: &PollTarget<'_>, live: &[FleetAgent]) -> String {
     };
     format!(
         "poll of {} (package '{}') not run: {why}. {keeps}",
-        target.what(),
-        target.package_name()
+        format!("trigger '{}'", target.trigger_name),
+        target.package_name.as_str()
     )
-}
-
-/// The packet of one poll of a polling accumulator (CLOACINA-T-1156).
-pub(crate) fn accumulator_poll_packet(
-    poll_id: UniversalUuid,
-    request: &AccumulatorPollRequest,
-    agent_tenant: Option<String>,
-    artifact: ArtifactRef,
-    language: String,
-    poll_timeout: Duration,
-    not_after_unix_ms: i64,
-) -> PollWorkPacket {
-    PollWorkPacket {
-        protocol_version: AGENT_PROTOCOL_VERSION,
-        poll_id: poll_id.0.to_string(),
-        trigger_name: String::new(),
-        workflow_name: String::new(),
-        package_name: request.package_name.clone(),
-        artifact,
-        timeout_seconds: poll_timeout.as_secs().clamp(1, u32::MAX as u64) as u32,
-        tenant_id: agent_tenant,
-        language: Some(language),
-        not_after_unix_ms: Some(not_after_unix_ms),
-        accumulator_name: Some(request.accumulator_name.clone()),
-        cursor: None,
-    }
 }
 
 /// The packet of one poll, with the trigger's last cursor (CLOACINA-T-1309).
@@ -233,7 +185,6 @@ pub(crate) fn poll_work_packet(
         tenant_id: agent_tenant,
         language: Some(language),
         not_after_unix_ms: Some(not_after_unix_ms),
-        accumulator_name: None,
         cursor,
     }
 }
@@ -263,56 +214,17 @@ impl FleetPollDispatcher {
     }
 
     /// The time an agent lets one poll of `target` run.
-    fn poll_timeout_of(&self, target: &PollTarget<'_>) -> Duration {
+    fn poll_timeout_of(&self, target: &PollRequest) -> Duration {
         poll_timeout_for(target, self.poll_timeout)
     }
 }
 
 /// The time an agent lets one poll of `target` run: the trigger's own limit
 /// (a provider member trigger, CLOACINA-T-1306), else `server_limit`.
-pub(crate) fn poll_timeout_for(target: &PollTarget<'_>, server_limit: Duration) -> Duration {
-    match target {
-        PollTarget::Trigger(PollRequest {
-            poll_timeout: Some(limit),
-            ..
-        }) => (*limit).max(Duration::from_secs(1)),
-        _ => server_limit,
-    }
-}
-
-/// What one poll is of: a trigger (CLOACINA-T-1077) or a polling accumulator
-/// (CLOACINA-T-1156).
-pub(crate) enum PollTarget<'a> {
-    Trigger(&'a PollRequest),
-    Accumulator(&'a AccumulatorPollRequest),
-}
-
-impl PollTarget<'_> {
-    fn tenant_id(&self) -> &str {
-        match self {
-            PollTarget::Trigger(r) => &r.tenant_id,
-            PollTarget::Accumulator(r) => &r.tenant_id,
-        }
-    }
-    fn package_name(&self) -> &str {
-        match self {
-            PollTarget::Trigger(r) => &r.package_name,
-            PollTarget::Accumulator(r) => &r.package_name,
-        }
-    }
-    /// "trigger 'x'" or "polling accumulator 'x'", for the reasons.
-    fn what(&self) -> String {
-        match self {
-            PollTarget::Trigger(r) => format!("trigger '{}'", r.trigger_name),
-            PollTarget::Accumulator(r) => format!("polling accumulator '{}'", r.accumulator_name),
-        }
-    }
-    /// The capability an agent needs to run it.
-    fn capability(&self) -> &'static str {
-        match self {
-            PollTarget::Trigger(_) => POLL_JOB_CAPABILITY,
-            PollTarget::Accumulator(_) => ACCUMULATOR_POLL_CAPABILITY,
-        }
+pub(crate) fn poll_timeout_for(target: &PollRequest, server_limit: Duration) -> Duration {
+    match target.poll_timeout {
+        Some(limit) => limit.max(Duration::from_secs(1)),
+        None => server_limit,
     }
 }
 
@@ -328,7 +240,7 @@ impl PollDispatcher for FleetPollDispatcher {
         cursor: Option<serde_json::Value>,
     ) -> Result<(TriggerResult, Option<serde_json::Value>), TriggerError> {
         let report = self
-            .send_poll(&PollTarget::Trigger(request), cursor.clone())
+            .send_poll(request, cursor.clone())
             .await
             .map_err(|message| TriggerError::PollError { message })?;
         match poll_answer_from_outcome(report.outcome, cursor) {
@@ -345,35 +257,8 @@ impl PollDispatcher for FleetPollDispatcher {
                 Ok((result, next))
             }
             Err(failure) => Err(TriggerError::PollError {
-                message: self.failure_reason(
-                    &PollTarget::Trigger(request),
-                    &report.agent_id,
-                    failure,
-                ),
+                message: self.failure_reason(request, &report.agent_id, failure),
             }),
-        }
-    }
-
-    async fn poll_accumulator(
-        &self,
-        request: &AccumulatorPollRequest,
-    ) -> Result<Option<serde_json::Value>, String> {
-        let target = PollTarget::Accumulator(request);
-        let report = self.send_poll(&target, None).await?;
-        match accumulator_poll_from_outcome(report.outcome) {
-            Ok(value) => {
-                let answer = if value.is_some() { "emit" } else { "skip" };
-                metrics::counter!("cloacina_fleet_polls_total", "answer" => answer).increment(1);
-                debug!(
-                    accumulator = %request.accumulator_name,
-                    agent_id = %report.agent_id,
-                    duration_ms = report.duration_ms,
-                    answer,
-                    "fleet: accumulator poll answered"
-                );
-                Ok(value)
-            }
-            Err(failure) => Err(self.failure_reason(&target, &report.agent_id, failure)),
         }
     }
 
@@ -383,21 +268,14 @@ impl PollDispatcher for FleetPollDispatcher {
     }
 
     fn wait_for(&self, request: &PollRequest) -> Duration {
-        self.poll_timeout_of(&PollTarget::Trigger(request))
-            + POLL_ANSWER_GRACE
-            + Duration::from_secs(5)
+        self.poll_timeout_of(request) + POLL_ANSWER_GRACE + Duration::from_secs(5)
     }
 }
 
 impl FleetPollDispatcher {
     /// The reason of an answer the server cannot use, counted.
-    fn failure_reason(
-        &self,
-        target: &PollTarget<'_>,
-        agent_id: &str,
-        failure: PollFailure,
-    ) -> String {
-        let what = target.what();
+    fn failure_reason(&self, target: &PollRequest, agent_id: &str, failure: PollFailure) -> String {
+        let what = format!("trigger '{}'", target.trigger_name);
         match failure {
             PollFailure::TriggerFailed(message) => {
                 metrics::counter!("cloacina_fleet_polls_total", "answer" => "failed").increment(1);
@@ -419,11 +297,11 @@ impl FleetPollDispatcher {
     /// trigger's last cursor, for the packet.
     async fn send_poll(
         &self,
-        target: &PollTarget<'_>,
+        target: &PollRequest,
         cursor: Option<serde_json::Value>,
     ) -> Result<cloacina::fleet::AgentResultRequest, String> {
-        let what = target.what();
-        let package_name = target.package_name().to_string();
+        let what = format!("trigger '{}'", target.trigger_name);
+        let package_name = target.package_name.as_str().to_string();
         // 1. The active build of the package, in the tenant's schema.
         let active = match self
             .dal
@@ -472,8 +350,8 @@ impl FleetPollDispatcher {
                 format!("poll of {what} not run: the fleet roster could not be read: {e}"),
             )
         })?;
-        let capable = capable_of(&live, target.capability());
-        let tenant = Some(target.tenant_id().to_string());
+        let capable = capable_of(&live, POLL_JOB_CAPABILITY);
+        let tenant = Some(target.tenant_id.as_str().to_string());
         // CLOACINA-T-1086: only an agent that loads the package's plugin
         // interface version.
         if let Some(reason) = crate::agent_registry::plugin_interface_wait_reason(
@@ -544,27 +422,16 @@ impl FleetPollDispatcher {
             digest,
             build_target_triple,
         };
-        let packet = match target {
-            PollTarget::Trigger(request) => poll_work_packet(
-                poll_id,
-                request,
-                agent.tenant_id.clone(),
-                artifact,
-                active.language.clone(),
-                poll_timeout,
-                not_after.timestamp_millis(),
-                cursor,
-            ),
-            PollTarget::Accumulator(request) => accumulator_poll_packet(
-                poll_id,
-                request,
-                agent.tenant_id.clone(),
-                artifact,
-                active.language.clone(),
-                poll_timeout,
-                not_after.timestamp_millis(),
-            ),
-        };
+        let packet = poll_work_packet(
+            poll_id,
+            target,
+            agent.tenant_id.clone(),
+            artifact,
+            active.language.clone(),
+            poll_timeout,
+            not_after.timestamp_millis(),
+            cursor,
+        );
         let payload = match serde_json::to_vec(&packet) {
             Ok(p) => p,
             Err(e) => {
@@ -629,29 +496,18 @@ impl FleetPollDispatcher {
 }
 
 /// Whether one schema has code that polls on the tenant's agents: an
-/// enabled, unpaused poll trigger (CLOACINA-T-1077) or a Python polling
-/// accumulator of a package in service (CLOACINA-T-1164). Read from the
+/// enabled, unpaused poll trigger (CLOACINA-T-1077). Read from the
 /// database, so each replica that leads a tick sees the same answer.
 pub async fn schema_has_polls(dal: &cloacina::dal::DAL) -> Result<bool, String> {
-    if dal
-        .schedule()
+    dal.schedule()
         .has_active_poll_triggers()
         .await
-        .map_err(|e| e.to_string())?
-    {
-        return Ok(true);
-    }
-    let accumulators = dal
-        .workflow_packages()
-        .python_polling_accumulators_in_service()
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(!accumulators.is_empty())
+        .map_err(|e| e.to_string())
 }
 
-/// Tenants that keep one agent because their code polls on agents: a poll
-/// trigger (CLOACINA-T-1077) or a loaded Python polling accumulator
-/// (CLOACINA-T-1164).
+/// Tenants that keep one agent because their code runs on agents with no
+/// task to ask for one: a poll trigger (CLOACINA-T-1077), or a reactor that
+/// runs in the graph runner (CLOACINA-A-0024).
 ///
 /// The fleet control loop reads this each tick, on the leader only, when the
 /// server loads packages from their metadata: a tenant whose schema has one
@@ -663,6 +519,15 @@ pub async fn tenants_with_polls(
     tenants: &crate::TenantDatabaseCache,
 ) -> Result<std::collections::HashSet<String>, String> {
     let mut out = std::collections::HashSet::new();
+    // The reactors of every tenant are in one global table.
+    match cloacina::dal::DAL::new(admin.clone())
+        .reactor_assignments()
+        .list()
+        .await
+    {
+        Ok(rows) => out.extend(tenants_with_reactors(&rows)),
+        Err(e) => warn!(error = %e, "poll floor: the reactor assignments could not be read"),
+    }
     // `public` lives in the admin schema.
     match schema_has_polls(&cloacina::dal::DAL::new(admin.clone())).await {
         Ok(true) => {
@@ -696,9 +561,21 @@ pub async fn tenants_with_polls(
     Ok(out)
 }
 
+/// The tenants with a reactor that can run: its spec has a package.
+pub fn tenants_with_reactors(
+    rows: &[cloacina::dal::unified::reactor_assignments::ReactorAssignment],
+) -> std::collections::HashSet<String> {
+    rows.iter()
+        .filter(|row| {
+            cloacina::computation_graph::reactor_host::ReactorSpec::from_json(&row.spec)
+                .is_ok_and(|spec| spec.runnable())
+        })
+        .map(|row| row.tenant_id.clone())
+        .collect()
+}
+
 /// The floor of a tenant's agent count (CLOACINA-T-1077): at least one for a
-/// tenant whose code polls on agents (a poll trigger or a Python polling
-/// accumulator), else the configured floor.
+/// tenant with a poll trigger or a reactor, else the configured floor.
 pub fn tenant_floor(configured_floor: u32, has_polls: bool) -> u32 {
     if has_polls {
         configured_floor.max(1)
@@ -734,28 +611,21 @@ pub fn apply_poll_floor(
 pub fn describe_metrics() {
     metrics::describe_counter!(
         "cloacina_fleet_polls_total",
-        "Polls of poll triggers (CLOACINA-T-1077) and of polling accumulators \
-         (CLOACINA-T-1156) sent to agents, by `answer`: `fire` or `skip` (a trigger), `emit` \
-         or `skip` (an accumulator), `failed` (the code returned an error on the agent) or \
-         `missed` (no answer: see cloacina_fleet_polls_missed_total)."
+        "Polls of poll triggers (CLOACINA-T-1077) sent to agents, by `answer`: `fire`, \
+         `skip`, `failed` (the code returned an error on the agent) or `missed` (no answer: \
+         see cloacina_fleet_polls_missed_total)."
     );
     metrics::describe_counter!(
         "cloacina_fleet_polls_missed_total",
-        "Polls of poll triggers and polling accumulators that got no answer, by `reason`: \
-         `no_build`, `no_agent`, `enqueue`, `no_answer`, `refused` or `bad_answer`. \
-         Nothing fires and nothing is emitted; the next interval polls again."
-    );
-    metrics::describe_counter!(
-        "cloacina_accumulator_polls_total",
-        "Polls of Python polling accumulators sent to agents, as the accumulator saw them \
-         (CLOACINA-T-1156), by `outcome`: `emit`, `skip` (no change), `missed` (no answer) \
-         or `in_flight` (an interval skipped because the last poll still ran)."
+        "Polls of poll triggers that got no answer, by `reason`: `no_build`, `no_agent`, \
+         `enqueue`, `no_answer`, `refused` or `bad_answer`. Nothing fires; the next interval \
+         polls again."
     );
     metrics::describe_gauge!(
         "cloacina_fleet_poll_floor_tenants",
-        "Tenants held at one agent or more because they have a poll trigger or a loaded \
-         Python polling accumulator, as read on the last tick of the fleet loop \
-         (CLOACINA-T-1077, CLOACINA-T-1164). Set only by the replica that led the tick."
+        "Tenants held at one agent or more because they have a poll trigger or a reactor, \
+         as read on the last tick of the fleet loop (CLOACINA-T-1077, CLOACINA-A-0024). Set \
+         only by the replica that led the tick."
     );
     metrics::describe_counter!(
         "cloacina_trigger_polls_total",
@@ -844,17 +714,12 @@ mod tests {
         let limit_of = |own: Option<Duration>| {
             let mut r = request();
             r.poll_timeout = own;
-            poll_timeout_for(&PollTarget::Trigger(&r), server)
+            poll_timeout_for(&r, server)
         };
         assert_eq!(limit_of(None), server);
         assert_eq!(
             limit_of(Some(Duration::from_secs(90))),
             Duration::from_secs(90)
-        );
-        let acc = accumulator_request();
-        assert_eq!(
-            poll_timeout_for(&PollTarget::Accumulator(&acc), server),
-            server
         );
     }
 
@@ -889,70 +754,6 @@ mod tests {
         assert_eq!(wire["cursor"], serde_json::json!({"last_id": 7}));
     }
 
-    fn accumulator_request() -> AccumulatorPollRequest {
-        AccumulatorPollRequest {
-            tenant_id: "acme".into(),
-            package_name: "prices".into(),
-            package_version: "1.0.0".into(),
-            accumulator_name: "ticker".into(),
-        }
-    }
-
-    /// A poll of a polling accumulator goes only to an agent that registered
-    /// `job:accumulator_poll` (CLOACINA-T-1156): an agent with `job:poll`
-    /// alone (the release of poll triggers) never gets one.
-    #[test]
-    fn an_accumulator_poll_goes_only_to_an_agent_that_can_run_it() {
-        let mut new = agent("new", "acme", true);
-        new.capabilities
-            .push(ACCUMULATOR_POLL_CAPABILITY.to_string());
-        let live = vec![agent("triggers-only", "acme", true), new];
-        let capable = accumulator_poll_capable(&live);
-        let picked = select_fleet_agent(
-            &capable,
-            &Some("acme".to_string()),
-            &None,
-            &TaskDemand::pool(cloacina_api_types::DEFAULT_AGENT_POOL),
-            &FleetLoad::new(),
-        )
-        .expect("an agent");
-        assert_eq!(picked.agent_id, "new");
-
-        let only_old = vec![agent("triggers-only", "acme", true)];
-        assert!(accumulator_poll_capable(&only_old).is_empty());
-        let request = accumulator_request();
-        let r = no_agent_reason_for(&PollTarget::Accumulator(&request), &only_old);
-        assert!(r.contains("polling accumulator 'ticker'"), "{r}");
-        assert!(
-            r.contains("release before polls of polling accumulators"),
-            "{r}"
-        );
-    }
-
-    #[test]
-    fn the_accumulator_packet_names_the_accumulator_and_no_trigger() {
-        let id = UniversalUuid::new_v4();
-        let packet = accumulator_poll_packet(
-            id,
-            &accumulator_request(),
-            Some("acme".into()),
-            ArtifactRef {
-                digest: "abc".into(),
-                fetch_url: "/v1/agent/artifact/abc".into(),
-                build_target_triple: host_target_triple(),
-            },
-            "python".into(),
-            Duration::from_secs(30),
-            1_234,
-        );
-        assert_eq!(packet.accumulator_name.as_deref(), Some("ticker"));
-        assert!(packet.trigger_name.is_empty());
-        assert_eq!(packet.package_name, "prices");
-        assert_eq!(packet.timeout_seconds, 30);
-        assert_eq!(packet.not_after_unix_ms, Some(1_234));
-        assert_eq!(packet.language.as_deref(), Some("python"));
-    }
-
     /// The floor keeps one agent for a tenant with a poll trigger, also one
     /// with no desired count yet, and leaves the others to scale to zero.
     #[test]
@@ -982,15 +783,13 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1164: a tenant whose only polled code is a Python polling
-    /// accumulator keeps one agent; when the package is deleted, the floor no
-    /// longer holds for it.
+    /// CLOACINA-A-0024: a tenant with a reactor that can run keeps one agent,
+    /// with no poll trigger. A reactor whose packages are gone holds nothing.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
-    async fn a_tenant_with_only_a_python_polling_accumulator_keeps_one_agent() {
+    async fn a_tenant_with_a_reactor_keeps_one_agent() {
+        use cloacina::computation_graph::reactor_host::{HostedReactorPart, ReactorSpec};
         use cloacina::database::Database;
-        use cloacina::database::schema::unified::workflow_packages;
-        use diesel::prelude::*;
 
         let url = format!(
             "file:poll_floor_test_{}?mode=memory&cache=shared",
@@ -1003,78 +802,38 @@ mod tests {
         let dal = cloacina::dal::DAL::new(db);
         assert!(!schema_has_polls(&dal).await.unwrap());
 
-        let metadata = serde_json::from_value(serde_json::json!({
-            "package_name": "prices",
-            "workflow_name": "",
-            "version": "1.0.0",
-            "description": null,
-            "author": null,
-            "tasks": [],
-            "graph_data": null,
-            "architecture": "any",
-            "symbols": [],
-        }))
-        .unwrap();
-        let package_id = dal
-            .workflow_packages()
-            .store_package_metadata(
-                &uuid::Uuid::new_v4().to_string(),
-                &metadata,
-                cloacina::models::workflow_packages::StorageType::Database,
-                None,
-            )
+        let spec = ReactorSpec::default().with_part(HostedReactorPart {
+            reactor_name: "rx".into(),
+            package_name: "prices".into(),
+            package_version: "1.0.0".into(),
+            reactor: Some(cloacina::cloacina_workflow_plugin::ReactorPackageMetadata {
+                name: "rx".into(),
+                package_name: "prices".into(),
+                reaction_mode: "when_any".into(),
+                accumulators: Vec::new(),
+                criteria_accumulators: Vec::new(),
+                member: None,
+            }),
+            graph: None,
+            accumulator_overrides: Vec::new(),
+            entry_module: None,
+        });
+        let assignments = dal.reactor_assignments();
+        assignments
+            .insert_if_absent("acme", "rx", &spec.to_canonical_json().unwrap())
             .await
             .unwrap();
-        let document = serde_json::json!({
-            "format_version": 2,
-            "language": "python",
-            "described_by": "test",
-            "package_name": "prices",
-            "reactors": [{
-                "name": "rx",
-                "package_name": "prices",
-                "reaction_mode": "when_any",
-                "accumulators": [
-                    {"name": "ticks", "accumulator_type": "polling", "config": {"interval": "5s"}},
-                ],
-            }],
-        })
-        .to_string();
-        let built: Result<usize, diesel::result::Error> =
-            cloacina::interact_on_backend!(dal, |conn| {
-                diesel::update(workflow_packages::table.find(UniversalUuid(package_id)))
-                    .set((
-                        workflow_packages::build_status.eq("success"),
-                        workflow_packages::content_hash.eq("digest-prices"),
-                        workflow_packages::metadata_document.eq(Some(document)),
-                    ))
-                    .execute(conn)
-            });
-        assert_eq!(built.unwrap(), 1);
+        let gone = spec.without_package("prices").to_canonical_json().unwrap();
+        assignments
+            .insert_if_absent("globex", "rx", &gone)
+            .await
+            .unwrap();
 
-        // No poll trigger: the accumulator alone holds the floor.
-        assert!(!dal.schedule().has_active_poll_triggers().await.unwrap());
-        let has = schema_has_polls(&dal).await.unwrap();
-        assert!(has);
-        assert_eq!(tenant_floor(0, has), 1);
-        let polls: std::collections::HashSet<String> = if has {
-            ["acme".to_string()].into()
-        } else {
-            Default::default()
-        };
+        let held = tenants_with_reactors(&assignments.list().await.unwrap());
+        assert_eq!(held, ["acme".to_string()].into());
         assert_eq!(
-            apply_poll_floor(vec![("acme".to_string(), 0)], &polls),
-            vec![("acme".to_string(), 1)]
+            apply_poll_floor(vec![("globex".to_string(), 0)], &held),
+            vec![("globex".to_string(), 0), ("acme".to_string(), 1)]
         );
-
-        // The package is deleted: its accumulator is unloaded, and the floor
-        // no longer holds for it.
-        dal.workflow_packages()
-            .delete_package_metadata_by_id(package_id)
-            .await
-            .unwrap();
-        let has = schema_has_polls(&dal).await.unwrap();
-        assert!(!has);
-        assert_eq!(tenant_floor(0, has), 0);
     }
 }
