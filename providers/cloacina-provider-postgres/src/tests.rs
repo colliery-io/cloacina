@@ -905,3 +905,26 @@ db_test!(the_first_poll_with_a_key_stores_the_last_row_and_its_key, {
         [3]
     );
 });
+
+/// One row of each common type, as CSV. The duckdb provider's test checks
+/// the same text (CLOACINA-T-1358).
+const SAME_CSV: &str = "b,i,f,n,t,bt,d,tm,ts,tz\n\
+true,7,2.5,12.50,robin,\\x00ff,2026-12-03,04:05:06.500,2026-12-03T04:05:06.123456,2026-12-03T04:05:06Z\n";
+
+db_test!(csv_values_have_the_forms_of_the_other_providers, {
+    setup();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("row.csv");
+    file::run_query_to_file(
+        CONN,
+        "SELECT true AS b, 7 AS i, 2.5::float8 AS f, 12.50::numeric(10,2) AS n, 'robin' AS t, \
+         '\\x00ff'::bytea AS bt, DATE '2026-12-03' AS d, TIME '04:05:06.5' AS tm, \
+         TIMESTAMP '2026-12-03 04:05:06.123456' AS ts, TIMESTAMPTZ '2026-12-03 04:05:06+00' AS tz",
+        &[],
+        "csv",
+        &path,
+    )
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), SAME_CSV);
+});

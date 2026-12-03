@@ -270,6 +270,127 @@ pub async fn run_execute(
     .await
 }
 
+/// The file column type of a DuckDB column, for CSV through
+/// `cloacina-tabular` (CLOACINA-T-1358). Nested and other types are written as
+/// their JSON text.
+fn file_type(ty: &DataType) -> Result<cloacina_tabular::ColumnType, String> {
+    use cloacina_tabular::ColumnType as C;
+    Ok(match ty {
+        DataType::Boolean => C::Bool,
+        DataType::Int8
+        | DataType::Int16
+        | DataType::Int32
+        | DataType::Int64
+        | DataType::UInt8
+        | DataType::UInt16
+        | DataType::UInt32 => C::Int64,
+        DataType::UInt64 => C::UInt64,
+        DataType::Float16 | DataType::Float32 | DataType::Float64 => C::Float64,
+        DataType::Binary | DataType::LargeBinary | DataType::FixedSizeBinary(_) => C::Bytes,
+        DataType::Date32 | DataType::Date64 => C::Date,
+        DataType::Time32(_) | DataType::Time64(_) => C::Time,
+        DataType::Timestamp(_, None) => C::Timestamp,
+        DataType::Timestamp(_, Some(_)) => C::TimestampTz,
+        DataType::Interval(_) | DataType::Duration(_) | DataType::Map(..) => {
+            return Err(format!(
+                "type {ty} is not supported; cast it in the SQL, for example `CAST(col AS VARCHAR)`"
+            ));
+        }
+        _ => C::Text,
+    })
+}
+
+/// One DuckDB value as a cell of `ty` (from [`file_type`]).
+fn file_cell(
+    v: DValue,
+    ty: cloacina_tabular::ColumnType,
+    dt: &DataType,
+) -> Result<cloacina_tabular::Cell, String> {
+    use cloacina_tabular::{Cell, ColumnType as C};
+    if matches!(v, DValue::Null) {
+        return Ok(Cell::Null);
+    }
+    Ok(match (ty, v) {
+        (C::Bytes, DValue::Blob(b)) => Cell::Bytes(b),
+        (C::Timestamp, DValue::Timestamp(unit, x)) => Cell::Timestamp(
+            DateTime::from_timestamp_micros(unit.to_micros(x))
+                .ok_or("a timestamp out of range")?
+                .naive_utc(),
+        ),
+        (C::TimestampTz, DValue::Timestamp(unit, x)) => Cell::TimestampTz(
+            DateTime::from_timestamp_micros(unit.to_micros(x)).ok_or("a timestamp out of range")?,
+        ),
+        (ty, v) => {
+            let json = to_json(v, Some(dt))?;
+            match ty {
+                C::Bool => Cell::Bool(json.as_bool().ok_or("not a boolean")?),
+                C::Int64 => Cell::Int64(json.as_i64().ok_or("not an integer")?),
+                C::UInt64 => Cell::UInt64(json.as_u64().ok_or("not an unsigned integer")?),
+                C::Float64 => Cell::Float64(json.as_f64().ok_or("not a number")?),
+                C::Date => Cell::Date(
+                    NaiveDate::parse_from_str(json.as_str().ok_or("not a date")?, "%Y-%m-%d")
+                        .map_err(|e| e.to_string())?,
+                ),
+                C::Time => Cell::Time(
+                    NaiveTime::parse_from_str(json.as_str().ok_or("not a time")?, "%H:%M:%S%.f")
+                        .map_err(|e| e.to_string())?,
+                ),
+                C::Text => match json {
+                    Value::String(s) => Cell::Text(s),
+                    other => Cell::Text(other.to_string()),
+                },
+                other => return Err(format!("unexpected value for {other:?}")),
+            }
+        }
+    })
+}
+
+/// Writes the rows of `sql` to a CSV file with `cloacina-tabular`, as the
+/// postgres and mysql providers do. Runs on the blocking thread of the call.
+fn write_csv(
+    c: &Connection,
+    db: &str,
+    sql: &str,
+    values: Vec<DValue>,
+    path: &Path,
+) -> Result<u64, ConstructorError> {
+    let mut stmt = c.prepare(sql).map_err(|e| db_error(db, e))?;
+    check_params(stmt.parameter_count(), values.len())?;
+    let mut rows = stmt
+        .query(params_from_iter(values))
+        .map_err(|e| db_error(db, e))?;
+    let (names, types) = {
+        let s = rows.as_ref().expect("a query has a statement");
+        let names = s.column_names();
+        let types: Vec<DataType> = (0..names.len()).map(|i| s.column_type(i)).collect();
+        (names, types)
+    };
+    let mut columns = Vec::with_capacity(names.len());
+    let mut file_types = Vec::with_capacity(names.len());
+    for (name, ty) in names.iter().zip(&types) {
+        let ft =
+            file_type(ty).map_err(|e| ConstructorError::msg(format!("column `{name}`: {e}")))?;
+        columns.push(cloacina_tabular::Column::new(name.clone(), ft));
+        file_types.push(ft);
+    }
+    let mut w = cloacina_tabular::FileWriter::create(path, cloacina_tabular::Format::Csv, columns)
+        .map_err(|e| ConstructorError::msg(e.to_string()))?;
+    while let Some(row) = rows.next().map_err(|e| db_error(db, e))? {
+        let mut cells = Vec::with_capacity(names.len());
+        for i in 0..names.len() {
+            let v: DValue = row.get(i).map_err(|e| db_error(db, e))?;
+            cells.push(
+                file_cell(v, file_types[i], &types[i])
+                    .map_err(|e| ConstructorError::msg(format!("column `{}`: {e}", names[i])))?,
+            );
+        }
+        w.write_row(cells)
+            .map_err(|e| ConstructorError::msg(e.to_string()))?;
+    }
+    // A failed read drops `w` above, which removes its temporary file.
+    w.finish().map_err(|e| ConstructorError::msg(e.to_string()))
+}
+
 /// A temporary name in the same directory as `path`.
 fn tmp_path(path: &Path) -> Result<PathBuf, ConstructorError> {
     static N: AtomicU64 = AtomicU64::new(0);
@@ -295,9 +416,9 @@ pub async fn run_query_to_file(
     format: &str,
     path: &Path,
 ) -> Result<Written, ConstructorError> {
-    let options = match format.to_ascii_lowercase().as_str() {
-        "parquet" => "FORMAT parquet",
-        "csv" => "FORMAT csv, HEADER true",
+    let csv = match format.to_ascii_lowercase().as_str() {
+        "parquet" => false,
+        "csv" => true,
         _ => {
             return Err(ConstructorError::msg(format!(
                 "format `{format}` is not `parquet` or `csv`"
@@ -313,9 +434,20 @@ pub async fn run_query_to_file(
             path.display()
         )));
     }
+    if csv {
+        let (sql, target) = (sql.to_string(), path.to_path_buf());
+        let values: Vec<DValue> = sql_params.iter().map(param).collect();
+        let db = database.to_string();
+        let rows = blocking(database, move |c| write_csv(c, &db, &sql, values, &target)).await?;
+        return Ok(Written {
+            path: path.to_path_buf(),
+            rows,
+        });
+    }
+    // Parquet: DuckDB's own writer.
     let tmp = tmp_path(path)?;
     let quoted = tmp.display().to_string().replace('\'', "''");
-    let copy = format!("COPY ({sql}) TO '{quoted}' ({options})");
+    let copy = format!("COPY ({sql}) TO '{quoted}' (FORMAT parquet)");
     let values: Vec<DValue> = sql_params.iter().map(param).collect();
     let db = database.to_string();
     let (tmp2, target) = (tmp.clone(), path.to_path_buf());

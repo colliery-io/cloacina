@@ -235,8 +235,9 @@ are different:
   The build has no DuckDB extensions.
 - The SQL is DuckDB SQL. Each `?` takes the next value of the parameters. A
   JSON value binds by its own kind, as in the MySQL provider.
-- `query_to_file` writes with DuckDB's `COPY ... TO`. A Parquet file has
-  DuckDB's types. A CSV file has a header row and DuckDB's text forms.
+- `query_to_file` writes Parquet with DuckDB's `COPY ... TO`, so a Parquet
+  file has DuckDB's types. It writes CSV as the other two providers do, with
+  the same text forms.
 - One agent runs calls on one file at the same time. A second agent that
   opens the same file fails with DuckDB's lock error. Give each agent its own
   file.

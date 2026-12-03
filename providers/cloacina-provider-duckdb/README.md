@@ -20,8 +20,9 @@ in place of `connection`. The SQL is DuckDB SQL, with `?` for each parameter.
 - `database`: the path of the database file, or `:memory:`. DuckDB makes the
   file when it does not exist. All members of one process that name
   `:memory:` share one in-memory database.
-- `query_to_file` writes with DuckDB's `COPY ... TO`: Parquet with DuckDB's
-  types, or CSV with a header row and DuckDB's text forms.
+- `query_to_file` writes Parquet with DuckDB's `COPY ... TO` (DuckDB's
+  types), and CSV with `cloacina-tabular`, in the text forms of the postgres
+  and mysql providers.
 
 The docs page [Database
 Providers](https://colliery-io.github.io/cloacina/reference/providers/)

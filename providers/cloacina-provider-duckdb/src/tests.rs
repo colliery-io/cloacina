@@ -630,3 +630,27 @@ async fn the_first_poll_with_a_key_stores_the_last_row_and_its_key() {
         [3]
     );
 }
+
+/// One row of each common type, as CSV. The postgres provider's test checks
+/// the same text (CLOACINA-T-1358).
+const SAME_CSV: &str = "b,i,f,n,t,bt,d,tm,ts,tz\n\
+true,7,2.5,12.50,robin,\\x00ff,2026-12-03,04:05:06.500,2026-12-03T04:05:06.123456,2026-12-03T04:05:06Z\n";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn csv_values_have_the_forms_of_the_other_providers() {
+    let db = fresh_db("same_csv");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("row.csv");
+    run_query_to_file(
+        &db,
+        "SELECT true AS b, 7 AS i, 2.5::DOUBLE AS f, 12.50::DECIMAL(10,2) AS n, 'robin' AS t, \
+         '\\x00\\xFF'::BLOB AS bt, DATE '2026-12-03' AS d, TIME '04:05:06.5' AS tm, \
+         TIMESTAMP '2026-12-03 04:05:06.123456' AS ts, TIMESTAMPTZ '2026-12-03 04:05:06+00' AS tz",
+        &[],
+        "csv",
+        &path,
+    )
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), SAME_CSV);
+}

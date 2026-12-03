@@ -7,6 +7,9 @@ cloacina core (ADR A-0010); config-schema changes are breaking changes.
 
 ### Added
 
+- `query_to_file` writes CSV with `cloacina-tabular`, in the text forms of
+  the postgres and mysql providers; Parquet stays on `COPY ... TO`
+  (CLOACINA-T-1358).
 - `key` on `new_rows`: a unique column that orders rows with one `column`
   value; the cursor is then `{"last": v, "key": k}` (CLOACINA-T-1357).
 - `params_key` on `query`, `execute` and `query_to_file`: the context key of
