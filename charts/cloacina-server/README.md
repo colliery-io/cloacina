@@ -164,7 +164,7 @@ Each value of [`values.yaml`](./values.yaml), with its default.
 | retention.taskOutputDays | int | `30` | Days to keep the stored output of a task attempt (CLOACINA-T-1091), whether `runHistoryDays` is set or not. `0` keeps it for ever. `CLOACINA_TASK_OUTPUT_RETENTION_DAYS`. |
 | retention.intervalSeconds | int | `300` | Seconds between passes of the retention job. `CLOACINA_RETENTION_INTERVAL_S`. |
 | taskOutput.maxBytes | int | `262144` | Bytes of the end of what each fleet task attempt writes on stdout and stderr that are kept with its result; longer output is cut at its start. `0` keeps none. `CLOACINA_TASK_OUTPUT_MAX_BYTES`. |
-| fleetTaskTimeLimits.defaultSeconds | int | `300` | Time limit (seconds) of a fleet task that sets none of its own, and of a graph firing on the fleet. `CLOACINA_FLEET_TASK_TIMEOUT_S`. |
+| fleetTaskTimeLimits.defaultSeconds | int | `300` | Time limit (seconds) of a fleet task that sets none of its own. `CLOACINA_FLEET_TASK_TIMEOUT_S`. |
 | fleetTaskTimeLimits.maxSeconds | int | `86400` | Longest time limit (seconds) a fleet task can get; a task that asks for more gets this value. `CLOACINA_FLEET_TASK_TIMEOUT_MAX_S`. |
 | fleetTaskTimeLimits.artifactFetchWaitSeconds | int | `300` | How long (seconds) a fleet task waits, per attempt, while agents cannot fetch its package artifact; then the attempt fails. `0`: the first failed fetch fails the attempt. `CLOACINA_FLEET_ARTIFACT_FETCH_WAIT_S`. |
 | alertWebhook.url | string | `""` | URL that gets a JSON `POST` when a run ends (`CLOACINA_ALERT_WEBHOOK_URL`), for example `https://alerts.example.com/hook`. Empty: off. A URL that holds a token belongs in a Secret: use `urlSecretRef`. |
@@ -329,7 +329,7 @@ retention:
   intervalSeconds: 300
 
 fleetTaskTimeLimits:
-  defaultSeconds: 300       # a task with no limit of its own; a graph firing
+  defaultSeconds: 300       # a task with no limit of its own
   maxSeconds: 86400
 
 alertWebhook:

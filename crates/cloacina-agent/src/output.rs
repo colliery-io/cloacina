@@ -32,7 +32,7 @@
 //! worker exited, or was killed for its memory or time limit). The agent
 //! sends the buffer with the result ([`cloacina::fleet::AttemptOutput`]).
 //!
-//! Lines a worker writes while no task runs on it (its start, a graph firing,
+//! Lines a worker writes while no task runs on it (its start, a reactor,
 //! a poll) are written to the agent's log with no task ids and kept nowhere.
 
 use std::collections::{HashMap, VecDeque};

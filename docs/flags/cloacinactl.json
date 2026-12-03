@@ -559,7 +559,7 @@
           "default": null,
           "env": "CLOACINA_FLEET_TASK_TIMEOUT_S",
           "global": false,
-          "help": "Time limit (seconds) of a fleet task that sets none of its own, and of a graph firing on the fleet. Overrides `[server].fleet_task_timeout_s`",
+          "help": "Time limit (seconds) of a fleet task that sets none of its own. Overrides `[server].fleet_task_timeout_s`",
           "hidden": false,
           "id": "fleet_task_timeout_s",
           "long": "fleet-task-timeout-s",

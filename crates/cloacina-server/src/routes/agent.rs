@@ -590,7 +590,7 @@ pub async fn report_result(
 /// An agent got a push that it cannot decode. It has no task id, so it names
 /// the push by its delivery-outbox id. The server reads its own row, and the
 /// dispatch of that packet ends with a failure that names a likely version
-/// mismatch: the task's retry policy decides the next run, a graph firing
+/// mismatch: the task's retry policy decides the next run, a poll
 /// ends with the error
 /// ([`crate::fleet_coordinator::fail_undecodable_packet`]).
 ///

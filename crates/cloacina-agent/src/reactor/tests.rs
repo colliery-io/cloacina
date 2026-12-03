@@ -35,19 +35,20 @@ const CRASH_FILE_ENV: &str = "CLOACINA_AGENT_TEST_REACTOR_CRASH";
 /// The declaration of `graph` with a graph function of the test: it ends the
 /// worker when the crash file is there, else it completes with no output.
 pub(crate) fn test_declaration(graph: &GraphPackageMetadata) -> ComputationGraphDeclaration {
-    let mut declaration =
-        packaging_bridge::build_declaration_without_code(graph, None, String::new());
-    declaration.reactor.graph_fn = Arc::new(|_cache| {
-        Box::pin(async move {
-            if let Ok(file) = std::env::var(CRASH_FILE_ENV)
-                && std::fs::remove_file(&file).is_ok()
-            {
-                std::process::exit(9);
-            }
-            cloacina::computation_graph::GraphResult::completed(Vec::new())
-        })
-    });
-    declaration
+    packaging_bridge::declaration_with_graph_fn(
+        graph,
+        Arc::new(|_cache| {
+            Box::pin(async move {
+                if let Ok(file) = std::env::var(CRASH_FILE_ENV)
+                    && std::fs::remove_file(&file).is_ok()
+                {
+                    std::process::exit(9);
+                }
+                cloacina::computation_graph::GraphResult::completed(Vec::new())
+            })
+        }),
+        None,
+    )
 }
 
 fn passthrough(name: &str) -> AccumulatorDeclarationEntry {

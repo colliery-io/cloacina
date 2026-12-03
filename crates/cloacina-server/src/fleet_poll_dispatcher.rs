@@ -372,7 +372,7 @@ impl FleetPollDispatcher {
             &tenant,
             &runnable_triples,
             // A poll names no pool and has no request: the pool `default`,
-            // packed by free slots, as a graph firing.
+            // packed by free slots.
             &TaskDemand::pool(cloacina_api_types::DEFAULT_AGENT_POOL),
             &FleetLoad::new(),
         ) else {

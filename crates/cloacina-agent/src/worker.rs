@@ -196,8 +196,8 @@ pub(crate) enum WorkerInput {
 
 /// What the agent needs to hold a worker to its limits.
 struct JobInfo {
-    /// The id a cancel names: the dispatch id of a task, the firing id of a
-    /// firing, the poll id of a poll.
+    /// The id a cancel names: the dispatch id of a task, the poll id of a
+    /// poll, the stop id of a reactor.
     stop_id: Option<String>,
     timeout_seconds: u32,
     /// The memory request. A firing and a poll have none.
@@ -566,8 +566,8 @@ impl WorkerSettings {
         }
     }
 
-    /// The memory limit of a job: its request, or its share of the agent. A
-    /// graph firing has no request and gets the share (CLOACINA-T-1125).
+    /// The memory limit of a job: its request, or its share of the agent
+    /// (CLOACINA-T-1125).
     pub(crate) fn memory_limit_for(&self, request: Option<u64>) -> Option<u64> {
         request.or(self.default_memory_limit)
     }
@@ -1666,7 +1666,7 @@ mod spawn {
 
     /// Open the capture of a task's output on the worker, before the job goes
     /// in. Returns the key of the attempt and where its output comes. `None`
-    /// for a graph firing, a poll and a load-only job.
+    /// for a poll, a reactor and a load-only job.
     fn begin_capture(
         worker: &mut Worker,
         input: &mut WorkerInput,

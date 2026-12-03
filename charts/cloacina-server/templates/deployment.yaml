@@ -298,7 +298,7 @@ spec:
             # The end of each task attempt's output (CLOACINA-T-1091).
             - name: CLOACINA_TASK_OUTPUT_MAX_BYTES
               value: {{ .Values.taskOutput.maxBytes | int64 | quote }}
-            # Time limits of fleet tasks and graph firings (CLOACINA-T-1014).
+            # Time limits of fleet tasks (CLOACINA-T-1014).
             - name: CLOACINA_FLEET_TASK_TIMEOUT_S
               value: {{ .Values.fleetTaskTimeLimits.defaultSeconds | int64 | quote }}
             - name: CLOACINA_FLEET_TASK_TIMEOUT_MAX_S

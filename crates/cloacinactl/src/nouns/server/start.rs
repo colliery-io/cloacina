@@ -65,8 +65,8 @@ pub struct ServerSettingArgs {
     #[arg(long, env = "CLOACINA_TASK_OUTPUT_RETENTION_DAYS")]
     pub task_output_retention_days: Option<u64>,
 
-    /// Time limit (seconds) of a fleet task that sets none of its own, and of
-    /// a graph firing on the fleet. Overrides `[server].fleet_task_timeout_s`.
+    /// Time limit (seconds) of a fleet task that sets none of its own.
+    /// Overrides `[server].fleet_task_timeout_s`.
     #[arg(long, env = "CLOACINA_FLEET_TASK_TIMEOUT_S")]
     pub fleet_task_timeout_s: Option<u64>,
 

@@ -755,19 +755,6 @@ fn runner_key(packet: &ReactorStartPacket) -> (String, String) {
     )
 }
 
-/// Send a control line to the worker of a reactor this agent runs. Returns
-/// whether the reactor runs here.
-#[allow(dead_code)] // The inject route of CLOACINA-T-1320 calls it.
-pub(crate) fn send_control(tenant: Option<&str>, reactor: &str, control: &ReactorControl) -> bool {
-    let key = (tenant.unwrap_or_default().to_string(), reactor.to_string());
-    let Ok(line) = serde_json::to_string(control) else {
-        return false;
-    };
-    runners()
-        .get(&key)
-        .is_some_and(|running| running.control.send(line).is_ok())
-}
-
 /// What the agent keeps of a reactor between two workers.
 #[derive(Default)]
 pub(crate) struct RunnerState {

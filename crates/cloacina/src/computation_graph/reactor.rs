@@ -517,10 +517,6 @@ pub struct Reactor {
     /// criteria, under `Latest` and `Sequential` (CLOACINA-T-1257) — this is
     /// the seam a WASM reactor constructor's `evaluate` plugs into.
     evaluator: Option<Arc<dyn ReactorFireDecider>>,
-    /// Where firings execute (CLOACI-T-0722): in-process by default, or the
-    /// server's fleet executor (whole-graph dispatch to an agent). Every fire
-    /// event carries the compiled closure as the executor's fallback.
-    graph_executor: Arc<dyn super::graph_executor::GraphExecutor>,
 }
 
 impl Reactor {
@@ -553,19 +549,7 @@ impl Reactor {
             stats: Arc::new(ReactorStats::default()),
             barriers: Arc::new(std::sync::Mutex::new(VecDeque::new())),
             evaluator: None,
-            graph_executor: super::graph_executor::in_process_graph_executor(),
         }
-    }
-
-    /// Set where firings execute (CLOACI-T-0722): the server injects its
-    /// fleet executor here when `--default-executor fleet`; embedded and
-    /// default paths keep the in-process executor.
-    pub fn with_graph_executor(
-        mut self,
-        executor: Arc<dyn super::graph_executor::GraphExecutor>,
-    ) -> Self {
-        self.graph_executor = executor;
-        self
     }
 
     /// Set a pluggable firing-decision hook (CLOACI-T-0828).
@@ -1010,7 +994,6 @@ impl Reactor {
         let graph = self.graph.clone();
         let criteria = self.criteria;
         let dal_exec = self.store.clone();
-        let tenant_id_exec = self.tenant_id.clone();
         let firing_tenant_exec = self.tenant_id.clone().or(self.firing_tenant.clone());
         let graph_name_exec = self.graph_name.clone();
         let batch_flush = self.batch_flush_senders.clone();
@@ -1022,9 +1005,6 @@ impl Reactor {
         // an external firing decision (a WASM reactor `evaluate`), under Latest
         // and, since CLOACINA-T-1257, Sequential.
         let evaluator = self.evaluator.clone();
-        // CLOACI-T-0722: firings run through the pluggable executor (in-process
-        // by default; the fleet executor ships them to an agent).
-        let graph_executor = self.graph_executor.clone();
 
         loop {
             tokio::select! {
@@ -1064,14 +1044,7 @@ impl Reactor {
                                 // CLOACI-T-0775: capture the triggering inputs before
                                 // the snapshot is moved into the graph call.
                                 let fire_inputs = capture_fire_inputs(&snapshot);
-                                let result = graph_executor
-                                    .execute(super::graph_executor::GraphFireEvent {
-                                        graph_name: graph_name_exec.clone(),
-                                        tenant_id: tenant_id_exec.clone(),
-                                        snapshot,
-                                        in_process: graph.clone(),
-                                    })
-                                    .await;
+                                let result = graph(snapshot).await;
                                 metrics::counter!(
                                     "cloacina_reactor_fires_total",
                                     "graph" => graph_name_exec.clone(),
@@ -1173,14 +1146,7 @@ impl Reactor {
                                         ).await;
                                         // CLOACI-T-0775: capture inputs before the move.
                                         let fire_inputs = capture_fire_inputs(&snapshot);
-                                        let result = graph_executor
-                                            .execute(super::graph_executor::GraphFireEvent {
-                                                graph_name: graph_name_exec.clone(),
-                                                tenant_id: tenant_id_exec.clone(),
-                                                snapshot,
-                                                in_process: graph.clone(),
-                                            })
-                                            .await;
+                                        let result = graph(snapshot).await;
                                         metrics::counter!(
                                             "cloacina_reactor_fires_total",
                                             "graph" => graph_name_exec.clone(),

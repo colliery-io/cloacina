@@ -57,8 +57,7 @@ unsafe impl Sync for LoadedGraphPlugin {}
 
 impl LoadedGraphPlugin {
     /// Load a graph plugin from library bytes. The library is written to a temp
-    /// file, loaded via fidius, and kept resident for reuse. Public so the
-    /// execution agent can run whole-graph firings (CLOACI-T-0722).
+    /// file, loaded via fidius, and kept resident for reuse.
     pub fn load(library_data: &[u8]) -> Result<Self, String> {
         let temp_dir =
             tempfile::TempDir::new().map_err(|e| format!("Failed to create temp dir: {}", e))?;
@@ -253,23 +252,6 @@ pub fn try_build_declaration_from_ffi_in(
     ))
 }
 
-/// A `ComputationGraphDeclaration` from a package's metadata document, with no
-/// code behind its graph (CLOACINA-T-1075). Nothing is opened: the graph
-/// function fails each firing it is asked to run with `reason`. A server that
-/// loads packages from metadata only uses this; its graph executor sends each
-/// firing to an agent of the tenant, which runs the graph.
-pub fn build_declaration_without_code(
-    graph_meta: &GraphPackageMetadata,
-    provider_root: Option<&std::path::Path>,
-    reason: String,
-) -> ComputationGraphDeclaration {
-    let graph_fn: CompiledGraphFn = Arc::new(move |_cache: InputCache| {
-        let msg = reason.clone();
-        Box::pin(async move { GraphResult::error(GraphError::Execution(msg)) })
-    });
-    declaration_with_graph_fn(graph_meta, graph_fn, provider_root)
-}
-
 /// The input strategy a package names: `"sequential"`, else `latest`.
 pub fn input_strategy_named(name: &str) -> InputStrategy {
     match name {
@@ -291,7 +273,9 @@ pub fn apply_manifest_input_strategy(
     }
 }
 
-fn declaration_with_graph_fn(
+/// The declaration of a graph from its metadata, with `graph_fn` as the
+/// function a firing runs.
+pub fn declaration_with_graph_fn(
     graph_meta: &GraphPackageMetadata,
     graph_fn: CompiledGraphFn,
     provider_root: Option<&std::path::Path>,

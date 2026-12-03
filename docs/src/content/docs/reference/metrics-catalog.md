@@ -69,16 +69,14 @@ server has no such limit.
 | `cloacina_fleet_results_stored_for_replica_total` | `tenant` | Agent reports that came to a replica that did not wait for them, stored for the replica that dispatched the task. Above zero only with more than one replica: add the values of all replicas. |
 | `cloacina_fleet_cancels_sent_total` | — | Cancels sent to an agent for a dispatch with no report in the task's time limit plus 30 seconds. The agent kills the worker process. |
 | `cloacina_fleet_late_report_waits_total` | — | Result waits that went past the time limit plus 30 seconds because the agent still held the packet. The wait goes on for up to 15 minutes. |
-| `cloacina_fleet_graph_late_report_waits_total` | — | The same for graph firings: firing result waits that went past the firing's time limit plus 30 seconds because the agent still held the packet. The reactor waits for its firing meanwhile. |
 | `cloacina_fleet_worker_starts_total` | `start` | Jobs that agents ran in a worker process. `start` ∈ `cold`, `warm` (a [warm worker](../../explanation/service/execution-agent-fleet/#warm-workers)). Inline jobs are not counted. |
 | `cloacina_fleet_warm_workers_retired_total` | `reason` | Warm workers that agents ended. `reason` ∈ `idle`, `max_jobs`, `memory` (it held more memory after a job than its agent allows), `dirty` (a job changed the environment or left a process running), `pool_full`, `pressure` (the agent was above 80% of its memory), `dead`, `other`. A worker killed with its job is not counted. |
 | `cloacina_fleet_refused_results_total` | `reason` | Agent reports refused because of their sender. `reason` ∈ `other_tenant` (the agent is in another tenant than the dispatch), `not_the_target` (the packet is not for that agent). The report changes no state. An honest agent does not cause one. |
 | `cloacina_trigger_polls_total` | `outcome` | Polls of poll triggers. `outcome` ∈ `fire`, `skip`, `error` (the reason is in `last_poll_error`), `in_flight` (an interval skipped while the last poll runs). |
-| `cloacina_fleet_polls_total` | `answer` | Polls of poll triggers and Python polling accumulators sent to agents. `answer` ∈ `fire`, `skip`, `emit`, `failed`, `missed`. |
+| `cloacina_fleet_polls_total` | `answer` | Polls of poll triggers sent to agents. `answer` ∈ `fire`, `skip`, `failed`, `missed`. |
 | `cloacina_fleet_polls_missed_total` | `reason` | Polls with no answer. `reason` ∈ `no_build`, `no_agent`, `enqueue`, `no_answer` (none within `--fleet-poll-timeout-s` plus 10 s), `refused`, `bad_answer`. Sustained `no_agent`: the tenant has no agent of this release. |
-| `cloacina_accumulator_polls_total` | `outcome` | Polls of Python polling accumulators, as the server sees them. `outcome` ∈ `emit`, `skip`, `missed`, `in_flight`. |
 | `cloacina_fleet_pool_scaled_total` | `direction` | Autoscaler changes of a pool's agent count. `direction` ∈ `up`, `down` (back to the min after `CLOACINA_AUTOSCALE_IDLE_S` idle). Only the replica that led the tick counts. |
-| `cloacina_fleet_undecodable_packets_total` | `kind` | Work packets that an agent could not decode. `kind` ∈ `agent_work`, `agent_graph`, `agent_poll`. Above zero: the server and an agent run different versions. |
+| `cloacina_fleet_undecodable_packets_total` | `kind` | Work packets that an agent could not decode. `kind` ∈ `agent_work`, `agent_poll`. Above zero: the server and an agent run different versions. |
 | `cloacina_fleet_refused_undecodable_total` | — | Undecodable reports that named a delivery row of another agent or tenant. An honest agent does not cause one. |
 | `cloacina_priority_held_total` | `tenant` | Runs that started at a lower [priority](../../explanation/priority/) than asked, because the key or the package may not set that priority. |
 | `cloacina_fleet_dispatch_deferred_total` | — | Dispatch tries put back because no agent could take the task. The task keeps its attempt count and is tried again after 2 s. Sustained growth: a tenant needs more agents. |
@@ -136,7 +134,7 @@ server has no such limit.
 | `cloacina_fleet_pool_memory_offered_bytes` | `tenant`, `pool` | Memory that the live agents of the pool offer to tasks. |
 | `cloacina_fleet_pool_waiting_tasks` | `tenant`, `pool` | The pool's `Ready` tasks on no agent, on the last tick. |
 | `cloacina_fleet_pool_waiting_unplaceable_tasks` | `tenant`, `pool` | Waiting tasks that request more than one agent of the pool holds. They do not scale the pool. Raise the pool's limits or lower the request. |
-| `cloacina_fleet_poll_floor_tenants` | — | Tenants that the fleet loop keeps at one agent or more, for a poll trigger or a Python polling accumulator. Set by the leader replica. |
+| `cloacina_fleet_poll_floor_tenants` | — | Tenants that the fleet loop keeps at one agent or more, for a poll trigger or a reactor. Set by the leader replica. |
 | `cloacina_tenant_compiler_tenants_pending` | — | Tenants with a `pending` or `building` package, not `public`. Set by the leader replica with a compiler per tenant. Above 0 while `cloacina_tenant_compiler_starts_total` does not move: compilers do not start or finish. |
 | `cloacina_python_runtime_wedged` | — | `1` when a hung import holds the embedded Python interpreter, else `0`. While `1`, Python loads hang or fail and `/ready` answers 503: restart the process. |
 | `cloacina_delivery_outbox_open` | — | Outbox rows with no ack (`pending` and `delivered`). Sustained growth: no live agent for the recipient, or the relay does not drain. |

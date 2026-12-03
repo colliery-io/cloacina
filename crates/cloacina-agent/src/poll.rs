@@ -21,8 +21,8 @@
 //! calls the trigger and answers fire (with the trigger's context) or skip,
 //! on `/v1/agent/result` under the packet's poll id.
 //!
-//! CLOACINA-T-1143: a poll is a job of a worker process, beside a task and a
-//! graph firing (`worker::PollJob`):
+//! CLOACINA-T-1143: a poll is a job of a worker process, beside a task
+//! (`worker::PollJob`):
 //! - in the agent process (`process_poll_packet` in `main.rs`): the checks of
 //!   this module ([`still_wanted`], [`wrong_arch`]) and the fetch of the
 //!   package;

@@ -237,7 +237,7 @@ mod unified_schema {
         /// Fleet result inbox (CLOACINA-T-1015): an agent report that reached
         /// a server replica with no wait for it, kept until the replica that
         /// waits takes it. `task_execution_id` is the key of the wait (a task
-        /// execution id or a graph firing id). A row nobody takes is deleted
+        /// execution id or a poll id). A row nobody takes is deleted
         /// by age and changes no state.
         fleet_result_inbox (id) {
             id -> DbUuid,

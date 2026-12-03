@@ -994,7 +994,7 @@ pub async fn run(
     );
     metrics::describe_counter!(
         "cloacina_fleet_worker_starts_total",
-        "Jobs (tasks and graph firings) that agents ran in a worker process, \
+        "Jobs (tasks and polls) that agents ran in a worker process, \
          from the agents' heartbeats (CLOACINA-T-1126): `start` is `cold` (a \
          new worker process, which loads the package) or `warm` (a worker \
          that ran a job of the same package version and tenant before and \

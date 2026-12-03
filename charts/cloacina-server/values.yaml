@@ -588,13 +588,13 @@ taskOutput:
 # ===========================================================================
 # Time limits of fleet tasks (CLOACINA-T-1014)
 #
-# Apply to tasks that run on execution agents, and to graph firings sent to
-# an agent. The defaults are the server's own. The server does not start when
+# Apply to tasks that run on execution agents. The defaults are the server's
+# own. The server does not start when
 # defaultSeconds is above maxSeconds or either is 0.
 # ===========================================================================
 fleetTaskTimeLimits:
-  # -- Time limit (seconds) of a fleet task that sets none of its own, and of
-  # a graph firing on the fleet. `CLOACINA_FLEET_TASK_TIMEOUT_S`.
+  # -- Time limit (seconds) of a fleet task that sets none of its own.
+  # `CLOACINA_FLEET_TASK_TIMEOUT_S`.
   defaultSeconds: 300
   # -- Longest time limit (seconds) a fleet task can get; a task that asks
   # for more gets this value. `CLOACINA_FLEET_TASK_TIMEOUT_MAX_S`.

@@ -496,16 +496,14 @@ faster or increase `--fleet-poll-timeout-s`.
 
 ### A Python polling accumulator sends nothing
 
-**Cause:** on a server without single trust, the poll function runs on an
-agent of the tenant. A poll with no answer sends nothing for that interval,
-and the server logs `polling accumulator: no value this interval` with the
-reason. The reasons are those of a poll trigger, with `job:accumulator_poll`.
-A poll function can also return a value that is not JSON. A server with no agent fleet logs `polling accumulator not polled`. A
-poll function that returns `None` sends nothing.
+**Cause:** on a server without single trust, the poll function runs in the
+worker of its reactor, on an agent of the tenant. With no live agent of the
+tenant the reactor has no owner (`unassigned` in `GET /v1/health/reactors`)
+and nothing polls. A poll function that returns `None` sends nothing, and a
+value that is not JSON is logged by the worker and dropped.
 
-**Fix:** run an agent of the tenant, of this release, as for a poll trigger.
-`cloacina_accumulator_polls_total{outcome}` shows the result of each poll:
-`emit`, `skip`, `missed`, `in_flight`.
+**Fix:** run an agent of the tenant, of this release. With an actuator, the
+fleet loop keeps one agent for a tenant with a reactor.
 
 ### Pagination: total is the page size
 

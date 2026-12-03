@@ -2608,7 +2608,7 @@ fn write_cache_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
     std::fs::rename(&tmp, path)
 }
 
-/// Fetch what a task or a graph firing of this package needs into the cache
+/// Fetch what a job of this package needs into the cache
 /// directory, one time per digest: the library (Rust), or the source archive
 /// and the vendored dependencies (Python), and the bundled providers.
 async fn prepare_package(

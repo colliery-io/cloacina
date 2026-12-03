@@ -12,7 +12,7 @@ read them; the stack is stopped before they run.
 | Fixture | Run | Variables |
 |---|---|---|
 | `fleet-workers-rust` | its workflow | `CLOACINA_AGENT_TEST_TASK_LIB`, `CLOACINA_AGENT_TEST_TASK` (task `quick`) |
-| `demo-routing-rust` | its reactor, fired by hand | `CLOACINA_AGENT_TEST_GRAPH_LIB`, `_GRAPH_RX`, `_GRAPH_CACHE` |
+| `demo-routing-rust` | its reactor, given to the agent | `CLOACINA_AGENT_TEST_GRAPH_LIB`, `_GRAPH_RX`, `_GRAPH_CACHE` |
 | `demo-constructor-rust` | its workflow | `CLOACINA_AGENT_TEST_CONSTRUCTOR_LIB`, `_PROVIDERS`, `_TASK` (node `reader`) |
 | `measure-datastack-py` | its workflow | `CLOACINA_AGENT_TEST_DATASTACK_ARCHIVE`, `_VENDOR`, `_TASK` |
 | `demo-kafka-stream-rust` (`--kafka`) | not run: fetched as an agent fetches it | `CLOACINA_AGENT_TEST_KAFKA_LIB`, `_PROVIDERS`, `_RX` |
@@ -108,23 +108,6 @@ def _task_name(tasks: list[dict], short: str) -> str:
     raise AssertionError(f"no task {short!r} in {[t['task_name'] for t in tasks]}")
 
 
-def _fire(stack: FleetStack, reactor: str, inputs: dict, timeout_s: float = 300.0) -> None:
-    """Fire a reactor by hand once the server has loaded it."""
-    deadline = time.time() + timeout_s
-    last = ""
-    while time.time() < deadline:
-        try:
-            stack.api("POST", f"/v1/health/reactors/{reactor}/fire", {"mode": "fire_with", "inputs": inputs})
-            print(f"  ok: fired {reactor}")
-            return
-        except urllib.error.HTTPError as exc:
-            last = f"HTTP {exc.code}: {exc.read().decode(errors='replace')}"
-        except Exception as exc:
-            last = str(exc)
-        time.sleep(2.0)
-    raise AssertionError(f"reactor {reactor} could not be fired within {timeout_s:.0f} s; last: {last}")
-
-
 def _agent_get(stack: FleetStack, key: str, path: str) -> bytes:
     req = urllib.request.Request(f"{stack.server_url}{path}", headers={"Authorization": f"Bearer {key}"})
     with urllib.request.urlopen(req, timeout=120) as resp:
@@ -209,7 +192,16 @@ def measure_cache(env_file, kafka=False, kafka_broker="localhost:9092"):
         for fixture in fixtures:
             print(f"  publishing {fixture}")
             stack.compile_fixture(fixture, timeout_s=1800.0)
+        before = _entries(cache)
         stack.start_agent(max_concurrency=4, env={"CLOACINA_AGENT_CACHE_DIR": str(cache)})
+
+        # A Rust graph: the server gives its reactor to the agent, and the
+        # reactor's worker loads the library (CLOACINA-A-0024). It is first:
+        # the library comes with no run, as soon as the agent is live.
+        lib, _ = _library(cache, _wait_new(cache, before, _has_library, "library"))
+        found["CLOACINA_AGENT_TEST_GRAPH_LIB"] = str(lib)
+        found["CLOACINA_AGENT_TEST_GRAPH_RX"] = ROUTING_RX
+        found["CLOACINA_AGENT_TEST_GRAPH_CACHE"] = json.dumps(ROUTING_INPUTS)
 
         # A Rust task.
         before = _entries(cache)
@@ -217,14 +209,6 @@ def measure_cache(env_file, kafka=False, kafka_broker="localhost:9092"):
         lib, _ = _library(cache, _wait_new(cache, before, _has_library, "library"))
         found["CLOACINA_AGENT_TEST_TASK_LIB"] = str(lib)
         found["CLOACINA_AGENT_TEST_TASK"] = _task_name(tasks, "quick")
-
-        # A Rust graph firing.
-        before = _entries(cache)
-        _fire(stack, ROUTING_RX, ROUTING_INPUTS)
-        lib, _ = _library(cache, _wait_new(cache, before, _has_library, "library"))
-        found["CLOACINA_AGENT_TEST_GRAPH_LIB"] = str(lib)
-        found["CLOACINA_AGENT_TEST_GRAPH_RX"] = ROUTING_RX
-        found["CLOACINA_AGENT_TEST_GRAPH_CACHE"] = json.dumps(ROUTING_INPUTS)
 
         # A constructor node: the library and the providers the compiler built
         # to WASM and bundled.
