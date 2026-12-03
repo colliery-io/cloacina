@@ -1,0 +1,335 @@
+/*
+ *  Copyright 2026 Colliery Software
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+//! Tests against a live Postgres: the `angreal services` database
+//! (localhost:15432, user `cloacina`) unless `PG_TEST_HOST` and `PG_TEST_PORT`
+//! say otherwise. CI starts the same database as a service.
+
+use super::*;
+use cloacina_constructor_contract::{TaskInvocation, TaskObject, TaskOutcome};
+use serde_json::json;
+
+/// One runtime for every database test. The pools live for the process and
+/// their connections run on the runtime that made them, as in the agent,
+/// where the provider has one runtime.
+pub fn rt() -> &'static tokio::runtime::Runtime {
+    static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    })
+}
+
+macro_rules! db_test {
+    ($name:ident, $body:block) => {
+        #[test]
+        fn $name() {
+            rt().block_on(async $body)
+        }
+    };
+}
+
+/// The connection name the tests use; its variables point at the test database.
+pub const CONN: &str = "provider_test";
+
+pub fn setup() {
+    let host = std::env::var("PG_TEST_HOST").unwrap_or_else(|_| "localhost".into());
+    let port = std::env::var("PG_TEST_PORT").unwrap_or_else(|_| "15432".into());
+    conn::test_env::set("POSTGRES_PROVIDER_TEST_HOST", &host);
+    conn::test_env::set("POSTGRES_PROVIDER_TEST_PORT", &port);
+    conn::test_env::set("POSTGRES_PROVIDER_TEST_USER", "cloacina");
+    conn::test_env::set("POSTGRES_PROVIDER_TEST_PASSWORD", "cloacina");
+    conn::test_env::set("POSTGRES_PROVIDER_TEST_DATABASE", "cloacina");
+    conn::test_env::set("POSTGRES_PROVIDER_TEST_SSLMODE", "disable");
+}
+
+/// A table name of its own for each test, so tests can run at the same time.
+pub async fn fresh_table(name: &str, columns: &str) -> String {
+    setup();
+    let table = format!("t1328_{name}");
+    run_execute(CONN, &format!("DROP TABLE IF EXISTS {table}"), &[])
+        .await
+        .unwrap();
+    run_execute(CONN, &format!("CREATE TABLE {table} ({columns})"), &[])
+        .await
+        .unwrap();
+    table
+}
+
+/// Runs a member through its `TaskObject`, as the host does.
+async fn run_member(member: Box<dyn TaskObject>, context: serde_json::Value) -> TaskOutcome {
+    let inv = TaskInvocation {
+        context_json: context.to_string(),
+        log_context: None,
+    };
+    let out = member.execute(serde_json::to_string(&inv).unwrap()).await;
+    serde_json::from_str(&out).unwrap()
+}
+
+fn query_member(sql: &str, max_rows: u64) -> Box<dyn TaskObject> {
+    let cfg = __QueryConfig {
+        connection: CONN.into(),
+        sql: sql.into(),
+        max_rows,
+    };
+    Query::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
+}
+
+fn execute_member(sql: &str) -> Box<dyn TaskObject> {
+    let cfg = __ExecuteConfig {
+        connection: CONN.into(),
+        sql: sql.into(),
+    };
+    Execute::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
+}
+
+fn context_of(out: &TaskOutcome) -> serde_json::Value {
+    assert!(out.success, "member failed: {:?}", out.error);
+    serde_json::from_str(out.context_json.as_deref().unwrap()).unwrap()
+}
+
+db_test!(execute_then_query_through_the_members, {
+    let t = fresh_table("members", "id int primary key, name text").await;
+
+    let out = run_member(
+        execute_member(&format!("INSERT INTO {t} VALUES ($1, $2), ($3, $4)")),
+        json!({ "sql_params": [1, "robin", 2, "sam"], "keep": true }),
+    )
+    .await;
+    let ctx = context_of(&out);
+    assert_eq!(ctx["rows_affected"], 2);
+    assert_eq!(ctx["keep"], true, "the member keeps the incoming context");
+
+    let out = run_member(
+        query_member(
+            &format!("SELECT id, name FROM {t} WHERE id >= $1 ORDER BY id"),
+            10,
+        ),
+        json!({ "sql_params": [1] }),
+    )
+    .await;
+    let ctx = context_of(&out);
+    assert_eq!(ctx["row_count"], 2);
+    assert_eq!(
+        ctx["rows"],
+        json!([{ "id": 1, "name": "robin" }, { "id": 2, "name": "sam" }])
+    );
+});
+
+db_test!(a_query_without_params_needs_no_sql_params, {
+    setup();
+    let out = run_member(query_member("SELECT 1 AS one", 1), json!({})).await;
+    assert_eq!(context_of(&out)["rows"], json!([{ "one": 1 }]));
+});
+
+db_test!(more_rows_than_max_rows_fails_the_task, {
+    setup();
+    let out = run_member(
+        query_member("SELECT generate_series(1, 5) AS n", 4),
+        json!({}),
+    )
+    .await;
+    assert!(!out.success);
+    let err = out.error.unwrap();
+    assert!(err.contains("max_rows (4)"), "{err}");
+
+    let out = run_member(
+        query_member("SELECT generate_series(1, 4) AS n", 4),
+        json!({}),
+    )
+    .await;
+    assert_eq!(context_of(&out)["row_count"], 4);
+});
+
+db_test!(a_sql_error_names_the_problem_and_not_the_password, {
+    setup();
+    let out = run_member(
+        query_member("SELECT * FROM no_such_table_t1328", 10),
+        json!({}),
+    )
+    .await;
+    assert!(!out.success);
+    let err = out.error.unwrap();
+    assert!(err.contains("no_such_table_t1328"), "{err}");
+    assert!(err.contains("provider_test"), "{err}");
+    assert!(!err.contains("cloacina\""), "{err}");
+});
+
+db_test!(a_missing_variable_fails_the_task_by_name, {
+    let cfg = __QueryConfig {
+        connection: "t1328_unset".into(),
+        sql: "SELECT 1".into(),
+        max_rows: 1,
+    };
+    let m = Query::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap());
+    let out = run_member(m, json!({})).await;
+    assert!(out.error.unwrap().contains("POSTGRES_T1328_UNSET_HOST"));
+});
+
+db_test!(a_wrong_password_fails_with_the_server_message, {
+    conn::test_env::set("POSTGRES_T1328_BADPW_HOST", "localhost");
+    conn::test_env::set(
+        "POSTGRES_T1328_BADPW_PORT",
+        &std::env::var("PG_TEST_PORT").unwrap_or_else(|_| "15432".into()),
+    );
+    conn::test_env::set("POSTGRES_T1328_BADPW_USER", "cloacina");
+    conn::test_env::set("POSTGRES_T1328_BADPW_PASSWORD", "wrong-secret-t1328");
+    conn::test_env::set("POSTGRES_T1328_BADPW_DATABASE", "cloacina");
+    conn::test_env::set("POSTGRES_T1328_BADPW_SSLMODE", "disable");
+    let err = run_query("t1328_badpw", "SELECT 1", &[], 1)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("password"), "{err}");
+    assert!(!err.contains("wrong-secret-t1328"), "{err}");
+});
+
+db_test!(calls_reuse_one_pool, {
+    setup();
+    let a = conn::pool(CONN).unwrap();
+    run_query(CONN, "SELECT 1", &[], 1).await.unwrap();
+    let b = conn::pool(CONN).unwrap();
+    // A deadpool `Pool` is a handle: two handles of one pool share its status.
+    assert_eq!(a.status().max_size, b.status().max_size);
+    let before = a.status().size;
+    for _ in 0..10 {
+        run_query(CONN, "SELECT 1", &[], 1).await.unwrap();
+    }
+    assert!(b.status().size <= conn::DEFAULT_POOL_SIZE);
+    assert!(a.status().size >= before.min(1));
+});
+
+db_test!(types_map_both_ways, {
+    let t = fresh_table(
+        "types",
+        "b bool, i2 int2, i4 int4, i8 int8, f4 float4, f8 float8, n numeric, \
+         t text, v varchar(10), j jsonb, u uuid, d date, tm time, ts timestamp, \
+         tz timestamptz, by bytea",
+    )
+    .await;
+    let row = json!([
+        true, 7, 70000, 9007199254740993_i64, 1.5, 2.25, "12345.6789",
+        "text", "var", { "k": [1, 2] }, "6f1c1a8e-4c84-4b16-9a40-1b2b3c4d5e6f",
+        "2026-12-03", "04:05:06.5", "2026-12-03T04:05:06.123456",
+        "2026-12-03T04:05:06Z", "\\x00ff10"
+    ]);
+    let placeholders: Vec<String> = (1..=16).map(|i| format!("${i}")).collect();
+    run_execute(
+        CONN,
+        &format!("INSERT INTO {t} VALUES ({})", placeholders.join(", ")),
+        row.as_array().unwrap(),
+    )
+    .await
+    .unwrap();
+    // A row of NULLs, one per type.
+    run_execute(
+        CONN,
+        &format!("INSERT INTO {t} VALUES ({})", placeholders.join(", ")),
+        &vec![serde_json::Value::Null; 16],
+    )
+    .await
+    .unwrap();
+
+    let rows = run_query(
+        CONN,
+        &format!("SELECT * FROM {t} ORDER BY b NULLS LAST"),
+        &[],
+        2,
+    )
+    .await
+    .unwrap();
+    let r = &rows[0];
+    assert_eq!(r["b"], true);
+    assert_eq!(r["i2"], 7);
+    assert_eq!(r["i4"], 70000);
+    assert_eq!(r["i8"], 9007199254740993_i64);
+    assert_eq!(r["f4"], 1.5);
+    assert_eq!(r["f8"], 2.25);
+    assert_eq!(r["n"], "12345.6789");
+    assert_eq!(r["t"], "text");
+    assert_eq!(r["v"], "var");
+    assert_eq!(r["j"], json!({ "k": [1, 2] }));
+    assert_eq!(r["u"], "6f1c1a8e-4c84-4b16-9a40-1b2b3c4d5e6f");
+    assert_eq!(r["d"], "2026-12-03");
+    assert_eq!(r["tm"], "04:05:06.500");
+    assert_eq!(r["ts"], "2026-12-03T04:05:06.123456");
+    assert_eq!(r["tz"], "2026-12-03T04:05:06Z");
+    assert_eq!(r["by"], "\\x00ff10");
+    assert!(rows[1].values().all(|v| v.is_null()));
+});
+
+db_test!(numeric_values_keep_every_digit, {
+    setup();
+    for v in [
+        "0",
+        "-1",
+        "0.0001",
+        "10000",
+        "123456789012345678901234567890.123456789",
+        "-0.50",
+        "NaN",
+    ] {
+        let rows = run_query(CONN, "SELECT $1::numeric AS n", &[json!(v)], 1)
+            .await
+            .unwrap();
+        assert_eq!(rows[0]["n"], v, "numeric {v}");
+    }
+    // A JSON number binds to numeric too.
+    let rows = run_query(CONN, "SELECT $1::numeric AS n", &[json!(2.5)], 1)
+        .await
+        .unwrap();
+    assert_eq!(rows[0]["n"], "2.5");
+});
+
+db_test!(an_unsupported_type_names_the_column_and_the_cast, {
+    setup();
+    let err = run_query(CONN, "SELECT ARRAY[1,2] AS arr", &[], 1)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("column `arr`") && err.contains("::text"),
+        "{err}"
+    );
+});
+
+db_test!(a_param_of_the_wrong_kind_names_its_position, {
+    setup();
+    let err = run_query(
+        CONN,
+        "SELECT $1::int4 + $2::int4 AS s",
+        &[json!(1), json!("x")],
+        1,
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("parameter $2") && err.contains("int4"),
+        "{err}"
+    );
+
+    let err = run_query(CONN, "SELECT $1::int4 AS s", &[], 1)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("1 parameters") && err.contains("0 values"),
+        "{err}"
+    );
+});

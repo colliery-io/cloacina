@@ -1,0 +1,99 @@
+# cloacina-provider-postgres
+
+Postgres members for cloacina workflows. The provider is **native**: it runs
+on the agents of the tenant, and its grants are advisory.
+
+## Members
+
+| Member | Kind | Config | Params (context in) | Context out |
+|---|---|---|---|---|
+| `query` | task | `connection`, `sql`, `max_rows` | `sql_params` (optional) | `rows`, `row_count` |
+| `execute` | task | `connection`, `sql` | `sql_params` (optional) | `rows_affected` |
+
+- `connection`: the name of the connection. It selects the environment
+  variables, see below. Letters, digits and `_` only.
+- `sql`: the SQL. `$1`, `$2`, ... take the values of `sql_params`, in order.
+- `max_rows`: the most rows that `query` takes. A result with more rows fails
+  the task. Add a `LIMIT`, or write a large result to a file.
+- `sql_params`: a JSON array in the context. JSON `null` is SQL `NULL`.
+- `rows`: an array of objects, one for each row, keyed by column name.
+
+```rust
+constructor!(
+    id = "open_orders",
+    from = "cloacina-provider-postgres@0.1.0",
+    constructor = "query",
+    runtime = "native",
+    config = {
+        connection = "warehouse",
+        sql = "SELECT id, total FROM orders WHERE status = $1",
+        max_rows = 1000,
+    },
+);
+```
+
+An upstream task puts `sql_params` in the context, for example `["open"]`.
+
+## Environment variables
+
+A member reads its connection settings from the environment of the agent.
+On Kubernetes, put them in the `cloacina-tenant-env` Secret of the tenant.
+`<CONNECTION>` is the `connection` config in upper case: `warehouse` reads
+`POSTGRES_WAREHOUSE_HOST`.
+
+| Variable | Required | Default |
+|---|---|---|
+| `POSTGRES_<CONNECTION>_HOST` | yes | |
+| `POSTGRES_<CONNECTION>_USER` | yes | |
+| `POSTGRES_<CONNECTION>_PASSWORD` | yes | |
+| `POSTGRES_<CONNECTION>_PORT` | no | `5432` |
+| `POSTGRES_<CONNECTION>_DATABASE` | no | the user name |
+| `POSTGRES_<CONNECTION>_SSLMODE` | no | `require` |
+| `POSTGRES_<CONNECTION>_SSLROOTCERT` | no | none |
+| `POSTGRES_<CONNECTION>_POOL_SIZE` | no | `4` |
+
+- `SSLMODE` is `require` or `disable`. With `require`, the member checks the
+  server certificate against the system roots and the PEM file in
+  `SSLROOTCERT`.
+- The password is in its own variable, so the deployment team can rotate it
+  alone. An agent reads a new value when it restarts.
+- A missing variable fails the task with a message that names it.
+
+## Connections
+
+The process keeps one connection pool for each set of settings. Calls of all
+members that use the same settings share that pool. A call waits for a free
+connection when all of them are in use.
+
+## Types
+
+The statement is prepared first. Each value of `sql_params` is converted to
+the type that the server expects for its position.
+
+| Postgres | JSON |
+|---|---|
+| `bool` | boolean |
+| `int2`, `int4`, `int8`, `oid`, `"char"` | number |
+| `float4`, `float8` | number |
+| `numeric` | string, with every digit (`"12.50"`); a param can also be a number |
+| `text`, `varchar`, `bpchar`, `name` | string |
+| `json`, `jsonb` | any JSON value |
+| `uuid` | string |
+| `date` | string, `YYYY-MM-DD` |
+| `time` | string, `HH:MM:SS[.ffffff]` |
+| `timestamp` | string, `YYYY-MM-DDTHH:MM:SS[.ffffff]` |
+| `timestamptz` | string, RFC 3339 in UTC (`2026-12-03T04:05:06Z`) |
+| `bytea` | string, hex with a `\x` prefix |
+
+Another type (an array, an interval, a range) fails with a message that names
+the column or the parameter. Cast it in the SQL, for example `tags::text` or
+`$1::text::interval`.
+
+## Tests
+
+The tests need a Postgres: `angreal services up` starts one on port 15432.
+`PG_TEST_HOST` and `PG_TEST_PORT` select another.
+
+```bash
+cargo test
+```
