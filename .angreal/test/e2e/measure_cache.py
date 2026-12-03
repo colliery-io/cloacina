@@ -15,7 +15,12 @@ read them; the stack is stopped before they run.
 | `demo-routing-rust` | its reactor, fired by hand | `CLOACINA_AGENT_TEST_GRAPH_LIB`, `_GRAPH_RX`, `_GRAPH_CACHE` |
 | `demo-constructor-rust` | its workflow | `CLOACINA_AGENT_TEST_CONSTRUCTOR_LIB`, `_PROVIDERS`, `_TASK` (node `reader`) |
 | `measure-datastack-py` | its workflow | `CLOACINA_AGENT_TEST_DATASTACK_ARCHIVE`, `_VENDOR`, `_TASK` |
-| `demo-kafka-stream-rust` (`--kafka`) | its reactor, fired by hand | `CLOACINA_AGENT_TEST_KAFKA_LIB`, `_PROVIDERS`, `_RX` |
+| `demo-kafka-stream-rust` (`--kafka`) | not run: fetched as an agent fetches it | `CLOACINA_AGENT_TEST_KAFKA_LIB`, `_PROVIDERS`, `_RX` |
+
+A server refuses a package whose stream accumulator uses a native provider
+(CLOACINA-T-1078), so the Kafka graph has no reactor to fire. Its library and
+its providers are read from the agent routes with an agent key and put in the
+cache under the names the agent gives them.
 
 Set `CLOACINA_E2E_PROFILE=release` for release binaries and
 `CLOACINA_E2E_DATABASE_URL` for a database that is already up. With `--kafka`
@@ -24,9 +29,16 @@ the server gets `CLOACINA_VAR_KAFKA_BROKER` from `--kafka-broker`.
 Run with: `angreal test e2e measure-cache --env-file <file>`.
 """
 
+import base64
+import io
 import json
+import platform
+import sys
+import tarfile
 import time
 import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 import angreal  # type: ignore
@@ -111,6 +123,40 @@ def _fire(stack: FleetStack, reactor: str, inputs: dict, timeout_s: float = 300.
     raise AssertionError(f"reactor {reactor} could not be fired within {timeout_s:.0f} s; last: {last}")
 
 
+def _agent_get(stack: FleetStack, key: str, path: str) -> bytes:
+    req = urllib.request.Request(f"{stack.server_url}{path}", headers={"Authorization": f"Bearer {key}"})
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        return resp.read()
+
+
+def _host_triple() -> str:
+    """`{arch}-{os}`, as the agent names its platform to the server."""
+    arch = {"arm64": "aarch64", "AMD64": "x86_64"}.get(platform.machine(), platform.machine())
+    return f"{arch}-{'macos' if sys.platform == 'darwin' else 'linux'}"
+
+
+def _fetch_as_agent(stack: FleetStack, digest: str, cache: Path) -> tuple[Path, Path]:
+    """Put the library and the providers of a built package in the cache, from
+    the routes an agent reads them from. Returns the two paths."""
+    key = stack.mint_agent_key("public")
+    cache.mkdir(parents=True, exist_ok=True)
+    lib = cache / f"{digest}.{'dylib' if sys.platform == 'darwin' else 'so'}"
+    lib.write_bytes(_agent_get(stack, key, f"/v1/agent/artifact/{digest}"))
+    query = urllib.parse.urlencode({"target_triple": _host_triple()})
+    body = json.loads(_agent_get(stack, key, f"/v1/agent/providers/{digest}?{query}"))
+    assert body["providers"], f"the server has no providers for {digest}"
+    root = cache / f"providers-{digest}"
+    root.mkdir(exist_ok=True)
+    for entry in body["providers"]:
+        data = base64.b64decode(entry["data"])
+        (root / f"{entry['name']}.cloacina").write_bytes(data)
+        # A provider archive is a bzip2 tar of one package folder.
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:bz2") as tar:
+            tar.extractall(root, filter="data")
+    print(f"  ok: fetched {lib.name} and {[e['name'] for e in body['providers']]}")
+    return lib, root
+
+
 @test()
 @e2e()
 @angreal.command(
@@ -124,7 +170,7 @@ def _fire(stack: FleetStack, reactor: str, inputs: dict, timeout_s: float = 300.
 @angreal.argument(name="env_file", long="env-file", required=True, takes_value=True,
                   help="Write NAME=value lines for the measurement tests to this file")
 @angreal.argument(name="kafka", long="kafka", takes_value=False, is_flag=True,
-                  help="Also publish demo-kafka-stream-rust and fire it (needs a Kafka broker)")
+                  help="Also publish demo-kafka-stream-rust and fetch its library and providers")
 @angreal.argument(name="kafka_broker", long="kafka-broker", default_value="localhost:9092",
                   help="The Kafka broker of the server (default localhost:9092)")
 def measure_cache(env_file, kafka=False, kafka_broker="localhost:9092"):
@@ -136,9 +182,10 @@ def measure_cache(env_file, kafka=False, kafka_broker="localhost:9092"):
         fixtures = ["fleet-workers-rust", "demo-routing-rust", "demo-constructor-rust", "measure-datastack-py"]
         if kafka:
             fixtures.append("demo-kafka-stream-rust")
+        built: dict[str, dict] = {}
         for fixture in fixtures:
             print(f"  publishing {fixture}")
-            stack.compile_fixture(fixture, timeout_s=1800.0)
+            built[fixture] = stack.compile_fixture(fixture, timeout_s=1800.0)
         stack.start_agent(max_concurrency=4, env={"CLOACINA_AGENT_CACHE_DIR": str(cache)})
 
         # A Rust task.
@@ -189,17 +236,12 @@ def measure_cache(env_file, kafka=False, kafka_broker="localhost:9092"):
         found["CLOACINA_AGENT_TEST_DATASTACK_TASK"] = _task_name(tasks, "summarize")
 
         # The Kafka graph: the library and the bundled native Kafka provider.
+        # The server refuses the package, so nothing runs: both are fetched.
         if kafka:
-            before = _entries(cache)
-            _fire(stack, KAFKA_RX, {"kafka_alpha": {"value": 1.0}})
-            new = _wait_new(
-                cache, before,
-                lambda n: _has_library(n) and any(e.startswith("providers-") for e in n),
-                "library and providers",
-            )
-            lib, digest = _library(cache, new)
+            digest = built["demo-kafka-stream-rust"]["content_hash"]
+            lib, providers = _fetch_as_agent(stack, digest, cache)
             found["CLOACINA_AGENT_TEST_KAFKA_LIB"] = str(lib)
-            found["CLOACINA_AGENT_TEST_KAFKA_PROVIDERS"] = str(cache / f"providers-{digest}")
+            found["CLOACINA_AGENT_TEST_KAFKA_PROVIDERS"] = str(providers)
             found["CLOACINA_AGENT_TEST_KAFKA_RX"] = KAFKA_RX
 
         # The agent ends its last unpack before the stack stops it.

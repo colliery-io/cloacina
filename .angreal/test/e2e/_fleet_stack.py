@@ -147,10 +147,11 @@ class FleetStack:
 
     # -- actions -----------------------------------------------------------
 
-    def compile_fixture(self, fixture: str, timeout_s: float = 900.0) -> None:
+    def compile_fixture(self, fixture: str, timeout_s: float = 900.0) -> dict:
         """Publish a fixture and wait for its build. A Rust fixture is staged
         (its `__WORKSPACE__` paths rewritten); a Python fixture (no
-        `Cargo.toml`) is packed as it is."""
+        `Cargo.toml`) is packed as it is. Returns what `package inspect`
+        says of the built version."""
         if (FIXTURES / fixture / "Cargo.toml").exists():
             fixture_dir = _stage_fixture(self.home, fixture)
         else:
@@ -160,6 +161,7 @@ class FleetStack:
         body = _poll_build_status(self.home, pkg_id, {"success", "failed"}, timeout_s=timeout_s)
         assert body.get("build_status") == "success", body
         print("  ok: workflow compiled")
+        return body
 
     def create_tenant(self, tenant: str) -> None:
         """Create a tenant with the bootstrap key."""
