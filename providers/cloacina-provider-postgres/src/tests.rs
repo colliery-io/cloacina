@@ -86,6 +86,7 @@ fn query_member(sql: &str, max_rows: u64) -> Box<dyn TaskObject> {
         connection: CONN.into(),
         sql: sql.into(),
         max_rows,
+        params_key: "sql_params".into(),
     };
     Query::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
 }
@@ -94,6 +95,7 @@ fn execute_member(sql: &str) -> Box<dyn TaskObject> {
     let cfg = __ExecuteConfig {
         connection: CONN.into(),
         sql: sql.into(),
+        params_key: "sql_params".into(),
     };
     Execute::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
 }
@@ -175,6 +177,7 @@ db_test!(a_missing_variable_fails_the_task_by_name, {
         connection: "t1328_unset".into(),
         sql: "SELECT 1".into(),
         max_rows: 1,
+        params_key: "sql_params".into(),
     };
     let m = Query::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap());
     let out = run_member(m, json!({})).await;
@@ -352,6 +355,7 @@ fn to_file_member(sql: &str, format: &str, path: &str) -> Box<dyn TaskObject> {
         sql: sql.into(),
         format: format.into(),
         path: path.into(),
+        params_key: "sql_params".into(),
     };
     QueryToFile::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
 }
@@ -585,6 +589,7 @@ fn new_rows(table: &str, filter: &str, start: &str, max_rows: u64) -> Box<dyn Tr
         filter: filter.into(),
         start: start.into(),
         max_rows,
+        key: String::new(),
     };
     NewRows::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
 }
@@ -703,6 +708,7 @@ db_test!(new_rows_keeps_a_timestamp_cursor, {
         filter: String::new(),
         start: "2026-01-01T00:00:00Z".into(),
         max_rows: 100,
+        key: String::new(),
     };
     let trigger = NewRows::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap());
     run_execute(
@@ -735,4 +741,190 @@ db_test!(a_failed_poll_keeps_no_new_cursor, {
         out.cursor, None,
         "a failed poll returns no cursor; the host keeps the old one"
     );
+});
+
+// ----- params_key (CLOACINA-T-1356) -----
+
+db_test!(two_members_read_their_own_params_keys, {
+    let t = fresh_table("params_key", "id int8 primary key, name text").await;
+    let insert = __ExecuteConfig {
+        connection: CONN.into(),
+        sql: format!("INSERT INTO {t} VALUES ($1, $2)"),
+        params_key: "insert_params".into(),
+    };
+    let read = __QueryConfig {
+        connection: CONN.into(),
+        sql: format!("SELECT name FROM {t} WHERE id = $1"),
+        max_rows: 1,
+        params_key: "read_params".into(),
+    };
+    // One context holds both keys; no task between the members.
+    let ctx = json!({ "insert_params": [7, "robin"], "read_params": [7] });
+    let out = run_member(
+        Execute::__constructor_make(&fidius_core::wire::serialize(&insert).unwrap()),
+        ctx,
+    )
+    .await;
+    let ctx = context_of(&out);
+    assert_eq!(ctx["rows_affected"], 1);
+    let out = run_member(
+        Query::__constructor_make(&fidius_core::wire::serialize(&read).unwrap()),
+        ctx,
+    )
+    .await;
+    assert_eq!(context_of(&out)["rows"], json!([{ "name": "robin" }]));
+});
+
+db_test!(a_params_value_that_is_not_an_array_names_the_key, {
+    setup();
+    let cfg = __QueryConfig {
+        connection: CONN.into(),
+        sql: "SELECT $1::int4 AS n".into(),
+        max_rows: 1,
+        params_key: "my_params".into(),
+    };
+    let out = run_member(
+        Query::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap()),
+        json!({ "my_params": { "n": 1 } }),
+    )
+    .await;
+    let err = out.error.unwrap();
+    assert!(
+        err.contains("`my_params`") && err.contains("JSON array"),
+        "{err}"
+    );
+});
+
+// ----- new_rows key (CLOACINA-T-1357) -----
+
+fn keyed(table: &str, key: &str, start: &str, max_rows: u64) -> Box<dyn TriggerObject> {
+    let cfg = __NewRowsConfig {
+        connection: CONN.into(),
+        table: table.into(),
+        column: "batch".into(),
+        select: "id".into(),
+        filter: String::new(),
+        start: start.into(),
+        max_rows,
+        key: key.into(),
+    };
+    NewRows::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
+}
+
+db_test!(new_rows_with_a_key_takes_every_row_of_one_value, {
+    let t = fresh_table(
+        &format!("key_{}", line!()),
+        "id int8 primary key, batch int8",
+    )
+    .await;
+    // Five rows of one batch value: a cut at max_rows falls inside it.
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (1, 1)"), &[])
+        .await
+        .unwrap();
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (2, 1)"), &[])
+        .await
+        .unwrap();
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (3, 1)"), &[])
+        .await
+        .unwrap();
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (4, 1)"), &[])
+        .await
+        .unwrap();
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (5, 1)"), &[])
+        .await
+        .unwrap();
+    let trigger = keyed(&t, "id", "0", 2);
+    let mut cursor = None;
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let out = poll(trigger.as_ref(), cursor).await;
+        seen.push(ids(&fire_context(&out)));
+        cursor = out.cursor;
+    }
+    assert_eq!(seen, [vec![1, 2], vec![3, 4], vec![5]]);
+    assert_eq!(cursor, Some(json!({ "last": 1, "key": 5 })));
+    assert!(!poll(trigger.as_ref(), cursor.clone()).await.fire);
+
+    // A later row with the same batch value and a larger key fires.
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (6, 1)"), &[])
+        .await
+        .unwrap();
+    let out = poll(trigger.as_ref(), cursor).await;
+    assert_eq!(ids(&fire_context(&out)), [6]);
+
+    // Without the key, the same cut loses rows 3 to 5.
+    let plain = keyed(&t, "", "0", 2);
+    // (Which two rows come first is not defined: the order is on `batch` only.)
+    let out = poll(plain.as_ref(), None).await;
+    assert_eq!(ids(&fire_context(&out)).len(), 2);
+    assert!(!poll(plain.as_ref(), out.cursor).await.fire);
+});
+
+db_test!(a_cursor_from_before_the_key_compares_the_column_once, {
+    let t = fresh_table(
+        &format!("key_{}", line!()),
+        "id int8 primary key, batch int8",
+    )
+    .await;
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (1, 1)"), &[])
+        .await
+        .unwrap();
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (2, 2)"), &[])
+        .await
+        .unwrap();
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (3, 2)"), &[])
+        .await
+        .unwrap();
+    let trigger = keyed(&t, "id", "", 100);
+    let out = poll(trigger.as_ref(), Some(json!({ "last": 1 }))).await;
+    assert_eq!(ids(&fire_context(&out)), [2, 3]);
+    assert_eq!(out.cursor, Some(json!({ "last": 2, "key": 3 })));
+});
+
+db_test!(the_first_poll_with_a_key_stores_the_last_row_and_its_key, {
+    let t = fresh_table(
+        &format!("key_{}", line!()),
+        "id int8 primary key, batch int8",
+    )
+    .await;
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (1, 4)"), &[])
+        .await
+        .unwrap();
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (2, 4)"), &[])
+        .await
+        .unwrap();
+    let trigger = keyed(&t, "id", "", 100);
+    let out = poll(trigger.as_ref(), None).await;
+    assert!(!out.fire);
+    assert_eq!(out.cursor, Some(json!({ "last": 4, "key": 2 })));
+    run_execute(CONN, &format!("INSERT INTO {t} VALUES (3, 4)"), &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        ids(&fire_context(&poll(trigger.as_ref(), out.cursor).await)),
+        [3]
+    );
+});
+
+/// One row of each common type, as CSV. The duckdb provider's test checks
+/// the same text (CLOACINA-T-1358).
+const SAME_CSV: &str = "b,i,f,n,t,bt,d,tm,ts,tz\n\
+true,7,2.5,12.50,robin,\\x00ff,2026-12-03,04:05:06.500,2026-12-03T04:05:06.123456,2026-12-03T04:05:06Z\n";
+
+db_test!(csv_values_have_the_forms_of_the_other_providers, {
+    setup();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("row.csv");
+    file::run_query_to_file(
+        CONN,
+        "SELECT true AS b, 7 AS i, 2.5::float8 AS f, 12.50::numeric(10,2) AS n, 'robin' AS t, \
+         '\\x00ff'::bytea AS bt, DATE '2026-12-03' AS d, TIME '04:05:06.5' AS tm, \
+         TIMESTAMP '2026-12-03 04:05:06.123456' AS ts, TIMESTAMPTZ '2026-12-03 04:05:06+00' AS tz",
+        &[],
+        "csv",
+        &path,
+    )
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), SAME_CSV);
 });

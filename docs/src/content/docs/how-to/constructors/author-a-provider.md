@@ -162,6 +162,53 @@ credentials](../../service/deploy-an-execution-agent-fleet/#give-the-agents-of-a
   If the agent has no such variable, or the `env` grant does not name it,
   the call fails, and the message names the variable. The message never holds the value.
 
+## Config fields with a default
+
+A `#[config]` field can have a default. A consumer that leaves the field out
+of `config = { ... }` gets the default. A consumer must give each field that
+has no default.
+
+```rust
+#[constructor(kind = trigger, name = "new_rows", version = "0.1.0")]
+pub struct NewRows {
+    #[config]
+    table: String,                 // Required.
+    #[config(default = "")]
+    filter: String,                // Can be left out.
+    #[config(default = 1000)]
+    max_rows: u64,
+}
+```
+
+The default is a literal of the type of the field. Give a string for
+`String`, `true` or `false` for `bool`, an integer for an integer type, and a
+number for `f32` and `f64`. Another literal is a compile error.
+
+A host from before this feature does not know defaults. On such a host, a
+consumer must give each field.
+
+## Read a context key that a config field names
+
+A `#[param]` field reads a fixed context key. To read a key that the consumer
+chooses, take the key in a config field, and read it with `self.input(key)`
+in a task member. `self.input` gives the value of the incoming task context,
+or `None`.
+
+```rust
+#[constructor(kind = task, name = "query", version = "0.1.0")]
+pub struct Query {
+    #[config(default = "sql_params")]
+    params_key: String,
+}
+impl Query {
+    fn execute(&self) -> Result<(), ConstructorError> {
+        let params = self.input(&self.params_key).cloned();
+        // ...
+        Ok(())
+    }
+}
+```
+
 ## Trigger members: the cursor
 
 A trigger member has one `poll` method. It returns `Ok(true)` to fire and

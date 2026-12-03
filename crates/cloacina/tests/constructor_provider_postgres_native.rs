@@ -42,6 +42,7 @@ struct QueryConfig {
     connection: String,
     sql: String,
     max_rows: u64,
+    params_key: String,
 }
 
 #[derive(Serialize)]
@@ -50,12 +51,14 @@ struct QueryToFileConfig {
     sql: String,
     format: String,
     path: String,
+    params_key: String,
 }
 
 #[derive(Serialize)]
 struct ExecuteConfig {
     connection: String,
     sql: String,
+    params_key: String,
 }
 
 fn provider_dir() -> PathBuf {
@@ -150,6 +153,7 @@ async fn postgres_members_run_through_the_loader_with_credentials_from_the_envir
             &ExecuteConfig {
                 connection: "t1328_loader".into(),
                 sql: sql.into(),
+                params_key: "sql_params".into(),
             },
             &grants,
         )
@@ -183,6 +187,7 @@ async fn postgres_members_run_through_the_loader_with_credentials_from_the_envir
                     "SELECT id, name, pg_sleep(0.05)::text AS slept FROM t1328_loader WHERE id = $1"
                         .into(),
                 max_rows: 1,
+                params_key: "sql_params".into(),
             },
             &grants,
         )
@@ -223,6 +228,7 @@ async fn postgres_members_run_through_the_loader_with_credentials_from_the_envir
             sql: "SELECT id, name FROM t1328_loader ORDER BY id".into(),
             format: "csv".into(),
             path: file.display().to_string(),
+            params_key: "sql_params".into(),
         },
         &grants,
     )
