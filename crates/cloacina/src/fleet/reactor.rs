@@ -84,80 +84,6 @@ pub struct ReactorPackagePart {
     pub accumulator_overrides: Vec<AccumulatorConfig>,
 }
 
-/// What an agent needs to run one reactor, without the epoch: the server
-/// keeps it with the reactor's owner (CLOACINA-T-1317).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct ReactorSpec {
-    /// By package name.
-    pub packages: Vec<ReactorPackagePart>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub memory_bytes: Option<u64>,
-}
-
-impl ReactorSpec {
-    /// Put `part` in the spec, in place of the part of the same package.
-    pub fn with_part(mut self, part: ReactorPackagePart) -> Self {
-        self.packages
-            .retain(|p| p.package_name != part.package_name);
-        self.packages.push(part);
-        self.packages
-            .sort_by(|a, b| a.package_name.cmp(&b.package_name));
-        self
-    }
-
-    /// Take the part of `package_name` out of the spec.
-    pub fn without_package(mut self, package_name: &str) -> Self {
-        self.packages.retain(|p| p.package_name != package_name);
-        self
-    }
-
-    /// The spec as JSON with the keys of each object in order, so two equal
-    /// specs give the same text.
-    pub fn to_canonical_json(&self) -> Result<String, String> {
-        let value = serde_json::to_value(self).map_err(|e| e.to_string())?;
-        Ok(canonical(&value).to_string())
-    }
-
-    pub fn from_json(text: &str) -> Result<Self, String> {
-        serde_json::from_str(text).map_err(|e| format!("the reactor spec does not parse: {e}"))
-    }
-
-    /// The start of this spec for an owner at `epoch`.
-    pub fn start_packet(
-        self,
-        tenant_id: Option<String>,
-        reactor_name: &str,
-        epoch: i64,
-    ) -> ReactorStartPacket {
-        ReactorStartPacket {
-            protocol_version: super::protocol::AGENT_PROTOCOL_VERSION,
-            tenant_id,
-            reactor_name: reactor_name.to_string(),
-            epoch,
-            packages: self.packages,
-            memory_bytes: self.memory_bytes,
-        }
-    }
-}
-
-/// `value` with the keys of each object in order.
-fn canonical(value: &serde_json::Value) -> serde_json::Value {
-    use serde_json::Value;
-    match value {
-        Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            let mut out = serde_json::Map::new();
-            for key in keys {
-                out.insert(key.clone(), canonical(&map[key]));
-            }
-            Value::Object(out)
-        }
-        Value::Array(items) => Value::Array(items.iter().map(canonical).collect()),
-        other => other.clone(),
-    }
-}
-
 impl ReactorStartPacket {
     /// The id a stop of this start names.
     pub fn stop_id(&self) -> String {
@@ -200,47 +126,5 @@ mod tests {
         assert_eq!(back.stop_id(), "reactor:acme:rx:3");
         assert_eq!(back.packages[0].artifact.digest, "abc");
         assert_eq!(reactor_stop_id(None, "rx", 1), "reactor::rx:1");
-    }
-
-    fn part(package: &str, config: &[(&str, &str)]) -> ReactorPackagePart {
-        ReactorPackagePart {
-            package_name: package.into(),
-            artifact: ArtifactRef {
-                digest: format!("digest-{package}"),
-                fetch_url: String::new(),
-                build_target_triple: String::new(),
-            },
-            language: None,
-            reactor: None,
-            graph: None,
-            accumulator_overrides: vec![AccumulatorConfig {
-                name: "alpha".into(),
-                accumulator_type: "stream".into(),
-                config: config
-                    .iter()
-                    .map(|(k, v)| (k.to_string(), v.to_string()))
-                    .collect(),
-            }],
-        }
-    }
-
-    #[test]
-    fn equal_specs_give_the_same_text_whatever_the_order() {
-        let one = ReactorSpec::default()
-            .with_part(part("b", &[("x", "1"), ("y", "2"), ("z", "3")]))
-            .with_part(part("a", &[]));
-        let two = ReactorSpec::default()
-            .with_part(part("a", &[]))
-            .with_part(part("b", &[("z", "3"), ("y", "2"), ("x", "1")]));
-        let text = one.to_canonical_json().unwrap();
-        assert_eq!(text, two.to_canonical_json().unwrap());
-
-        // A part replaces the part of the same package.
-        let three = ReactorSpec::from_json(&text)
-            .unwrap()
-            .with_part(part("b", &[("x", "9")]));
-        assert_eq!(three.packages.len(), 2);
-        assert_ne!(three.to_canonical_json().unwrap(), text);
-        assert_eq!(three.without_package("b").packages.len(), 1);
     }
 }

@@ -50,6 +50,7 @@ pub mod ops_metrics;
 pub mod package_load;
 pub mod placement_check;
 pub mod priority_authority;
+pub mod reactor_assigner;
 pub mod retention;
 pub mod routes;
 pub mod secrets;
@@ -1181,6 +1182,25 @@ pub async fn run(
     } else {
         info!("{}", execution_mode.start_line());
     }
+    // CLOACINA-T-1317: with the graph runner, reactors run on agents. The
+    // host is registered before any runner is made: a reconciler takes it
+    // when it is made.
+    let reactive_graphs = crate::reactor_assigner::reactive_graphs();
+    let runner_mode = use_fleet
+        && reactive_graphs == crate::reactor_assigner::ReactiveGraphs::Runner
+        && package_load_mode == cloacina::registry::PackageLoadMode::MetadataOnly;
+    if reactive_graphs == crate::reactor_assigner::ReactiveGraphs::Runner && !runner_mode {
+        warn!(
+            "--reactive-graphs runner needs the fleet executor and packages loaded from \
+             metadata (no --single-trust); reactive graphs run in the server"
+        );
+    }
+    let late_reactor_host = runner_mode.then(|| {
+        let host = Arc::new(crate::reactor_assigner::LateReactorHost::default());
+        cloacina::computation_graph::reactor_host::register_reactor_host(host.clone());
+        info!("reactive graphs run on agents, in the graph runner (--reactive-graphs runner)");
+        host
+    });
     runner_builder = runner_builder.default_executor(default_executor.clone());
     runner_builder = runner_builder.package_load_mode(package_load_mode);
     // CLOACINA-T-1081: an in-process task reads only the secrets its package
@@ -1984,6 +2004,21 @@ pub async fn run(
     // closes the delivery socket of each agent connected to this replica that
     // has no roster row, so the agent registers again ([`fleet_sweep`]).
     {
+        // CLOACINA-T-1317: the assigner of the graph runner. The sweep closes
+        // a dead agent's reactor starts with it and places reactors.
+        let sweep_reactors = late_reactor_host.as_ref().map(|host| {
+            let assigner = Arc::new(crate::reactor_assigner::ReactorAssigner::new(
+                unified_dal.clone(),
+                Arc::new(ServerTenantDals::new(
+                    tenant_database_cache.clone(),
+                    state.database.clone(),
+                )),
+                agent_registry.clone(),
+                delivery_wake.clone(),
+            ));
+            host.set(assigner.clone());
+            assigner
+        });
         let sweep_registry = agent_registry.clone();
         let sweep_dal = unified_dal.clone();
         let sweep_wake = delivery_wake.clone();
@@ -2007,6 +2042,7 @@ pub async fn run(
                             &sweep_dal,
                             &sweep_wake,
                             &sweep_sink,
+                            sweep_reactors.as_deref(),
                         )
                         .await;
                     }

@@ -46,9 +46,20 @@ pub struct ReactorAssignment {
     pub epoch: i64,
     /// The outbox row of the start sent to the owner.
     pub start_push_id: Option<i64>,
+    /// The spec changed and the reactor was not yet given to an agent with
+    /// it.
+    pub needs_placement: bool,
 }
 
-type Row = (String, String, String, Option<String>, i64, Option<i64>);
+type Row = (
+    String,
+    String,
+    String,
+    Option<String>,
+    i64,
+    Option<i64>,
+    i32,
+);
 
 fn from_row(row: Row) -> ReactorAssignment {
     ReactorAssignment {
@@ -58,6 +69,7 @@ fn from_row(row: Row) -> ReactorAssignment {
         agent_id: row.3,
         epoch: row.4,
         start_push_id: row.5,
+        needs_placement: row.6 != 0,
     }
 }
 
@@ -70,6 +82,7 @@ macro_rules! columns {
             reactor_assignments::agent_id,
             reactor_assignments::epoch,
             reactor_assignments::start_push_id,
+            reactor_assignments::needs_placement,
         )
     };
 }
@@ -168,6 +181,7 @@ impl<'a> ReactorAssignmentsDAL<'a> {
             )
             .set((
                 reactor_assignments::spec.eq(&new),
+                reactor_assignments::needs_placement.eq(1),
                 reactor_assignments::updated_at.eq(UniversalTimestamp::now()),
             ))
             .execute(conn)
@@ -175,46 +189,24 @@ impl<'a> ReactorAssignmentsDAL<'a> {
         Ok(changed == 1)
     }
 
-    /// Remove the reactor, when its row holds `spec`. Returns whether it was
-    /// removed.
-    pub async fn delete(
-        &self,
-        tenant_id: &str,
-        reactor_name: &str,
-        spec: &str,
-    ) -> Result<bool, ValidationError> {
-        let (tenant, reactor, spec) = (
-            tenant_id.to_string(),
-            reactor_name.to_string(),
-            spec.to_string(),
-        );
-        let removed: usize = crate::interact_on_backend!(self.dal, |conn| {
-            diesel::delete(
-                reactor_assignments::table
-                    .filter(reactor_assignments::tenant_id.eq(&tenant))
-                    .filter(reactor_assignments::reactor_name.eq(&reactor))
-                    .filter(reactor_assignments::spec.eq(&spec)),
-            )
-            .execute(conn)
-        })?;
-        Ok(removed == 1)
-    }
-
     /// Give the reactor to `agent_id` (`None`: to no agent) and raise its
-    /// epoch by one, when its epoch is still `expected_epoch`. This is the
-    /// one statement that decides the owner: of two callers with the same
-    /// `expected_epoch`, one gets `true`. The new epoch is
-    /// `expected_epoch + 1`.
+    /// epoch by one, when its epoch is still `expected_epoch` and its spec
+    /// is still `expected_spec`. This is the one statement that decides the
+    /// owner: of two callers that read the same row, one gets `true`. The
+    /// new epoch is `expected_epoch + 1`. A caller that read an older spec
+    /// gets `false`, so a start is never sent with a spec the row has left.
     pub async fn place(
         &self,
         tenant_id: &str,
         reactor_name: &str,
         expected_epoch: i64,
+        expected_spec: &str,
         agent_id: Option<&str>,
     ) -> Result<bool, ValidationError> {
-        let (tenant, reactor, agent) = (
+        let (tenant, reactor, spec, agent) = (
             tenant_id.to_string(),
             reactor_name.to_string(),
+            expected_spec.to_string(),
             agent_id.map(str::to_string),
         );
         let now = UniversalTimestamp::now();
@@ -223,9 +215,11 @@ impl<'a> ReactorAssignmentsDAL<'a> {
                 reactor_assignments::table
                     .filter(reactor_assignments::tenant_id.eq(&tenant))
                     .filter(reactor_assignments::reactor_name.eq(&reactor))
-                    .filter(reactor_assignments::epoch.eq(expected_epoch)),
+                    .filter(reactor_assignments::epoch.eq(expected_epoch))
+                    .filter(reactor_assignments::spec.eq(&spec)),
             )
             .set((
+                reactor_assignments::needs_placement.eq(0),
                 reactor_assignments::agent_id.eq(&agent),
                 reactor_assignments::epoch.eq(expected_epoch + 1),
                 reactor_assignments::start_push_id.eq(None::<i64>),
@@ -282,17 +276,37 @@ mod tests {
         let rows = dal.reactor_assignments();
         assert!(rows.insert_if_absent("acme", "rx", "{}").await.unwrap());
         assert!(!rows.insert_if_absent("acme", "rx", "{}").await.unwrap());
+        assert!(
+            rows.get("acme", "rx")
+                .await
+                .unwrap()
+                .unwrap()
+                .needs_placement
+        );
 
-        assert!(rows.place("acme", "rx", 0, Some("agent-a")).await.unwrap());
+        assert!(
+            rows.place("acme", "rx", 0, "{}", Some("agent-a"))
+                .await
+                .unwrap()
+        );
         // The second caller read epoch 0 too.
-        assert!(!rows.place("acme", "rx", 0, Some("agent-b")).await.unwrap());
+        assert!(
+            !rows
+                .place("acme", "rx", 0, "{}", Some("agent-b"))
+                .await
+                .unwrap()
+        );
         let row = rows.get("acme", "rx").await.unwrap().unwrap();
         assert_eq!(row.agent_id.as_deref(), Some("agent-a"));
-        assert_eq!(row.epoch, 1);
+        assert_eq!((row.epoch, row.needs_placement), (1, false));
 
         // A takeover raises the epoch and clears the start of the old one.
         assert!(rows.set_start_push("acme", "rx", 1, 41).await.unwrap());
-        assert!(rows.place("acme", "rx", 1, Some("agent-b")).await.unwrap());
+        assert!(
+            rows.place("acme", "rx", 1, "{}", Some("agent-b"))
+                .await
+                .unwrap()
+        );
         assert!(!rows.set_start_push("acme", "rx", 1, 42).await.unwrap());
         let row = rows.get("acme", "rx").await.unwrap().unwrap();
         assert_eq!(row.agent_id.as_deref(), Some("agent-b"));
@@ -303,17 +317,13 @@ mod tests {
     async fn two_tenants_keep_one_reactor_name_apart() {
         let dal = dal().await;
         let rows = dal.reactor_assignments();
+        assert!(rows.insert_if_absent("acme", "rx", "a").await.unwrap());
+        assert!(rows.insert_if_absent("globex", "rx", "b").await.unwrap());
         assert!(
-            rows.insert_if_absent("acme", "rx", "{\"a\":1}")
+            rows.place("acme", "rx", 0, "a", Some("agent-a"))
                 .await
                 .unwrap()
         );
-        assert!(
-            rows.insert_if_absent("globex", "rx", "{\"b\":1}")
-                .await
-                .unwrap()
-        );
-        assert!(rows.place("acme", "rx", 0, Some("agent-a")).await.unwrap());
         let other = rows.get("globex", "rx").await.unwrap().unwrap();
         assert_eq!((other.agent_id, other.epoch), (None, 0));
         assert_eq!(rows.list().await.unwrap().len(), 2);
@@ -324,10 +334,28 @@ mod tests {
         let dal = dal().await;
         let rows = dal.reactor_assignments();
         rows.insert_if_absent("", "rx", "one").await.unwrap();
+        assert!(
+            rows.place("", "rx", 0, "one", Some("agent-a"))
+                .await
+                .unwrap()
+        );
         assert!(rows.update_spec("", "rx", "one", "two").await.unwrap());
         assert!(!rows.update_spec("", "rx", "one", "three").await.unwrap());
-        assert!(!rows.delete("", "rx", "one").await.unwrap());
-        assert!(rows.delete("", "rx", "two").await.unwrap());
-        assert_eq!(rows.get("", "rx").await.unwrap(), None);
+        // The change of the spec asks for a new placement, and a caller
+        // that read the old spec cannot place the reactor.
+        let row = rows.get("", "rx").await.unwrap().unwrap();
+        assert!(row.needs_placement);
+        assert!(
+            !rows
+                .place("", "rx", 1, "one", Some("agent-a"))
+                .await
+                .unwrap()
+        );
+        assert!(
+            rows.place("", "rx", 1, "two", Some("agent-a"))
+                .await
+                .unwrap()
+        );
+        assert_eq!(rows.get("", "rx").await.unwrap().unwrap().epoch, 2);
     }
 }

@@ -449,6 +449,13 @@ pub struct RegistryReconciler {
     /// made; the server registers one at start.
     pub(super) placement_check: Option<Arc<dyn crate::registry::TaskPlacementCheck>>,
 
+    /// CLOACINA-T-1317: where the reactors of a package loaded from its
+    /// metadata document run, when not in this process. `None` loads them
+    /// into the graph scheduler. Taken from the process-wide registration
+    /// ([`crate::computation_graph::reactor_host::reactor_host`]) when the
+    /// reconciler is made; a server with the graph runner registers one.
+    pub(super) reactor_host: Option<Arc<dyn crate::computation_graph::reactor_host::ReactorHost>>,
+
     /// CLOACINA-T-1077: where a poll trigger of a package loaded from its
     /// metadata document sends its polls. Shared with the runner, which sets
     /// the dispatcher after it is made.
@@ -508,11 +515,21 @@ impl RegistryReconciler {
             subscription_registrar: None,
             unloaded_subscription_workflows: tokio::sync::Mutex::new(Vec::new()),
             placement_check: crate::registry::task_placement_check(),
+            reactor_host: crate::computation_graph::reactor_host::reactor_host(),
             poll_dispatcher: crate::trigger::empty_poll_dispatcher_slot(),
             loaded_signatures: tokio::sync::RwLock::new(HashMap::new()),
             revoke_marker: tokio::sync::Mutex::new(None),
             host_refused: tokio::sync::RwLock::new(HashSet::new()),
         })
+    }
+
+    /// Set where the reactors of packages loaded from their metadata
+    /// document run (CLOACINA-T-1317), in place of the process-wide host.
+    pub fn set_reactor_host(
+        &mut self,
+        host: Option<Arc<dyn crate::computation_graph::reactor_host::ReactorHost>>,
+    ) {
+        self.reactor_host = host;
     }
 
     /// Share the runner's poll dispatcher slot (CLOACINA-T-1077), so a

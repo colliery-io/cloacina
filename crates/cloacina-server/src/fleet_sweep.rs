@@ -51,10 +51,26 @@ pub async fn sweep_tick(
     outbox: &cloacina::dal::DAL,
     wake: &cloacina::delivery::WakeHandle,
     sink: &WsDeliverySink,
+    reactors: Option<&crate::reactor_assigner::ReactorAssigner>,
 ) {
     match registry.sweep_dead().await {
-        Ok(dead) => reclaim(registry, outbox, wake, &dead).await,
+        Ok(dead) => {
+            // CLOACINA-T-1317: a dead agent's reactor starts are closed, not
+            // moved: each carries the epoch of its owner.
+            if let Some(reactors) = reactors {
+                for agent in &dead {
+                    reactors.close_starts_of(&agent.agent_id).await;
+                }
+            }
+            reclaim(registry, outbox, wake, &dead).await
+        }
         Err(e) => warn!(error = %e, "fleet: heartbeat sweep failed"),
+    }
+    // CLOACINA-T-1317: each reactor with no live owner gets one, at a new
+    // epoch: after an agent died, and when the first agent of a tenant
+    // connects.
+    if let Some(reactors) = reactors {
+        reactors.tick().await;
     }
     match close_unregistered_sockets(registry, sink).await {
         Ok(closed) => {
@@ -264,7 +280,7 @@ mod tests {
         // No heartbeat for longer than the window, as while Postgres is
         // away; the next tick evicts the agent.
         tokio::time::sleep(Duration::from_millis(1200)).await;
-        sweep_tick(&registry, &outbox, &wake, &sink).await;
+        sweep_tick(&registry, &outbox, &wake, &sink, None).await;
         assert!(
             registry.agent_owner(AGENT).await.unwrap().is_none(),
             "the sweep evicted the agent"
@@ -279,7 +295,7 @@ mod tests {
         // The agent's new session: it registers again, then connects.
         register(&registry).await;
         let (_, mut socket) = sink.register(&recipient, Some(TENANT));
-        sweep_tick(&registry, &outbox, &wake, &sink).await;
+        sweep_tick(&registry, &outbox, &wake, &sink, None).await;
         assert!(
             sink.has_recipient(&recipient, Some(TENANT)),
             "a registered agent keeps its socket"
@@ -347,11 +363,11 @@ mod tests {
         // The database is away for longer than the window.
         roster_away(&db, true).await;
         tokio::time::sleep(Duration::from_millis(1200)).await;
-        sweep_tick(&registry, &outbox, &wake, &sink).await;
+        sweep_tick(&registry, &outbox, &wake, &sink, None).await;
         roster_away(&db, false).await;
 
         // The first tick after the return evicts nothing.
-        sweep_tick(&registry, &outbox, &wake, &sink).await;
+        sweep_tick(&registry, &outbox, &wake, &sink, None).await;
         assert!(
             registry.agent_owner(AGENT).await.unwrap().is_some(),
             "the first sweep after the return keeps an agent with an old heartbeat"
@@ -362,14 +378,14 @@ mod tests {
         assert!(registry.record_heartbeat(AGENT, 1, 1).await.unwrap());
         tokio::time::sleep(Duration::from_millis(700)).await;
         assert!(registry.record_heartbeat(AGENT, 1, 1).await.unwrap());
-        sweep_tick(&registry, &outbox, &wake, &sink).await;
+        sweep_tick(&registry, &outbox, &wake, &sink, None).await;
         assert!(
             registry.agent_owner(SILENT).await.unwrap().is_some(),
             "no eviction before one window since the return"
         );
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(registry.record_heartbeat(AGENT, 1, 1).await.unwrap());
-        sweep_tick(&registry, &outbox, &wake, &sink).await;
+        sweep_tick(&registry, &outbox, &wake, &sink, None).await;
 
         assert!(
             registry.agent_owner(SILENT).await.unwrap().is_none(),
@@ -424,14 +440,14 @@ mod tests {
                 register(&registry).await;
                 let (_, _socket) = sink.register(&recipient, Some(TENANT));
                 tokio::time::sleep(Duration::from_millis(1200)).await;
-                sweep_tick(&registry, &outbox, &wake, &sink).await;
+                sweep_tick(&registry, &outbox, &wake, &sink, None).await;
                 assert!(!sink.has_recipient(&recipient, Some(TENANT)));
                 assert_eq!(counted(&handle.render()).as_deref(), Some("1"));
 
                 // The agent registers again: the next tick closes nothing.
                 register(&registry).await;
                 let (_, _socket) = sink.register(&recipient, Some(TENANT));
-                sweep_tick(&registry, &outbox, &wake, &sink).await;
+                sweep_tick(&registry, &outbox, &wake, &sink, None).await;
                 assert!(sink.has_recipient(&recipient, Some(TENANT)));
                 assert_eq!(counted(&handle.render()).as_deref(), Some("1"));
             })
@@ -451,7 +467,7 @@ mod tests {
         register(&registry).await;
         let (_, _agent) = sink.register(&format!("agent:{AGENT}"), Some(TENANT));
         let (_, _events) = sink.register("exec_events:e1", Some(TENANT));
-        sweep_tick(&registry, &outbox, &wake, &sink).await;
+        sweep_tick(&registry, &outbox, &wake, &sink, None).await;
         assert!(sink.has_recipient(&format!("agent:{AGENT}"), Some(TENANT)));
         assert!(sink.has_recipient("exec_events:e1", Some(TENANT)));
     }

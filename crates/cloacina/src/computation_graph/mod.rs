@@ -29,6 +29,7 @@ pub mod global_registry;
 pub mod graph_executor;
 pub mod packaging_bridge;
 pub mod reactor;
+pub mod reactor_host;
 pub mod reactor_lock_key;
 pub mod reactor_ownership;
 pub mod reactor_routing;

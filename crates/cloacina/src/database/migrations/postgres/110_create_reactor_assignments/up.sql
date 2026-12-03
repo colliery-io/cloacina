@@ -4,6 +4,8 @@
 -- each time the reactor is given to an agent; a checkpoint of an older epoch
 -- is refused. `spec` is the JSON of what the agent needs to run the reactor.
 -- `start_push_id` is the outbox row of the start sent to the owner.
+-- `needs_placement` is 1 from a change of the spec until the reactor is
+-- given to an agent with that spec.
 CREATE TABLE reactor_assignments (
     tenant_id TEXT NOT NULL DEFAULT '',
     reactor_name TEXT NOT NULL,
@@ -11,6 +13,7 @@ CREATE TABLE reactor_assignments (
     agent_id TEXT NULL,
     epoch BIGINT NOT NULL DEFAULT 0,
     start_push_id BIGINT NULL,
+    needs_placement INTEGER NOT NULL DEFAULT 1,
     assigned_at TIMESTAMP NULL,
     updated_at TIMESTAMP NOT NULL,
     PRIMARY KEY (tenant_id, reactor_name)

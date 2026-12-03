@@ -33,8 +33,8 @@ pub use poll::{
 };
 pub use protocol::*;
 pub use reactor::{
-    REACTOR_JOB_CAPABILITY, REACTOR_PACKET_KIND, ReactorPackagePart, ReactorSpec,
-    ReactorStartPacket, reactor_stop_id,
+    REACTOR_JOB_CAPABILITY, REACTOR_PACKET_KIND, ReactorPackagePart, ReactorStartPacket,
+    reactor_stop_id,
 };
 
 // CLOACINA-T-1086: the release rules between a server and its agents.

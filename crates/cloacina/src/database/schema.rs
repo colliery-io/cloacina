@@ -329,6 +329,7 @@ mod unified_schema {
             agent_id -> Nullable<Text>,
             epoch -> BigInt,
             start_push_id -> Nullable<BigInt>,
+            needs_placement -> Integer,
             assigned_at -> Nullable<DbTimestamp>,
             updated_at -> DbTimestamp,
         }

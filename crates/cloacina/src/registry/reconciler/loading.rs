@@ -1265,12 +1265,32 @@ impl RegistryReconciler {
         // path is preserved here for back-compat. Cross-package
         // subscribers leave the upstream reactor intact; the reactor's
         // own owning package tears it down in step 3.
+        // CLOACINA-T-1317: reactors that run on agents were never loaded
+        // into the scheduler. The host takes this package out of them.
+        let hosted = self.reactor_host.is_some()
+            && self.config.package_load_mode == super::PackageLoadMode::MetadataOnly;
+        if hosted
+            && (package_state.graph_name.is_some() || !package_state.reactor_names.is_empty())
+            && let Some(host) = &self.reactor_host
+            && let Err(e) = host
+                .remove_package(
+                    &self.config.default_tenant_id,
+                    &package_state.metadata.package_name,
+                )
+                .await
+        {
+            warn!(
+                "Failed to take package {} out of the graph runner: {}",
+                package_state.metadata.package_name, e
+            );
+        }
         if let Some(graph_name) = &package_state.graph_name {
             if let Some(runtime) = &self.runtime {
                 runtime.unregister_computation_graph(graph_name);
             }
             let scheduler_guard = self.graph_scheduler.read().await;
-            if let Some(ref scheduler) = *scheduler_guard
+            if !hosted
+                && let Some(ref scheduler) = *scheduler_guard
                 && let Err(e) = scheduler
                     .unload_graph(graph_name, self.tenant_scope())
                     .await
@@ -1294,7 +1314,7 @@ impl RegistryReconciler {
         //    cycles in a long-lived daemon this leaks (T-0564).
         let mut reactor_unload_error: Option<String> = None;
         let mut scheduler_unloaded_reactors: Vec<String> = Vec::new();
-        if !package_state.reactor_names.is_empty() {
+        if !package_state.reactor_names.is_empty() && !hosted {
             let scheduler_guard = self.graph_scheduler.read().await;
             if let Some(ref scheduler) = *scheduler_guard {
                 for reactor_name in &package_state.reactor_names {

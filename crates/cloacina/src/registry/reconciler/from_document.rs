@@ -283,6 +283,104 @@ fn dependency_namespace(
 }
 
 impl RegistryReconciler {
+    /// Hand the reactors of a package to the reactor host (CLOACINA-T-1317):
+    /// one part per reactor the package declares, and one for the reactor its
+    /// graph is bound to. The graph's part has the manifest's accumulator
+    /// settings and input strategy applied, as the load into a scheduler
+    /// applies them. Returns the graph's name, as that load does.
+    async fn assign_reactors_to_host(
+        &self,
+        host: &dyn crate::computation_graph::reactor_host::ReactorHost,
+        metadata: &WorkflowMetadata,
+        view: &PackageLoadView,
+        manifest: &cloacina_workflow_plugin::CloacinaMetadata,
+    ) -> Result<Option<String>, RegistryError> {
+        use crate::computation_graph::reactor_host::HostedReactorPart;
+
+        let graph = match view.graph.clone() {
+            Some(mut graph) => {
+                for manifest_acc in &manifest.accumulators {
+                    if let Some(acc) = graph
+                        .accumulators
+                        .iter_mut()
+                        .find(|a| a.name == manifest_acc.name)
+                    {
+                        acc.accumulator_type = manifest_acc.accumulator_type.clone();
+                        acc.config = manifest_acc.config.clone();
+                    }
+                }
+                if let Some(strategy) = &manifest.input_strategy {
+                    graph.input_strategy = strategy.clone();
+                }
+                for acc in &graph.accumulators {
+                    if let Err(reason) =
+                        crate::computation_graph::packaging_bridge::check_accumulator_type(
+                            &acc.name,
+                            &acc.accumulator_type,
+                        )
+                    {
+                        return Err(self
+                            .refuse_for_code(
+                                metadata,
+                                &[format!(
+                                    "computation graph '{}': {reason}",
+                                    graph.graph_name
+                                )],
+                            )
+                            .await);
+                    }
+                }
+                Some(graph)
+            }
+            None => None,
+        };
+        // The reactor the graph runs on: the one it names, else one of its
+        // own.
+        let graph_reactor = graph.as_ref().map(|g| {
+            g.trigger_reactor
+                .clone()
+                .unwrap_or_else(|| format!("__Reactor_{}", g.graph_name))
+        });
+
+        let mut parts: Vec<HostedReactorPart> = view
+            .reactors
+            .iter()
+            .map(|reactor| HostedReactorPart {
+                reactor_name: reactor.name.clone(),
+                package_name: metadata.package_name.clone(),
+                package_version: metadata.version.clone(),
+                reactor: Some(reactor.clone()),
+                graph: None,
+                accumulator_overrides: manifest.accumulators.clone(),
+            })
+            .collect();
+        if let (Some(graph), Some(reactor_name)) = (graph.as_ref(), graph_reactor) {
+            match parts.iter_mut().find(|p| p.reactor_name == reactor_name) {
+                Some(part) => part.graph = Some(graph.clone()),
+                None => parts.push(HostedReactorPart {
+                    reactor_name,
+                    package_name: metadata.package_name.clone(),
+                    package_version: metadata.version.clone(),
+                    reactor: None,
+                    graph: Some(graph.clone()),
+                    accumulator_overrides: manifest.accumulators.clone(),
+                }),
+            }
+        }
+        for part in parts {
+            let reactor_name = part.reactor_name.clone();
+            host.assign(&self.config.default_tenant_id, part)
+                .await
+                .map_err(|e| RegistryError::RegistrationFailed {
+                    message: format!(
+                        "package {} v{}: reactor '{}' could not be given to the graph runner: {e}",
+                        metadata.package_name, metadata.version, reactor_name
+                    ),
+                })?;
+        }
+        Ok(graph.map(|g| g.graph_name))
+    }
+
     /// Register a package from its metadata document (CLOACINA-T-1075). See
     /// the module docs. Schedule ids it creates go into
     /// `created_schedule_ids`, as for the in-process load, so a failure
@@ -343,20 +441,26 @@ impl RegistryReconciler {
                 dispatcher: self.poll_dispatcher.clone(),
             }
         });
-        // Reactors: their accumulators are code of this crate.
-        self.step_load_reactors_with_polls(
-            metadata,
-            &view,
-            manifest,
-            provider_root.as_deref(),
-            polls.as_ref(),
-        )
-        .await?;
-        // The graph, with no code behind it: the graph executor sends each
-        // firing to an agent. A Python graph reaches here only from a
-        // document of format 2 (CLOACINA-T-1078); format 1 refused it above.
-        let graph_name = self
-            .step_load_reactor_bound_cgs_with_polls(
+        let graph_name = if let Some(host) = self.reactor_host.clone() {
+            // CLOACINA-T-1317: the reactors run on agents of the tenant, in
+            // the graph runner. Nothing of them is loaded here.
+            self.assign_reactors_to_host(host.as_ref(), metadata, &view, manifest)
+                .await?
+        } else {
+            // Reactors: their accumulators are code of this crate.
+            self.step_load_reactors_with_polls(
+                metadata,
+                &view,
+                manifest,
+                provider_root.as_deref(),
+                polls.as_ref(),
+            )
+            .await?;
+            // The graph, with no code behind it: the graph executor sends
+            // each firing to an agent. A Python graph reaches here only from
+            // a document of format 2 (CLOACINA-T-1078); format 1 refused it
+            // above.
+            self.step_load_reactor_bound_cgs_with_polls(
                 metadata,
                 &view,
                 manifest,
@@ -364,7 +468,8 @@ impl RegistryReconciler {
                 provider_root.as_deref(),
                 polls.as_ref(),
             )
-            .await?;
+            .await?
+        };
 
         // Tasks and the workflow.
         let (task_namespaces, workflow_name) =
@@ -1540,6 +1645,113 @@ mod tests {
         assert_eq!(state.reactor_names, vec!["rx"]);
         drop(loaded);
         scheduler.shutdown_all().await;
+    }
+
+    /// What a reactor host was asked, in place of the server's.
+    #[derive(Default)]
+    struct HostCalls {
+        assigned: Mutex<
+            Vec<(
+                String,
+                crate::computation_graph::reactor_host::HostedReactorPart,
+            )>,
+        >,
+        removed: Mutex<Vec<(String, String)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::computation_graph::reactor_host::ReactorHost for HostCalls {
+        async fn assign(
+            &self,
+            tenant: &str,
+            part: crate::computation_graph::reactor_host::HostedReactorPart,
+        ) -> Result<(), String> {
+            self.assigned
+                .lock()
+                .unwrap()
+                .push((tenant.to_string(), part));
+            Ok(())
+        }
+
+        async fn remove_package(&self, tenant: &str, package_name: &str) -> Result<(), String> {
+            self.removed
+                .lock()
+                .unwrap()
+                .push((tenant.to_string(), package_name.to_string()));
+            Ok(())
+        }
+    }
+
+    /// With a reactor host (CLOACINA-T-1317) the reactor and its graph are
+    /// handed to the host as one part, with the manifest applied, and nothing
+    /// of them is loaded into the scheduler of this process. The unload
+    /// takes the package out of the host.
+    #[tokio::test]
+    async fn with_a_reactor_host_the_reactors_go_to_the_host_and_not_to_the_scheduler() {
+        let registry = Arc::new(DocumentRegistry::default());
+        let (mut reconciler, scheduler) = reconciler_with_graphs(registry.clone());
+        let host = Arc::new(HostCalls::default());
+        reconciler.set_reactor_host(Some(host.clone()));
+        let meta = metadata("pkg");
+        *registry.stored.lock().unwrap() = Some(stored(python_graph_document(vec![
+            accumulator("alpha", "passthrough", &[]),
+            accumulator("window", "state", &[("capacity", "5")]),
+        ])));
+
+        load(&reconciler, &meta, "python").await.expect("loads");
+        assert!(registry.refused.lock().unwrap().is_empty());
+        assert!(scheduler.list_reactors().await.is_empty());
+        assert!(scheduler.list_graphs().await.is_empty());
+
+        let assigned = host.assigned.lock().unwrap().clone();
+        assert_eq!(assigned.len(), 1, "one part: the reactor with its graph");
+        let (tenant, part) = &assigned[0];
+        assert_eq!(tenant, "acme");
+        assert_eq!(part.reactor_name, "rx");
+        assert_eq!(
+            (part.package_name.as_str(), part.package_version.as_str()),
+            ("pkg", "1.0.0")
+        );
+        assert!(part.reactor.is_some());
+        let graph = part.graph.as_ref().expect("the graph bound to rx");
+        assert_eq!(graph.graph_name, "py_graph");
+        assert!(part.declares_reactor());
+
+        // The package is tracked as before, so its unload finds it.
+        {
+            let loaded = reconciler.loaded_packages.read().await;
+            let state = loaded.get(&meta.id).expect("tracked");
+            assert_eq!(state.graph_name.as_deref(), Some("py_graph"));
+            assert_eq!(state.reactor_names, vec!["rx"]);
+        }
+        reconciler.unload_package(meta.id).await.expect("unload");
+        assert_eq!(
+            host.removed.lock().unwrap().clone(),
+            vec![("acme".to_string(), "pkg".to_string())]
+        );
+    }
+
+    /// A graph with no reactor of another name gets a part for the reactor
+    /// of its own (CLOACINA-T-1317).
+    #[tokio::test]
+    async fn a_graph_with_its_own_reactor_is_handed_to_the_host_under_that_reactor() {
+        let registry = Arc::new(DocumentRegistry::default());
+        let (mut reconciler, _scheduler) = reconciler_with_graphs(registry.clone());
+        let host = Arc::new(HostCalls::default());
+        reconciler.set_reactor_host(Some(host.clone()));
+        let mut doc = python_graph_document(vec![accumulator("alpha", "passthrough", &[])]);
+        doc.reactors.clear();
+        doc.graph.as_mut().unwrap().trigger_reactor = None;
+        *registry.stored.lock().unwrap() = Some(stored(doc));
+
+        load(&reconciler, &metadata("pkg"), "python")
+            .await
+            .expect("loads");
+        let assigned = host.assigned.lock().unwrap().clone();
+        assert_eq!(assigned.len(), 1);
+        assert_eq!(assigned[0].1.reactor_name, "__Reactor_py_graph");
+        assert!(assigned[0].1.reactor.is_none());
+        assert!(assigned[0].1.declares_reactor());
     }
 
     /// Records each firing's input, in place of the fleet graph executor.
