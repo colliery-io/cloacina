@@ -20,7 +20,9 @@ read them; the stack is stopped before they run.
 A server refuses a package whose stream accumulator uses a native provider
 (CLOACINA-T-1078), so the Kafka graph has no reactor to fire. Its library and
 its providers are read from the agent routes with an agent key and put in the
-cache under the names the agent gives them.
+cache under the names the agent gives them. The refusal marks the version as
+failed a few seconds after its build, and the routes then answer 404: the
+command reads them as soon as the build is done, before that.
 
 Set `CLOACINA_E2E_PROFILE=release` for release binaries and
 `CLOACINA_E2E_DATABASE_URL` for a database that is already up. With `--kafka`
@@ -44,8 +46,8 @@ from pathlib import Path
 import angreal  # type: ignore
 
 from .._utils import print_final_success, print_section_header
-from ._fleet_stack import FleetStack
-from .compiler import _poll_execution_status, _poll_run_workflow
+from ._fleet_stack import FIXTURES, FleetStack
+from .compiler import _poll_execution_status, _poll_run_workflow, _stage_fixture, _upload
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
@@ -129,6 +131,30 @@ def _agent_get(stack: FleetStack, key: str, path: str) -> bytes:
         return resp.read()
 
 
+def _publish_and_fetch(stack: FleetStack, fixture: str, cache: Path, timeout_s: float = 1800.0) -> tuple[Path, Path]:
+    """Publish a fixture the server refuses at load, and fetch its library
+    and providers as soon as its build is done. Returns the two paths."""
+    assert (FIXTURES / fixture / "Cargo.toml").exists(), fixture
+    _upload(stack.home, _stage_fixture(stack.home, fixture))
+    deadline = time.time() + timeout_s
+    last: list = []
+    while time.time() < deadline:
+        try:
+            last = stack.api("GET", f"/v1/tenants/public/workflows/{fixture}/versions")["items"]
+        except urllib.error.HTTPError:
+            last = []
+        built = [v for v in last if v.get("build_status") == "success"]
+        if built:
+            return _fetch_as_agent(stack, built[0]["content_hash"], cache)
+        if last and all(v.get("build_status") == "failed" for v in last):
+            break
+        time.sleep(0.2)
+    raise AssertionError(
+        f"{fixture}: no built version to fetch within {timeout_s:.0f} s "
+        f"(a build that failed, or the load refused it before the fetch); versions: {last}"
+    )
+
+
 def _host_triple() -> str:
     """`{arch}-{os}`, as the agent names its platform to the server."""
     arch = {"arm64": "aarch64", "AMD64": "x86_64"}.get(platform.machine(), platform.machine())
@@ -180,12 +206,9 @@ def measure_cache(env_file, kafka=False, kafka_broker="localhost:9092"):
     with FleetStack("measure-cache", 18090, 19010, server_env=server_env) as stack:
         cache = stack.home / "agent-cache"
         fixtures = ["fleet-workers-rust", "demo-routing-rust", "demo-constructor-rust", "measure-datastack-py"]
-        if kafka:
-            fixtures.append("demo-kafka-stream-rust")
-        built: dict[str, dict] = {}
         for fixture in fixtures:
             print(f"  publishing {fixture}")
-            built[fixture] = stack.compile_fixture(fixture, timeout_s=1800.0)
+            stack.compile_fixture(fixture, timeout_s=1800.0)
         stack.start_agent(max_concurrency=4, env={"CLOACINA_AGENT_CACHE_DIR": str(cache)})
 
         # A Rust task.
@@ -238,8 +261,8 @@ def measure_cache(env_file, kafka=False, kafka_broker="localhost:9092"):
         # The Kafka graph: the library and the bundled native Kafka provider.
         # The server refuses the package, so nothing runs: both are fetched.
         if kafka:
-            digest = built["demo-kafka-stream-rust"]["content_hash"]
-            lib, providers = _fetch_as_agent(stack, digest, cache)
+            print("  publishing demo-kafka-stream-rust")
+            lib, providers = _publish_and_fetch(stack, "demo-kafka-stream-rust", cache)
             found["CLOACINA_AGENT_TEST_KAFKA_LIB"] = str(lib)
             found["CLOACINA_AGENT_TEST_KAFKA_PROVIDERS"] = str(providers)
             found["CLOACINA_AGENT_TEST_KAFKA_RX"] = KAFKA_RX
