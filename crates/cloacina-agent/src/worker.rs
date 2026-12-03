@@ -41,13 +41,7 @@
 //!
 //! A task marked `inline` does not come here: it runs in the agent process.
 //!
-//! A computation-graph firing whose packet is not marked `inline` (the
-//! server's `--fleet-graph-firings worker`) runs the same way
-//! (CLOACINA-T-1125): its job
-//! is a [`GraphJob`], it has the memory share of a task with no request and
-//! the packet's time limit, and a cancel names its firing id.
-//!
-//! A poll of a poll trigger runs the same way (CLOACINA-T-1143): its job is
+//! A poll of a poll trigger runs in a worker too (CLOACINA-T-1143): its job is
 //! a [`PollJob`], with the memory share of a task with no request and the
 //! packet's time limit (the server's `--fleet-poll-timeout-s`).
 //!
@@ -69,7 +63,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use cloacina::fleet::{AgentOutcome, GraphWorkPacket, PollWorkPacket, WorkPacket};
+use cloacina::fleet::{AgentOutcome, PollWorkPacket, WorkPacket};
 use cloacina::task_logs::LogFormat;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
@@ -173,27 +167,6 @@ pub(crate) struct WorkerJob {
     pub test_action: Option<tests::TestAction>,
 }
 
-/// The job of one graph firing (CLOACINA-T-1125). A firing carries no
-/// secrets: the server sends none for a graph.
-#[derive(Serialize, Deserialize)]
-pub(crate) struct GraphJob {
-    /// The graph packet: the reactor's input cache, as source name → JSON.
-    pub packet: GraphWorkPacket,
-    pub package: PreparedPackage,
-    /// Where a Python package is unpacked, as for a task.
-    pub work_dir: PathBuf,
-    /// `text` or `json`: the format of the agent's log lines.
-    pub log_format: String,
-    pub max_unpacked_bytes: u64,
-    /// Load the package and stop (CLOACINA-T-1159), as for a task.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub warm_up: bool,
-    /// Tests only: what the job does in place of a packaged graph.
-    #[cfg(test)]
-    #[serde(default)]
-    pub test_action: Option<tests::TestAction>,
-}
-
 /// The job of one poll of a poll trigger (CLOACINA-T-1143). A poll carries
 /// no secrets.
 #[derive(Serialize, Deserialize)]
@@ -211,12 +184,11 @@ pub(crate) struct PollJob {
     pub test_action: Option<tests::TestAction>,
 }
 
-/// What a worker gets on stdin: one task, one graph firing, or one poll.
+/// What a worker gets on stdin: one task, one poll, or one reactor.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "job", rename_all = "snake_case")]
 pub(crate) enum WorkerInput {
     Task(WorkerJob),
-    Graph(GraphJob),
     Poll(PollJob),
     /// A reactor that runs until its agent stops it (CLOACINA-T-1318).
     Reactor(crate::reactor::ReactorJob),
@@ -232,7 +204,7 @@ struct JobInfo {
     memory_request: Option<u64>,
     /// The task, graph or trigger name, for the log.
     name: String,
-    /// "task", "graph firing" or "poll", for the error texts.
+    /// "task", "poll" or "reactor", for the error texts.
     noun: &'static str,
     /// The job has no time limit and no CPU limit: a reactor
     /// (CLOACINA-T-1318).
@@ -248,14 +220,6 @@ impl WorkerInput {
                 memory_request: job.packet.memory_bytes,
                 name: job.packet.task_name.clone(),
                 noun: "task",
-                long_lived: false,
-            },
-            WorkerInput::Graph(job) => JobInfo {
-                stop_id: Some(job.packet.firing_id.clone()),
-                timeout_seconds: job.packet.timeout_seconds,
-                memory_request: None,
-                name: job.packet.graph_name.clone(),
-                noun: "graph firing",
                 long_lived: false,
             },
             WorkerInput::Poll(job) => JobInfo {
@@ -285,11 +249,6 @@ impl WorkerInput {
                 &mut job.log_format,
                 &mut job.max_unpacked_bytes,
             ),
-            WorkerInput::Graph(job) => (
-                &mut job.work_dir,
-                &mut job.log_format,
-                &mut job.max_unpacked_bytes,
-            ),
             WorkerInput::Poll(job) => (
                 &mut job.work_dir,
                 &mut job.log_format,
@@ -309,7 +268,6 @@ impl WorkerInput {
     fn max_unpacked_bytes(&self) -> u64 {
         match self {
             WorkerInput::Task(job) => job.max_unpacked_bytes,
-            WorkerInput::Graph(job) => job.max_unpacked_bytes,
             WorkerInput::Poll(job) => job.max_unpacked_bytes,
             WorkerInput::Reactor(job) => job.max_unpacked_bytes,
         }
@@ -318,7 +276,6 @@ impl WorkerInput {
     fn log_format(&self) -> &str {
         match self {
             WorkerInput::Task(job) => &job.log_format,
-            WorkerInput::Graph(job) => &job.log_format,
             WorkerInput::Poll(job) => &job.log_format,
             WorkerInput::Reactor(job) => &job.log_format,
         }
@@ -329,7 +286,7 @@ impl WorkerInput {
     fn output_end(&self) -> Option<&str> {
         match self {
             WorkerInput::Task(job) => job.output_end.as_deref(),
-            WorkerInput::Graph(_) | WorkerInput::Poll(_) | WorkerInput::Reactor(_) => None,
+            WorkerInput::Poll(_) | WorkerInput::Reactor(_) => None,
         }
     }
 
@@ -364,23 +321,6 @@ impl WorkerInput {
                     test_action: job.test_action.clone(),
                 })
             }
-            WorkerInput::Graph(job) => {
-                let mut packet = job.packet.clone();
-                packet.cache = HashMap::new();
-                packet.wrapped_secrets = Vec::new();
-                packet.secret_key_id = None;
-                packet.firing_id = String::new();
-                WorkerInput::Graph(GraphJob {
-                    packet,
-                    package: job.package.clone(),
-                    work_dir: job.work_dir.clone(),
-                    log_format: job.log_format.clone(),
-                    max_unpacked_bytes: job.max_unpacked_bytes,
-                    warm_up: true,
-                    #[cfg(test)]
-                    test_action: job.test_action.clone(),
-                })
-            }
             // A reactor's worker is never a warm worker.
             WorkerInput::Poll(_) | WorkerInput::Reactor(_) => return None,
         })
@@ -404,13 +344,6 @@ impl WorkerInput {
                         .map(|ns| ns.tenant_id)
                         .unwrap_or_default()
                 ),
-                language: job.packet.language.clone().unwrap_or_default(),
-                memory_limit,
-            },
-            WorkerInput::Graph(job) => WarmKey {
-                kind: "graph",
-                digest: job.package.digest.clone(),
-                tenant: job.packet.tenant_id.clone().unwrap_or_default(),
                 language: job.packet.language.clone().unwrap_or_default(),
                 memory_limit,
             },
@@ -781,27 +714,6 @@ pub(crate) async fn run_here_or_in_worker(job: WorkerJob, settings: &WorkerSetti
     #[cfg(unix)]
     {
         run_in_worker(WorkerInput::Task(job), settings).await
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = settings;
-        unreachable!("worker processes need a Unix system")
-    }
-}
-
-/// Run a graph firing (CLOACINA-T-1125): in this process when the packet is
-/// marked `inline`, else in a worker process, with the limits of a task.
-pub(crate) async fn run_graph_here_or_in_worker(
-    job: GraphJob,
-    settings: &WorkerSettings,
-) -> PacketEnd {
-    if job.packet.inline || !cfg!(unix) {
-        let limit = Duration::from_secs(u64::from(job.packet.timeout_seconds.max(1)));
-        return PacketEnd::Report(crate::run_graph_job(job, Some(limit), || {}).await);
-    }
-    #[cfg(unix)]
-    {
-        run_in_worker(WorkerInput::Graph(job), settings).await
     }
     #[cfg(not(unix))]
     {
@@ -2298,7 +2210,6 @@ pub(crate) fn worker_main() -> ! {
                         cloacina::task_logs::wait_for_dropped_calls(DROPPED_CALL_WAIT).await;
                     (outcome, stopped)
                 }
-                WorkerInput::Graph(job) => (crate::run_graph_job(job, None, started).await, true),
                 WorkerInput::Poll(job) => (crate::run_poll_job(job, None, started).await, true),
                 WorkerInput::Reactor(_) => unreachable!("a reactor job does not return"),
             }
@@ -2699,109 +2610,6 @@ pub(crate) mod tests {
             warm_up: false,
             test_action: Some(action),
         }
-    }
-
-    /// A graph firing that does `action` in place of a packaged graph.
-    pub(crate) fn graph_job(name: &str, action: Option<TestAction>) -> GraphJob {
-        GraphJob {
-            packet: GraphWorkPacket {
-                protocol_version: AGENT_PROTOCOL_VERSION,
-                firing_id: format!("firing-{name}"),
-                graph_name: format!("{name}_rx"),
-                cache: HashMap::new(),
-                artifact: ArtifactRef {
-                    digest: "none".into(),
-                    fetch_url: "/none".into(),
-                    build_target_triple: cloacina::fleet::host_target_triple(),
-                },
-                timeout_seconds: 60,
-                tenant_id: None,
-                language: Some("rust".into()),
-                wrapped_secrets: Vec::new(),
-                secret_key_id: None,
-                inline: false,
-            },
-            package: PreparedPackage {
-                digest: "none".into(),
-                library: None,
-                source_archive: None,
-                vendored_set: None,
-                providers: Providers::None,
-            },
-            work_dir: PathBuf::new(),
-            log_format: "text".into(),
-            max_unpacked_bytes:
-                cloacina::cloacina_workflow_plugin::unpack_limit::DEFAULT_MAX_UNPACKED_BYTES,
-            warm_up: false,
-            test_action: action,
-        }
-    }
-
-    /// Pack a Python graph package: a passthrough accumulator `<name>_src`,
-    /// a reactor `<name>_rx`, and a graph whose one node writes its process
-    /// id to the file named by the `pid_file` field of its input.
-    pub(crate) fn python_graph_package(dir: &std::path::Path, name: &str) -> PreparedPackage {
-        let source = dir.join(format!("{name}-src"));
-        let module = source.join("workflow").join(name);
-        std::fs::create_dir_all(&module).unwrap();
-        std::fs::write(
-            source.join("package.toml"),
-            format!(
-                "[package]\nname = \"{pkg}\"\nversion = \"0.1.0\"\n\
-                 interface = \"cloacina-workflow-plugin\"\ninterface_version = 1\n\
-                 extension = \"cloacina\"\n\n[metadata]\ngraph_name = \"{name}_graph\"\n\
-                 language = \"python\"\ndescription = \"worker test\"\n\
-                 entry_module = \"{name}.graph\"\nreaction_mode = \"when_any\"\n\
-                 input_strategy = \"latest\"\n",
-                pkg = name.replace('_', "-"),
-            ),
-        )
-        .unwrap();
-        std::fs::write(module.join("__init__.py"), "").unwrap();
-        std::fs::write(
-            module.join("graph.py"),
-            format!(
-                "import os\nimport cloaca\n\n\n@cloaca.passthrough_accumulator\n\
-                 def {name}_src(event):\n    return event\n\n\n\
-                 @cloaca.reactor(name=\"{name}_rx\", accumulators=[\"{name}_src\"], mode=\"when_any\")\n\
-                 class _Reactor:\n    pass\n\n\n\
-                 with cloaca.ComputationGraphBuilder(\n    \"{name}_graph\",\n    reactor=_Reactor,\n\
-                 \x20   graph={{\"record\": {{\"inputs\": [\"{name}_src\"]}}}},\n) as builder:\n\n\
-                 \x20   @cloaca.node\n    def record({name}_src):\n\
-                 \x20       with open({name}_src[\"pid_file\"], \"w\") as f:\n\
-                 \x20           f.write(str(os.getpid()))\n\
-                 \x20       return {{\"pid\": os.getpid()}}\n"
-            ),
-        )
-        .unwrap();
-        let archive = dir.join(format!("{name}.cloacina"));
-        fidius_core::package::pack_package(&source, Some(&archive)).unwrap();
-        PreparedPackage {
-            digest: format!("{name}-{}", std::process::id()),
-            library: None,
-            source_archive: Some(archive),
-            vendored_set: None,
-            providers: Providers::None,
-        }
-    }
-
-    /// A firing of the Python graph package `graph` (the `name` given to
-    /// [`python_graph_package`]) that writes its pid to `pid_file`.
-    pub(crate) fn python_graph_job(
-        job_name: &str,
-        graph: &str,
-        package: &PreparedPackage,
-        pid_file: &std::path::Path,
-    ) -> GraphJob {
-        let mut one = graph_job(job_name, None);
-        one.package = package.clone();
-        one.packet.language = Some("python".into());
-        one.packet.graph_name = format!("{graph}_rx");
-        one.packet.cache.insert(
-            format!("{graph}_src"),
-            serde_json::json!({ "pid_file": pid_file }).to_string(),
-        );
-        one
     }
 
     fn success(end: PacketEnd) -> serde_json::Value {
@@ -3419,11 +3227,6 @@ pub(crate) mod tests {
             let pid = pid_of(run_here_or_in_worker(one, &settings).await);
             assert_ne!(pid, base, "a job of another {what} took the warm worker");
         }
-        let graph = pid_of(
-            run_graph_here_or_in_worker(graph_job("k_graph", Some(report())), &settings).await,
-        );
-        assert_ne!(graph, base, "a graph firing took a task's warm worker");
-
         let again = pid_of(run_here_or_in_worker(job("k-again", report()), &settings).await);
         assert_eq!(again, base, "a job of the same key takes it");
     }
@@ -3742,16 +3545,13 @@ pub(crate) mod tests {
         );
         task.packet.context = serde_json::json!({ "input": VALUE });
         task.output_end = Some(format!("end-line-{VALUE}"));
-        let mut graph = graph_job("w_graph", None);
-        graph.packet.cache.insert("src".into(), VALUE.into());
-        for input in [WorkerInput::Task(task), WorkerInput::Graph(graph)] {
+        for input in [WorkerInput::Task(task)] {
             let warm = input.warm_up().expect("a load-only job");
             // No capture of its output: it has no attempt (CLOACINA-T-1091).
             assert_eq!(warm.output_end(), None);
             let line = serde_json::to_string(&warm).unwrap();
             assert!(!line.contains(VALUE), "{line}");
             assert!(!line.contains("task-w-task") && !line.contains("dispatch-w-task"));
-            assert!(!line.contains("firing-w_graph"), "{line}");
             assert!(line.contains("\"warm_up\":true"), "{line}");
             assert_eq!(
                 warm.warm_key(Some(1)),
@@ -3909,238 +3709,6 @@ pub(crate) mod tests {
         assert_ne!(first, second);
         assert!(!is_alive(first as u32));
         assert_eq!(counts(&settings).cold_starts, 2);
-    }
-
-    // ── Graph firings (CLOACINA-T-1125) ───────────────────────────────────
-
-    /// A firing has no memory request: it is held to the share of the agent.
-    /// The one over it fails alone; a firing beside it completes.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[tokio::test]
-    async fn a_graph_firing_over_its_memory_limit_fails_alone() {
-        let mut settings = test_settings("graph-memory", fast_watchdog(AgentMemory::Unknown));
-        settings.default_memory_limit = Some(200 << 20);
-        let greedy = graph_job(
-            "graph_greedy",
-            Some(TestAction::Allocate {
-                bytes: 600 << 20,
-                hold_ms: 20_000,
-            }),
-        );
-        let modest = graph_job(
-            "graph_modest",
-            Some(TestAction::Allocate {
-                bytes: 8 << 20,
-                hold_ms: 1_500,
-            }),
-        );
-        let started = std::time::Instant::now();
-        let (greedy_end, modest_end) = tokio::join!(
-            run_graph_here_or_in_worker(greedy, &settings),
-            run_graph_here_or_in_worker(modest, &settings)
-        );
-        let (class, message) = failure(greedy_end);
-        assert_eq!(class, FailureClassification::TaskError);
-        assert!(
-            message.contains("graph firing exceeded its memory limit of 200Mi"),
-            "{message}"
-        );
-        assert!(
-            started.elapsed() < Duration::from_secs(15),
-            "stopped, not run out"
-        );
-        let modest = success(modest_end);
-        assert_ne!(
-            modest["pid"].as_u64().unwrap(),
-            u64::from(std::process::id()),
-            "the neighbour ran in a worker process"
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_graph_firing_past_its_time_limit_is_killed_before_its_slot_is_free() {
-        let settings = test_settings("graph-time", fast_watchdog(AgentMemory::Unknown));
-        std::fs::create_dir_all(&settings.work_root).unwrap();
-        let pid_file = settings.work_root.join("child.pid");
-        let mut slow = graph_job(
-            "graph_slow",
-            Some(TestAction::StartChild {
-                pid_file: pid_file.clone(),
-                ms: 60_000,
-            }),
-        );
-        slow.packet.timeout_seconds = 1;
-        let started = std::time::Instant::now();
-        let run = tokio::spawn(async move {
-            let end = run_graph_here_or_in_worker(slow, &settings).await;
-            (end, settings)
-        });
-        let grandchild = read_pid(&pid_file).await;
-        let (end, _settings) = run.await.unwrap();
-        let (class, message) = failure(end);
-        assert_eq!(class, FailureClassification::Timeout);
-        assert_eq!(message, "graph firing exceeded timeout of 1s");
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "killed, not waited out"
-        );
-        let gone = (0..200).any(|_| {
-            let alive = is_alive(grandchild);
-            if alive {
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            !alive
-        });
-        assert!(gone, "the firing's child {grandchild} outlived the kill");
-    }
-
-    /// A cancel names the firing id; the worker is stopped and nothing is
-    /// reported. A firing cancelled before it arrives is not started.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_cancel_stops_a_graph_firing_and_nothing_is_reported() {
-        let settings = test_settings("graph-cancel", fast_watchdog(AgentMemory::Unknown));
-        std::fs::create_dir_all(&settings.work_root).unwrap();
-        let pid_file = settings.work_root.join("child.pid");
-        let long = graph_job(
-            "graph_cancel",
-            Some(TestAction::StartChild {
-                pid_file: pid_file.clone(),
-                ms: 60_000,
-            }),
-        );
-        let started = std::time::Instant::now();
-        let run = tokio::spawn(async move { run_graph_here_or_in_worker(long, &settings).await });
-        let grandchild = read_pid(&pid_file).await;
-        assert!(
-            dispatch_registry().cancel("firing-graph_cancel"),
-            "a worker was told to stop"
-        );
-        let end = run.await.unwrap();
-        assert!(matches!(end, PacketEnd::Cancelled), "{end:?}");
-        assert!(started.elapsed() < Duration::from_secs(20));
-        let gone = (0..200).any(|_| {
-            let alive = is_alive(grandchild);
-            if alive {
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            !alive
-        });
-        assert!(gone, "the firing's child {grandchild} outlived the cancel");
-
-        let settings = test_settings("graph-early-cancel", fast_watchdog(AgentMemory::Unknown));
-        dispatch_registry().cancel("firing-graph_early");
-        let late = graph_job("graph_early", Some(TestAction::Report { secret: None }));
-        let end = run_graph_here_or_in_worker(late, &settings).await;
-        assert!(matches!(end, PacketEnd::Cancelled), "{end:?}");
-    }
-
-    /// A real Python graph package: the worker imports it and runs the
-    /// firing in a process of its own. The same firing marked inline runs
-    /// in this process. The outcome is the one the agent reported before.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_python_graph_firing_runs_in_a_worker_and_inline_in_the_agent() {
-        let settings = test_settings("py-graph", fast_watchdog(AgentMemory::Unknown));
-        std::fs::create_dir_all(&settings.work_root).unwrap();
-        let package = python_graph_package(&settings.work_root, "t1125_pid");
-        let here = std::process::id();
-
-        let worker_pid = settings.work_root.join("worker.pid");
-        let end = run_graph_here_or_in_worker(
-            python_graph_job("py_graph_worker", "t1125_pid", &package, &worker_pid),
-            &settings,
-        )
-        .await;
-        assert_eq!(success(end), serde_json::json!({ "outputs": [] }));
-        let pid: u32 = std::fs::read_to_string(&worker_pid)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        assert_ne!(pid, here, "a worker process ran the firing");
-
-        cloacina_python::install();
-        let inline_pid = settings.work_root.join("inline.pid");
-        let mut inline = python_graph_job("py_graph_inline", "t1125_pid", &package, &inline_pid);
-        inline.packet.inline = true;
-        inline.work_dir = settings.work_root.join("t1125-inline");
-        let end = run_graph_here_or_in_worker(inline, &settings).await;
-        assert_eq!(success(end), serde_json::json!({ "outputs": [] }));
-        let pid: u32 = std::fs::read_to_string(&inline_pid)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        assert_eq!(pid, here, "the agent process ran the inline firing");
-    }
-
-    /// A Rust graph firing in a worker gives the outputs it gives in the
-    /// agent process, and the time of each. Run by hand with a built graph
-    /// library: `CLOACINA_AGENT_TEST_GRAPH_LIB=<path> cargo test -p
-    /// cloacina-agent -- --ignored --nocapture rust_graph_firing`. The
-    /// library is a graph package whose reactor `CLOACINA_AGENT_TEST_GRAPH_RX`
-    /// names, fired with the cache in `CLOACINA_AGENT_TEST_GRAPH_CACHE` (JSON
-    /// object, source name → event JSON).
-    #[cfg(unix)]
-    #[tokio::test]
-    #[ignore = "needs a built graph library, run by hand"]
-    async fn rust_graph_firing_in_a_worker_and_in_the_agent() {
-        let library = PathBuf::from(
-            std::env::var_os("CLOACINA_AGENT_TEST_GRAPH_LIB")
-                .expect("CLOACINA_AGENT_TEST_GRAPH_LIB"),
-        );
-        let reactor = std::env::var("CLOACINA_AGENT_TEST_GRAPH_RX").unwrap_or_default();
-        let cache: HashMap<String, serde_json::Value> = serde_json::from_str(
-            &std::env::var("CLOACINA_AGENT_TEST_GRAPH_CACHE").unwrap_or_else(|_| "{}".into()),
-        )
-        .unwrap();
-        let settings = test_settings("rust-graph", fast_watchdog(AgentMemory::Unknown));
-        let firing = |name: &str, inline: bool| {
-            let mut one = graph_job(name, None);
-            one.package.digest = format!("rust-graph-{}", std::process::id());
-            one.package.library = Some(library.clone());
-            one.packet.graph_name = reactor.clone();
-            one.packet.cache = cache
-                .iter()
-                .map(|(k, v)| (k.clone(), v.to_string()))
-                .collect();
-            one.packet.inline = inline;
-            one
-        };
-        let rounds = 20;
-        let mut times = [Vec::new(), Vec::new()];
-        let mut outputs = [None, None];
-        for (slot, inline) in [(0, false), (1, true)] {
-            for n in 0..rounds {
-                let at = std::time::Instant::now();
-                let end = run_graph_here_or_in_worker(
-                    firing(&format!("rg-{slot}-{n}"), inline),
-                    &settings,
-                )
-                .await;
-                times[slot].push(at.elapsed());
-                outputs[slot] = Some(success(end));
-            }
-            times[slot].sort();
-        }
-        assert_eq!(
-            outputs[0], outputs[1],
-            "the same outputs in a worker and inline"
-        );
-        println!(
-            "rust graph firing outputs: {}",
-            outputs[0].as_ref().unwrap()
-        );
-        for (slot, label) in [(0, "in a worker"), (1, "in the agent process")] {
-            println!(
-                "rust graph firing {label} over {rounds} runs: min {:?}, median {:?}, max {:?}",
-                times[slot][0],
-                times[slot][rounds / 2],
-                times[slot][rounds - 1]
-            );
-        }
     }
 
     // ── Polls (CLOACINA-T-1143) ───────────────────────────────────────────
@@ -5211,9 +4779,6 @@ pub(crate) mod tests {
     ///   `worker_start_cost`. Without it the test binary is.
     /// - `CLOACINA_AGENT_TEST_TASK_LIB` and `CLOACINA_AGENT_TEST_TASK`: a
     ///   built workflow library and the full name of one of its tasks.
-    /// - `CLOACINA_AGENT_TEST_GRAPH_LIB`, `CLOACINA_AGENT_TEST_GRAPH_RX` and
-    ///   `CLOACINA_AGENT_TEST_GRAPH_CACHE`: a graph firing (see
-    ///   `rust_graph_firing_in_a_worker_and_in_the_agent`).
     /// - `CLOACINA_AGENT_TEST_CONSTRUCTOR_LIB`,
     ///   `CLOACINA_AGENT_TEST_CONSTRUCTOR_PROVIDERS` and
     ///   `CLOACINA_AGENT_TEST_CONSTRUCTOR_TASK`: a constructor node, its
@@ -5279,28 +4844,6 @@ pub(crate) mod tests {
             })
             .await;
             idle_memory("rust task");
-        }
-
-        if let Some(lib) = std::env::var_os("CLOACINA_AGENT_TEST_GRAPH_LIB") {
-            let lib = PathBuf::from(lib);
-            let reactor = std::env::var("CLOACINA_AGENT_TEST_GRAPH_RX").unwrap_or_default();
-            let cache: HashMap<String, serde_json::Value> = serde_json::from_str(
-                &std::env::var("CLOACINA_AGENT_TEST_GRAPH_CACHE").unwrap_or_else(|_| "{}".into()),
-            )
-            .unwrap();
-            measure("rust graph firing in a worker", rounds, |n| {
-                let mut one = graph_job(&format!("kc-graph-{n}"), None);
-                one.package.digest = format!("kc-graph-{}", std::process::id());
-                one.package.library = Some(lib.clone());
-                one.packet.graph_name = reactor.clone();
-                one.packet.cache = cache
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.to_string()))
-                    .collect();
-                run_graph_here_or_in_worker(one, &settings)
-            })
-            .await;
-            idle_memory("rust graph");
         }
 
         if let (Some(lib), Some(providers), Ok(task)) = (
@@ -5377,17 +4920,6 @@ pub(crate) mod tests {
         })
         .await;
         idle_memory("python task (stdlib imports)");
-
-        let graph = python_graph_package(&settings.work_root, "t1126_cost");
-        let pid_file = settings.work_root.join("cost.pid");
-        measure("python graph firing in a worker", rounds, |n| {
-            run_graph_here_or_in_worker(
-                python_graph_job(&format!("kc-pyg-{n}"), "t1126_cost", &graph, &pid_file),
-                &settings,
-            )
-        })
-        .await;
-        idle_memory("python graph");
     }
 
     /// CLOACINA-T-1159: the hand-over of a warm worker, and the p99 that the
@@ -5422,16 +4954,16 @@ pub(crate) mod tests {
                 } else {
                     TestAction::Block { ms: 0 }
                 };
-                let mut one = graph_job(&format!("h-{write}-{n}"), Some(action));
+                let mut one = job(&format!("h-{write}-{n}"), action);
                 one.package.digest = format!("t1159-{write}");
                 one
             };
             // The first job starts the worker; it is not counted.
-            success(run_graph_here_or_in_worker(one(usize::MAX), &settings).await);
+            success(run_here_or_in_worker(one(usize::MAX), &settings).await);
             let mut times = Vec::with_capacity(rounds);
             for n in 0..rounds {
                 let at = std::time::Instant::now();
-                let end = run_graph_here_or_in_worker(one(n), &settings).await;
+                let end = run_here_or_in_worker(one(n), &settings).await;
                 times.push(at.elapsed());
                 success(end);
                 // A gap between firings, as a reactor has.

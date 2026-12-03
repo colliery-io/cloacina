@@ -70,10 +70,6 @@ pub const PLUGIN_INTERFACE_VERSION: u32 =
 /// a [`WorkPacket`]. Constants here keep the magic string out of call sites.
 pub const WORK_PACKET_KIND: &str = "agent_work";
 
-/// Substrate push `kind` for a whole-graph firing dispatched to an agent
-/// (CLOACI-T-0722). Payload = a serialized [`GraphWorkPacket`].
-pub const GRAPH_PACKET_KIND: &str = "agent_graph";
-
 /// Substrate push `kind` for a [`CancelPacket`] (CLOACINA-T-1028): the server
 /// gave up on a dispatch and asks the agent to stop its worker. An agent from
 /// before this kind acks the push and ignores it.
@@ -504,54 +500,6 @@ pub struct WrappedSecret {
     pub ciphertext_b64: String,
 }
 
-/// One reactor firing shipped to an agent for whole-graph execution
-/// (CLOACI-T-0722). The server pre-converts the reactor's `InputCache`
-/// snapshot into the FFI cache shape (source name → JSON string), so the
-/// agent's job is: fetch the cdylib by digest, `execute_graph(cache)`,
-/// report the outcome via the standard `/v1/agent/result` rendezvous keyed
-/// by `firing_id`. Accumulators + reactor state never leave the server —
-/// only the compute does.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GraphWorkPacket {
-    pub protocol_version: u32,
-    /// Rendezvous key: a fresh UUID per firing. The agent reports it back as
-    /// the `task_execution_id` of its `AgentResultRequest` (the coordinator
-    /// is a plain uuid→result rendezvous; graph firings reuse it).
-    pub firing_id: String,
-    /// The graph (== reactor) name inside the package.
-    pub graph_name: String,
-    /// The firing's input snapshot in FFI shape: source name → UTF-8 JSON.
-    pub cache: std::collections::HashMap<String, String>,
-    /// Pointer to the cdylib artifact the agent must `dlopen`.
-    pub artifact: ArtifactRef,
-    /// Per-firing execution timeout.
-    pub timeout_seconds: u32,
-    /// Tenant scope (same semantics as [`WorkPacket::tenant_id`]).
-    pub tenant_id: Option<String>,
-    /// Package language (CLOACI-T-0841): `"rust"`/absent → dlopen the cdylib
-    /// and FFI `execute_graph`; `"python"` → fetch the SOURCE archive, import
-    /// it (registering the graph executors), and execute via the Python
-    /// graph executor. Mirrors [`WorkPacket::language`].
-    #[serde(default)]
-    pub language: Option<String>,
-    /// CLOACI-T-0861 — secrets the graph needs, HPKE-wrapped to the agent's
-    /// ephemeral public key. Same semantics as [`WorkPacket::wrapped_secrets`];
-    /// the AAD binds each blob to `firing_id` + secret name.
-    #[serde(default)]
-    pub wrapped_secrets: Vec<WrappedSecret>,
-    /// CLOACI-T-0861 / D-5 — which pooled one-time key the `wrapped_secrets` are
-    /// wrapped to. Same semantics as [`WorkPacket::secret_key_id`]; AAD uses
-    /// `firing_id` as the execution id.
-    #[serde(default)]
-    pub secret_key_id: Option<String>,
-    /// CLOACINA-T-1125 — run the firing in the agent process, with no worker
-    /// process, no memory limit and no kill. `false` (and a server from
-    /// before the field) ⇒ the agent runs the firing in a worker process.
-    /// The server sets it from `--fleet-graph-firings` (default `inline`).
-    #[serde(default)]
-    pub inline: bool,
-}
-
 /// Reference to a workflow artifact (cdylib) the agent must fetch + load.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArtifactRef {
@@ -579,14 +527,14 @@ pub struct AgentResultRequest {
     /// reports (an agent reporting attempt N on a row already retried to N+1).
     pub attempt: i32,
     /// CLOACINA-T-1011 — echoed from [`WorkPacket::dispatch_id`]. `None` ⇒ an
-    /// agent from before this field, or a graph firing (keyed by firing id).
+    /// agent from before this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_id: Option<String>,
     pub duration_ms: u64,
     pub outcome: AgentOutcome,
     /// CLOACINA-T-1091 — the end of the attempt's output, outside the
     /// outcome. `None` ⇒ the attempt ran with no worker process (`inline`),
-    /// a graph firing or a poll, or an agent from before the field. A server
+    /// a poll, or an agent from before the field. A server
     /// from before the field ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<AttemptOutput>,
@@ -602,7 +550,7 @@ pub struct AgentResultResponse {
 // ─────────────────────────────────────────────────────────────────────────
 
 /// CLOACINA-T-1058 — the agent got a push that it cannot decode into a
-/// [`WorkPacket`] or a [`GraphWorkPacket`], so it has no task id to report
+/// [`WorkPacket`], so it has no task id to report
 /// with. It names the push by its delivery-outbox id; the server reads its
 /// own row to find the task or the firing, and ends the wait with a failure.
 ///
@@ -934,22 +882,6 @@ mod tests {
         assert_eq!(back.dispatch_id, "d1");
         assert_eq!(back.reason, "");
         assert_ne!(CANCEL_PACKET_KIND, WORK_PACKET_KIND);
-        assert_ne!(CANCEL_PACKET_KIND, GRAPH_PACKET_KIND);
-    }
-
-    /// CLOACINA-T-1125: a graph packet from a server before `inline` runs
-    /// in a worker; the field rides the wire when set.
-    #[test]
-    fn a_graph_packet_with_no_inline_field_is_not_inline() {
-        let older = r#"{"protocol_version":1,"firing_id":"f1","graph_name":"g","cache":{},
-            "artifact":{"digest":"d","fetch_url":"/v1/agent/artifact/d","build_target_triple":"t"},
-            "timeout_seconds":60,"tenant_id":null}"#;
-        let mut p: GraphWorkPacket = serde_json::from_str(older).unwrap();
-        assert!(!p.inline);
-        p.inline = true;
-        let back: GraphWorkPacket =
-            serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
-        assert!(back.inline);
     }
 
     #[test]
