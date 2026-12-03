@@ -12,6 +12,8 @@
 # CLOACINA-T-1340: then those of cloacina-provider-athena.
 #
 # CLOACINA-T-1341: then those of cloacina-provider-glue.
+#
+# CLOACINA-T-1342: then those of cloacina-provider-iceberg.
 name: AWS Emulator
 
 on:
@@ -24,6 +26,7 @@ on:
       - 'providers/cloacina-provider-s3/**'
       - 'providers/cloacina-provider-athena/**'
       - 'providers/cloacina-provider-glue/**'
+      - 'providers/cloacina-provider-iceberg/**'
   pull_request:
     paths:
       - 'providers/aws-emulator/**'
@@ -32,6 +35,7 @@ on:
       - 'providers/cloacina-provider-s3/**'
       - 'providers/cloacina-provider-athena/**'
       - 'providers/cloacina-provider-glue/**'
+      - 'providers/cloacina-provider-iceberg/**'
   workflow_dispatch:
 
 permissions:
@@ -122,6 +126,18 @@ jobs:
         run: |
           eval "$(angreal aws-emulator env)"
           cargo run --manifest-path providers/cloacina-provider-glue/certify/Cargo.toml
+
+      - name: Iceberg provider tests
+        env:
+          CLOACINA_AWS_EMULATOR_REQUIRED: "1"
+        run: |
+          eval "$(angreal aws-emulator env)"
+          cargo test --manifest-path providers/cloacina-provider-iceberg/Cargo.toml --features fixture
+
+      - name: Iceberg provider certify harness
+        run: |
+          eval "$(angreal aws-emulator env)"
+          cargo run --manifest-path providers/cloacina-provider-iceberg/certify/Cargo.toml
 
       - name: Emulator log
         if: failure()

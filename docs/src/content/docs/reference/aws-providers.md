@@ -588,3 +588,145 @@ the call with `AccessDeniedException`.
 To give these permissions to the agents of a tenant through an IAM role, see
 [Give the Agents of a Tenant an AWS IAM
 Role](../../how-to/service/give-the-agents-of-a-tenant-an-aws-iam-role/).
+
+## `cloacina-provider-iceberg`
+
+Use it to follow Apache Iceberg tables in the Glue Data Catalog. It lists
+the snapshots of a table. Its trigger starts a workflow when the table gets
+a new snapshot: a commit of an append, an overwrite or a delete.
+
+The provider reads only. It does not write data or commit snapshots. It reads
+tables in the Glue catalog only. It has no REST catalog.
+
+| Member | Kind | Config | Params (context in) | Context out |
+|---|---|---|---|---|
+| `list_snapshots` | task | `region`, `endpoint`, `catalog_id`, `warehouse`, `database`, `table`, `max_snapshots` | none | `database`, `table`, `snapshots`, `snapshot_count`, `current_snapshot_id`, `metadata_location` |
+| `new_snapshot` | trigger | `region`, `endpoint`, `catalog_id`, `warehouse`, `database`, `table` | none | `database`, `table`, the snapshot keys of the current snapshot, `previous_snapshot_id`, `new_snapshot_ids` |
+
+Give each config field. Give an empty string for a text field that you do
+not use.
+
+### Config
+
+| Name | Type | Meaning |
+|---|---|---|
+| `region` | string | The AWS region. Empty: the default chain gives the region. |
+| `endpoint` | string | The URL of the Glue and S3 endpoint. Empty: AWS, or `AWS_ENDPOINT_URL` when it is set. With an endpoint, S3 is reached in path style (`https://host/bucket/key`). |
+| `catalog_id` | string | The catalog: the id of the AWS account that owns it. Empty: the catalog of the account of the credentials. |
+| `warehouse` | string | The warehouse of the catalog, for example `s3://acme-lake/warehouse`. The members only read, so they do not use it. Can be empty. |
+| `database` | string | The Glue database of the table. |
+| `table` | string | The table. |
+| `max_snapshots` | integer | The most snapshots that `list_snapshots` puts in the context: 1 to 100000. |
+
+The table must be an Iceberg table in Glue: the table parameter
+`table_type` is `ICEBERG`, and `metadata_location` names its metadata file
+on S3. Spark, Athena, Amazon EMR, Trino and PyIceberg make tables like that
+with a Glue catalog. The members read the metadata file from S3 with the
+same credentials.
+
+### The snapshot keys
+
+`list_snapshots` gives a list of snapshots. Each one has these keys. The
+fire context of `new_snapshot` has them for the current snapshot.
+
+| Key | Value |
+|---|---|
+| `snapshot_id` | The id of the snapshot: a 64-bit integer. Ids are random, so they do not give the order. |
+| `parent_snapshot_id` | The snapshot before it, or `null` for the first one. |
+| `sequence_number` | The number of the commit. It goes up with each commit. In a table of format version 1 it is 0. |
+| `timestamp_ms` | The time of the commit, in milliseconds since the Unix epoch. |
+| `timestamp` | The same time in RFC 3339, UTC, for example `2026-12-03T13:53:31.186Z`. |
+| `operation` | `append`, `replace`, `overwrite` or `delete`. |
+| `summary` | The summary that the writer stored, as strings: for example `added-records`, `added-data-files`, `total-records`, `total-data-files`. |
+
+### `list_snapshots`
+
+The member puts the snapshots of the table in the context, oldest first, in
+the order of the commits: by sequence number, then by time. The snapshots
+that the table has expired are not in the list. `current_snapshot_id` is
+the snapshot that readers of the table see, or `null` for a table with no
+snapshot. `metadata_location` is the metadata file that the member read.
+
+When the table has more snapshots than `max_snapshots`, the task fails: the
+list is not cut. Raise `max_snapshots`, or expire old snapshots.
+
+When the table or the database is not there, the task fails. The message
+names both, for example ``iceberg table `sales`.`orders` is not in the Glue
+catalog``.
+
+### When `new_snapshot` fires
+
+The trigger reads the table on each poll. Its cursor holds the snapshot that
+it saw last:
+`{"snapshot_id": 123, "sequence_number": 4, "timestamp_ms": 1796306011186}`.
+
+1. The first poll (no cursor) stores the current snapshot and does not fire.
+   The snapshots that the table has when the trigger starts are not new. A
+   table with no snapshot stores `"snapshot_id": null`, and its first
+   snapshot fires.
+2. The same current snapshot: the poll skips.
+3. A current snapshot that comes after the stored one: the poll stores it
+   and fires. "After" is a higher sequence number. In a table of format
+   version 1, it is a later time.
+4. A current snapshot that comes before the stored one (a rollback): the
+   poll stores it and skips. The next commit gets a higher sequence number
+   and fires.
+
+Commits between two polls fire once, for the current snapshot.
+`new_snapshot_ids` lists each snapshot after the cursor, oldest first, the
+current one last. `previous_snapshot_id` is the snapshot of the cursor
+(`null` when the table had none). A table that is not there fails the poll,
+and the cursor stays.
+
+The runner keeps the cursor with the schedule of the trigger. After a
+restart, the trigger does not fire again for a snapshot that has fired. To
+fire on the current snapshot again, clear the cursor of the trigger.
+
+### Example
+
+```rust
+constructor!(
+    id = "orders_history",
+    from = "cloacina-provider-iceberg@0.1.0",
+    constructor = "list_snapshots",
+    runtime = "native",
+    config = {
+        region = "eu-west-1", endpoint = "", catalog_id = "", warehouse = "",
+        database = "sales", table = "orders", max_snapshots = 1000
+    },
+);
+
+#[trigger(
+    on = "refresh_orders_report",
+    poll_interval = "5m",
+    from = "cloacina-provider-iceberg@0.1.0",
+    constructor = "new_snapshot",
+    runtime = "native",
+    config = {
+        region = "eu-west-1", endpoint = "", catalog_id = "", warehouse = "",
+        database = "sales", table = "orders"
+    },
+)]
+pub struct OrdersCommitted;
+```
+
+The Rust and Python consumers in `providers/cloacina-provider-iceberg/certify`
+use each member.
+
+### IAM permissions
+
+| Member | Actions |
+|---|---|
+| `list_snapshots` | `glue:GetTable`, and `s3:GetObject` on the metadata files of the table |
+| `new_snapshot` | `glue:GetTable`, and `s3:GetObject` on the metadata files of the table |
+
+Give `glue:GetTable` on the catalog, the database and the table, for example
+`arn:aws:glue:eu-west-1:111122223333:table/sales/orders`. Give
+`s3:GetObject` on the `metadata/` folder under the location of the table,
+for example `arn:aws:s3:::acme-lake/warehouse/sales.db/orders/metadata/*`.
+When Lake Formation manages the catalog, the role also needs `DESCRIBE` on
+the table.
+
+To give these permissions to the agents of a tenant through an IAM role, see
+[Give the Agents of a Tenant an AWS IAM
+Role](../../how-to/service/give-the-agents-of-a-tenant-an-aws-iam-role/).
