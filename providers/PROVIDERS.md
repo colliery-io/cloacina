@@ -89,8 +89,9 @@ contract breaks consumers invisibly.
 ## The wave machinery
 
 - **`providers/COMPAT.toml`** — the tested set, machine-generated
-  (`scripts/provider_wave.py compat`). A row means that provider version
-  passed its certify harness against crates.io core in the named wave, **at the
+  (`scripts/provider_wave.py compat`). One row per provider and core minor
+  (`certified_core`). A row means that provider version passed its certify
+  harness against that core minor from crates.io in the named wave, **at the
   recorded `runtime`**. Never hand-edit rows.
 - **`angreal providers check`** — classify vs crates.io + run candidate guards.
 - **`angreal providers wave`** — pre-flight a wave and print the tag commands
@@ -128,15 +129,17 @@ The values of `certify-services` are:
 | `aws-emulator` | The AWS Emulator, with `angreal aws-emulator up` | the output of `angreal aws-emulator env` |
 
 `python3 scripts/provider_wave.py matrix` shows the wave: one row for each
-provider, with its runtime, target, services and candidate state.
+provider and core minor of its window (see "The release gate"), with its
+runtime, target, services and candidate state.
 
 ### The build boundary
 
 A release builds the tagged commit as it is committed. It changes no file.
 
 - The manifest of a provider names the published core range that it
-  supports, for example `cloacina-constructor-contract = "0.13"`. Its
-  `certify/` manifest names the same range for `cloacina`.
+  supports, for example `cloacina-constructor-contract = ">=0.13, <0.16"`.
+  Its `certify/` manifest names the same range for `cloacina`. The lowest
+  minor of the range is the provider's floor.
 - To move a provider to a new core minor, change the range and the version
   of the provider in a commit, with a CHANGELOG entry. A person reviews it.
 - A manifest has no path dep on `crates/*` and no `[patch]` table.
@@ -161,27 +164,53 @@ The release workflow never turns on the dev patch.
 dev patch is on, or when a manifest has a path dep on core or a `[patch]`
 table. Each wave leg runs it first.
 
-### The steps of one provider
+### The release gate
 
-1. Build boundary.
-2. Classify: if the local version is not on crates.io, the provider is a
+A provider is published only when it certifies against each core minor of
+its window (CLOACINA-T-1365, decision 3 of COLLIERY-I-0699):
+
+- The window is the provider's floor, then the next published core minors,
+  at most three. Only published releases count. With 0.13 published only,
+  a provider with floor 0.13 has the window [0.13]. With 0.13, 0.14, 0.15
+  and 0.16 published, it has [0.13, 0.14, 0.15].
+- Each minor of the window is one matrix leg. The leg resolves the lock
+  files of the provider and its `certify/` harness to the newest published
+  release of that minor (`provider_wave.py pin-core <provider-dir> <minor>`,
+  `cargo update --precise`). It does not change a manifest, and it never
+  uses the dev patch.
+- The committed range must admit each minor of the window. A range that
+  does not (for example `"0.13"` when 0.14 is published) fails that leg.
+- One failed leg refuses the publish of the provider. The verdict names
+  the core minor, for example "certify against core 0.14 failed".
+- A provider with no floor (a path dep on core), or with no published
+  minor at or above its floor, has one leg, which fails.
+
+### The steps of one provider and core minor
+
+1. Core window: the leg has a core minor.
+2. Build boundary.
+3. Classify: if the local version is not on crates.io, the provider is a
    candidate.
-3. Guards (candidates only): a CHANGELOG entry, no path deps, no
-   `publish = false`, a pin of `cloacina-constructor-contract`.
-4. Certify: `cargo run --release` in `certify/`, with the services of the
+4. Guards (candidates only): a CHANGELOG entry, no path deps, no
+   `publish = false`, a range of `cloacina-constructor-contract` with a floor.
+5. Resolve the core minor from crates.io (`pin-core`).
+6. Certify: `cargo run --release` in `certify/`, with the services of the
    manifest.
-5. Publish (certified candidates only): a separate job in the environment
-   `production`. A required reviewer on the environment approves it.
+7. Publish (candidates certified against each minor of the window): a
+   separate job in the environment `production`. A required reviewer on the
+   environment approves it.
 
-Each provider has its own matrix leg. A provider that fails a step is not
-published. The other providers continue. A provider that is not certified
-when the wave is cut goes in the next wave.
+A provider that fails a step is not published. The other providers
+continue. A provider that is not certified when the wave is cut goes in the
+next wave.
 
 ### Record
 
 After all legs, the `record` job:
 
-- Regenerates `COMPAT.toml` from the certified providers and opens a PR.
+- Regenerates `COMPAT.toml` from the certified providers, one row per
+  provider and core minor, and opens a PR. A provider that is not certified
+  keeps its old rows.
 - Creates the GitHub release of the wave tag. The notes give each provider
   one state: published, certified (no new version), certified (publish
   failed or not run), or left out with the step that failed.
@@ -196,10 +225,12 @@ After all legs, the `record` job:
 ### Dry run
 
 A workflow dispatch with `publish` off (the default) is a dry run. It
-certifies each provider. For each certified candidate, it runs
+certifies each provider against each minor of its window. For each
+certified candidate, it runs
 `cargo publish --dry-run`. It writes the COMPAT diff and the notes to the
 job summary. It does not run the publish job, opens no PR and creates no
-release.
+release. The dry run of `cargo publish` runs in the floor leg only, with the
+committed lock files.
 
 ```sh
 gh workflow run provider_release.yml --ref <branch>

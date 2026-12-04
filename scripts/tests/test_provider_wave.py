@@ -1,4 +1,4 @@
-"""Unit tests of `scripts/provider_wave.py` (CLOACINA-T-1345).
+"""Unit tests of `scripts/provider_wave.py` (CLOACINA-T-1345, T-1365).
 
     python3 -I scripts/tests/test_provider_wave.py
 
@@ -113,7 +113,8 @@ class WaveTest(unittest.TestCase):
                          ["cloacina-provider-db", "cloacina-provider-demo"])
 
     def test_matrix_rows(self):
-        rows = {r["dir"]: r for r in wave.matrix_rows(lambda name: "0.2.0" if name.endswith("db") else None)}
+        rows = {r["dir"]: r for r in wave.matrix_rows(
+            lambda name: "0.2.0" if name.endswith("db") else None, lambda name: ["0.13.0"])}
         self.assertEqual(rows["cloacina-provider-demo"]["wasm_target"], "wasm32-wasip3")
         self.assertEqual(rows["cloacina-provider-demo"]["runtime"], "wasm")
         self.assertEqual(rows["cloacina-provider-demo"]["services"], [])
@@ -167,13 +168,131 @@ class WaveTest(unittest.TestCase):
         self.assertEqual(len([f for f in fails if "cloacina-macros" in f]), 1)
         self.assertTrue(any("publish = false" in f for f in fails))
 
-    def test_core_pin(self):
-        self.assertIsNone(wave.core_pin(self.demo / "Cargo.toml"))
-        self.assertEqual(wave.core_pin(self.db / "Cargo.toml"), "0.13")
+    def test_core_floor(self):
+        self.assertIsNone(wave.core_floor(self.demo / "Cargo.toml"))  # a path dep
+        self.assertEqual(wave.core_floor(self.db / "Cargo.toml"), "0.13")
         table = NATIVE.replace('cloacina-constructor-contract = "0.13"',
-                               'cloacina-constructor-contract = { version = "0.14", features = ["http"] }')
+                               'cloacina-constructor-contract = { version = ">=0.14, <0.17", features = ["http"] }')
         (self.db / "Cargo.toml").write_text(table)
-        self.assertEqual(wave.core_pin(self.db / "Cargo.toml"), "0.14")
+        self.assertEqual(wave.core_floor(self.db / "Cargo.toml"), "0.14")
+
+    def test_floor_of_a_requirement(self):
+        for req, floor in (("0.13", "0.13"), ("^0.13", "0.13"), ("=0.13.2", "0.13"),
+                           ("~0.13.1", "0.13"), (">=0.13, <0.16", "0.13"), ("1", "1.0"),
+                           ("<0.16", None), ("*", None), (">0.13", None)):
+            self.assertEqual(wave.floor_of(req), floor, req)
+
+    # --- the core window (CLOACINA-T-1365) ------------------------------
+
+    def test_window_of_the_first_wave_holds_the_floor_only(self):
+        self.assertEqual(wave.core_window("0.13", ["0.13.0"]), ["0.13"])
+
+    def test_window_is_the_floor_and_the_next_two_published_minors(self):
+        published = ["0.13.0", "0.13.1", "0.14.0", "0.15.2", "0.16.0"]
+        self.assertEqual(wave.core_window("0.13", published), ["0.13", "0.14", "0.15"])
+
+    def test_window_skips_older_minors_and_pre_releases(self):
+        published = ["0.10.0", "0.12.0", "0.13.0", "0.14.0-rc.1", "0.15.0"]
+        self.assertEqual(wave.core_window("0.13", published), ["0.13", "0.15"])
+        # The floor is not published yet: the window has what is, from it up.
+        self.assertEqual(wave.core_window("0.13", ["0.12.0"]), [])
+        self.assertEqual(wave.core_window("0.13", ["0.12.0", "0.14.1"]), ["0.14"])
+
+    def test_newest_patch(self):
+        self.assertEqual(wave.newest_patch(["0.13.0", "0.13.10", "0.13.2", "0.14.0"], "0.13"), "0.13.10")
+        self.assertIsNone(wave.newest_patch(["0.12.0"], "0.13"))
+
+    def test_matrix_has_one_row_per_provider_and_core(self):
+        published = ["0.12.0", "0.13.0", "0.14.0", "0.15.0", "0.16.0"]
+        rows = wave.matrix_rows(lambda name: None, lambda name: published)
+        db = [(r["core"], r["first"]) for r in rows if r["dir"] == "cloacina-provider-db"]
+        self.assertEqual(db, [("0.13", True), ("0.14", False), ("0.15", False)])
+        self.assertTrue(all(r["window"] == ["0.13", "0.14", "0.15"]
+                            for r in rows if r["dir"] == "cloacina-provider-db"))
+        # A path dep has no floor: one leg, which fails and names why.
+        demo = [r for r in rows if r["dir"] == "cloacina-provider-demo"]
+        self.assertEqual(len(demo), 1)
+        self.assertEqual(demo[0]["core"], "")
+        self.assertIn("no core floor", demo[0]["core_error"])
+
+    def test_matrix_row_with_no_published_core_in_the_window(self):
+        rows = wave.matrix_rows(lambda name: None, lambda name: ["0.12.0"])
+        db = [r for r in rows if r["dir"] == "cloacina-provider-db"]
+        self.assertEqual([r["core"] for r in db], [""])
+        self.assertIn("no published core at or above the floor 0.13", db[0]["core_error"])
+
+    # --- pin-core: the leg's lock files take the published core -----------
+
+    LOCK = """version = 4
+
+[[package]]
+name = "cloacina"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "cloacina-macros"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "cloacina-provider-db"
+version = "0.2.0"
+
+[[package]]
+name = "serde"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"""
+
+    def fake_cargo(self, lock, refuse=()):
+        calls = []
+
+        class Done:
+            def __init__(self, rc):
+                self.returncode = rc
+
+        def run(cmd, cwd):
+            calls.append(cmd)
+            spec, target = cmd[3], cmd[5]
+            name, _, version = spec.partition("@")
+            if name in refuse:
+                return Done(101)
+            text = lock.read_text().replace(
+                f'name = "{name}"\nversion = "{version}"', f'name = "{name}"\nversion = "{target}"')
+            lock.write_text(text)
+            return Done(0)
+        return run, calls
+
+    def test_lock_core_packages(self):
+        self.assertEqual(wave.lock_core_packages(self.LOCK),
+                         [("cloacina", "0.14.0"), ("cloacina-macros", "0.14.0")])
+
+    def test_pin_core_resolves_each_core_crate_to_the_newest_patch(self):
+        lock = self.db / "Cargo.lock"
+        lock.write_text(self.LOCK)
+        run, calls = self.fake_cargo(lock)
+        fails = wave.pin_core(self.db, "0.13", lambda name: ["0.13.0", "0.13.2", "0.14.0"], run)
+        self.assertEqual(fails, [])
+        self.assertEqual(wave.lock_core_packages(lock.read_text()),
+                         [("cloacina", "0.13.2"), ("cloacina-macros", "0.13.2")])
+        self.assertEqual(calls[0], ["cargo", "update", "-p", "cloacina@0.14.0", "--precise", "0.13.2"])
+        # Already there: nothing to run.
+        run, calls = self.fake_cargo(lock)
+        self.assertEqual(wave.pin_core(self.db, "0.13", lambda name: ["0.13.2"], run), [])
+        self.assertEqual(calls, [])
+
+    def test_pin_core_fails_and_names_the_core(self):
+        lock = self.db / "Cargo.lock"
+        lock.write_text(self.LOCK)
+        run, _ = self.fake_cargo(lock, refuse=("cloacina",))
+        fails = wave.pin_core(self.db, "0.15", lambda name: ["0.15.0"], run)
+        self.assertEqual(len(fails), 1)
+        self.assertIn("core 0.15", fails[0])
+        self.assertIn("does the committed range admit it", fails[0])
+        run, _ = self.fake_cargo(lock)
+        fails = wave.pin_core(self.db, "0.15", lambda name: ["0.14.0"], run)
+        self.assertIn("has no published release of core 0.15", fails[0])
 
     # --- verdicts, notes and COMPAT -------------------------------------
 
@@ -187,23 +306,79 @@ class WaveTest(unittest.TestCase):
     def test_notes_and_compat_from_verdicts(self):
         d = self.verdicts(
             {"name": "cloacina-provider-demo", "version": "0.1.0", "certified": False,
-             "published": "no", "failed_step": "certify"},
+             "published": "no", "failed_step": "certify", "core": "0.13"},
             {"name": "cloacina-provider-db", "version": "0.2.0", "certified": True,
-             "published": "yes"},
+             "published": "yes", "core": "0.13"},
         )
         notes = wave.wave_notes("2026.12", wave.read_verdicts(d), dry_run=False)
-        self.assertIn("| `cloacina-provider-demo` | 0.1.0 | wasm | left out: certify failed |", notes)
-        self.assertIn("| `cloacina-provider-db` | 0.2.0 | native | published 0.2.0 |", notes)
+        self.assertIn("| `cloacina-provider-demo` | 0.1.0 | wasm | 0.13 fail | left out: certify failed |", notes)
+        self.assertIn("| `cloacina-provider-db` | 0.2.0 | native | 0.13 pass | published 0.2.0 |", notes)
 
         class Args:
             wave = "2026.12"
             certified = None
             verdicts = str(d)
         wave.cmd_compat(Args)
-        rows = wave.compat_rows()
+        rows = wave.compat_latest()
         self.assertEqual(rows["cloacina-provider-db"]["wave"], "2026.12")
         self.assertEqual(rows["cloacina-provider-db"]["certified_core"], "0.13")
         self.assertEqual(rows["cloacina-provider-demo"]["wave"], "never-certified")
+
+    def legs(self, *legs):
+        d = self.repo / "legs"
+        d.mkdir(exist_ok=True)
+        for i, leg in enumerate(legs):
+            (d / f"certify-{i}.json").write_text(json.dumps(leg))
+        return d
+
+    def test_one_failed_leg_refuses_the_publish_and_names_the_core(self):
+        db = {"name": "cloacina-provider-db", "dir": "cloacina-provider-db", "version": "0.2.0",
+              "candidate": True, "published": "dry-run"}
+        demo = {"name": "cloacina-provider-demo", "dir": "cloacina-provider-demo",
+                "version": "0.1.0", "candidate": True, "published": "no"}
+        d = self.legs(
+            dict(db, core="0.14", certified=False, failed_step="certify against core 0.14",
+                 published="no"),
+            dict(db, core="0.13", certified=True),
+            dict(db, core="0.15", certified=True, published="no"),
+            dict(demo, core="0.13", certified=True),
+        )
+        v = wave.read_verdicts(d)
+        self.assertFalse(v["cloacina-provider-db"]["certified"])
+        self.assertEqual(v["cloacina-provider-db"]["cores"], {"0.13": True, "0.14": False, "0.15": True})
+        self.assertEqual(wave.provider_state(v["cloacina-provider-db"]),
+                         "left out: certify against core 0.14 failed")
+        self.assertEqual(wave.gate_rows(v), [
+            {"dir": "cloacina-provider-demo", "name": "cloacina-provider-demo", "version": "0.1.0"}])
+        notes = wave.wave_notes("2026.12", v, dry_run=True)
+        self.assertIn("| 0.13 pass, 0.14 fail, 0.15 pass | left out: certify against core 0.14 failed |",
+                      notes)
+
+    def test_compat_has_one_row_per_provider_and_core(self):
+        db = {"name": "cloacina-provider-db", "dir": "cloacina-provider-db", "version": "0.2.0",
+              "candidate": False, "published": "no"}
+        d = self.legs(*(dict(db, core=c, certified=True) for c in ("0.13", "0.14", "0.15")))
+
+        class Args:
+            wave = "2027.03"
+            certified = None
+            verdicts = str(d)
+        wave.cmd_compat(Args)
+        rows = [r for r in wave.compat_rows() if r["name"] == "cloacina-provider-db"]
+        self.assertEqual([(r["certified_core"], r["wave"]) for r in rows],
+                         [("0.13", "2027.03"), ("0.14", "2027.03"), ("0.15", "2027.03")])
+        self.assertEqual(wave.compat_latest()["cloacina-provider-db"]["certified_core"], "0.15")
+
+        # A later wave where db fails one leg: its rows stay as they were.
+        d2 = self.repo / "legs2"
+        d2.mkdir()
+        (d2 / "a.json").write_text(json.dumps(dict(db, core="0.13", certified=False,
+                                                   failed_step="certify against core 0.13")))
+        Args.wave, Args.verdicts = "2027.04", str(d2)
+        wave.cmd_compat(Args)
+        rows = [r for r in wave.compat_rows() if r["name"] == "cloacina-provider-db"]
+        self.assertEqual([(r["certified_core"], r["wave"]) for r in rows],
+                         [("0.13", "2027.03"), ("0.14", "2027.03"), ("0.15", "2027.03")])
 
     def test_publish_verdict_updates_the_certify_verdict(self):
         d = self.verdicts(
