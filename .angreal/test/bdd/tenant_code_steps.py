@@ -249,7 +249,10 @@ def _log_marks(world, namespace, pod, marker):
             continue
         seen.add(line)
         try:
-            found.append(json.loads(line[start + len(marker):].strip()))
+            # The JSON object after the marker; a worker's line has more
+            # after it (its pid).
+            mark, _ = json.JSONDecoder().raw_decode(line[start + len(marker):].strip())
+            found.append(mark)
         except json.JSONDecodeError:
             found.append({"unparsed": True})
     return found

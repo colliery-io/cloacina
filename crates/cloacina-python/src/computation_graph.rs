@@ -967,7 +967,15 @@ impl PythonGraphExecutor {
         .await;
 
         match result {
-            Ok(Ok(outputs)) => GraphResult::completed(outputs),
+            Ok(Ok(outputs)) => {
+                // Each terminal output is JSON: the fire record of the
+                // reactor keeps it, as for a Rust graph.
+                let outputs_json = outputs
+                    .iter()
+                    .filter_map(|output| output.downcast_ref::<serde_json::Value>().cloned())
+                    .collect();
+                GraphResult::completed_with_json(outputs, outputs_json)
+            }
             Ok(Err(e)) => GraphResult::error(e),
             Err(join_err) => GraphResult::error(GraphError::NodeExecution(format!(
                 "graph execution panicked: {}",

@@ -18,7 +18,7 @@ services:
   registry:
     image: registry:2
     ports:
-      - "5050:5000"
+      - "${CLOACINA_K8S_REGISTRY_PORT:-5050}:5000"
     volumes:
       - registry-data:/var/lib/registry
     healthcheck:
@@ -58,7 +58,7 @@ services:
       registry:
         condition: service_healthy
     ports:
-      - "6443:6443"
+      - "${CLOACINA_K8S_API_PORT:-6443}:6443"
     healthcheck:
       test: ["CMD", "kubectl", "get", "--raw", "/healthz"]
       interval: 10s
@@ -78,7 +78,7 @@ services:
         apk add --no-cache sed >/dev/null 2>&1 &&
         # Host machine reaches the API via the published 6443 → localhost.
         cp /kube/kubeconfig.yaml /kube/kubeconfig.host.yaml &&
-        sed -i "s|server: https://127.0.0.1:6443|server: https://localhost:6443|g" /kube/kubeconfig.host.yaml &&
+        sed -i "s|server: https://127.0.0.1:6443|server: https://localhost:${CLOACINA_K8S_API_PORT:-6443}|g" /kube/kubeconfig.host.yaml &&
         # Containers on the docker network reach it by the `k3s` service name.
         cp /kube/kubeconfig.yaml /kube/kubeconfig.docker.yaml &&
         sed -i "s|server: https://127.0.0.1:6443|server: https://k3s:6443|g" /kube/kubeconfig.docker.yaml &&
