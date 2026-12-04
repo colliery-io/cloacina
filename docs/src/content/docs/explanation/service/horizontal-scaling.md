@@ -22,6 +22,12 @@ runner skips the task. A runner that comes to the claim after another runner
 has run the task and released its claim also matches no row: the task is no
 longer `Ready`, and it does not run again.
 
+Each replica's scheduling pass reads the waiting tasks and makes the ones whose
+dependencies are met `Ready`. Two passes can read the same task. The write
+matches only while the task still waits (`NotStarted` or `Pending`), so a pass
+that comes after another replica has made the task `Ready`, run it and
+completed it changes nothing: the task is not made `Ready` a second time.
+
 A claim that fails with a database error is not run: the task stays `Ready`
 and the scheduler picks it again on its next pass. Running without a claim
 would run with no heartbeat and with final writes that match no row.

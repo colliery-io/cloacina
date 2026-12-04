@@ -1020,6 +1020,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A late scheduling pass no longer makes a completed task `Ready` again**
+  (CLOACINA-T-1366). Two replicas' passes read the same waiting task. One
+  made it `Ready`, ran it and completed it; the other then made it `Ready`
+  again, a second dispatch claimed it, and its body ran twice under one
+  attempt. The run could also end while the task was `Ready`, without the
+  task's output in its final context. `mark_ready` now changes only a task
+  that waits (`NotStarted` or `Pending`).
 - **A fleet task in flight when the database went away ends once it is
   back** (CLOACINA-T-1349). The outage stopped every claim heartbeat, so a
   replica took over the wait of a dispatch whose replica was alive and still
