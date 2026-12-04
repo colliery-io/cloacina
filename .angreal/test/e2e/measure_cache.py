@@ -183,7 +183,7 @@ def measure_cache(env_file, kafka=False, kafka_broker="localhost:9092"):
     print_section_header("fill an agent cache for the measurement job")
     server_env = {"CLOACINA_VAR_KAFKA_BROKER": kafka_broker} if kafka else {}
     found: dict[str, str] = {}
-    with FleetStack("measure-cache", 18090, 19010, server_env=server_env) as stack:
+    with FleetStack("measure-cache", 18098, 19018, server_env=server_env) as stack:
         cache = stack.home / "agent-cache"
         fixtures = ["fleet-workers-rust", "demo-routing-rust", "demo-constructor-rust", "measure-datastack-py"]
         for fixture in fixtures:
