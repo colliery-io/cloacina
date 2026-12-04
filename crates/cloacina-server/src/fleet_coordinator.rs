@@ -1373,6 +1373,7 @@ mod tests {
 
     #[cfg(feature = "sqlite")]
     #[tokio::test]
+    #[ignore = "flaky: \"database table is locked\" on the shared SQLite test database; CLOACINA-T-1369"]
     async fn two_replicas_that_wait_for_one_id_get_one_report_between_them() {
         // Not a state the server makes (one executor holds the claim), but the
         // delete must still hand a row to one caller.
