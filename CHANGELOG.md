@@ -1439,6 +1439,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Database migration `109`** (CLOACINA-T-1307, Postgres and SQLite): the
   nullable column `trigger_cursor` on `schedules`. Each row that exists gets
   no cursor.
+- **Database migration `110`** (CLOACINA-T-1372, Postgres): the table
+  `tenant_settings` in `cloacina_global`, one row per tenant. A tenant with no
+  row takes the defaults: dirty packages are accepted.
 - **The tasks of one Rust package run at the same time** (CLOACINA-T-1310).
   Before the upgrade, check each package whose tasks share state in the
   process (a static, a file, a connection). Such a task can now run beside
