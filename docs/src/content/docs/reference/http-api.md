@@ -256,6 +256,15 @@ for the limits of this rule.
 - A refused delete and a delete of a missing version write no audit row. A
   later upload of the same bytes makes a new package row.
 
+Each row of the versions list and the package detail carry `source`: the
+[`[metadata] source`](../package-manifest/#metadata-source) of the version's
+`package.toml` (`repository`, `commit`, `path`, `dirty`). It is absent for a
+version with no source. `GET /v1/tenants/{tenant_id}/executions/{exec_id}`
+has `packages`: each package version the execution runs on, from its pins
+(`package_name`, `version`, `package_id`, `source`). A server started with
+`--refuse-dirty-packages` refuses an upload whose source has `dirty = true`,
+with `400 dirty_package`.
+
 ### Named workflow instances
 
 An instance is a stored, named set of params for a workflow, with an optional

@@ -905,7 +905,12 @@ mod tests {
             let dir = src.path().join(name);
             crate::nouns::package::new::run(name, lang, kind, Some(&dir)).unwrap();
             let out = self.watch_dir.path().join(format!("{name}.cloacina"));
-            crate::nouns::package::pack::pack_to(&dir, Some(&out)).unwrap();
+            crate::nouns::package::pack::pack_to(
+                &dir,
+                Some(&out),
+                crate::nouns::package::pack::RecordSource::FromGit,
+            )
+            .unwrap();
         }
 
         fn reconciler(&self) -> RegistryReconciler {

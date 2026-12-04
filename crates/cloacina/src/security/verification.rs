@@ -54,6 +54,11 @@ pub struct SecurityConfig {
     /// is set: a key in it is trusted for every tenant. `None` means each
     /// tenant trusts only its own keys.
     pub verification_org_id: Option<UniversalUuid>,
+
+    /// Refuse at upload a package whose `[metadata] source` has
+    /// `dirty = true`: one packed from a working tree with changes that were
+    /// not committed (CLOACINA-T-1372). Default: false.
+    pub refuse_dirty_packages: bool,
 }
 
 impl SecurityConfig {
@@ -61,8 +66,7 @@ impl SecurityConfig {
     pub fn require_signatures() -> Self {
         Self {
             require_signatures: true,
-            key_encryption_key: None,
-            verification_org_id: None,
+            ..Self::default()
         }
     }
 

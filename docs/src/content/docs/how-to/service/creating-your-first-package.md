@@ -117,6 +117,32 @@ The output flag is `--out`. `-o` is the global flag for the output format.
 `--sign <KEY_FILE>` signs the archive and writes `<archive>.sig` next to it.
 See [Package Signing](../security/package-signing/).
 
+### The source of the package
+
+When the package folder is in a git checkout, `pack` writes
+`[metadata] source` into the `package.toml` of the archive. The source has
+the remote URL with no credentials, the commit of `HEAD` and the package
+folder from the repository root. It has `dirty = true` when the working tree
+has changes that are not in a commit. Rust and Python packages get it alike.
+The archive's content hash and signature cover it.
+
+```bash
+git -C data-pipeline status --porcelain   # empty: the package is clean
+cloacinactl package pack data-pipeline --out data-pipeline-0.1.0.cloacina
+```
+
+After the upload, `cloacinactl package versions data-pipeline` shows the
+commit of each version in the `SOURCE` column, with `+dirty` for a dirty one.
+The package detail and each execution (`GET
+/v1/tenants/{tenant}/executions/{id}`, field `packages`) carry the whole
+source.
+
+`--no-source` packs with no source. Outside a git checkout `pack` writes
+none. A server before 0.13 refuses a package with a source. A server started
+with `--refuse-dirty-packages` refuses a dirty package at upload with the code
+`dirty_package`: commit the changes and pack again. See
+[`[metadata] source`](../../../reference/package-manifest/#metadata-source).
+
 ## Step 5: Upload
 
 ```bash
@@ -127,8 +153,9 @@ cloacinactl --tenant my_tenant package upload data-pipeline-0.1.0.cloacina
 also put the archive in the watch folder of a daemon.
 
 `cloacinactl package publish data-pipeline` does the build, the pack and the
-upload in one command. It takes `--release`, `--sign`, `--tenant`, `--server`
-and `--api-key`.
+upload in one command. It takes `--release`, `--sign`, `--no-source`,
+`--tenant`, `--server` and `--api-key`, and records the source as `pack`
+does.
 
 ## See Also
 

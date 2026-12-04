@@ -99,6 +99,25 @@ pub struct ExecutionDetail {
     /// `null` for an execution from before priorities.
     #[serde(default)]
     pub priority: Option<crate::priority::PriorityGrant>,
+    /// The package versions the execution runs on, with the source of each
+    /// (CLOACINA-T-1372). Empty for an execution that is not of a package,
+    /// or from before version pins.
+    #[serde(default)]
+    pub packages: Vec<ExecutionPackage>,
+}
+
+/// One package version an execution runs on (CLOACINA-T-1372).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ExecutionPackage {
+    pub package_name: String,
+    pub version: String,
+    /// Package UUID of the version.
+    pub package_id: String,
+    /// Where the version came from. Absent when its `package.toml` has no
+    /// source, or the version is no longer stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<crate::workflows::PackageSource>,
 }
 
 /// `POST /tenants/{tenant_id}/executions/{exec_id}/cancel` response.

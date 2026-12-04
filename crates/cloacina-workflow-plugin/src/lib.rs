@@ -97,7 +97,7 @@ pub use inventory_entries::{
 pub use types::{
     AccumulatorDeclarationEntry, CloacinaMetadata, ConstructorPackageMetadata,
     GraphExecutionRequest, GraphExecutionResult, GraphPackageMetadata, InputInterfaceDescriptor,
-    InputInterfaceEntry, PackageTasksMetadata, ProviderDep, ProviderMemberRef,
+    InputInterfaceEntry, PackageSource, PackageTasksMetadata, ProviderDep, ProviderMemberRef,
     ReactorPackageMetadata, ReactorSubscriptionDecl, TaskExecutionRequest, TaskExecutionResult,
     TaskMetadataEntry, TriggerInvokeRequest, TriggerInvokeResult, TriggerPackageMetadata,
     TriggerlessGraphInvokeRequest, TriggerlessGraphInvokeResult, TriggerlessGraphMetadataEntry,

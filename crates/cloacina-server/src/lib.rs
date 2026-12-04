@@ -505,6 +505,9 @@ pub async fn run(
     bootstrap_key: Option<String>,
     require_signatures: bool,
     verification_org_id: Option<uuid::Uuid>,
+    // CLOACINA-T-1372: refuse at upload a package packed from a working tree
+    // with changes that were not committed.
+    refuse_dirty_packages: bool,
     reconcile_interval: Option<std::time::Duration>,
     tenant_runner_cache_size: usize,
     tenant_deletion_drain_timeout: std::time::Duration,
@@ -1788,6 +1791,7 @@ pub async fn run(
         security_config: SecurityConfig {
             require_signatures,
             verification_org_id: verification_org_id.map(cloacina::UniversalUuid::from),
+            refuse_dirty_packages,
             ..SecurityConfig::default()
         },
         // CLOACI-T-0916: DB-backed tickets — minted on any replica, redeemable
@@ -3510,6 +3514,9 @@ mod tests {
     /// A signed upload end to end, and the signature check at load
     /// (CLOACINA-T-1062).
     mod package_signing;
+    /// The source of a package in the routes, and the dirty refusal
+    /// (CLOACINA-T-1372).
+    mod package_source;
     mod task_output;
     mod tenant_runner_start;
     /// Router tests of the trusted keys of package signing (CLOACINA-T-1061).

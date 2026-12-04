@@ -50,6 +50,7 @@ from .execute_response import ExecuteResponse
 from .execution_detail import ExecutionDetail
 from .execution_event import ExecutionEvent
 from .execution_events_response import ExecutionEventsResponse
+from .execution_package import ExecutionPackage
 from .execution_summary import ExecutionSummary
 from .execution_tasks_response import ExecutionTasksResponse
 from .fire_mode import FireMode
@@ -117,6 +118,7 @@ from .needs_new_build import NeedsNewBuild
 from .oidc_membership import OidcMembership
 from .openapi_document_response_200 import OpenapiDocumentResponse200
 from .package_needing_new_build import PackageNeedingNewBuild
+from .package_source import PackageSource
 from .package_upload_form import PackageUploadForm
 from .priority_grant import PriorityGrant
 from .reactor_fire import ReactorFire
@@ -244,6 +246,7 @@ __all__ = (
     "ExecutionDetail",
     "ExecutionEvent",
     "ExecutionEventsResponse",
+    "ExecutionPackage",
     "ExecutionSummary",
     "ExecutionTasksResponse",
     "FireMode",
@@ -301,6 +304,7 @@ __all__ = (
     "OidcMembership",
     "OpenapiDocumentResponse200",
     "PackageNeedingNewBuild",
+    "PackageSource",
     "PackageUploadForm",
     "PriorityGrant",
     "ReactorFire",

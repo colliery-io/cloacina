@@ -1105,6 +1105,25 @@
           "value_names": [
             "AGENT_KEY_ROTATE_DAYS"
           ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_REFUSE_DIRTY_PACKAGES",
+          "global": false,
+          "help": "Refuse an upload of a package packed from a working tree with changes that were not committed (`[metadata] source` with `dirty = true`). Also on with `[server].refuse_dirty_packages = true`",
+          "hidden": false,
+          "id": "refuse_dirty_packages",
+          "long": "refuse-dirty-packages",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_delimiter": null,
+          "value_names": [
+            "REFUSE_DIRTY_PACKAGES"
+          ]
         }
       ],
       "hidden": false,
@@ -2128,6 +2147,25 @@
           ]
         },
         {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "Do not record the source of the package. By default, a package packed in a git checkout gets `[metadata] source`: the remote URL with no credentials, the commit, the package folder in the repository, and whether the working tree has changes that are not committed",
+          "hidden": false,
+          "id": "no_source",
+          "long": "no-source",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_delimiter": null,
+          "value_names": [
+            "NO_SOURCE"
+          ]
+        },
+        {
           "default": "524288000",
           "env": "CLOACINA_MAX_UNPACKED_BYTES",
           "global": false,
@@ -2209,6 +2247,25 @@
           "value_delimiter": null,
           "value_names": [
             "KEY_FILE"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "Do not record the source of the package (see `package pack`)",
+          "hidden": false,
+          "id": "no_source",
+          "long": "no-source",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_delimiter": null,
+          "value_names": [
+            "NO_SOURCE"
           ]
         },
         {

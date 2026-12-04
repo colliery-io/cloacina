@@ -195,7 +195,13 @@ mod tests {
         .expect("scaffold a package");
         let archive = tmp.path().join("t1062-demo.cloacina");
 
-        super::super::pack::run(&source, Some(&archive), Some(&key)).expect("pack --sign");
+        super::super::pack::run(
+            &source,
+            Some(&archive),
+            Some(&key),
+            super::super::pack::RecordSource::FromGit,
+        )
+        .expect("pack --sign");
 
         let signature_file = signature_path(&archive);
         assert_eq!(

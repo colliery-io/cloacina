@@ -336,6 +336,7 @@ mod tests {
             declared_surfaces: Vec::new(),
             task_docs: Default::default(),
             python_platforms: None,
+            source: None,
         }
     }
 

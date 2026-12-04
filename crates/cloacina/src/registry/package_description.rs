@@ -976,8 +976,20 @@ mod tests {
             declared_surfaces: Vec::new(),
             task_docs: Default::default(),
             python_platforms: None,
+            // CLOACINA-T-1372: the source from the manifest at upload.
+            source: Some(cloacina_api_types::PackageSource {
+                commit: Some("abc".to_string()),
+                dirty: Some(true),
+                ..Default::default()
+            }),
         };
         doc.merge_into_legacy(&mut base);
+        // The build keeps the source of the upload.
+        let json = serde_json::to_string(&base).unwrap();
+        let source =
+            crate::registry::loader::package_loader::source_of_metadata_json(&json).unwrap();
+        assert_eq!(source.commit.as_deref(), Some("abc"));
+        assert_eq!(source.dirty, Some(true));
 
         assert_eq!(base.package_name, "from-manifest");
         assert_eq!(base.version, "2.0.0");

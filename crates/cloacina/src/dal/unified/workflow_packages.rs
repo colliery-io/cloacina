@@ -1726,6 +1726,7 @@ mod tests {
             declared_surfaces: vec![],
             task_docs: Default::default(),
             python_platforms: None,
+            source: None,
         }
     }
 

@@ -885,7 +885,7 @@ export interface paths {
         };
         /**
          * Read an execution
-         * @description One execution and its status.
+         * @description One execution, its status, and the package versions it runs on with the source of each.
          */
         get: operations["get_execution"];
         put?: never;
@@ -1641,7 +1641,7 @@ export interface paths {
         };
         /**
          * List the versions of a package
-         * @description Every stored version, with its build status. One of them is active.
+         * @description Every stored version, with its build status and its source. One of them is active.
          */
         get: operations["list_workflow_versions"];
         put?: never;
@@ -2511,6 +2511,12 @@ export interface components {
         /** @description `GET /tenants/{tenant_id}/executions/{id}` response. */
         ExecutionDetail: {
             execution_id: string;
+            /**
+             * @description The package versions the execution runs on, with the source of each
+             *     (CLOACINA-T-1372). Empty for an execution that is not of a package,
+             *     or from before version pins.
+             */
+            packages?: components["schemas"]["ExecutionPackage"][];
             priority?: components["schemas"]["PriorityGrant"] | null;
             status: string;
             tenant_id: string;
@@ -2538,6 +2544,14 @@ export interface components {
             events: components["schemas"]["ExecutionEvent"][];
             execution_id: string;
             tenant_id: string;
+        };
+        /** @description One package version an execution runs on (CLOACINA-T-1372). */
+        ExecutionPackage: {
+            /** @description Package UUID of the version. */
+            package_id: string;
+            package_name: string;
+            source?: components["schemas"]["PackageSource"] | null;
+            version: string;
         };
         /** @description One row in the executions list. */
         ExecutionSummary: {
@@ -3302,6 +3316,21 @@ export interface components {
             version: string;
         };
         /**
+         * @description Where a package version came from: `[metadata] source` of its
+         *     `package.toml` (CLOACINA-T-1372). `cloacinactl package pack` writes it
+         *     when it packs in a git checkout. Each field is optional.
+         */
+        PackageSource: {
+            /** @description The commit the package was packed from. */
+            commit?: string | null;
+            /** @description `true` when the working tree had changes that were not committed. */
+            dirty?: boolean | null;
+            /** @description The package folder from the repository root; `.` is the root. */
+            path?: string | null;
+            /** @description The remote URL of the repository, with no credentials. */
+            repository?: string | null;
+        };
+        /**
          * @description Multipart form for workflow package upload. Spec-only type: the handler
          *     reads the fields `file` and `signature` by name.
          */
@@ -3863,6 +3892,7 @@ export interface components {
                 /** @description Package UUID of this version. */
                 id: string;
                 package_name: string;
+                source?: components["schemas"]["PackageSource"] | null;
                 /**
                  * @description `true` once another version replaced this one, or a newer upload
                  *     replaced it before it was built.
@@ -4099,6 +4129,7 @@ export interface components {
              *     given, and why.
              */
             priority_notice?: string | null;
+            source?: components["schemas"]["PackageSource"] | null;
             /**
              * @description The task dependency graph (nodes + their upstream dependencies) for
              *     rendering the full workflow DAG. Empty for packages predating
@@ -4335,6 +4366,7 @@ export interface components {
             /** @description Package UUID of this version. */
             id: string;
             package_name: string;
+            source?: components["schemas"]["PackageSource"] | null;
             /**
              * @description `true` once another version replaced this one, or a newer upload
              *     replaced it before it was built.
@@ -9324,7 +9356,7 @@ export interface operations {
                     "application/json": components["schemas"]["WorkflowUploadedResponse"];
                 };
             };
-            /** @description The package or the multipart body is not valid, the signature is not a detached signature, or the registry refused the package. Codes: `invalid_request`, `malformed_signature`, `python_dependencies_not_locked`, `upload_failed`. */
+            /** @description The package or the multipart body is not valid, the signature is not a detached signature, or the registry refused the package. Codes: `invalid_request`, `malformed_signature`, `python_dependencies_not_locked`, `dirty_package`, `upload_failed`. `dirty_package`: the server runs with `--refuse-dirty-packages` and the package's `[metadata] source` has `dirty = true`. */
             400: {
                 headers: {
                     [name: string]: unknown;

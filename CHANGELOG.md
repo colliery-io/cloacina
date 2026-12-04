@@ -690,6 +690,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A package records its source** (CLOACINA-T-1372): `[metadata] source =
+  { repository, commit, path, dirty }` in `package.toml`, each field optional.
+  `cloacinactl package pack` and `package publish` fill it for Rust and Python
+  packages packed in a git checkout: the remote URL with no credentials,
+  `HEAD`, the package folder from the repository root, and `dirty` when the
+  working tree has changes that are not committed. The content hash and the
+  signature cover it. `--no-source` turns it off. The versions list
+  (`cloacinactl package versions`, `SOURCE` column), the package detail and
+  each execution (`packages` of `GET /v1/tenants/{tenant}/executions/{id}`)
+  show it. `cloacina-server --refuse-dirty-packages` (`[server]
+  refuse_dirty_packages`) refuses a dirty package at upload with `400
+  dirty_package`; it is off by default. `[metadata]` is closed: a 0.12 server
+  refuses a package with `source`; pack with `--no-source` for one.
+
 - **The DuckDB provider reads and writes objects in S3** (CLOACINA-T-1362):
   `s3://` paths in the SQL and in the `path` of `query_to_file`. DuckDB's
   `httpfs` extension loads at run time, from DuckDB's extension site, a

@@ -3605,7 +3605,7 @@
           "executions"
         ],
         "summary": "Read an execution",
-        "description": "One execution and its status.",
+        "description": "One execution, its status, and the package versions it runs on with the source of each.",
         "operationId": "get_execution",
         "parameters": [
           {
@@ -6682,7 +6682,7 @@
             }
           },
           "400": {
-            "description": "The package or the multipart body is not valid, the signature is not a detached signature, or the registry refused the package. Codes: `invalid_request`, `malformed_signature`, `python_dependencies_not_locked`, `upload_failed`.",
+            "description": "The package or the multipart body is not valid, the signature is not a detached signature, or the registry refused the package. Codes: `invalid_request`, `malformed_signature`, `python_dependencies_not_locked`, `dirty_package`, `upload_failed`. `dirty_package`: the server runs with `--refuse-dirty-packages` and the package's `[metadata] source` has `dirty = true`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8188,7 +8188,7 @@
           "workflows"
         ],
         "summary": "List the versions of a package",
-        "description": "Every stored version, with its build status. One of them is active.",
+        "description": "Every stored version, with its build status and its source. One of them is active.",
         "operationId": "list_workflow_versions",
         "parameters": [
           {
@@ -10083,6 +10083,13 @@
           "execution_id": {
             "type": "string"
           },
+          "packages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExecutionPackage"
+            },
+            "description": "The package versions the execution runs on, with the source of each\n(CLOACINA-T-1372). Empty for an execution that is not of a package,\nor from before version pins."
+          },
           "priority": {
             "oneOf": [
               {
@@ -10162,6 +10169,38 @@
             "type": "string"
           },
           "tenant_id": {
+            "type": "string"
+          }
+        }
+      },
+      "ExecutionPackage": {
+        "type": "object",
+        "description": "One package version an execution runs on (CLOACINA-T-1372).",
+        "required": [
+          "package_name",
+          "version",
+          "package_id"
+        ],
+        "properties": {
+          "package_id": {
+            "type": "string",
+            "description": "Package UUID of the version."
+          },
+          "package_name": {
+            "type": "string"
+          },
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PackageSource",
+                "description": "Where the version came from. Absent when its `package.toml` has no\nsource, or the version is no longer stored."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
             "type": "string"
           }
         }
@@ -11703,6 +11742,40 @@
           }
         }
       },
+      "PackageSource": {
+        "type": "object",
+        "description": "Where a package version came from: `[metadata] source` of its\n`package.toml` (CLOACINA-T-1372). `cloacinactl package pack` writes it\nwhen it packs in a git checkout. Each field is optional.",
+        "properties": {
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The commit the package was packed from."
+          },
+          "dirty": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` when the working tree had changes that were not committed."
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The package folder from the repository root; `.` is the root."
+          },
+          "repository": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The remote URL of the repository, with no credentials."
+          }
+        }
+      },
       "PackageUploadForm": {
         "type": "object",
         "description": "Multipart form for workflow package upload. Spec-only type: the handler\nreads the fields `file` and `signature` by name.",
@@ -12837,6 +12910,17 @@
                 "package_name": {
                   "type": "string"
                 },
+                "source": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/PackageSource",
+                      "description": "Where this version came from. Absent when its `package.toml` has no\nsource."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "superseded": {
                   "type": "boolean",
                   "description": "`true` once another version replaced this one, or a newer upload\nreplaced it before it was built."
@@ -13368,6 +13452,17 @@
             ],
             "description": "Set when `given` is lower than `asked`: what was asked, what is\ngiven, and why."
           },
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PackageSource",
+                "description": "Where this version came from. Absent when its `package.toml` has no\nsource."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "task_graph": {
             "type": "array",
             "items": {
@@ -13830,6 +13925,17 @@
           },
           "package_name": {
             "type": "string"
+          },
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PackageSource",
+                "description": "Where this version came from. Absent when its `package.toml` has no\nsource."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "superseded": {
             "type": "boolean",

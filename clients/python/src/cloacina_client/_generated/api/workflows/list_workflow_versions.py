@@ -84,7 +84,7 @@ def sync_detailed(
 ) -> Response[ErrorBody | TenantListResponseWorkflowVersionSummary]:
     """List the versions of a package
 
-     Every stored version, with its build status. One of them is active.
+     Every stored version, with its build status and its source. One of them is active.
 
     Args:
         tenant_id (str):
@@ -118,7 +118,7 @@ def sync(
 ) -> ErrorBody | TenantListResponseWorkflowVersionSummary | None:
     """List the versions of a package
 
-     Every stored version, with its build status. One of them is active.
+     Every stored version, with its build status and its source. One of them is active.
 
     Args:
         tenant_id (str):
@@ -147,7 +147,7 @@ async def asyncio_detailed(
 ) -> Response[ErrorBody | TenantListResponseWorkflowVersionSummary]:
     """List the versions of a package
 
-     Every stored version, with its build status. One of them is active.
+     Every stored version, with its build status and its source. One of them is active.
 
     Args:
         tenant_id (str):
@@ -179,7 +179,7 @@ async def asyncio(
 ) -> ErrorBody | TenantListResponseWorkflowVersionSummary | None:
     """List the versions of a package
 
-     Every stored version, with its build status. One of them is active.
+     Every stored version, with its build status and its source. One of them is active.
 
     Args:
         tenant_id (str):

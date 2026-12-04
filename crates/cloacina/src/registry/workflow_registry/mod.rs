@@ -26,7 +26,7 @@ mod package;
 
 pub use database::{
     BuildQueueStats, InterfaceCheck, InterfaceRebuild, InterfaceStatus, PackageNeedingNewBuild,
-    PackageVersionDelete, ReconcilerStats, StoredDescription, UndescribedPackage,
+    PackageVersionDelete, PinnedPackage, ReconcilerStats, StoredDescription, UndescribedPackage,
     build_queue_stats, reconciler_stats,
 };
 
@@ -68,9 +68,20 @@ pub struct WorkflowRegistryImpl<S: RegistryStorage> {
     registrar: TaskRegistrar,
     /// Map of package IDs to registered task namespaces for cleanup tracking
     pub(super) loaded_packages: HashMap<Uuid, Vec<TaskNamespace>>,
+    /// CLOACINA-T-1372: refuse at registration a package whose
+    /// `[metadata] source` has `dirty = true`.
+    refuse_dirty: bool,
 }
 
 impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
+    /// CLOACINA-T-1372: refuse at registration a package packed from a
+    /// working tree with changes that were not committed
+    /// (`[metadata] source` with `dirty = true`). Off by default.
+    pub fn refuse_dirty_packages(mut self, refuse: bool) -> Self {
+        self.refuse_dirty = refuse;
+        self
+    }
+
     /// Create a new workflow registry implementation.
     ///
     /// # Arguments
@@ -92,6 +103,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             loader,
             registrar,
             loaded_packages: HashMap::new(),
+            refuse_dirty: false,
         })
     }
 
@@ -614,6 +626,22 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
         let pkg_name = manifest.package.name.clone();
         let pkg_version = manifest.package.version.clone();
 
+        // CLOACINA-T-1372: a server set to refuse packages packed from a
+        // working tree with changes that were not committed.
+        if self.refuse_dirty
+            && manifest
+                .metadata
+                .source
+                .as_ref()
+                .and_then(|s| s.dirty)
+                .unwrap_or(false)
+        {
+            return Err(RegistryError::DirtyPackage {
+                package_name: pkg_name,
+                version: pkg_version,
+            });
+        }
+
         // CLOACINA-T-1048: refuse at upload a Python package that the Python
         // of this server cannot run: `requires_python`, and the version its
         // dependencies were vendored for. A process with no Python runtime
@@ -702,6 +730,13 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
             python_platforms: cloacina_workflow_plugin::python_env::runnable_platforms(
                 manifest.metadata.vendored.as_ref(),
             ),
+            // CLOACINA-T-1372: where the package came from, for the versions
+            // list, the package detail and each run.
+            source: manifest
+                .metadata
+                .source
+                .as_ref()
+                .map(crate::registry::loader::package_loader::api_source),
         };
 
         let registry_id = self.storage.store_binary(package_data).await?;

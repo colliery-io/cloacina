@@ -73,6 +73,19 @@ pub enum RegistryError {
         reason: String,
     },
 
+    /// The package was packed from a working tree with changes that were not
+    /// committed (`[metadata] source` with `dirty = true`), and the server
+    /// refuses such packages (CLOACINA-T-1372).
+    #[error(
+        "package {package_name} v{version} was packed from a working tree with changes that \
+         were not committed (source.dirty = true), and this server refuses such packages: \
+         commit the changes and pack again"
+    )]
+    DirtyPackage {
+        package_name: String,
+        version: String,
+    },
+
     /// Metadata extraction from package failed.
     #[error("Failed to extract metadata from package: {reason}")]
     MetadataExtractionError {
