@@ -165,6 +165,11 @@ struct ConstructorArgs {
     /// Iterator<Item = String>` instead of the per-event `fn ingest`. `false`
     /// (per-event) for every other kind/default.
     stream: bool,
+    /// CLOACINA-T-1323: `acked = true` on a stream accumulator: the author
+    /// writes `fn source_acked(&self) -> (impl Iterator<Item = String>, impl
+    /// Fn(u64))` in place of `fn source`, and the host tells the function how
+    /// many items it stored.
+    acked: bool,
 }
 
 impl Parse for ConstructorArgs {
@@ -179,6 +184,7 @@ impl Parse for ConstructorArgs {
         let mut description: Option<String> = None;
         let mut author: Option<String> = None;
         let mut stream = false;
+        let mut acked = false;
 
         while !input.is_empty() {
             let key: Ident = input.parse()?;
@@ -205,6 +211,7 @@ impl Parse for ConstructorArgs {
                         }
                     };
                 }
+                "acked" => acked = input.parse::<syn::LitBool>()?.value,
                 "name" => name = Some(input.parse::<LitStr>()?.value()),
                 "version" => version = Some(input.parse::<LitStr>()?.value()),
                 "contract" => contract = Some(input.parse::<Path>()?),
@@ -219,7 +226,7 @@ impl Parse for ConstructorArgs {
                     return Err(syn::Error::new(
                         key.span(),
                         format!(
-                            "unknown #[constructor] argument `{other}`; valid: kind, mode, name, version, contract, fidius_crate, interface, interface_version, description, author"
+                            "unknown #[constructor] argument `{other}`; valid: kind, mode, acked, name, version, contract, fidius_crate, interface, interface_version, description, author"
                         ),
                     ));
                 }
@@ -246,7 +253,15 @@ impl Parse for ConstructorArgs {
             ));
         }
 
+        if acked && !stream {
+            return Err(syn::Error::new(
+                input.span(),
+                "`acked = true` is only supported with `mode = stream` (CLOACINA-T-1323)",
+            ));
+        }
+
         Ok(ConstructorArgs {
+            acked,
             kind,
             name,
             version,
@@ -1431,22 +1446,46 @@ fn expand_stream_accumulator(args: ConstructorArgs, item: DeriveInput) -> SynRes
         }
     };
 
+    // Build the author constructor with #[config] bound, then start the ONLY
+    // thing the author wrote. The returned iterator owns its state
+    // (edition-2021 `-> impl Iterator` cannot borrow `&__op`), so it is safe
+    // to box as `'static` and let `__op` drop.
+    let config_binds: Vec<TokenStream2> = config_binds.collect();
+    let source_methods = if args.acked {
+        quote! {
+            fn source(&self) -> ::std::boxed::Box<dyn ::std::iter::Iterator<Item = String> + Send> {
+                #contract::StreamAccumulatorObject::source_acked(self).items
+            }
+
+            fn source_acked(&self) -> #contract::AckedSource {
+                let __op = #struct_ident {
+                    #(#config_binds,)*
+                };
+                let (__items, __durable) = __op.source_acked();
+                #contract::AckedSource {
+                    items: ::std::boxed::Box::new(__items),
+                    durable: ::std::option::Option::Some(::std::boxed::Box::new(__durable)),
+                }
+            }
+        }
+    } else {
+        quote! {
+            fn source(&self) -> ::std::boxed::Box<dyn ::std::iter::Iterator<Item = String> + Send> {
+                let __op = #struct_ident {
+                    #(#config_binds,)*
+                };
+                ::std::boxed::Box::new(__op.source())
+            }
+        }
+    };
+
     let member_impl = quote! {
         pub struct #configured_ident {
             cfg: #config_ident,
         }
 
         impl #contract::StreamAccumulatorObject for #configured_ident {
-            fn source(&self) -> ::std::boxed::Box<dyn ::std::iter::Iterator<Item = String> + Send> {
-                // Build the author constructor with #[config] bound, then start the
-                // ONLY thing the author wrote. The returned iterator owns its state
-                // (edition-2021 `-> impl Iterator` cannot borrow `&__op`), so it is
-                // safe to box as `'static` and let `__op` drop.
-                let __op = #struct_ident {
-                    #(#config_binds,)*
-                };
-                ::std::boxed::Box::new(__op.source())
-            }
+            #source_methods
         }
     };
 

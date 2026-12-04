@@ -641,6 +641,144 @@ async fn native_stream_accumulator_drives_boundaries_in_process() {
 }
 
 // ---------------------------------------------------------------------------
+// CLOACINA-T-1323: a stream source is told what the host stored
+// ---------------------------------------------------------------------------
+
+/// The `acked_counter` member's `#[config]`.
+#[derive(Serialize)]
+struct AckedCounterConfig {
+    count: u64,
+    ack_file: String,
+}
+
+/// The counts the fixture's source was told, oldest first.
+fn told(ack_file: &Path) -> Vec<u64> {
+    std::fs::read_to_string(ack_file)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.parse().expect("a count"))
+        .collect()
+}
+
+async fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !ready() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Start `acked_counter` (three items) behind a passthrough accumulator with
+/// `checkpoint`. Gives the boundary channel, the shutdown and the runtime.
+async fn start_acked_counter(
+    work: &Path,
+    ack_file: &Path,
+    checkpoint: Option<cloacina::computation_graph::accumulator::CheckpointHandle>,
+) -> (
+    mpsc::Receiver<(SourceName, Vec<u8>)>,
+    tokio::sync::watch::Sender<bool>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (cdylib, base_manifest) = build_fixture();
+    let search_path = stage_native_provider(work, &cdylib, &base_manifest);
+    let source = load_stream_accumulator_source(
+        &search_path,
+        PROVIDER,
+        "acked_counter",
+        &AckedCounterConfig {
+            count: 3,
+            ack_file: ack_file.display().to_string(),
+        },
+    )
+    .await
+    .expect("load the acked stream source");
+    let (boundary_tx, boundary_rx) = mpsc::channel::<(SourceName, Vec<u8>)>(10);
+    let (_socket_tx, socket_rx) = mpsc::channel::<Vec<u8>>(10);
+    let (shutdown_tx, shutdown_rx) = shutdown_signal();
+    let ctx = AccumulatorContext {
+        output: BoundarySender::new(boundary_tx, SourceName::new("acked")),
+        name: "acked".to_string(),
+        shutdown: shutdown_rx,
+        checkpoint,
+        health: None,
+    };
+    let runtime = tokio::spawn(async move {
+        // The socket sender lives as long as the runtime.
+        let _socket_tx = _socket_tx;
+        accumulator_runtime_with_source(
+            Passthrough,
+            ctx,
+            socket_rx,
+            AccumulatorRuntimeConfig::default(),
+            source,
+        )
+        .await
+    });
+    (boundary_rx, shutdown_tx, runtime)
+}
+
+/// With no store, an event is not kept anywhere: the source is told as soon
+/// as the accumulator has taken it.
+#[tokio::test]
+async fn a_stream_source_with_no_store_is_told_at_once() {
+    let work = tempfile::TempDir::new().unwrap();
+    let ack_file = work.path().join("acks.txt");
+    let (mut boundaries, shutdown, runtime) =
+        start_acked_counter(work.path(), &ack_file, None).await;
+    for _ in 0..3 {
+        tokio::time::timeout(Duration::from_secs(5), boundaries.recv())
+            .await
+            .expect("a boundary")
+            .expect("open");
+    }
+    wait_for("the source to be told 3", || {
+        told(&ack_file).last() == Some(&3)
+    })
+    .await;
+    let _ = shutdown.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(5), runtime).await;
+}
+
+/// With the store of a graph runner the count waits: the source is told
+/// nothing until the runner says the checkpoint is stored.
+#[tokio::test]
+async fn a_stream_source_in_a_graph_runner_is_told_after_the_checkpoint_is_stored() {
+    use cloacina::computation_graph::accumulator::CheckpointHandle;
+    use cloacina::computation_graph::state_store::MemoryStateStore;
+
+    let work = tempfile::TempDir::new().unwrap();
+    let ack_file = work.path().join("acks.txt");
+    let store = MemoryStateStore::new();
+    let checkpoint = CheckpointHandle::new(store.clone(), "rx".to_string(), "acked".to_string());
+    let (mut boundaries, shutdown, runtime) =
+        start_acked_counter(work.path(), &ack_file, Some(checkpoint)).await;
+    for _ in 0..3 {
+        tokio::time::timeout(Duration::from_secs(5), boundaries.recv())
+            .await
+            .expect("a boundary")
+            .expect("open");
+    }
+    wait_for("the store to count 3", || {
+        store.sources().first().is_some_and(|s| s.taken == 3)
+    })
+    .await;
+    // A second more: nothing tells the source.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(told(&ack_file).is_empty(), "{:?}", told(&ack_file));
+
+    // The runner: the checkpoint that covers the three events is stored.
+    for source in store.sources() {
+        source.durable();
+    }
+    wait_for("the source to be told 3", || told(&ack_file) == vec![3]).await;
+    let _ = shutdown.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(5), runtime).await;
+}
+
+// ---------------------------------------------------------------------------
 // CLOACINA-T-1306: async calls, time limits and cancel
 // ---------------------------------------------------------------------------
 

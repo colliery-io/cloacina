@@ -509,6 +509,10 @@ pub(crate) enum WorkerEvent {
         /// (CLOACINA-T-1320).
         #[serde(default)]
         covered: Vec<i64>,
+        /// The worker's name for this checkpoint (CLOACINA-T-1323): the
+        /// agent gives it back when the server has stored the checkpoint.
+        #[serde(default)]
+        mark: u64,
     },
 }
 
@@ -1013,12 +1017,14 @@ mod spawn {
                                     state,
                                     firings,
                                     covered,
+                                    mark,
                                 }) => {
                                     on_event(RunnerEvent::Checkpoint {
                                         version,
                                         state,
                                         firings,
                                         covered,
+                                        mark,
                                     });
                                 }
                                 // A reactor's worker gives a result only when it cannot

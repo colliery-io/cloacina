@@ -179,74 +179,6 @@ impl Task for DescribedTask {
     }
 }
 
-/// What a package uses that would run its code in this process, each named
-/// (CLOACINA-T-1075): the rule for a document of format 1. Empty: the
-/// package loads from its document.
-///
-/// - a native provider: a bundled provider whose `provider.json` declares
-///   `runtime = "native"` (`native_providers`);
-/// - Python reactive code: a reactor, a graph or an accumulator of a Python
-///   package.
-///
-/// A poll trigger is not in the list: its polls run on the tenant's agents
-/// (CLOACINA-T-1077).
-pub fn code_needed_in_process(
-    document: &PackageDescription,
-    manifest: &cloacina_workflow_plugin::CloacinaMetadata,
-    native_providers: &[String],
-) -> Vec<String> {
-    let mut reasons = Vec::new();
-
-    if !native_providers.is_empty() {
-        let names: Vec<&str> = native_providers.iter().map(String::as_str).collect();
-        reasons.push(format!(
-            "it bundles the native provider(s) {}, which are libraries opened in the \
-             process that uses them",
-            quoted(&names)
-        ));
-    }
-
-    if document.language == "python" {
-        let mut parts = Vec::new();
-        let reactors: Vec<&str> = document.reactors.iter().map(|r| r.name.as_str()).collect();
-        if !reactors.is_empty() {
-            parts.push(format!("the reactor(s) {}", quoted(&reactors)));
-        }
-        let graph = document
-            .graph
-            .as_ref()
-            .map(|g| g.graph_name.as_str())
-            .or(manifest.graph_name.as_deref());
-        if let Some(graph) = graph {
-            parts.push(format!("the graph {}", quoted(&[graph])));
-        }
-        let accumulators: Vec<&str> = manifest
-            .accumulators
-            .iter()
-            .map(|a| a.name.as_str())
-            .collect();
-        if parts.is_empty() && !accumulators.is_empty() {
-            parts.push(format!("the accumulator(s) {}", quoted(&accumulators)));
-        }
-        if !parts.is_empty() {
-            reasons.push(format!(
-                "it holds Python reactive code ({}), which runs in the process that loads it",
-                parts.join(", ")
-            ));
-        }
-    }
-
-    reasons
-}
-
-fn quoted(names: &[&str]) -> String {
-    names
-        .iter()
-        .map(|n| format!("'{n}'"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 /// The namespace of a dependency of a packaged task, read the way the task
 /// registrar reads it: a local id, or a namespace whose `{tenant}` is filled
 /// in.
@@ -383,25 +315,6 @@ impl RegistryReconciler {
         created_schedule_ids: &mut Vec<String>,
     ) -> Result<(), RegistryError> {
         let document = self.stored_document(metadata).await?;
-
-        // The bundled providers are unpacked to read their manifests. Nothing
-        // in them is opened.
-        let provider_root = self.stage_bundled_providers(metadata).await?;
-        // CLOACINA-T-1078: a document of format 2 names its providers'
-        // runtimes and what would run in process; a document of format 1
-        // keeps the rule it was refused or loaded by.
-        let reasons = if document.format_version >= 2 {
-            crate::registry::in_process::refused_on_server(&document, &manifest.accumulators)
-                .iter()
-                .map(|r| r.text())
-                .collect()
-        } else {
-            let native_providers = native_providers_in(provider_root.as_deref())?;
-            code_needed_in_process(&document, manifest, &native_providers)
-        };
-        if !reasons.is_empty() {
-            return Err(self.refuse_for_code(metadata, &reasons).await);
-        }
 
         let runtime = self
             .runtime
@@ -791,25 +704,6 @@ impl RegistryReconciler {
                 metadata.package_name, metadata.version, missing
             ),
         })
-    }
-}
-
-/// The native providers of a staged bundle. Without `constructors-wasm` no
-/// bundle can be staged (staging a package that bundles any provider fails
-/// closed), so there is none.
-fn native_providers_in(root: Option<&std::path::Path>) -> Result<Vec<String>, RegistryError> {
-    let Some(root) = root else {
-        return Ok(Vec::new());
-    };
-    #[cfg(feature = "constructors-wasm")]
-    {
-        crate::registry::loader::constructor_loader::native_provider_names(root)
-            .map_err(RegistryError::Loader)
-    }
-    #[cfg(not(feature = "constructors-wasm"))]
-    {
-        let _ = root;
-        Ok(Vec::new())
     }
 }
 
@@ -1445,67 +1339,12 @@ mod tests {
         assert_eq!(seen[1].poll_timeout, Some(Duration::from_secs(90)));
     }
 
-    /// Python reactive code and native providers are named in the reasons.
-    #[test]
-    fn python_reactive_code_and_native_providers_are_named() {
-        let mut doc = document("python", vec![]);
-        doc.reactors = vec![ReactorPackageMetadata {
-            name: "prices".to_string(),
-            package_name: "pkg".to_string(),
-            reaction_mode: "when_any".to_string(),
-            accumulators: vec![],
-            criteria_accumulators: vec![],
-            member: None,
-        }];
-        let mut py_manifest = manifest("python");
-        py_manifest.graph_name = Some("pricing".to_string());
-        let reasons = code_needed_in_process(&doc, &py_manifest, &[]);
-        assert_eq!(reasons.len(), 1, "{reasons:?}");
-        assert!(reasons[0].contains("Python reactive code"));
-        assert!(reasons[0].contains("'prices'"));
-        assert!(reasons[0].contains("'pricing'"));
-
-        // A Rust package's reactors are not Python code; its native
-        // provider is named.
-        let mut rust_doc = document("rust", vec![]);
-        rust_doc.reactors = doc.reactors.clone();
-        let reasons = code_needed_in_process(
-            &rust_doc,
-            &manifest("rust"),
-            &["cloacina-provider-kafka".to_string()],
-        );
-        assert_eq!(reasons.len(), 1, "{reasons:?}");
-        assert!(reasons[0].contains("native provider(s) 'cloacina-provider-kafka'"));
-
-        // A plain Python workflow needs nothing in this process.
-        let plain = document("python", vec![task("a", &[])]);
-        assert!(code_needed_in_process(&plain, &manifest("python"), &[]).is_empty());
-    }
-
-    /// A Python package with a reactor is refused through the load when its
-    /// document is of format 1, and a plain Python workflow loads with its
-    /// task graph written.
+    /// A plain Python workflow loads from its document, with its task graph
+    /// written.
     #[tokio::test]
-    async fn python_packages_from_the_document() {
+    async fn a_plain_python_workflow_loads_from_the_document() {
         let registry = Arc::new(DocumentRegistry::default());
         let reconciler = reconciler("acme", registry.clone(), Arc::default());
-
-        let reactive = metadata("reactive");
-        let mut doc = document("python", vec![]);
-        // Format 1 keeps the rule of CLOACINA-T-1075 (CLOACINA-T-1078).
-        doc.format_version = 1;
-        doc.reactors = vec![ReactorPackageMetadata {
-            name: "prices".to_string(),
-            package_name: "reactive".to_string(),
-            reaction_mode: "when_any".to_string(),
-            accumulators: vec![],
-            criteria_accumulators: vec![],
-            member: None,
-        }];
-        *registry.stored.lock().unwrap() = Some(stored(doc));
-        let err = load(&reconciler, &reactive, "python").await.unwrap_err();
-        assert!(err.to_string().contains("Python reactive code"), "{err}");
-        assert_eq!(registry.refused.lock().unwrap().len(), 1);
 
         let plain = metadata("plain");
         *registry.stored.lock().unwrap() = Some(stored(document(
@@ -1527,7 +1366,6 @@ mod tests {
 
     use crate::computation_graph::registry::EndpointRegistry;
     use crate::computation_graph::scheduler::ComputationGraphScheduler;
-    use crate::registry::in_process::{InProcessReason, ProviderDescription};
     use cloacina_workflow_plugin::GraphPackageMetadata;
     use cloacina_workflow_plugin::types::AccumulatorDeclarationEntry;
 
@@ -1707,109 +1545,14 @@ mod tests {
         assert!(assigned[0].1.declares_reactor());
     }
 
-    /// Each kind that stays refused on a format 2 document is refused and
-    /// recorded, with the kind and the names in the reason; nothing is
-    /// loaded.
-    #[tokio::test]
-    async fn the_refused_kinds_of_a_format_2_document() {
-        let cases: Vec<(&str, PackageDescription, &str)> = vec![
-            (
-                "python",
-                python_graph_document(vec![accumulator(
-                    "orders",
-                    "stream",
-                    &[("provider", "cloacina-provider-kafka")],
-                )]),
-                "Python stream accumulator(s) 'orders'",
-            ),
-            (
-                "rust",
-                {
-                    let mut doc = document("rust", vec![]);
-                    doc.reactors = vec![ReactorPackageMetadata {
-                        name: "rx".to_string(),
-                        package_name: "pkg".to_string(),
-                        reaction_mode: "when_any".to_string(),
-                        accumulators: vec![accumulator("prices", "polling", &[])],
-                        criteria_accumulators: vec![],
-                        member: None,
-                    }];
-                    doc
-                },
-                "polling accumulator(s) 'prices', which have no poll code",
-            ),
-            (
-                "rust",
-                {
-                    let mut doc = document("rust", vec![]);
-                    doc.providers = vec![ProviderDescription {
-                        name: "cloacina-provider-kafka".to_string(),
-                        runtime: "native".to_string(),
-                    }];
-                    doc.reactors = vec![ReactorPackageMetadata {
-                        name: "rx".to_string(),
-                        package_name: "pkg".to_string(),
-                        reaction_mode: "when_any".to_string(),
-                        accumulators: vec![accumulator(
-                            "orders",
-                            "stream",
-                            &[("provider", "cloacina-provider-kafka")],
-                        )],
-                        criteria_accumulators: vec![],
-                        member: None,
-                    }];
-                    doc
-                },
-                "native provider(s) 'cloacina-provider-kafka'",
-            ),
-            (
-                "rust",
-                {
-                    // What the compiler recorded counts, also when the
-                    // document's own data shows nothing.
-                    let mut doc = document("rust", vec![task("t", &[])]);
-                    doc.in_process = vec![InProcessReason {
-                        kind: crate::registry::in_process::NATIVE_STREAM_PROVIDER.to_string(),
-                        names: vec!["recorded-provider".to_string()],
-                    }];
-                    doc
-                },
-                "native provider(s) 'recorded-provider'",
-            ),
-        ];
-        for (language, doc, expected) in cases {
-            let registry = Arc::new(DocumentRegistry::default());
-            let (reconciler, scheduler) = reconciler_with_graphs(registry.clone());
-            let meta = metadata("pkg");
-            *registry.stored.lock().unwrap() = Some(stored(doc));
-            let err = load(&reconciler, &meta, language).await.unwrap_err();
-            let text = err.to_string();
-            assert!(text.contains("is refused"), "{text}");
-            assert!(text.contains(expected), "{expected}: {text}");
-            {
-                let refused = registry.refused.lock().unwrap();
-                assert_eq!(refused.len(), 1, "{expected}");
-                assert!(refused[0].1.contains(expected));
-            }
-            assert!(scheduler.list_graphs().await.is_empty());
-            assert!(reconciler.loaded_packages.read().await.is_empty());
-        }
-    }
-
-    /// A native provider that only a constructor-node task uses does not
-    /// refuse a format 2 document: the task runs on the tenant's agents. The
-    /// same package with a format 1 document keeps the refusal of
-    /// CLOACINA-T-1075.
+    /// A constructor-node task of a provider loads from the document: the
+    /// task runs on the tenant's agents.
     #[tokio::test]
     async fn a_native_provider_of_a_constructor_node_alone_loads() {
         let registry = Arc::new(DocumentRegistry::default());
         let reconciler = reconciler("acme", registry.clone(), Arc::default());
         let meta = metadata("pkg");
         let mut doc = document("rust", vec![task("after", &["reader"])]);
-        doc.providers = vec![ProviderDescription {
-            name: "cloacina-provider-fs".to_string(),
-            runtime: "native".to_string(),
-        }];
         doc.constructors = vec![cloacina_workflow_plugin::ConstructorPackageMetadata {
             workflow: "wf".to_string(),
             id: "reader".to_string(),
@@ -1828,16 +1571,6 @@ mod tests {
                 .is_some()
         );
         assert!(registry.refused.lock().unwrap().is_empty());
-
-        // Format 1: the rule of CLOACINA-T-1075 reads the staged bundle; the
-        // same rule with the provider found there refuses.
-        doc.format_version = 1;
-        let reasons = code_needed_in_process(
-            &doc,
-            &manifest("rust"),
-            &["cloacina-provider-fs".to_string()],
-        );
-        assert_eq!(reasons.len(), 1);
     }
 
     /// A Python constructor node is a task of the document and a

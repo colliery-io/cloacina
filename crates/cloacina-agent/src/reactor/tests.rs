@@ -397,6 +397,7 @@ async fn a_reactor_starts_from_the_checkpoint_in_its_start_and_sends_its_own() {
 
 fn outgoing(number: u64, firings: usize) -> OutgoingCheckpoint {
     OutgoingCheckpoint {
+        mark: number,
         number,
         state: format!("state-{number}"),
         firings: (0..firings)
@@ -649,4 +650,47 @@ fn covered_events_are_those_their_accumulator_has_taken() {
     let consumed: HashMap<String, u64> = [("alpha".to_string(), 2), ("beta".to_string(), 1)].into();
     assert_eq!(handed.take_covered(&consumed), vec![12, 21]);
     assert!(!handed.has_waiting());
+}
+
+/// Counts what a stream source is told.
+#[derive(Default)]
+struct ToldSource(std::sync::Mutex<Vec<u64>>);
+
+impl cloacina::computation_graph::accumulator::SourceAck for ToldSource {
+    fn durable(&self, count: u64) {
+        self.0.lock().unwrap().push(count);
+    }
+}
+
+/// CLOACINA-T-1323: a stream source is told what a checkpoint covers when
+/// the server has stored that checkpoint or a later one, and never for a
+/// mark this worker did not write.
+#[test]
+fn a_stream_source_is_told_what_a_stored_checkpoint_covers() {
+    let source = Arc::new(ToldSource::default());
+    let taken = |taken: u64| {
+        vec![SourceTaken {
+            ack: source.clone(),
+            taken,
+        }]
+    };
+    let mut handed = Handed::default();
+    handed.sources.push_back((11, taken(2)));
+    handed.sources.push_back((12, taken(5)));
+    handed.sources.push_back((13, taken(9)));
+
+    // The answer to a checkpoint of another worker.
+    handed.stored(99);
+    assert!(source.0.lock().unwrap().is_empty());
+
+    // The second is stored: it covers the first too.
+    handed.stored(12);
+    assert_eq!(*source.0.lock().unwrap(), vec![5]);
+    assert_eq!(handed.sources.len(), 1);
+
+    // An answer that comes twice tells nothing again.
+    handed.stored(12);
+    handed.stored(13);
+    assert_eq!(*source.0.lock().unwrap(), vec![5, 9]);
+    assert!(handed.sources.is_empty());
 }

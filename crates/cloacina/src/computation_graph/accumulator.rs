@@ -161,6 +161,22 @@ pub trait EventSource: Send + 'static {
         events: mpsc::Sender<Vec<u8>>,
         shutdown: watch::Receiver<bool>,
     ) -> Result<(), AccumulatorError>;
+
+    /// What tells the source how many of its events the host has stored
+    /// (CLOACINA-T-1323). Read before [`run`](Self::run). `None`: the source
+    /// is told nothing.
+    fn ack(&self) -> Option<Arc<dyn SourceAck>> {
+        None
+    }
+}
+
+/// Tells a stream source how far the host has stored its events
+/// (CLOACINA-T-1323). A source that reads from a broker commits its position
+/// from this, so an event that was not stored is read again after a restart.
+pub trait SourceAck: Send + Sync {
+    /// The first `count` events the source pushed are stored. Cheap, and not
+    /// blocking: it is called on the path of each event.
+    fn durable(&self, count: u64);
 }
 
 /// Handle for persisting accumulator state in a [`StateStore`]: the database,
@@ -553,6 +569,11 @@ async fn accumulator_runtime_inner<A: Accumulator, S: EventSource>(
     // Create merge channel — carries raw bytes from all sources
     let (event_tx, mut event_rx) = mpsc::channel::<Vec<u8>>(config.merge_channel_capacity);
 
+    // CLOACINA-T-1323: how the source learns what is stored, and how many of
+    // its events were taken all the way.
+    let source_ack = event_source.as_ref().and_then(|source| source.ack());
+    let mut source_taken: u64 = 0;
+
     // Spawn event source task (or no-op wait if none provided)
     let name_loop = ctx.name.clone();
     let loop_handle = if let Some(source) = event_source {
@@ -623,6 +644,9 @@ async fn accumulator_runtime_inner<A: Accumulator, S: EventSource>(
         record_accumulator_event(&ctx, kind, emit_started);
         if from_socket {
             socket_event_consumed(&ctx);
+        } else if let Some(ack) = &source_ack {
+            source_taken += 1;
+            source_event_consumed(&ctx, source_taken, ack);
         }
     }
 
@@ -892,6 +916,21 @@ fn socket_event_consumed(ctx: &AccumulatorContext) {
         handle
             .store()
             .event_consumed(handle.graph_name(), handle.accumulator_name());
+    }
+}
+
+/// Tell the accumulator's store that `taken` events of its stream source
+/// were taken all the way (CLOACINA-T-1323). With no store nothing is kept,
+/// so the source is told at once.
+fn source_event_consumed(ctx: &AccumulatorContext, taken: u64, ack: &Arc<dyn SourceAck>) {
+    match ctx.checkpoint {
+        Some(ref handle) => handle.store().source_event_consumed(
+            handle.graph_name(),
+            handle.accumulator_name(),
+            taken,
+            ack,
+        ),
+        None => ack.durable(taken),
     }
 }
 

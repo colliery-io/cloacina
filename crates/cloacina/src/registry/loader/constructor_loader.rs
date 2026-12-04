@@ -88,8 +88,8 @@ use serde::Serialize;
 
 use cloacina_constructor_contract::{
     ACCUMULATOR_CONSTRUCTOR_INTERFACE_VERSION, AccumulatorInvocation, AccumulatorOutcome,
-    ConstructorManifest, METHOD_EVALUATE, METHOD_EXECUTE, METHOD_INGEST, METHOD_POLL,
-    METHOD_SOURCE, PollOutcome, PrimitiveKind, ProviderManifest, ProviderRuntime,
+    ConstructorManifest, METHOD_DURABLE, METHOD_EVALUATE, METHOD_EXECUTE, METHOD_INGEST,
+    METHOD_POLL, METHOD_SOURCE, PollOutcome, PrimitiveKind, ProviderManifest, ProviderRuntime,
     REACTOR_CONSTRUCTOR_INTERFACE_VERSION, ReactorInvocation, ReactorOutcome,
     STREAM_ACCUMULATOR_CONSTRUCTOR_INTERFACE_VERSION, TASK_CONSTRUCTOR_INTERFACE_VERSION,
     TRIGGER_CONSTRUCTOR_INTERFACE_VERSION, TaskInvocation, TaskOutcome, TriggerInvocation,
@@ -281,64 +281,6 @@ fn resolve_native_provider(
         }
     }
     Ok(None)
-}
-
-/// The names of the NATIVE providers in `search_path` (CLOACINA-T-1075): each
-/// directory one level down whose `provider.json` declares `runtime =
-/// "native"`. Reads the manifests only; no library is opened. Sorted.
-pub fn native_provider_names(search_path: &Path) -> Result<Vec<String>, LoaderError> {
-    if !search_path.is_dir() {
-        return Ok(Vec::new());
-    }
-    let entries = std::fs::read_dir(search_path).map_err(|e| LoaderError::FileSystem {
-        path: search_path.display().to_string(),
-        error: e.to_string(),
-    })?;
-    let mut names = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        if let Ok(provider) = read_provider_manifest(&path)
-            && provider.runtime == ProviderRuntime::Native
-        {
-            names.push(provider.name);
-        }
-    }
-    names.sort();
-    names.dedup();
-    Ok(names)
-}
-
-/// Each provider in `search_path` with its runtime, `"native"` or `"wasm"`
-/// (CLOACINA-T-1078): each directory one level down with a `provider.json`.
-/// Reads the manifests only; no library is opened. Sorted by name.
-pub fn provider_runtimes(search_path: &Path) -> Result<Vec<(String, String)>, LoaderError> {
-    if !search_path.is_dir() {
-        return Ok(Vec::new());
-    }
-    let entries = std::fs::read_dir(search_path).map_err(|e| LoaderError::FileSystem {
-        path: search_path.display().to_string(),
-        error: e.to_string(),
-    })?;
-    let mut providers = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        if let Ok(provider) = read_provider_manifest(&path) {
-            let runtime = match provider.runtime {
-                ProviderRuntime::Native => "native",
-                ProviderRuntime::Wasm => "wasm",
-            };
-            providers.push((provider.name, runtime.to_string()));
-        }
-    }
-    providers.sort();
-    providers.dedup();
-    Ok(providers)
 }
 
 /// Load a configured member from a NATIVE provider cdylib. Returns `Ok(None)` when
@@ -1483,10 +1425,76 @@ pub struct ProviderStreamSource {
     // while the stream is draining.
     _handle: Arc<fidius_host::PluginHandle>,
     stream: fidius_host::ChunkStream,
+    ack: Arc<ProviderStreamAck>,
+}
+
+/// Tells a provider's stream how many of its items the host has stored
+/// (CLOACINA-T-1323): the member's `durable`, called off the path of the
+/// events with the newest count.
+pub struct ProviderStreamAck {
+    latest: std::sync::atomic::AtomicU64,
+    wake: tokio::sync::Notify,
+}
+
+impl crate::computation_graph::accumulator::SourceAck for ProviderStreamAck {
+    fn durable(&self, count: u64) {
+        self.latest
+            .fetch_max(count, std::sync::atomic::Ordering::SeqCst);
+        self.wake.notify_one();
+    }
+}
+
+impl ProviderStreamAck {
+    /// Start the task that carries the counts to the member behind `handle`.
+    /// It ends when nothing else holds the ack and the newest count is sent,
+    /// or when the member says it takes no count.
+    fn start(name: String, handle: Arc<fidius_host::PluginHandle>) -> Arc<Self> {
+        use std::sync::atomic::Ordering;
+        let ack = Arc::new(Self {
+            latest: std::sync::atomic::AtomicU64::new(0),
+            wake: tokio::sync::Notify::new(),
+        });
+        let held = ack.clone();
+        tokio::spawn(async move {
+            let mut sent = 0u64;
+            loop {
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_secs(1), held.wake.notified())
+                        .await;
+                let count = held.latest.load(Ordering::SeqCst);
+                if count > sent {
+                    let call_handle = handle.clone();
+                    let told = tokio::task::spawn_blocking(move || {
+                        call_handle.call_method::<_, bool>(METHOD_DURABLE, &(count,))
+                    })
+                    .await;
+                    match told {
+                        Ok(Ok(true)) => sent = count,
+                        // The member takes no count.
+                        Ok(Ok(false)) => break,
+                        Ok(Err(e)) => {
+                            tracing::warn!(accumulator = %name, "provider stream: durable({count}) failed: {e}")
+                        }
+                        Err(e) => {
+                            tracing::warn!(accumulator = %name, "provider stream: durable({count}) did not run: {e}")
+                        }
+                    }
+                }
+                if Arc::strong_count(&held) == 1 && held.latest.load(Ordering::SeqCst) == sent {
+                    break;
+                }
+            }
+        });
+        ack
+    }
 }
 
 #[async_trait]
 impl EventSource for ProviderStreamSource {
+    fn ack(&self) -> Option<Arc<dyn crate::computation_graph::accumulator::SourceAck>> {
+        Some(self.ack.clone())
+    }
+
     async fn run(
         mut self,
         events: tokio::sync::mpsc::Sender<Vec<u8>>,
@@ -1579,10 +1587,12 @@ pub async fn load_stream_accumulator_source<C: Serialize>(
             error: format!("call_streaming(source) on native stream accumulator: {e}"),
         })?;
 
+    let ack = ProviderStreamAck::start(member.name.clone(), handle.clone());
     Ok(ProviderStreamSource {
         name: member.name,
         _handle: handle,
         stream,
+        ack,
     })
 }
 

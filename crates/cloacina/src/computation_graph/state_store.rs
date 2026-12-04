@@ -95,6 +95,22 @@ pub trait StateStore: Send + Sync + 'static {
         let _ = (graph, accumulator);
     }
 
+    /// An accumulator has taken `taken` events of its stream source all the
+    /// way (CLOACINA-T-1323); `ack` tells the source what is stored. A
+    /// database store has saved the event's boundary by now, so it tells the
+    /// source at once. A graph runner's store keeps the count until the
+    /// server has stored a checkpoint that covers it.
+    fn source_event_consumed(
+        &self,
+        graph: &str,
+        accumulator: &str,
+        taken: u64,
+        ack: &Arc<dyn super::accumulator::SourceAck>,
+    ) {
+        let _ = (graph, accumulator);
+        ack.durable(taken);
+    }
+
     /// Whether a `latest` reactor that starts from state in this store fires
     /// once with the restored values (CLOACINA-T-1320). A graph runner's
     /// store says yes: a reactor starts again there after a crash or a move
@@ -294,6 +310,25 @@ struct MemoryState {
     firings: Vec<FiringRecord>,
     /// By accumulator name: the socket events it has taken all the way.
     consumed: HashMap<String, u64>,
+    /// By accumulator name: its stream source, and how many of the source's
+    /// events it has taken all the way.
+    sources: HashMap<String, SourceTaken>,
+}
+
+/// A stream source and how many of its events were taken all the way
+/// (CLOACINA-T-1323). The count belongs to this source: a source that starts
+/// again counts from zero and has another `ack`.
+#[derive(Clone)]
+pub struct SourceTaken {
+    pub ack: Arc<dyn super::accumulator::SourceAck>,
+    pub taken: u64,
+}
+
+impl SourceTaken {
+    /// Tell the source that the events up to this count are stored.
+    pub fn durable(&self) {
+        self.ack.durable(self.taken);
+    }
 }
 
 /// The store of a graph runner: the state is in memory, and the runner sends
@@ -338,6 +373,19 @@ impl MemoryStateStore {
     /// taken all the way (CLOACINA-T-1320).
     pub fn consumed(&self) -> HashMap<String, u64> {
         self.state.lock().expect("state lock").consumed.clone()
+    }
+
+    /// What each stream source has had taken all the way (CLOACINA-T-1323).
+    /// A runner reads it before a checkpoint, and calls
+    /// [`SourceTaken::durable`] on each when the server has stored it.
+    pub fn sources(&self) -> Vec<SourceTaken> {
+        self.state
+            .lock()
+            .expect("state lock")
+            .sources
+            .values()
+            .cloned()
+            .collect()
     }
 
     /// Wait for the next write.
@@ -402,6 +450,23 @@ fn accumulator_mut<'a>(
 impl StateStore for MemoryStateStore {
     fn fire_after_restore(&self) -> bool {
         true
+    }
+
+    fn source_event_consumed(
+        &self,
+        _graph: &str,
+        accumulator: &str,
+        taken: u64,
+        ack: &Arc<dyn super::accumulator::SourceAck>,
+    ) {
+        self.state.lock().expect("state lock").sources.insert(
+            accumulator.to_string(),
+            SourceTaken {
+                ack: ack.clone(),
+                taken,
+            },
+        );
+        self.changed.notify_one();
     }
 
     fn event_consumed(&self, _graph: &str, accumulator: &str) {

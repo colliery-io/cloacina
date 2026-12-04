@@ -602,9 +602,6 @@ fn python_graph_document_equals_the_in_process_read_of(fixture: &str) {
         "{fixture}: the graph's accumulators are its reactor's"
     );
     assert_eq!(graph.accumulators[0].accumulator_type, kind);
-    // Nothing of these packages runs in process, and none bundles a provider.
-    assert!(doc.in_process.is_empty(), "{:?}", doc.in_process);
-    assert!(doc.providers.is_empty());
     assert!(doc.constructors.is_empty());
     let declared: Vec<&str> = declaration
         .accumulators
@@ -1677,7 +1674,6 @@ static T1074_MARK: extern "C" fn() = {{
 
         let document = stored_document(&registry, id).await;
         assert_eq!(document.format_version, PACKAGE_DESCRIPTION_VERSION);
-        assert!(document.in_process.is_empty(), "{:?}", document.in_process);
         let graph = document.graph.as_ref().expect("the graph");
         assert_eq!(graph.accumulators[0].name, "py_alpha");
         assert_eq!(graph.accumulators[0].accumulator_type, "passthrough");
@@ -1718,60 +1714,20 @@ static T1074_MARK: extern "C" fn() = {{
         // shows the in-process load makes it here.
     }
 
-    /// A row with a document of format 1 keeps the refusal of format 1: a
-    /// Python graph package is refused, and the compiler's pass leaves the
-    /// refused row as it is. A format 1 row the pass reaches before a load
-    /// gets a document of format 2 in place, and then loads.
+    /// The compiler's pass gives a row with a document of an older format a
+    /// document of this format in place, with no publish; the package then
+    /// loads.
     #[tokio::test]
     #[serial]
-    async fn a_format_1_document_keeps_its_refusal_and_the_pass_describes_it_again() {
+    async fn the_pass_describes_a_document_of_an_older_format_again() {
         let home = tempfile::TempDir::new().unwrap();
         let config = test_config(home.path());
         let mut registry = sqlite_registry().await;
         let as_format_1 = |mut document: PackageDescription| {
             document.format_version = 1;
-            document.in_process.clear();
-            document.providers.clear();
             document
         };
 
-        let refused =
-            build_and_record(&mut registry, fixture_archive("demo-py-graph"), &config).await;
-        let document = as_format_1(stored_document(&registry, refused).await);
-        assert!(
-            registry
-                .store_package_description(refused, &document)
-                .await
-                .unwrap()
-        );
-
-        let registry = Arc::new(registry);
-        let (metadata_only, _runtime, scheduler) =
-            reconciler_with_graphs(registry.clone(), PackageLoadMode::MetadataOnly);
-        let result = metadata_only.reconcile().await.expect("reconcile");
-        assert!(result.packages_loaded.is_empty());
-        assert!(
-            result.packages_failed[0].1.contains("Python reactive code"),
-            "{:?}",
-            result.packages_failed
-        );
-        assert_eq!(describe_pass(&registry, &config).await, 0);
-        let stored = registry
-            .get_package_description(refused)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(stored.version, Some(1));
-        let inspected = registry
-            .inspect_package_by_id(refused)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(inspected.build_status, "failed");
-        scheduler.shutdown_all().await;
-        drop(metadata_only);
-
-        let mut registry = Arc::try_unwrap(registry).ok().expect("one owner");
         let described =
             build_and_record(&mut registry, fixture_archive("demo-py-state"), &config).await;
         let document = as_format_1(stored_document(&registry, described).await);

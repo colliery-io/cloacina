@@ -238,6 +238,62 @@ impl Counter {
     }
 }
 
+/// A stream accumulator that is told what the host stored (`acked = true`,
+/// CLOACINA-T-1323): it emits `count` boundaries, then stays open with
+/// keepalives, and writes each count the host tells it to `ack_file`, one per
+/// line. A source that reads from a broker commits its position there.
+#[constructor(
+    kind = accumulator,
+    mode = stream,
+    acked = true,
+    name = "acked_counter",
+    version = "0.1.0",
+    contract = cloacina_constructor_contract,
+    description = "Emits `count` boundaries, then keepalives; writes what the host stored to `ack_file`.",
+    author = "CLOACINA-T-1323"
+)]
+pub struct AckedCounter {
+    /// How many boundary events to emit.
+    #[config]
+    count: u64,
+    /// The file that gets each count the host tells the source.
+    #[config]
+    ack_file: String,
+}
+
+impl AckedCounter {
+    fn source_acked(
+        &self,
+    ) -> (
+        impl Iterator<Item = String> + use<>,
+        impl Fn(u64) + Send + Sync + use<>,
+    ) {
+        let count = self.count;
+        let mut given = 0u64;
+        let items = std::iter::from_fn(move || {
+            if given < count {
+                given += 1;
+                Some(serde_json::json!({ "tick": given }).to_string())
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                Some(String::new())
+            }
+        });
+        let ack_file = self.ack_file.clone();
+        let durable = move |stored: u64| {
+            use std::io::Write as _;
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&ack_file)
+            {
+                let _ = writeln!(file, "{stored}");
+            }
+        };
+        (items, durable)
+    }
+}
+
 // The provider suite shell (CLOACI-A-0011): THREE kinds behind one native cdylib.
 // For a HOST cdylib build, `constructor_provider!` emits the native variants
 // (`crate = fidius_core`, feature-gated) → `__ProviderTask` + `__ProviderAccumulator`
@@ -250,5 +306,5 @@ constructor_provider!(
     task = [Prefix, AsyncPrefix, Nap],
     trigger = [Tally, SlowPoll],
     accumulator = [Threshold],
-    stream_accumulator = [Counter],
+    stream_accumulator = [Counter, AckedCounter],
 );

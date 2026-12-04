@@ -143,8 +143,13 @@ pub const METHOD_EVALUATE: usize = 0;
 
 /// The vtable method index of `StreamAccumulatorConstructor::source` — the single
 /// SERVER-STREAMING method of a stream (loop-owning) accumulator (CLOACI-T-0904).
-/// Its own one-method interface, so index `0`.
+/// The first method of its interface, so index `0`.
 pub const METHOD_SOURCE: usize = 0;
+
+/// The vtable method index of `StreamAccumulatorConstructor::durable`
+/// (CLOACINA-T-1323): the host tells the source how many of its items are
+/// stored.
+pub const METHOD_DURABLE: usize = 1;
 
 /// The fidius interface version of the TASK-constructor contract. Must match the
 /// `version` passed to the guest/host `#[plugin_interface(version = ..)]` and is
@@ -187,11 +192,12 @@ pub const ACCUMULATOR_CONSTRUCTOR_INTERFACE_VERSION: u32 = 1;
 pub const REACTOR_CONSTRUCTOR_INTERFACE_VERSION: u32 = 1;
 
 /// The fidius interface version of the STREAM-accumulator contract (CLOACI-T-0904).
-/// A distinct one-method (`source`) server-streaming interface — separate from the
-/// per-event `AccumulatorConstructor` (`ingest`) so a stream accumulator does not
-/// force a version bump on existing per-event accumulators. The member's
+/// A distinct interface (the server-streaming `source`, and `durable`) — separate
+/// from the per-event `AccumulatorConstructor` (`ingest`) so a stream accumulator
+/// does not force a version bump on existing per-event accumulators. The member's
 /// `ConstructorManifest.interface` is `"stream-accumulator-constructor"`.
-pub const STREAM_ACCUMULATOR_CONSTRUCTOR_INTERFACE_VERSION: u32 = 1;
+/// Version 2 (CLOACINA-T-1323) added `durable`.
+pub const STREAM_ACCUMULATOR_CONSTRUCTOR_INTERFACE_VERSION: u32 = 2;
 
 /// The `interface` string a stream accumulator member's `ConstructorManifest`
 /// carries — the loader switches on it to take the `call_streaming` path instead
@@ -453,6 +459,29 @@ pub trait StreamAccumulatorObject: Send + Sync {
     /// timeout so the host's pump thread gets a periodic send and teardown of an
     /// idle stream resolves within one poll interval instead of parking forever.
     fn source(&self) -> Box<dyn Iterator<Item = String> + Send>;
+
+    /// Start the source with the function that the host tells what it stored
+    /// (CLOACINA-T-1323). The default gives no function: such a source is told
+    /// nothing.
+    fn source_acked(&self) -> AckedSource {
+        AckedSource {
+            items: self.source(),
+            durable: None,
+        }
+    }
+}
+
+/// A started stream source, and the function the host calls with what it
+/// stored (CLOACINA-T-1323).
+pub struct AckedSource {
+    /// The boundary-JSON items, as [`StreamAccumulatorObject::source`] gives
+    /// them.
+    pub items: Box<dyn Iterator<Item = String> + Send>,
+    /// `durable(count)`: the first `count` items of `items` are stored by the
+    /// host, and are not needed again after a restart. Keepalive items (the
+    /// empty string) are not counted. The count never goes down. A source
+    /// that reads from a broker commits its position here, and nowhere else.
+    pub durable: Option<Box<dyn Fn(u64) + Send + Sync>>,
 }
 
 /// Object-safe form of the REACTOR member: `JSON(ReactorInvocation)` in →
@@ -855,7 +884,7 @@ mod tests {
         // The other kinds did not change.
         assert_eq!(ACCUMULATOR_CONSTRUCTOR_INTERFACE_VERSION, 1);
         assert_eq!(REACTOR_CONSTRUCTOR_INTERFACE_VERSION, 1);
-        assert_eq!(STREAM_ACCUMULATOR_CONSTRUCTOR_INTERFACE_VERSION, 1);
+        assert_eq!(STREAM_ACCUMULATOR_CONSTRUCTOR_INTERFACE_VERSION, 2);
     }
 
     #[test]

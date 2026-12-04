@@ -65,7 +65,9 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use cloacina::computation_graph::packaging_bridge;
 use cloacina::computation_graph::registry::{EndpointRegistry, EndpointScope};
 use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
-use cloacina::computation_graph::state_store::{FiringRecord, MemoryStateStore, StateSnapshot};
+use cloacina::computation_graph::state_store::{
+    FiringRecord, MemoryStateStore, SourceTaken, StateSnapshot,
+};
 use cloacina::delivery::{ClientMessage, DELIVERY_PROTOCOL_VERSION};
 use cloacina::fleet::{AgentOutcome, FailureClassification, ReactorStartPacket};
 use serde::{Deserialize, Serialize};
@@ -120,6 +122,10 @@ pub(crate) enum ReactorControl {
     Command {
         command: cloacina::computation_graph::reactor::ReactorCommand,
     },
+    /// The server stored the checkpoint the worker named `mark`
+    /// (CLOACINA-T-1323): the worker tells its stream sources what the
+    /// checkpoint covers.
+    Stored { mark: u64 },
 }
 
 /// What a reactor's worker says to its agent.
@@ -137,6 +143,8 @@ pub(crate) enum RunnerEvent {
         firings: Vec<FiringRecord>,
         /// The pushes of the injected events the checkpoint covers.
         covered: Vec<i64>,
+        /// The worker's name for the checkpoint.
+        mark: u64,
     },
 }
 
@@ -238,6 +246,11 @@ pub(crate) async fn run_reactor_job(
     // before.
     let mut sent_version = loaded_version;
     let mut last_sent: Option<Instant> = None;
+    // CLOACINA-T-1323: the name of each checkpoint of this worker. The high
+    // half is this worker's own, so an answer to a checkpoint of a worker
+    // before it names nothing here.
+    let run = u64::from(std::process::id()) << 32;
+    let mut written: u64 = 0;
     // CLOACINA-T-1321: what the reactor API shows, when it changes, and at
     // least every `STATUS_REFRESH`.
     let mut status = StatusReporter::default();
@@ -273,14 +286,21 @@ pub(crate) async fn run_reactor_job(
         // barrier: the reactor then persists with the boundaries of those
         // events, and the snapshot after it covers them.
         let consumed = store.consumed();
+        let sources = store.sources();
         let persisted = scheduler.persist_barrier(BARRIER_WAIT).await;
         if let Err(e) = &persisted {
             warn!(reactor = %packet.reactor_name, "no injected event is covered by this checkpoint: {e}");
         }
         let (version, snapshot) = store.snapshot();
+        written += 1;
+        let mark = run | (written & u64::from(u32::MAX));
         let covered = {
             let mut handed = handed.lock().expect("handed lock");
             if persisted.is_ok() {
+                // The stream sources are told when this checkpoint is stored.
+                if !sources.is_empty() {
+                    handed.sources.push_back((mark, sources));
+                }
                 handed.take_covered(&consumed)
             } else {
                 Vec::new()
@@ -297,6 +317,7 @@ pub(crate) async fn run_reactor_job(
                 state: BASE64.encode(bytes),
                 firings: store.take_firings(),
                 covered,
+                mark,
             }),
             Err(e) => warn!(reactor = %packet.reactor_name, "{e}"),
         }
@@ -358,11 +379,28 @@ struct Handed {
     /// The pushes of events no accumulator of the reactor can take: covered
     /// at once, so they are acked and not sent again.
     undeliverable: Vec<i64>,
+    /// By checkpoint, oldest first: what each stream source had had taken
+    /// all the way before it (CLOACINA-T-1323). Told to the sources when the
+    /// server has stored that checkpoint or a later one.
+    sources: std::collections::VecDeque<(u64, Vec<SourceTaken>)>,
 }
 
 impl Handed {
     fn has_waiting(&self) -> bool {
         !self.waiting.is_empty() || !self.undeliverable.is_empty()
+    }
+
+    /// The server stored the checkpoint `mark`: tell the stream sources what
+    /// it covers. A mark this worker did not write names nothing.
+    fn stored(&mut self, mark: u64) {
+        let Some(at) = self.sources.iter().position(|(m, _)| *m == mark) else {
+            return;
+        };
+        if let Some((_, sources)) = self.sources.drain(..=at).next_back() {
+            for source in sources {
+                source.durable();
+            }
+        }
     }
 
     /// Take the pushes of the events that the accumulators have taken all
@@ -623,6 +661,7 @@ async fn apply_control(
                 }
             }
         }
+        Ok(ReactorControl::Stored { mark }) => handed.lock().expect("handed lock").stored(mark),
         Err(e) => warn!("a control line of the reactor does not parse: {e}"),
     }
 }
@@ -731,6 +770,17 @@ pub(crate) fn deliver_command(
         .is_some_and(|runner| runner.control.send(line).is_ok())
 }
 
+/// Tell the worker of a reactor that the server stored its checkpoint
+/// `mark`.
+fn tell_stored(tenant: Option<&str>, reactor: &str, mark: u64) {
+    let key = (tenant.unwrap_or_default().to_string(), reactor.to_string());
+    if let Ok(line) = serde_json::to_string(&ReactorControl::Stored { mark }) {
+        if let Some(runner) = runners().get(&key) {
+            let _ = runner.control.send(line);
+        }
+    }
+}
+
 /// Ack the push of an event a stored checkpoint covers.
 fn ack_event(push_id: i64) {
     crate::push_registry().finish(push_id);
@@ -807,6 +857,8 @@ pub(crate) struct OutgoingCheckpoint {
     pub firings: Vec<FiringRecord>,
     /// The pushes of the injected events it covers: acked once it is stored.
     pub covered: Vec<i64>,
+    /// The worker's name for it: given back to the worker once it is stored.
+    pub mark: u64,
 }
 
 /// How long the agent waits for the answer to a checkpoint before it sends
@@ -900,7 +952,7 @@ pub(crate) async fn send_checkpoints(
     // The newest checkpoint with no "stored" yet, and what was last sent:
     // its number, and how many firings and covered events went with it.
     let mut pending: Option<OutgoingCheckpoint> = None;
-    let mut sent: Option<(u64, usize, usize)> = None;
+    let mut sent: Option<(u64, usize, usize, u64)> = None;
     let mut resend = tokio::time::interval(RESEND_INTERVAL);
     resend.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut answers_open = true;
@@ -923,9 +975,12 @@ pub(crate) async fn send_checkpoints(
             },
             answer = answers.recv(), if answers_open => match answer {
                 Some(CheckpointAnswer::Stored(number)) => {
-                    if let Some((sent_number, sent_firings, sent_covered)) = sent
+                    if let Some((sent_number, sent_firings, sent_covered, sent_mark)) = sent
                         && sent_number == number
                     {
+                        // CLOACINA-T-1323: the worker tells its stream
+                        // sources what this checkpoint covers.
+                        tell_stored(packet.tenant_id.as_deref(), &packet.reactor_name, sent_mark);
                         state.stored.fetch_add(1, Ordering::SeqCst);
                         state.stored_number.store(number, Ordering::SeqCst);
                         sent = None;
@@ -985,6 +1040,7 @@ pub(crate) async fn send_checkpoints(
                 checkpoint.number,
                 checkpoint.firings.len(),
                 checkpoint.covered.len(),
+                checkpoint.mark,
             ));
             resend.reset();
         }
@@ -1107,6 +1163,7 @@ pub(crate) async fn run_reactor(
                         state: text,
                         firings,
                         covered,
+                        mark,
                         ..
                     } => {
                         *state.checkpoint.lock().expect("checkpoint lock") = Some(text.clone());
@@ -1117,6 +1174,7 @@ pub(crate) async fn run_reactor(
                                 state: text,
                                 firings,
                                 covered,
+                                mark,
                             });
                         }
                     }
