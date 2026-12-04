@@ -161,8 +161,9 @@ upgrade order. The upgrade from 0.12 to 0.13.0 is a full stop. Stop each
 server and compiler, then start 0.13.0
 ([why](../../../reference/compatibility-promise/#the-upgrade-to-0130-is-a-full-stop)).
 
-For Kubernetes and Helm, use the rolling update in
-[Deploying to Kubernetes](../deploying-to-kubernetes/#upgrades). For a server
+For Kubernetes and Helm, see
+[Deploying to Kubernetes](../deploying-to-kubernetes/#upgrades): the steps
+of the upgrade from 0.12 to 0.13.0, and the rolling update after it. For a server
 that you manage yourself (`cloacinactl server start` or the container image),
 do these steps:
 

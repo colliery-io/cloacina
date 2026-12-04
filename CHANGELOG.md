@@ -20,8 +20,9 @@ Read this first. Each line points to its entry below by task code.
 1. **A full stop from 0.12.** There is no rolling upgrade from 0.12. Stop
    every server and every compiler, back up the database, then start 0.13.0.
    The service is down between the two. Rollback is the restore of the
-   backup. The server accepts agents of 0.12; upgrade them after the
-   servers.
+   backup. The server accepts agents of 0.12 on a key of the role `agent`;
+   upgrade them after the servers. On Kubernetes, follow "The upgrade from
+   0.12 to 0.13.0" in Deploying to Kubernetes.
 2. **Build every Rust package again.** 0.13.0 has plugin interface 9 (0.12
    has 7), fidius ABI 600 and `CloacinaLog` version 2. The server refuses a
    Rust package or native provider that 0.12 built.
@@ -59,6 +60,9 @@ Operators:
   start (CLOACINA-T-1231, CLOACINA-T-1123).
 - A `CLOACINA_PRIORITY_AGING_INTERVAL_SECONDS` that is not whole seconds stops
   the start (CLOACINA-T-1123).
+- An agent needs a key of the role `agent`; 0.12 had no such role. The
+  Kubernetes actuator makes new keys itself; give each agent that you run a
+  new key (CLOACINA-T-1055).
 - The agent refuses `--api-key`: use `CLOACINA_API_KEY` or `--api-key-file`
   (CLOACINA-T-1256).
 - Agents and their workers set `no_new_privs`: setuid helpers stop working
@@ -515,6 +519,14 @@ SDK and CLI users:
   each task of the run was refused the secret. A client that sends bindings
   its package does not declare must drop them, or the package must declare
   them (`secrets(...)`, `@cloaca.workflow_secrets(...)`).
+- **Execute answers 404 for a workflow the server cannot load**
+  (CLOACINA-T-1312). When a version of the workflow is in service and the
+  replica still cannot load it after the pass it runs at the request (the
+  package was refused at load, or the load did not end in 10 seconds), the
+  answer is `404 workflow_not_loaded`, not `400 execution_failed`. An execute
+  in `public` of a name that is neither loaded nor registered answers
+  `404 workflow_not_found`, as the other tenants do. A client that handled
+  `400 execution_failed` for this case must handle the 404.
 - **`cloacina-api-types`: the pool answers carry open settings types**
   (CLOACINA-T-1149). `AgentPoolInfo.settings` is now `AgentPoolSettingsInfo`
   (with `AgentEgressRuleInfo` and `AgentEgressPortInfo`), which ignores a
@@ -1116,14 +1128,6 @@ SDK and CLI users:
     3 s.
   - A task that the package starts itself (for example with `tokio::spawn`)
     gets no log context and no task id.
-
-- **Execute answers 404 for a workflow the server cannot load**
-  (CLOACINA-T-1312). When a version of the workflow is in service and the
-  replica still cannot load it after the pass it runs at the request (the
-  package was refused at load, or the load did not end in 10 seconds), the
-  answer is `404 workflow_not_loaded`, not `400 execution_failed`. An execute
-  in `public` of a name that is neither loaded nor registered answers
-  `404 workflow_not_found`, as the other tenants do.
 - **fidius 0.5.10** (CLOACINA-T-1286). The workspace fidius crates move from
   0.5.7 to 0.5.10: one PyO3 version (0.29) in the lock. The plugin ABI is
   unchanged, so packages built against fidius 0.5.x load as before.
