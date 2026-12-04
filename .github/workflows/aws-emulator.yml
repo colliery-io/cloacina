@@ -24,6 +24,7 @@ on:
       - '.angreal/task_aws_emulator.py'
       - '.github/workflows/aws-emulator.yml'
       - 'providers/cloacina-provider-s3/**'
+      - 'providers/cloacina-provider-duckdb/**'
       - 'providers/cloacina-provider-athena/**'
       - 'providers/cloacina-provider-glue/**'
       - 'providers/cloacina-provider-iceberg/**'
@@ -33,6 +34,7 @@ on:
       - '.angreal/task_aws_emulator.py'
       - '.github/workflows/aws-emulator.yml'
       - 'providers/cloacina-provider-s3/**'
+      - 'providers/cloacina-provider-duckdb/**'
       - 'providers/cloacina-provider-athena/**'
       - 'providers/cloacina-provider-glue/**'
       - 'providers/cloacina-provider-iceberg/**'
@@ -138,6 +140,14 @@ jobs:
         run: |
           eval "$(angreal aws-emulator env)"
           cargo run --manifest-path providers/cloacina-provider-iceberg/certify/Cargo.toml
+
+      # CLOACINA-T-1362: DuckDB reads and writes objects in S3.
+      - name: DuckDB provider S3 tests
+        env:
+          CLOACINA_AWS_EMULATOR_REQUIRED: "1"
+        run: |
+          eval "$(angreal aws-emulator env)"
+          cargo test --manifest-path providers/cloacina-provider-duckdb/Cargo.toml --test s3
 
       - name: Emulator log
         if: failure()

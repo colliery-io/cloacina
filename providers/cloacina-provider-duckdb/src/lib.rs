@@ -34,6 +34,8 @@
 // fidius's `#[plugin_interface]` emits a check-cfg that the lint flags.
 #![allow(unexpected_cfgs)]
 
+pub mod s3;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -76,14 +78,33 @@ fn connect(database: &str) -> Result<Connection, ConstructorError> {
     map[database].try_clone().map_err(|e| db_error(database, e))
 }
 
-/// Runs `f` with a connection, on a blocking thread.
+/// The S3 setup of a call whose SQL or path names `s3://`, else `None`
+/// (CLOACINA-T-1362).
+async fn s3_for(
+    database: &str,
+    place: &s3::S3Place,
+    texts: &[&str],
+) -> Result<Option<s3::S3Setup>, ConstructorError> {
+    if !texts.iter().any(|t| s3::names_s3(t)) {
+        return Ok(None);
+    }
+    s3::claim(database, place)?;
+    Ok(Some(s3::setup(place).await?))
+}
+
+/// Runs `f` with a connection, on a blocking thread. With an S3 setup, the
+/// connection gets `httpfs` and the S3 secret first.
 async fn blocking<T: Send + 'static>(
     database: &str,
+    s3: Option<s3::S3Setup>,
     f: impl FnOnce(&Connection) -> Result<T, ConstructorError> + Send + 'static,
 ) -> Result<T, ConstructorError> {
     let db = database.to_string();
     tokio::task::spawn_blocking(move || {
         let c = connect(&db)?;
+        if let Some(setup) = &s3 {
+            s3::apply(&c, &db, setup)?;
+        }
         f(&c)
     })
     .await
@@ -196,16 +217,18 @@ fn to_json(v: DValue, ty: Option<&DataType>) -> Result<Value, String> {
 /// Runs `sql` and gives at most `max_rows` rows; one more row is an error.
 pub async fn run_query(
     database: &str,
+    place: &s3::S3Place,
     sql: &str,
     sql_params: &[Value],
     max_rows: u64,
 ) -> Result<Vec<Map<String, Value>>, ConstructorError> {
+    let s3 = s3_for(database, place, &[sql]).await?;
     let (sql, values) = (
         sql.to_string(),
         sql_params.iter().map(param).collect::<Vec<_>>(),
     );
     let db = database.to_string();
-    blocking(database, move |c| {
+    blocking(database, s3, move |c| {
         let mut stmt = c.prepare(&sql).map_err(|e| db_error(&db, e))?;
         check_params(stmt.parameter_count(), values.len())?;
         let mut rows = stmt
@@ -251,15 +274,17 @@ fn check_params(want: usize, got: usize) -> Result<(), ConstructorError> {
 /// Runs `sql` and gives the count of rows it changed.
 pub async fn run_execute(
     database: &str,
+    place: &s3::S3Place,
     sql: &str,
     sql_params: &[Value],
 ) -> Result<u64, ConstructorError> {
+    let s3 = s3_for(database, place, &[sql]).await?;
     let (sql, values) = (
         sql.to_string(),
         sql_params.iter().map(param).collect::<Vec<_>>(),
     );
     let db = database.to_string();
-    blocking(database, move |c| {
+    blocking(database, s3, move |c| {
         let mut stmt = c.prepare(&sql).map_err(|e| db_error(&db, e))?;
         check_params(stmt.parameter_count(), values.len())?;
         let n = stmt
@@ -408,9 +433,17 @@ pub struct Written {
     pub rows: u64,
 }
 
-/// Runs `sql` and writes every row to `path` with DuckDB's `COPY ... TO`.
+/// Runs `sql` and writes every row to `path`: a local path or an `s3://` URL.
+///
+/// - Parquet: DuckDB's `COPY ... TO`. A local file is written to a temporary
+///   name and renamed; an S3 object is written by DuckDB directly.
+/// - CSV: `cloacina-tabular`, in the forms of the other database providers
+///   (CLOACINA-T-1358). For S3, the CSV is written to a local temporary file
+///   first, then copied up with `read_csv(.., all_varchar = true)`, which
+///   keeps each value's text.
 pub async fn run_query_to_file(
     database: &str,
+    place: &s3::S3Place,
     sql: &str,
     sql_params: &[Value],
     format: &str,
@@ -425,54 +458,109 @@ pub async fn run_query_to_file(
             )));
         }
     };
-    let dir = path.parent().filter(|p| !p.as_os_str().is_empty());
-    if let Some(d) = dir
-        && !d.is_dir()
-    {
-        return Err(ConstructorError::msg(format!(
-            "write {}: the directory does not exist",
-            path.display()
-        )));
+    let path_text = path.display().to_string();
+    let to_s3 = s3::names_s3(&path_text);
+    if !to_s3 {
+        let dir = path.parent().filter(|p| !p.as_os_str().is_empty());
+        if let Some(d) = dir
+            && !d.is_dir()
+        {
+            return Err(ConstructorError::msg(format!(
+                "write {}: the directory does not exist",
+                path.display()
+            )));
+        }
     }
-    if csv {
-        let (sql, target) = (sql.to_string(), path.to_path_buf());
-        let values: Vec<DValue> = sql_params.iter().map(param).collect();
-        let db = database.to_string();
-        let rows = blocking(database, move |c| write_csv(c, &db, &sql, values, &target)).await?;
-        return Ok(Written {
-            path: path.to_path_buf(),
-            rows,
-        });
-    }
-    // Parquet: DuckDB's own writer.
-    let tmp = tmp_path(path)?;
-    let quoted = tmp.display().to_string().replace('\'', "''");
-    let copy = format!("COPY ({sql}) TO '{quoted}' (FORMAT parquet)");
+    let s3 = s3_for(database, place, &[sql, &path_text]).await?;
     let values: Vec<DValue> = sql_params.iter().map(param).collect();
     let db = database.to_string();
-    let (tmp2, target) = (tmp.clone(), path.to_path_buf());
-    let rows = blocking(database, move |c| {
-        let result = (|| {
-            let mut stmt = c.prepare(&copy).map_err(|e| db_error(&db, e))?;
-            check_params(stmt.parameter_count(), values.len())?;
-            let n = stmt
-                .execute(params_from_iter(values))
-                .map_err(|e| db_error(&db, e))?;
-            std::fs::rename(&tmp2, &target)
-                .map_err(|e| ConstructorError::msg(format!("write {}: {e}", target.display())))?;
-            Ok(n as u64)
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&tmp2);
+    let sql = sql.to_string();
+    let target = path.to_path_buf();
+
+    let rows = match (csv, to_s3) {
+        (true, false) => {
+            blocking(database, s3, move |c| {
+                write_csv(c, &db, &sql, values, &target)
+            })
+            .await?
         }
-        result
-    })
-    .await?;
+        (true, true) => {
+            let local = std::env::temp_dir().join(format!(
+                "cloacina-duckdb-{}-{}.csv",
+                std::process::id(),
+                TMP_N.fetch_add(1, Ordering::Relaxed)
+            ));
+            blocking(database, s3, move |c| {
+                let result = (|| {
+                    let n = write_csv(c, &db, &sql, values, &local)?;
+                    let copy = format!(
+                        "COPY (SELECT * FROM read_csv({}, all_varchar = true, header = true)) \
+                         TO {} (FORMAT csv, HEADER true)",
+                        quote_sql(&local.display().to_string()),
+                        quote_sql(&target.display().to_string())
+                    );
+                    c.execute_batch(&copy).map_err(|e| db_error(&db, e))?;
+                    Ok(n)
+                })();
+                let _ = std::fs::remove_file(&local);
+                result
+            })
+            .await?
+        }
+        (false, true) => {
+            let copy = format!(
+                "COPY ({sql}) TO {} (FORMAT parquet)",
+                quote_sql(&target.display().to_string())
+            );
+            blocking(database, s3, move |c| {
+                let mut stmt = c.prepare(&copy).map_err(|e| db_error(&db, e))?;
+                check_params(stmt.parameter_count(), values.len())?;
+                let n = stmt
+                    .execute(params_from_iter(values))
+                    .map_err(|e| db_error(&db, e))?;
+                Ok(n as u64)
+            })
+            .await?
+        }
+        (false, false) => {
+            let tmp = tmp_path(path)?;
+            let copy = format!(
+                "COPY ({sql}) TO {} (FORMAT parquet)",
+                quote_sql(&tmp.display().to_string())
+            );
+            blocking(database, s3, move |c| {
+                let result = (|| {
+                    let mut stmt = c.prepare(&copy).map_err(|e| db_error(&db, e))?;
+                    check_params(stmt.parameter_count(), values.len())?;
+                    let n = stmt
+                        .execute(params_from_iter(values))
+                        .map_err(|e| db_error(&db, e))?;
+                    std::fs::rename(&tmp, &target).map_err(|e| {
+                        ConstructorError::msg(format!("write {}: {e}", target.display()))
+                    })?;
+                    Ok(n as u64)
+                })();
+                if result.is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+                result
+            })
+            .await?
+        }
+    };
     Ok(Written {
         path: path.to_path_buf(),
         rows,
     })
 }
+
+/// A SQL string literal.
+fn quote_sql(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// Numbers the local temporary files of S3 CSV writes.
+static TMP_N: AtomicU64 = AtomicU64::new(0);
 
 /// The SQL parameters at `key` of the task context: a JSON array, or nothing
 /// (no parameters). CLOACINA-T-1356.
@@ -511,12 +599,28 @@ pub struct Query {
     /// `sql_params`.
     #[config(default = "sql_params")]
     params_key: String,
+    /// The AWS region for `s3://` objects. Default: the region of the AWS SDK
+    /// chain (`AWS_REGION`, the profile).
+    #[config(default = "")]
+    s3_region: String,
+    /// The endpoint of an S3-compatible store, for example
+    /// `https://minio.example.internal:9000`. Default: AWS, or
+    /// `AWS_ENDPOINT_URL`.
+    #[config(default = "")]
+    s3_endpoint: String,
 }
 
 impl Query {
     async fn execute(&self) -> Result<(), ConstructorError> {
         let params = params_at(&self.params_key, self.input(&self.params_key))?;
-        let rows = run_query(&self.database, &self.sql, &params, self.max_rows).await?;
+        let rows = run_query(
+            &self.database,
+            &self.s3_place(),
+            &self.sql,
+            &params,
+            self.max_rows,
+        )
+        .await?;
         self.set("row_count", rows.len() as u64);
         self.set(
             "rows",
@@ -548,12 +652,21 @@ pub struct Execute {
     /// `sql_params`.
     #[config(default = "sql_params")]
     params_key: String,
+    /// The AWS region for `s3://` objects. Default: the region of the AWS SDK
+    /// chain (`AWS_REGION`, the profile).
+    #[config(default = "")]
+    s3_region: String,
+    /// The endpoint of an S3-compatible store, for example
+    /// `https://minio.example.internal:9000`. Default: AWS, or
+    /// `AWS_ENDPOINT_URL`.
+    #[config(default = "")]
+    s3_endpoint: String,
 }
 
 impl Execute {
     async fn execute(&self) -> Result<(), ConstructorError> {
         let params = params_at(&self.params_key, self.input(&self.params_key))?;
-        let n = run_execute(&self.database, &self.sql, &params).await?;
+        let n = run_execute(&self.database, &self.s3_place(), &self.sql, &params).await?;
         self.set("rows_affected", n);
         Ok(())
     }
@@ -589,6 +702,15 @@ pub struct QueryToFile {
     /// A path for this run, in place of `path`.
     #[param(optional)]
     output_path: Option<String>,
+    /// The AWS region for `s3://` objects. Default: the region of the AWS SDK
+    /// chain (`AWS_REGION`, the profile).
+    #[config(default = "")]
+    s3_region: String,
+    /// The endpoint of an S3-compatible store, for example
+    /// `https://minio.example.internal:9000`. Default: AWS, or
+    /// `AWS_ENDPOINT_URL`.
+    #[config(default = "")]
+    s3_endpoint: String,
 }
 
 impl QueryToFile {
@@ -600,6 +722,7 @@ impl QueryToFile {
             .unwrap_or_else(|| self.path.clone());
         let written = run_query_to_file(
             &self.database,
+            &self.s3_place(),
             &self.sql,
             &params,
             &self.format,
@@ -632,11 +755,27 @@ pub struct RowsPresent {
     /// The most rows one poll takes; one more fails the poll. Default 1000.
     #[config(default = 1000)]
     max_rows: u64,
+    /// The AWS region for `s3://` objects. Default: the region of the AWS SDK
+    /// chain (`AWS_REGION`, the profile).
+    #[config(default = "")]
+    s3_region: String,
+    /// The endpoint of an S3-compatible store, for example
+    /// `https://minio.example.internal:9000`. Default: AWS, or
+    /// `AWS_ENDPOINT_URL`.
+    #[config(default = "")]
+    s3_endpoint: String,
 }
 
 impl RowsPresent {
     async fn poll(&self) -> Result<bool, ConstructorError> {
-        let rows = run_query(&self.database, &self.sql, &[], self.max_rows).await?;
+        let rows = run_query(
+            &self.database,
+            &self.s3_place(),
+            &self.sql,
+            &[],
+            self.max_rows,
+        )
+        .await?;
         if rows.is_empty() {
             return Ok(false);
         }
@@ -686,6 +825,15 @@ pub struct NewRows {
     /// primary key. Default: none, the cursor compares `column` only.
     #[config(default = "")]
     key: String,
+    /// The AWS region for `s3://` objects. Default: the region of the AWS SDK
+    /// chain (`AWS_REGION`, the profile).
+    #[config(default = "")]
+    s3_region: String,
+    /// The endpoint of an S3-compatible store, for example
+    /// `https://minio.example.internal:9000`. Default: AWS, or
+    /// `AWS_ENDPOINT_URL`.
+    #[config(default = "")]
+    s3_endpoint: String,
 }
 
 /// The column alias that carries the cursor value of each row.
@@ -730,7 +878,7 @@ impl NewRows {
                         table = self.table,
                     )
                 };
-                let row = run_query(&self.database, &sql, &[], 1)
+                let row = run_query(&self.database, &self.s3_place(), &sql, &[], 1)
                     .await?
                     .into_iter()
                     .next();
@@ -795,7 +943,14 @@ impl NewRows {
             table = self.table,
             limit = self.max_rows,
         );
-        let mut rows = run_query(&self.database, &sql, &params, self.max_rows).await?;
+        let mut rows = run_query(
+            &self.database,
+            &self.s3_place(),
+            &sql,
+            &params,
+            self.max_rows,
+        )
+        .await?;
         let Some(newest) = rows.last().cloned() else {
             return Ok(false);
         };
@@ -818,6 +973,51 @@ impl NewRows {
             Value::Array(rows.into_iter().map(Value::Object).collect()),
         );
         Ok(true)
+    }
+}
+
+impl Query {
+    fn s3_place(&self) -> s3::S3Place {
+        s3::S3Place {
+            region: self.s3_region.clone(),
+            endpoint: self.s3_endpoint.clone(),
+        }
+    }
+}
+
+impl Execute {
+    fn s3_place(&self) -> s3::S3Place {
+        s3::S3Place {
+            region: self.s3_region.clone(),
+            endpoint: self.s3_endpoint.clone(),
+        }
+    }
+}
+
+impl QueryToFile {
+    fn s3_place(&self) -> s3::S3Place {
+        s3::S3Place {
+            region: self.s3_region.clone(),
+            endpoint: self.s3_endpoint.clone(),
+        }
+    }
+}
+
+impl RowsPresent {
+    fn s3_place(&self) -> s3::S3Place {
+        s3::S3Place {
+            region: self.s3_region.clone(),
+            endpoint: self.s3_endpoint.clone(),
+        }
+    }
+}
+
+impl NewRows {
+    fn s3_place(&self) -> s3::S3Place {
+        s3::S3Place {
+            region: self.s3_region.clone(),
+            endpoint: self.s3_endpoint.clone(),
+        }
     }
 }
 
