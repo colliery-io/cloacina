@@ -27,7 +27,7 @@ class NeedsNewBuild:
             current (int): The plugin interface version this release loads.
             reason (str): The reason and the step to take.
             built_for (int | None | Unset): The plugin interface version the package was built for. Absent when
-                it is not known: a library of another fidius ABI does not open.
+                it cannot be read from the library; `reason` then says so.
     """
 
     current: int

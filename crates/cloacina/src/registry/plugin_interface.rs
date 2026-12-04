@@ -58,10 +58,11 @@ pub fn check_plugin_interface_against(library_interface: u32, loads: u32) -> Res
     }
 }
 
-/// The interface version a load error says the library was built for, when
-/// it is the error of [`check_plugin_interface`]. `None` for any other
-/// error: a library of another fidius ABI does not open, and its number is
-/// not known.
+/// The interface version a load error says the library was built for: the
+/// error of [`check_plugin_interface`], or the error of a workflow library
+/// of an older fidius whose descriptor names it
+/// ([`crate::registry::loader::NativeLoadError`]). `None` for any other
+/// error.
 pub fn built_for_of_error(message: &str) -> Option<u32> {
     let rest = message.split("built for plugin interface ").nth(1)?;
     let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -93,7 +94,9 @@ pub fn release_minor() -> String {
 pub fn needs_new_build_reason(built_for: Option<u32>, why: &str) -> String {
     let built = match built_for {
         Some(v) => format!("built for plugin interface {v}"),
-        None => "built for another plugin interface or fidius ABI".to_string(),
+        None => "built for another plugin interface or fidius version; the plugin interface \
+                 it was built for cannot be read from its library"
+            .to_string(),
     };
     format!(
         "{built}; this release loads plugin interface {PLUGIN_INTERFACE_VERSION}. The rebuild \
@@ -148,5 +151,12 @@ mod tests {
         );
         assert!(reason.contains(&release_minor()), "{reason}");
         assert!(reason.contains("publish the package again"), "{reason}");
+    }
+
+    #[test]
+    fn a_reason_with_no_known_interface_says_it_cannot_be_read() {
+        let reason = needs_new_build_reason(None, "it resolved the old crates");
+        assert!(reason.contains("cannot be read"), "{reason}");
+        assert_eq!(built_for_of_error(&reason), None);
     }
 }
