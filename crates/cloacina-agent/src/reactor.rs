@@ -821,11 +821,13 @@ pub(crate) fn deliver_event(
 /// reactor's start.
 const EARLY_EVENT_WAIT: Duration = Duration::from_secs(30);
 
-/// The events that came before the start of their reactor, by tenant and
-/// reactor name: the push and the control line of each, in their order.
-fn early_events() -> MutexGuard<'static, HashMap<(String, String), Vec<(i64, String)>>> {
-    type Early = Mutex<HashMap<(String, String), Vec<(i64, String)>>>;
-    static EARLY: OnceLock<Early> = OnceLock::new();
+/// By tenant and reactor name: the push and the control line of each event,
+/// in their order.
+type EarlyEvents = HashMap<(String, String), Vec<(i64, String)>>;
+
+/// The events that came before the start of their reactor.
+fn early_events() -> MutexGuard<'static, EarlyEvents> {
+    static EARLY: OnceLock<Mutex<EarlyEvents>> = OnceLock::new();
     EARLY
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
@@ -854,10 +856,10 @@ pub(crate) fn deliver_command(
 /// `mark`.
 fn tell_stored(tenant: Option<&str>, reactor: &str, mark: u64) {
     let key = (tenant.unwrap_or_default().to_string(), reactor.to_string());
-    if let Ok(line) = serde_json::to_string(&ReactorControl::Stored { mark }) {
-        if let Some(runner) = runners().get(&key) {
-            let _ = runner.control.send(line);
-        }
+    if let Ok(line) = serde_json::to_string(&ReactorControl::Stored { mark })
+        && let Some(runner) = runners().get(&key)
+    {
+        let _ = runner.control.send(line);
     }
 }
 

@@ -3566,20 +3566,19 @@ pub(crate) mod tests {
         );
         task.packet.context = serde_json::json!({ "input": VALUE });
         task.output_end = Some(format!("end-line-{VALUE}"));
-        for input in [WorkerInput::Task(task)] {
-            let warm = input.warm_up().expect("a load-only job");
-            // No capture of its output: it has no attempt (CLOACINA-T-1091).
-            assert_eq!(warm.output_end(), None);
-            let line = serde_json::to_string(&warm).unwrap();
-            assert!(!line.contains(VALUE), "{line}");
-            assert!(!line.contains("task-w-task") && !line.contains("dispatch-w-task"));
-            assert!(line.contains("\"warm_up\":true"), "{line}");
-            assert_eq!(
-                warm.warm_key(Some(1)),
-                input.warm_key(Some(1)),
-                "the same key"
-            );
-        }
+        let input = WorkerInput::Task(task);
+        let warm = input.warm_up().expect("a load-only job");
+        // No capture of its output: it has no attempt (CLOACINA-T-1091).
+        assert_eq!(warm.output_end(), None);
+        let line = serde_json::to_string(&warm).unwrap();
+        assert!(!line.contains(VALUE), "{line}");
+        assert!(!line.contains("task-w-task") && !line.contains("dispatch-w-task"));
+        assert!(line.contains("\"warm_up\":true"), "{line}");
+        assert_eq!(
+            warm.warm_key(Some(1)),
+            input.warm_key(Some(1)),
+            "the same key"
+        );
         // An ordinary job line does not name the field.
         let plain = serde_json::to_string(&WorkerInput::Task(job("w-plain", TestAction::Crash)));
         assert!(!plain.unwrap().contains("warm_up"));

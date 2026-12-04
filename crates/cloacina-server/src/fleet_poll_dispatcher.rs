@@ -156,8 +156,8 @@ fn no_agent_reason_for(target: &PollRequest, live: &[FleetAgent]) -> String {
             .to_string()
     };
     format!(
-        "poll of {} (package '{}') not run: {why}. {keeps}",
-        format!("trigger '{}'", target.trigger_name),
+        "poll of trigger '{}' (package '{}') not run: {why}. {keeps}",
+        target.trigger_name,
         target.package_name.as_str()
     )
 }

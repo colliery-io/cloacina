@@ -911,13 +911,15 @@ async fn an_injected_event_is_kept_until_a_stored_checkpoint_covers_it() {
 
 #[test]
 fn covered_events_are_those_their_accumulator_has_taken() {
-    let mut handed = Handed::default();
-    handed.waiting = vec![
-        ("alpha".to_string(), 1, 11),
-        ("alpha".to_string(), 2, 12),
-        ("beta".to_string(), 1, 21),
-    ];
-    handed.undeliverable = vec![99];
+    let mut handed = Handed {
+        waiting: vec![
+            ("alpha".to_string(), 1, 11),
+            ("alpha".to_string(), 2, 12),
+            ("beta".to_string(), 1, 21),
+        ],
+        undeliverable: vec![99],
+        ..Default::default()
+    };
     assert!(handed.has_waiting());
     let consumed: HashMap<String, u64> = [("alpha".to_string(), 1)].into();
     assert_eq!(handed.take_covered(&consumed), vec![99, 11]);
