@@ -74,6 +74,8 @@ A release needs the job `rolling-upgrade` of `.github/workflows/nightly.yml` to 
 
 The job installs the last release before the tag on k3s, with two server replicas and two teams that run executions. Then it upgrades the deployment to the tag in the [upgrade order](../../reference/compatibility-promise/#upgrade-order). It reports each check by name (`angreal test bdd upgrade`, `features/upgrade/`). While the last release is before 0.13.0, the job only writes a notice: the upgrade to 0.13.0 is a full stop.
 
+With `upgrade_mode=full-stop`, a manual run of the nightly workflow does the full-stop steps (`angreal test bdd upgrade --mode full-stop`). These are the steps of the upgrade from 0.12 to 0.13.0 in [Deploying to Kubernetes](../../how-to/service/deploying-to-kubernetes/#upgrades). With `upgrade_previous_ref=vX.Y.Z`, the job upgrades from that release. It takes the server image, the chart and `cloacinactl` of the release. It builds the agent and compiler images from the tag when the release has none.
+
 ## A release bump
 
 `angreal release bump X.Y.Z` changes `## [Unreleased]` to `## [X.Y.Z] - <date>`, and adds a new empty `## [Unreleased]` above it. Until the tag, the gate reads `## [X.Y.Z]` in place of `## [Unreleased]`. It also fails when:
