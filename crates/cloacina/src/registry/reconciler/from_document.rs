@@ -394,14 +394,29 @@ impl RegistryReconciler {
             }
         };
 
-        // The task list the API and the UI show. A Rust package's list was
-        // written with its build; a Python package's was written at its load
-        // before the document existed. Best effort, as there.
-        if document.language == "python" && !document.tasks.is_empty() {
+        // The task list the API and the UI show, and that a dispatch reads a
+        // task's dependencies from. A Rust package's list was written with
+        // its build, without its constructor nodes (CLOACINA-T-1371); a
+        // Python package's was written at its load before the document
+        // existed. So the list is written here for a Python package, and
+        // for a Rust package with a constructor node. Best effort, as there.
+        let nodes: Vec<(String, Vec<String>)> = document
+            .constructors
+            .iter()
+            .filter(|node| !document.tasks.iter().any(|t| t.id == node.id))
+            .map(|node| (node.id.clone(), node.dependencies.clone()))
+            .collect();
+        let written_here = if document.language == "python" {
+            !document.tasks.is_empty()
+        } else {
+            !nodes.is_empty()
+        };
+        if written_here {
             let graph: Vec<(String, Vec<String>)> = document
                 .tasks
                 .iter()
                 .map(|t| (t.id.clone(), t.dependencies.clone()))
+                .chain(nodes)
                 .collect();
             if let Err(e) = self.registry.persist_task_graph(metadata.id, graph).await {
                 warn!(
@@ -1560,6 +1575,22 @@ mod tests {
                 .is_some()
         );
         assert!(registry.refused.lock().unwrap().is_empty());
+        // CLOACINA-T-1371: the stored task list has the node, so a dispatch
+        // finds its dependencies.
+        let graphs = registry.task_graphs.lock().unwrap();
+        assert_eq!(graphs.len(), 1);
+        assert!(
+            graphs[0].1.contains(&("reader".to_string(), vec![])),
+            "{:?}",
+            graphs[0].1
+        );
+        assert!(
+            graphs[0]
+                .1
+                .contains(&("after".to_string(), vec!["reader".to_string()])),
+            "{:?}",
+            graphs[0].1
+        );
     }
 
     /// A Python constructor node is a task of the document and a

@@ -1215,6 +1215,7 @@ pub(crate) async fn run_reactor(
     mut control: mpsc::UnboundedReceiver<String>,
     mut cancel: tokio::sync::oneshot::Receiver<()>,
 ) {
+    let linked = link.is_some();
     // The first worker starts from what the server had stored when it sent
     // the start, from this owner or the one before. A later worker starts
     // from the last checkpoint this agent holds, which is that or newer.
@@ -1274,7 +1275,15 @@ pub(crate) async fn run_reactor(
                         *state.status.lock().expect("status lock") = Some(report);
                     }
                     RunnerEvent::Metrics(delta) => {
-                        send_metrics(packet, state, delta, socket().as_ref())
+                        // A runner with no link to the server keeps what
+                        // its worker recorded.
+                        let socket = linked.then(socket);
+                        send_metrics(
+                            packet,
+                            state,
+                            delta,
+                            socket.as_ref().and_then(|out| out.as_ref()),
+                        )
                     }
                     RunnerEvent::Checkpoint {
                         state: text,
