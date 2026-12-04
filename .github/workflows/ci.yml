@@ -602,7 +602,9 @@ jobs:
       matrix:
         provider: [cloacina-provider-postgres, cloacina-provider-mysql, cloacina-provider-duckdb]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # The duckdb leg builds DuckDB from source three times (tests, certify
+    # harness, its packaging) and ran past 60 minutes (CLOACINA-T-1361).
+    timeout-minutes: 120
     services:
       postgres:
         image: ${{ matrix.provider == 'cloacina-provider-postgres' && 'postgres:16' || '' }}
