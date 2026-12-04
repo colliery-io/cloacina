@@ -41,7 +41,8 @@ these rows of the tenant:
 - its agent limit, desired count, pools and agent rows;
 - its delivery outbox and reactor rows;
 - its trusted keys, signing keys, package signatures, trust grants and
-  secrets.
+  secrets;
+- its settings.
 
 It drops the schema, the tenant user, the build role
 (`"<tenant>$build"`) and the server role (`"<tenant>$server"`). A tenant

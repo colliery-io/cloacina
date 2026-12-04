@@ -690,6 +690,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A package records its source** (CLOACINA-T-1372): `[metadata] source =
+  { repository, commit, path, dirty }` in `package.toml`, each field optional.
+  `cloacinactl package pack` and `package publish` fill it for Rust and Python
+  packages packed in a git checkout: the remote URL with no credentials,
+  `HEAD`, the package folder from the repository root, and `dirty` when the
+  working tree has changes that are not committed. The content hash and the
+  signature cover it. `--no-source` turns it off. The versions list
+  (`cloacinactl package versions`, `SOURCE` column), the package detail and
+  each execution (`packages` of `GET /v1/tenants/{tenant}/executions/{id}`)
+  show it. The tenant setting `refuse_dirty_packages` refuses a dirty package
+  at upload with `400 dirty_package`; it is off by default. A tenant admin or
+  a platform admin reads and sets it with `GET` and `PATCH
+  /v1/tenants/{tenant_id}/settings` (permission `settings.manage`, audit
+  action `settings.set`) or `cloacinactl tenant settings get|set`; the Rust,
+  TypeScript and Python clients have `get_tenant_settings` and
+  `update_tenant_settings`. Migration 110 adds the table `tenant_settings`.
+  `[metadata]` is closed: a 0.12 server refuses a package with `source`; pack
+  with `--no-source` for one.
+
 - **The DuckDB provider reads and writes objects in S3** (CLOACINA-T-1362):
   `s3://` paths in the SQL and in the `path` of `query_to_file`. DuckDB's
   `httpfs` extension loads at run time, from DuckDB's extension site, a
@@ -1420,6 +1439,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Database migration `109`** (CLOACINA-T-1307, Postgres and SQLite): the
   nullable column `trigger_cursor` on `schedules`. Each row that exists gets
   no cursor.
+- **Database migration `110`** (CLOACINA-T-1372, Postgres): the table
+  `tenant_settings` in `cloacina_global`, one row per tenant. A tenant with no
+  row takes the defaults: dirty packages are accepted.
 - **The tasks of one Rust package run at the same time** (CLOACINA-T-1310).
   Before the upgrade, check each package whose tasks share state in the
   process (a static, a file, a connection). Such a task can now run beside

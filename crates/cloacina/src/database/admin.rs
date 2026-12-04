@@ -918,6 +918,8 @@ mod postgres_impl {
         "oidc_sessions",
         "reactor_owner_addresses",
         "signing_keys",
+        // CLOACINA-T-1372: the settings of each tenant.
+        "tenant_settings",
         "trusted_keys",
         "ws_tickets",
     ];
@@ -1517,6 +1519,8 @@ mod postgres_impl {
         ),
         ("secrets", "org_id = $2::uuid"),
         ("tenant_data_keys", "org_id = $2::uuid"),
+        // CLOACINA-T-1372.
+        ("tenant_settings", "tenant_id = $1"),
     ];
 
     #[derive(diesel::QueryableByName)]

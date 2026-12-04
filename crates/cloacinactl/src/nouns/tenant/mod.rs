@@ -54,6 +54,42 @@ enum TenantVerb {
         #[command(subcommand)]
         verb: PoolVerb,
     },
+    /// The settings of a tenant. A tenant admin of the tenant, or a platform
+    /// admin, reads and sets them.
+    Settings {
+        #[command(subcommand)]
+        verb: SettingsVerb,
+    },
+}
+
+#[derive(Subcommand)]
+enum SettingsVerb {
+    /// Show the settings of a tenant.
+    Get { tenant: String },
+    /// Set the settings that are given; the others keep their value.
+    Set {
+        tenant: String,
+        /// Refuse an upload of a package packed from a working tree with
+        /// changes that were not committed (`[metadata] source` with
+        /// `dirty = true`): `400 dirty_package`. Default false.
+        #[arg(long, value_name = "BOOL")]
+        refuse_dirty_packages: Option<bool>,
+    },
+}
+
+/// The path of the settings of `tenant`.
+fn settings_path(tenant: &str) -> String {
+    format!("/v1/tenants/{tenant}/settings")
+}
+
+/// The body of `PATCH .../settings` for the flags of `tenant settings set`.
+/// A flag that is not given is not in the body.
+fn settings_body(refuse_dirty_packages: Option<bool>) -> serde_json::Value {
+    let mut body = serde_json::Map::new();
+    if let Some(refuse) = refuse_dirty_packages {
+        body.insert("refuse_dirty_packages".to_string(), refuse.into());
+    }
+    body.into()
 }
 
 // Parsed once per run; the size of the largest variant does not matter.
@@ -329,6 +365,29 @@ impl TenantCmd {
                     Ok(())
                 }
             },
+            TenantVerb::Settings { verb } => match verb {
+                SettingsVerb::Get { tenant } => {
+                    let body: serde_json::Value = client.get(&settings_path(&tenant)).await?;
+                    render::object(&body, output)
+                }
+                SettingsVerb::Set {
+                    tenant,
+                    refuse_dirty_packages,
+                } => {
+                    if refuse_dirty_packages.is_none() {
+                        return Err(CliError::UserError(
+                            "give a setting to set: --refuse-dirty-packages true|false".to_string(),
+                        ));
+                    }
+                    let resp: serde_json::Value = client
+                        .patch(
+                            &settings_path(&tenant),
+                            &settings_body(refuse_dirty_packages),
+                        )
+                        .await?;
+                    render::object(&resp, output)
+                }
+            },
         }
     }
 }
@@ -336,6 +395,63 @@ impl TenantCmd {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(clap::Parser)]
+    struct TestCli {
+        #[command(flatten)]
+        tenant: TenantCmd,
+    }
+
+    fn settings_verb(args: &[&str]) -> SettingsVerb {
+        use clap::Parser;
+        let cli = TestCli::try_parse_from(std::iter::once("tenant").chain(args.iter().copied()))
+            .expect("parse");
+        match cli.tenant.verb {
+            TenantVerb::Settings { verb } => verb,
+            _ => panic!("not a settings verb"),
+        }
+    }
+
+    /// CLOACINA-T-1372: `tenant settings get` reads and `tenant settings set`
+    /// patches the settings route; the body holds the flags given.
+    #[test]
+    fn settings_verbs_read_and_set_the_settings_route() {
+        match settings_verb(&["settings", "get", "acme"]) {
+            SettingsVerb::Get { tenant } => {
+                assert_eq!(settings_path(&tenant), "/v1/tenants/acme/settings")
+            }
+            _ => panic!("not get"),
+        }
+        for (value, want) in [("true", true), ("false", false)] {
+            match settings_verb(&["settings", "set", "acme", "--refuse-dirty-packages", value]) {
+                SettingsVerb::Set {
+                    tenant,
+                    refuse_dirty_packages,
+                } => {
+                    assert_eq!(tenant, "acme");
+                    assert_eq!(refuse_dirty_packages, Some(want));
+                    assert_eq!(
+                        settings_body(refuse_dirty_packages),
+                        serde_json::json!({ "refuse_dirty_packages": want })
+                    );
+                }
+                _ => panic!("not set"),
+            }
+        }
+        assert_eq!(settings_body(None), serde_json::json!({}));
+        use clap::Parser;
+        assert!(
+            TestCli::try_parse_from([
+                "tenant",
+                "settings",
+                "set",
+                "acme",
+                "--refuse-dirty-packages",
+                "maybe",
+            ])
+            .is_err()
+        );
+    }
 
     #[test]
     fn pool_flags_build_the_request_body() {

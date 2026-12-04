@@ -1121,6 +1121,38 @@ export class CloacinaClient {
     );
   }
 
+  // ---- tenant settings ----
+
+  /**
+   * The settings of the tenant. Needs the tenant's admin key or a platform
+   * admin key.
+   */
+  async getTenantSettings(
+    tenant?: string,
+  ): Promise<schemas["TenantSettingsInfo"]> {
+    return unwrap(
+      await this.api.GET("/v1/tenants/{tenant_id}/settings", {
+        params: { path: { tenant_id: this.#tenant(tenant) } },
+      }),
+    );
+  }
+
+  /**
+   * Set the settings that `update` gives; the others keep their value.
+   * Needs the tenant's admin key or a platform admin key.
+   */
+  async updateTenantSettings(
+    update: schemas["UpdateTenantSettingsRequest"],
+    tenant?: string,
+  ): Promise<schemas["TenantSettingsInfo"]> {
+    return unwrap(
+      await this.api.PATCH("/v1/tenants/{tenant_id}/settings", {
+        params: { path: { tenant_id: this.#tenant(tenant) } },
+        body: update,
+      }),
+    );
+  }
+
   // ---- computation-graph health ----
 
   async listAccumulators(): Promise<schemas["ListResponse_AccumulatorStatus"]> {

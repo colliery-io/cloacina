@@ -80,6 +80,7 @@ pub enum Permission {
     AccountsManage,
     SecretsManage,
     TrustedKeysManage,
+    SettingsManage,
     AuditRead,
     AgentAct,
     TenantsManage,
@@ -90,7 +91,7 @@ pub enum Permission {
 
 impl Permission {
     /// Every permission, in the order of the docs table.
-    pub const ALL: [Permission; 28] = [
+    pub const ALL: [Permission; 29] = [
         Permission::SessionSelf,
         Permission::WsTicket,
         Permission::WorkflowsRead,
@@ -113,6 +114,7 @@ impl Permission {
         Permission::AccountsManage,
         Permission::SecretsManage,
         Permission::TrustedKeysManage,
+        Permission::SettingsManage,
         Permission::AuditRead,
         Permission::AgentAct,
         Permission::TenantsManage,
@@ -146,6 +148,7 @@ impl Permission {
             Permission::AccountsManage => "accounts.manage",
             Permission::SecretsManage => "secrets.manage",
             Permission::TrustedKeysManage => "trusted_keys.manage",
+            Permission::SettingsManage => "settings.manage",
             Permission::AuditRead => "audit.read",
             Permission::AgentAct => "agent.act",
             Permission::TenantsManage => "tenants.manage",
@@ -194,6 +197,7 @@ impl Permission {
             Permission::TrustedKeysManage => {
                 "Add, list and revoke the tenant's trusted package-signing keys"
             }
+            Permission::SettingsManage => "Read and set the tenant's settings",
             Permission::AuditRead => "Read the audit record",
             Permission::AgentAct => {
                 "Act as an agent: register, heartbeat, top up one-time keys, report a result, fetch packages; the `agent:<id>` stream"
@@ -268,6 +272,7 @@ const ADMIN: &[Permission] = &[
     Permission::AccountsManage,
     Permission::SecretsManage,
     Permission::TrustedKeysManage,
+    Permission::SettingsManage,
     Permission::AuditRead,
 ];
 
@@ -934,6 +939,18 @@ pub fn build_authz_table() -> AuthzTable {
         delete.clone(),
         "/v1/tenants/{tenant_id}/trusted-keys/{key_id}",
         Row::tenant(P::TrustedKeysManage).audit(a::TRUSTED_KEY_REVOKE, Some("key_id")),
+    );
+    // CLOACINA-T-1372: the settings of a tenant; the tenant admin sets them,
+    // and a platform admin for any tenant.
+    t.add(
+        get.clone(),
+        "/v1/tenants/{tenant_id}/settings",
+        Row::tenant(P::SettingsManage),
+    );
+    t.add(
+        Method::PATCH,
+        "/v1/tenants/{tenant_id}/settings",
+        Row::tenant(P::SettingsManage).audit(a::SETTINGS_SET, Some("tenant_id")),
     );
     t.add(
         post.clone(),
@@ -2308,8 +2325,8 @@ mod tests {
         // `GET /v1/packages/needs-new-build` of CLOACINA-T-1085;
         // `PATCH /v1/tenants/{tenant_id}/keys/{key_id}` of CLOACINA-T-1123;
         // the task output route of CLOACINA-T-1091; the run cancel of
-        // CLOACINA-T-1166.
-        assert_eq!(table.len(), 101);
+        // CLOACINA-T-1166; the two settings routes of CLOACINA-T-1372.
+        assert_eq!(table.len(), 103);
         for permission in Permission::ALL {
             let by_row = table
                 .rows()
@@ -2425,6 +2442,52 @@ mod tests {
         }
     }
 
+    /// CLOACINA-T-1372: the settings of a tenant are for its tenant admin and
+    /// a platform admin. No other role, and no other tenant, reads or sets
+    /// them.
+    #[test]
+    fn tenant_settings_are_for_the_tenant_admin_and_the_platform_admin() {
+        let p = Permission::SettingsManage;
+        assert_eq!(p.name(), "settings.manage");
+        assert!(Role::Admin.grants(p));
+        for role in [Role::Read, Role::Write, Role::Agent] {
+            assert!(!role.grants(p), "{} holds {}", role.as_str(), p.name());
+        }
+
+        let table = build_authz_table();
+        for (method, path, audit) in [
+            (Method::GET, "/v1/tenants/{tenant_id}/settings", None),
+            (
+                Method::PATCH,
+                "/v1/tenants/{tenant_id}/settings",
+                Some(actions::SETTINGS_SET),
+            ),
+        ] {
+            let row = table
+                .get(&method, path)
+                .unwrap_or_else(|| panic!("{method} {path} has no row"));
+            assert_eq!(row.scope, Scope::TenantPath, "{method} {path}");
+            assert_eq!(row.need, Need::Permission(p), "{method} {path}");
+            assert_eq!(row.credential, Credential::Bearer, "{method} {path}");
+            match (row.audit, audit) {
+                (Audit::Action { action, .. }, Some(want)) => assert_eq!(action, want),
+                (Audit::Read, None) => {}
+                (got, _) => panic!("{method} {path}: audit {got:?}"),
+            }
+        }
+
+        let scope = ResolvedScope::Tenant("acme".into());
+        let permit = |role: &str, tenant: Option<&str>, flag: bool| {
+            evaluate(&principal(role, tenant, flag), &scope, p).is_permit()
+        };
+        assert!(permit("admin", Some("acme"), false));
+        assert!(permit("admin", None, true));
+        assert!(!permit("admin", Some("other"), false));
+        for role in ["read", "write", "agent"] {
+            assert!(!permit(role, Some("acme"), false), "{role}");
+        }
+    }
+
     #[test]
     fn every_route_that_changes_state_names_its_audit_row() {
         let table = build_authz_table();
@@ -2445,8 +2508,8 @@ mod tests {
         // the accumulator connect, agent register, agent key top-up, the two
         // logins and logout; the add and the revoke of a trusted key
         // (CLOACINA-T-1061); the key update (CLOACINA-T-1123); the run cancel
-        // (CLOACINA-T-1166).
-        assert_eq!(audited, 44);
+        // (CLOACINA-T-1166); the settings of a tenant (CLOACINA-T-1372).
+        assert_eq!(audited, 45);
         unaudited.sort();
         assert_eq!(
             unaudited,

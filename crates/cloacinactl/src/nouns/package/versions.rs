@@ -120,24 +120,43 @@ fn state_of(item: &Value) -> &'static str {
     }
 }
 
+/// The source column (CLOACINA-T-1372): the first 12 characters of the
+/// commit, with `+dirty` when the tree had changes that were not committed;
+/// `-` when the version has no source.
+fn source_of(item: &Value) -> String {
+    let Some(source) = item.get("source").filter(|s| s.is_object()) else {
+        return "-".to_string();
+    };
+    let mut text: String = source
+        .get("commit")
+        .and_then(|c| c.as_str())
+        .map(|c| c.chars().take(12).collect())
+        .unwrap_or_else(|| "?".to_string());
+    if source.get("dirty").and_then(|d| d.as_bool()) == Some(true) {
+        text.push_str("+dirty");
+    }
+    text
+}
+
 fn table_lines(items: &[Value]) -> Vec<String> {
     if items.is_empty() {
         return vec!["No versions.".to_string()];
     }
     let mut lines = vec![format!(
-        "{:<12} {:<12} {:<11} {:<9} {:<26}",
-        "VERSION", "STATE", "BUILD", "ID", "UPLOADED"
+        "{:<12} {:<12} {:<11} {:<9} {:<26} {:<18}",
+        "VERSION", "STATE", "BUILD", "ID", "UPLOADED", "SOURCE"
     )];
     for item in items {
         let text = |k: &str| item.get(k).and_then(|v| v.as_str()).unwrap_or("?");
         let id: String = text("id").chars().take(8).collect();
         lines.push(format!(
-            "{:<12} {:<12} {:<11} {:<9} {:<26}",
+            "{:<12} {:<12} {:<11} {:<9} {:<26} {:<18}",
             text("version"),
             state_of(item),
             text("build_status"),
             id,
             text("created_at"),
+            source_of(item),
         ));
         // CLOACINA-T-1153: the reason of a failed build, or of a version the
         // server refused at load, under its row.
@@ -211,6 +230,38 @@ mod tests {
         assert!(lines[1].contains("2.0.0") && lines[1].contains("active"));
         assert!(lines[1].contains("0a1b2c3d") && !lines[1].contains("0a1b2c3d-"));
         assert!(lines[2].contains("1.0.0") && lines[2].contains("superseded"));
+    }
+
+    /// CLOACINA-T-1372: the source column shows the commit and the dirty
+    /// mark; `-` for a version with no source.
+    #[test]
+    fn the_source_column_shows_the_commit() {
+        let items = vec![
+            json!({
+                "id": "0a1b2c3d-0000-0000-0000-000000000000",
+                "version": "2.0.0", "active": true, "superseded": false,
+                "build_status": "success", "created_at": "2026-01-02T00:00:00+00:00",
+                "source": {"repository": "https://git.example.com/team/jobs.git",
+                           "commit": "0123456789abcdef0123", "path": "jobs", "dirty": true},
+            }),
+            json!({
+                "id": "9f8e7d6c-0000-0000-0000-000000000000",
+                "version": "1.0.0", "active": false, "superseded": true,
+                "build_status": "success", "created_at": "2026-01-01T00:00:00+00:00",
+                "source": {"commit": "fedcba9876543210", "dirty": false},
+            }),
+            json!({
+                "id": "11111111-0000-0000-0000-000000000000",
+                "version": "0.9.0", "active": false, "superseded": true,
+                "build_status": "success", "created_at": "2026-01-01T00:00:00+00:00",
+            }),
+        ];
+        let lines = table_lines(&items);
+        assert!(lines[0].contains("SOURCE"), "{lines:?}");
+        assert!(lines[1].contains("0123456789ab+dirty"), "{lines:?}");
+        assert!(!lines[1].contains("0123456789abc"), "{lines:?}");
+        assert!(lines[2].contains("fedcba987654") && !lines[2].contains("dirty"));
+        assert!(lines[3].trim_end().ends_with('-'), "{lines:?}");
     }
 
     /// CLOACINA-T-1153: a version refused at load shows its reason under

@@ -62,3 +62,26 @@ pub struct TenantRemovedResponse {
 pub struct TenantSummary {
     pub name: String,
 }
+
+/// The settings of a tenant: `GET` and `PATCH /tenants/{tenant_id}/settings`
+/// (CLOACINA-T-1372).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct TenantSettingsInfo {
+    pub tenant_id: String,
+    /// Refuse at upload a package whose `[metadata] source` has
+    /// `dirty = true` (`400 dirty_package`). Default false.
+    pub refuse_dirty_packages: bool,
+}
+
+/// Request body for `PATCH /tenants/{tenant_id}/settings`. A field that is
+/// not given keeps its value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct UpdateTenantSettingsRequest {
+    /// Refuse at upload a package whose `[metadata] source` has
+    /// `dirty = true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refuse_dirty_packages: Option<bool>,
+}

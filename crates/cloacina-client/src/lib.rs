@@ -70,11 +70,11 @@ use cloacina_api_types::{
     ListResponse, ReactorFire, ReactorFireTimeseries, ReactorStatus, RetryBackfillRequest,
     RotateSecretRequest, SecretDeletedResponse, SecretMetadataResponse, SetAgentLimitRequest,
     TaskOutputResponse, TenantAgentLimitInfo, TenantCreatedResponse, TenantListResponse,
-    TenantRemovedResponse, TenantSummary, TriggerDetailResponse, TriggerPauseResponse,
-    TriggerScheduleSummary, TrustedKeyRevokedResponse, TrustedKeySummary, WorkflowDeletedResponse,
-    WorkflowDetail, WorkflowInstanceSummary, WorkflowPauseResponse, WorkflowSourceResponse,
-    WorkflowSummary, WorkflowUploadedResponse, WorkflowVersionActivatedResponse,
-    WorkflowVersionSummary, WsTicketResponse,
+    TenantRemovedResponse, TenantSettingsInfo, TenantSummary, TriggerDetailResponse,
+    TriggerPauseResponse, TriggerScheduleSummary, TrustedKeyRevokedResponse, TrustedKeySummary,
+    UpdateTenantSettingsRequest, WorkflowDeletedResponse, WorkflowDetail, WorkflowInstanceSummary,
+    WorkflowPauseResponse, WorkflowSourceResponse, WorkflowSummary, WorkflowUploadedResponse,
+    WorkflowVersionActivatedResponse, WorkflowVersionSummary, WsTicketResponse,
 };
 
 /// The release rules between a server and its clients (CLOACINA-T-1086).
@@ -1519,6 +1519,30 @@ impl Client {
             .map(|r| self.observe(r))
             .map_err(ClientError::from_reqwest)?;
         Self::parse(response).await
+    }
+
+    // ---- tenant settings (CLOACINA-T-1372) ----
+
+    /// The settings of the tenant. Needs the tenant's admin key or a
+    /// platform admin key.
+    pub async fn get_tenant_settings(
+        &self,
+        tenant: Option<&str>,
+    ) -> Result<TenantSettingsInfo, ClientError> {
+        let t = self.tenant_of(tenant);
+        self.get_json(&format!("/v1/tenants/{t}/settings")).await
+    }
+
+    /// Set the settings that `update` gives; the others keep their value.
+    /// Needs the tenant's admin key or a platform admin key.
+    pub async fn update_tenant_settings(
+        &self,
+        update: &UpdateTenantSettingsRequest,
+        tenant: Option<&str>,
+    ) -> Result<TenantSettingsInfo, ClientError> {
+        let t = self.tenant_of(tenant);
+        self.patch_json(&format!("/v1/tenants/{t}/settings"), update)
+            .await
     }
 
     // ---- WebSocket (substrate delivery) ----

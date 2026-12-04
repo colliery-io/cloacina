@@ -161,6 +161,35 @@ pub struct PackageMetadata {
     /// `DispatchPackage::python_platforms`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub python_platforms: Option<Vec<String>>,
+    /// CLOACINA-T-1372: where the package came from, `[metadata] source` of
+    /// its manifest at upload. The build keeps it: the merge of a build
+    /// replaces only the fields the code gives. `None`: the manifest has no
+    /// source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<cloacina_api_types::PackageSource>,
+}
+
+/// The `[metadata] source` of a manifest as the API type (CLOACINA-T-1372).
+pub fn api_source(
+    source: &cloacina_workflow_plugin::PackageSource,
+) -> cloacina_api_types::PackageSource {
+    cloacina_api_types::PackageSource {
+        repository: source.repository.clone(),
+        commit: source.commit.clone(),
+        path: source.path.clone(),
+        dirty: source.dirty,
+    }
+}
+
+/// The source in a row's `metadata` JSON. `None` when the JSON has none or
+/// cannot be read.
+pub fn source_of_metadata_json(json: &str) -> Option<cloacina_api_types::PackageSource> {
+    #[derive(Deserialize)]
+    struct SourceOnly {
+        #[serde(default)]
+        source: Option<cloacina_api_types::PackageSource>,
+    }
+    serde_json::from_str::<SourceOnly>(json).ok()?.source
 }
 
 /// Individual task metadata.
@@ -604,6 +633,7 @@ impl PackageLoader {
             // Docs come from the compiler parse at build success (T-0754).
             task_docs: Default::default(),
             python_platforms: None,
+            source: None,
         })
     }
 

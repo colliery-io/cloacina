@@ -9,6 +9,7 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
+    from ..models.execution_package import ExecutionPackage
     from ..models.priority_grant import PriorityGrant
 
 
@@ -23,12 +24,16 @@ class ExecutionDetail:
         execution_id (str):
         status (str):
         tenant_id (str):
+        packages (list[ExecutionPackage] | Unset): The package versions the execution runs on, with the source of each
+            (CLOACINA-T-1372). Empty for an execution that is not of a package,
+            or from before version pins.
         priority (None | PriorityGrant | Unset):
     """
 
     execution_id: str
     status: str
     tenant_id: str
+    packages: list[ExecutionPackage] | Unset = UNSET
     priority: None | PriorityGrant | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -40,6 +45,13 @@ class ExecutionDetail:
         status = self.status
 
         tenant_id = self.tenant_id
+
+        packages: list[dict[str, Any]] | Unset = UNSET
+        if not isinstance(self.packages, Unset):
+            packages = []
+            for packages_item_data in self.packages:
+                packages_item = packages_item_data.to_dict()
+                packages.append(packages_item)
 
         priority: dict[str, Any] | None | Unset
         if isinstance(self.priority, Unset):
@@ -58,6 +70,8 @@ class ExecutionDetail:
                 "tenant_id": tenant_id,
             }
         )
+        if packages is not UNSET:
+            field_dict["packages"] = packages
         if priority is not UNSET:
             field_dict["priority"] = priority
 
@@ -65,6 +79,7 @@ class ExecutionDetail:
 
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
+        from ..models.execution_package import ExecutionPackage
         from ..models.priority_grant import PriorityGrant
 
         d = dict(src_dict)
@@ -73,6 +88,15 @@ class ExecutionDetail:
         status = d.pop("status")
 
         tenant_id = d.pop("tenant_id")
+
+        _packages = d.pop("packages", UNSET)
+        packages: list[ExecutionPackage] | Unset = UNSET
+        if _packages is not UNSET:
+            packages = []
+            for packages_item_data in _packages:
+                packages_item = ExecutionPackage.from_dict(packages_item_data)
+
+                packages.append(packages_item)
 
         def _parse_priority(data: object) -> None | PriorityGrant | Unset:
             if data is None:
@@ -95,6 +119,7 @@ class ExecutionDetail:
             execution_id=execution_id,
             status=status,
             tenant_id=tenant_id,
+            packages=packages,
             priority=priority,
         )
 

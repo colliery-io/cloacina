@@ -50,6 +50,7 @@ from .execute_response import ExecuteResponse
 from .execution_detail import ExecutionDetail
 from .execution_event import ExecutionEvent
 from .execution_events_response import ExecutionEventsResponse
+from .execution_package import ExecutionPackage
 from .execution_summary import ExecutionSummary
 from .execution_tasks_response import ExecutionTasksResponse
 from .fire_mode import FireMode
@@ -117,6 +118,7 @@ from .needs_new_build import NeedsNewBuild
 from .oidc_membership import OidcMembership
 from .openapi_document_response_200 import OpenapiDocumentResponse200
 from .package_needing_new_build import PackageNeedingNewBuild
+from .package_source import PackageSource
 from .package_upload_form import PackageUploadForm
 from .priority_grant import PriorityGrant
 from .reactor_fire import ReactorFire
@@ -176,6 +178,7 @@ from .tenant_list_response_workflow_version_summary_items_item import (
     TenantListResponseWorkflowVersionSummaryItemsItem,
 )
 from .tenant_removed_response import TenantRemovedResponse
+from .tenant_settings_info import TenantSettingsInfo
 from .tenant_summary import TenantSummary
 from .trigger_detail_response import TriggerDetailResponse
 from .trigger_execution import TriggerExecution
@@ -185,6 +188,7 @@ from .trigger_schedule_summary import TriggerScheduleSummary
 from .trusted_key_revoked_response import TrustedKeyRevokedResponse
 from .trusted_key_summary import TrustedKeySummary
 from .update_key_request import UpdateKeyRequest
+from .update_tenant_settings_request import UpdateTenantSettingsRequest
 from .whoami_response import WhoamiResponse
 from .workflow_deleted_response import WorkflowDeletedResponse
 from .workflow_detail import WorkflowDetail
@@ -244,6 +248,7 @@ __all__ = (
     "ExecutionDetail",
     "ExecutionEvent",
     "ExecutionEventsResponse",
+    "ExecutionPackage",
     "ExecutionSummary",
     "ExecutionTasksResponse",
     "FireMode",
@@ -301,6 +306,7 @@ __all__ = (
     "OidcMembership",
     "OpenapiDocumentResponse200",
     "PackageNeedingNewBuild",
+    "PackageSource",
     "PackageUploadForm",
     "PriorityGrant",
     "ReactorFire",
@@ -342,6 +348,7 @@ __all__ = (
     "TenantListResponseWorkflowVersionSummary",
     "TenantListResponseWorkflowVersionSummaryItemsItem",
     "TenantRemovedResponse",
+    "TenantSettingsInfo",
     "TenantSummary",
     "TriggerDetailResponse",
     "TriggerExecution",
@@ -351,6 +358,7 @@ __all__ = (
     "TrustedKeyRevokedResponse",
     "TrustedKeySummary",
     "UpdateKeyRequest",
+    "UpdateTenantSettingsRequest",
     "WhoamiResponse",
     "WorkflowDeletedResponse",
     "WorkflowDetail",

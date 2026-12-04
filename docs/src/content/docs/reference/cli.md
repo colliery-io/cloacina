@@ -431,6 +431,21 @@ command reads the key on this machine and sends it nowhere. The command exits
 - The file has wider permissions.
 - The file is not such a key.
 
+When the package folder is in a git checkout, the command writes
+`[metadata] source` into the `package.toml` of the archive, for Rust and
+Python packages. The command runs `git` to get the fields:
+
+- `repository`: the URL of `origin`, else of the first remote. The command
+  removes a `user:password@` or `token@` part.
+- `commit`: `HEAD`.
+- `path`: the package folder from the repository root, `.` for the root.
+- `dirty`: `true` when `git status --porcelain` shows a change.
+
+The command does not change a `source` that `package.toml` already has.
+Outside a checkout, or with `--no-source`, the archive has no source. A
+server before 0.13 refuses a package with a source. See
+[`[metadata] source`](../package-manifest/#metadata-source).
+
 ### `package publish`
 
 Does `build`, then `pack`, then `upload`. It takes the flags of `package
@@ -443,6 +458,9 @@ signature with the upload. The key file is the same as for `package pack
 --sign`. The command checks it before the build starts. Without `--sign`,
 the upload has no signature, and a server that requires signatures refuses
 it with `403 signature_required`.
+
+The command records the source of the package as `package pack` does.
+`--no-source` turns it off.
 
 ### `package upload`
 
@@ -487,6 +505,10 @@ Sends a `.cloacina` archive as a multipart POST to
   of a failed build. Or it gives the reason that the server refused the
   version at load, for example a computation graph that does not load. A refused version has
   build status `failed` and stays out of service.
+- The `SOURCE` column of `package versions` shows the first 12 characters of
+  the commit of the version. `+dirty` follows when the working tree had
+  changes that are not in a commit. A version with no source shows `-`.
+  `-o json` gives the whole `source`.
 - `package activate` makes an earlier built version active, with no rebuild.
   Use it to go back after a bad release. Running executions stay on their
   version. Exit code 5 when the version does not exist or has no build.
@@ -577,6 +599,11 @@ role.
   JSON object in place of the flags.
 - The server refuses `tenant pool delete` while the pool has agents: run
   `set --agents 0` first, and wait. For `default`, it clears the settings.
+- `tenant settings get <tenant>` shows the
+  [settings of the tenant](../http-api/#tenant-settings).
+  `tenant settings set <tenant> --refuse-dirty-packages true|false` sets a
+  setting; a setting that you do not give keeps its value. A tenant admin of
+  the tenant, or a platform admin, reads and sets them.
 - `tenant delete` starts the teardown steps of the
   [tenant delete](../http-api/#delete-v1tenantsschema_name).
 - `pool delete` and `tenant delete` ask for a confirmation, unless you give

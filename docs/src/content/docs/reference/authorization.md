@@ -35,6 +35,7 @@ This page has two tables. The first table gives the permissions of each role. Th
 | `accounts.manage` | Create, list and disable local accounts; reset a password |  |  | yes |  | yes |
 | `secrets.manage` | Read secret metadata; create, rotate and delete secrets |  |  | yes |  | yes |
 | `trusted_keys.manage` | Add, list and revoke the tenant's trusted package-signing keys |  |  | yes |  | yes |
+| `settings.manage` | Read and set the tenant's settings |  |  | yes |  | yes |
 | `audit.read` | Read the audit record |  |  | yes |  | yes |
 | `agent.act` | Act as an agent: register, heartbeat, top up one-time keys, report a result, fetch packages; the `agent:<id>` stream |  |  |  | yes | no |
 | `tenants.manage` | Create, list and delete tenants |  |  |  |  | yes |
@@ -87,6 +88,8 @@ This page has two tables. The first table gives the permissions of each role. Th
 | POST | `/v1/tenants/{tenant_id}/trusted-keys` | tenant in the path | `trusted_keys.manage` | `trusted_key.add` |
 | GET | `/v1/tenants/{tenant_id}/trusted-keys` | tenant in the path | `trusted_keys.manage` | none (read) |
 | DELETE | `/v1/tenants/{tenant_id}/trusted-keys/{key_id}` | tenant in the path | `trusted_keys.manage` | `trusted_key.revoke` |
+| GET | `/v1/tenants/{tenant_id}/settings` | tenant in the path | `settings.manage` | none (read) |
+| PATCH | `/v1/tenants/{tenant_id}/settings` | tenant in the path | `settings.manage` | `settings.set` |
 | POST | `/v1/tenants/{tenant_id}/fleet/provision` | tenant in the path | `fleet.scale` | `fleet.provision` |
 | POST | `/v1/tenants/{tenant_id}/fleet/deprovision` | tenant in the path | `fleet.scale` | `fleet.deprovision` |
 | GET | `/v1/agents` | caller's key | `agents.read` | none (read) |

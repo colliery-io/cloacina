@@ -32,6 +32,7 @@ pub mod new;
 pub mod pack;
 pub mod publish;
 pub mod sign;
+pub mod source;
 pub mod upload;
 pub mod validate;
 pub mod vendor;
@@ -120,6 +121,13 @@ enum PackageVerb {
         /// machine.
         #[arg(long, value_name = "KEY_FILE")]
         sign: Option<PathBuf>,
+        /// Do not record the source of the package. By default, a package
+        /// packed in a git checkout gets `[metadata] source`: the remote
+        /// URL with no credentials, the commit, the package folder in the
+        /// repository, and whether the working tree has changes that are not
+        /// committed.
+        #[arg(long)]
+        no_source: bool,
         #[command(flatten)]
         unpack_limit: UnpackLimitArgs,
     },
@@ -134,6 +142,9 @@ enum PackageVerb {
         /// to the server.
         #[arg(long, value_name = "KEY_FILE")]
         sign: Option<PathBuf>,
+        /// Do not record the source of the package (see `package pack`).
+        #[arg(long)]
+        no_source: bool,
         #[command(flatten)]
         vendor: vendor::VendorArgs,
         #[command(flatten)]
@@ -212,20 +223,35 @@ impl PackageCmd {
                 dir,
                 out,
                 sign,
+                no_source,
                 unpack_limit,
             } => {
                 unpack_limit.apply()?;
-                pack::run(&dir, out.as_deref(), sign.as_deref())
+                pack::run(
+                    &dir,
+                    out.as_deref(),
+                    sign.as_deref(),
+                    record_source(no_source),
+                )
             }
             PackageVerb::Publish {
                 dir,
                 release,
                 sign,
+                no_source,
                 vendor,
                 unpack_limit,
             } => {
                 unpack_limit.apply()?;
-                publish::run(globals, &dir, release, sign.as_deref(), &vendor).await
+                publish::run(
+                    globals,
+                    &dir,
+                    release,
+                    sign.as_deref(),
+                    record_source(no_source),
+                    &vendor,
+                )
+                .await
             }
             PackageVerb::Upload { file, signature } => {
                 let signature = match signature {
@@ -258,10 +284,41 @@ impl PackageCmd {
     }
 }
 
+/// `--no-source` as the pack setting (CLOACINA-T-1372).
+fn record_source(no_source: bool) -> pack::RecordSource {
+    if no_source {
+        pack::RecordSource::Off
+    } else {
+        pack::RecordSource::FromGit
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use clap::Parser;
+
+    /// CLOACINA-T-1372: `--no-source` on `pack` and `publish`; off by
+    /// default.
+    #[test]
+    fn no_source_flag_is_read_by_pack_and_publish() {
+        for verb in ["pack", "publish"] {
+            for (args, want) in [
+                (vec!["t", verb, "pkg"], false),
+                (vec!["t", verb, "pkg", "--no-source"], true),
+            ] {
+                let cli = TestCli::try_parse_from(args).unwrap();
+                let got = match cli.package.verb {
+                    PackageVerb::Pack { no_source, .. }
+                    | PackageVerb::Publish { no_source, .. } => no_source,
+                    _ => panic!("not pack or publish"),
+                };
+                assert_eq!(got, want, "{verb}");
+            }
+        }
+        assert_eq!(record_source(true), pack::RecordSource::Off);
+        assert_eq!(record_source(false), pack::RecordSource::FromGit);
+    }
 
     #[derive(Parser)]
     struct TestCli {

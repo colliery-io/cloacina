@@ -441,6 +441,7 @@ mod declared_tests {
             declared_surfaces: vec![],
             task_docs: Default::default(),
             python_platforms: None,
+            source: None,
         };
         let id = dal
             .workflow_packages()
