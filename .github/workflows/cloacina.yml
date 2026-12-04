@@ -320,7 +320,7 @@ jobs:
             fi
             if [ -z "$EXE" ]; then
               echo "Could not resolve a python ELF; trying rust test binary"
-              EXE=$(find target/debug/deps -name 'integration-*' -type f -executable 2>/dev/null | head -1)
+              EXE=$(find target/debug -name 'integration-*' ! -name '*.*' -type f -executable 2>/dev/null | head -1)
             fi
             echo "=== Executable: ${EXE:-unknown} ==="
             [ -n "$EXE" ] || continue

@@ -109,9 +109,21 @@ jobs:
             "$@"
             echo "::endgroup::"
           }
+          # Linked programs of the workspace crates. cargo 1.100 puts them in
+          # target/debug/build/<package>/<hash>/out/; older cargo put them in
+          # target/debug/deps/. Build scripts stay: a removed build script
+          # runs again and makes its dependents build again.
           prune() {
             find target/debug -maxdepth 1 -type f -delete
-            find target/debug/deps -maxdepth 1 -type f ! -name '*.*' -delete
+            if [ -d target/debug/deps ]; then
+              find target/debug/deps -maxdepth 1 -type f ! -name '*.*' -delete
+            fi
+            if [ -d target/debug/build ]; then
+              find target/debug/build -mindepth 4 -maxdepth 4 -type f \
+                -path 'target/debug/build/cloacina*/*/out/*' \
+                ! -name '*.*' ! -name 'build_script*' ! -name 'build-script*' \
+                -perm -u+x -delete
+            fi
             df -h . | tail -1
           }
 
