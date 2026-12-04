@@ -42,6 +42,18 @@ concurrency:
 # is the one check that a ruleset requires.
 # See docs/src/content/docs/contributing/ci.md.
 
+# CLOACINA-T-1374: these three variables are part of the key of the build
+# cache (Swatinem/rust-cache hashes each variable whose name starts with
+# CARGO or RUST). Each workflow with a job on a shared key has the same
+# three: this one, build-caches.yml, cloacina.yml, examples-docs.yml,
+# fleet-e2e.yml, cli-e2e.yml, signing-e2e.yml and nightly.yml. Do not set a
+# CARGO_* or RUST* variable for a whole job that reads a shared key: set it
+# on the step that needs it.
+env:
+  CARGO_NET_RETRY: "10"
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  CARGO_HTTP_MULTIPLEXING: "false"
+
 jobs:
   # Detect what changed to conditionally run jobs
   changes:
@@ -73,6 +85,7 @@ jobs:
       signing_e2e: ${{ steps.plan.outputs.signing_e2e }}
       aws_emulator: ${{ steps.plan.outputs.aws_emulator }}
       images: ${{ steps.plan.outputs.images }}
+      build_caches: ${{ steps.plan.outputs.build_caches }}
       crates: ${{ steps.crates.outputs.crates }}
     steps:
       - uses: actions/checkout@v4
@@ -395,10 +408,13 @@ jobs:
       # toolchain, pruned of workspace artifacts on save. The raw
       # actions/cache it replaces hashed every Cargo.toml in the tree, so any
       # example manifest edit missed the exact key and clippy went cold.
+      # CLOACINA-T-1374: clippy output is not build output, so this job has
+      # its own key. A run on `main` saves it; other runs restore it.
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: "cloacina-quick-checks"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Credential-logging guard (OPS-03 / T-0443)
         run: python3 scripts/check_credential_logging.py
@@ -463,13 +479,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # CLOACINA-T-1374: the restored build cache is several GB on disk.
+      - uses: ./.github/actions/free-disk-space
+
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "cloacina-spec-check"
+          shared-key: "cloacina-workspace"
+          save-if: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -553,8 +573,11 @@ jobs:
           curl -fsSL "https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz" \
             | tar -xz -C /usr/local/bin trunk
 
-      - name: Cache UI build
-        uses: actions/cache@v4
+      # CLOACINA-T-1374: every run restores this cache; a run on `main`
+      # saves it.
+      - name: Restore the UI build cache
+        id: ui-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
@@ -567,6 +590,16 @@ jobs:
         run: |
           cargo check --target wasm32-unknown-unknown
           trunk build --release
+
+      - name: Save the UI build cache
+        if: github.ref == 'refs/heads/main' && steps.ui-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ui/target
+          key: ${{ steps.ui-cache.outputs.cache-primary-key }}
 
   # Rust + Python tests (Python is now native in cloacina core). Unit and
   # macro tests are the fast tier; the other lanes of cloacina.yml are heavy.
@@ -593,6 +626,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # CLOACINA-T-1374: the restored build cache is several GB on disk.
+      - uses: ./.github/actions/free-disk-space
+
       - name: Install PostgreSQL dev libraries
         uses: ./.github/actions/apt-install
         with:
@@ -610,7 +646,8 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "cloacina-compiler-tests"
+          shared-key: "cloacina-workspace"
+          save-if: false
 
       - name: cargo test -p cloacina-compiler
         run: cargo test -p cloacina-compiler --all-targets --features postgres,sqlite
@@ -671,7 +708,8 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "cloacina-crate-tests"
+          shared-key: "cloacina-workspace"
+          save-if: false
 
       - name: cargo test of each crate
         env:
@@ -769,13 +807,15 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
+      # CLOACINA-T-1374: the cache of the root workspace, for the loader
+      # test and the certify harness (they build cloacina in the root
+      # `target`). The provider's own target folder has no cache: no run on
+      # `main` saves one, and the three folders are 7 GB (DuckDB alone 4 GB).
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "cloacina-provider-tests-${{ matrix.provider }}"
-          workspaces: |
-            providers/${{ matrix.provider }} -> target
-            . -> target
+          shared-key: "cloacina-workspace"
+          save-if: false
 
       - name: fmt, clippy and tests of the provider
         working-directory: providers/${{ matrix.provider }}
@@ -831,15 +871,14 @@ jobs:
         with:
           targets: wasm32-wasip3
 
+      # CLOACINA-T-1374: the cache of the root workspace, for the loader
+      # tests and the certify harnesses. The providers' own target folders
+      # have no cache (see `provider-tests`).
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "cloacina-http-provider-tests"
-          workspaces: |
-            providers/cloacina-provider-http -> target
-            providers/cloacina-provider-slack -> target
-            providers/cloacina-provider-pagerduty -> target
-            . -> target
+          shared-key: "cloacina-workspace"
+          save-if: false
 
       - name: "cloacina-provider-http: fmt, clippy and tests"
         if: ${{ !cancelled() }}
@@ -1092,6 +1131,13 @@ jobs:
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v3
 
+      # CLOACINA-T-1374: the three image builds have no layer cache. Each
+      # Dockerfile copies the whole build context before its one
+      # `cargo build`, so the layer with the compile is reused only by a
+      # run with the same files, and a change to a chart is in the context.
+      # The `type=gha` cache that was here wrote 1 GB or more per image
+      # into the 10 GB of the Actions cache on each run, on a ref that no
+      # other run reads. See docs/src/content/docs/contributing/ci.md.
       - name: Build cloacina-server image
         uses: docker/build-push-action@v6
         with:
@@ -1099,8 +1145,6 @@ jobs:
           file: Dockerfile
           load: true
           tags: cloacina-server:e2e
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
 
       # The images the release publishes: the compiler with uv
       # (CLOACINA-T-1188), and the agent the actuator starts.
@@ -1111,8 +1155,6 @@ jobs:
           file: deploy/docker/compiler.Dockerfile
           load: true
           tags: cloacina-compiler:e2e
-          cache-from: type=gha,scope=helm-e2e-compiler
-          cache-to: type=gha,mode=max,ignore-error=true,scope=helm-e2e-compiler
 
       - name: Build cloacina-agent image
         uses: docker/build-push-action@v6
@@ -1121,8 +1163,6 @@ jobs:
           file: docker/Dockerfile.agent
           load: true
           tags: cloacina-agent:e2e
-          cache-from: type=gha,scope=helm-e2e-agent
-          cache-to: type=gha,mode=max,ignore-error=true,scope=helm-e2e-agent
 
       # cloacinactl packs the fixtures on the runner.
       - name: Install PostgreSQL dev libraries
@@ -1133,11 +1173,9 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: "helm-e2e-cloacinactl"
-
+      # CLOACINA-T-1374: no build cache. The three images and the kind
+      # cluster need the runner's disk, and the shared cache of the root
+      # workspace is several GB there.
       - name: Build cloacinactl and pack the fixtures
         run: |
           set -euo pipefail
@@ -1771,6 +1809,15 @@ jobs:
     with:
       publish: false
 
+  # CLOACINA-T-1374: the one job that saves the shared build caches. It
+  # runs on a push to `main`; build-caches.yml has the keys and the build
+  # commands. The nightly run calls the same workflow.
+  build-caches:
+    name: Build Caches
+    needs: changes
+    if: needs.changes.outputs.build_caches == 'true'
+    uses: ./.github/workflows/build-caches.yml
+
   # CLOACINA-T-1373: the one check that a ruleset on `main` requires. It
   # needs every job of the two tiers. A skipped job passes; a job that
   # failed or was cancelled fails this job. A new job of this workflow must
@@ -1796,6 +1843,7 @@ jobs:
       - signing-e2e
       - aws-emulator
       - images
+      - build-caches
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

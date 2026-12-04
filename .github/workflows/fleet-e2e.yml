@@ -54,7 +54,8 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "cloacina-fleet-e2e"
+          shared-key: "cloacina-workspace"
+          save-if: false
 
       - name: Install libpq
         uses: ./.github/actions/apt-install

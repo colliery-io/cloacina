@@ -53,6 +53,17 @@ env:
 
 jobs:
   # -----------------------------------------------------------------------
+  # CLOACINA-T-1374: the shared build caches. The job saves on `main` only,
+  # and builds only when a cache is not there (a new lock file, or GitHub
+  # removed the cache). The other jobs of this workflow restore and do not
+  # save.
+  # -----------------------------------------------------------------------
+
+  build-caches:
+    name: Build Caches
+    uses: ./.github/workflows/build-caches.yml
+
+  # -----------------------------------------------------------------------
   # Full test suite — unit, integration, macros, feature builds
   # -----------------------------------------------------------------------
 
@@ -98,6 +109,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # CLOACINA-T-1374: the restored build cache is several GB on disk.
+      - uses: ./.github/actions/free-disk-space
+
       - name: Set up Rust (with wasm32-wasip2 and wasm32-wasip3)
         uses: dtolnay/rust-toolchain@1.100.0
         with:
@@ -106,7 +120,8 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "cloacina-constructor-suite"
+          shared-key: "cloacina-workspace"
+          save-if: false
 
       - name: Install PostgreSQL dev libraries
         # cloacina's default features include postgres → links libpq.
@@ -134,6 +149,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # CLOACINA-T-1374: the restored build cache is several GB on disk.
+      - uses: ./.github/actions/free-disk-space
+
       - name: Install PostgreSQL dev libraries
         uses: ./.github/actions/apt-install
         with:
@@ -151,7 +169,8 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "cloacina-compiler-tests"
+          shared-key: "cloacina-workspace"
+          save-if: false
 
       - name: Old minor from crates.io, the release under test through a path override
         run: cargo test -p cloacina-compiler --features sqlite --test interface_registry -- --ignored --nocapture
@@ -188,10 +207,8 @@ jobs:
         with:
           components: llvm-tools-preview
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: "cloacina-coverage"
+      # CLOACINA-T-1374: no build cache. The coverage build has its own
+      # flags and its own target folder; no other job reads what it saves.
 
       - name: Install cargo-llvm-cov
         run: cargo install cargo-llvm-cov --locked
@@ -287,11 +304,8 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: "cloacina -> target"
-          shared-key: "cloacina-macos-latest"
+      # CLOACINA-T-1374: no build cache. The job runs for a release only,
+      # on a tag: no run on `main` saves a macOS cache.
 
       - name: Build library + daemon
         run: cargo build -p cloacina -p cloacina-agent -p cloacinactl
@@ -317,13 +331,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # CLOACINA-T-1374: the restored build cache is several GB on disk.
+      - uses: ./.github/actions/free-disk-space
+
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "cloacina-nightly-sdk"
+          shared-key: "cloacina-workspace"
+          save-if: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -415,14 +433,9 @@ jobs:
         if: steps.tag.outputs.run == 'true'
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        if: steps.tag.outputs.run == 'true'
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            head -> target
-            previous -> target
-          shared-key: "cloacina-nightly-previous-minor"
+      # CLOACINA-T-1374: no build cache. The two checkouts are in `head`
+      # and `previous`: the shared cache of the root workspace does not fit
+      # these paths, and the caches of `main` have no room for a second set.
 
       - name: Migrate with the head's server
         if: steps.tag.outputs.run == 'true'
@@ -540,13 +553,8 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            head -> target
-            previous -> target
-          shared-key: "cloacina-nightly-sdk-skew"
+      # CLOACINA-T-1374: no build cache (two checkouts, as in
+      # `previous-minor-schema`).
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -675,7 +683,8 @@ jobs:
         if: steps.plan.outputs.run == 'true'
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "cloacina-nightly-rolling-upgrade"
+          shared-key: "cloacina-workspace"
+          save-if: false
 
       - name: Install libpq
         if: steps.plan.outputs.run == 'true'
@@ -765,6 +774,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # CLOACINA-T-1374: the restored build cache is several GB on disk.
+      - uses: ./.github/actions/free-disk-space
+
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
         with:
@@ -780,7 +792,8 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "cloacina-nightly-ui-e2e"
+          shared-key: "cloacina-workspace"
+          save-if: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -946,7 +959,7 @@ jobs:
 
   notify-failure:
     name: Notify on Failure
-    needs: [cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, nightly-docker-manifest]
+    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, nightly-docker-manifest]
     if: failure()
     runs-on: ubuntu-latest
     permissions:
@@ -1010,7 +1023,7 @@ jobs:
 
   close-resolved:
     name: Close Resolved Issues
-    needs: [cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, nightly-docker-manifest]
+    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, nightly-docker-manifest]
     if: success()
     runs-on: ubuntu-latest
     permissions:
@@ -1058,7 +1071,7 @@ jobs:
 
   prune-caches:
     name: Prune Stale Caches
-    needs: [cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, nightly-docker-manifest]
+    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, nightly-docker-manifest]
     if: always()
     runs-on: ubuntu-latest
     permissions:

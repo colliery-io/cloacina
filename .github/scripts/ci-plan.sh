@@ -151,6 +151,9 @@ emit tests "$tests"
 emit compiler_tests "$(yes_if all $main_base "$compiler_tests")"
 emit crate_tests "$(yes_if all $main_base $crate_tests)"
 emit docs_build "$docs_build"
+# CLOACINA-T-1374: the job that saves the shared build caches. Only a run on
+# `main` can save a cache that pull requests and the merge queue read.
+emit build_caches "$(yes_if all $push_main "$rust_lanes")"
 
 # Heavy tier.
 provider_tests=$(yes_if any providers workflows)

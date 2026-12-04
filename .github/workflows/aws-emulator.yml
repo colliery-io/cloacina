@@ -49,17 +49,11 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            providers/aws-emulator/smoke -> target
-            providers/cloacina-provider-s3 -> target
-            providers/cloacina-provider-s3/certify -> target
-            providers/cloacina-provider-athena -> target
-            providers/cloacina-provider-athena/certify -> target
-            providers/cloacina-provider-glue -> target
-            providers/cloacina-provider-glue/certify -> target
+      # CLOACINA-T-1374: no build cache. Each provider and each certify
+      # harness has its own target folder, and nothing here builds the root
+      # workspace. Only a run on `main` can save a cache that other runs
+      # read, and the caches of `main` have no room for these folders (see
+      # docs/src/content/docs/contributing/ci.md).
 
       # The certify harness builds cloacina core, which links libpq.
       - name: Install PostgreSQL dev libraries

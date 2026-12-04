@@ -124,10 +124,8 @@ jobs:
         with:
           targets: wasm32-wasip2, wasm32-wasip3
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: "cloacina-measure"
+      # CLOACINA-T-1374: no build cache. This workflow runs by hand and
+      # builds in release; no other job reads what it would save.
 
       # libsasl2-dev: the compiler builds the native Kafka provider (rdkafka).
       - name: Install libraries
