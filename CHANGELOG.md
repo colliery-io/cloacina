@@ -1532,7 +1532,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Reactors move to agents** (COLLIERY-I-0689). This applies to a server
   without `--single-trust`. A server with `--single-trust` keeps its reactors
   in its own process.
-  - Migration `110` (Postgres and SQLite) makes the table
+  - Migration `111` (Postgres and SQLite) makes the table
     `reactor_assignments`.
   - Upgrade the agents with the server. A reactor runs only on an agent of
     this release (`job:reactor`); until a tenant has one, its reactors are
@@ -1595,10 +1595,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Database migration `110`** (CLOACINA-T-1372, Postgres): the table
   `tenant_settings` in `cloacina_global`, one row per tenant. A tenant with no
   row takes the defaults: dirty packages are accepted.
-- **Database migration `111`** (CLOACINA-T-1317, Postgres and SQLite): the
-  table `reactor_assignments` (on Postgres in `cloacina_global`), one row per
-  reactor that runs on an agent, with its owner agent and epoch. It starts
-  empty.
 - **The tasks of one Rust package run at the same time** (CLOACINA-T-1310).
   Before the upgrade, check each package whose tasks share state in the
   process (a static, a file, a connection). Such a task can now run beside
