@@ -28,7 +28,6 @@ cloaca.constructor(
         "accepted_statuses": "",
         "timeout_ms": 5000,
         "output_dir": "",
-        "retry_on_429": False,
     },
     grants={"http": [ADDR], "env": ["HTTP_CONSUMER_TOKEN"]},
 )

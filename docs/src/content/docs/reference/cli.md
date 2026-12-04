@@ -472,7 +472,11 @@ Sends a `.cloacina` archive as a multipart POST to
   still has the old interface. Each row names the version, the interface of
   the build (`BUILT FOR`), the interface that the release loads (`LOADS`) and
   the step to take. With `--all-tenants` (platform admin key), the list
-  covers every tenant. See
+  covers every tenant.
+- `BUILT FOR` also shows the interface of a library that an older fidius
+  version built, such as a package built against the 0.12 crates. When the
+  command cannot find the interface of the library, `BUILT FOR` is `?` and the
+  reason says so. See
   [Upgrade across a plugin interface change](../../how-to/constructors/consume-a-provider/#after-a-release-that-changes-the-plugin-interface).
 - `package versions` lists each stored version, newest upload first. The
   `STATE` column has the [version states](../http-api/#package-versions):

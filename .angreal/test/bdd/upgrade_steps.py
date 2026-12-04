@@ -1,10 +1,12 @@
-"""Step definitions of the chapter "Upgrade" (CLOACINA-T-1046).
+"""Step definitions of the chapter "Upgrade" (CLOACINA-T-1046, CLOACINA-T-1368).
 
 The world is `upgrade_world.UpgradeWorld`, set up by `angreal test bdd
 upgrade` on the previous release. The second scenario does the upgrade and
 keeps what it sees in `world.observed`; each later scenario judges one check
-of note n-1 of the task by name. On another world (the standing deployment)
-the Background step says "cannot judge": the chapter needs its own driver.
+of note n-1 of CLOACINA-T-1046 by name. Two features: a rolling upgrade, and
+a full stop (`--mode full-stop`), where the checks mean what note n-5 of
+CLOACINA-T-1046 says. On another world (the standing deployment) the
+Background step says "cannot judge": the chapter needs its own driver.
 """
 
 from __future__ import annotations
@@ -19,7 +21,8 @@ from .upgrade_world import (LATE_VERSION, LONG_HOLD_SECONDS, PY_PACKAGE, PY_WORK
 steps = StepRegistry()
 
 CHAPTER = "upgrade"
-FEATURES = ("features/upgrade/rolling_upgrade.feature",)
+FEATURES = ("features/upgrade/rolling_upgrade.feature",
+            "features/upgrade/full_stop_upgrade.feature")
 
 # How long a fire may take to show after its minute, and how long the server
 # may take to record the interface of a package after the compilers start.
@@ -81,7 +84,9 @@ def s1_schedules(world):
 @steps.when("team A and team B each start a long task on an agent")
 def s1_long(world):
     for tenant in world.tenants:
-        world.long_runs[tenant] = world.start(tenant, PY_WORKFLOW, hold_seconds=LONG_HOLD_SECONDS)
+        world.long_runs[tenant] = world.start(tenant, PY_WORKFLOW,
+                                              hold_seconds=getattr(world, "long_hold",
+                                                                   LONG_HOLD_SECONDS))
         world.note(f"{tenant}: long task run {world.long_runs[tenant][0]}")
 
 
@@ -117,8 +122,9 @@ def _ready_for_upgrade(world):
 @steps.when("the operator backs up the database")
 def s2_backup(world):
     _ready_for_upgrade(world)
-    world.observed["window_start"] = time.time()
-    size = world.backup()
+    world.observed.setdefault("window_start", time.time())
+    # A full stop runs the command of the Kubernetes how-to as it is written.
+    size = world.backup(as_documented=getattr(world, "mode", "rolling") == "full-stop")
     world.note(f"backup: {size} bytes")
     world.step_done("backup")
 
@@ -149,12 +155,81 @@ def s2_roll(world):
 
 @steps.when("the operator starts the compilers of the build under test")
 def s2_compilers_up(world):
-    world.start_new_compilers()
+    if getattr(world, "mode", "rolling") == "full-stop":
+        world.compilers_back()
+    else:
+        world.start_new_compilers()
     world.step_done("compilers of the new release")
+
+
+# --- Scenario 2 of a full stop (CLOACINA-T-1368) ---------------------------------------
+
+@steps.when("the operator stops package uploads and scales the servers and the compilers to zero")
+def f2_stop(world):
+    _ready_for_upgrade(world)
+    world.observed["window_start"] = time.time()
+    world.stop_everything()
+    stop = world.observed["stop"]
+    world.note(f"long tasks at the stop: {world.observed['long_status_at_stop']}; "
+               f"servers gone after {stop['stopped_at'] - world.observed['down_start']:.0f} s "
+               f"(kubectl wait: exit {stop['wait'][0]})")
+    world.step_done("servers and compilers to zero, uploads stopped")
+
+
+@steps.when("the operator upgrades the chart to the build under test with the values of the "
+            "build under test")
+def f2_helm(world):
+    if upgrade_plan.before_first_rolling(world.previous.version):
+        code, err = world.old_values_refused()
+        world.observed["old_values"] = {"code": code, "err": err}
+        world.note(f"the chart of the build under test with the previous values: exit {code}; "
+                   f"{err.strip()[-300:]}")
+    world.upgrade_chart_stopped()
+    helm = world.observed["helm_full_stop"]
+    world.note(f"helm upgrade took {helm['ended'] - helm['started']:.0f} s")
+    world.step_done("chart of the build under test")
+
+
+@steps.when("the operator waits for the first start of the build under test")
+def f2_first_start(world):
+    world.wait_first_start()
+    first = world.observed["first_start"]
+    world.observed["down_end"] = first["ready_at"]
+    world.note(f"servers down for {first['ready_at'] - world.observed['down_start']:.0f} s; "
+               f"first start: {len(first['lines']['moved'])} line(s) on the move of the global "
+               f"tables, {len(first['lines']['migrated'])} on the tenant migrations")
+    world.step_done("first start")
+
+
+@steps.when("the operator gives each agent it runs a key of the role agent")
+def f2_rekey(world):
+    if world.agent_key_role == "agent":
+        world.note("the agents have keys of the role agent already")
+        return
+    before = world.rekey_agents()
+    world.observed["agents_before_rekey"] = before
+    world.note(f"agents with a heartbeat on their {upgrade_plan.agent_key_role(world.previous.version)!r} "
+               f"keys before the new keys: {before}")
+    world.step_done("agent keys of the role agent")
+
+
+@steps.then("the chart of the build under test refused the values of the previous release until "
+            "they said where tenant tasks run")
+def f2_old_values(world):
+    if not upgrade_plan.before_first_rolling(world.previous.version):
+        world.note(f"{world.previous.version} has the values of the build under test")
+        return
+    old = _need(world, "old_values", "the render of the previous values")
+    assert old["code"] != 0, "the chart of the build under test rendered the previous values"
+    assert "fleet.externalAgents" in old["err"], (
+        f"the chart refused the previous values for another reason: {old['err'][-300:]}")
 
 
 @steps.when("each team runs a short task on its agent of the previous release")
 def s2_short(world):
+    # After a full stop the agents connect again on their own back-off.
+    _wait(300, lambda: all(any(t == tenant for t, _v in world.live_agents())
+                           for tenant in world.tenants), every=5)
     world.observed["agents_before_roll"] = world.live_agents()
     runs = {tenant: world.start(tenant, PY_WORKFLOW, hold_seconds=SHORT_HOLD_SECONDS)
             for tenant in world.tenants}
@@ -188,7 +263,8 @@ def s2_old_ctl(world):
                                    tenant=tenant, check=False)
         listed[tenant] = {"code": code, "out": out[-800:], "err": err[-800:]}
     tenant = world.tenants[0]
-    archive = world.pack(world.stage_fixture(PY_PACKAGE, version=LATE_VERSION))
+    # Written for the previous release: its agents may run it before they roll.
+    archive = world.pack(world.stage_previous(PY_PACKAGE, version=LATE_VERSION))
     code, out, err = world.publish_archive(archive, tenant=tenant, key=world.keys[tenant])
     row = None
     if code == 0:
@@ -289,6 +365,25 @@ def c1_restarts(world):
     assert not restarted, f"replicas that restarted: {restarted}"
 
 
+@steps.then("the first start moved the global tables to cloacina_global and checked the tenant "
+            "migrations")
+def c1_first_start(world):
+    first = _need(world, "first_start", "the log of the first start")
+    lines = first["lines"]
+    for name in ("moved", "migrated"):
+        for line in lines[name][:2]:
+            world.note(f"{name}: {line[:300]}")
+    tables = world.rows("SELECT count(*) AS n FROM information_schema.tables "
+                        "WHERE table_schema = 'cloacina_global'")
+    world.note(f"tables in cloacina_global: {(tables or [{}])[0].get('n')}")
+    if upgrade_plan.before_first_rolling(world.previous.version):
+        assert lines["moved"], ("no server pod logged the move of the global tables "
+                                f"({upgrade_plan.FIRST_START['moved']!r})")
+    assert lines["migrated"], ("no server pod logged the end of the tenant migrations "
+                               f"({upgrade_plan.FIRST_START['migrated']!r})")
+    assert (tables or [{}])[0].get("n"), "the schema cloacina_global holds no table"
+
+
 # --- Check 2: the previous server during the roll -------------------------------------
 
 @steps.then("each server replica of the previous release was ready until it was stopped")
@@ -336,6 +431,19 @@ def c3_in_flight(world):
     if ended:
         raise CannotJudge(f"a long task ended before the roll did ({ended}): it was not in flight "
                           "across the roll; a slower roll needs a longer hold")
+
+
+@steps.then("each long task was running when the servers stopped")
+def c3_at_stop(world):
+    at_stop = _need(world, "long_status_at_stop", "the status of the long tasks at the stop")
+    ended = {t: s for t, s in at_stop.items() if s in TERMINAL}
+    if ended:
+        raise CannotJudge(f"a long task ended before the servers stopped ({ended}): it was not in "
+                          "flight across the stop")
+    first = world.observed.get("first_start") or {}
+    if first:
+        world.note(f"servers down for {first['ready_at'] - world.observed['down_start']:.0f} s; "
+                   f"the long task holds {world.long_hold} s")
 
 
 @steps.then("each long task completed")
@@ -386,6 +494,45 @@ def c5_fires(world):
                    f"missing {missing}, doubled {doubled}")
         if missing or doubled:
             wrong.append(f"{tenant}: missing {missing}, doubled {doubled}")
+    assert not wrong, "; ".join(wrong)
+
+
+@steps.then("each schedule fired one time for each minute before the stop, and after it as its "
+            "catch-up policy says")
+def c5_fires_across_stop(world):
+    start = _need(world, "window_start", "the start of the upgrade") - 120
+    end = _need(world, "window_end", "the end of the upgrade")
+    down_start = _need(world, "down_start", "the stop of the servers")
+    start = max(start, world.observed.get("schedules_made", start) + 60)
+    _wait(FIRE_LAG_SECONDS + 30, lambda: time.time() > end + FIRE_LAG_SECONDS, every=5)
+    wrong = []
+    for tenant in world.tenants:
+        policy = world.catchup_policy(tenant)
+        # A Rust package listed as needing a new build is not loaded: its
+        # schedule stays due and fires again only after a new build.
+        row = _summary(world, tenant, RUST_PACKAGE) or {}
+        listed = bool(row.get("needs_new_build"))
+        times = [int(r["fired"]) for r in world.fires(tenant) if r.get("fired") is not None]
+        window = [t for t in times if start - 60 <= t <= end + 60]
+        if listed:
+            # The minute just before the stop may not have fired yet.
+            before = [t for t in window if t < down_start]
+            missing, doubled = upgrade_plan.judge_fires(
+                before, upgrade_plan.minute_fires(start, down_start - 61))
+            after = sorted(t for t in times if t >= down_start)
+            world.note(f"{tenant}: policy {policy}; the Rust package is listed as needing a new "
+                       f"build; before the stop missing {missing}, doubled {doubled}; fires at or "
+                       f"after the stop: {after}")
+            if missing or doubled:
+                wrong.append(f"{tenant}: before the stop missing {missing}, doubled {doubled}")
+            continue
+        missing, doubled, gap, resumed = upgrade_plan.judge_fires_across_stop(
+            window, start, end, down_start, policy)
+        world.note(f"{tenant}: policy {policy}; {len(window)} fires in the window; missing "
+                   f"{missing}, doubled {doubled}, let go by the policy {gap}, fires again at "
+                   f"{resumed}")
+        if missing or doubled or resumed is None:
+            wrong.append(f"{tenant}: missing {missing}, doubled {doubled}, fires again at {resumed}")
     assert not wrong, "; ".join(wrong)
 
 

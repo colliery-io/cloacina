@@ -8,9 +8,14 @@ on:
   workflow_dispatch:
     inputs:
       upgrade_previous_ref:
-        description: "Rolling upgrade: a git ref to upgrade from, in place of the last release tag (CLOACINA-T-1046)"
+        description: "Upgrade: a release tag (vX.Y.Z) or a git ref to upgrade from, in place of the last release tag (CLOACINA-T-1046)"
         type: string
         default: ''
+      upgrade_mode:
+        description: "Upgrade: rolling, or full-stop (the Kubernetes steps of the upgrade to 0.13.0, CLOACINA-T-1368)"
+        type: choice
+        options: [rolling, full-stop]
+        default: rolling
       release:
         description: "Run the release-only jobs (macOS)"
         type: boolean
@@ -19,9 +24,13 @@ on:
   workflow_call:
     inputs:
       upgrade_previous_ref:
-        description: "Rolling upgrade: a git ref to upgrade from, in place of the last release tag (CLOACINA-T-1046)"
+        description: "Upgrade: a release tag (vX.Y.Z) or a git ref to upgrade from, in place of the last release tag (CLOACINA-T-1046)"
         type: string
         default: ''
+      upgrade_mode:
+        description: "Upgrade: rolling, or full-stop (CLOACINA-T-1368)"
+        type: string
+        default: rolling
       release:
         description: "Run the release-only jobs (macOS)"
         type: boolean
@@ -617,9 +626,14 @@ jobs:
   # -----------------------------------------------------------------------
 
   rolling-upgrade:
-    name: Rolling upgrade (previous release to this build, k3s)
+    name: Upgrade, ${{ inputs.upgrade_mode || 'rolling' }} (previous release to this build, k3s)
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    # A full stop from a release that published no agent or compiler image
+    # builds those two from its tag as well.
+    timeout-minutes: 240
+    env:
+      PREVIOUS_REF: ${{ inputs.upgrade_previous_ref }}
+      UPGRADE_MODE: ${{ inputs.upgrade_mode || 'rolling' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -635,19 +649,22 @@ jobs:
       - name: Install angreal
         uses: ./.github/actions/install-angreal
 
+      # A release tag (vX.Y.Z) is taken as a release: its published server
+      # image, chart and cloacinactl. Any other ref is built by the run.
       - name: Which release to upgrade from
         id: plan
-        env:
-          PREVIOUS_REF: ${{ inputs.upgrade_previous_ref }}
         run: |
           set -euo pipefail
-          if [ -n "$PREVIOUS_REF" ]; then
-            angreal test bdd upgrade --plan --previous-ref "$PREVIOUS_REF"
-          else
-            angreal test bdd upgrade --plan
+          args=(--mode "$UPGRADE_MODE")
+          if [[ "$PREVIOUS_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            args+=(--previous "$PREVIOUS_REF")
+          elif [ -n "$PREVIOUS_REF" ]; then
+            args+=(--previous-ref "$PREVIOUS_REF")
           fi
+          echo "args=${args[*]}" >> "$GITHUB_OUTPUT"
+          angreal test bdd upgrade --plan "${args[@]}"
           if grep -q '^run=false' "$GITHUB_OUTPUT"; then
-            echo "::notice::rolling upgrade not checked: $(grep '^reason=' "$GITHUB_OUTPUT" | cut -d= -f2-)"
+            echo "::notice::$UPGRADE_MODE upgrade not checked: $(grep '^reason=' "$GITHUB_OUTPUT" | cut -d= -f2-)"
           fi
 
       - name: Set up Rust
@@ -712,17 +729,17 @@ jobs:
           docker buildx prune --all --force
           df -h /
 
-      - name: Rolling upgrade
+      - name: Upgrade
         if: steps.plan.outputs.run == 'true'
         env:
-          PREVIOUS_REF: ${{ inputs.upgrade_previous_ref }}
+          UPGRADE_ARGS: ${{ steps.plan.outputs.args }}
+          # The driver's lines reach the log as they are printed, also when
+          # the job is stopped.
+          PYTHONUNBUFFERED: "1"
         run: |
           set -euo pipefail
-          if [ -n "$PREVIOUS_REF" ]; then
-            angreal test bdd upgrade --skip-build --previous-ref "$PREVIOUS_REF"
-          else
-            angreal test bdd upgrade --skip-build
-          fi
+          read -r -a args <<< "$UPGRADE_ARGS"
+          angreal test bdd upgrade --skip-build "${args[@]}"
 
       - name: Upgrade report
         if: always() && steps.plan.outputs.run == 'true'

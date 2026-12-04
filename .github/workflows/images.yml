@@ -7,9 +7,11 @@ name: "Images"
 #   - Called by unified_release.yml with `publish: true`: each image is built
 #     natively per architecture, pushed to ghcr.io by digest, and stitched
 #     into one multi-arch manifest tagged <semver>, <major>.<minor>, latest.
-#   - On a pull request that touches a Dockerfile or this file: the same
-#     builds run with no registry login and no push. Each image is loaded
-#     into the runner's Docker and answers `--version`.
+#   - Called by the job `Images` of ci.yml (CLOACINA-T-1373), for a pull
+#     request or a merge group that touches a Dockerfile or this file (the
+#     filter `images` of the `Detect Changes` job there): the same builds
+#     run with no registry login and no push. Each image is loaded into the
+#     runner's Docker and answers `--version`.
 
 on:
   workflow_call:
@@ -18,13 +20,6 @@ on:
         description: "Push the images and the manifests to ghcr.io. Needs a tag ref."
         type: boolean
         default: false
-  pull_request:
-    paths:
-      - '.github/workflows/images.yml'
-      - 'Dockerfile'
-      - '.dockerignore'
-      - 'docker/Dockerfile.agent'
-      - 'deploy/docker/compiler.Dockerfile'
 
 permissions:
   contents: read

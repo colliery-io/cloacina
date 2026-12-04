@@ -15,16 +15,19 @@ deployment of server, compilers and agents.
 | `failure/` | An agent dies, the server restarts, Postgres goes away, and work survives (CLOACINA-T-1112) | `angreal test bdd standing --chapter failure` |
 | `run_once/` | A task runs one time: a long task, a task with no free agent, a task whose result reaches the other server replica (CLOACINA-T-1110) | `angreal test bdd standing --chapter run_once` |
 | `schedules/` | A schedule fires on time, a run knows its interval, a backlog drains in order (CLOACINA-T-1111) | `angreal test bdd standing --chapter schedules` |
-| `upgrade/` | A rolling upgrade from the previous release with runs in flight, each check by name (CLOACINA-T-1046) | `angreal test bdd upgrade` |
+| `upgrade/` | A rolling upgrade from the previous release with runs in flight, each check by name (CLOACINA-T-1046); a full-stop upgrade that follows the Kubernetes steps of the upgrade to 0.13.0 (CLOACINA-T-1368) | `angreal test bdd upgrade`, `angreal test bdd upgrade --mode full-stop` |
 
 The `upgrade` chapter has its own cluster: it installs the previous release
 and upgrades it. On the standing deployment its scenarios say "cannot
 judge". `angreal test bdd upgrade --plan` prints the release it upgrades
-from; before 0.13.0 the run stops there, since the upgrade to 0.13.0 is a
-full stop. To run it before a release exists, name a git ref as the previous
-side: `angreal test bdd upgrade --previous-ref origin/main` builds the images
-of that ref too. Its k3s takes ports 6443 and 5050, as the standing
-deployment does: do not run the two at once on one host.
+from; before 0.13.0 the rolling run stops there, since the upgrade to 0.13.0
+is a full stop. `--mode full-stop` runs `full_stop_upgrade.feature` from
+any release one minor back, 0.12 included: the agent and compiler images
+that a release did not publish are built from its tag. To run it before a
+release exists, name a git ref as the previous side: `angreal test bdd
+upgrade --previous-ref origin/main` builds the images of that ref too. Its
+k3s takes ports 6443 and 5050, as the standing deployment does: do not run
+the two at once on one host.
 
 The `tenant_code` chapter makes a tenant of its own, `team_d`, and takes its
 agent away in one scenario. Its compiler scenarios need `--chart-actuator`:

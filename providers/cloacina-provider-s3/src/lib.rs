@@ -548,7 +548,7 @@ pub struct NewObjects {
     start_after: String,
     /// With no cursor and `start_after` empty: `true` fires on the keys
     /// already under `prefix`; `false` skips them and fires only on new keys.
-    #[config]
+    #[config(default = false)]
     fire_on_existing: bool,
     /// The most keys one fire takes: 1 to 1000.
     #[config]

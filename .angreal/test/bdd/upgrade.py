@@ -23,6 +23,16 @@ The previous version:
   are on no registry. For a run of the harness itself before a release
   exists, for example `--previous-ref origin/main` on a branch.
 
+`--mode full-stop` (CLOACINA-T-1368) runs `features/upgrade/full_stop_upgrade.feature`
+in place of the rolling one: the steps of "The upgrade from 0.12 to 0.13.0"
+in the Kubernetes how-to (every server and compiler to zero, a backup,
+`helm upgrade` with the values of the new chart, the first start, the
+compilers, the agents). It applies from any release of the same major one
+minor back, 0.12 included. A release that published no agent or compiler
+image (before 0.13.0) gets them built from its tag, with its own
+Dockerfiles; its server image, chart and `cloacinactl` come from the
+release.
+
 `--plan` prints the previous version and whether the run applies, writes
 `run`, `previous` and `reason` to `$GITHUB_OUTPUT` when it is set, and
 starts nothing. `--dry-run` parses the feature and resolves each step.
@@ -60,7 +70,10 @@ bdd = angreal.command_group(
 )
 
 PROJECT_ROOT = Path(angreal.get_root()).parent
-FEATURE = PROJECT_ROOT / "features" / "upgrade" / "rolling_upgrade.feature"
+FEATURES = {
+    "rolling": PROJECT_ROOT / "features" / "upgrade" / "rolling_upgrade.feature",
+    "full-stop": PROJECT_ROOT / "features" / "upgrade" / "full_stop_upgrade.feature",
+}
 REPORT_FILE = PROJECT_ROOT / "bdd-upgrade-report.txt"
 CHART_DIR = PROJECT_ROOT / "charts" / "cloacina-server"
 MIGRATIONS = PROJECT_ROOT / "crates" / "cloacina" / "src" / "database" / "migrations" / "postgres"
@@ -86,19 +99,19 @@ def _build_version():
     return upgrade_plan.workspace_version((PROJECT_ROOT / "Cargo.toml").read_text())
 
 
-def _resolve(previous, previous_ref):
+def _resolve(previous, previous_ref, mode="rolling"):
     """What the run upgrades from: a dict with `mode` (tag or ref), `label`,
     `run` and `reason`."""
     build = _build_version()
     if previous_ref:
         return {"mode": "ref", "label": previous_ref, "run": True, "build": build,
-                "reason": f"the images of {previous_ref} are built by the run"}
+                "reason": f"the images of {previous_ref} are built by the run ({mode})"}
     tag = previous or upgrade_plan.default_previous(
         _git("tag", "--list", "v*").splitlines(), build,
         _git("tag", "--points-at", "HEAD").splitlines())
-    allowed, reason = upgrade_plan.rolling_allowed(tag, build)
+    allowed, reason = upgrade_plan.allowed(mode, tag, build)
     return {"mode": "tag", "label": tag or "", "run": allowed, "build": build,
-            "reason": reason or f"rolling upgrade from {tag} to {build}"}
+            "reason": reason or f"{mode} upgrade from {tag} to {build}"}
 
 
 def _write_github_output(plan):
@@ -192,12 +205,40 @@ def _download_cloacinactl(tag, hostdir):
     return binary
 
 
+def _published(ref):
+    """Whether the registry has the image (`docker manifest inspect`)."""
+    proc = subprocess.run(["docker", "manifest", "inspect", ref], capture_output=True,
+                          text=True, check=False)
+    return proc.returncode == 0
+
+
+def _image_of_tag(name, dockerfile, tag, hostdir):
+    """The ghcr image of a release, or, when the release published none (the
+    agent and compiler images start with 0.13.0, CLOACINA-T-1088), the image
+    built from the tag with the release's own Dockerfile, in the local
+    registry. The compiler Dockerfile is the published one: no
+    `--dev-workspace`, crates from crates.io."""
+    version = tag.lstrip("v")
+    ref = f"{GHCR}/{name}:{version}"
+    if _published(ref):
+        return ref
+    source = hostdir / "previous-source"
+    if not source.exists():
+        k8s._run(["git", "-C", str(PROJECT_ROOT), "worktree", "add", "--detach", str(source), tag])
+    print(f"{ref} is not published: building it from {tag} ({dockerfile})")
+    host_ref = f"{k8s.REGISTRY_HOST}/{name}:{PREVIOUS_TAG}"
+    _push(host_ref, False, dockerfile, source)
+    return f"{k8s.REGISTRY_K8S}/{name}:{PREVIOUS_TAG}"
+
+
 def _previous_from_tag(tag, hostdir):
     version = tag.lstrip("v")
     return Release(label=tag, version=version,
                    server_repository=f"{GHCR}/cloacina-server", server_tag=version,
-                   agent_ref=f"{GHCR}/cloacina-agent:{version}",
-                   compiler_ref=f"{GHCR}/cloacina-compiler:{version}",
+                   agent_ref=_image_of_tag("cloacina-agent", "docker/Dockerfile.agent", tag,
+                                           hostdir),
+                   compiler_ref=_image_of_tag("cloacina-compiler",
+                                              "deploy/docker/compiler.Dockerfile", tag, hostdir),
                    compiler_dev_workspace=False,
                    cloacinactl=_download_cloacinactl(tag, hostdir),
                    chart=(f"oci://{GHCR}/charts/cloacina-server", version))
@@ -234,7 +275,8 @@ def _install_previous(world, previous, kubeconfig):
     k8s._kubectl(["create", "secret", "generic", BOOTSTRAP_SECRET, "-n", NS,
                   f"--from-literal=bootstrap-key={BOOTSTRAP_KEY}"], kubeconfig)
     chart, version = previous.chart
-    cmd = ["helm", "install", RELEASE, str(chart), "-n", NS, "-f", str(world.values_path),
+    cmd = ["helm", "install", RELEASE, str(chart), "-n", NS, "-f",
+           str(world.previous_values_path),
            "--wait", "--timeout=10m"]
     if version:
         cmd += ["--version", version]
@@ -251,10 +293,11 @@ def _install_previous(world, previous, kubeconfig):
 @bdd()
 @angreal.command(
     name="upgrade",
-    about="behaviour suite: a rolling upgrade from the previous release with runs in flight "
-          "(CLOACINA-T-1046)",
+    about="behaviour suite: a rolling or full-stop upgrade from the previous release with runs "
+          "in flight (CLOACINA-T-1046, CLOACINA-T-1368)",
     when_to_use=[
         "checking a rolling upgrade from the previous release to this tree on k3s",
+        "checking the full-stop upgrade steps (0.12 to 0.13.0) with --mode full-stop",
         "parsing the upgrade feature and checking step coverage with --dry-run (no cluster)",
         "printing which release the run upgrades from with --plan (no cluster)",
     ],
@@ -277,20 +320,30 @@ def _install_previous(world, previous, kubeconfig):
                   help="Run only these scenario numbers, comma-separated (the first two always run)")
 @angreal.argument(name="tag", long="tag", default_value="bdd-upgrade",
                   help="Image tag of the build under test in the local registry")
+@angreal.argument(name="mode", long="mode", default_value="rolling",
+                  help="rolling (default), or full-stop: every server and compiler to zero, "
+                       "backup, helm upgrade, first start, compilers, agents (CLOACINA-T-1368)")
 def upgrade(dry_run=False, plan=False, previous="", previous_ref="", skip_build=False,
-            no_cleanup=False, only="", tag="bdd-upgrade"):
+            no_cleanup=False, only="", tag="bdd-upgrade", mode="rolling"):
     from . import upgrade_steps
 
-    feature = gherkin.parse(FEATURE.read_text(), path=str(FEATURE.relative_to(PROJECT_ROOT)))
+    mode = (mode or "rolling").strip()
+    if mode not in upgrade_plan.MODES:
+        print(f"error: --mode must be one of {', '.join(upgrade_plan.MODES)}, not {mode!r}",
+              file=sys.stderr)
+        sys.exit(2)
+    feature_path = FEATURES[mode]
+    feature = gherkin.parse(feature_path.read_text(),
+                            path=str(feature_path.relative_to(PROJECT_ROOT)))
     registry = upgrade_steps.steps
     if dry_run:
         code = _dry_run(feature, registry)
         sys.stdout.flush()
         sys.exit(code)
 
-    resolved = _resolve(previous, previous_ref)
+    resolved = _resolve(previous, previous_ref, mode)
     print(f"build under test: {resolved['build']}; previous: {resolved['label'] or 'none'} "
-          f"({resolved['mode']}); run: {resolved['run']}; {resolved['reason']}")
+          f"({resolved['mode']}); mode: {mode}; run: {resolved['run']}; {resolved['reason']}")
     if plan or not resolved["run"]:
         _write_github_output(resolved)
         if not resolved["run"]:
@@ -315,7 +368,7 @@ def upgrade(dry_run=False, plan=False, previous="", previous_ref="", skip_build=
     kubeconfig = hostdir / "kubeconfig.host.yaml"
     compose_env = os.environ.copy()
     compose_env["CLOACINA_K8S_E2E_HOSTDIR"] = str(hostdir)
-    print_section_header(f"cloacina rolling upgrade (project: {project})")
+    print_section_header(f"cloacina {mode} upgrade (project: {project})")
 
     fwd = None
     source = hostdir / "previous-source"
@@ -334,8 +387,12 @@ def upgrade(dry_run=False, plan=False, previous="", previous_ref="", skip_build=
 
         values_path = hostdir / "values.yaml"
         values_path.write_text(_values(prior))
+        previous_values_path = hostdir / "values-previous.yaml"
+        previous_values_path.write_text(
+            upgrade_plan.previous_values(values_path.read_text(), prior.version))
         world = UpgradeWorld(
             previous=prior, current=current, hostdir=hostdir, values_path=values_path,
+            previous_values_path=previous_values_path, mode=mode,
             plugin_interface=upgrade_plan.plugin_interface_version(PLUGIN_SOURCE.read_text()),
             newest_migration=upgrade_plan.newest_migration(os.listdir(MIGRATIONS)),
             project_root=PROJECT_ROOT, kubeconfig=kubeconfig, release=RELEASE, namespace=NS,

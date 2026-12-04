@@ -3254,7 +3254,7 @@ export interface components {
             /**
              * Format: int32
              * @description The plugin interface version the package was built for. Absent when
-             *     it is not known: a library of another fidius ABI does not open.
+             *     it cannot be read from the library; `reason` then says so.
              */
             built_for?: number | null;
             /**

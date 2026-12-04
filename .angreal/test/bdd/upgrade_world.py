@@ -26,7 +26,7 @@ import uuid
 from pathlib import Path
 
 from . import api_forward, upgrade_plan
-from .world import PublishWorld
+from .world import AGENT_SECRET_KEY, PublishWorld
 
 TENANTS = ("team_a", "team_b")
 RUST_PACKAGE = "standing-rollup-rust"
@@ -77,17 +77,25 @@ class Release:
 
 class UpgradeWorld(PublishWorld):
     def __init__(self, *, previous, current, hostdir, values_path, plugin_interface,
-                 newest_migration, **kwargs):
+                 newest_migration, mode="rolling", previous_values_path=None, **kwargs):
         super().__init__(**kwargs)
         self.tenants = TENANTS
         self.previous = previous
         self.current = current
+        self.mode = mode
         self.hostdir = Path(hostdir)
+        # The values of the build under test, and the values file of the
+        # install of the previous release (the same file unless the previous
+        # chart has fewer keys: upgrade_plan.previous_values).
         self.values_path = Path(values_path)
+        self.previous_values_path = Path(previous_values_path or values_path)
         self.plugin_interface = plugin_interface
         self.newest_migration = newest_migration
         self.release_now = previous
         self.cloacinactl = previous.cloacinactl
+        # What an agent of the previous release needs (upgrade_plan).
+        self.agent_key_role = upgrade_plan.agent_key_role(previous.version)
+        self.long_hold = upgrade_plan.long_hold_seconds(previous.version, LONG_HOLD_SECONDS)
         # tenant -> schedule id of the one-minute schedule
         self.schedule_ids = {}
         # tenant -> (execution id, tag) of the long task
@@ -299,22 +307,45 @@ class UpgradeWorld(PublishWorld):
 
     # -- the workload ---------------------------------------------------------------
 
+    def stage_previous(self, name, version=None):
+        """A fixture as a team on the previous release writes it: the pins of
+        that minor, and nothing that release does not have
+        (upgrade_plan.previous_cargo_toml, previous_tasks_py)."""
+        staged = self.stage_fixture(name, version=version)
+        cargo = staged / "Cargo.toml"
+        if cargo.exists():
+            cargo.write_text(upgrade_plan.previous_cargo_toml(cargo.read_text(),
+                                                              self.previous.version))
+        for tasks in staged.rglob("tasks.py"):
+            tasks.write_text(upgrade_plan.previous_tasks_py(tasks.read_text(),
+                                                            self.previous.version))
+        return staged
+
+    def list_versions(self, tenant, name, *, key):
+        """The versions list (CLOACINA-T-1018). A server before 0.13.0 has no
+        such route: its package detail gives the one version it holds, with
+        its build state, and that version is the one in service."""
+        rows = PublishWorld.list_versions(self, tenant, name, key=key)
+        if rows is not None or not upgrade_plan.before_first_rolling(self.release_now.version):
+            return rows
+        code, body = self.api("GET", f"/v1/tenants/{tenant}/workflows/{name}", key=key, expect=None)
+        if code != 200 or not isinstance(body, dict):
+            return []
+        return [{"version": body.get("version"), "build_status": body.get("build_status"),
+                 "build_error": body.get("build_error"), "active": True}]
+
     def publish_previous_packages(self, tenant):
         """The Rust and the Python package, published with the previous
         release's cloacinactl and built by its compiler. The Rust package
         pins the previous minor, as a team's package does."""
-        pin = upgrade_plan.minor_pin(self.previous.version)
         rows = {}
-        for package, rust in ((RUST_PACKAGE, True), (PY_PACKAGE, False)):
+        for package in (RUST_PACKAGE, PY_PACKAGE):
             existing = [r for r in (self.list_versions(tenant, package, key=self.keys[tenant]) or [])
                         if r.get("version") == PACKAGE_VERSION and r.get("build_status") == "success"]
             if existing:
                 rows[package] = existing[0]
                 continue
-            staged = self.stage_fixture(package)
-            if rust:
-                cargo = staged / "Cargo.toml"
-                cargo.write_text(upgrade_plan.rewrite_pins(cargo.read_text(), pin))
+            staged = self.stage_previous(package)
             archive = self.pack(staged)
             code, out, err = self.publish_archive(archive, tenant=tenant, key=self.keys[tenant])
             assert code == 0, f"publishing {package} to {tenant} failed: {err or out}"
@@ -350,15 +381,20 @@ class UpgradeWorld(PublishWorld):
 
     # -- the upgrade order ----------------------------------------------------------
 
-    def backup(self):
-        """`pg_dump -Fc` of the deployment's database, to the run's folder."""
+    def backup(self, as_documented=False):
+        """`pg_dump -Fc` of the deployment's database, to the run's folder.
+        `as_documented`: the command of the Kubernetes how-to for the bundled
+        PostgreSQL, as it is written there (no password: the socket in the
+        pod)."""
         out = self.hostdir / "pre-upgrade.dump"
-        target = self._postgres_target()
+        if as_documented:
+            cmd = ["kubectl", "-n", self.ns, "exec", f"deploy/{self.release}-postgresql", "--",
+                   "pg_dump", "-Fc", "-U", "cloacina", "-d", "cloacina"]
+        else:
+            cmd = ["kubectl", "exec", self._postgres_target(), "-n", self.ns, "--", "env",
+                   "PGPASSWORD=cloacina", "pg_dump", "-Fc", "-U", "cloacina", "-d", "cloacina"]
         with open(out, "wb") as handle:
-            proc = subprocess.run(["kubectl", "exec", target, "-n", self.ns, "--", "env",
-                                   "PGPASSWORD=cloacina", "pg_dump", "-Fc", "-U", "cloacina",
-                                   "-d", "cloacina"],
-                                  env=self._kube_env(), stdout=handle, stderr=subprocess.PIPE,
+            proc = subprocess.run(cmd, env=self._kube_env(), stdout=handle, stderr=subprocess.PIPE,
                                   check=False)
         size = out.stat().st_size
         assert proc.returncode == 0 and size > 0, (
@@ -481,3 +517,124 @@ class UpgradeWorld(PublishWorld):
 
     def stop_probe(self):
         self.kubectl("delete", "pod", PROBE_POD, "-n", self.ns, "--ignore-not-found", check=False)
+
+    # -- the full stop (CLOACINA-T-1368) ---------------------------------------------
+    #
+    # The steps of "The upgrade from 0.12 to 0.13.0" in
+    # docs/src/content/docs/how-to/service/deploying-to-kubernetes.md, with the
+    # names of this deployment. The compilers of the driver stand for the
+    # chart's compiler and the compilers an operator runs: no chart compiler
+    # is rendered here.
+
+    def server_deployment(self):
+        return f"deployment/{self.release}-cloacina-server"
+
+    def stop_everything(self):
+        """Uploads stop (the driver makes none until the compilers are back),
+        then the server Deployment and each compiler to zero; waits until no
+        server pod runs."""
+        self.observed["long_status_at_stop"] = {
+            tenant: self.status(tenant, execution)
+            for tenant, (execution, _t) in self.long_runs.items()}
+        self.observed["down_start"] = time.time()
+        self.kubectl("-n", self.ns, "scale", self.server_deployment(), "--replicas=0")
+        self.scale_compilers(0)
+        selector = f"app.kubernetes.io/name=cloacina-server,app.kubernetes.io/instance={self.release}"
+        waited = self.kubectl("-n", self.ns, "wait", "--for=delete", "pod", "-l", selector,
+                              "--timeout=5m", check=False)
+        left = [p["name"] for p in self.server_pods()]
+        self.observed["stop"] = {"wait": (waited.returncode, (waited.stdout or waited.stderr)[-300:]),
+                                 "stopped_at": time.time(), "left": left}
+        assert not left, f"server pods still run after the scale to zero: {left}"
+
+    def old_values_refused(self):
+        """`helm template` of the chart of the build under test with the
+        values of the previous release. Returns (exit code, the end of its
+        error)."""
+        proc = subprocess.run(
+            ["helm", "template", self.release, str(self.current.chart[0]), "-n", self.ns,
+             "-f", str(self.previous_values_path)],
+            env=self._kube_env(), capture_output=True, text=True, check=False)
+        return proc.returncode, (proc.stderr or "")[-600:]
+
+    def helm_upgrade_current(self, *extra):
+        """`helm upgrade` to the chart of the build under test with its
+        values and the image of the build under test."""
+        proc = subprocess.run(
+            ["helm", "upgrade", self.release, str(self.current.chart[0]), "-n", self.ns,
+             "-f", str(self.values_path),
+             "--set", f"image.repository={self.current.server_repository}",
+             "--set", f"image.tag={self.current.server_tag}",
+             *extra, "--wait", "--timeout", "15m"],
+            env=self._kube_env(), capture_output=True, text=True, check=False)
+        return proc.returncode, (proc.stdout or "")[-1500:], (proc.stderr or "")[-1500:]
+
+    def upgrade_chart_stopped(self):
+        """Step 4: the chart of the build under test, compilers kept at zero."""
+        started = time.time()
+        code, out, err = self.helm_upgrade_current("--set", "compiler.replicaCount=0")
+        self.observed["helm_full_stop"] = {"code": code, "out": out, "err": err,
+                                           "started": started, "ended": time.time()}
+        assert code == 0, f"helm upgrade failed: {err}"
+
+    def wait_first_start(self):
+        """Step 5: the server Deployment is rolled out and ready; the log of
+        its pods shows the move of the global tables and the end of the
+        tenant migrations."""
+        self.kubectl("-n", self.ns, "rollout", "status", self.server_deployment(),
+                     "--timeout=15m")
+        ready_at = time.time()
+        proc = self.kubectl("-n", self.ns, "logs", "-l",
+                            f"app.kubernetes.io/instance={self.release},"
+                            "app.kubernetes.io/component=server",
+                            "--tail=-1", "--prefix", "--max-log-requests=10", check=False)
+        found = upgrade_plan.first_start_lines(proc.stdout or "")
+        self.observed["first_start"] = {"ready_at": ready_at, "lines": found,
+                                        "pods": self.server_pods()}
+        self.release_now = self.current
+        if self.forward is not None:
+            self.forward.check()
+        self.wait_api()
+
+    def compilers_back(self):
+        """Step 6: the chart's own compiler count again (the same `helm
+        upgrade` without the zero), then the compilers of the build under
+        test."""
+        code, _out, err = self.helm_upgrade_current()
+        assert code == 0, f"helm upgrade (compilers back) failed: {err}"
+        self.start_new_compilers()
+
+    def rekey_agents(self):
+        """Step 7, first part, for agents an operator runs: a key of the role
+        `agent` for each, in its Secret, and the agents started again on
+        their own image. Before 0.13.0 an agent key had the role `read`
+        (upgrade_plan.agent_key_role); 0.13.0 gives `agent.act` to the role
+        `agent` only. Returns the agents with a heartbeat just before."""
+        before = self.live_agents()
+        for tenant in self.tenants:
+            ns = self.tenant_namespace(tenant)
+            _, created = self.api("POST", f"/v1/tenants/{tenant}/keys", key=self.bootstrap_key,
+                                  body={"name": f"agent:{tenant}:bdd-driver-{uuid.uuid4().hex[:8]}",
+                                        "role": "agent"},
+                                  expect=(200, 201))
+            secret = {"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
+                      "metadata": {"name": "cloacina-agent-key", "namespace": ns,
+                                   "labels": {"cloacina.managed": "true"}},
+                      "stringData": {AGENT_SECRET_KEY: created["key"]}}
+            # The key travels on stdin, never on a command line.
+            proc = subprocess.run(["kubectl", "apply", "-f", "-"], input=json.dumps(secret),
+                                  env=self._kube_env(), text=True, capture_output=True,
+                                  check=False)
+            if proc.returncode != 0:
+                raise AssertionError(f"failed to write the agent key of {tenant}: {proc.stderr}")
+            self.kubectl("-n", ns, "rollout", "restart", "deployment/cloacina-agent")
+        for tenant in self.tenants:
+            self.kubectl("-n", self.tenant_namespace(tenant), "rollout", "status",
+                         "deployment/cloacina-agent", "--timeout=10m")
+        self.agent_key_role = "agent"
+        return before
+
+    def catchup_policy(self, tenant):
+        rows = self.rows(f"SELECT catchup_policy FROM {tenant}.schedules "
+                         f"WHERE id = '{self.schedule_ids[tenant]}'")
+        return (rows or [{}])[0].get("catchup_policy") or "skip"
