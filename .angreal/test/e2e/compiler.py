@@ -55,6 +55,10 @@ CARGO_PROFILE_ARGS = ["--release"] if PROFILE == "release" else []
 
 
 def _build_binaries():
+    from utils import prebuilt_binaries
+
+    if prebuilt_binaries("cloacina-server", "cloacina-compiler", "cloacinactl"):
+        return
     print("Building cloacina-server + cloacina-compiler + cloacinactl (debug)...")
     for pkg in ("cloacina-server", "cloacina-compiler", "cloacinactl"):
         subprocess.run(["cargo", "build", "-p", pkg], cwd=REPO_ROOT, check=True)

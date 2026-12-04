@@ -30,6 +30,10 @@ e2e = angreal.command_group(name="e2e", about="end-to-end tests against a live s
 
 
 def _build_binaries():
+    from utils import prebuilt_binaries
+
+    if prebuilt_binaries("cloacina-server", "cloacinactl", "cloacina-agent"):
+        return
     print("Building cloacina-server + cloacinactl + cloacina-agent (debug)...")
     subprocess.run(["cargo", "build", "-p", "cloacina-server"], check=True)
     subprocess.run(["cargo", "build", "-p", "cloacinactl"], check=True)

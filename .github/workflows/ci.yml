@@ -86,6 +86,7 @@ jobs:
       aws_emulator: ${{ steps.plan.outputs.aws_emulator }}
       images: ${{ steps.plan.outputs.images }}
       build_caches: ${{ steps.plan.outputs.build_caches }}
+      debug_binaries: ${{ steps.plan.outputs.debug_binaries }}
       crates: ${{ steps.crates.outputs.crates }}
     steps:
       - uses: actions/checkout@v4
@@ -260,10 +261,15 @@ jobs:
               - '.angreal/task_aws_emulator.py'
               - '.github/workflows/aws-emulator.yml'
               - 'providers/cloacina-provider-s3/**'
-              - 'providers/cloacina-provider-duckdb/**'
               - 'providers/cloacina-provider-athena/**'
               - 'providers/cloacina-provider-glue/**'
               - 'providers/cloacina-provider-iceberg/**'
+            # CLOACINA-T-1374: the emulator itself. The S3 tests of the
+            # DuckDB provider run in `Provider Tests`, so a change to the
+            # emulator runs that job too.
+            aws-emulator-core:
+              - 'providers/aws-emulator/**'
+              - '.angreal/task_aws_emulator.py'
             images:
               - '.github/workflows/images.yml'
               - 'Dockerfile'
@@ -603,6 +609,8 @@ jobs:
 
   # Rust + Python tests (Python is now native in cloacina core). Unit and
   # macro tests are the fast tier; the other lanes of cloacina.yml are heavy.
+  # CLOACINA-T-1374: two calls. The heavy lanes wait for `Debug Binaries`;
+  # the fast lanes do not.
   cloacina-tests:
     name: Cloacina Tests
     needs: [quick-checks, changes]
@@ -610,7 +618,17 @@ jobs:
     uses: ./.github/workflows/cloacina.yml
     with:
       fast: true
-      heavy: ${{ needs.changes.outputs.tests_heavy == 'true' }}
+      heavy: false
+
+  cloacina-tests-heavy:
+    name: Cloacina Tests
+    needs: [quick-checks, changes, debug-binaries]
+    if: needs.changes.outputs.tests_heavy == 'true'
+    uses: ./.github/workflows/cloacina.yml
+    with:
+      fast: false
+      heavy: true
+      prebuilt_binaries: true
 
   # CLOACINA-T-1131: the cloacina-compiler crate's own tests (lib, bin and
   # tests/describe.rs). They hold the compiler's security rules: the describe
@@ -825,9 +843,55 @@ jobs:
           CLOACINA_TLS_TESTS_REQUIRED: ${{ matrix.provider != 'cloacina-provider-duckdb' && '1' || '' }}
         run: |
           set -euo pipefail
+          # CLOACINA-T-1374: the static libraries that a build of DuckDB
+          # wrote, with their times (no line for the other providers). A new
+          # time after `cargo test` is a second build of DuckDB.
+          native() {
+            echo "native libraries after $1:"
+            find target -name 'libduckdb*.a' -printf '  %TT %s %p\n' 2>/dev/null || true
+          }
           cargo fmt -- --check
           cargo clippy --all-targets -- -D warnings
+          native clippy
           cargo test
+          native test
+
+      # CLOACINA-T-1374: the S3 tests of the DuckDB provider
+      # (CLOACINA-T-1362) need the AWS Emulator. `cargo test` above built
+      # the test program and ran it with no emulator (each test passes with
+      # no check). These steps start the emulator and run it again; cargo
+      # builds nothing. The tests were a step of the AWS Emulator job, which
+      # built DuckDB a second time for them.
+      - name: Set up Python (the AWS Emulator task)
+        if: matrix.provider == 'cloacina-provider-duckdb'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install angreal
+        if: matrix.provider == 'cloacina-provider-duckdb'
+        uses: ./.github/actions/install-angreal
+
+      - name: Start the AWS Emulator
+        if: matrix.provider == 'cloacina-provider-duckdb'
+        run: angreal aws-emulator up
+
+      - name: DuckDB provider S3 tests
+        if: matrix.provider == 'cloacina-provider-duckdb'
+        env:
+          # In CI an emulator that does not answer is a failure, not a skip.
+          CLOACINA_AWS_EMULATOR_REQUIRED: "1"
+        run: |
+          eval "$(angreal aws-emulator env)"
+          cargo test --manifest-path providers/cloacina-provider-duckdb/Cargo.toml --test s3
+
+      - name: Emulator log
+        if: failure() && matrix.provider == 'cloacina-provider-duckdb'
+        run: docker logs cloacina-aws-emulator
+
+      - name: Stop the AWS Emulator
+        if: always() && matrix.provider == 'cloacina-provider-duckdb'
+        run: angreal aws-emulator down
 
       - name: Loader test
         if: matrix.provider == 'cloacina-provider-postgres'
@@ -946,12 +1010,13 @@ jobs:
   # Tutorial / feature demo matrix — verifies the `angreal demos …` surface
   examples-docs:
     name: Examples & Docs
-    needs: [quick-checks, changes]
+    needs: [quick-checks, changes, debug-binaries]
     if: needs.changes.outputs.examples == 'true'
     uses: ./.github/workflows/examples-docs.yml
     with:
       examples: true
       documentation: false
+      prebuilt_binaries: true
 
   # CLOACINA-T-1373: the one build of the docs site on a pull request: the
   # Simplified Technical English check, the docs coverage check and
@@ -1175,7 +1240,10 @@ jobs:
 
       # CLOACINA-T-1374: no build cache. The three images and the kind
       # cluster need the runner's disk, and the shared cache of the root
-      # workspace is several GB there.
+      # workspace is several GB there. The job builds cloacinactl itself
+      # (4 minutes): to take it from `Debug Binaries`, the job would wait
+      # for that job before its first image build, and this is the longest
+      # job of a run.
       - name: Build cloacinactl and pack the fixtures
         run: |
           set -euo pipefail
@@ -1773,21 +1841,27 @@ jobs:
   # `merge_group`, so `Detect Changes` decides here.
   fleet-e2e:
     name: Fleet E2E
-    needs: changes
+    needs: [changes, debug-binaries]
     if: needs.changes.outputs.fleet_e2e == 'true'
     uses: ./.github/workflows/fleet-e2e.yml
+    with:
+      prebuilt_binaries: true
 
   cli-e2e:
     name: CLI E2E
-    needs: changes
+    needs: [changes, debug-binaries]
     if: needs.changes.outputs.cli_e2e == 'true'
     uses: ./.github/workflows/cli-e2e.yml
+    with:
+      prebuilt_binaries: true
 
   signing-e2e:
     name: Signing E2E
-    needs: changes
+    needs: [changes, debug-binaries]
     if: needs.changes.outputs.signing_e2e == 'true'
     uses: ./.github/workflows/signing-e2e.yml
+    with:
+      prebuilt_binaries: true
 
   aws-emulator:
     name: AWS Emulator
@@ -1808,6 +1882,77 @@ jobs:
     uses: ./.github/workflows/images.yml
     with:
       publish: false
+
+  # CLOACINA-T-1374: one build of the four debug binaries for a run:
+  # cloacina-server, cloacina-compiler, cloacinactl and cloacina-agent. The
+  # jobs that start them (Fleet, CLI and Signing E2E, Metrics Format, the
+  # auth tests of Integration Tests (rust, postgres) and the example shards)
+  # download the artifact `debug-binaries` and build none of
+  # them. Each binary has its own `cargo build -p`, as in the angreal tasks:
+  # one command for the four packages gives cargo one feature set for the
+  # four. The job runs when one of those jobs runs (`debug_binaries` of
+  # ci-plan.sh). A job outside this workflow run (the nightly run, a manual
+  # run of an e2e workflow) builds its own binaries.
+  debug-binaries:
+    name: Debug Binaries
+    needs: changes
+    if: needs.changes.outputs.debug_binaries == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/free-disk-space
+
+      - name: Install PostgreSQL dev libraries
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libpq-dev
+
+      # The server, the agent and the compiler embed the interpreter: the
+      # build links libpython.
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.100.0
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "cloacina-workspace"
+          save-if: false
+
+      - name: Build the four debug binaries
+        run: |
+          set -euo pipefail
+          for package in cloacina-server cloacina-compiler cloacinactl cloacina-agent; do
+            echo "::group::cargo build -p ${package}"
+            cargo build -p "$package"
+            echo "::endgroup::"
+          done
+
+      - name: Pack the binaries
+        run: |
+          set -euo pipefail
+          cd target/debug
+          ls -l cloacina-server cloacina-compiler cloacinactl cloacina-agent
+          tar -cf - cloacina-server cloacina-compiler cloacinactl cloacina-agent \
+            | zstd -T0 -3 -o "$RUNNER_TEMP/debug-binaries.tar.zst"
+          ls -l "$RUNNER_TEMP/debug-binaries.tar.zst"
+
+      # The archive is compressed already. One day is enough: only the jobs
+      # of this run read it.
+      - name: Upload the binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-binaries
+          path: ${{ runner.temp }}/debug-binaries.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
 
   # CLOACINA-T-1374: the one job that saves the shared build caches. It
   # runs on a push to `main`; build-caches.yml has the keys and the build
@@ -1831,6 +1976,7 @@ jobs:
       - spec-check
       - ui-checks
       - cloacina-tests
+      - cloacina-tests-heavy
       - compiler-tests
       - crate-tests
       - docs-build
@@ -1844,6 +1990,7 @@ jobs:
       - aws-emulator
       - images
       - build-caches
+      - debug-binaries
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

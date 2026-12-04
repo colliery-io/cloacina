@@ -12,7 +12,7 @@ The CI checks of a pull request are in the workflow `.github/workflows/ci.yml`. 
 | Tier | Jobs |
 |---|---|
 | Fast | Detect Changes, Quick Checks (format and lint), Repository Checks (Helm chart lint, the [release gate](../release-gate/), the provider guard), OpenAPI Spec Drift, UI Checks, Unit Tests, Macro Tests, Compiler Tests, Crate Tests, the docs build |
-| Heavy | Feature Builds, Integration Tests, Server Tests (sqlite feature), Metrics Format, Provider Tests, HTTP Provider Tests, the examples and the tutorials, Helm chart e2e, Fleet E2E, CLI E2E, Signing E2E, AWS Emulator, Images |
+| Heavy | Debug Binaries, Feature Builds, Integration Tests, Server Tests (sqlite feature), Metrics Format, Provider Tests, HTTP Provider Tests, the examples and the tutorials (with Python Wheel), Helm chart e2e, Fleet E2E, CLI E2E, Signing E2E, AWS Emulator, Images |
 
 The heavy tier runs in three cases:
 
@@ -88,11 +88,13 @@ These jobs read `cloacina-workspace`:
 
 - Unit Tests, the Rust Integration Tests, Server Tests, Metrics Format and the Feature Builds
 - Compiler Tests, Crate Tests and OpenAPI Spec Drift
-- Fleet E2E, CLI E2E and Signing E2E
-- Provider Tests and HTTP Provider Tests, for the loader tests and the certify harnesses
+- Debug Binaries
+- Provider Tests, HTTP Provider Tests and AWS Emulator, for the loader tests and the certify harnesses
 - the nightly jobs that build the root crates
 
-The Python Integration Tests and the Python tutorials read `cloacina-wheel`.
+Fleet E2E, CLI E2E, Signing E2E and Metrics Format read `cloacina-workspace` only when they build their own binaries (see [Builds that jobs share](#builds-that-jobs-share)).
+
+The Python Integration Tests and the job Python Wheel read `cloacina-wheel`.
 
 ### The job `Build Caches`
 
@@ -120,13 +122,23 @@ After a change to `Cargo.lock` or to a `Cargo.toml`, the key is new. Until `Buil
 
 If step 2 or step 3 is wrong, the job gets no cache and shows no error. To check, open the step `Cache Rust dependencies` in the log of the job. The line `Restored from cache key "..." full match: true` shows a hit. The line `No cache found.` shows that the key of the job is different.
 
-A build that no job on `main` can save gets no cache step. Examples are the target folders of the provider crates, AWS Emulator, Macro Tests and the coverage job.
+A build that no job on `main` can save gets no cache step. Examples are the target folders of the provider crates, Macro Tests and the coverage job.
 
 The restored cache of `cloacina-workspace` uses several GB of the runner's disk. A job that reads it also has the step `./.github/actions/free-disk-space`.
 
 ### The image builds of Helm chart e2e
 
-Helm chart e2e has no build cache: the three images and the kind cluster need the runner's disk. The three image builds have no layer cache. Each Dockerfile copies all the files before its one `cargo build` command. Thus a later run can use the compiled layer only when it has the same files, and a change to a chart changes the files.
+Helm chart e2e has no build cache: the three images and the kind cluster need the runner's disk. The job builds `cloacinactl` itself. It does not wait for the job Debug Binaries, because it is the longest job of a run.
+
+The three image builds have no layer cache between runs. Each Dockerfile copies all the files before its one `cargo build` command. Thus a later run can use the compiled layer only when it has the same files, and a change to a chart changes the files.
+
+Inside one job, the builds share BuildKit cache mounts. A cache mount is a folder that BuildKit keeps between the builds of one job. It is not a layer, it is not in the image, and it uses none of the 10 GB of the Actions cache.
+
+The three Dockerfiles share the mount of the cargo registry. The `cloacina-server` and `cloacina-agent` Dockerfiles also share the mount of the `target` folder, because they have the same base image. Thus the agent build uses the dependencies that the server build compiled. The compiler Dockerfile has a different base image and its own `target` folder.
+
+A release build of one image starts with empty mounts and gives the same image.
+
+A layer cache between runs needs a registry. That is a decision about the packages of the repository, and the maintainers did not make it.
 
 ### Measure the caches
 
@@ -138,3 +150,50 @@ gh api --paginate "repos/colliery-io/cloacina/actions/caches?per_page=100" \
 ```
 
 After a run of `Build Caches` on `main`, the list shows the keys of the table on `refs/heads/main`. A pull request run adds no entry that starts with `v0-rust-`.
+
+## Builds that jobs share
+
+Some jobs of one run need the same build. One job makes the build and uploads it as an artifact. The other jobs download it. An artifact is not in the 10 GB of the Actions cache, and GitHub deletes it after one day.
+
+### The job `Debug Binaries`
+
+The job builds the debug binaries `cloacina-server`, `cloacina-compiler`, `cloacinactl` and `cloacina-agent` one time for a run. Each binary has its own `cargo build -p` command, as in the angreal tasks. These jobs download the artifact `debug-binaries` and build none of the four:
+
+- Fleet E2E, CLI E2E and Signing E2E
+- Metrics Format
+- Integration Tests (rust, postgres), for its auth tests
+- the examples shards (Rust Example Tests)
+
+The job runs when one of these jobs runs. A run that has no such job (the nightly run, a manual run of one workflow) builds the binaries in each job, as before.
+
+To use the binaries in a new job:
+
+1. In `ci.yml`, add `debug-binaries` to the `needs` list of the job. In the script `ci-plan.sh`, add the output of the job to the condition of `debug_binaries`.
+2. Install libpq and Python 3.12 in the job. The binaries link the two libraries.
+3. Add the step `uses: ./.github/actions/prebuilt-binaries` after the checkout. The step puts the binaries in `target/debug` and sets `CLOACINA_PREBUILT_BINARIES=1`.
+4. In the angreal task, call `prebuilt_binaries("<name>", ...)` from `.angreal/utils.py` before the `cargo build` command, and do not build when it returns `True`. With no variable the function returns `False`, and the task builds as on your machine.
+
+### The job `Python Wheel`
+
+The job builds the cloaca wheel with the default features one time for a run. Python Tutorial Tests and the example `python-workflow` install it. The variable `CLOACINA_PREBUILT_WHEEL_DIR` gives the folder of the wheel to the task.
+
+The Python Integration Tests do not use this wheel. Each one builds a wheel with the features of one backend (`postgres,macros` or `sqlite,macros`).
+
+### The examples shards
+
+Each `cargo run` example has its own lock file and, by default, its own `target` folder. The shards set `CARGO_TARGET_DIR` to the root `target` folder, which the job `Build Cache` built. Thus the examples of one shard compile their dependencies one time.
+
+### Add a test lane
+
+A test lane is a job that runs `cargo test`. Only one lane builds each test program of this repository, with the features of that lane. For this reason no lane takes its test programs from a different job. The cache `cloacina-workspace` gives the dependencies, and the lane compiles the crates of this repository.
+
+1. Add the job to `ci.yml` or to `cloacina.yml`, with the steps of [Add a job to a key](#add-a-job-to-a-key).
+2. Give the job a tier: add an output to `ci-plan.sh` and read it in the `if` of the job.
+3. Add the job to the `needs` list of `CI result`.
+4. If the job starts one of the four binaries, use the job `Debug Binaries`.
+
+### The provider jobs
+
+The certify harnesses of AWS Emulator, Provider Tests and HTTP Provider Tests build cloacina in the root `target` folder (`CARGO_TARGET_DIR` on the step). Thus one job builds cloacina one time.
+
+The DuckDB provider compiles DuckDB from its C++ source. The S3 tests of the DuckDB provider run in `Provider Tests (cloacina-provider-duckdb)`, which starts the AWS Emulator for them. Thus only one job compiles DuckDB.

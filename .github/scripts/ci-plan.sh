@@ -156,7 +156,8 @@ emit docs_build "$docs_build"
 emit build_caches "$(yes_if all $push_main "$rust_lanes")"
 
 # Heavy tier.
-provider_tests=$(yes_if any providers workflows)
+# The duckdb leg runs its S3 tests against the AWS Emulator (CLOACINA-T-1374).
+provider_tests=$(yes_if any providers workflows aws-emulator-core)
 http_provider_tests=$(yes_if any http-providers workflows)
 if $on_push; then
   provider_tests=true
@@ -165,13 +166,27 @@ fi
 aws_event=false
 if $pr_or_queue || $push_main; then aws_event=true; fi
 
-emit tests_heavy "$(yes_if all $heavy "$tests")"
+tests_heavy=$(yes_if all $heavy "$tests")
+examples=$(yes_if all $heavy $main_base "$docs_from_code")
+helm_e2e=$(yes_if all $heavy $main_base "$(yes_if any charts workflows)")
+fleet_e2e=$(yes_if all $heavy $pr_or_queue "$(yes_if any fleet)")
+cli_e2e=$(yes_if all $heavy $pr_or_queue "$(yes_if any cli)")
+signing_e2e=$(yes_if all $heavy $pr_or_queue "$(yes_if any signing)")
+# CLOACINA-T-1374: one build of the four debug binaries, for the jobs that
+# start them. It runs when one of those jobs runs.
+debug_binaries=false
+if $tests_heavy || $examples || $fleet_e2e || $cli_e2e || $signing_e2e; then
+  debug_binaries=true
+fi
+
+emit tests_heavy "$tests_heavy"
 emit provider_tests "$(yes_if all $heavy $main_base "$provider_tests")"
 emit http_provider_tests "$(yes_if all $heavy $main_base "$http_provider_tests")"
-emit examples "$(yes_if all $heavy $main_base "$docs_from_code")"
-emit helm_e2e "$(yes_if all $heavy $main_base "$(yes_if any charts workflows)")"
-emit fleet_e2e "$(yes_if all $heavy $pr_or_queue "$(yes_if any fleet)")"
-emit cli_e2e "$(yes_if all $heavy $pr_or_queue "$(yes_if any cli)")"
-emit signing_e2e "$(yes_if all $heavy $pr_or_queue "$(yes_if any signing)")"
+emit examples "$examples"
+emit helm_e2e "$helm_e2e"
+emit fleet_e2e "$fleet_e2e"
+emit cli_e2e "$cli_e2e"
+emit signing_e2e "$signing_e2e"
+emit debug_binaries "$debug_binaries"
 emit aws_emulator "$(yes_if all $heavy $aws_event "$(yes_if any aws)")"
 emit images "$(yes_if all $heavy $pr_or_queue "$(yes_if any images)")"

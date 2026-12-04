@@ -18,9 +18,19 @@ on:
       heavy:
         type: boolean
         default: true
+      # CLOACINA-T-1374: `true` when the caller has the job `Debug Binaries`
+      # (ci.yml). Metrics Format and the auth tests of Integration Tests
+      # (rust, postgres) then download the debug binaries and build none.
+      # The nightly run builds them in the job.
+      prebuilt_binaries:
+        type: boolean
+        default: false
 
+# The inputs are in the group: ci.yml calls this workflow two times in one
+# run (the fast lanes, then the heavy lanes), and the two calls must not
+# cancel each other.
 concurrency:
-  group: cloacina-tests-${{ github.ref }}
+  group: cloacina-tests-${{ inputs.fast }}-${{ inputs.heavy }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 # Force HTTP/1.1 for crates.io fetches — HTTP/2 multiplexing intermittently
@@ -235,6 +245,11 @@ jobs:
           # Verify settings
           echo "Core pattern: $(cat /proc/sys/kernel/core_pattern)"
           echo "Core limit: $(ulimit -c)"
+
+      # The auth tests start cloacina-server.
+      - name: Debug binaries of this run
+        if: inputs.prebuilt_binaries && matrix.layer == 'rust' && matrix.backend == 'postgres'
+        uses: ./.github/actions/prebuilt-binaries
 
       - name: Run integration tests (${{ matrix.layer }}, ${{ matrix.backend }})
         env:
@@ -515,7 +530,10 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
+      # With the binaries of `Debug Binaries` the job builds nothing, so it
+      # does not restore the build cache.
       - name: Cache Rust dependencies
+        if: ${{ !inputs.prebuilt_binaries }}
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: "cloacina-workspace"
@@ -525,6 +543,10 @@ jobs:
         uses: ./.github/actions/apt-install
         with:
           packages: libpq-dev
+
+      - name: Debug binaries of this run
+        if: ${{ inputs.prebuilt_binaries }}
+        uses: ./.github/actions/prebuilt-binaries
 
       - name: Start PostgreSQL services
         uses: hoverkraft-tech/compose-action@v2.0.1

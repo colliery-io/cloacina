@@ -13,6 +13,13 @@ on:
       documentation:
         type: boolean
         default: true
+      # CLOACINA-T-1374: `true` when the caller has the job `Debug Binaries`
+      # (ci.yml). The example shards then download the debug binaries of
+      # cloacina-server, cloacina-compiler and cloacinactl and build none.
+      # The nightly run builds them in each shard.
+      prebuilt_binaries:
+        type: boolean
+        default: false
 
 # The inputs are in the group: the two calls of one ci.yml run must not
 # cancel each other.
@@ -115,6 +122,70 @@ jobs:
         run: cargo build --features "postgres,sqlite,macros"
 
   # -----------------------------------------------------------------------
+  # CLOACINA-T-1374: one build of the cloaca wheel with the default features
+  # for a run. `Python Tutorial Tests` and the example `python-workflow` (in
+  # one of the shards) install it and do not run maturin. The command is the
+  # one of `_build_and_install_cloaca_unified` (.angreal/test/_python_utils.py).
+  # The python legs of the integration tests do not use this wheel: each
+  # builds a wheel with the features of one backend.
+  # -----------------------------------------------------------------------
+
+  python-wheel:
+    name: Python Wheel
+    if: inputs.examples
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.ref }}
+
+      - uses: ./.github/actions/free-disk-space
+
+      - name: Install libpq
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libpq-dev
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.100.0
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "cloacina-wheel"
+          save-if: false
+
+      # pip runs outside the checkout (see .github/actions/install-angreal).
+      - name: Install maturin
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -m venv wheel-env
+          wheel-env/bin/pip install maturin
+
+      - name: Build the wheel
+        working-directory: crates/cloacina-python
+        run: |
+          "$RUNNER_TEMP/wheel-env/bin/maturin" build --release --manylinux off \
+            --interpreter "$RUNNER_TEMP/wheel-env/bin/python"
+          ls -l "$GITHUB_WORKSPACE/target/wheels"
+
+      - name: Upload the wheel
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloaca-wheel
+          path: target/wheels/cloaca-*.whl
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  # -----------------------------------------------------------------------
   # Rust tutorials — all of them, one runner. Every tutorial is its own
   # `[workspace]` with path deps on the workspace crates, so pointing
   # CARGO_TARGET_DIR at the restored root target/ reuses the workspace
@@ -188,7 +259,7 @@ jobs:
   rust-examples:
     name: Rust Example Tests (shard ${{ matrix.shard }})
     if: inputs.examples
-    needs: [build-cache]
+    needs: [build-cache, python-wheel]
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -249,6 +320,21 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-compiler-e2e-
 
+      # CLOACINA-T-1374: the packaged examples start cloacina-server,
+      # cloacina-compiler and cloacinactl. Without this step each shard
+      # builds the three (14 minutes).
+      - name: Debug binaries of this run
+        if: ${{ inputs.prebuilt_binaries }}
+        uses: ./.github/actions/prebuilt-binaries
+
+      # CLOACINA-T-1374: the wheel of the job `Python Wheel`, for the
+      # example `python-workflow`.
+      - name: Download the cloaca wheel
+        uses: actions/download-artifact@v4
+        with:
+          name: cloaca-wheel
+          path: ${{ runner.temp }}/cloaca-wheel
+
       - name: Start backing services
         uses: hoverkraft-tech/compose-action@v2.0.1
         with:
@@ -259,9 +345,15 @@ jobs:
       # warranted. Per example (3 attempts, 15 min each — the old per-leg
       # wrapper's numbers), so one flaky example never re-runs the shard.
       # Remove if/when run history shows attempts>1 is never what saves it.
+      # CLOACINA-T-1374: CARGO_TARGET_DIR is the restored root `target`,
+      # as in `Rust Tutorial Tests`. Each `cargo run` example is its own
+      # workspace; with its own target folder each one built the 280 crates
+      # of its dependency graph again (3 minutes for each example).
       - name: Run examples (${{ matrix.examples }})
         env:
           EXAMPLES: ${{ matrix.examples }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          CLOACINA_PREBUILT_WHEEL_DIR: ${{ runner.temp }}/cloaca-wheel
         run: |
           failed=()
           for example in ${EXAMPLES}; do
@@ -298,6 +390,7 @@ jobs:
   python-tutorials:
     name: Python Tutorial Tests
     if: inputs.examples
+    needs: [python-wheel]
     timeout-minutes: 45
     # CLOACI-T-0917: continue-on-error: true removed — it dated from the
     # PyO3/tokio GIL flake era; post-I-0140 that flake class is closed, so
@@ -325,14 +418,13 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      # The wheel is a release build of the cloacina-python crate. The
-      # python legs of the integration tests build the same wheel, so the
-      # three jobs read one cache (CLOACINA-T-1374).
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      # CLOACINA-T-1374: the job installs the wheel of the job
+      # `Python Wheel`. It runs no Rust build, so it has no build cache.
+      - name: Download the cloaca wheel
+        uses: actions/download-artifact@v4
         with:
-          shared-key: "cloacina-wheel"
-          save-if: false
+          name: cloaca-wheel
+          path: ${{ runner.temp }}/cloaca-wheel
 
       - name: Install angreal
         uses: ./.github/actions/install-angreal
@@ -347,6 +439,7 @@ jobs:
       - name: Run all Python tutorials (sqlite + postgres)
         env:
           RUST_BACKTRACE: full
+          CLOACINA_PREBUILT_WHEEL_DIR: ${{ runner.temp }}/cloaca-wheel
         run: angreal demos tutorials python all --backend both --attempts 3
 
   # -----------------------------------------------------------------------

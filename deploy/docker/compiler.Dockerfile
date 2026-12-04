@@ -44,7 +44,15 @@ RUN apt-get update \
 WORKDIR /app
 COPY . .
 
-RUN cargo build --release --locked -p cloacina-compiler --bin cloacina-compiler
+# CLOACINA-T-1374: the cargo registry is a BuildKit cache mount, shared with
+# the cloacina-server and cloacina-agent Dockerfiles: a build after one of
+# them in the same builder downloads no crate. A cache mount is not a layer
+# and is not in the image. The `target` folder is not shared with them: this
+# stage has a different base image (not `slim`), and a build script can find
+# a system library here that their base image does not have.
+RUN --mount=type=cache,id=cloacina-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=cloacina-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    cargo build --release --locked -p cloacina-compiler --bin cloacina-compiler
 
 # ---------------------------------------------------------------------------
 # Stage 2: Runtime — full rust image so `cargo build` works on uploaded packages
