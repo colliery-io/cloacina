@@ -7,7 +7,7 @@ sidebar:
 
 While Cloacina is 0.x, a patch release breaks nothing. A minor release can break, and `CHANGELOG.md` names each break. The release gate lists each change since the last release tag that can break a user. It fails when the changelog does not name a break. It checks the parts of the [Compatibility Promise](../../reference/compatibility-promise/) that a diff shows.
 
-The gate is `scripts/check_release_compat.py`. The workflow `.github/workflows/release-gate.yml` runs it on each pull request to `main` and to an integration branch (`burn-down-*`). At release, the `verify-version` job of `.github/workflows/unified_release.yml` runs it.
+The gate is `scripts/check_release_compat.py`. The job `Repository Checks` of `.github/workflows/ci.yml` runs it on each pull request to `main` and to an integration branch (`burn-down-*`). The job also runs it in the merge queue (see [CI and the Merge Queue](../ci/)). At release, the `verify-version` job of `.github/workflows/unified_release.yml` runs it.
 
 ## What it compares
 
@@ -66,7 +66,7 @@ A clone needs the tags: run `git fetch --tags`, or set `fetch-depth: 0` in a wor
 
 The workflow switch `RELEASE_GATE_WARN_ONLY` set to `"true"` shows failures as warnings, and the job passes. At release, a failure always fails the job.
 
-`ci.yml` does not run on a pull request that changes only `docs/**`, `*.md` or `CHANGELOG.md`. The release gate has no such filter.
+The release gate has no path filter. It also runs on a pull request that changes only `docs/**`, `*.md` or `CHANGELOG.md`.
 
 ## The upgrade test
 

@@ -56,7 +56,7 @@ _DEMO_SECRET_KEK = "ZGVtby1rZWstZGVtby1rZWstZGVtby1rZWstMDAwMSE="
     name="matrix",
     about="emit every runnable feature demo as a JSON list (the CI examples matrix source)",
     when_to_use=[
-        "generating the CI rust-examples matrix (examples-docs.yml discover job)",
+        "generating the CI rust-examples matrix (examples-docs.yml build-cache job)",
         "checking which examples the harness will execute",
     ],
     when_not_to_use=["running the demos themselves (use demos features <name>)"],
