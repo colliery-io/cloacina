@@ -58,6 +58,9 @@ class PublishWorld:
         # True when the server's actuator makes each tenant's compiler
         # (`--chart-actuator`); the driver then applies no compiler manifest.
         self.chart_compilers = False
+        # The role of the key `deploy_agent` makes. A world of an older
+        # release sets its own (upgrade_plan.agent_key_role).
+        self.agent_key_role = "agent"
         # Per-tenant write keys, filled by provision_tenants.
         self.keys = {}
         # Per-tenant admin keys (a team's own admin), filled by provision_tenants.
@@ -356,7 +359,8 @@ class PublishWorld:
             self.update_images(ns, existing, {rollout.AGENT: agent_ref})
             return
         _, created = self.api("POST", f"/v1/tenants/{tenant}/keys", key=self.bootstrap_key,
-                              body={"name": f"agent:{tenant}:bdd-driver", "role": "agent"},
+                              body={"name": f"agent:{tenant}:bdd-driver",
+                                    "role": self.agent_key_role},
                               expect=(200, 201))
         managed = {"cloacina.managed": "true"}
         labels = {"app.kubernetes.io/name": "cloacina-agent", "cloacina.managed": "true",
