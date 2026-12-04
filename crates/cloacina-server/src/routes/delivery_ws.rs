@@ -634,11 +634,10 @@ async fn reactor_metrics_frame(
 
 /// Parse and act on one client frame.
 async fn handle_client_frame(text: &str, dal: &DAL, scope: &DeliveryScope) -> FrameOutcome {
-    // T-0629 diagnostic: log every inbound client frame at info so the e2e
-    // contract test can prove acks are arriving (or pinpoint where they
-    // aren't). Truncated to keep noisy payloads out of the log.
+    // Each inbound client frame, truncated, at debug: a reactor sends a
+    // metrics frame every second or two.
     let preview: String = text.chars().take(256).collect();
-    info!(frame = %preview, "delivery WS: client frame received");
+    debug!(frame = %preview, "delivery WS: client frame received");
     let msg = match serde_json::from_str::<ClientMessage>(text) {
         Ok(m) => m,
         Err(e) => {

@@ -1108,6 +1108,24 @@ pub async fn run(
          Replaces the silent `let _ = persist_*` patterns flagged as OPS-15."
     );
     metrics::describe_counter!(
+        "cloacina_accumulator_values_over_limit_total",
+        "Values over the value limit of a reactor in the graph runner \
+         (CLOACINA-T-1327), by `accumulator` and `at`: `socket` (an injected \
+         event, dropped), `source` (an event of a stream source, dropped) or \
+         `emit` (a value the accumulator gave, not sent to the reactor)."
+    );
+    metrics::describe_counter!(
+        "cloacina_reactor_checkpoint_size_warnings_total",
+        "Checkpoints of a reactor in the graph runner over the warning size \
+         (CLOACINA-T-1327). They are sent and stored."
+    );
+    metrics::describe_counter!(
+        "cloacina_reactor_checkpoints_over_max_total",
+        "Checkpoints of a reactor in the graph runner over the maximum size \
+         (CLOACINA-T-1327). They are not sent: the reactor runs on, shows as \
+         degraded, and nothing after its last stored checkpoint is durable."
+    );
+    metrics::describe_counter!(
         cloacina::computation_graph::metrics_relay::LEFT_OUT,
         "What the worker of a reactor on an agent, or its agent, did not keep \
          of the reactor's metrics for the server (CLOACINA-T-1367). `kind` ∈ \
