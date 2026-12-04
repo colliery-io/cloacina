@@ -129,6 +129,8 @@ A database error during the key check gives `500 internal_error`, not `401`.
 | `graph_not_found` | `GET /v1/health/graphs/{name}` | No loaded graph has this name for the caller. |
 | `reactor_not_found` | `POST /v1/health/reactors/{name}/fire`, `GET .../fires`, `GET .../fires/timeseries` | No loaded reactor has this name for the caller. |
 | `accumulator_not_found` | `POST /v1/health/accumulators/{name}/inject` | No loaded accumulator has this name for the caller. |
+| `reactor_ambiguous` | The reactor routes under `/v1/health/reactors/{name}` | A key with no tenant names a reactor that more than one tenant has, on a server that runs reactors on agents. Use a key of the tenant. |
+| `accumulator_ambiguous` | `POST /v1/health/accumulators/{name}/inject` | A key with no tenant names an accumulator that more than one tenant has, on a server that runs reactors on agents. Use a key of the tenant. |
 | `agent_not_registered` | `POST /v1/agent/heartbeat`, `.../keys`, `.../result`, `.../undecodable` | The agent ID is not registered. Register again. |
 | `delivery_row_not_found` | `POST /v1/agent/undecodable` | No delivery row with this ID is addressed to this agent. |
 | `artifact_not_found`, `source_not_found`, `package_not_found` | `GET /v1/agent/artifact/{digest}`, `.../source/{digest}`, `.../python-vendor/{digest}`, `.../providers/{digest}` | No stored object has this digest. |
