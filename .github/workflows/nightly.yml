@@ -733,6 +733,9 @@ jobs:
         if: steps.plan.outputs.run == 'true'
         env:
           UPGRADE_ARGS: ${{ steps.plan.outputs.args }}
+          # The driver's lines reach the log as they are printed, also when
+          # the job is stopped.
+          PYTHONUNBUFFERED: "1"
         run: |
           set -euo pipefail
           read -r -a args <<< "$UPGRADE_ARGS"
