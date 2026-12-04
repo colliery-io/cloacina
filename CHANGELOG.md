@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   process, and the server sent each firing of a graph to an agent as a job of
   its own. With `--single-trust` and in embedded use nothing changes.
   - The server gives each reactor to one agent, with an epoch (the new table
-    `reactor_assignments`, migration 110). The agent must register the
+    `reactor_assignments`, migration 111). The agent must register the
     capability `job:reactor`; an agent of this release does, on Unix. An
     agent of an earlier release gets no reactor.
   - The worker holds one slot of its agent for as long as the reactor runs.
@@ -1595,6 +1595,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Database migration `110`** (CLOACINA-T-1372, Postgres): the table
   `tenant_settings` in `cloacina_global`, one row per tenant. A tenant with no
   row takes the defaults: dirty packages are accepted.
+- **Database migration `111`** (CLOACINA-T-1317, Postgres and SQLite): the
+  table `reactor_assignments` (on Postgres in `cloacina_global`), one row per
+  reactor that runs on an agent, with its owner agent and epoch. It starts
+  empty.
 - **The tasks of one Rust package run at the same time** (CLOACINA-T-1310).
   Before the upgrade, check each package whose tasks share state in the
   process (a static, a file, a connection). Such a task can now run beside
