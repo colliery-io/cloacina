@@ -1020,6 +1020,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A runner started right after another runner on the same SQLite file shut
+  down failed with "Failed to set WAL mode: database is locked"**
+  (CLOACINA-T-1363). The SQLite setup now sets `busy_timeout` before it
+  switches to WAL, so it waits for the lock. `DefaultRunner::shutdown` now
+  waits (up to 5 s) for the connections in use to close, not only the idle
+  ones. New: `Database::open_connections` and `Database::close_and_wait`.
+
 - **A fleet task in flight when the database went away ends once it is
   back** (CLOACINA-T-1349). The outage stopped every claim heartbeat, so a
   replica took over the wait of a dispatch whose replica was alive and still
