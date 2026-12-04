@@ -9,6 +9,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **Server: a reactor runs on an agent of its tenant** (COLLIERY-I-0689,
+  CLOACINA-A-0024). On a server without `--single-trust`, each reactor of a
+  tenant, its accumulators and the graphs bound to it run in one long-lived
+  worker process on an agent of the tenant. Before, they ran in the server
+  process, and the server sent each firing of a graph to an agent as a job of
+  its own. With `--single-trust` and in embedded use nothing changes.
+  - The server gives each reactor to one agent, with an epoch (the new table
+    `reactor_assignments`, migration 110). The agent must register the
+    capability `job:reactor`; an agent of this release does, on Unix. An
+    agent of an earlier release gets no reactor.
+  - The worker holds one slot of its agent for as long as the reactor runs.
+    It has no time limit, and the memory limit of a task with no request.
+  - A tenant with a reactor needs a live agent. With none, the reactor is
+    `unassigned` in `GET /v1/health/reactors`, and injected events and manual
+    fires wait in the outbox and run when an agent takes the reactor. The
+    fleet loop keeps one agent for a tenant with a reactor, as for a poll
+    trigger.
+  - The worker hands all the state of the reactor to its agent as one
+    checkpoint, and the agent sends it on its delivery WebSocket. The server
+    stores a checkpoint only from the owner at the current epoch and refuses
+    one of an older epoch. An injected event is acked only after a stored
+    checkpoint covers it. When the worker stops, its agent starts it again;
+    when the agent is dead, the server gives the reactor to another agent
+    with a new epoch. In both cases the reactor starts from the last stored
+    checkpoint, and an event that no stored checkpoint covers runs again: a
+    firing can run twice. A `latest` reactor fires once with the values it
+    restored; a `sequential` reactor keeps its queue in the checkpoint.
+  - The reactor API (`/v1/health/reactors`, `/graphs`, `/accumulators`, the
+    fires, the manual fire, the inject, and the reactor and accumulator
+    WebSockets) answers from what the owner agent reports, on any replica.
+    The answer to a manual fire, a pause or a resume says that the command
+    is sent. A reactor health has the new state `unassigned`.
+    An inject answers `delivered: 0` for a reactor with no owner. There is no
+    `307` redirect to an owner replica.
+  - The server refuses no package for its reactive code. A stream
+    accumulator on a native provider, a native reactor member, a Python
+    stream accumulator and a polling accumulator of a Rust package load:
+    nothing of a reactor loads in the server. A Python polling accumulator
+    polls in the worker of its reactor.
+  - A `{{ VAR }}` in the config of an accumulator is read from
+    `CLOACINA_VAR_<NAME>` in the environment of the agent, not of the server.
+  - The reactor and accumulator metrics of a reactor on an agent have the
+    new label `tenant` (CLOACINA-T-1367).
+  - Rust API: `cloacina::computation_graph::graph_executor` (`GraphExecutor`,
+    `InProcessGraphExecutor`), `Reactor::with_graph_executor`,
+    `Reactor::with_batch_flush_senders` and `FleetExecutor::with_name` are
+    removed (CLOACINA-T-1325). No reactor sent a flush signal: a batch
+    accumulator flushes on its timer and its size limit.
+  - Not in any release, and gone: the setting `--fleet-graph-firings` /
+    `CLOACINA_FLEET_GRAPH_FIRINGS` / chart value `fleet.graphFirings`, the
+    agent capability `job:accumulator_poll`, and the metrics
+    `cloacina_accumulator_polls_total` and
+    `cloacina_fleet_graph_late_report_waits_total`.
+
+- **Stream accumulator interface version 2; the Kafka provider commits what
+  is stored** (CLOACINA-T-1323).
+  `STREAM_ACCUMULATOR_CONSTRUCTOR_INTERFACE_VERSION` goes from 1 to 2. The
+  host does not load a stream provider built for version 1.
+  `StreamAccumulatorObject` has the new method `source_acked`, with a default.
+  `cloacina-provider-kafka` no longer commits offsets by itself
+  (`enable.auto.commit=false`): it commits, for each partition, the offset
+  after the last message that the host stored. A message that was read and
+  not stored is read again after a restart: at least once.
+
 - **fidius 0.6.0 and Rust 1.100** (CLOACINA-T-1303). Every crate has
   `rust-version = "1.100"`. A crate that depends on Cloacina needs Rust
   1.100 or later. The fidius crates move from 0.5.10 to `=0.6.0`, and the
@@ -467,25 +531,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     before this change ignores `inline` and the cancel, and runs tasks inside
     its own process as before. A server from before it sends no `inline` and
     no cancel.
-- **Fleet: a server setting runs computation-graph firings in worker
-  processes** (CLOACINA-T-1125). `--fleet-graph-firings` /
-  `CLOACINA_FLEET_GRAPH_FIRINGS` / chart value `fleet.graphFirings`:
-  `inline` (the default) runs a firing in the agent process, as before;
-  `worker` runs each firing in a worker process with the memory share of a
-  task with no request, a kill at its time limit, and a cancel when the
-  server's wait for its result ends. Any other value stops the server at
-  start. Inline is the default because a firing in a worker pays a process
-  start and a package load each time (about 210 ms against 0.2 ms for a
-  small Rust graph on a debug build), and a reactor waits for each firing.
-  An agent of this version with a server from before runs firings in
-  workers: upgrade the server first.
-- **Fleet: warm workers** (CLOACINA-T-1126). After a task or a graph firing
+- **Fleet: warm workers** (CLOACINA-T-1126). After a task
   the worker process stays, with the package loaded, and runs the next job
   of the same package version, tenant and memory limit; never one of another
   tenant, package or version. Measured on a debug build, the median job in a
   warm worker against a new worker: a Rust task 8.7 ms against 792 ms, a
-  Rust graph firing 2.2 ms against 226 ms, a Python task 1.7 ms against
-  95 ms.
+  Python task 1.7 ms against 95 ms.
   - The memory limit, the time limit and the cancel hold for each job; a kill
     ends the warm worker. The agent empties the worker's `TMPDIR` after each
     job. A job that changes the environment or leaves a process running ends
@@ -629,12 +680,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `fleet.actuator=kubernetes`, `fleet.externalAgents=true` or
     `server.singleTrust=true`. The values file of 0.12 renders only with one
     of them added.
-- **Fleet: a graph firing that no agent takes fails with its reason**
-  (CLOACINA-T-1076). With the fleet executor the server no longer runs such a
-  firing in its own process: no owning package, no agent with room in the
-  tenant, a refusal of the agent or an enqueue error fails the firing, and
-  the failure is in the reactor's recent fires. A server that cannot build
-  the fleet graph executor at start does not start.
 - **Poll triggers run on the tenant's agents** (CLOACINA-T-1077). A package
   with a poll trigger loads on a server that loads from metadata; each poll
   is a work packet to an agent of the tenant, which answers fire or skip. A
@@ -679,6 +724,74 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ReactorPackageMetadata`.
 
 ### Added
+
+- **Size limits of a reactor on an agent** (CLOACINA-T-1327). A reactor
+  reacts to small pushed values; pass large data as a pointer (a key or a
+  URL), as with a task context. Four server settings, sent to the worker in
+  the reactor's start; `0` turns a limit off. They apply only to a reactor
+  that runs on an agent.
+  - `--reactor-value-max-bytes` / `CLOACINA_REACTOR_VALUE_MAX_BYTES` (8 KiB):
+    one value into an accumulator, and one value from an accumulator to its
+    reactor. An injected event over it is refused with `413` and the new
+    code `accumulator_event_too_large`. An event over it from the
+    accumulator WebSocket or from a stream source is dropped, counted and
+    logged, and the stream goes on. A value over it that an accumulator
+    emits is not sent to the reactor. An emitted value is measured as it
+    goes to the reactor, which for an event passed on as it is adds 8 bytes:
+    an injected event within 8 bytes of the limit is accepted and then not
+    sent. A state accumulator emits its whole window as one value.
+  - `--reactor-checkpoint-warn-bytes` /
+    `CLOACINA_REACTOR_CHECKPOINT_WARN_BYTES` (64 KiB): a larger checkpoint
+    is logged and counted, and still stored.
+  - `--reactor-checkpoint-max-bytes` /
+    `CLOACINA_REACTOR_CHECKPOINT_MAX_BYTES` (256 KiB): a larger checkpoint is
+    not sent. The reactor keeps running and shows `degraded` with
+    `checkpoint_over_max` (`bytes`, `max_bytes`, `largest_accumulators`).
+    Nothing after its last stored checkpoint is durable, and its injected
+    events are not acked until a checkpoint fits.
+  - `--reactor-queue-max-bytes` / `CLOACINA_REACTOR_QUEUE_MAX_BYTES`
+    (1 MiB): the values in the queue of a `sequential` reactor. At the cap
+    the reactor takes no new value until the queue is shorter; nothing is
+    dropped. The checkpoint sizes do not count the queue.
+  - Each setting has a `[server]` key in `config.toml`:
+    `reactor_value_max_bytes`, `reactor_checkpoint_warn_bytes`,
+    `reactor_checkpoint_max_bytes`, `reactor_queue_max_bytes`.
+  - New metrics: `cloacina_accumulator_values_over_limit_total{accumulator,
+    at}`, `cloacina_reactor_checkpoint_size_warnings_total{reactor}` and
+    `cloacina_reactor_checkpoints_over_max_total{reactor}`.
+
+- **The metrics of a reactor on an agent are on the server's `/metrics`**
+  (CLOACINA-T-1367). The worker of a reactor has no metrics endpoint. Its
+  agent sends what the worker recorded on its delivery WebSocket, and the
+  server records it under the names of the metrics catalog, each series with
+  the label `tenant`. The server takes a frame only from the owner of the
+  reactor at the current epoch, and only the metrics that the graph code
+  records.
+  - A worker that dies loses up to about two seconds of counts. A gauge of a
+    reactor that stopped or moved keeps its last value. With several
+    replicas, add the replicas.
+  - New metrics: `cloacina_reactor_metrics_left_out_total{reactor, kind}`
+    (what a frame had no room for) and
+    `cloacina_reactor_metrics_refused_total{reason}` (frames that the server
+    did not record).
+
+- **A stream source is told what the host stored** (CLOACINA-T-1323). A
+  provider author marks a stream member `acked = true` and writes
+  `fn source_acked(&self) -> (impl Iterator<Item = String>, impl Fn(u64) +
+  Send + Sync)`. The host calls the function with how many items it has
+  stored; keepalive items are not counted. With a state store in the
+  database, that is when the boundary of the event is saved. In a worker on
+  an agent, that is when the server has stored the checkpoint that covers
+  the event. `AckedSource` is the new type of the contract crate.
+
+- **The delivery WebSocket of an agent carries reactor frames**
+  (CLOACINA-T-1319, CLOACINA-T-1321, CLOACINA-T-1367). From the agent:
+  `reactor_checkpoint`, `reactor_status`, `reactor_metrics`. From the server:
+  `reactor_checkpoint_stored`, `reactor_checkpoint_refused`. The protocol
+  version stays 1.
+
+- **Compiler, development only: `--dev-workspace` also builds a bundled
+  provider against the local crates** (CLOACINA-T-1323).
 
 - **A poll trigger keeps a cursor between polls** (CLOACINA-T-1307,
   CLOACINA-T-1308, CLOACINA-T-1309). A poll returns a JSON value, and the
@@ -729,8 +842,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `#[trigger(from, constructor, config, grants, runtime)]` on a unit struct
     names a provider's trigger member. It needs `poll_interval`.
   - `#[reactor(from, constructor, ...)]` now works in a packaged build: the
-    host loads the member from the providers in the package. On a server a
-    native reactor member is refused (`native_reactor_provider`).
+    host loads the member from the providers in the package. On a server
+    without single trust the member, WASM or native, runs in the worker of
+    its reactor on an agent.
   - Python: `@cloaca.trigger` and `@cloaca.reactor` take `from_`,
     `constructor`, `config`, `grants` and `runtime`.
   - The compiler bundles the providers that `#[trigger(from = ..)]` names.
@@ -850,6 +964,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docs/flags/cloacina-server.json`.
 
 ### Changed
+
+- **`cloacina_fleet_poll_floor_tenants` counts tenants with a reactor too**
+  (COLLIERY-I-0689). The fleet loop keeps one agent for a tenant with a poll
+  trigger or a reactor.
 
 - **The tasks of one Rust package now run at the same time**
   (CLOACINA-T-1310). Before, a lock held over the whole call let the tasks
@@ -1238,6 +1356,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- **Reactors move to agents** (COLLIERY-I-0689). This applies to a server
+  without `--single-trust`. A server with `--single-trust` keeps its reactors
+  in its own process.
+  - Migration `110` (Postgres and SQLite) makes the table
+    `reactor_assignments`.
+  - Upgrade the agents with the server. A reactor runs only on an agent of
+    this release (`job:reactor`); until a tenant has one, its reactors are
+    `unassigned` and their events wait.
+  - Keep one live agent for each tenant with a reactor. With an actuator the
+    fleet loop does it. A reactor holds one slot of its agent all the time:
+    count it in `--max-concurrency`.
+  - A reactor that moves to an agent starts with no checkpoint. It does not
+    read the state that the server of the earlier release kept in the
+    database: the cache, the queue of a `sequential` reactor and the state
+    of the accumulators start empty.
+  - Move each `CLOACINA_VAR_<NAME>` that an accumulator's config reads (for
+    example `CLOACINA_VAR_KAFKA_BROKER`) to the environment of the tenant's
+    agents, and let the agents reach the broker.
+  - The reactor and accumulator metrics have the label `tenant` now. Check
+    the dashboards and alerts that select or group these series.
+  - Check the sizes: a value over 8 KiB and a checkpoint over 256 KiB are
+    over the default limits. Raise `--reactor-value-max-bytes` and
+    `--reactor-checkpoint-max-bytes`, or pass large data as a pointer.
+  - A package that a server of an earlier commit of this release refused
+    for its reactive code stays refused: publish a new version.
+  - Remove `--fleet-graph-firings`, `CLOACINA_FLEET_GRAPH_FIRINGS` and the
+    chart value `fleet.graphFirings` if you set them from an earlier commit
+    of this release: the server does not know the flag.
+- **Build each stream provider again; Kafka offsets** (CLOACINA-T-1323). The
+  host does not load a stream provider of interface version 1. Build
+  `cloacina-provider-kafka` and each package that bundles it again. The
+  provider commits an offset only after the host stored the message, so
+  after a restart or a failover a consumer group reads again the messages
+  that were not stored: make the graph safe to run twice on one message.
+
 - **Build every Rust package and every native provider again**
   (CLOACINA-T-1303, CLOACINA-T-1310, COLLIERY-I-0700). This release moves
   to fidius ABI 600, plugin interface 9 and `CloacinaLog` version 2. The
@@ -1399,17 +1552,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a package the newest that is not superseded and whose build succeeded.
   The servers of 0.12 read it as the newest that is not superseded; with no
   uploads during the roll the two read the same version.
-- **Python polling accumulators poll on agents** (CLOACINA-T-1156). A server
-  without single trust no longer refuses a Python package for a polling
-  accumulator: it keeps the accumulator's timer and checkpoint and sends each
-  poll to an agent of the tenant, which calls the poll function. Agents of
-  this release register `job:accumulator_poll`; an older agent is never sent
-  such a poll, and the poll emits nothing until an agent of this release runs.
-  The fleet's floor of one agent counts each loaded Python polling
-  accumulator as it counts a poll trigger (CLOACINA-T-1164): a tenant whose
-  only polled code is a polling accumulator keeps one agent. A package the
-  previous release refused for its polling accumulator stays refused until a
-  new version is uploaded.
+- **Python polling accumulators poll on agents** (CLOACINA-T-1156,
+  COLLIERY-I-0689). A server without single trust no longer refuses a Python
+  package for a polling accumulator: the accumulator runs with its reactor
+  in a worker on an agent of the tenant, and the worker calls the poll
+  function. A package the previous release refused for its polling
+  accumulator stays refused until a new version is uploaded.
 - **Chart: `/metrics` moves off the API port** (CLOACINA-T-1025,
   CLOACINA-T-1032). `metrics.enabled` is `true` by default: the server serves
   `/metrics` on `metrics.port` (9090) through the Service
@@ -1428,13 +1576,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compiler first: the server loads a package only from the metadata document
   that its compiler stored, and the compiler describes the earlier packages
   itself. Until then the workflow detail gives `not_loaded_reason`. A
-  document of an earlier compiler keeps a stricter rule: any bundled native
-  provider and any Python reactor, graph or accumulator make the server refuse
-  the package. Without single trust, the server refuses at its first load a
-  package with code that would run in the server, with `build_status`
-  `failed`. The refusal stays when the setting changes: publish a new
-  version. To keep such packages in service, set `server.singleTrust=true`
-  before the upgrade. A package that the previous release refused for its
+  package with a reactor needs a live agent of its tenant: the reactor runs
+  on the agent. A package that the previous release refused for its
   poll trigger stays refused: publish a new version. With
   `CLOACINA_DEFAULT_EXECUTOR=default` in `server.extraEnv`, the server does
   not start without `server.singleTrust=true`.
