@@ -9,11 +9,25 @@
       "description": "Optional connect-time handshake declaring the client's protocol version. `since_id` is an advisory cursor hint; v1 ignores it (the server resets delivered→pending and replays via the relay).",
       "type": "object",
       "properties": {
-        "type": { "const": "hello" },
-        "protocol_version": { "type": "integer", "minimum": 1 },
-        "since_id": { "type": ["integer", "null"] }
+        "type": {
+          "const": "hello"
+        },
+        "protocol_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "since_id": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
       },
-      "required": ["type", "protocol_version", "since_id"],
+      "required": [
+        "type",
+        "protocol_version",
+        "since_id"
+      ],
       "additionalProperties": false
     },
     {
@@ -21,11 +35,151 @@
       "description": "Recipient confirms it has processed row `id`. Idempotent — re-acking an acked or unknown row is a no-op.",
       "type": "object",
       "properties": {
-        "type": { "const": "ack" },
-        "protocol_version": { "type": "integer", "minimum": 1 },
-        "id": { "type": "integer" }
+        "type": {
+          "const": "ack"
+        },
+        "protocol_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "id": {
+          "type": "integer"
+        }
       },
-      "required": ["type", "protocol_version", "id"],
+      "required": [
+        "type",
+        "protocol_version",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "title": "reactor_checkpoint",
+      "description": "An agent's checkpoint of a reactor it runs: all the state of the reactor and its accumulators, and the firings since the checkpoint before. The server stores it only when the agent of the connection is the owner of the reactor at `epoch`, and answers `reactor_checkpoint_stored` or `reactor_checkpoint_refused`.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "reactor_checkpoint"
+        },
+        "protocol_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reactor_name": {
+          "type": "string"
+        },
+        "epoch": {
+          "type": "integer"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "state": {
+          "type": "string",
+          "contentEncoding": "base64"
+        },
+        "firings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "reactor": {
+                "type": "string"
+              },
+              "payload": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 255
+                }
+              },
+              "fired_at_unix_ms": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "reactor",
+              "fired_at_unix_ms"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "type",
+        "protocol_version",
+        "reactor_name",
+        "epoch",
+        "version",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "title": "reactor_status",
+      "description": "What an agent reports of a reactor it runs: the health, the counters and the state the reactor API shows, as JSON text. The server keeps the last one of the owner at `epoch`. No answer is sent.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "reactor_status"
+        },
+        "protocol_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reactor_name": {
+          "type": "string"
+        },
+        "epoch": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "protocol_version",
+        "reactor_name",
+        "epoch",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "title": "reactor_metrics",
+      "description": "What the worker of a reactor recorded as metrics since the frame before: counter increases, gauge values and histogram observations, as JSON text. The server records them as its own metrics when the agent is the owner at `epoch`. No answer is sent.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "reactor_metrics"
+        },
+        "protocol_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reactor_name": {
+          "type": "string"
+        },
+        "epoch": {
+          "type": "integer"
+        },
+        "metrics": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "protocol_version",
+        "reactor_name",
+        "epoch",
+        "metrics"
+      ],
       "additionalProperties": false
     }
   ]

@@ -30,26 +30,15 @@
 //!   loads the package and runs it;
 //! - the workflow, built from those tasks;
 //! - each cron schedule (an expression, a timezone and a policy: data);
-//! - each reactor, whose accumulators are code of this crate;
-//! - the graph, with a graph function that opens nothing and fails a firing
-//!   it is asked to run: the graph executor sends each firing to an agent.
-//!   A Python graph too, from a document of format 2 (CLOACINA-T-1078);
 //! - each poll trigger, as a [`DispatchedTrigger`] and its schedule row
 //!   (CLOACINA-T-1077): the scheduler polls it at the interval of the
 //!   document, and each poll runs on an agent of the tenant, which answers
-//!   fire or skip;
-//! - each polling accumulator of a Python package, with no code
-//!   (CLOACINA-T-1156): the timer, the boundary send and the checkpoint stay
-//!   here, and each poll runs on an agent of the tenant, which answers a
-//!   value or no change.
+//!   fire or skip.
 //!
-//! A package whose code would have to run in this process is refused, with
-//! the reason. For a document of format 2 the list is in
-//! [`crate::registry::in_process`]: a stream accumulator on a native
-//! provider, a Python stream accumulator, and a Rust package's polling
-//! accumulator. A document of format 1 keeps the rule of
-//! CLOACINA-T-1075, less the poll trigger: any bundled native provider, and
-//! any Python reactor, graph or accumulator.
+//! The reactors of the package and the graph bound to them are not loaded
+//! here: they go to the reactor host, which runs each reactor in a worker on
+//! an agent of the tenant (CLOACINA-A-0024). With no reactor host a package
+//! with a reactor or a graph is refused.
 //!
 //! [`DispatchedTrigger`]: crate::trigger::DispatchedTrigger
 

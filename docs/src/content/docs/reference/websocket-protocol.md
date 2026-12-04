@@ -328,8 +328,8 @@ variant. The repository has them in `docs/public/schemas/ws/`:
 
 | Schema | Covers |
 |---|---|
-| [`delivery-server-message.schema.json`](../../schemas/ws/delivery-server-message.schema.json) | `welcome`, `push` |
-| [`delivery-client-message.schema.json`](../../schemas/ws/delivery-client-message.schema.json) | `hello`, `ack` |
+| [`delivery-server-message.schema.json`](../../schemas/ws/delivery-server-message.schema.json) | `welcome`, `push`, `reactor_checkpoint_stored`, `reactor_checkpoint_refused` |
+| [`delivery-client-message.schema.json`](../../schemas/ws/delivery-client-message.schema.json) | `hello`, `ack`, `reactor_checkpoint`, `reactor_status`, `reactor_metrics` |
 | [`reactor-command.schema.json`](../../schemas/ws/reactor-command.schema.json) | `force_fire`, `fire_with`, `get_state`, `pause`, `resume` |
 | [`reactor-response.schema.json`](../../schemas/ws/reactor-response.schema.json) | `fired`, `state`, `paused`, `resumed`, `error` |
 

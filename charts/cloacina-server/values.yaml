@@ -264,6 +264,34 @@ context:
   maxBytes: 16777216
 
 # ===========================================================================
+# Reactor size limits (CLOACINA-T-1327)
+#
+# For a reactor that runs on an agent (a server without single trust). A
+# reactor reacts to small pushed values: pass large data as a pointer. The
+# server sends the limits to the agent with the reactor's start. 0 turns a
+# limit off.
+# ===========================================================================
+reactorLimits:
+  # -- Largest size in bytes of one value into an accumulator, and of one
+  # value an accumulator gives its reactor. An injected event over it is
+  # refused; one from a stream source is dropped and counted
+  # (`CLOACINA_REACTOR_VALUE_MAX_BYTES`). Default 8 KiB; `0`: off.
+  valueMaxBytes: 8192
+  # -- Size in bytes of a reactor's checkpoint above which it is logged and
+  # counted in `cloacina_reactor_checkpoint_size_warnings_total`
+  # (`CLOACINA_REACTOR_CHECKPOINT_WARN_BYTES`). Default 64 KiB; `0`: off.
+  checkpointWarnBytes: 65536
+  # -- Largest size in bytes of a reactor's checkpoint. A larger one is not
+  # stored: the reactor runs on and shows as degraded
+  # (`CLOACINA_REACTOR_CHECKPOINT_MAX_BYTES`). Default 256 KiB; `0`: off.
+  checkpointMaxBytes: 262144
+  # -- Largest size in bytes of the values that wait in the queue of a
+  # `sequential` reactor. At the cap the reactor takes no new value until the
+  # queue is shorter (`CLOACINA_REACTOR_QUEUE_MAX_BYTES`). Default 1 MiB;
+  # `0`: off.
+  queueMaxBytes: 1048576
+
+# ===========================================================================
 # Package size limits (CLOACINA-T-1048, CLOACINA-T-1106)
 #
 # The defaults are the server's own. A Python package carries its vendored

@@ -55,7 +55,7 @@ library and imports no tenant Python module, and sends every task to an agent
 of the tenant. A task waits until such an agent can take it. A poll trigger's
 polls also run on an agent of the tenant, and each reactor of a tenant runs
 in a worker process on one of its agents; a tenant with a poll trigger or a
-reactor keeps one agent. A `{{ VAR }}` in an accumulator's config is read
+reactor keeps one agent. A `{{ "{{ VAR }}" }}` in an accumulator's config is read
 from `CLOACINA_VAR_<NAME>` in the agent's environment, not the server's.
 
 `server.singleTrust=true` (`--single-trust`) is for a server whose every

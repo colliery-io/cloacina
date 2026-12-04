@@ -345,6 +345,15 @@ spec:
               value: {{ .Values.context.warnBytes | int64 | quote }}
             - name: CLOACINA_CONTEXT_MAX_BYTES
               value: {{ .Values.context.maxBytes | int64 | quote }}
+            # CLOACINA-T-1327: the size limits of a reactor on an agent.
+            - name: CLOACINA_REACTOR_VALUE_MAX_BYTES
+              value: {{ .Values.reactorLimits.valueMaxBytes | int64 | quote }}
+            - name: CLOACINA_REACTOR_CHECKPOINT_WARN_BYTES
+              value: {{ .Values.reactorLimits.checkpointWarnBytes | int64 | quote }}
+            - name: CLOACINA_REACTOR_CHECKPOINT_MAX_BYTES
+              value: {{ .Values.reactorLimits.checkpointMaxBytes | int64 | quote }}
+            - name: CLOACINA_REACTOR_QUEUE_MAX_BYTES
+              value: {{ .Values.reactorLimits.queueMaxBytes | int64 | quote }}
             # CLOACINA-T-1106: the wait for a package artifact, and the size
             # limits of a package.
             - name: CLOACINA_FLEET_ARTIFACT_FETCH_WAIT_S
