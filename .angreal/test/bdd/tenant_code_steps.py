@@ -327,7 +327,10 @@ def _refused(world, role, sql):
     """Run `sql` as `role` (SET ROLE). Returns (refused, what Postgres said)."""
     code, _out, err = _psql(world, f'SET ROLE "{role}"; {sql}')
     refused = code != 0 and "permission denied" in err
-    return refused, (err.splitlines()[-1] if err else f"exit {code}")
+    # What Postgres said: its ERROR line, not the last line (which is
+    # kubectl's own, about the exit code).
+    said = next((line for line in err.splitlines() if "ERROR" in line), "")
+    return refused, (said or (err.splitlines()[-1] if err else f"exit {code}"))
 
 
 # --- Background ------------------------------------------------------------------
@@ -839,7 +842,7 @@ def then_build_role_public(world):
     # The global tables are in the schema `cloacina_global` (CLOACINA-T-1080);
     # `public` keeps the public tenant's own tables.
     for table in ("cloacina_global.api_keys", "cloacina_global.fleet_agents",
-                  "public.tenant_secrets", "public.workflow_executions"):
+                  "public.secrets", "public.workflow_executions"):
         refused, said = _refused(world, role, f"SELECT count(*) FROM {table}")
         world.note(f"{role} reads {table}: {said if refused else 'allowed'}")
         if not refused and "does not exist" not in said:
