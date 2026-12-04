@@ -10,23 +10,17 @@ name: CLI E2E
 # demand, and from the nightly suite, which is the release gate
 # (unified_release.yml calls nightly.yml).
 
+# CLOACINA-T-1373: on a pull request and in the merge queue, the job
+# `CLI E2E` of ci.yml calls this workflow. The list of paths is the filter
+# `cli` of the `Detect Changes` job there.
+
 on:
-  pull_request:
-    paths:
-      - 'crates/cloacinactl/**'
-      - 'crates/cloacina-client/**'
-      - 'crates/cloacina-api-types/**'
-      - 'crates/cloacina-server/src/routes/**'
-      - 'crates/cloacina-server/src/lib.rs'
-      - '.angreal/test/e2e/cli.py'
-      - '.angreal/docker-compose.yaml'
-      - '.github/workflows/cli-e2e.yml'
   workflow_dispatch: {}
   workflow_call: {}
 
 concurrency:
   group: cli-e2e-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 env:
   CARGO_NET_RETRY: "10"

@@ -28,7 +28,6 @@ cloaca.constructor(
         "severity": "error",
         "dedup_key": "",
         "timeout_ms": 5000,
-        "retry_on_429": False,
     },
     grants=GRANTS,
 )
@@ -49,7 +48,6 @@ cloaca.constructor(
         "events_url": EVENTS_URL,
         "dedup_key": "",
         "timeout_ms": 5000,
-        "retry_on_429": False,
     },
     grants=GRANTS,
     dependencies=["carry_key"],

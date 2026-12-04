@@ -178,6 +178,159 @@ class FeatureTest(unittest.TestCase):
         self.assertEqual(results[0].outcome, gherkin.CANNOT_JUDGE)
 
 
+# --- The full stop (CLOACINA-T-1368) ------------------------------------------------------
+
+class FullStopTest(unittest.TestCase):
+    def test_0_12_to_0_13_is_a_full_stop_the_promise_covers(self):
+        self.assertEqual(upgrade_plan.full_stop_allowed("v0.12.0", "0.13.0"), (True, ""))
+        self.assertEqual(upgrade_plan.allowed("full-stop", "v0.12.0", "0.13.0"), (True, ""))
+        self.assertFalse(upgrade_plan.allowed("rolling", "v0.12.0", "0.13.0")[0])
+
+    def test_one_minor_at_a_time_and_the_same_major(self):
+        self.assertIn("one minor at a time", upgrade_plan.full_stop_allowed("v0.11.1", "0.13.0")[1])
+        self.assertFalse(upgrade_plan.full_stop_allowed("v0.14.0", "1.0.0")[0])
+        self.assertFalse(upgrade_plan.full_stop_allowed("v0.14.0", "0.13.0")[0])
+        self.assertFalse(upgrade_plan.full_stop_allowed(None, "0.13.0")[0])
+
+    def test_an_unknown_mode_is_refused(self):
+        with self.assertRaises(ValueError):
+            upgrade_plan.allowed("blue-green", "v0.13.0", "0.14.0")
+
+
+class PreviousReleaseTest(unittest.TestCase):
+    """What the fixtures and the driver change for a release before 0.13.0."""
+
+    def _fixture(self, *parts):
+        with open(os.path.join(ROOT, "examples", "fixtures", *parts), encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_the_rust_fixture_for_0_12_has_its_pins_and_no_rust_version(self):
+        text = upgrade_plan.previous_cargo_toml(
+            self._fixture("standing-rollup-rust", "Cargo.toml"), "0.12.0")
+        self.assertIn('cloacina-workflow-plugin = "0.12"', text)
+        self.assertNotIn("rust-version", text)
+        self.assertIn('edition = "2024"', text)
+
+    def test_the_rust_fixture_for_0_13_keeps_its_rust_version(self):
+        text = upgrade_plan.previous_cargo_toml(
+            self._fixture("standing-rollup-rust", "Cargo.toml"), "0.13.0")
+        self.assertIn('cloacina-workflow-plugin = "0.13"', text)
+        self.assertIn("rust-version", text)
+
+    def test_the_python_fixture_for_0_12_has_no_task_timeout(self):
+        source = self._fixture("standing-hold-py", "workflow", "standing_hold", "tasks.py")
+        self.assertIn("timeout_seconds=", source)
+        text = upgrade_plan.previous_tasks_py(source, "0.12.0")
+        self.assertNotIn("timeout_seconds", text)
+        self.assertIn("@cloaca.task(dependencies=[], retry_attempts=0)", text)
+        self.assertEqual(upgrade_plan.previous_tasks_py(source, "0.13.0"), source)
+
+    def test_the_agent_key_role_and_the_long_hold(self):
+        self.assertEqual(upgrade_plan.agent_key_role("0.12.0"), "read")
+        self.assertEqual(upgrade_plan.agent_key_role("0.13.0"), "agent")
+        self.assertEqual(upgrade_plan.long_hold_seconds("0.12.0", 600), 240)
+        self.assertEqual(upgrade_plan.long_hold_seconds("0.13.0", 600), 600)
+
+    def test_the_values_of_a_0_12_install_say_nothing_of_external_agents(self):
+        values = "fleet:\n  actuator: none\n  externalAgents: true\n  agentImage: x\n"
+        self.assertEqual(upgrade_plan.previous_values(values, "0.12.0"),
+                         "fleet:\n  actuator: none\n  agentImage: x\n")
+        self.assertEqual(upgrade_plan.previous_values(values, "0.13.0"), values)
+
+    def test_the_first_start_lines(self):
+        log = "\n".join([
+            "[pod/a] 2026-12-04T00:00:01Z INFO global tables moved to cloacina_global tables=9",
+            "[pod/a] 2026-12-04T00:00:02Z INFO tenant schema migrations checked tenants=2",
+            "[pod/b] 2026-12-04T00:00:03Z INFO tenant schema migrations checked tenants=2",
+            "[pod/b] INFO server ready",
+        ])
+        found = upgrade_plan.first_start_lines(log)
+        self.assertEqual(len(found["moved"]), 1)
+        self.assertEqual(len(found["migrated"]), 2)
+
+    def test_the_server_logs_the_first_start_lines(self):
+        path = os.path.join(ROOT, "crates", "cloacina-server", "src", "startup_migrations.rs")
+        with open(path, encoding="utf-8") as handle:
+            source = handle.read()
+        for words in upgrade_plan.FIRST_START.values():
+            self.assertIn(f'"{words}"', source)
+
+
+class FiresAcrossStopTest(unittest.TestCase):
+    # Minutes 60 .. 900; the servers stop at 400 and fire again from 720.
+    START, END, STOP = 60, 900, 400
+
+    def _judge(self, fired, policy="skip"):
+        return upgrade_plan.judge_fires_across_stop(fired, self.START, self.END, self.STOP, policy)
+
+    def test_skip_one_due_fire_then_a_gap_then_every_minute(self):
+        fired = [60, 120, 180, 240, 300, 360, 420, 720, 780, 840, 900]
+        missing, doubled, gap, resumed = self._judge(fired)
+        self.assertEqual((missing, doubled), ([], []))
+        self.assertEqual(gap, [480, 540, 600, 660])
+        self.assertEqual(resumed, 720)
+
+    def test_skip_when_the_minute_before_the_stop_may_be_the_due_fire(self):
+        fired = [60, 120, 180, 240, 300, 360, 720, 780, 840, 900]
+        missing, _doubled, gap, _resumed = self._judge(fired)
+        # 360 is less than a minute before the stop: the old servers or the
+        # new start fired it. The minutes rule cannot tell the two apart.
+        self.assertEqual(missing, [])
+        self.assertEqual(gap, [420, 480, 540, 600, 660])
+
+    def test_a_minute_missing_before_the_stop_is_a_failure(self):
+        fired = [60, 180, 240, 300, 360, 420, 720, 780, 840, 900]
+        missing, _d, _g, _r = self._judge(fired)
+        self.assertEqual(missing, [120])
+
+    def test_a_second_gap_after_the_schedule_fired_again_is_a_failure(self):
+        fired = [60, 120, 180, 240, 300, 360, 420, 720, 840, 900]
+        missing, _d, gap, _r = self._judge(fired)
+        self.assertEqual(missing, [780])
+        self.assertEqual(gap, [480, 540, 600, 660])
+
+    def test_a_schedule_that_never_fires_again(self):
+        fired = [60, 120, 180, 240, 300, 360, 420]
+        _m, _d, _g, resumed = self._judge(fired)
+        self.assertIsNone(resumed)
+
+    def test_run_all_lets_no_minute_go(self):
+        fired = [60, 120, 180, 240, 300, 360, 420, 720, 780, 840, 900]
+        missing, _d, gap, _r = self._judge(fired, "run_all")
+        self.assertEqual(missing, [480, 540, 600, 660])
+        self.assertEqual(gap, [])
+
+    def test_a_doubled_fire(self):
+        fired = [60, 120, 180, 240, 300, 360, 420, 420, 720, 780, 840, 900]
+        self.assertEqual(self._judge(fired)[1], [420])
+
+
+class FullStopFeatureTest(unittest.TestCase):
+    def _feature(self):
+        features = chapters.load_features(chapters.find("upgrade"), ROOT)
+        return next(f for f in features if f.path.endswith("full_stop_upgrade.feature"))
+
+    def test_every_step_has_one_definition(self):
+        problems, _notes = gherkin.check(self._feature(), chapter.steps)
+        self.assertEqual(problems, [])
+
+    def test_the_checks_that_mean_something_across_a_stop_have_a_scenario(self):
+        names = " ".join(s.name for s in self._feature().scenarios)
+        for words in ("Migrations", "long task in flight across the stop", "catch-up policy",
+                      "Agents of the previous release", "Packages of the previous release",
+                      "cloacinactl", "after the upgrade finishes"):
+            self.assertIn(words, names)
+        self.assertNotIn("logs no SQL error", names)
+
+    def test_the_long_task_starts_last_before_the_stop(self):
+        first = self._feature().scenarios[0]
+        self.assertIn("long task", first.steps[-2].text)
+
+    def test_the_driver_has_a_feature_for_each_mode(self):
+        for name in ("rolling_upgrade.feature", "full_stop_upgrade.feature"):
+            self.assertTrue(os.path.exists(os.path.join(ROOT, "features", "upgrade", name)))
+
+
 # --- The API through the roll (note n-16) --------------------------------------------
 
 def _refused():

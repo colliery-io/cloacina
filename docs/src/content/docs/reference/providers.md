@@ -109,6 +109,8 @@ credentials](../../how-to/service/deploy-an-execution-agent-fleet/#give-the-agen
 - `SSLMODE` is `require` or `disable`. With `require`, the member checks the
   server certificate against the system roots and the PEM file in
   `SSLROOTCERT`.
+  A certificate that neither trusts fails the call, and the message says to
+  set `SSLROOTCERT`. A server with no TLS fails with `require`.
 - An agent reads a changed value when it restarts.
 - A missing variable fails the task or the poll, and the message names the
   variable.

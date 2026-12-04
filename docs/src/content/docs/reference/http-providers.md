@@ -20,18 +20,19 @@ Use it for HTTP APIs and for generic webhooks.
 | `request` | task | `connection`, `method`, `url`, `headers`, `body`, `accepted_statuses`, `timeout_ms`, `output_dir`, `retry_on_429` | `request_body`, `request_path` | `status`, `headers`, `body_len`, `body` or `body_path`, `json` |
 | `url_matches` | trigger | `connection`, `method`, `url`, `headers`, `body`, `timeout_ms`, `status`, `json_pointer`, `json_value`, `once` | none | `status`, `body`, `value` |
 
-Give each config field. Give an empty string for a text field that you do
-not use, and `0` for a number that you do not use.
+Give each config field but `retry_on_429`, which defaults to `false`. Give an
+empty string for a text field that you do not use, and `0` for a number that
+you do not use.
 
 ### A 429 answer and `retry_on_429`
 
 Each member that sends a request as a task (`request`, `post_message`,
 `trigger_incident`, `resolve_incident`) has the config field
-`retry_on_429`. Give it in each config.
+`retry_on_429`. It defaults to `false`: leave it out, or set it to `true`.
 
 | `retry_on_429` | A 429 answer |
 |---|---|
-| `false` | The task fails, and the engine does not retry it, whatever the retry policy of the task says. The error has the status and the `Retry-After` value. Use `false` when you do not know. |
+| `false` | The task fails, and the engine does not retry it, whatever the retry policy of the task says. The error has the status and the `Retry-After` value. Use `false` when you do not know. This is the default. |
 | `true` | The task fails, and the engine retries it by the retry policy of the task. The retry waits the `Retry-After` time when it is longer than the delay of the policy. A `Retry-After` date counts from the time of the answer. With no `Retry-After` header, the retry waits the delay of the policy. |
 
 The member sends one request for each attempt. Another error status keeps
@@ -51,7 +52,7 @@ trigger polls again at its next interval.
 | `accepted_statuses` | string | `request`: the statuses from 400 to 599 that do not fail the task, with commas between them, for example `404, 409`. |
 | `timeout_ms` | integer | The time limit in milliseconds for the connection, the first byte and each wait between bytes. `0`: the default of the host. |
 | `output_dir` | string | `request`: the directory for a body over 1 MiB. Empty: a body over 1 MiB fails the task. |
-| `retry_on_429` | boolean | `request`: `true` retries the task after a 429, `false` does not. See [A 429 answer](#a-429-answer-and-retry_on_429). |
+| `retry_on_429` | boolean | `request`: `true` retries the task after a 429, `false` (the default) does not. See [A 429 answer](#a-429-answer-and-retry_on_429). |
 | `status` | integer | `url_matches`: the status to match. `0`: the status is not checked. |
 | `json_pointer` | string | `url_matches`: a JSON Pointer (RFC 6901) into the response body, for example `/job/state`. Empty: the body is not checked. |
 | `json_value` | string | `url_matches`: the value to match at `json_pointer`, as JSON text (`true`, `3`, `"done"`). Text that is not JSON is a string: `done` is the same as `"done"`. |
@@ -169,8 +170,7 @@ pub mod notify_deploy {
             body = "{\"text\": \"deploy finished\"}",
             accepted_statuses = "",
             timeout_ms = 10000,
-            output_dir = "",
-            retry_on_429 = false
+            output_dir = ""
         },
         grants = { http = ["hooks.example.com"], env = ["HTTP_OPS_WEBHOOK_PATH"] },
     );
@@ -216,7 +216,6 @@ cloaca.constructor(
         "accepted_statuses": "",
         "timeout_ms": 10000,
         "output_dir": "",
-        "retry_on_429": False,
     },
     grants={"http": ["hooks.example.com"], "env": ["HTTP_OPS_WEBHOOK_PATH"]},
 )
@@ -242,7 +241,7 @@ API method `chat.postMessage` with a bot token.
 | `channel` | string | The channel ID, for example `C0123456789`, or the channel name. The bot must be a member of the channel. |
 | `text` | string | The message text. Empty is permitted when the param `message_blocks` gives blocks. |
 | `timeout_ms` | integer | The time limit in milliseconds. `0`: the default of the host. |
-| `retry_on_429` | boolean | `true` retries the task after a 429, `false` does not. See [A 429 answer](#a-429-answer-and-retry_on_429). |
+| `retry_on_429` | boolean | `true` retries the task after a 429, `false` (the default) does not. See [A 429 answer](#a-429-answer-and-retry_on_429). |
 | `message_text` | string, optional | The text for one run, in place of `text`. |
 | `message_blocks` | JSON array or string, optional | The Block Kit blocks of the message: a JSON array of block objects, or a string that holds the array. With blocks, Slack shows the text only in notifications. |
 
@@ -263,7 +262,7 @@ context.
   example ``Slack error `channel_not_found` ``. When Slack names a missing
   scope, the message names it too.
 - A 429 fails with the wait of its `Retry-After` header. With
-  `retry_on_429 = false` the engine does not retry the task; with `true` it
+  `retry_on_429` false (the default) the engine does not retry the task; with `true` it
   retries the task after the `Retry-After` time. Another status from 400 to 599 fails with the
   status and the first 256 bytes of the body.
 - The member does not retry. The retry policy of the task decides.
@@ -302,8 +301,7 @@ pub mod alert_ops {
             api_url = "",
             channel = "C0123456789",
             text = "The nightly load failed",
-            timeout_ms = 10000,
-            retry_on_429 = false
+            timeout_ms = 10000
         },
         grants = { http = ["slack.com"], env = ["SLACK_OPS_TOKEN"] },
     );
@@ -325,7 +323,6 @@ cloaca.constructor(
         "channel": "C0123456789",
         "text": "The nightly load failed",
         "timeout_ms": 10000,
-        "retry_on_429": False,
     },
     grants={"http": ["slack.com"], "env": ["SLACK_OPS_TOKEN"]},
 )
@@ -354,7 +351,7 @@ the PagerDuty Events API v2 with the routing key of a service integration.
 | `severity` | string | `trigger_incident`: `critical`, `error`, `warning` or `info`. |
 | `dedup_key` | string | The dedup key of the incident, at most 255 characters. `trigger_incident`: empty lets PagerDuty make a key. `resolve_incident`: the key to resolve. |
 | `timeout_ms` | integer | The time limit in milliseconds. `0`: the default of the host. |
-| `retry_on_429` | boolean | `true` retries the task after a 429, `false` does not. See [A 429 answer](#a-429-answer-and-retry_on_429). |
+| `retry_on_429` | boolean | `true` retries the task after a 429, `false` (the default) does not. See [A 429 answer](#a-429-answer-and-retry_on_429). |
 | `incident_summary` | string, optional | `trigger_incident`: the summary for one run, in place of `summary`. |
 | `incident_dedup_key` | string, optional | The dedup key for one run, in place of `dedup_key`. |
 | `incident_details` | JSON object, optional | `trigger_incident`: the custom details of the incident. |
@@ -382,7 +379,7 @@ Both members put the `dedup_key` of the answer of PagerDuty in the context.
   PagerDuty, for example `PagerDuty rejected the event (HTTP 400): Event
   object is invalid: ...`.
 - A 429 fails with the wait of its `Retry-After` header. With
-  `retry_on_429 = false` the engine does not retry the task; with `true` it
+  `retry_on_429` false (the default) the engine does not retry the task; with `true` it
   retries the task after the `Retry-After` time. A status from 500 to 599 fails with the
   status and the first 256 bytes of the body.
 - The members do not retry. The retry policy of the task decides.
@@ -425,8 +422,7 @@ pub mod page_oncall {
             source = "etl-runner",
             severity = "error",
             dedup_key = "nightly-load",
-            timeout_ms = 10000,
-            retry_on_429 = false
+            timeout_ms = 10000
         },
         grants = { http = ["events.pagerduty.com"], env = ["PAGERDUTY_DB_ONCALL_ROUTING_KEY"] },
     );
@@ -444,8 +440,7 @@ pub mod clear_page {
             connection = "db-oncall",
             events_url = "",
             dedup_key = "nightly-load",
-            timeout_ms = 10000,
-            retry_on_429 = false
+            timeout_ms = 10000
         },
         grants = { http = ["events.pagerduty.com"], env = ["PAGERDUTY_DB_ONCALL_ROUTING_KEY"] },
     );
@@ -469,7 +464,6 @@ cloaca.constructor(
         "severity": "error",
         "dedup_key": "nightly-load",
         "timeout_ms": 10000,
-        "retry_on_429": False,
     },
     grants={"http": ["events.pagerduty.com"], "env": ["PAGERDUTY_DB_ONCALL_ROUTING_KEY"]},
 )

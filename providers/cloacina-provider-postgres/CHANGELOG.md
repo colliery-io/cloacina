@@ -7,6 +7,9 @@ cloacina core (ADR A-0010); config-schema changes are breaking changes.
 
 ### Added
 
+- An untrusted server certificate fails with a message that says to set
+  `POSTGRES_<CONNECTION>_SSLROOTCERT`; tests of `SSLMODE=require` against a
+  server with a test CA (CLOACINA-T-1360).
 - `key` on `new_rows`: a unique column that orders rows with one `column`
   value; the cursor is then `{"last": v, "key": k}` (CLOACINA-T-1357).
 - `params_key` on `query`, `execute` and `query_to_file`: the context key of

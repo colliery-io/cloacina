@@ -31,8 +31,14 @@
 # candidates, writes the COMPAT diff and the notes to the job summary, and
 # skips the publish job (no token, no environment).
 #
-# CLOACINA-T-1365 adds a core-version axis to the certify matrix (3 core
-# minors): `provider_wave.py matrix` then gives one row per provider and core.
+# Release gate (CLOACINA-T-1365, decision 3 of COLLIERY-I-0699): the certify
+# matrix has a core-version axis. A provider certifies against each published
+# core minor of its window: the floor of its committed core range, then the
+# next published minors, at most three. `provider_wave.py matrix` gives one leg
+# per provider and core; `pin-core` resolves the leg's lock files to the
+# published release of that core (crates.io, never the dev patch, no manifest
+# change). One failed leg refuses the provider's publish, and its verdict names
+# the core. COMPAT.toml gets one row per provider and core.
 name: "Provider Release Wave"
 
 on:
@@ -100,7 +106,7 @@ jobs:
           echo "matrix=$(python3 scripts/provider_wave.py matrix --json)" >> "$GITHUB_OUTPUT"
 
   certify:
-    name: "Certify: ${{ matrix.name }}"
+    name: "Certify: ${{ matrix.name }} (core ${{ matrix.core || 'none' }})"
     needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -113,9 +119,22 @@ jobs:
       PROVIDER_NAME: ${{ matrix.name }}
       PROVIDER_VERSION: ${{ matrix.version }}
       CANDIDATE: ${{ matrix.candidate }}
+      CORE: ${{ matrix.core }}
       PUBLISH: ${{ needs.plan.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
+
+      # No floor in the committed range, or no published core in the window.
+      - name: Core window
+        id: window
+        env:
+          CORE_ERROR: ${{ matrix.core_error }}
+          WINDOW: ${{ join(matrix.window, ', ') }}
+        run: |
+          if [ -z "$CORE" ]; then
+            echo "::error::$PROVIDER_NAME: $CORE_ERROR"; exit 1
+          fi
+          echo "$PROVIDER_NAME: core $CORE of the window [$WINDOW]"
 
       - uses: ./.github/actions/free-disk-space
 
@@ -203,7 +222,14 @@ jobs:
         if: matrix.candidate
         run: python3 scripts/provider_wave.py guard "$PROVIDER_DIR"
 
-      - name: Certify — E2E against crates.io core
+      # The lock files of the provider and its harness take the newest
+      # published release of this leg's core. Fails when the committed range
+      # does not admit it.
+      - name: Resolve core ${{ matrix.core }} from crates.io
+        id: pin
+        run: python3 scripts/provider_wave.py pin-core "$PROVIDER_DIR" "$CORE"
+
+      - name: Certify — E2E against crates.io core ${{ matrix.core }}
         id: certify
         working-directory: providers/${{ matrix.dir }}/certify
         env:
@@ -220,18 +246,23 @@ jobs:
           fi
           cargo run --release
 
-      # Dry run only: the publish job (below) does the real publish.
+      # Dry run only, in the floor leg: the publish job (below) does the real
+      # publish. The committed lock files come back first.
       - name: Publish dry run (certified candidates only)
         id: dry_run
-        if: matrix.candidate && needs.plan.outputs.publish != 'true'
+        if: matrix.candidate && matrix.first && needs.plan.outputs.publish != 'true'
         working-directory: providers/${{ matrix.dir }}
-        run: cargo publish --dry-run
+        run: |
+          git checkout -- .
+          cargo publish --dry-run
 
       - name: Verdict
         if: always()
         env:
+          WINDOW_STEP: ${{ steps.window.outcome }}
           BOUNDARY: ${{ steps.boundary.outcome }}
           GUARD: ${{ steps.guard.outcome }}
+          PIN: ${{ steps.pin.outcome }}
           CERTIFY: ${{ steps.certify.outcome }}
           DRY_RUN: ${{ steps.dry_run.outcome }}
         run: |
@@ -239,8 +270,11 @@ jobs:
           python3 - <<'EOF'
           import json, os
           e = os.environ
-          failed = next((s for s, k in (("build boundary", "BOUNDARY"), ("guard", "GUARD"),
-                                        ("certify", "CERTIFY")) if e[k] == "failure"), "")
+          core = e["CORE"]
+          failed = next((s for s, k in (
+              ("core window", "WINDOW_STEP"), ("build boundary", "BOUNDARY"), ("guard", "GUARD"),
+              (f"resolve core {core}", "PIN"), (f"certify against core {core}", "CERTIFY"),
+          ) if e[k] == "failure"), "")
           certified = e["CERTIFY"] == "success"
           published = "no"
           if certified and e["CANDIDATE"] == "true":
@@ -248,20 +282,21 @@ jobs:
                   published = "pending"  # the publish job sets it
               else:
                   published = {"success": "dry-run", "failure": "failed"}.get(e["DRY_RUN"], "no")
-          v = {"name": e["PROVIDER_NAME"], "version": e["PROVIDER_VERSION"],
+          v = {"name": e["PROVIDER_NAME"], "dir": e["PROVIDER_DIR"], "core": core,
+               "version": e["PROVIDER_VERSION"],
                "candidate": e["CANDIDATE"] == "true", "certified": certified,
                "published": published,
-               # A service or toolchain step that failed skips all three.
-               "failed_step": failed or ("" if certified else "setup")}
+               # A service or toolchain step that failed skips the others.
+               "failed_step": failed or ("" if certified else f"setup (core {core})")}
           print(json.dumps(v))
-          with open(f"verdict/certify-{e['PROVIDER_DIR']}.json", "w") as f:
+          with open(f"verdict/certify-{e['PROVIDER_DIR']}-core-{core or 'none'}.json", "w") as f:
               json.dump(v, f)
           EOF
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: verdict-${{ matrix.dir }}
+          name: verdict-${{ matrix.dir }}-core-${{ matrix.core || 'none' }}
           path: verdict/
           retention-days: 30
 
@@ -269,7 +304,8 @@ jobs:
         if: failure() && contains(matrix.services, 'aws-emulator')
         run: docker logs cloacina-aws-emulator || true
 
-  # The certified candidates, from the verdicts of the certify legs.
+  # The candidates certified against each core of their window, from the
+  # verdicts of the certify legs. One failed leg leaves the provider out.
   gate:
     name: "Choose what to publish"
     needs: [plan, certify]
@@ -279,6 +315,7 @@ jobs:
       matrix: ${{ steps.pick.outputs.matrix }}
       any: ${{ steps.pick.outputs.any }}
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: verdict-*
@@ -287,19 +324,10 @@ jobs:
       - name: Certified candidates
         id: pick
         run: |
-          python3 - <<'EOF'
-          import json, os, pathlib
-          rows = []
-          for f in sorted(pathlib.Path("verdicts").glob("certify-*.json")):
-              v = json.loads(f.read_text())
-              if v["certified"] and v["candidate"]:
-                  rows.append({"dir": f.stem[len("certify-"):], "name": v["name"],
-                               "version": v["version"]})
-          print(json.dumps(rows, indent=1))
-          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              out.write(f"matrix={json.dumps(rows)}\n")
-              out.write(f"any={'true' if rows else 'false'}\n")
-          EOF
+          rows=$(python3 scripts/provider_wave.py gate --verdicts verdicts)
+          echo "$rows"
+          echo "matrix=$rows" >> "$GITHUB_OUTPUT"
+          if [ "$rows" = "[]" ]; then echo "any=false"; else echo "any=true"; fi >> "$GITHUB_OUTPUT"
 
   publish:
     name: "Publish: ${{ matrix.name }}"

@@ -7,6 +7,8 @@ cloacina core (ADR A-0010); config-schema changes are breaking changes.
 
 ### Added
 
+- `fire_on_existing` defaults to `false`: a consumer may leave it out
+  (CLOACINA-T-1364).
 - The first version (CLOACINA-T-1339, COLLIERY-I-0697). A native provider on
   the AWS SDK for Rust, with the S3 features it needs only.
 - Task members `get_object`, `put_object`, `list`, `copy`, `delete`,

@@ -9,10 +9,19 @@ on:
       include_macos:
         type: boolean
         default: false
+      # CLOACINA-T-1373: the two tiers of ci.yml. `fast`: unit tests and
+      # macro tests. `heavy`: feature builds, integration tests, server
+      # sqlite tests and metrics format. The nightly run takes both defaults.
+      fast:
+        type: boolean
+        default: true
+      heavy:
+        type: boolean
+        default: true
 
 concurrency:
   group: cloacina-tests-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 # Force HTTP/1.1 for crates.io fetches — HTTP/2 multiplexing intermittently
 # fails with "[16] Error in the HTTP2 framing layer" (exit 56) on dependency
@@ -48,6 +57,7 @@ jobs:
   # Python bindings, which link separately from the cloacina test binary.
   feature-builds:
     name: Feature Build (${{ matrix.features.name }})
+    if: inputs.heavy
     strategy:
       fail-fast: false
       matrix:
@@ -103,6 +113,7 @@ jobs:
   # Unit tests - fast, fail-fast enabled, cross-platform
   unit-tests:
     name: Unit Tests (${{ matrix.os }})
+    if: inputs.fast
     strategy:
       fail-fast: true
       matrix:
@@ -162,6 +173,7 @@ jobs:
   # disabled to catch multi-backend issues.
   integration-tests:
     name: Integration Tests (${{ matrix.layer }}, ${{ matrix.backend }})
+    if: inputs.heavy
     strategy:
       fail-fast: false
       matrix:
@@ -372,6 +384,7 @@ jobs:
   # postgres: the build still holds the Postgres tests, so Postgres runs here.
   server-sqlite-tests:
     name: Server Tests (sqlite feature)
+    if: inputs.heavy
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -421,14 +434,15 @@ jobs:
       - name: No role left by the tests
         run: scripts/check_test_roles.sh compare "$RUNNER_TEMP/roles-before.txt"
 
-  # Macro tests - only need to run once per backend (ubuntu only)
+  # Macro tests - only need to run once per backend (ubuntu only).
+  # CLOACINA-T-1373: one job runs the two backends in sequence (it was one
+  # job of 2 to 3 minutes per backend). The sqlite step runs also when the
+  # postgres step fails.
   macro-tests:
-    name: Macro Tests (${{ matrix.backend }})
-    strategy:
-      fail-fast: true
-      matrix:
-        backend: [postgres, sqlite]
+    name: Macro Tests
+    if: inputs.fast
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@v4
@@ -456,24 +470,27 @@ jobs:
           shared-key: "cloacina-ubuntu-latest"
 
       - name: Install PostgreSQL dev libraries
-        if: matrix.backend == 'postgres'
         uses: ./.github/actions/apt-install
         with:
           packages: libpq-dev
 
       - name: Start PostgreSQL services
-        if: matrix.backend == 'postgres'
         uses: hoverkraft-tech/compose-action@v2.0.1
         with:
           compose-file: ".angreal/docker-compose.yaml"
           services: postgres
 
-      - name: Run macro tests (${{ matrix.backend }})
-        run: angreal test macros --backend ${{ matrix.backend }}
+      - name: Run macro tests (postgres)
+        run: angreal test macros --backend postgres
+
+      - name: Run macro tests (sqlite)
+        if: ${{ !cancelled() }}
+        run: angreal test macros --backend sqlite
 
   # promtool /metrics exposition-format check (T-0536)
   metrics-format:
     name: Metrics Format (promtool)
+    if: inputs.heavy
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

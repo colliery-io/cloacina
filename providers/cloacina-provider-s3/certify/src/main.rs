@@ -27,7 +27,7 @@
 //!    HTTP; `presign_get` makes a URL that gives it back.
 //! 6. `NewFiles` (`new_objects`) fires `on_new_files` on each new key under
 //!    `inbox/`. A key there before the first poll does not fire
-//!    (`fire_on_existing = false`). The runner stops and a new runner starts
+//!    (`fire_on_existing` left out, so false: CLOACINA-T-1364). The runner stops and a new runner starts
 //!    on the same database; the next fire has only the key added after the
 //!    restart.
 //!
@@ -315,7 +315,7 @@ pub mod on_new_files {
     config = {
         region = "us-east-1", bucket = "certify-s3", prefix = "inbox/",
         endpoint = "https://127.0.0.1:9297", start_after = "",
-        fire_on_existing = false, max_keys = 100
+        max_keys = 100
     },
 )]
 pub struct NewFiles;

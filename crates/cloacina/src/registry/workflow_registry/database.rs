@@ -120,8 +120,8 @@ pub struct PackageNeedingNewBuild {
     pub id: Uuid,
     pub package_name: String,
     pub version: String,
-    /// The interface version it was built for. `None`: not known (a library
-    /// of another fidius ABI does not open).
+    /// The interface version it was built for. `None`: it cannot be read
+    /// from the library, and `reason` says so.
     pub built_for: Option<u32>,
     /// The reason and the step.
     pub reason: String,
