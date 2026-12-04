@@ -5,7 +5,7 @@ CLOACI-I-0111 / T-0605.
 
 Two surfaces:
   - `angreal helm lint`       — fast: helm lint + helm template variants.
-                                The "Helm chart lint" job of
+                                The "Repository Checks" job of
                                 .github/workflows/ci.yml runs this task.
   - `angreal helm docs`       — writes each chart's README.md with helm-docs;
                                 `--check` fails when one differs (CI).
@@ -739,7 +739,7 @@ def helm_lint():
 # ---------------------------------------------------------------------------
 
 # The helm-docs release the READMEs are written with. CI installs the same
-# release (the "Helm chart lint" job of .github/workflows/ci.yml); another
+# release (the "Repository Checks" job of .github/workflows/ci.yml); another
 # release can write a different table.
 HELM_DOCS_VERSION = "1.14.2"
 DOC_CHARTS = (CHART_DIR, AGENT_CHART_DIR)
