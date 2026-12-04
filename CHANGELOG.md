@@ -690,6 +690,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The DuckDB provider reads and writes objects in S3** (CLOACINA-T-1362):
+  `s3://` paths in the SQL and in the `path` of `query_to_file`. DuckDB's
+  `httpfs` extension loads at run time, from DuckDB's extension site, a
+  mirror (`DUCKDB_EXTENSION_REPOSITORY`) or a folder in the agent image
+  (`DUCKDB_EXTENSION_DIRECTORY`). The credentials come from the AWS SDK chain.
+  The AWS Emulator CI job runs its S3 tests.
+
 - **The `new_rows` trigger of the database providers takes `key`**
   (CLOACINA-T-1357): a unique column that orders rows with one `column`
   value, so rows that share a timestamp are not missed.
