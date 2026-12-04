@@ -1514,6 +1514,7 @@ mod tests {
             AgentOutcome::Failure {
                 message,
                 classification,
+                ..
             } => {
                 // A task error: the retry policy of the task decides.
                 assert_eq!(classification, FailureClassification::TaskError);
