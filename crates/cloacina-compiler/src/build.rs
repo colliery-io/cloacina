@@ -962,69 +962,6 @@ fn ensure_build_wiring(source_dir: &Path) {
     }
 }
 
-/// DEV ESCAPE HATCH (CLOACI-T-0887): when `--dev-workspace <root>` is set, inject
-/// a `[patch.crates-io]` section mapping every local cloacina workspace crate
-/// (`<root>/crates/*`) to its path. This lets a package that ships
-/// PRODUCTION-shaped crates.io version deps (`cloacina-workflow = "0.x"`)
-/// resolve against the UNPUBLISHED local crates while cloacina isn't on
-/// crates.io yet. NOT for production — real packages resolve from crates.io;
-/// this is only for dev/e2e stacks (the demo compiler passes `--dev-workspace`).
-fn inject_dev_patch(source_dir: &Path, workspace: &Path) {
-    let crates_dir = workspace.join("crates");
-    let Ok(entries) = std::fs::read_dir(&crates_dir) else {
-        return;
-    };
-    let mut patches = toml::value::Table::new();
-    for entry in entries.flatten() {
-        let dir = entry.path();
-        let Ok(raw) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
-            continue;
-        };
-        let Ok(doc) = raw.parse::<toml::Table>().map(toml::Value::Table) else {
-            continue;
-        };
-        if let Some(name) = doc
-            .get("package")
-            .and_then(|p| p.get("name"))
-            .and_then(|n| n.as_str())
-        {
-            let mut spec = toml::value::Table::new();
-            spec.insert(
-                "path".into(),
-                toml::Value::String(dir.to_string_lossy().to_string()),
-            );
-            patches.insert(name.to_string(), toml::Value::Table(spec));
-        }
-    }
-    if patches.is_empty() {
-        return;
-    }
-    let manifest_path = source_dir.join("Cargo.toml");
-    let Ok(raw) = std::fs::read_to_string(&manifest_path) else {
-        return;
-    };
-    let Ok(mut doc) = raw.parse::<toml::Table>().map(toml::Value::Table) else {
-        return;
-    };
-    let Some(root) = doc.as_table_mut() else {
-        return;
-    };
-    let patch = root
-        .entry("patch")
-        .or_insert_with(|| toml::Value::Table(Default::default()));
-    if let Some(patch) = patch.as_table_mut() {
-        patch.insert("crates-io".into(), toml::Value::Table(patches));
-    }
-    if let Ok(out) = toml::to_string(&doc) {
-        let _ = std::fs::write(&manifest_path, out);
-        tracing::info!(
-            dir = %source_dir.display(),
-            workspace = %workspace.display(),
-            "DEV: injected [patch.crates-io] -> local workspace crates (CLOACI-T-0887 --dev-workspace)"
-        );
-    }
-}
-
 /// Phase 1 of the two-phase build (CLOACI-T-0887): `cargo fetch`. Fetch only
 /// resolves the dependency graph and downloads crates — no build scripts or
 /// proc-macros execute. It needs the network and a writable `CARGO_HOME`, so
@@ -1097,7 +1034,7 @@ async fn cargo_build(
     // DEV hatch (CLOACI-T-0887): resolve version-dep packages against the local
     // unpublished workspace crates. No-op unless `--dev-workspace` is set.
     if let Some(ws) = &config.dev_workspace {
-        inject_dev_patch(source_dir, ws);
+        cloacina::packaging::build_child::inject_dev_patch(source_dir, ws);
     }
     // Two-phase build (CLOACI-T-0887): `cargo fetch` resolves + downloads the
     // full graph and pins the Cargo.lock, then the compile runs with
@@ -1371,9 +1308,15 @@ fn child_policy(config: &CompilerConfig) -> ChildPolicy {
 /// passed by name; the bundler reads it back to find the artifact.
 fn provider_child_policy(config: &CompilerConfig) -> ChildPolicy {
     let policy = child_policy(config);
-    match std::env::var_os("CARGO_TARGET_DIR") {
+    let policy = match std::env::var_os("CARGO_TARGET_DIR") {
         Some(dir) if !dir.is_empty() => policy.env("CARGO_TARGET_DIR", dir),
         _ => policy,
+    };
+    // DEV hatch (CLOACI-T-0887): a bundled provider builds against the local
+    // crates too, so a provider that needs a crate not released yet builds.
+    match &config.dev_workspace {
+        Some(workspace) => policy.dev_workspace(workspace),
+        None => policy,
     }
 }
 

@@ -111,6 +111,9 @@ class FleetStack:
                 "--bind", self.compiler_bind,
                 "--poll-interval-ms", "500",
                 "--cargo-target-dir", str(shared_target),
+                # A bundled provider has crates.io version deps: it builds
+                # against the crates of this checkout.
+                "--dev-workspace", str(REPO_ROOT),
                 *[f"--cargo-flags-replace={flag}" for flag in cargo_flags],
                 "--verbose",
             ],
