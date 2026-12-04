@@ -17,20 +17,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Read this first. Each line points to its entry below by task code.
 
+0.13.0 is an epoch start. The compatibility promise (rolling upgrades, one
+minor of version skew) begins with 0.13.0: the upgrade from 0.12 makes no such
+promise. Plan a maintenance window, and expect work in flight at the stop to
+be lost.
+
 1. **A full stop from 0.12.** There is no rolling upgrade from 0.12. Stop
    every server and every compiler, back up the database, then start 0.13.0.
    The service is down between the two. Rollback is the restore of the
-   backup. The server accepts agents of 0.12 on a key of the role `agent`;
-   upgrade them after the servers. On Kubernetes, follow "The upgrade from
-   0.12 to 0.13.0" in Deploying to Kubernetes.
-2. **Build every Rust package again.** 0.13.0 has plugin interface 9 (0.12
+   backup. On Kubernetes, follow "The upgrade from 0.12 to 0.13.0" in
+   Deploying to Kubernetes.
+2. **Give every agent you run a new key.** 0.13.0 accepts only keys of the
+   role `agent` on the agent routes, and 0.12 made agent keys of the role
+   `read`; no migration changes them. Agents that the server's actuator
+   manages get new keys and new pods by themselves. An agent you run
+   yourself needs `cloacinactl key create --role agent` and a restart with
+   the new key before it gets work. A task that ran on such an agent at the
+   stop cannot report its result, and ends when the agent restarts
+   (CLOACINA-T-1055).
+3. **Build every Rust package again.** 0.13.0 has plugin interface 9 (0.12
    has 7), fidius ABI 600 and `CloacinaLog` version 2. The server refuses a
    Rust package or native provider that 0.12 built.
    `cloacinactl package list --needs-new-build --all-tenants` lists them.
    Change each package's `cloacina` pins to `0.13` and publish it again.
    Python packages are not affected (CLOACINA-T-1303, CLOACINA-T-1310,
    CLOACINA-T-1085).
-3. **The global tables move to `cloacina_global` at the first start**, once,
+4. **The global tables move to `cloacina_global` at the first start**, once,
    under the migration lock. The state of the reactors and accumulators of
    each named tenant starts empty (CLOACINA-T-1080).
 
