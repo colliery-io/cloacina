@@ -152,7 +152,7 @@ server has no such limit.
 On a server without single trust a reactor runs in a worker process on an
 agent of its tenant. The worker has no metrics endpoint: its agent sends what
 the worker recorded on its delivery WebSocket, and the server records it. The
-server's `/metrics` shows these metrics for such a reactor, each with the
+server's `/metrics` shows these metrics for such a reactor. Each has the
 labels of its row and the label `tenant` (the tenant of the agent):
 
 - `cloacina_accumulator_buffer_depth`

@@ -136,8 +136,8 @@ member from the providers in the package. The member is of a WASM or a native
 provider. On a server without `--single-trust` it runs in the worker of the
 reactor, on an agent of the tenant.
 
-On a server without `--single-trust`, a reactor, its accumulators and the
-graphs bound to it run in one worker process on an agent of the tenant. A
+A server without `--single-trust` runs a reactor, its accumulators and the
+graphs bound to it in one worker process on an agent of the tenant. A
 value into an accumulator, a checkpoint and the queue of a `sequential`
 reactor have size limits there. See
 [Reactors on agents](../../explanation/service/execution-agent-fleet/#reactors-on-agents).

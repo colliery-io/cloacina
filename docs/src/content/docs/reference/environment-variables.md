@@ -290,8 +290,8 @@ The config values of a stream accumulator can refer to a variable with the
 `{{ NAME }}` syntax (for example `broker = "{{ KAFKA_BROKER }}"`). When the
 accumulator starts, the loader replaces each reference with the value of
 `CLOACINA_VAR_<NAME>`. On a server without single trust the accumulator runs
-in the worker of its reactor, so the value is read from the environment of
-the agent, not of the server. If a variable has no value, the accumulator does not
+in the worker of its reactor: the value comes from the agent's environment,
+not the server's. If a variable has no value, the accumulator does not
 start, and the log names the variables. The Rust function is
 `cloacina::var::resolve_template`. See the
 [Variable Registry how-to](../../how-to/embed/variable-registry/).

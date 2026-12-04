@@ -80,7 +80,7 @@ A row also has `reactor`, `reaction_mode`, `input_strategy`, `fires`, `last_fire
 
 If the server has no health channel for the reactor, `health` is `{"state": "running"}`, or `{"state": "stopped"}` when the reactor task has exited.
 
-On a server without single trust, a reactor runs on an agent of its tenant, and the server answers these endpoints from what the owner agent reports ([Reactors on agents](../../../explanation/service/execution-agent-fleet/#reactors-on-agents)). Two more states come from the server:
+On a server without single trust, a reactor runs on an agent of its tenant. The server answers these endpoints from what the owner agent reports ([Reactors on agents](../../../explanation/service/execution-agent-fleet/#reactors-on-agents)). Two more states come from the server:
 
 | State | Meaning |
 |-------|---------|
@@ -113,7 +113,7 @@ On a server without single trust, a reactor also goes to `degraded` when its che
 }
 ```
 
-The agent does not send such a checkpoint. The reactor keeps running, nothing after its last stored checkpoint is durable, and its injected events are not acked until a checkpoint fits. `bytes` does not count the queue of a `sequential` reactor. `largest_accumulators` names at most 3 accumulators, the largest first. The counter is `cloacina_reactor_checkpoints_over_max_total`.
+The agent does not send such a checkpoint. The reactor keeps running, nothing after its last stored checkpoint is durable, and the agent does not ack its injected events until a checkpoint fits. `bytes` does not count the queue of a `sequential` reactor. `largest_accumulators` names at most 3 accumulators, the largest first. The counter is `cloacina_reactor_checkpoints_over_max_total`.
 
 ## Inspect the reactor firings
 
@@ -143,6 +143,6 @@ A `degraded` reactor still runs. The action depends on the names in the `disconn
 
 When the accumulator connects again and returns to `live`, the reactor recovers.
 
-**If the health has `checkpoint_over_max`:** make the state of the accumulators in `largest_accumulators` smaller (a lower `capacity` or `max_buffer_size`, or a pointer in place of the data), or raise `--reactor-checkpoint-max-bytes`. See [Troubleshooting](../../../reference/troubleshooting/#a-reactor-is-degraded-checkpoint_over_max).
+**If the health has `checkpoint_over_max`:** make the state of the accumulators in `largest_accumulators` smaller. Use a lower `capacity` or `max_buffer_size`, or a pointer in place of the data. Or raise `--reactor-checkpoint-max-bytes`. See [Troubleshooting](../../../reference/troubleshooting/#a-reactor-is-degraded-checkpoint_over_max).
 
 **If the list contains `"persist"`:** see [the synthetic source `persist`](#the-synthetic-source-persist) above. Read `cloacina_reactor_persist_failures_total{kind=...}` to find the DAL write that fails. Common causes are a full disk, no free database connections, or a short database outage. The reactor recovers on the next successful write.

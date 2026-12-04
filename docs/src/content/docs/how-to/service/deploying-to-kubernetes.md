@@ -92,15 +92,15 @@ With `fleet.actuator=kubernetes` or `fleet.externalAgents=true`, a task waits
 until an agent of its tenant can take it.
 
 - **Polls and reactors.** The polls of a poll trigger run on an agent of the
-  tenant, and each reactor of a tenant runs in a worker process on one of its
-  agents for as long as the reactor is loaded. With `fleet.actuator=kubernetes`,
+  tenant. Each reactor of a tenant runs in a worker process on one of its
+  agents for as long as the reactor stays loaded. With `fleet.actuator=kubernetes`,
   the server keeps one agent for such a tenant. With
   `fleet.externalAgents=true`, keep one agent of each such tenant running. See
   [Poll triggers on agents](../../../explanation/service/execution-agent-fleet/#poll-triggers-on-agents)
   and [Reactors on agents](../../../explanation/service/execution-agent-fleet/#reactors-on-agents).
 - **Variables of a reactor.** A `{{ VAR }}` in the config of an accumulator
-  (for example a Kafka broker) is read from `CLOACINA_VAR_<NAME>` in the
-  environment of the agent, not of the server.
+  (for example a Kafka broker) takes its value from `CLOACINA_VAR_<NAME>`. The
+  variable is in the environment of the agent, not of the server.
 
 `server.singleTrust=true` is for a server where you trust each tenant as much
 as the server: one team, or one person. The code of each tenant can then

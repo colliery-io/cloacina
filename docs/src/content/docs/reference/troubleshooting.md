@@ -455,7 +455,7 @@ document that its compiler stored.
 - `build_status` `failed` with "is refused" in `build_error`: an accumulator
   of the package has a type that is not `passthrough`, `stream`, `state`,
   `batch` or `polling`. The reason names the accumulator.
-- A server of an earlier release refused a package for its reactive code: a
+- A server of an earlier release refused a package for its reactor code. It refused a
   stream accumulator on a native provider, a native reactor member, a Python
   stream accumulator, or a polling accumulator in a Rust package. This
   release refuses none of them: the reactor of a package runs on an agent of
@@ -494,8 +494,8 @@ faster or increase `--fleet-poll-timeout-s`.
 **Cause:** on a server without single trust, the poll function runs in the
 worker of its reactor, on an agent of the tenant. With no live agent of the
 tenant the reactor has no owner (`unassigned` in `GET /v1/health/reactors`)
-and nothing polls. A poll function that returns `None` sends nothing, and a
-value that is not JSON is logged by the worker and dropped.
+and nothing polls. A poll function that returns `None` sends nothing, and the
+worker logs and drops a value that is not JSON.
 
 **Fix:** run an agent of the tenant, of this release. With an actuator, the
 fleet loop keeps one agent for a tenant with a reactor.
@@ -506,9 +506,9 @@ fleet loop keeps one agent for a tenant with a reactor.
 `{"state": "unassigned"}`. Injected events and manual fires have no effect.
 
 **Cause:** on a server without single trust, a reactor runs on an agent of
-its tenant. The reactor has no owner when the tenant has no live agent, when
-each agent is full (a reactor holds one slot for as long as it runs), or
-when no agent registers `job:reactor` (an agent of an earlier release, or an
+its tenant. The reactor has no owner when the tenant has no live agent. It
+also has none when each agent is full (a reactor holds one slot for as long
+as it runs). And it has none when no agent registers `job:reactor` (an agent of an earlier release, or an
 agent that is not on Unix). The events and the fires wait in the outbox.
 
 **Fix:** run an agent of the tenant, of this release, in the pool `default`,
@@ -526,14 +526,14 @@ open in the outbox.
 **Cause:** the state of the reactor and its accumulators is over
 `--reactor-checkpoint-max-bytes` (256 KiB by default). The agent does not
 send such a checkpoint. The reactor keeps running, but nothing after its
-last stored checkpoint is durable, and its injected events are not acked.
+last stored checkpoint is durable, and the agent does not ack its injected events.
 
 **Fix:** make the state smaller. `largest_accumulators` names the
-accumulators to look at: lower the `capacity` of a state accumulator or the
-`max_buffer_size` of a batch accumulator, or pass large data as a pointer (a
+accumulators to look at. Lower the `capacity` of a state accumulator or the
+`max_buffer_size` of a batch accumulator. Or pass large data as a pointer (a
 key or a URL). Or raise `--reactor-checkpoint-max-bytes` on the server; the
 reactor gets the new limit at its next start. The reactor goes back to its
-state when a checkpoint fits, and the events are acked then.
+state when a checkpoint fits, and the agent acks the events then.
 
 ### An injected event is refused: accumulator_event_too_large
 
@@ -541,9 +541,9 @@ state when a checkpoint fits, and the events are acked then.
 the code `accumulator_event_too_large`.
 
 **Cause:** the event is over `--reactor-value-max-bytes` (8 KiB by default),
-the limit of one value of a reactor on an agent. An event over the limit
-that comes from the accumulator WebSocket or from a stream source is
-dropped, and counted in
+the limit of one value of a reactor on an agent. The worker drops an event
+over the limit that comes from the accumulator WebSocket or from a stream
+source. It counts the event in
 `cloacina_accumulator_values_over_limit_total{at="socket"}` or
 `{at="source"}`.
 
@@ -553,8 +553,8 @@ Or raise `--reactor-value-max-bytes` on the server.
 ### A stream accumulator does not start: a variable has no value
 
 **Symptom:** a stream accumulator with a `{{ VAR }}` in its config, for
-example `broker = "{{ KAFKA_BROKER }}"`, does not start. The variable is set
-in the server's environment.
+example `broker = "{{ KAFKA_BROKER }}"`, does not start. The server's
+environment has the variable.
 
 **Cause:** on a server without single trust, the accumulator runs in the
 worker of its reactor, on an agent. The worker resolves the variable from

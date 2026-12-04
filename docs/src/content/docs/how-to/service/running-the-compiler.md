@@ -49,7 +49,7 @@ The release image `ghcr.io/colliery-io/cloacina-compiler` holds the Rust
 toolchain, the `wasm32-wasip2` and `wasm32-wasip3` targets, the C build chain, `uv` and
 `python3`. `docker/Dockerfile.compiler` is a development image with the
 Cloacina source for `--dev-workspace`. With `--dev-workspace` the compiler
-builds a package, and each provider that the package bundles, against the
+builds a package, and each provider that it carries, against the
 crates of that source in place of those of crates.io.
 
 ## Threat model

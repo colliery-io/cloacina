@@ -131,14 +131,16 @@ all accumulators with that name in the tenant of the key.
   server drops the message and logs a warning. The client gets no signal.
 
 On a server without single trust, the accumulator runs on an agent. The server
-looks for the name in the tenant of the key, and writes each binary frame to
+looks for the name in the tenant of the key. It writes each binary frame to
 the outbox as a packet for the owner agent of the reactor, in the order of the
 frames. A frame for a reactor with no owner waits for one. The server drops no
-frame. The worker on the agent drops a frame over `--reactor-value-max-bytes`
+frame.
+
+The worker on the agent drops a frame over `--reactor-value-max-bytes`
 (8 KiB by default) and counts it in
-`cloacina_accumulator_values_over_limit_total{at="socket"}`. A frame that the
-server cannot hand over (the outbox write fails, or no reactor of the tenant
-has the accumulator any more) closes the connection with `4404` and the
+`cloacina_accumulator_values_over_limit_total{at="socket"}`. The server
+cannot hand over a frame when the outbox write fails, or when no reactor of
+the tenant has the accumulator any more. Such a frame closes the connection with `4404` and the
 reason `accumulator '{name}' not reachable`.
 
 ## Reactor Endpoint Messages
@@ -167,8 +169,8 @@ that source, as an array of byte values (integers from 0 to 255).
 
 On a server without single trust, the reactor runs on an agent. `state` is the
 last cache that the owner agent reported. A fire, a pause or a resume is a
-packet for the owner agent: `fired`, `paused` and `resumed` say that the
-command is sent, not that the reactor has done it.
+packet for the owner agent. `fired`, `paused` and `resumed` say that the
+server has sent the command, not that the reactor has done it.
 
 :::note
 Only this WebSocket endpoint pauses and resumes a reactor. The REST API has a
@@ -276,7 +278,7 @@ reactor at `epoch`.
  "reactor_name": "price_signal", "epoch": 1}
 ```
 
-`reactor_checkpoint_stored` gives the version that is stored now. The server
+`reactor_checkpoint_stored` gives the version that the server stores now. The server
 sends `reactor_checkpoint_refused` to an agent that is not the owner at that
 epoch: it stored nothing, and the agent stops the reactor. An agent sends
 again a checkpoint that has no answer, or whose answer gives an older

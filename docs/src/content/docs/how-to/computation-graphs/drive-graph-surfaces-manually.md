@@ -78,7 +78,7 @@ The response lists the sources that the server put in the cache, in `sources_inj
 
 If an input does not agree with the interface of the reactor, the call returns `400 Bad Request` with the code `reactor_input_invalid`. The other error codes are in the [HTTP API reference](../../../reference/http-api/).
 
-On a server without single trust, the reactor runs on an agent, and the fire is a packet for its owner agent. The response says that the fire is sent. A reactor with no owner (`unassigned`) fires when an agent takes it.
+On a server without single trust, the reactor runs on an agent, and the fire is a packet for its owner agent. The response says that the server has sent the fire. A reactor with no owner (`unassigned`) fires when an agent takes it.
 
 ## Inject an accumulator event
 
@@ -102,7 +102,7 @@ The response gives the number of receivers that got the event, in `delivered`.
 
 If the event does not agree with the interface of the accumulator, the call returns `400 Bad Request` with the code `accumulator_input_invalid`. If the API key has no access to the accumulator, the call returns `403 Forbidden` with the code `accumulator_access_denied`.
 
-On a server without single trust, the event is a packet for the owner agent of the reactor, and any replica takes it. `delivered` is `1` when the reactor has an owner, and `0` when it has none: the event then waits and goes to the agent that takes the reactor. The agent acks the event only after the server has stored a checkpoint that covers it. An event over `--reactor-value-max-bytes` (8 KiB by default) gets `413` with the code `accumulator_event_too_large`: send a pointer to large data.
+On a server without single trust, the event is a packet for the owner agent of the reactor, and any replica takes it. `delivered` is `1` when the reactor has an owner, and `0` when it has none. With no owner, the event waits and goes to the agent that takes the reactor. The agent acks the event only after the server has stored a checkpoint that covers it. An event over `--reactor-value-max-bytes` (8 KiB by default) gets `413` with the code `accumulator_event_too_large`: send a pointer to large data.
 
 With `--single-trust`, if the reactor of the accumulator runs on a different server replica, the server returns `307 Temporary Redirect` to the inject endpoint of that replica.
 

@@ -104,7 +104,9 @@ The reactor saves the queue to the DAL before each drain. If the process crashes
 
 ### The queue on a server
 
-On a server without single trust the reactor runs on an agent, and its state store is the checkpoint that the agent sends to the server: the queue is part of it. The queue has a cap, `--reactor-queue-max-bytes` (1 MiB of values by default; `0` is no cap). At the cap the reactor takes no new value from its accumulators until the queue is shorter. Nothing is dropped: the accumulators wait. The size limits of a checkpoint do not count the queue. After a restart or a failover the reactor goes on from the queue of the last stored checkpoint.
+On a server without single trust the reactor runs on an agent. Its state store is the checkpoint that the agent sends to the server: the queue is part of it.
+
+The queue has a cap, `--reactor-queue-max-bytes` (1 MiB of values by default; `0` is no cap). At the cap the reactor takes no new value from its accumulators until the queue is shorter. The reactor drops nothing: the accumulators wait. The size limits of a checkpoint do not count the queue. After a restart or a failover the reactor goes on from the queue of the last stored checkpoint.
 
 ### Performance
 

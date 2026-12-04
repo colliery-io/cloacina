@@ -130,7 +130,7 @@ The runtime reports the health state `SocketOnly`. A graph that restarts gets it
 
 ## In a package on a server
 
-In a package, each accumulator is built from its type and its config. The `[[metadata.accumulators]]` entry wins over the macro. A server without single trust runs no tenant code in its process ([security model](../../../explanation/service/security-model/#tenant-code-and-the-server-process)): the reactor of a package, its accumulators and its graph run in one worker process on an agent of the tenant. So the server loads each type:
+In a package, each accumulator comes from its type and its config. The `[[metadata.accumulators]]` entry wins over the macro. A server without single trust runs no tenant code in its process ([security model](../../../explanation/service/security-model/#tenant-code-and-the-server-process)). The reactor of a package, its accumulators and its graph run in one worker process on an agent of the tenant. So the server loads each type:
 
 | Type | Rust package | Python package |
 |---|---|---|
@@ -140,7 +140,7 @@ In a package, each accumulator is built from its type and its config. The `[[met
 
 The server gives a package with a type that is not in this table the `build_status` `failed`, and the `build_error` names the accumulator.
 
-A reactor needs a live agent of its tenant. A `{{ VAR }}` in an accumulator's config resolves in the worker, so set `CLOACINA_VAR_<NAME>` in the agent's environment. With `--single-trust` the reactor runs in the server process, and the variable is read from the server's environment.
+A reactor needs a live agent of its tenant. A `{{ VAR }}` in an accumulator's config resolves in the worker, so set `CLOACINA_VAR_<NAME>` in the agent's environment. With `--single-trust` the reactor runs in the server process, and the variable resolves from the server's environment.
 
 A value into an accumulator, and a value an accumulator emits, has a size limit on an agent (8 KiB by default). A `state` accumulator emits its whole window as one value, so keep the window under the limit. The owner, the checkpoints and the limits are in [Reactors on agents](../../../explanation/service/execution-agent-fleet/#reactors-on-agents).
 
