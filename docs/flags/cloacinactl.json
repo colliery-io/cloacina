@@ -956,6 +956,82 @@
         },
         {
           "default": null,
+          "env": "CLOACINA_REACTOR_VALUE_MAX_BYTES",
+          "global": false,
+          "help": "Largest size in bytes of one value into an accumulator of a reactor on an agent, and from it to its reactor; `0` = no limit. Overrides `[server].reactor_value_max_bytes`",
+          "hidden": false,
+          "id": "reactor_value_max_bytes",
+          "long": "reactor-value-max-bytes",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "REACTOR_VALUE_MAX_BYTES"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_REACTOR_CHECKPOINT_WARN_BYTES",
+          "global": false,
+          "help": "Size in bytes above which the checkpoint of a reactor on an agent is logged as a warning; `0` = off. Overrides `[server].reactor_checkpoint_warn_bytes`",
+          "hidden": false,
+          "id": "reactor_checkpoint_warn_bytes",
+          "long": "reactor-checkpoint-warn-bytes",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "REACTOR_CHECKPOINT_WARN_BYTES"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_REACTOR_CHECKPOINT_MAX_BYTES",
+          "global": false,
+          "help": "Largest size in bytes of the checkpoint of a reactor on an agent; a larger one is not stored. `0` = no limit. Overrides `[server].reactor_checkpoint_max_bytes`",
+          "hidden": false,
+          "id": "reactor_checkpoint_max_bytes",
+          "long": "reactor-checkpoint-max-bytes",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "REACTOR_CHECKPOINT_MAX_BYTES"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_REACTOR_QUEUE_MAX_BYTES",
+          "global": false,
+          "help": "Largest size in bytes of the values in the queue of a `sequential` reactor on an agent; `0` = no cap. Overrides `[server].reactor_queue_max_bytes`",
+          "hidden": false,
+          "id": "reactor_queue_max_bytes",
+          "long": "reactor-queue-max-bytes",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "REACTOR_QUEUE_MAX_BYTES"
+          ]
+        },
+        {
+          "default": null,
           "env": "CLOACINA_CORS_ALLOWED_ORIGINS",
           "global": false,
           "help": "CORS allowed origins, comma-separated; CORS is off unless set. Overrides `[server].cors_allowed_origins`",

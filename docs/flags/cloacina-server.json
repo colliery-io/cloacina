@@ -575,6 +575,82 @@
           ]
         },
         {
+          "default": "8192",
+          "env": "CLOACINA_REACTOR_VALUE_MAX_BYTES",
+          "global": false,
+          "help": "Largest size in bytes of one value into an accumulator, and of one value an accumulator gives its reactor, for a reactor that runs on an agent. An injected event that is larger is refused with 413; a larger value from a stream source, and a larger value of an accumulator, is dropped, logged and counted. 0 turns the limit off. Default 8192 (8 KiB)",
+          "hidden": false,
+          "id": "reactor_value_max_bytes",
+          "long": "reactor-value-max-bytes",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "REACTOR_VALUE_MAX_BYTES"
+          ]
+        },
+        {
+          "default": "65536",
+          "env": "CLOACINA_REACTOR_CHECKPOINT_WARN_BYTES",
+          "global": false,
+          "help": "Size in bytes above which the checkpoint of a reactor that runs on an agent is logged and counted. The queue of a `sequential` reactor is not in the size. 0 turns the warning off. Default 65536 (64 KiB)",
+          "hidden": false,
+          "id": "reactor_checkpoint_warn_bytes",
+          "long": "reactor-checkpoint-warn-bytes",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "REACTOR_CHECKPOINT_WARN_BYTES"
+          ]
+        },
+        {
+          "default": "262144",
+          "env": "CLOACINA_REACTOR_CHECKPOINT_MAX_BYTES",
+          "global": false,
+          "help": "Largest size in bytes of the checkpoint of a reactor that runs on an agent. A larger checkpoint is not sent and not stored; the reactor runs on and shows as degraded. The queue of a `sequential` reactor is not in the size. 0 turns the limit off. Default 262144 (256 KiB)",
+          "hidden": false,
+          "id": "reactor_checkpoint_max_bytes",
+          "long": "reactor-checkpoint-max-bytes",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "REACTOR_CHECKPOINT_MAX_BYTES"
+          ]
+        },
+        {
+          "default": "1048576",
+          "env": "CLOACINA_REACTOR_QUEUE_MAX_BYTES",
+          "global": false,
+          "help": "Largest size in bytes of the values in the queue of a `sequential` reactor that runs on an agent. At this size the reactor takes no new value until the queue is shorter. 0 turns the cap off. Default 1048576 (1 MiB)",
+          "hidden": false,
+          "id": "reactor_queue_max_bytes",
+          "long": "reactor-queue-max-bytes",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "REACTOR_QUEUE_MAX_BYTES"
+          ]
+        },
+        {
           "default": null,
           "env": "CLOACINA_CORS_ALLOWED_ORIGINS",
           "global": false,
