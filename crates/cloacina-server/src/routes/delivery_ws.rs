@@ -946,6 +946,7 @@ mod tests {
             packages: Vec::new(),
             memory_bytes: None,
             checkpoint: None,
+            limits: Default::default(),
         };
         ServerMessage::push(
             id,

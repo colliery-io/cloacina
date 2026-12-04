@@ -83,6 +83,9 @@ pub struct AccumulatorSpawnConfig {
     /// The factory builds the sender via `BoundarySender::with_freshness` so the
     /// registry can report events_total + last-event for this source.
     pub freshness: super::accumulator::FreshnessHandle,
+    /// The value limit of the accumulator (CLOACINA-T-1327), for
+    /// `BoundarySender::with_value_limit`; 0 = no limit.
+    pub value_max_bytes: u64,
 }
 
 /// Factory trait for creating accumulator instances.
@@ -591,6 +594,10 @@ pub struct ComputationGraphScheduler {
     /// A store that replaces the database for reactive state
     /// (CLOACINA-T-1318). Set by [`Self::with_state_store`].
     state_store: Option<super::state_store::StateHandle>,
+    /// The size limits of each reactor and its accumulators
+    /// (CLOACINA-T-1327). Off unless [`Self::with_limits`] set them: only a
+    /// graph runner does.
+    limits: super::limits::ReactorLimits,
     /// The tenant under which a reactor with no tenant writes its
     /// `reactor_firings` rows (CLOACINA-T-1224). Set with the runner's DAL,
     /// so an embedded reactor's firings reach the runner's subscriptions.
@@ -625,6 +632,7 @@ impl ComputationGraphScheduler {
             dal: std::sync::OnceLock::new(),
             firing_tenant: std::sync::OnceLock::new(),
             state_store: None,
+            limits: super::limits::ReactorLimits::OFF,
             tenant_dals: None,
             ownership: None,
             foreign_reactors: Arc::new(RwLock::new(std::collections::HashSet::new())),
@@ -644,6 +652,7 @@ impl ComputationGraphScheduler {
             dal: std::sync::OnceLock::from(dal),
             firing_tenant: std::sync::OnceLock::new(),
             state_store: None,
+            limits: super::limits::ReactorLimits::OFF,
             tenant_dals: None,
             ownership: None,
             foreign_reactors: Arc::new(RwLock::new(std::collections::HashSet::new())),
@@ -710,6 +719,15 @@ impl ComputationGraphScheduler {
         if let Some(tenant) = firing_tenant {
             let _ = self.firing_tenant.set(tenant.to_string());
         }
+        self
+    }
+
+    /// Apply `limits` to every reactor and accumulator this scheduler loads
+    /// (CLOACINA-T-1327): the value limit and the cap of a `sequential`
+    /// queue. A graph runner sets the limits of its start. Set before the
+    /// first reactor loads.
+    pub fn with_limits(mut self, limits: super::limits::ReactorLimits) -> Self {
+        self.limits = limits;
         self
     }
 
@@ -1062,6 +1080,7 @@ impl ComputationGraphScheduler {
                 health_tx: Some(health_tx),
                 graph_name: reactor_name.clone(),
                 freshness: freshness.clone(),
+                value_max_bytes: self.limits.value_max_bytes,
             };
 
             let (socket_tx, handle) = acc_decl.factory.spawn(
@@ -1136,7 +1155,8 @@ impl ComputationGraphScheduler {
         .with_criteria_sources(criteria_sources.clone())
         .with_accumulator_health(acc_health_rxs)
         .with_tenant_id(tenant_id.clone())
-        .with_firing_tenant(self.firing_tenant_for(&tenant_id));
+        .with_firing_tenant(self.firing_tenant_for(&tenant_id))
+        .with_queue_limit(self.limits.queue_max_bytes);
 
         // CLOACI-T-0830: a resolved reactor-constructor decider replaces the
         // built-in WhenAny/WhenAll criteria — the WASM guest's `evaluate` decides
@@ -1635,11 +1655,24 @@ impl ComputationGraphScheduler {
     /// it; the reactor persists when it reaches the barrier. Returns when
     /// each reactor has done so. A graph runner calls it before it takes a
     /// checkpoint, so the checkpoint holds what the reactor has taken in.
+    ///
+    /// A reactor whose boundary channel stays full for `wait` gets no
+    /// barrier (CLOACINA-T-1327): a `sequential` reactor at its queue cap
+    /// takes no boundary, and the caller must not wait on it without end.
     pub async fn persist_barrier(&self, wait: std::time::Duration) -> Result<(), String> {
         let mut waits = Vec::new();
         {
             let reactors = self.reactors.read().await;
             for (key, running) in reactors.iter() {
+                let permit = match tokio::time::timeout(wait, running.boundary_tx.reserve()).await {
+                    Ok(Ok(permit)) => permit,
+                    Ok(Err(_)) => return Err(format!("reactor '{key}' takes no boundaries")),
+                    Err(_) => {
+                        return Err(format!("reactor '{key}' took no boundary within {wait:?}"));
+                    }
+                };
+                // The waiter and its barrier go in together, so each
+                // barrier answers its own waiter.
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 running
                     .reactor_shared
@@ -1647,17 +1680,10 @@ impl ComputationGraphScheduler {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .push_back(tx);
-                if running
-                    .boundary_tx
-                    .send((
-                        SourceName::new(super::reactor::PERSIST_BARRIER_SOURCE),
-                        Vec::new(),
-                    ))
-                    .await
-                    .is_err()
-                {
-                    return Err(format!("reactor '{key}' takes no boundaries"));
-                }
+                permit.send((
+                    SourceName::new(super::reactor::PERSIST_BARRIER_SOURCE),
+                    Vec::new(),
+                ));
                 waits.push((key.to_string(), rx));
             }
         }
@@ -2378,6 +2404,7 @@ impl ComputationGraphScheduler {
                 health_tx: Some(health_tx),
                 graph_name: reactor_name.to_string(),
                 freshness: freshness.clone(),
+                value_max_bytes: self.limits.value_max_bytes,
             };
             let (socket_tx, handle) = acc_decl.factory.spawn(
                 acc_decl.name.clone(),
@@ -2440,7 +2467,8 @@ impl ComputationGraphScheduler {
         .with_criteria_sources(running.criteria_sources.clone())
         .with_accumulator_health(restart_acc_health_rxs)
         .with_tenant_id(running.declaration.tenant_id.clone())
-        .with_firing_tenant(self.firing_tenant_for(&running.declaration.tenant_id));
+        .with_firing_tenant(self.firing_tenant_for(&running.declaration.tenant_id))
+        .with_queue_limit(self.limits.queue_max_bytes);
         // CLOACI-T-0830: re-install the reactor-constructor decider on
         // restart. The decider was resolved once at load and is shared
         // (`Arc<dyn ReactorFireDecider>`, `Send + Sync`), so the restart
@@ -2591,6 +2619,7 @@ impl ComputationGraphScheduler {
             health_tx: Some(health_tx),
             graph_name: reactor_name.to_string(),
             freshness: freshness.clone(),
+            value_max_bytes: self.limits.value_max_bytes,
         };
         let (socket_tx, new_handle) = factory.spawn(
             acc_name.to_string(),

@@ -37,6 +37,32 @@ use crate::dal::unified::DAL;
 /// The reactor state of one reactor: cache, dirty flags, sequential queue.
 pub type ReactorStateRow = (Vec<u8>, Vec<u8>, Option<Vec<u8>>);
 
+/// How a store keeps a reactor's cache and its sequential queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReactorStateFormat {
+    /// JSON text, each value a list of numbers: the rows of the database.
+    Json,
+    /// Bincode, each value as its bytes (CLOACINA-T-1327): a graph runner's
+    /// checkpoint, whose size is limited.
+    Bytes,
+}
+
+impl ReactorStateFormat {
+    pub fn encode<T: Serialize>(self, value: &T) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Json => serde_json::to_vec(value).map_err(|e| e.to_string()),
+            Self::Bytes => bincode::serialize(value).map_err(|e| e.to_string()),
+        }
+    }
+
+    pub fn decode<T: serde::de::DeserializeOwned>(self, bytes: &[u8]) -> Result<T, String> {
+        match self {
+            Self::Json => serde_json::from_slice(bytes).map_err(|e| e.to_string()),
+            Self::Bytes => bincode::deserialize(bytes).map_err(|e| e.to_string()),
+        }
+    }
+}
+
 /// The state of a reactor and its accumulators, by the name of the reactor
 /// (`graph`) and of the accumulator.
 #[async_trait]
@@ -109,6 +135,11 @@ pub trait StateStore: Send + Sync + 'static {
     ) {
         let _ = (graph, accumulator);
         ack.durable(taken);
+    }
+
+    /// How the reactor encodes the cache and the queue it saves here.
+    fn reactor_state_format(&self) -> ReactorStateFormat {
+        ReactorStateFormat::Json
     }
 
     /// Whether a `latest` reactor that starts from state in this store fires
@@ -274,6 +305,15 @@ pub struct AccumulatorState {
     pub state_buffer: Option<(Vec<u8>, i32)>,
 }
 
+impl AccumulatorState {
+    /// The bytes of the accumulator's rows.
+    pub fn bytes(&self) -> usize {
+        self.checkpoint.as_ref().map_or(0, Vec::len)
+            + self.boundary.as_ref().map_or(0, |(data, _)| data.len())
+            + self.state_buffer.as_ref().map_or(0, |(data, _)| data.len())
+    }
+}
+
 /// One firing a [`MemoryStateStore`] holds until its runner sends it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FiringRecord {
@@ -301,6 +341,31 @@ impl StateSnapshot {
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         bincode::deserialize(bytes).map_err(|e| format!("checkpoint is not readable: {e}"))
+    }
+
+    /// The bytes of the queues of the `sequential` reactors
+    /// (CLOACINA-T-1327). The limits on a checkpoint count its size without
+    /// them; the queue has its own cap.
+    pub fn queue_bytes(&self) -> usize {
+        self.reactors
+            .values()
+            .filter_map(|(_, _, queue)| queue.as_ref())
+            .map(Vec::len)
+            .sum()
+    }
+
+    /// The `limit` largest accumulators, with the bytes of the rows of each,
+    /// the largest first. Accumulators of the same size are in name order.
+    pub fn largest_accumulators(&self, limit: usize) -> Vec<(String, usize)> {
+        let mut sizes: Vec<(String, usize)> = self
+            .accumulators
+            .values()
+            .flatten()
+            .map(|(name, state)| (name.clone(), state.bytes()))
+            .collect();
+        sizes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        sizes.truncate(limit);
+        sizes
     }
 }
 
@@ -448,6 +513,10 @@ fn accumulator_mut<'a>(
 
 #[async_trait]
 impl StateStore for MemoryStateStore {
+    fn reactor_state_format(&self) -> ReactorStateFormat {
+        ReactorStateFormat::Bytes
+    }
+
     fn fire_after_restore(&self) -> bool {
         true
     }
@@ -629,6 +698,58 @@ mod tests {
         assert_eq!(second.load_checkpoint("rx", "none").await.unwrap(), None);
         assert_eq!(second.load_reactor_state("other").await.unwrap(), None);
         assert_eq!(second.snapshot().1, snapshot);
+    }
+
+    /// CLOACINA-T-1327: what the limits on a checkpoint measure.
+    #[tokio::test]
+    async fn a_snapshot_gives_its_queue_bytes_and_its_largest_accumulators() {
+        let store = MemoryStateStore::new();
+        store
+            .save_checkpoint("rx", "small", vec![0; 3])
+            .await
+            .unwrap();
+        store
+            .save_boundary("rx", "big", vec![0; 40], 1)
+            .await
+            .unwrap();
+        store
+            .save_checkpoint("rx", "big", vec![0; 10])
+            .await
+            .unwrap();
+        store
+            .save_state_buffer("rx", "middle", vec![0; 20], 4)
+            .await
+            .unwrap();
+        store
+            .save_reactor_state("rx", vec![1], vec![2], Some(vec![0; 100]))
+            .await
+            .unwrap();
+        let snapshot = store.snapshot().1;
+        assert_eq!(snapshot.queue_bytes(), 100);
+        assert_eq!(
+            snapshot.largest_accumulators(2),
+            [("big".to_string(), 50), ("middle".to_string(), 20)]
+        );
+        assert_eq!(StateSnapshot::default().queue_bytes(), 0);
+    }
+
+    /// CLOACINA-T-1327: a runner's store keeps a value as its bytes; the
+    /// JSON of the database rows is a list of numbers.
+    #[test]
+    fn a_runners_store_keeps_values_as_bytes() {
+        let store = MemoryStateStore::new();
+        assert_eq!(store.reactor_state_format(), ReactorStateFormat::Bytes);
+        let cache: HashMap<String, Vec<u8>> = HashMap::from([("a".to_string(), vec![200; 1000])]);
+        let bytes = ReactorStateFormat::Bytes.encode(&cache).unwrap();
+        assert!(bytes.len() < 1040, "{} bytes", bytes.len());
+        assert!(bytes.windows(1000).any(|w| w == &[200u8; 1000][..]));
+        let back: HashMap<String, Vec<u8>> = ReactorStateFormat::Bytes.decode(&bytes).unwrap();
+        assert_eq!(back, cache);
+
+        let json = ReactorStateFormat::Json.encode(&cache).unwrap();
+        assert!(json.len() > 3 * 1000, "{} bytes", json.len());
+        let back: HashMap<String, Vec<u8>> = ReactorStateFormat::Json.decode(&json).unwrap();
+        assert_eq!(back, cache);
     }
 
     #[tokio::test]

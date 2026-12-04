@@ -1258,6 +1258,9 @@ async fn runner_inject(
                 .into_response();
         }
     };
+    if let Some(refusal) = event_over_value_limit(&name, event.len(), assigner.limits()) {
+        return refusal.into_response();
+    }
     match assigner.route_event(Some(&tenant), &name, &event).await {
         Ok(route @ (EventRoute::Sent { .. } | EventRoute::Held { .. })) => {
             let delivered = usize::from(matches!(route, EventRoute::Sent { .. }));
@@ -1278,6 +1281,27 @@ async fn runner_inject(
         Ok(EventRoute::NoSuchAccumulator) => denied(),
         Err(e) => ApiError::internal_logged("accumulator inject failed", &e).into_response(),
     }
+}
+
+/// The refusal of an injected event that is over the value limit of a
+/// reactor on an agent (CLOACINA-T-1327): 413 `accumulator_event_too_large`.
+/// The accumulator would drop the event; the caller is told here.
+fn event_over_value_limit(
+    accumulator: &str,
+    bytes: usize,
+    limits: cloacina::computation_graph::limits::ReactorLimits,
+) -> Option<ApiError> {
+    limits.value_is_over(bytes).then(|| {
+        ApiError::new(
+            axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+            "accumulator_event_too_large",
+            format!(
+                "the event for accumulator '{}' is {} bytes; the limit is {} bytes. \
+                 Pass large data as a pointer",
+                accumulator, bytes, limits.value_max_bytes
+            ),
+        )
+    })
 }
 
 /// POST /v1/health/accumulators/{name}/inject — push a single typed event into
@@ -1304,6 +1328,7 @@ async fn runner_inject(
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The role of the key lacks the permission, or the policy of the accumulator does not allow the key. Codes: `insufficient_permissions`, `accumulator_access_denied`.", body = cloacina_api_types::ErrorBody),
         (status = 404, description = "Accumulator not found. Codes: `accumulator_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 413, description = "The event is over the value limit of a reactor that runs on an agent. Codes: `accumulator_event_too_large`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
@@ -1658,6 +1683,30 @@ mod tests {
             is_admin,
             max_priority: None,
         }
+    }
+
+    /// CLOACINA-T-1327: an injected event over the value limit is refused.
+    #[test]
+    fn an_event_over_the_value_limit_is_refused_with_413() {
+        use cloacina::computation_graph::limits::ReactorLimits;
+        let limits = ReactorLimits::default();
+        assert!(event_over_value_limit("orders", 8 * 1024, limits).is_none());
+        let refusal = event_over_value_limit("orders", 8 * 1024 + 1, limits).unwrap();
+        let response = refusal.into_response();
+        assert_eq!(response.status(), axum::http::StatusCode::PAYLOAD_TOO_LARGE);
+        let refusal = event_over_value_limit("orders", 9000, limits).unwrap();
+        assert_eq!(refusal.code, "accumulator_event_too_large");
+        assert!(
+            refusal.message.contains("9000 bytes"),
+            "{}",
+            refusal.message
+        );
+        assert!(
+            refusal.message.contains("8192 bytes"),
+            "{}",
+            refusal.message
+        );
+        assert!(event_over_value_limit("orders", usize::MAX, ReactorLimits::OFF).is_none());
     }
 
     /// CLOACINA-T-1247: the tenant whose declared slots a caller reads.

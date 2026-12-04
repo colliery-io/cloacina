@@ -89,6 +89,7 @@ fn start_packet(graph: &str, epoch: i64) -> ReactorStartPacket {
         }],
         memory_bytes: None,
         checkpoint: None,
+        limits: Default::default(),
     }
 }
 
@@ -126,13 +127,21 @@ fn checkpoint_of(state: &RunnerState) -> Option<StateSnapshot> {
     Some(StateSnapshot::from_bytes(&BASE64.decode(text).unwrap()).unwrap())
 }
 
-/// The sources in the reactor's stored cache.
-fn cached_sources(snapshot: &StateSnapshot, reactor: &str) -> String {
+/// The reactor's stored cache: each source and the bytes of its value
+/// (CLOACINA-T-1327).
+fn cached(snapshot: &StateSnapshot, reactor: &str) -> HashMap<String, Vec<u8>> {
     snapshot
         .reactors
         .get(reactor)
-        .map(|(cache, _, _)| String::from_utf8_lossy(cache).into_owned())
+        .map(|(cache, _, _)| bincode::deserialize(cache).expect("the cache is bincode"))
         .unwrap_or_default()
+}
+
+/// The sources in the reactor's stored cache, in name order.
+fn cached_sources(snapshot: &StateSnapshot, reactor: &str) -> String {
+    let mut sources: Vec<String> = cached(snapshot, reactor).into_keys().collect();
+    sources.sort();
+    sources.join(",")
 }
 
 #[cfg(unix)]
@@ -220,6 +229,114 @@ async fn a_reactor_runs_in_a_worker_checkpoints_restarts_from_it_and_stops() {
         .expect("the runner ends after a stop")
         .unwrap();
     assert_eq!(state.starts.load(Ordering::SeqCst), 2);
+}
+
+/// The health of the reactor in the worker's last report.
+fn reported_health(state: &RunnerState) -> serde_json::Value {
+    let report = state.status.lock().unwrap().clone().unwrap_or_default();
+    serde_json::from_str::<serde_json::Value>(&report)
+        .map(|r| r["reactors"][0]["health"].clone())
+        .unwrap_or_default()
+}
+
+/// CLOACINA-T-1327: the worker applies the limits of its start. A checkpoint
+/// over the maximum is not written and the reactor shows as degraded, with
+/// the size and the largest accumulator; the reactor runs on, and a smaller
+/// checkpoint is written again. An event over the value limit is dropped.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_applies_the_limits_of_its_start() {
+    use cloacina::computation_graph::limits::ReactorLimits;
+    let graph = "limits_graph";
+    let reactor = format!("__Reactor_{graph}");
+    let settings = worker::tests::test_settings(
+        "reactor-limits",
+        Watchdog::with_interval(AgentMemory::Unknown, Duration::from_millis(50)),
+    );
+    let mut packet = start_packet(graph, 1);
+    packet.limits = ReactorLimits {
+        value_max_bytes: 2000,
+        checkpoint_warn_bytes: 0,
+        checkpoint_max_bytes: 1200,
+        queue_max_bytes: 0,
+    };
+    let state = Arc::new(RunnerState::default());
+    let (control_tx, control_rx) = mpsc::unbounded_channel::<String>();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let runner = {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let source = PackageSource::Given(vec![given_package(graph)]);
+            run_reactor(
+                &packet, &source, None, &settings, &state, control_rx, stop_rx,
+            )
+            .await;
+        })
+    };
+    wait_for("the worker to say it runs", || {
+        state.starts.load(Ordering::SeqCst) == 1
+    })
+    .await;
+
+    // A small value: its checkpoint is written.
+    control_tx.send(event("alpha", r#"{"v":1}"#)).unwrap();
+    wait_for("a checkpoint with alpha", || {
+        checkpoint_of(&state).is_some_and(|s| cached_sources(&s, &reactor) == "alpha")
+    })
+    .await;
+    let small = checkpoint_of(&state).unwrap();
+    assert!(small.to_bytes().unwrap().len() < 1200);
+    let small_value = cached(&small, &reactor)["alpha"].clone();
+
+    // A value of about 1000 bytes is within the value limit. The checkpoint
+    // holds it in the accumulator and in the reactor's cache, and is over
+    // the maximum: it is not written.
+    wait_for("the reactor to be live", || {
+        reported_health(&state)["state"] == "live"
+    })
+    .await;
+    let written = state.written.load(Ordering::SeqCst);
+    let large = format!(r#"{{"v":"{}"}}"#, "x".repeat(1000));
+    control_tx.send(event("alpha", &large)).unwrap();
+    wait_for("the reactor to show as degraded", || {
+        reported_health(&state)["state"] == "degraded"
+    })
+    .await;
+    let over = reported_health(&state)["checkpoint_over_max"].clone();
+    assert_eq!(over["max_bytes"], 1200);
+    assert!(over["bytes"].as_u64().unwrap() > 1200, "{over}");
+    assert_eq!(over["largest_accumulators"][0]["name"], "alpha");
+    assert!(over["largest_accumulators"][0]["bytes"].as_u64().unwrap() > 1000);
+    assert_eq!(state.written.load(Ordering::SeqCst), written);
+    assert_eq!(
+        cached(&checkpoint_of(&state).unwrap(), &reactor)["alpha"],
+        small_value,
+        "the last checkpoint is the one before the large value"
+    );
+
+    // A value over the value limit is dropped: beta never has a value. The
+    // reactor runs on: a small value of alpha gives a checkpoint again.
+    let too_large = format!(r#"{{"v":"{}"}}"#, "x".repeat(3000));
+    control_tx.send(event("beta", &too_large)).unwrap();
+    control_tx.send(event("alpha", r#"{"v":2}"#)).unwrap();
+    wait_for("a checkpoint after the small value", || {
+        state.written.load(Ordering::SeqCst) > written
+    })
+    .await;
+    wait_for("the reactor to be live again", || {
+        reported_health(&state)["state"] == "live"
+    })
+    .await;
+    assert!(reported_health(&state).get("checkpoint_over_max").is_none());
+    let last = checkpoint_of(&state).unwrap();
+    assert_eq!(cached_sources(&last, &reactor), "alpha");
+    assert!(cached(&last, &reactor)["alpha"].len() < 100);
+
+    stop_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(20), runner)
+        .await
+        .expect("the runner ends after a stop")
+        .unwrap();
 }
 
 #[cfg(unix)]
@@ -326,7 +443,7 @@ async fn a_reactor_starts_from_the_checkpoint_in_its_start_and_sends_its_own() {
         before
             .save_reactor_state(
                 &reactor,
-                br#"{"alpha":[49]}"#.to_vec(),
+                bincode::serialize(&HashMap::from([("alpha".to_string(), vec![49u8])])).unwrap(),
                 b"{}".to_vec(),
                 None,
             )

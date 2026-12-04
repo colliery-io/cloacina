@@ -330,6 +330,7 @@ async fn provider_stream_factory_drives_kafka_from_declaration_config() {
             health_tx: None,
             graph_name: "t0907-graph".to_string(),
             freshness: FreshnessHandle::default(),
+            value_max_bytes: 0,
         },
     );
 

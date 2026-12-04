@@ -52,6 +52,29 @@ pub struct RunnerReport {
     pub state: HashMap<String, HashMap<String, String>>,
 }
 
+impl RunnerReport {
+    /// Show every reactor of the report as degraded, with the size of the
+    /// checkpoint that was not sent and its largest accumulators
+    /// (CLOACINA-T-1327). The reactors run on; what they hold after their
+    /// last stored checkpoint is not kept. The health is then
+    /// `{"state": "degraded", "disconnected": [..], "checkpoint_over_max":
+    /// {"bytes", "max_bytes", "largest_accumulators": [{"name", "bytes"}]}}`.
+    pub fn mark_checkpoint_over_max(&mut self, over: &super::limits::CheckpointOverMax) {
+        for reactor in &mut self.reactors {
+            let disconnected = reactor
+                .health
+                .get("disconnected")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!([]));
+            reactor.health = serde_json::json!({
+                "state": "degraded",
+                "disconnected": disconnected,
+                "checkpoint_over_max": over,
+            });
+        }
+    }
+}
+
 fn rfc3339(unix_ms: i64) -> Option<String> {
     chrono::DateTime::<chrono::Utc>::from_timestamp_millis(unix_ms).map(|dt| dt.to_rfc3339())
 }
@@ -154,4 +177,65 @@ pub async fn runner_report(
     report.graphs.sort_by(|a, b| a.name.cmp(&b.name));
     report.accumulators.sort_by(|a, b| a.name.cmp(&b.name));
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::computation_graph::limits::{AccumulatorBytes, CheckpointOverMax};
+
+    fn reactor(health: serde_json::Value) -> ReactorStatus {
+        ReactorStatus {
+            name: "rx".to_string(),
+            health,
+            accumulators: Vec::new(),
+            reaction_mode: None,
+            input_strategy: None,
+            bound_graphs: Vec::new(),
+            paused: false,
+            fires: 0,
+            last_fired_at: None,
+        }
+    }
+
+    /// CLOACINA-T-1327: a reactor whose checkpoint was not sent shows as
+    /// degraded, with the size and the largest accumulators.
+    #[test]
+    fn a_checkpoint_over_the_maximum_shows_as_degraded_with_its_size() {
+        let mut report = RunnerReport {
+            reactors: vec![
+                reactor(serde_json::json!({"state": "live"})),
+                reactor(serde_json::json!({"state": "degraded", "disconnected": ["a"]})),
+            ],
+            ..RunnerReport::default()
+        };
+        report.mark_checkpoint_over_max(&CheckpointOverMax {
+            bytes: 300_000,
+            max_bytes: 262_144,
+            largest_accumulators: vec![AccumulatorBytes {
+                name: "big".to_string(),
+                bytes: 299_000,
+            }],
+        });
+        assert_eq!(
+            report.reactors[0].health,
+            serde_json::json!({
+                "state": "degraded",
+                "disconnected": [],
+                "checkpoint_over_max": {
+                    "bytes": 300_000,
+                    "max_bytes": 262_144,
+                    "largest_accumulators": [{"name": "big", "bytes": 299_000}],
+                },
+            })
+        );
+        assert_eq!(
+            report.reactors[1].health["disconnected"],
+            serde_json::json!(["a"])
+        );
+        // The health still reads as a reactor health.
+        let health: crate::computation_graph::reactor::ReactorHealth =
+            serde_json::from_value(report.reactors[0].health.clone()).unwrap();
+        assert_eq!(health.as_state_label(), "degraded");
+    }
 }

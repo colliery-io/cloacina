@@ -51,9 +51,10 @@
 //! changed, or no package declares it any more) gets a cancel packet of the
 //! old start's stop id, and the old start is closed.
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
+use cloacina::computation_graph::limits::ReactorLimits;
 use cloacina::computation_graph::reactor_host::{HostedReactorPart, ReactorHost, ReactorSpec};
 use cloacina::computation_graph::scheduler::TenantDals;
 use cloacina::dal::unified::DAL;
@@ -215,6 +216,17 @@ impl PackageBuilds for StoredBuilds {
     }
 }
 
+/// The size limits of the reactors on agents (CLOACINA-T-1327), as set at
+/// start by `--reactor-value-max-bytes`, `--reactor-checkpoint-warn-bytes`,
+/// `--reactor-checkpoint-max-bytes` and `--reactor-queue-max-bytes`.
+static LIMITS: RwLock<ReactorLimits> = RwLock::new(ReactorLimits::DEFAULT);
+
+/// Set the size limits of the reactors on agents. Called once at start,
+/// before the assigner is made.
+pub fn set_limits(limits: ReactorLimits) {
+    *LIMITS.write().unwrap_or_else(|e| e.into_inner()) = limits;
+}
+
 /// The server's [`ReactorHost`].
 pub struct ReactorAssigner {
     /// The global tables: `reactor_assignments` and the delivery outbox.
@@ -222,6 +234,8 @@ pub struct ReactorAssigner {
     builds: Arc<dyn PackageBuilds>,
     agent_registry: Arc<AgentRegistry>,
     delivery_wake: cloacina::delivery::WakeHandle,
+    /// The size limits each start carries (CLOACINA-T-1327).
+    limits: ReactorLimits,
 }
 
 /// The tenant of a row as the fleet names it: `""` is no tenant.
@@ -254,7 +268,13 @@ impl ReactorAssigner {
             builds,
             agent_registry,
             delivery_wake,
+            limits: *LIMITS.read().unwrap_or_else(|e| e.into_inner()),
         }
+    }
+
+    /// The size limits of the reactors this assigner starts.
+    pub fn limits(&self) -> ReactorLimits {
+        self.limits
     }
 
     /// Change the spec of a reactor with `change`, from the spec the row
@@ -790,6 +810,7 @@ impl ReactorAssigner {
             memory_bytes: spec.memory_bytes,
             // Put in when the start is sent on the agent's socket.
             checkpoint: None,
+            limits: self.limits,
         })
     }
 }
@@ -1005,6 +1026,28 @@ mod tests {
         // Nothing to do: no second start.
         assert_eq!(f.assigner.tick().await, 0);
         assert_eq!(starts(&open_rows(&f, "agent-a").await).len(), 1);
+    }
+
+    /// CLOACINA-T-1327: the start carries the server's size limits.
+    #[tokio::test]
+    async fn a_start_carries_the_size_limits() {
+        let mut f = fixture(Duration::from_secs(60)).await;
+        assert_eq!(f.assigner.limits(), ReactorLimits::default());
+        let limits = ReactorLimits {
+            value_max_bytes: 1024,
+            checkpoint_warn_bytes: 0,
+            checkpoint_max_bytes: 4096,
+            queue_max_bytes: 8192,
+        };
+        f.assigner.limits = limits;
+        register(&f.registry, "agent-a", TENANT, true).await;
+        f.assigner
+            .assign(TENANT, part("rx", "pkg", "1.0.0", true))
+            .await
+            .unwrap();
+        let sent = starts(&open_rows(&f, "agent-a").await);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].limits, limits);
     }
 
     #[tokio::test]

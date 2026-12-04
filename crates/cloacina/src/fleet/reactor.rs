@@ -39,6 +39,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::protocol::ArtifactRef;
+use crate::computation_graph::limits::ReactorLimits;
 use cloacina_workflow_plugin::types::AccumulatorConfig;
 use cloacina_workflow_plugin::{GraphPackageMetadata, ReactorPackageMetadata};
 
@@ -71,6 +72,10 @@ pub struct ReactorStartPacket {
     /// moment. Absent: none is stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint: Option<String>,
+    /// The size limits the worker applies (CLOACINA-T-1327): the server's
+    /// settings. Absent: the defaults.
+    #[serde(default)]
+    pub limits: ReactorLimits,
 }
 
 /// What one package gives to a reactor. The agent has only the package's
@@ -177,11 +182,27 @@ mod tests {
             }],
             memory_bytes: None,
             checkpoint: None,
+            limits: ReactorLimits {
+                value_max_bytes: 100,
+                checkpoint_warn_bytes: 200,
+                checkpoint_max_bytes: 0,
+                queue_max_bytes: 400,
+            },
         };
         let json = serde_json::to_string(&packet).unwrap();
         let back: ReactorStartPacket = serde_json::from_str(&json).unwrap();
         assert_eq!(back.stop_id(), "reactor:acme:rx:3");
         assert_eq!(back.packages[0].artifact.digest, "abc");
+        assert_eq!(back.limits, packet.limits);
         assert_eq!(reactor_stop_id(None, "rx", 1), "reactor::rx:1");
+    }
+
+    /// CLOACINA-T-1327: a start with no limits has the defaults.
+    #[test]
+    fn a_start_packet_with_no_limits_has_the_defaults() {
+        let json = r#"{"protocol_version":1,"tenant_id":null,"reactor_name":"rx","epoch":1,"packages":[]}"#;
+        let packet: ReactorStartPacket = serde_json::from_str(json).unwrap();
+        assert_eq!(packet.limits, ReactorLimits::default());
+        assert_eq!(packet.limits.value_max_bytes, 8 * 1024);
     }
 }

@@ -53,6 +53,13 @@
 //! that is told it is not the owner stops the reactor. A checkpoint with no
 //! answer (the socket closed, or the server could not store it) is sent
 //! again, the newest state each time.
+//!
+//! **Size limits** (CLOACINA-T-1327): the start carries the server's limits,
+//! and the worker applies them. A value over the value limit is dropped by
+//! its accumulator. A checkpoint over the maximum is not written: the
+//! reactor runs on and its report shows it as degraded, the events the
+//! checkpoint covers are not acked, and its firings wait in the worker for
+//! the next checkpoint that is written.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -62,6 +69,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use cloacina::computation_graph::limits::CheckpointWatch;
 use cloacina::computation_graph::packaging_bridge;
 use cloacina::computation_graph::registry::{EndpointRegistry, EndpointScope};
 use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
@@ -194,8 +202,10 @@ pub(crate) async fn run_reactor_job(
     // firing of a restored reactor, at its start) is in the first checkpoint.
     let loaded_version = store.version();
     let registry = EndpointRegistry::new();
+    // CLOACINA-T-1327: the size limits of the start.
     let scheduler = ComputationGraphScheduler::new(registry.clone())
-        .with_state_store(store.clone().into(), tenant.as_deref());
+        .with_state_store(store.clone().into(), tenant.as_deref())
+        .with_limits(packet.limits);
 
     if packet.packages.len() != job.packages.len() {
         return load_failure("the reactor job does not have the files of each package".into());
@@ -255,8 +265,18 @@ pub(crate) async fn run_reactor_job(
     // least every `STATUS_REFRESH`.
     let mut status = StatusReporter::default();
     let mut status_tick = tokio::time::interval(STATUS_INTERVAL);
+    // CLOACINA-T-1327: the size of each checkpoint against the limits, and
+    // the pushes of the events covered by a checkpoint that was not sent.
+    let mut watch = CheckpointWatch::new(packet.limits, &packet.reactor_name);
+    let mut covered: Vec<i64> = Vec::new();
     status
-        .report(&scheduler, &registry, tenant.as_deref(), write_event)
+        .report(
+            &scheduler,
+            &registry,
+            tenant.as_deref(),
+            &watch,
+            write_event,
+        )
         .await;
     loop {
         let waiting = handed.lock().expect("handed lock").has_waiting();
@@ -266,7 +286,7 @@ pub(crate) async fn run_reactor_job(
                 () = kick.notified() => {}
                 _ = status_tick.tick() => {
                     status
-                        .report(&scheduler, &registry, tenant.as_deref(), write_event)
+                        .report(&scheduler, &registry, tenant.as_deref(), &watch, write_event)
                         .await;
                 }
             }
@@ -294,37 +314,50 @@ pub(crate) async fn run_reactor_job(
         let (version, snapshot) = store.snapshot();
         written += 1;
         let mark = run | (written & u64::from(u32::MAX));
-        let covered = {
-            let mut handed = handed.lock().expect("handed lock");
-            if persisted.is_ok() {
-                // The stream sources are told when this checkpoint is stored.
-                if !sources.is_empty() {
-                    handed.sources.push_back((mark, sources));
-                }
-                handed.take_covered(&consumed)
-            } else {
-                Vec::new()
-            }
+        let newly_covered = if persisted.is_ok() {
+            handed.lock().expect("handed lock").take_covered(&consumed)
+        } else {
+            Vec::new()
         };
-        if version == sent_version && covered.is_empty() {
+        if version == sent_version && newly_covered.is_empty() {
             // Events still on their way through an accumulator.
             tokio::time::sleep(Duration::from_millis(20)).await;
             continue;
         }
+        covered.extend(newly_covered);
         match snapshot.to_bytes() {
-            Ok(bytes) => write_event(&WorkerEvent::Checkpoint {
-                version,
-                state: BASE64.encode(bytes),
-                firings: store.take_firings(),
-                covered,
-                mark,
-            }),
+            // CLOACINA-T-1327: a checkpoint over the maximum is not sent.
+            // The events it covers and the firings wait for one that is.
+            Ok(bytes) if watch.allows(&snapshot, bytes.len()) => {
+                // The stream sources are told when this checkpoint is stored.
+                if persisted.is_ok() && !sources.is_empty() {
+                    handed
+                        .lock()
+                        .expect("handed lock")
+                        .sources
+                        .push_back((mark, sources));
+                }
+                write_event(&WorkerEvent::Checkpoint {
+                    version,
+                    state: BASE64.encode(bytes),
+                    firings: store.take_firings(),
+                    covered: std::mem::take(&mut covered),
+                    mark,
+                });
+            }
+            Ok(_) => {}
             Err(e) => warn!(reactor = %packet.reactor_name, "{e}"),
         }
         sent_version = version;
         last_sent = Some(Instant::now());
         status
-            .report(&scheduler, &registry, tenant.as_deref(), write_event)
+            .report(
+                &scheduler,
+                &registry,
+                tenant.as_deref(),
+                &watch,
+                write_event,
+            )
             .await;
     }
 }
@@ -347,10 +380,16 @@ impl StatusReporter {
         scheduler: &ComputationGraphScheduler,
         registry: &EndpointRegistry,
         tenant: Option<&str>,
+        watch: &CheckpointWatch,
         write_event: &dyn Fn(&WorkerEvent),
     ) {
-        let report =
+        let mut report =
             cloacina::computation_graph::report::runner_report(scheduler, registry, tenant).await;
+        // CLOACINA-T-1327: a reactor whose checkpoint is over the maximum
+        // shows as degraded.
+        if let Some(over) = watch.over_max() {
+            report.mark_checkpoint_over_max(over);
+        }
         let Ok(text) = serde_json::to_string(&report) else {
             return;
         };

@@ -267,6 +267,51 @@ struct Cli {
     )]
     context_max_bytes: u64,
 
+    /// Largest size in bytes of one value into an accumulator, and of one
+    /// value an accumulator gives its reactor, for a reactor that runs on an
+    /// agent. An injected event that is larger is refused with 413; a larger
+    /// value from a stream source, and a larger value of an accumulator, is
+    /// dropped, logged and counted. 0 turns the limit off. Default 8192
+    /// (8 KiB).
+    #[arg(
+        long,
+        env = "CLOACINA_REACTOR_VALUE_MAX_BYTES",
+        default_value_t = cloacina::computation_graph::limits::DEFAULT_REACTOR_VALUE_MAX_BYTES
+    )]
+    reactor_value_max_bytes: u64,
+
+    /// Size in bytes above which the checkpoint of a reactor that runs on an
+    /// agent is logged and counted. The queue of a `sequential` reactor is
+    /// not in the size. 0 turns the warning off. Default 65536 (64 KiB).
+    #[arg(
+        long,
+        env = "CLOACINA_REACTOR_CHECKPOINT_WARN_BYTES",
+        default_value_t = cloacina::computation_graph::limits::DEFAULT_REACTOR_CHECKPOINT_WARN_BYTES
+    )]
+    reactor_checkpoint_warn_bytes: u64,
+
+    /// Largest size in bytes of the checkpoint of a reactor that runs on an
+    /// agent. A larger checkpoint is not sent and not stored; the reactor
+    /// runs on and shows as degraded. The queue of a `sequential` reactor is
+    /// not in the size. 0 turns the limit off. Default 262144 (256 KiB).
+    #[arg(
+        long,
+        env = "CLOACINA_REACTOR_CHECKPOINT_MAX_BYTES",
+        default_value_t = cloacina::computation_graph::limits::DEFAULT_REACTOR_CHECKPOINT_MAX_BYTES
+    )]
+    reactor_checkpoint_max_bytes: u64,
+
+    /// Largest size in bytes of the values in the queue of a `sequential`
+    /// reactor that runs on an agent. At this size the reactor takes no new
+    /// value until the queue is shorter. 0 turns the cap off. Default 1048576
+    /// (1 MiB).
+    #[arg(
+        long,
+        env = "CLOACINA_REACTOR_QUEUE_MAX_BYTES",
+        default_value_t = cloacina::computation_graph::limits::DEFAULT_REACTOR_QUEUE_MAX_BYTES
+    )]
+    reactor_queue_max_bytes: u64,
+
     /// CORS allowed origins, comma-separated (e.g.
     /// `https://ops.example.com,https://ui.example.com`, or `*` for any). CORS
     /// is DISABLED unless this is set — browser consumers require an explicit
@@ -503,6 +548,15 @@ async fn main() -> Result<()> {
         .map_err(|e| anyhow::anyhow!(e))?;
     // CLOACINA-T-1091: the end of each attempt's output that is kept.
     cloacina_server::task_output::set_max_bytes(cli.task_output_max_bytes);
+    // CLOACINA-T-1327: the size limits of the reactors on agents.
+    cloacina_server::reactor_assigner::set_limits(
+        cloacina::computation_graph::limits::ReactorLimits {
+            value_max_bytes: cli.reactor_value_max_bytes,
+            checkpoint_warn_bytes: cli.reactor_checkpoint_warn_bytes,
+            checkpoint_max_bytes: cli.reactor_checkpoint_max_bytes,
+            queue_max_bytes: cli.reactor_queue_max_bytes,
+        },
+    );
 
     // CLOACINA-T-1075: where tenant code runs. A mode that would run tenant
     // tasks in this process without single trust stops the start.

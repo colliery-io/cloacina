@@ -452,7 +452,8 @@ impl AccumulatorFactory for PassthroughAccumulatorFactory {
             boundary_tx,
             SourceName::new(&name),
             config.freshness.clone(),
-        );
+        )
+        .with_value_limit(config.value_max_bytes);
         let ctx = AccumulatorContext {
             output: sender,
             name: name.clone(),
@@ -554,7 +555,8 @@ impl AccumulatorFactory for ProviderStreamAccumulatorFactory {
             boundary_tx,
             SourceName::new(&name),
             config.freshness.clone(),
-        );
+        )
+        .with_value_limit(config.value_max_bytes);
         let health_tx = config.health_tx.clone();
         let ctx = AccumulatorContext {
             output: sender,
@@ -731,7 +733,8 @@ impl AccumulatorFactory for StateAccumulatorFactory {
             boundary_tx,
             SourceName::new(&name),
             config.freshness.clone(),
-        );
+        )
+        .with_value_limit(config.value_max_bytes);
         let ctx = AccumulatorContext {
             output: sender,
             name: name.clone(),
@@ -818,7 +821,8 @@ impl AccumulatorFactory for BatchAccumulatorFactory {
             boundary_tx,
             SourceName::new(&name),
             config.freshness.clone(),
-        );
+        )
+        .with_value_limit(config.value_max_bytes);
         let ctx = AccumulatorContext {
             output: sender,
             name: name.clone(),
@@ -964,7 +968,8 @@ impl AccumulatorFactory for PollingAccumulatorFactory {
             boundary_tx,
             SourceName::new(&name),
             config.freshness.clone(),
-        );
+        )
+        .with_value_limit(config.value_max_bytes);
         let ctx = AccumulatorContext {
             output: sender,
             name: name.clone(),

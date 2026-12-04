@@ -37,6 +37,53 @@ use super::types::{GraphResult, InputCache, SourceName};
 /// driver drains in arrival order. Each entry is `(source, raw bytes)`.
 type SeqQueue = Arc<RwLock<VecDeque<(SourceName, Vec<u8>)>>>;
 
+/// The bytes of the values in a `sequential` reactor's queue, against its
+/// cap (CLOACINA-T-1327). At the cap the receiver takes no boundary from the
+/// accumulators until the executor has taken one off the queue, so the
+/// bounded boundary channel fills and the accumulators wait. No value is
+/// dropped.
+struct QueueRoom {
+    /// The most bytes of values in the queue; 0 = no cap.
+    max_bytes: u64,
+    bytes: std::sync::atomic::AtomicUsize,
+    /// Told when a value left the queue.
+    freed: tokio::sync::Notify,
+}
+
+impl QueueRoom {
+    fn new(max_bytes: u64, bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            bytes: std::sync::atomic::AtomicUsize::new(bytes),
+            freed: tokio::sync::Notify::new(),
+        }
+    }
+
+    /// Whether a value of `value` bytes fits. An empty queue takes any
+    /// value, so one value over the cap does not stop the reactor.
+    fn fits(&self, value: usize) -> bool {
+        let bytes = self.bytes.load(Ordering::SeqCst);
+        self.max_bytes == 0 || bytes == 0 || (bytes + value) as u64 <= self.max_bytes
+    }
+
+    async fn push(&self, queue: &SeqQueue, source: SourceName, bytes: Vec<u8>) {
+        self.bytes.fetch_add(bytes.len(), Ordering::SeqCst);
+        queue.write().await.push_back((source, bytes));
+    }
+
+    async fn pop(&self, queue: &SeqQueue) {
+        if let Some((_, bytes)) = queue.write().await.pop_front() {
+            self.bytes.fetch_sub(bytes.len(), Ordering::SeqCst);
+            self.freed.notify_one();
+        }
+    }
+}
+
+/// How often a reactor whose queue is at its cap asks its executor to drain
+/// the queue. A reactor that was paused drains on the next boundary, and at
+/// the cap no boundary is taken to give that signal.
+const QUEUE_FULL_NUDGE: std::time::Duration = std::time::Duration::from_millis(250);
+
 // =============================================================================
 // Reactor Health
 // =============================================================================
@@ -515,6 +562,9 @@ pub struct Reactor {
     /// criteria, under `Latest` and `Sequential` (CLOACINA-T-1257) — this is
     /// the seam a WASM reactor constructor's `evaluate` plugs into.
     evaluator: Option<Arc<dyn ReactorFireDecider>>,
+    /// The most bytes of values in the queue of a `sequential` reactor
+    /// (CLOACINA-T-1327); 0 = no cap.
+    queue_max_bytes: u64,
 }
 
 impl Reactor {
@@ -546,7 +596,16 @@ impl Reactor {
             stats: Arc::new(ReactorStats::default()),
             barriers: Arc::new(std::sync::Mutex::new(VecDeque::new())),
             evaluator: None,
+            queue_max_bytes: 0,
         }
+    }
+
+    /// Cap the queue of a `sequential` reactor at `max_bytes` of values
+    /// (CLOACINA-T-1327). At the cap the reactor takes no boundary from its
+    /// accumulators until the queue is shorter. 0 (the default) = no cap.
+    pub fn with_queue_limit(mut self, max_bytes: u64) -> Self {
+        self.queue_max_bytes = max_bytes;
+        self
     }
 
     /// Set a pluggable firing-decision hook (CLOACI-T-0828).
@@ -672,11 +731,11 @@ impl Reactor {
         if let Some(ref store) = self.store
             && !self.graph_name.is_empty()
         {
+            let format = store.reactor_state_format();
             match store.load_reactor_state(&self.graph_name).await {
                 Ok(Some((cache_data, dirty_data, seq_data))) => {
                     // Restore cache — deserialize the entries map
-                    if let Ok(entries) =
-                        serde_json::from_slice::<HashMap<SourceName, Vec<u8>>>(&cache_data)
+                    if let Ok(entries) = format.decode::<HashMap<SourceName, Vec<u8>>>(&cache_data)
                     {
                         let mut c = cache.write().await;
                         restored_values = !entries.is_empty();
@@ -692,8 +751,7 @@ impl Reactor {
                         }
                     }
                     if let Some(seq_bytes) = seq_data {
-                        match serde_json::from_slice::<VecDeque<(SourceName, Vec<u8>)>>(&seq_bytes)
-                        {
+                        match format.decode::<VecDeque<(SourceName, Vec<u8>)>>(&seq_bytes) {
                             Ok(q) if !q.is_empty() => {
                                 tracing::info!(
                                     graph = %self.graph_name,
@@ -866,7 +924,16 @@ impl Reactor {
         // Sequential queue — only used when InputStrategy::Sequential
         // Seed with any queue restored from the last checkpoint (T-0915):
         // items persisted before a crash mid-drain resume from here.
-        let seq_queue: SeqQueue = Arc::new(RwLock::new(restored_seq.unwrap_or_default()));
+        let restored_seq = restored_seq.unwrap_or_default();
+        // CLOACINA-T-1327: the cap is for the queue of a `sequential` reactor.
+        let room = Arc::new(QueueRoom::new(
+            match self.input_strategy {
+                InputStrategy::Sequential => self.queue_max_bytes,
+                InputStrategy::Latest => 0,
+            },
+            restored_seq.iter().map(|(_, bytes)| bytes.len()).sum(),
+        ));
+        let seq_queue: SeqQueue = Arc::new(RwLock::new(restored_seq));
 
         let (strategy_tx, mut strategy_rx) = mpsc::channel::<StrategySignal>(64);
         // CLOACINA-T-1320: a `latest` reactor whose store asks for it fires
@@ -903,11 +970,29 @@ impl Reactor {
         let barriers_recv = self.barriers.clone();
         let persist_streak_recv = persist_streak.clone();
         let health_recv = self.health.clone();
+        let room_recv = room.clone();
 
         let receiver_handle = tokio::spawn(async move {
+            // CLOACINA-T-1327: a boundary that found the queue at its cap.
+            // While one is held, no other is taken from the accumulators.
+            let mut held: Option<(SourceName, Vec<u8>)> = None;
             loop {
+                if held
+                    .as_ref()
+                    .is_some_and(|(_, bytes)| room_recv.fits(bytes.len()))
+                    && let Some((source, bytes)) = held.take()
+                {
+                    room_recv.push(&seq_queue_recv, source, bytes).await;
+                    let _ = strategy_tx_recv
+                        .send(StrategySignal::BoundaryReceived)
+                        .await;
+                }
                 tokio::select! {
-                    Some((source, bytes)) = accumulator_rx.recv() => {
+                    () = room_recv.freed.notified(), if held.is_some() => {}
+                    () = tokio::time::sleep(QUEUE_FULL_NUDGE), if held.is_some() => {
+                        let _ = strategy_tx_recv.try_send(StrategySignal::BoundaryReceived);
+                    }
+                    Some((source, bytes)) = accumulator_rx.recv(), if held.is_none() => {
                         // CLOACINA-T-1320: a persist barrier. Every boundary
                         // sent before it was taken above; the state is
                         // persisted with them, and the waiter is answered.
@@ -953,7 +1038,15 @@ impl Reactor {
                             }
                             InputStrategy::Sequential => {
                                 // Queue the boundary — don't update cache yet
-                                seq_queue_recv.write().await.push_back((source, bytes));
+                                if !room_recv.fits(bytes.len()) {
+                                    tracing::debug!(
+                                        graph = %graph_name_recv,
+                                        "the sequential queue is at its cap: no boundary is taken until it is shorter"
+                                    );
+                                    held = Some((source, bytes));
+                                    continue;
+                                }
+                                room_recv.push(&seq_queue_recv, source, bytes).await;
                             }
                         }
                         let _ = strategy_tx_recv.send(StrategySignal::BoundaryReceived).await;
@@ -1121,7 +1214,7 @@ impl Reactor {
                                         };
                                         if !should_run {
                                             absorbed = true;
-                                            seq_queue_exec.write().await.pop_front();
+                                            room.pop(&seq_queue_exec).await;
                                             continue;
                                         }
                                         absorbed = false;
@@ -1149,7 +1242,7 @@ impl Reactor {
                                         .record(fire_started.elapsed().as_secs_f64());
                                         // The firing is over: the boundary
                                         // leaves the queue.
-                                        seq_queue_exec.write().await.pop_front();
+                                        room.pop(&seq_queue_exec).await;
                                         match &result {
                                             GraphResult::Completed { outputs_json, .. } => {
                                                 let fires = fire_counter.record_fire(
@@ -1298,8 +1391,10 @@ async fn persist_reactor_state(
     let cache_snapshot = cache.read().await;
     let dirty_snapshot = dirty.read().await;
 
-    // Serialize cache entries as JSON map
-    let cache_bytes = match serde_json::to_vec(&cache_snapshot.entries_raw()) {
+    // The cache and the queue in the store's format: JSON for the database,
+    // bytes for a graph runner's checkpoint (CLOACINA-T-1327).
+    let format = dal.reactor_state_format();
+    let cache_bytes = match format.encode(cache_snapshot.entries_raw()) {
         Ok(b) => b,
         Err(e) => {
             tracing::warn!(graph = %graph_name, "cache serialization failed: {}", e);
@@ -1322,7 +1417,7 @@ async fn persist_reactor_state(
         if queue.is_empty() {
             None
         } else {
-            match serde_json::to_vec(&*queue) {
+            match format.encode(&*queue) {
                 Ok(b) => Some(b),
                 Err(e) => {
                     tracing::warn!(graph = %graph_name, "sequential queue serialization failed: {}", e);
@@ -1776,6 +1871,197 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         assert_eq!(*runs.lock().await, vec![Some(7), Some(9)]);
 
+        shutdown_tx.send(true).unwrap();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
+    }
+
+    /// A graph that records the first byte of the value of `a` at each run,
+    /// and runs only with a permit of `gate`.
+    fn gated_graph(
+        gate: Arc<tokio::sync::Semaphore>,
+    ) -> (CompiledGraphFn, Arc<std::sync::Mutex<Vec<u8>>>) {
+        let runs = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let runs_inner = runs.clone();
+        let graph: CompiledGraphFn = Arc::new(move |cache: InputCache| {
+            let runs = runs_inner.clone();
+            let gate = gate.clone();
+            Box::pin(async move {
+                let first = cache.entries_raw()[&SourceName::new("a")][0];
+                runs.lock().unwrap().push(first);
+                gate.acquire().await.unwrap().forget();
+                GraphResult::completed(vec![])
+            })
+        });
+        (graph, runs)
+    }
+
+    /// CLOACINA-T-1327: at the cap of its queue a `sequential` reactor takes
+    /// no boundary, so the boundary channel fills and the sender waits. When
+    /// the queue is shorter the reactor takes them all, in order.
+    #[tokio::test]
+    async fn test_sequential_queue_at_its_cap_takes_no_boundary_and_drops_none() {
+        let (acc_tx, acc_rx) = mpsc::channel(2);
+        let (_manual_tx, manual_rx) = mpsc::channel(10);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let (graph, runs) = gated_graph(gate.clone());
+        // Each value is 4 bytes: the queue holds two.
+        let reactor = Reactor::new(
+            graph,
+            ReactionCriteria::WhenAny,
+            InputStrategy::Sequential,
+            acc_rx,
+            manual_rx,
+            shutdown_rx,
+        )
+        .with_queue_limit(8);
+        let handle = tokio::spawn(reactor.run());
+
+        // 1 is in its firing and still in the queue, 2 is queued, 3 is held
+        // by the receiver, 4 and 5 fill the channel.
+        for n in 1..=5u8 {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                acc_tx.send((SourceName::new("a"), vec![n; 4])),
+            )
+            .await
+            .expect("the reactor and its channel take five values")
+            .unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        assert!(
+            matches!(
+                acc_tx.try_send((SourceName::new("a"), vec![6; 4])),
+                Err(mpsc::error::TrySendError::Full(_))
+            ),
+            "at the cap the reactor takes no boundary from the channel"
+        );
+        assert_eq!(*runs.lock().unwrap(), vec![1]);
+
+        // The firings run: the queue gets shorter and every value is taken.
+        gate.add_permits(100);
+        acc_tx
+            .send((SourceName::new("a"), vec![6; 4]))
+            .await
+            .unwrap();
+        for _ in 0..100 {
+            if runs.lock().unwrap().len() == 6 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(*runs.lock().unwrap(), vec![1, 2, 3, 4, 5, 6]);
+
+        shutdown_tx.send(true).unwrap();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
+    }
+
+    /// With no cap the reactor takes every boundary into its queue while a
+    /// firing runs.
+    #[tokio::test]
+    async fn test_sequential_queue_with_no_cap_takes_every_boundary() {
+        let (acc_tx, acc_rx) = mpsc::channel(2);
+        let (_manual_tx, manual_rx) = mpsc::channel(10);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let (graph, runs) = gated_graph(gate.clone());
+        let reactor = Reactor::new(
+            graph,
+            ReactionCriteria::WhenAny,
+            InputStrategy::Sequential,
+            acc_rx,
+            manual_rx,
+            shutdown_rx,
+        );
+        let handle = tokio::spawn(reactor.run());
+        for n in 1..=20u8 {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                acc_tx.send((SourceName::new("a"), vec![n; 4])),
+            )
+            .await
+            .expect("the reactor takes each value")
+            .unwrap();
+        }
+        assert_eq!(*runs.lock().unwrap(), vec![1]);
+        shutdown_tx.send(true).unwrap();
+        gate.add_permits(100);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
+    }
+
+    /// CLOACINA-T-1327: in a graph runner's store the cache holds each value
+    /// as its bytes, and a reactor that starts from the store reads it.
+    #[tokio::test]
+    async fn test_a_runners_store_keeps_the_cache_as_bytes() {
+        use super::super::state_store::{MemoryStateStore, StateStore};
+        let store = MemoryStateStore::new();
+        let value = vec![200u8; 1000];
+
+        let start = |store: Arc<MemoryStateStore>| {
+            let (acc_tx, acc_rx) = mpsc::channel(10);
+            let (manual_tx, manual_rx) = mpsc::channel(10);
+            let (shutdown_tx, shutdown_rx) = watch::channel(false);
+            let seen = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+            let seen_inner = seen.clone();
+            let graph: CompiledGraphFn = Arc::new(move |cache: InputCache| {
+                let seen = seen_inner.clone();
+                Box::pin(async move {
+                    seen.lock()
+                        .unwrap()
+                        .push(cache.entries_raw()[&SourceName::new("a")].clone());
+                    GraphResult::completed(vec![])
+                })
+            });
+            let reactor = Reactor::new(
+                graph,
+                ReactionCriteria::WhenAny,
+                InputStrategy::Latest,
+                acc_rx,
+                manual_rx,
+                shutdown_rx,
+            )
+            .with_graph_name("rx".to_string())
+            .with_state_store(store.into());
+            (
+                tokio::spawn(reactor.run()),
+                acc_tx,
+                manual_tx,
+                shutdown_tx,
+                seen,
+            )
+        };
+        async fn wait_for_one(seen: &Arc<std::sync::Mutex<Vec<Vec<u8>>>>) {
+            for _ in 0..100 {
+                if !seen.lock().unwrap().is_empty() {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            panic!("the graph did not run");
+        }
+
+        let (handle, acc_tx, _manual_tx, shutdown_tx, seen) = start(store.clone());
+        acc_tx
+            .send((SourceName::new("a"), value.clone()))
+            .await
+            .unwrap();
+        wait_for_one(&seen).await;
+        shutdown_tx.send(true).unwrap();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
+
+        let (cache, _, _) = store.load_reactor_state("rx").await.unwrap().unwrap();
+        assert!(
+            cache.len() < 1050,
+            "1000 bytes of value are stored in {} bytes",
+            cache.len()
+        );
+        let entries: HashMap<SourceName, Vec<u8>> = bincode::deserialize(&cache).unwrap();
+        assert_eq!(entries[&SourceName::new("a")], value);
+
+        // A reactor that starts from the store fires with the restored value.
+        let (handle, _acc_tx, _manual_tx, shutdown_tx, seen) = start(store.clone());
+        wait_for_one(&seen).await;
+        assert_eq!(seen.lock().unwrap()[0], value);
         shutdown_tx.send(true).unwrap();
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
     }

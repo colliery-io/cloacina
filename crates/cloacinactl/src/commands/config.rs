@@ -357,6 +357,23 @@ pub struct ServerSection {
     /// (`--context-max-bytes`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_max_bytes: Option<u64>,
+    /// Largest value into an accumulator of a reactor on an agent, and from
+    /// it to its reactor, bytes; `0` = no limit
+    /// (`--reactor-value-max-bytes`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactor_value_max_bytes: Option<u64>,
+    /// Warning size of the checkpoint of a reactor on an agent, bytes; `0` =
+    /// off (`--reactor-checkpoint-warn-bytes`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactor_checkpoint_warn_bytes: Option<u64>,
+    /// Largest checkpoint of a reactor on an agent, bytes; `0` = no limit
+    /// (`--reactor-checkpoint-max-bytes`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactor_checkpoint_max_bytes: Option<u64>,
+    /// Cap of the queue of a `sequential` reactor on an agent, bytes; `0` =
+    /// no cap (`--reactor-queue-max-bytes`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactor_queue_max_bytes: Option<u64>,
     /// CORS allowed origins (`--cors-allowed-origins`). Empty = not forwarded.
     pub cors_allowed_origins: Vec<String>,
     /// CORS allowed methods (`--cors-allowed-methods`). Empty = not forwarded.

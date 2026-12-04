@@ -26,6 +26,7 @@
 pub mod accumulator;
 pub mod embedded;
 pub mod global_registry;
+pub mod limits;
 pub mod packaging_bridge;
 pub mod reactor;
 pub mod reactor_host;
