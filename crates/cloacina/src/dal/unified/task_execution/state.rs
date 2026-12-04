@@ -230,6 +230,14 @@ impl<'a> TaskExecutionDAL<'a> {
     ///
     /// Sets `waiting_since` to now: the task waits for capacity from here
     /// (CLOACINA-T-1036).
+    ///
+    /// Only a waiting task (`NotStarted` or `Pending`, the statuses the
+    /// readiness pass reads) is made Ready (CLOACINA-T-1366). Two replicas'
+    /// passes can read the same waiting task; when one has already made it
+    /// Ready, run it and completed it, the other pass's write changes
+    /// nothing. Without the guard the task went back to Ready, a second
+    /// dispatch claimed it and its body ran again. A task of a cancelled run
+    /// stays cancelled (CLOACINA-T-1166).
     pub async fn mark_ready(&self, task_id: UniversalUuid) -> Result<(), ValidationError> {
         use diesel::connection::Connection;
 
@@ -241,12 +249,10 @@ impl<'a> TaskExecutionDAL<'a> {
                 let task: UnifiedTaskExecution =
                     task_executions::table.find(task_id).first(conn)?;
 
-                // Update task status. CLOACINA-T-1166: a task of a cancelled
-                // run stays cancelled.
                 let rows = diesel::update(
                     task_executions::table
                         .find(task_id)
-                        .filter(task_executions::status.ne(CANCELLED)),
+                        .filter(task_executions::status.eq_any(["NotStarted", "Pending"])),
                 )
                 .set((
                     task_executions::status.eq("Ready"),

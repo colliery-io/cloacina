@@ -350,13 +350,13 @@ async fn test_defer_dispatch_keeps_attempt_and_delays_the_task() {
         let database = guard.get_database();
         let dal = DAL::new(database.clone());
 
-        let (_exec_id, task_id) = create_running_task(&dal).await;
+        let (_exec_id, running_id) = create_running_task(&dal).await;
 
         // A Running task is not changed.
         let later = UniversalTimestamp(chrono::Utc::now() + chrono::Duration::seconds(60));
         let changed = dal
             .task_execution()
-            .defer_dispatch(task_id, later)
+            .defer_dispatch(running_id, later)
             .await
             .expect("defer_dispatch on a Running task");
         assert!(
@@ -365,6 +365,8 @@ async fn test_defer_dispatch_keeps_attempt_and_delays_the_task() {
             backend
         );
 
+        // CLOACINA-T-1366: only a waiting task is made Ready.
+        let (_exec_id, task_id) = create_task(&dal, "NotStarted").await;
         dal.task_execution()
             .mark_ready(task_id)
             .await
@@ -512,7 +514,8 @@ async fn test_fleet_placement_and_waiting_by_pool() {
         let database = guard.get_database();
         let dal = DAL::new(database.clone());
 
-        let (_exec_id, task_id) = create_running_task(&dal).await;
+        // CLOACINA-T-1366: only a waiting task is made Ready.
+        let (_exec_id, task_id) = create_task(&dal, "NotStarted").await;
         dal.task_execution()
             .mark_ready(task_id)
             .await
