@@ -231,8 +231,7 @@ are different:
 - Each member takes `database` in place of `connection`: the path of the
   database file, or `:memory:`. DuckDB makes the file when it does not exist.
   The members of one process that name `:memory:` share one database.
-- The provider reads no environment variables: DuckDB has no credentials.
-  The build has no DuckDB extensions.
+- A local database file has no credentials. For objects in S3, see below.
 - The SQL is DuckDB SQL. Each `?` takes the next value of the parameters. A
   JSON value binds by its own kind, as in the MySQL provider.
 - `query_to_file` writes Parquet with DuckDB's `COPY ... TO`, so a Parquet
@@ -243,6 +242,35 @@ are different:
   file.
 - DuckDB has no async API. Each call runs on a blocking thread, so a long
   query does not stop the other members of the agent.
+
+### Objects in S3
+
+A member reads and writes objects in S3 with `s3://` paths in its SQL, for
+example `read_parquet('s3://bucket/sales/*.parquet')`, and with an `s3://`
+`path` in `query_to_file`.
+
+- On the first call that names `s3://`, the member installs and loads DuckDB's
+  `httpfs` extension. DuckDB downloads it from its extension site. For an
+  agent with no access to that site, set one of these variables on the agent:
+  - `DUCKDB_EXTENSION_REPOSITORY`: the URL of a mirror of DuckDB's extension
+    site.
+  - `DUCKDB_EXTENSION_DIRECTORY`: a folder in the agent image that holds the
+    extension. Install it into that folder when you build the image, with the
+    DuckDB version of the provider.
+- The credentials come from the AWS SDK credential chain: the `AWS_*`
+  variables, a profile, or the workload identity of the agent. The member
+  gives the current credentials to DuckDB before each call.
+- `s3_region` and `s3_endpoint` are config fields with an empty default. Empty
+  `s3_region`: the region of the chain (`AWS_REGION`). Empty `s3_endpoint`:
+  AWS, or `AWS_ENDPOINT_URL`. With an endpoint, DuckDB uses path-style
+  addressing.
+- If you set `SSL_CERT_FILE`, DuckDB also uses it as its CA certificate file.
+- All members that use S3 on one `database` must have the same `s3_region`
+  and `s3_endpoint`. A member with other values fails; give it another
+  `database`.
+- `query_to_file` writes Parquet to S3 with DuckDB. For CSV, it writes a
+  local temporary file first and then copies it to S3. Thus the CSV has the
+  same text forms as a local file.
 
 ### Types
 

@@ -43,6 +43,16 @@ constructor!(
 );
 ```
 
+## Objects in S3
+
+Use `s3://` paths in the SQL (`read_parquet('s3://bucket/sales/*.parquet')`)
+and in the `path` of `query_to_file`. On the first such call, the member
+loads DuckDB's `httpfs` extension (from DuckDB's extension site, the mirror
+in `DUCKDB_EXTENSION_REPOSITORY`, or the folder in
+`DUCKDB_EXTENSION_DIRECTORY`). The credentials come from the AWS SDK chain.
+`s3_region` and `s3_endpoint` (both optional) select the region and an
+S3-compatible store. See the docs page for the rules.
+
 ## One process per database file
 
 The process keeps one DuckDB database for each `database` value, and each
@@ -80,9 +90,13 @@ string, an array or an object as JSON text.
 
 ## Tests
 
-The tests use temporary files: no service is needed.
+The tests use temporary files: no service is needed. The S3 tests
+(`tests/s3.rs`) run against the AWS Emulator, and pass with a SKIP line when
+it is not running:
 
 ```bash
+angreal aws-emulator up
+eval "$(angreal aws-emulator env)"
 cargo test
 cd certify && cargo run
 ```

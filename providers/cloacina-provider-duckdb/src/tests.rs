@@ -22,6 +22,12 @@ use cloacina_constructor_contract::{
 };
 use serde_json::json;
 
+/// No S3 setting: the tests on local files.
+static NO_S3: s3::S3Place = s3::S3Place {
+    region: String::new(),
+    endpoint: String::new(),
+};
+
 /// A database file of its own for each test. The directory stays for the
 /// whole test run.
 fn fresh_db(name: &str) -> String {
@@ -52,6 +58,8 @@ fn query_member(db: &str, sql: &str, max_rows: u64) -> Box<dyn TaskObject> {
         sql: sql.into(),
         max_rows,
         params_key: "sql_params".into(),
+        s3_region: String::new(),
+        s3_endpoint: String::new(),
     };
     Query::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
 }
@@ -61,6 +69,8 @@ fn execute_member(db: &str, sql: &str) -> Box<dyn TaskObject> {
         database: db.into(),
         sql: sql.into(),
         params_key: "sql_params".into(),
+        s3_region: String::new(),
+        s3_endpoint: String::new(),
     };
     Execute::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
 }
@@ -68,9 +78,14 @@ fn execute_member(db: &str, sql: &str) -> Box<dyn TaskObject> {
 #[tokio::test(flavor = "multi_thread")]
 async fn execute_then_query_through_the_members() {
     let db = fresh_db("members");
-    run_execute(&db, "CREATE TABLE t (id INTEGER, name VARCHAR)", &[])
-        .await
-        .unwrap();
+    run_execute(
+        &db,
+        &NO_S3,
+        "CREATE TABLE t (id INTEGER, name VARCHAR)",
+        &[],
+    )
+    .await
+    .unwrap();
     let out = run_member(
         execute_member(&db, "INSERT INTO t VALUES (?, ?), (?, ?)"),
         json!({ "sql_params": [1, "robin", 2, "sam"], "keep": true }),
@@ -97,12 +112,13 @@ async fn execute_then_query_through_the_members() {
 async fn an_in_memory_database_is_shared_by_the_members_of_the_process() {
     run_execute(
         IN_MEMORY,
+        &NO_S3,
         "CREATE OR REPLACE TABLE mem_t1333 AS SELECT 42 AS n",
         &[],
     )
     .await
     .unwrap();
-    let rows = run_query(IN_MEMORY, "SELECT n FROM mem_t1333", &[], 1)
+    let rows = run_query(IN_MEMORY, &NO_S3, "SELECT n FROM mem_t1333", &[], 1)
         .await
         .unwrap();
     assert_eq!(rows[0]["n"], 42);
@@ -111,13 +127,13 @@ async fn an_in_memory_database_is_shared_by_the_members_of_the_process() {
 #[tokio::test(flavor = "multi_thread")]
 async fn more_rows_than_max_rows_fails_the_task() {
     let db = fresh_db("cap");
-    let err = run_query(&db, "SELECT * FROM range(5)", &[], 4)
+    let err = run_query(&db, &NO_S3, "SELECT * FROM range(5)", &[], 4)
         .await
         .unwrap_err()
         .to_string();
     assert!(err.contains("max_rows (4)"), "{err}");
     assert_eq!(
-        run_query(&db, "SELECT * FROM range(4)", &[], 4)
+        run_query(&db, &NO_S3, "SELECT * FROM range(4)", &[], 4)
             .await
             .unwrap()
             .len(),
@@ -128,7 +144,7 @@ async fn more_rows_than_max_rows_fails_the_task() {
 #[tokio::test(flavor = "multi_thread")]
 async fn errors_name_the_problem() {
     let db = fresh_db("errors");
-    let err = run_query(&db, "SELECT * FROM no_such_table_t1333", &[], 1)
+    let err = run_query(&db, &NO_S3, "SELECT * FROM no_such_table_t1333", &[], 1)
         .await
         .unwrap_err()
         .to_string();
@@ -136,7 +152,7 @@ async fn errors_name_the_problem() {
         err.contains("no_such_table_t1333") && err.contains(&db),
         "{err}"
     );
-    let err = run_query(&db, "SELECT ? + ?", &[json!(1)], 1)
+    let err = run_query(&db, &NO_S3, "SELECT ? + ?", &[json!(1)], 1)
         .await
         .unwrap_err()
         .to_string();
@@ -144,7 +160,7 @@ async fn errors_name_the_problem() {
         err.contains("2 parameters") && err.contains("1 values"),
         "{err}"
     );
-    let err = run_query("/no/such/dir/t1333.duckdb", "SELECT 1", &[], 1)
+    let err = run_query("/no/such/dir/t1333.duckdb", &NO_S3, "SELECT 1", &[], 1)
         .await
         .unwrap_err()
         .to_string();
@@ -154,8 +170,7 @@ async fn errors_name_the_problem() {
 #[tokio::test(flavor = "multi_thread")]
 async fn types_map_to_json() {
     let db = fresh_db("types");
-    let rows = run_query(
-        &db,
+    let rows = run_query(&db, &NO_S3,
         "SELECT true AS b, -7::TINYINT AS ti, 70000 AS i, 9007199254740993::BIGINT AS bi, \
          18446744073709551615::UBIGINT AS ub, 170141183460469231731687303715884105727::HUGEINT AS h, \
          1.5::FLOAT AS f, 2.25::DOUBLE AS d, 12345.6789::DECIMAL(10,4) AS n, 'text' AS t, \
@@ -192,7 +207,7 @@ async fn types_map_to_json() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unsupported_type_names_the_column_and_the_cast() {
     let db = fresh_db("interval");
-    let err = run_query(&db, "SELECT INTERVAL 1 DAY AS iv", &[], 1)
+    let err = run_query(&db, &NO_S3, "SELECT INTERVAL 1 DAY AS iv", &[], 1)
         .await
         .unwrap_err()
         .to_string();
@@ -205,22 +220,28 @@ async fn an_unsupported_type_names_the_column_and_the_cast() {
 #[tokio::test(flavor = "multi_thread")]
 async fn many_members_on_one_file_at_once_all_write() {
     let db = fresh_db("concurrent");
-    run_execute(&db, "CREATE TABLE t (n INTEGER)", &[])
+    run_execute(&db, &NO_S3, "CREATE TABLE t (n INTEGER)", &[])
         .await
         .unwrap();
     let mut calls = Vec::new();
     for i in 0..16 {
         let db = db.clone();
         calls.push(tokio::spawn(async move {
-            run_execute(&db, "INSERT INTO t VALUES (?)", &[json!(i)]).await
+            run_execute(&db, &NO_S3, "INSERT INTO t VALUES (?)", &[json!(i)]).await
         }));
     }
     for c in calls {
         c.await.unwrap().unwrap();
     }
-    let rows = run_query(&db, "SELECT count(*) AS c, sum(n) AS s FROM t", &[], 1)
-        .await
-        .unwrap();
+    let rows = run_query(
+        &db,
+        &NO_S3,
+        "SELECT count(*) AS c, sum(n) AS s FROM t",
+        &[],
+        1,
+    )
+    .await
+    .unwrap();
     assert_eq!(rows[0]["c"], 16);
     // The sum is a HUGEINT; one that fits an i64 is a JSON number.
     assert_eq!(rows[0]["s"], 120);
@@ -245,8 +266,7 @@ fn a_long_call_does_not_hold_the_runtime() {
         });
         let started = std::time::Instant::now();
         // A cross join that takes some hundreds of milliseconds.
-        run_query(
-            &db,
+        run_query(&db, &NO_S3,
             "SELECT count(*) AS c FROM range(4000) a, range(4000) b WHERE (a.range * b.range) % 7 = 3",
             &[],
             1,
@@ -274,6 +294,7 @@ async fn query_to_file_writes_parquet_and_csv_with_copy() {
     let db = fresh_db("to_file");
     run_execute(
         &db,
+        &NO_S3,
         "CREATE TABLE t AS SELECT range AS id, 'row ' || range AS name FROM range(1, 4)",
         &[],
     )
@@ -287,6 +308,8 @@ async fn query_to_file_writes_parquet_and_csv_with_copy() {
         format: "parquet".into(),
         path: parquet.display().to_string(),
         params_key: "sql_params".into(),
+        s3_region: String::new(),
+        s3_endpoint: String::new(),
     };
     let m = QueryToFile::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap());
     let ctx = context_of(&run_member(m, json!({ "sql_params": [2] })).await);
@@ -295,6 +318,7 @@ async fn query_to_file_writes_parquet_and_csv_with_copy() {
     // DuckDB reads the file back.
     let back = run_query(
         &db,
+        &NO_S3,
         &format!(
             "SELECT id, name FROM read_parquet('{}') ORDER BY id",
             parquet.display()
@@ -319,9 +343,16 @@ async fn query_to_file_writes_parquet_and_csv_with_copy() {
     );
 
     let csv = dir.path().join("rows.csv");
-    let w = run_query_to_file(&db, "SELECT id, name FROM t ORDER BY id", &[], "csv", &csv)
-        .await
-        .unwrap();
+    let w = run_query_to_file(
+        &db,
+        &NO_S3,
+        "SELECT id, name FROM t ORDER BY id",
+        &[],
+        "csv",
+        &csv,
+    )
+    .await
+    .unwrap();
     assert_eq!(w.rows, 3);
     assert_eq!(
         std::fs::read_to_string(&csv).unwrap(),
@@ -341,6 +372,7 @@ async fn a_failed_copy_leaves_no_file() {
     let path = dir.path().join("fails.parquet");
     let err = run_query_to_file(
         &db,
+        &NO_S3,
         "SELECT CAST(CASE WHEN range = 5000 THEN 'x' ELSE range::VARCHAR END AS INTEGER) AS n \
          FROM range(10000)",
         &[],
@@ -358,13 +390,20 @@ async fn a_failed_copy_leaves_no_file() {
     assert!(!path.exists());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 
-    let err = run_query_to_file(&db, "SELECT 1", &[], "csv", Path::new("/no/such/dir/x.csv"))
-        .await
-        .err()
-        .unwrap()
-        .to_string();
+    let err = run_query_to_file(
+        &db,
+        &NO_S3,
+        "SELECT 1",
+        &[],
+        "csv",
+        Path::new("/no/such/dir/x.csv"),
+    )
+    .await
+    .err()
+    .unwrap()
+    .to_string();
     assert!(err.contains("/no/such/dir/x.csv"), "{err}");
-    let err = run_query_to_file(&db, "SELECT 1", &[], "json", &path)
+    let err = run_query_to_file(&db, &NO_S3, "SELECT 1", &[], "json", &path)
         .await
         .err()
         .unwrap()
@@ -405,6 +444,8 @@ fn new_rows(
         start: start.into(),
         max_rows,
         key: String::new(),
+        s3_region: String::new(),
+        s3_endpoint: String::new(),
     };
     NewRows::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
 }
@@ -420,7 +461,7 @@ fn ids(ctx: &Value) -> Vec<i64> {
 
 async fn insert(db: &str, ids: &[i64]) {
     for id in ids {
-        run_execute(db, "INSERT INTO t (id) VALUES (?)", &[json!(id)])
+        run_execute(db, &NO_S3, "INSERT INTO t (id) VALUES (?)", &[json!(id)])
             .await
             .unwrap();
     }
@@ -429,13 +470,15 @@ async fn insert(db: &str, ids: &[i64]) {
 #[tokio::test(flavor = "multi_thread")]
 async fn rows_present_fires_on_rows_and_skips_on_none() {
     let db = fresh_db("present");
-    run_execute(&db, "CREATE TABLE t (id BIGINT)", &[])
+    run_execute(&db, &NO_S3, "CREATE TABLE t (id BIGINT)", &[])
         .await
         .unwrap();
     let cfg = __RowsPresentConfig {
         database: db.clone(),
         sql: "SELECT id FROM t".into(),
         max_rows: 10,
+        s3_region: String::new(),
+        s3_endpoint: String::new(),
     };
     let trigger = RowsPresent::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap());
     assert!(!poll(trigger.as_ref(), None).await.fire);
@@ -449,7 +492,7 @@ async fn rows_present_fires_on_rows_and_skips_on_none() {
 #[tokio::test(flavor = "multi_thread")]
 async fn new_rows_follows_its_cursor() {
     let db = fresh_db("new_rows");
-    run_execute(&db, "CREATE TABLE t (id BIGINT)", &[])
+    run_execute(&db, &NO_S3, "CREATE TABLE t (id BIGINT)", &[])
         .await
         .unwrap();
     insert(&db, &[1, 2, 3]).await;
@@ -477,11 +520,17 @@ async fn new_rows_follows_its_cursor() {
 #[tokio::test(flavor = "multi_thread")]
 async fn new_rows_keeps_a_timestamp_cursor() {
     let db = fresh_db("new_ts");
-    run_execute(&db, "CREATE TABLE t (id BIGINT, seen TIMESTAMPTZ)", &[])
-        .await
-        .unwrap();
     run_execute(
         &db,
+        &NO_S3,
+        "CREATE TABLE t (id BIGINT, seen TIMESTAMPTZ)",
+        &[],
+    )
+    .await
+    .unwrap();
+    run_execute(
+        &db,
+        &NO_S3,
         "INSERT INTO t VALUES (1, '2025-12-31 00:00:00+00'), (2, '2026-12-03 04:05:06.123456+00')",
         &[],
     )
@@ -508,6 +557,8 @@ async fn a_member_reads_its_params_key() {
         sql: "SELECT ? + 1 AS n".into(),
         max_rows: 1,
         params_key: "my_params".into(),
+        s3_region: String::new(),
+        s3_endpoint: String::new(),
     };
     let out = run_member(
         Query::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap()),
@@ -529,6 +580,8 @@ fn keyed(db: &str, table: &str, key: &str, start: &str, max_rows: u64) -> Box<dy
         start: start.into(),
         max_rows,
         key: key.into(),
+        s3_region: String::new(),
+        s3_endpoint: String::new(),
     };
     NewRows::__constructor_make(&fidius_core::wire::serialize(&cfg).unwrap())
 }
@@ -536,24 +589,24 @@ fn keyed(db: &str, table: &str, key: &str, start: &str, max_rows: u64) -> Box<dy
 #[tokio::test(flavor = "multi_thread")]
 async fn new_rows_with_a_key_takes_every_row_of_one_value() {
     let db = fresh_db(&format!("key_{}", line!()));
-    run_execute(&db, "CREATE TABLE t (id BIGINT, batch BIGINT)", &[])
+    run_execute(&db, &NO_S3, "CREATE TABLE t (id BIGINT, batch BIGINT)", &[])
         .await
         .unwrap();
     let t = "t".to_string();
     // Five rows of one batch value: a cut at max_rows falls inside it.
-    run_execute(&db, "INSERT INTO t VALUES (1, 1)", &[])
+    run_execute(&db, &NO_S3, "INSERT INTO t VALUES (1, 1)", &[])
         .await
         .unwrap();
-    run_execute(&db, "INSERT INTO t VALUES (2, 1)", &[])
+    run_execute(&db, &NO_S3, "INSERT INTO t VALUES (2, 1)", &[])
         .await
         .unwrap();
-    run_execute(&db, "INSERT INTO t VALUES (3, 1)", &[])
+    run_execute(&db, &NO_S3, "INSERT INTO t VALUES (3, 1)", &[])
         .await
         .unwrap();
-    run_execute(&db, "INSERT INTO t VALUES (4, 1)", &[])
+    run_execute(&db, &NO_S3, "INSERT INTO t VALUES (4, 1)", &[])
         .await
         .unwrap();
-    run_execute(&db, "INSERT INTO t VALUES (5, 1)", &[])
+    run_execute(&db, &NO_S3, "INSERT INTO t VALUES (5, 1)", &[])
         .await
         .unwrap();
     let trigger = keyed(&db, &t, "id", "0", 2);
@@ -569,7 +622,7 @@ async fn new_rows_with_a_key_takes_every_row_of_one_value() {
     assert!(!poll(trigger.as_ref(), cursor.clone()).await.fire);
 
     // A later row with the same batch value and a larger key fires.
-    run_execute(&db, "INSERT INTO t VALUES (6, 1)", &[])
+    run_execute(&db, &NO_S3, "INSERT INTO t VALUES (6, 1)", &[])
         .await
         .unwrap();
     let out = poll(trigger.as_ref(), cursor).await;
@@ -586,17 +639,17 @@ async fn new_rows_with_a_key_takes_every_row_of_one_value() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cursor_from_before_the_key_compares_the_column_once() {
     let db = fresh_db(&format!("key_{}", line!()));
-    run_execute(&db, "CREATE TABLE t (id BIGINT, batch BIGINT)", &[])
+    run_execute(&db, &NO_S3, "CREATE TABLE t (id BIGINT, batch BIGINT)", &[])
         .await
         .unwrap();
     let t = "t".to_string();
-    run_execute(&db, "INSERT INTO t VALUES (1, 1)", &[])
+    run_execute(&db, &NO_S3, "INSERT INTO t VALUES (1, 1)", &[])
         .await
         .unwrap();
-    run_execute(&db, "INSERT INTO t VALUES (2, 2)", &[])
+    run_execute(&db, &NO_S3, "INSERT INTO t VALUES (2, 2)", &[])
         .await
         .unwrap();
-    run_execute(&db, "INSERT INTO t VALUES (3, 2)", &[])
+    run_execute(&db, &NO_S3, "INSERT INTO t VALUES (3, 2)", &[])
         .await
         .unwrap();
     let trigger = keyed(&db, &t, "id", "", 100);
@@ -608,21 +661,21 @@ async fn a_cursor_from_before_the_key_compares_the_column_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_first_poll_with_a_key_stores_the_last_row_and_its_key() {
     let db = fresh_db(&format!("key_{}", line!()));
-    run_execute(&db, "CREATE TABLE t (id BIGINT, batch BIGINT)", &[])
+    run_execute(&db, &NO_S3, "CREATE TABLE t (id BIGINT, batch BIGINT)", &[])
         .await
         .unwrap();
     let t = "t".to_string();
-    run_execute(&db, "INSERT INTO t VALUES (1, 4)", &[])
+    run_execute(&db, &NO_S3, "INSERT INTO t VALUES (1, 4)", &[])
         .await
         .unwrap();
-    run_execute(&db, "INSERT INTO t VALUES (2, 4)", &[])
+    run_execute(&db, &NO_S3, "INSERT INTO t VALUES (2, 4)", &[])
         .await
         .unwrap();
     let trigger = keyed(&db, &t, "id", "", 100);
     let out = poll(trigger.as_ref(), None).await;
     assert!(!out.fire);
     assert_eq!(out.cursor, Some(json!({ "last": 4, "key": 2 })));
-    run_execute(&db, "INSERT INTO t VALUES (3, 4)", &[])
+    run_execute(&db, &NO_S3, "INSERT INTO t VALUES (3, 4)", &[])
         .await
         .unwrap();
     assert_eq!(
@@ -643,6 +696,7 @@ async fn csv_values_have_the_forms_of_the_other_providers() {
     let path = dir.path().join("row.csv");
     run_query_to_file(
         &db,
+        &NO_S3,
         "SELECT true AS b, 7 AS i, 2.5::DOUBLE AS f, 12.50::DECIMAL(10,2) AS n, 'robin' AS t, \
          '\\x00\\xFF'::BLOB AS bt, DATE '2026-12-03' AS d, TIME '04:05:06.5' AS tm, \
          TIMESTAMP '2026-12-03 04:05:06.123456' AS ts, TIMESTAMPTZ '2026-12-03 04:05:06+00' AS tz",

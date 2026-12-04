@@ -7,6 +7,11 @@ cloacina core (ADR A-0010); config-schema changes are breaking changes.
 
 ### Added
 
+- Objects in S3: `s3://` paths in the SQL and in the `path` of
+  `query_to_file`. DuckDB's `httpfs` extension loads at run time (DuckDB's
+  extension site, `DUCKDB_EXTENSION_REPOSITORY` or
+  `DUCKDB_EXTENSION_DIRECTORY`); credentials from the AWS SDK chain; config
+  `s3_region` and `s3_endpoint` (CLOACINA-T-1362).
 - `query_to_file` writes CSV with `cloacina-tabular`, in the text forms of
   the postgres and mysql providers; Parquet stays on `COPY ... TO`
   (CLOACINA-T-1358).
