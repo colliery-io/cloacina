@@ -25,7 +25,7 @@
 
 use cloacina_constructor_contract::__private::drive_without_runtime;
 use cloacina_constructor_contract::{
-    ConstructorError, PollOutcome, TASK_CONSTRUCTOR_INTERFACE_VERSION,
+    ConstructorError, PollOutcome, RetryHint, TASK_CONSTRUCTOR_INTERFACE_VERSION,
     TRIGGER_CONSTRUCTOR_INTERFACE_VERSION, TaskInvocation, TaskObject, TaskOutcome,
     TriggerInvocation, TriggerObject,
 };
@@ -75,6 +75,13 @@ impl AsyncPrefix {
         yield_once().await;
         if self.name.is_empty() {
             return Err(ConstructorError::msg("empty name"));
+        }
+        // CLOACINA-T-1354: an error with a retry hint.
+        if self.name == "busy" {
+            return Err(ConstructorError::msg("busy").retry_after(7));
+        }
+        if self.name == "gone" {
+            return Err(ConstructorError::msg("gone").never_retry());
         }
         self.set("result", format!("{}{}", self.prefix, self.name));
         Ok(())
@@ -189,6 +196,21 @@ fn a_task_body_written_as_async_fn_runs_and_its_error_comes_back() {
     let failed = execute(&member, "");
     assert!(!failed.success);
     assert_eq!(failed.error.as_deref(), Some("empty name"));
+    assert_eq!(failed.retry_hint, None);
+}
+
+/// CLOACINA-T-1354: the retry hint of a member's error reaches the outcome.
+#[test]
+fn the_retry_hint_of_an_error_reaches_the_outcome() {
+    let member = __AsyncPrefixConfigured {
+        cfg: __AsyncPrefixConfig { prefix: "".into() },
+    };
+    let busy = execute(&member, "busy");
+    assert_eq!(busy.error.as_deref(), Some("busy"));
+    assert_eq!(busy.retry_hint, Some(RetryHint::After { secs: 7 }));
+    let gone = execute(&member, "gone");
+    assert_eq!(gone.error.as_deref(), Some("gone"));
+    assert_eq!(gone.retry_hint, Some(RetryHint::Never));
 }
 
 #[test]

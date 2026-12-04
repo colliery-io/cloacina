@@ -26,8 +26,10 @@
 //!    `resolve_incident` resolves it.
 //! 4. `page_fixed`: `trigger_incident` with a dedup key in the config.
 //! 5. `page_fixed` with a rejected event fails with PagerDuty's message.
-//! 6. `page_fixed` with a 429 fails with the wait. The member sends one
-//!    request for each attempt; the engine's retry policy makes the attempts.
+//! 6. `page_fixed` with a 429 fails with the wait, with no retry
+//!    (`retry_on_429 = false`, CLOACINA-T-1354).
+//! 6a. `page_retry` (`retry_on_429 = true`): after a 429 with
+//!    `Retry-After: 3`, the task runs again no sooner than 3 seconds later.
 //! 7. `no_key`: a connection with no routing key variable fails with its
 //!    name.
 //!
@@ -70,7 +72,8 @@ pub mod page_and_resolve {
             source = "certify-host",
             severity = "critical",
             dedup_key = "",
-            timeout_ms = 5000
+            timeout_ms = 5000,
+            retry_on_429 = false
         },
         grants = { http = ["127.0.0.1:18737"], env = ["PAGERDUTY_CERTIFY_ROUTING_KEY"] },
     );
@@ -90,7 +93,8 @@ pub mod page_and_resolve {
             connection = "certify",
             events_url = "http://127.0.0.1:18737/v2/enqueue",
             dedup_key = "",
-            timeout_ms = 5000
+            timeout_ms = 5000,
+            retry_on_429 = false
         },
         grants = { http = ["127.0.0.1:18737"], env = ["PAGERDUTY_CERTIFY_ROUTING_KEY"] },
         dependencies = ["carry_key"],
@@ -110,7 +114,28 @@ pub mod page_fixed {
             source = "db-1",
             severity = "warning",
             dedup_key = "certify-disk-db-1",
-            timeout_ms = 5000
+            timeout_ms = 5000,
+            retry_on_429 = false
+        },
+        grants = { http = ["127.0.0.1:18737"], env = ["PAGERDUTY_CERTIFY_ROUTING_KEY"] },
+    );
+}
+
+#[workflow(name = "page_retry", description = "A 429, retried after Retry-After")]
+pub mod page_retry {
+    constructor!(
+        id = "page_retry_key",
+        from = "cloacina-provider-pagerduty@0.1.0",
+        constructor = "trigger_incident",
+        config = {
+            connection = "certify",
+            events_url = "http://127.0.0.1:18737/v2/enqueue",
+            summary = "Disk 90% on db-1",
+            source = "db-1",
+            severity = "warning",
+            dedup_key = "certify-retry",
+            timeout_ms = 5000,
+            retry_on_429 = true
         },
         grants = { http = ["127.0.0.1:18737"], env = ["PAGERDUTY_CERTIFY_ROUTING_KEY"] },
     );
@@ -129,7 +154,8 @@ pub mod no_key {
             source = "certify-host",
             severity = "info",
             dedup_key = "",
-            timeout_ms = 5000
+            timeout_ms = 5000,
+            retry_on_429 = false
         },
         grants = { http = ["127.0.0.1:18737"], env = ["PAGERDUTY_CERTIFY_NONE_ROUTING_KEY"] },
     );
@@ -312,8 +338,36 @@ async fn certify(server: &TestServer) {
     if !err.contains("wait 40 seconds (Retry-After: 40)") {
         fail(format!("page_fixed with a 429: {err}"));
     }
+    if attempts != 1 {
+        fail(format!(
+            "page_fixed with a 429: {attempts} attempts, want 1 (no retry)"
+        ));
+    }
     one_request_per_attempt(server, before, attempts, "429");
-    println!("ok   trigger_incident: a 429 fails: {err}; {attempts} attempts, 1 request each");
+    println!("ok   trigger_incident: a 429 fails with no retry: {err}");
+
+    // ---- 429 with retry_on_429 (CLOACINA-T-1354) ----
+    server.on_sequence(
+        "POST",
+        PATH,
+        vec![Reply::rate_limited("3"), accepted("certify-retry")],
+    );
+    let before = server.requests().len();
+    let out = run(&runner, "page_retry").await;
+    if out.get("dedup_key") != Some(&json!("certify-retry")) {
+        fail(format!("page_retry: dedup_key {:?}", out.get("dedup_key")));
+    }
+    let sent: Vec<_> = server.requests().into_iter().skip(before).collect();
+    if sent.len() != 2 {
+        fail(format!("page_retry: {} requests, want 2", sent.len()));
+    }
+    let waited = sent[1].received_at - sent[0].received_at;
+    if waited < std::time::Duration::from_secs(3) {
+        fail(format!(
+            "page_retry: retried after {waited:?}, before Retry-After: 3"
+        ));
+    }
+    println!("ok   trigger_incident (retry_on_429): retried after {waited:?} (Retry-After: 3)");
 
     // ---- no routing key ----
     let before = server.requests().len();

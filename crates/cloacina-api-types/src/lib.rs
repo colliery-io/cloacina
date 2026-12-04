@@ -47,6 +47,7 @@ pub mod operations;
 pub mod priority;
 pub mod reactor;
 pub mod resources;
+pub mod retry_hint;
 pub mod secrets;
 pub mod tenants;
 pub mod triggers;
@@ -100,6 +101,7 @@ pub use resources::{
     MAX_POOL_NAME_LEN, Quantity, TaskPlacement, parse_cpu_millis, parse_memory_bytes,
     validate_pool_name,
 };
+pub use retry_hint::RetryHint;
 pub use secrets::{
     CreateSecretRequest, RotateSecretRequest, SecretDeletedResponse, SecretMetadataResponse,
 };

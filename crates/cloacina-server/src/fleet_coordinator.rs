@@ -619,6 +619,7 @@ pub async fn fail_undecodable_packet(
         outcome: AgentOutcome::Failure {
             message,
             classification: FailureClassification::TaskError,
+            retry_hint: None,
         },
         output: None,
     };
@@ -1513,6 +1514,7 @@ mod tests {
             AgentOutcome::Failure {
                 message,
                 classification,
+                ..
             } => {
                 // A task error: the retry policy of the task decides.
                 assert_eq!(classification, FailureClassification::TaskError);

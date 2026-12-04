@@ -124,6 +124,7 @@ pub(crate) fn no_such_trigger(packet: &PollWorkPacket) -> AgentOutcome {
             packet.package_name, packet.artifact.digest, packet.trigger_name
         ),
         classification: FailureClassification::Validation,
+        retry_hint: None,
     }
 }
 
@@ -153,6 +154,7 @@ pub(crate) fn not_a_python_package(packet: &PollWorkPacket) -> AgentOutcome {
             packet.language.as_deref().unwrap_or("rust")
         ),
         classification: FailureClassification::Validation,
+        retry_hint: None,
     }
 }
 
@@ -186,6 +188,7 @@ pub(crate) async fn run_accumulator_poll(
                 return AgentOutcome::Failure {
                     message: format!("poll exceeded timeout of {}s", packet.timeout_seconds),
                     classification: FailureClassification::Timeout,
+                    retry_hint: None,
                 };
             }
         },
@@ -195,6 +198,7 @@ pub(crate) async fn run_accumulator_poll(
         Err(e) => AgentOutcome::Failure {
             message: format!("the poll function's thread ended: {e}"),
             classification: FailureClassification::TaskError,
+            retry_hint: None,
         },
     }
 }
@@ -217,6 +221,7 @@ pub(crate) async fn run_poll(
         Err(_) => AgentOutcome::Failure {
             message: format!("poll exceeded timeout of {timeout_seconds}s"),
             classification: FailureClassification::Timeout,
+            retry_hint: None,
         },
     }
 }
@@ -423,6 +428,7 @@ mod tests {
             AgentOutcome::Failure {
                 classification: FailureClassification::Timeout,
                 message,
+                retry_hint: None,
             } if message == "poll exceeded timeout of 1s"
         ));
     }

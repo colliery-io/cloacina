@@ -682,8 +682,12 @@ fn expand_task(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStrea
                                 #contract::TaskOutcome::err(format!("encode context: {}", e)),
                         }
                     }
-                    ::std::result::Result::Err(e) =>
-                        #contract::TaskOutcome::err(format!("{}", e)),
+                    // CLOACINA-T-1354: a `ConstructorError` keeps its retry hint.
+                    ::std::result::Result::Err(e) => {
+                        #[allow(unused_imports)]
+                        use #contract::__private::{HintedErrorOutcome as _, PlainErrorOutcome as _};
+                        (&#contract::__private::ErrorOutcome(&e)).task_outcome()
+                    }
                 }
             }
         }

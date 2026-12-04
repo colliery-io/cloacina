@@ -139,6 +139,7 @@ pub fn accumulator_poll_outcome(result: Result<Option<serde_json::Value>, String
         Err(message) => AgentOutcome::Failure {
             message,
             classification: FailureClassification::TaskError,
+            retry_hint: None,
         },
     }
 }
@@ -192,6 +193,7 @@ pub fn poll_outcome(result: Result<TriggerResult, TriggerError>) -> AgentOutcome
         Err(e) => AgentOutcome::Failure {
             message: e.to_string(),
             classification: FailureClassification::TaskError,
+            retry_hint: None,
         },
     }
 }

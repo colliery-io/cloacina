@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **`TaskError` has a new variant, `ExecutionFailedWithHint`**
+  (CLOACINA-T-1354). It carries the retry hint of a provider member. A `match`
+  on `cloacina_workflow::TaskError` with no wildcard arm needs the arm. Its
+  message is the same as `ExecutionFailed`.
+
 - **fidius 0.6.0 and Rust 1.100** (CLOACINA-T-1303). Every crate has
   `rust-version = "1.100"`. A crate that depends on Cloacina needs Rust
   1.100 or later. The fidius crates move from 0.5.10 to `=0.6.0`, and the
@@ -701,6 +706,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with no default stays required. `ConfigField` has a new optional `default`
   (JSON text); a manifest without it loads as before. The database providers
   give defaults to `max_rows` (1000), `select` (`*`), `filter` and `start`.
+
+- **A task can say how it is retried: the retry hint** (CLOACINA-T-1354). A
+  provider member's error carries `RetryHint::Never` (no retry, whatever the
+  retry policy says) or `RetryHint::After { secs }` (a retry waits the longer
+  of the policy delay and `secs`). `ConstructorError::never_retry` and
+  `retry_after` set it; the optional field `retry_hint` of `TaskOutcome` and
+  of a fleet agent's `Failure` report carry it, and the result handler reads
+  it. The field is optional on both wires, so an old provider or agent sends
+  no hint and the policy decides as before; the task constructor interface
+  stays at version 2. New: `TaskError::ExecutionFailedWithHint`,
+  `TaskError::retry_hint`, `TaskResultHandler::retry_delay`, and
+  `TestServer::on_sequence` and `RecordedRequest::received_at` in
+  `cloacina-testing`. The HTTP providers use it for a 429: the config field
+  `retry_on_429` (see "HTTP Providers").
+
 
 - **A new crate, `cloacina-tabular`, writes rows to a Parquet or a CSV file**
   (CLOACINA-T-1329). The database providers use it for `query_to_file`. It

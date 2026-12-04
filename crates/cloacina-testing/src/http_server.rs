@@ -30,6 +30,8 @@
 //! server.on("POST", "/hook", Reply::status(204));
 //! server.on("GET", "/busy", Reply::rate_limited("30"));
 //! server.on("GET", "/big", Reply::large(200, 3 * 1024 * 1024));
+//! // The first request gets a 429, each later one a 200.
+//! server.on_sequence("GET", "/later", vec![Reply::rate_limited("3"), Reply::status(200)]);
 //!
 //! let url = server.url("/items"); // http://127.0.0.1:<port>/items
 //! # assert!(url.starts_with("http://127.0.0.1:"));
@@ -47,7 +49,7 @@ use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The body of a [`Reply`].
 #[derive(Debug, Clone)]
@@ -148,6 +150,8 @@ pub struct RecordedRequest {
     pub headers: Vec<(String, String)>,
     /// The body (after chunked decoding).
     pub body: Vec<u8>,
+    /// When the server read the request.
+    pub received_at: Instant,
 }
 
 impl RecordedRequest {
@@ -167,7 +171,9 @@ impl RecordedRequest {
 
 #[derive(Default)]
 struct State {
-    routes: HashMap<(String, String), Reply>,
+    /// The replies of a route, in order. The last one answers each later
+    /// request.
+    routes: HashMap<(String, String), Vec<Reply>>,
     requests: Vec<RecordedRequest>,
 }
 
@@ -240,11 +246,23 @@ impl TestServer {
     /// Answer `method` on `path` (with no query) with `reply`. A later call for
     /// the same method and path replaces the reply.
     pub fn on(&self, method: &str, path: &str, reply: Reply) {
+        self.on_sequence(method, path, vec![reply]);
+    }
+
+    /// Answer the requests of `method` on `path` with `replies`, in order;
+    /// the last reply answers each later request. A later call for the same
+    /// method and path replaces the replies.
+    ///
+    /// # Panics
+    ///
+    /// When `replies` is empty.
+    pub fn on_sequence(&self, method: &str, path: &str, replies: Vec<Reply>) {
+        assert!(!replies.is_empty(), "on_sequence needs a reply");
         self.state
             .lock()
             .expect("test server state")
             .routes
-            .insert((method.to_ascii_uppercase(), path.to_string()), reply);
+            .insert((method.to_ascii_uppercase(), path.to_string()), replies);
     }
 
     /// Each request received so far, in order.
@@ -280,8 +298,14 @@ fn serve(stream: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
         state.requests.push(request.clone());
         state
             .routes
-            .get(&(request.method.clone(), route_path))
-            .cloned()
+            .get_mut(&(request.method.clone(), route_path))
+            .map(|replies| {
+                if replies.len() > 1 {
+                    replies.remove(0)
+                } else {
+                    replies[0].clone()
+                }
+            })
     }
     .unwrap_or_else(|| Reply::text(404, "no route"));
     if let Some(delay) = reply.delay {
@@ -337,6 +361,7 @@ fn read_request(reader: &mut impl BufRead) -> std::io::Result<Option<RecordedReq
         path,
         headers,
         body,
+        received_at: Instant::now(),
     }))
 }
 
@@ -424,7 +449,6 @@ fn reason(status: u16) -> &'static str {
 mod tests {
     use super::*;
     use std::io::Read;
-    use std::time::Instant;
 
     /// Send `raw` and read the whole answer: (status, headers, body).
     fn exchange(server: &TestServer, raw: &[u8]) -> (u16, Vec<(String, String)>, Vec<u8>) {
@@ -511,6 +535,25 @@ mod tests {
         let (status, headers, _) = exchange(&server, b"GET /busy HTTP/1.1\r\n\r\n");
         assert_eq!(status, 429);
         assert_eq!(header(&headers, "retry-after"), Some("30"));
+    }
+
+    /// CLOACINA-T-1354: replies in order, the last one repeated, and the
+    /// time of each request.
+    #[test]
+    fn it_answers_a_sequence_in_order_and_repeats_the_last() {
+        let server = TestServer::start();
+        server.on_sequence(
+            "GET",
+            "/later",
+            vec![Reply::rate_limited("3"), Reply::status(204)],
+        );
+        let statuses: Vec<u16> = (0..3)
+            .map(|_| exchange(&server, b"GET /later HTTP/1.1\r\n\r\n").0)
+            .collect();
+        assert_eq!(statuses, [429, 204, 204]);
+        let seen = server.requests();
+        assert!(seen[0].received_at <= seen[1].received_at);
+        assert!(seen[1].received_at <= seen[2].received_at);
     }
 
     #[test]

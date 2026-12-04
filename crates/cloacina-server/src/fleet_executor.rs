@@ -49,6 +49,7 @@ use cloacina::fleet::{
     WrappedSecret,
 };
 use cloacina::models::delivery_outbox::NewDeliveryOutbox;
+use cloacina::retry::RetryHint;
 use cloacina::retry::RetryPolicy;
 use cloacina::security::{
     SecretGrant, SecretRefusal, decode_pool_public_key, record_secret_refusal,
@@ -182,19 +183,24 @@ impl TaskTimeLimit {
 /// condition (`ErrorPattern`, `TransientOnly`) is a test on that text. A task
 /// that ran past its time limit on the agent is a timeout, the same as on the
 /// in-process executor.
+///
+/// The task's retry hint (CLOACINA-T-1354) goes on the error, so the result
+/// handler refuses a retry after `Never` and waits at least the wait of
+/// `After`, as on the in-process executor.
 fn agent_failure_error(
     task_name: &str,
     message: &str,
     classification: FailureClassification,
+    retry_hint: Option<RetryHint>,
 ) -> ExecutorError {
     if classification == FailureClassification::Timeout {
         return ExecutorError::TaskTimeout;
     }
-    ExecutorError::TaskExecution(TaskError::ExecutionFailed {
-        message: format!("agent failure ({:?}): {}", classification, message),
-        task_id: task_name.to_string(),
-        timestamp: chrono::Utc::now(),
-    })
+    ExecutorError::TaskExecution(TaskError::execution_failed(
+        task_name,
+        format!("agent failure ({:?}): {}", classification, message),
+        retry_hint,
+    ))
 }
 
 /// The outbox row of a cancel message (CLOACINA-T-1028): a push of kind
@@ -2611,10 +2617,12 @@ impl FleetExecutor {
             AgentOutcome::Failure {
                 message,
                 classification,
+                retry_hint,
             } => Err(agent_failure_error(
                 &event.task_name,
                 &message,
                 classification,
+                retry_hint,
             )),
             AgentOutcome::Refused { reason, message } => {
                 // The other refusals (target-triple mismatch, runtime
@@ -2863,6 +2871,7 @@ mod tests {
             "public::pkg::wf::t",
             &agent_message("upstream said: Rate Limit exceeded"),
             FailureClassification::TaskError,
+            None,
         );
         assert!(
             error.to_string().contains("Rate Limit exceeded"),
@@ -2891,15 +2900,48 @@ mod tests {
             "public::pkg::wf::t",
             &agent_message("connection reset by peer"),
             FailureClassification::TaskError,
+            None,
         );
         let permanent = agent_failure_error(
             "public::pkg::wf::t",
             &agent_message("invalid input row 7"),
             FailureClassification::TaskError,
+            None,
         );
         let p = policy(3, RetryCondition::TransientOnly);
         assert!(TaskResultHandler::retry_allowed(&p, 1, &transient));
         assert!(!TaskResultHandler::retry_allowed(&p, 1, &permanent));
+    }
+
+    /// CLOACINA-T-1354: the retry hint of an agent's report reaches the
+    /// retry check and the retry delay, as on the in-process executor.
+    #[test]
+    fn the_retry_hint_of_an_agent_failure_reaches_the_retry_decision() {
+        use cloacina::retry::RetryCondition;
+        let p = policy(3, RetryCondition::AllErrors);
+        let failure = |hint| {
+            agent_failure_error(
+                "public::pkg::wf::t",
+                &agent_message("rate limited (HTTP 429)"),
+                FailureClassification::TaskError,
+                hint,
+            )
+        };
+        let never = failure(Some(RetryHint::Never));
+        assert!(never.to_string().contains("HTTP 429"), "{never}");
+        assert!(!TaskResultHandler::retry_allowed(&p, 1, &never));
+
+        let after = failure(Some(RetryHint::After { secs: 120 }));
+        assert!(TaskResultHandler::retry_allowed(&p, 1, &after));
+        assert_eq!(
+            TaskResultHandler::retry_delay(&p, 1, &after),
+            Duration::from_secs(120)
+        );
+
+        // An old agent sends no hint: the policy alone decides.
+        let plain = failure(None);
+        assert!(TaskResultHandler::retry_allowed(&p, 1, &plain));
+        assert!(TaskResultHandler::retry_delay(&p, 1, &plain) < Duration::from_secs(120));
     }
 
     #[test]
@@ -2909,6 +2951,7 @@ mod tests {
             "public::pkg::wf::t",
             "task exceeded timeout of 600s",
             FailureClassification::Timeout,
+            None,
         );
         assert!(matches!(error, ExecutorError::TaskTimeout));
         assert!(TaskResultHandler::retry_allowed(
@@ -2927,6 +2970,7 @@ mod tests {
             "public::pkg::wf::t",
             &agent_message("boom"),
             FailureClassification::TaskError,
+            None,
         );
         // The first run of a task is attempt 1.
         assert!(!TaskResultHandler::retry_allowed(
@@ -3505,6 +3549,7 @@ mod tests {
                 AgentOutcome::Failure {
                     message: "boom".into(),
                     classification: cloacina::fleet::FailureClassification::TaskError,
+                    retry_hint: None,
                 },
                 Some(cloacina::fleet::AttemptOutput {
                     text: "loading rows\nTraceback: boom\n".into(),
@@ -4194,6 +4239,7 @@ mod tests {
                 AgentOutcome::Failure {
                     message: "planned failure of attempt 1".into(),
                     classification: cloacina::fleet::FailureClassification::TaskError,
+                    retry_hint: None,
                 },
                 None,
                 1,
@@ -4689,6 +4735,7 @@ mod tests {
                     outcome: AgentOutcome::Failure {
                         message: "boom".into(),
                         classification: cloacina::fleet::FailureClassification::TaskError,
+                        retry_hint: None,
                     },
                     output: None,
                 },

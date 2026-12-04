@@ -33,14 +33,15 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use cloacina::Context;
 use cloacina::packaging::constructor_provider::{
     ProviderPackageOptions, WasmTarget, package_constructor_provider,
 };
 use cloacina::registry::loader::constructor_loader::{TriggerBinding, load_trigger_constructor};
 use cloacina::registry::loader::grants::{GrantSpec, ResolvedGrants, translate};
 use cloacina::registry::loader::load_task_constructor;
+use cloacina::retry::RetryHint;
 use cloacina::trigger::{Trigger, TriggerResult};
+use cloacina::{Context, TaskError};
 use cloacina_testing::http_server::{Reply, TestServer, large_body_byte};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -84,6 +85,7 @@ struct RequestConfig {
     accepted_statuses: String,
     timeout_ms: u64,
     output_dir: String,
+    retry_on_429: bool,
 }
 
 impl RequestConfig {
@@ -97,6 +99,7 @@ impl RequestConfig {
             accepted_statuses: String::new(),
             timeout_ms: 5_000,
             output_dir: String::new(),
+            retry_on_429: false,
         }
     }
 }
@@ -158,6 +161,15 @@ async fn request(
         ctx.insert(key, value.clone()).unwrap();
     }
     task.execute(ctx).await.map_err(|e| e.to_string())
+}
+
+/// Run `request` and give the task error of its failure (CLOACINA-T-1354).
+async fn request_error(config: &RequestConfig, grants: &ResolvedGrants) -> TaskError {
+    let task = load_task_constructor(provider_root(), PROVIDER, "request", config, grants)
+        .expect("load the request member");
+    task.execute(Context::new())
+        .await
+        .expect_err("the request fails")
 }
 
 fn url_matches(config: &MatchConfig, grants: &ResolvedGrants) -> Arc<dyn Trigger> {
@@ -305,6 +317,32 @@ async fn request_fails_on_an_error_status_unless_it_is_accepted() {
         .expect_err("a 503 is not accepted");
     assert!(err.contains("HTTP 503"), "{err}");
 
+    assert_eq!(server.requests().len(), 3, "each sent once");
+}
+
+/// CLOACINA-T-1354: a 429 fails with no retry by default; with
+/// `retry_on_429`, the task asks for a retry after the `Retry-After` wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_429_is_not_retried_unless_retry_on_429_is_set() {
+    let server = TestServer::start();
+    server.on("GET", "/busy", Reply::rate_limited("30"));
+    server.on("GET", "/down", Reply::text(503, "database is down"));
+    let g = grants(http_grant(&server));
+
+    let default = request_error(&RequestConfig::get(server.url("/busy")), &g).await;
+    assert_eq!(default.retry_hint(), Some(RetryHint::Never));
+    let text = default.to_string();
+    assert!(text.contains("HTTP 429"), "{text}");
+    assert!(text.contains("Retry-After: 30"), "{text}");
+
+    let mut on = RequestConfig::get(server.url("/busy"));
+    on.retry_on_429 = true;
+    let hinted = request_error(&on, &g).await;
+    assert_eq!(hinted.retry_hint(), Some(RetryHint::After { secs: 30 }));
+
+    // Another error status keeps the retry policy, with the setting on or off.
+    on.url = server.url("/down");
+    assert_eq!(request_error(&on, &g).await.retry_hint(), None);
     assert_eq!(server.requests().len(), 3, "each sent once");
 }
 

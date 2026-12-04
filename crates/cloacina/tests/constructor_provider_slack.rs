@@ -38,6 +38,7 @@ use cloacina::packaging::constructor_provider::{
 };
 use cloacina::registry::loader::grants::{GrantSpec, ResolvedGrants, translate};
 use cloacina::registry::loader::load_task_constructor;
+use cloacina::retry::RetryHint;
 use cloacina_testing::http_server::{Reply, TestServer};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -78,6 +79,7 @@ struct PostConfig {
     channel: String,
     text: String,
     timeout_ms: u64,
+    retry_on_429: bool,
 }
 
 impl PostConfig {
@@ -89,6 +91,7 @@ impl PostConfig {
             channel: "C0123456789".into(),
             text: "deploy finished".into(),
             timeout_ms: 5_000,
+            retry_on_429: false,
         }
     }
 }
@@ -276,6 +279,22 @@ async fn a_429_names_the_wait_and_is_not_retried() {
     .expect_err("a 429 fails");
     assert!(err.contains("wait 30 seconds (Retry-After: 30)"), "{err}");
     assert_eq!(server.requests().len(), 1, "not retried");
+
+    // CLOACINA-T-1354: no retry by default; with `retry_on_429`, a retry
+    // after the `Retry-After` wait.
+    async fn hint(config: &PostConfig, g: &ResolvedGrants) -> Option<RetryHint> {
+        load_task_constructor(provider_root(), PROVIDER, "post_message", config, g)
+            .expect("load the post_message member")
+            .execute(Context::new())
+            .await
+            .expect_err("a 429 fails")
+            .retry_hint()
+    }
+    let g = grants(&server, &["SLACK_T1336_RATE_TOKEN"]);
+    assert_eq!(hint(&config, &g).await, Some(RetryHint::Never));
+    let mut on = config;
+    on.retry_on_429 = true;
+    assert_eq!(hint(&on, &g).await, Some(RetryHint::After { secs: 30 }));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

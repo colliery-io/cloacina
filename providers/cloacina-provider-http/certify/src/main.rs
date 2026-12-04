@@ -26,6 +26,9 @@
 //! 4. `fetch_big`: `request` gets a body over 1 MiB; the context holds the
 //!    path of the file under the `rw` grant.
 //! 5. `denied`: `request` to a host outside the `http` grant fails.
+//! 5a. `busy_default`: a 429 fails the task with no retry (CLOACINA-T-1354).
+//! 5b. `busy_retry` (`retry_on_429 = true`): after a 429 with
+//!     `Retry-After: 3`, the task runs again no sooner than 3 seconds later.
 //! 6. `ServiceReady` (`url_matches`, `status = 200`, `once = true`) fires
 //!    `on_ready` once when `/ready` turns from 503 to 200.
 //! 7. `JobDone` (`url_matches`, `json_pointer = "/job/state"`) fires
@@ -79,7 +82,8 @@ pub mod call_api {
             body = "{\"event\":\"deploy\"}",
             accepted_statuses = "",
             timeout_ms = 5000,
-            output_dir = ""
+            output_dir = "",
+            retry_on_429 = false
         },
         grants = { http = ["127.0.0.1:18735"], env = ["HTTP_CERTIFY_TOKEN"] },
     );
@@ -110,7 +114,8 @@ pub mod fetch_big {
             body = "",
             accepted_statuses = "",
             timeout_ms = 10000,
-            output_dir = "/tmp/cloacina-certify-http"
+            output_dir = "/tmp/cloacina-certify-http",
+            retry_on_429 = false
         },
         grants = { http = ["127.0.0.1:18735"], fs = ["rw:/tmp/cloacina-certify-http"] },
     );
@@ -130,9 +135,52 @@ pub mod denied {
             body = "",
             accepted_statuses = "",
             timeout_ms = 5000,
-            output_dir = ""
+            output_dir = "",
+            retry_on_429 = false
         },
         grants = { http = ["api.example.com"] },
+    );
+}
+
+#[workflow(name = "busy_default", description = "A 429, with no retry")]
+pub mod busy_default {
+    constructor!(
+        id = "busy",
+        from = "cloacina-provider-http@0.1.0",
+        constructor = "request",
+        config = {
+            connection = "certify",
+            method = "GET",
+            url = "http://127.0.0.1:18735/busy",
+            headers = "",
+            body = "",
+            accepted_statuses = "",
+            timeout_ms = 5000,
+            output_dir = "",
+            retry_on_429 = false
+        },
+        grants = { http = ["127.0.0.1:18735"] },
+    );
+}
+
+#[workflow(name = "busy_retry", description = "A 429, retried after Retry-After")]
+pub mod busy_retry {
+    constructor!(
+        id = "later",
+        from = "cloacina-provider-http@0.1.0",
+        constructor = "request",
+        config = {
+            connection = "certify",
+            method = "GET",
+            url = "http://127.0.0.1:18735/later",
+            headers = "",
+            body = "",
+            accepted_statuses = "",
+            timeout_ms = 5000,
+            output_dir = "",
+            retry_on_429 = true
+        },
+        grants = { http = ["127.0.0.1:18735"] },
     );
 }
 
@@ -341,6 +389,50 @@ async fn certify(server: &TestServer) {
     if server.requests().len() != before {
         fail("denied: the request reached the server");
     }
+
+    // ---- request: a 429 (CLOACINA-T-1354) ----
+    server.on("GET", "/busy", Reply::rate_limited("3"));
+    match runner.execute("busy_default", Context::new()).await {
+        Ok(r) if r.status == WorkflowStatus::Completed => fail("busy_default: a 429 passed"),
+        Ok(_) | Err(_) => {}
+    }
+    let busy = server
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/busy")
+        .count();
+    if busy != 1 {
+        fail(format!("busy_default: {busy} requests, want 1 (no retry)"));
+    }
+    println!("ok   request: a 429 failed the task with no retry");
+
+    server.on_sequence(
+        "GET",
+        "/later",
+        vec![
+            Reply::rate_limited("3"),
+            Reply::json(200, &json!({"ok": true})),
+        ],
+    );
+    let out = run(&runner, "busy_retry").await;
+    if out.get("status") != Some(&json!(200)) {
+        fail(format!("busy_retry: status {:?}", out.get("status")));
+    }
+    let later: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/later")
+        .collect();
+    if later.len() != 2 {
+        fail(format!("busy_retry: {} requests, want 2", later.len()));
+    }
+    let waited = later[1].received_at - later[0].received_at;
+    if waited < Duration::from_secs(3) {
+        fail(format!(
+            "busy_retry: retried after {waited:?}, before Retry-After: 3"
+        ));
+    }
+    println!("ok   request (retry_on_429): retried after {waited:?} (Retry-After: 3)");
 
     // ---- url_matches: status, once ----
     server.on("GET", "/ready", Reply::text(503, "starting"));

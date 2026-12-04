@@ -255,6 +255,32 @@ A poll has a time limit of 60 s. The workflow sets another limit with
 poll_timeout = "90s")]`. At the limit, the host stops the call and the poll
 fails.
 
+## Task members: the retry hint
+
+A task member can say how the engine retries the task after its error. Put a
+retry hint on the `ConstructorError`:
+
+```rust
+// No retry, whatever the retry policy of the task says.
+return Err(ConstructorError::msg("quota exhausted for today").never_retry());
+
+// A retry waits at least 30 seconds. The retry policy still decides
+// whether to retry, and how many times.
+return Err(ConstructorError::msg("rate limited").retry_after(30));
+```
+
+| Hint | The engine |
+|---|---|
+| none (`ConstructorError::msg`) | The retry policy of the task decides, as for any task. |
+| `never_retry()` | Does not retry the task. |
+| `retry_after(secs)` | Retries the task if the policy allows it. The retry waits the longer of the delay of the policy and `secs`. |
+
+The hint crosses the contract on the failed `TaskOutcome`, in the field
+`retry_hint`, and an agent sends it to the server with its report. An
+engine from before the hint does not read it: there the policy alone
+decides. A trigger member has no hint: the engine does not retry a failed
+poll.
+
 ## Members that wait: build for wasm32-wasip3
 
 A task or trigger member can be `fn` or `async fn`. By default, the compiler
@@ -350,7 +376,11 @@ The rules:
 - `error_for_status` fails for a status from 400 to 599. A 429 fails with the
   `Retry-After` wait. Another status fails with the status and the first
   256 bytes of the body.
-- The provider does not retry. The retry policy of the task decides.
+- The provider does not retry. The retry policy of the task decides. For a
+  429, `?` on the error gives the hint `never_retry`.
+  `err.into_constructor_error(retry_on_429)` gives `never_retry` for
+  `false`, and `retry_after` the `Retry-After` wait for `true`. The
+  first-party HTTP providers take this from the config field `retry_on_429`.
 - A refused connection, a timeout, a TLS error and a host that the `http`
   grant does not name each fail with a clear message.
 - An error message names the method and the host, not the path or the query,
@@ -366,7 +396,8 @@ To test a provider without a real service, use the local test server of
 `cloacina-testing`: `cloacina_testing::http_server::TestServer`. It runs in the
 test process, on `127.0.0.1`, over plain HTTP. It gives scripted status codes,
 headers, JSON bodies, large bodies, delays and 429s, and it records each
-request. `TestServer::start()` uses a free port. `TestServer::start_on(port)`
+request with the time it came. `on_sequence` gives a list of answers in
+order, for example a 429 and then a 200. `TestServer::start()` uses a free port. `TestServer::start_on(port)`
 uses a set port, for a harness whose URLs and grants are literals in
 `constructor!` or `#[trigger]`.
 

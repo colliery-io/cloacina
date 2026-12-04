@@ -26,8 +26,10 @@
 //! 4. `notify_blocks`: a task sets `message_text` and `message_blocks`;
 //!    `post_message` posts them.
 //! 5. `notify` with an `ok: false` answer fails with Slack's error code.
-//! 6. `notify` with a 429 fails with the wait. The member sends one request
-//!    for each attempt; the engine's retry policy makes the attempts.
+//! 6. `notify` with a 429 fails with the wait, with no retry
+//!    (`retry_on_429 = false`, CLOACINA-T-1354).
+//! 6a. `notify_retry` (`retry_on_429 = true`): after a 429 with
+//!    `Retry-After: 3`, the task runs again no sooner than 3 seconds later.
 //! 7. `no_token`: a connection with no token variable fails with its name.
 //!
 //! Exit 0 earns the compat claim. The harness sets `SLACK_CERTIFY_TOKEN`
@@ -67,7 +69,8 @@ pub mod notify {
             api_url = "http://127.0.0.1:18736/api",
             channel = "C0CERTIFY01",
             text = "deploy finished",
-            timeout_ms = 5000
+            timeout_ms = 5000,
+            retry_on_429 = false
         },
         grants = { http = ["127.0.0.1:18736"], env = ["SLACK_CERTIFY_TOKEN"] },
     );
@@ -108,10 +111,32 @@ pub mod notify_blocks {
             api_url = "http://127.0.0.1:18736/api",
             channel = "C0CERTIFY01",
             text = "",
-            timeout_ms = 5000
+            timeout_ms = 5000,
+            retry_on_429 = false
         },
         grants = { http = ["127.0.0.1:18736"], env = ["SLACK_CERTIFY_TOKEN"] },
         dependencies = ["build_message"],
+    );
+}
+
+#[workflow(
+    name = "notify_retry",
+    description = "A 429, retried after Retry-After"
+)]
+pub mod notify_retry {
+    constructor!(
+        id = "post_retry",
+        from = "cloacina-provider-slack@0.1.0",
+        constructor = "post_message",
+        config = {
+            connection = "certify",
+            api_url = "http://127.0.0.1:18736/api",
+            channel = "C0CERTIFY01",
+            text = "deploy finished",
+            timeout_ms = 5000,
+            retry_on_429 = true
+        },
+        grants = { http = ["127.0.0.1:18736"], env = ["SLACK_CERTIFY_TOKEN"] },
     );
 }
 
@@ -126,7 +151,8 @@ pub mod no_token {
             api_url = "http://127.0.0.1:18736/api",
             channel = "C0CERTIFY01",
             text = "never sent",
-            timeout_ms = 5000
+            timeout_ms = 5000,
+            retry_on_429 = false
         },
         grants = { http = ["127.0.0.1:18736"], env = ["SLACK_CERTIFY_NONE_TOKEN"] },
     );
@@ -292,8 +318,42 @@ async fn certify(server: &TestServer) {
     if !err.contains("wait 20 seconds (Retry-After: 20)") {
         fail(format!("notify with a 429: {err}"));
     }
+    if attempts != 1 {
+        fail(format!(
+            "notify with a 429: {attempts} attempts, want 1 (no retry)"
+        ));
+    }
     one_request_per_attempt(server, before, attempts, "429");
-    println!("ok   post_message: a 429 fails: {err}; {attempts} attempts, 1 request each");
+    println!("ok   post_message: a 429 fails with no retry: {err}");
+
+    // ---- 429 with retry_on_429 (CLOACINA-T-1354) ----
+    server.on_sequence(
+        "POST",
+        PATH,
+        vec![
+            Reply::rate_limited("3"),
+            Reply::json(
+                200,
+                &json!({"ok": true, "channel": "C0CERTIFY01", "ts": "1700000000.000300"}),
+            ),
+        ],
+    );
+    let before = server.requests().len();
+    let out = run(&runner, "notify_retry").await;
+    if out.get("ts") != Some(&json!("1700000000.000300")) {
+        fail(format!("notify_retry: ts {:?}", out.get("ts")));
+    }
+    let sent: Vec<_> = server.requests().into_iter().skip(before).collect();
+    if sent.len() != 2 {
+        fail(format!("notify_retry: {} requests, want 2", sent.len()));
+    }
+    let waited = sent[1].received_at - sent[0].received_at;
+    if waited < std::time::Duration::from_secs(3) {
+        fail(format!(
+            "notify_retry: retried after {waited:?}, before Retry-After: 3"
+        ));
+    }
+    println!("ok   post_message (retry_on_429): retried after {waited:?} (Retry-After: 3)");
 
     // ---- no token ----
     let before = server.requests().len();

@@ -39,6 +39,7 @@ use cloacina::packaging::constructor_provider::{
 };
 use cloacina::registry::loader::grants::{GrantSpec, ResolvedGrants, translate};
 use cloacina::registry::loader::load_task_constructor;
+use cloacina::retry::RetryHint;
 use cloacina_testing::http_server::{Reply, TestServer};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -81,6 +82,7 @@ struct TriggerConfig {
     severity: String,
     dedup_key: String,
     timeout_ms: u64,
+    retry_on_429: bool,
 }
 
 impl TriggerConfig {
@@ -93,6 +95,7 @@ impl TriggerConfig {
             severity: "critical".into(),
             dedup_key: String::new(),
             timeout_ms: 5_000,
+            retry_on_429: false,
         }
     }
 }
@@ -104,6 +107,7 @@ struct ResolveConfig {
     events_url: String,
     dedup_key: String,
     timeout_ms: u64,
+    retry_on_429: bool,
 }
 
 impl ResolveConfig {
@@ -113,6 +117,7 @@ impl ResolveConfig {
             events_url: server.url(PATH),
             dedup_key: String::new(),
             timeout_ms: 5_000,
+            retry_on_429: false,
         }
     }
 }
@@ -361,6 +366,36 @@ async fn a_429_names_the_wait_and_is_not_retried() {
         .expect_err("a 429 fails");
     assert!(err.contains("Retry-After: 45"), "{err}");
     assert_eq!(server.requests().len(), 2, "one request each");
+
+    // CLOACINA-T-1354: no retry by default; with `retry_on_429`, a retry
+    // after the `Retry-After` wait. For both members.
+    async fn hint<C: Serialize>(member: &str, config: &C, g: &ResolvedGrants) -> Option<RetryHint> {
+        load_task_constructor(provider_root(), PROVIDER, member, config, g)
+            .unwrap_or_else(|e| panic!("load {member}: {e}"))
+            .execute(Context::new())
+            .await
+            .expect_err("a 429 fails")
+            .retry_hint()
+    }
+    let mut trigger = TriggerConfig::new(&server, "t1337-rate");
+    assert_eq!(
+        hint("trigger_incident", &trigger, &g).await,
+        Some(RetryHint::Never)
+    );
+    trigger.retry_on_429 = true;
+    assert_eq!(
+        hint("trigger_incident", &trigger, &g).await,
+        Some(RetryHint::After { secs: 45 })
+    );
+    assert_eq!(
+        hint("resolve_incident", &config, &g).await,
+        Some(RetryHint::Never)
+    );
+    config.retry_on_429 = true;
+    assert_eq!(
+        hint("resolve_incident", &config, &g).await,
+        Some(RetryHint::After { secs: 45 })
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
