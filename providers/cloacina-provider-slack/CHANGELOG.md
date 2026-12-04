@@ -7,6 +7,8 @@ cloacina core (ADR A-0010); config-schema changes are breaking changes.
 
 ### Added
 
+- `retry_on_429` defaults to `false`: a consumer may leave it out
+  (CLOACINA-T-1364).
 - `retry_on_429` (CLOACINA-T-1354): a 429 answer fails the task with no
   retry when `false`; with `true` the engine retries the task after the
   `Retry-After` wait (the retry policy of the task still decides). On
