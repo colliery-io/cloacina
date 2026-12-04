@@ -81,13 +81,17 @@ a `reason` label. The `reason` is not in the response body.
 Do not retry a `401` or a `403` with the same credential. Get a new ticket, or
 make sure that the key is valid.
 
-If all checks pass, the server responds with `101 Switching Protocols`. An
+If all checks pass, the server responds with `101 Switching Protocols`. On a
+server with `--single-trust`, an
 accumulator endpoint can answer `307 Temporary Redirect` instead, when another
 server replica owns the reactor of the accumulator. The `Location` header
 gives the URL of the same endpoint on that replica. Connect to that URL. The
 connection then stays on that replica. If the owner replica has not published
 its address, the server accepts the connection and forwards each frame through
 the durable outbox.
+
+On a server without single trust the reactors run on agents: any replica
+accepts the connection, and there is no redirect.
 
 ### After the upgrade
 
@@ -126,6 +130,17 @@ all accumulators with that name in the tenant of the key.
 - **Backpressure:** If the internal channel of an accumulator is full, the
   server drops the message and logs a warning. The client gets no signal.
 
+On a server without single trust, the accumulator runs on an agent. The server
+looks for the name in the tenant of the key, and writes each binary frame to
+the outbox as a packet for the owner agent of the reactor, in the order of the
+frames. A frame for a reactor with no owner waits for one. The server drops no
+frame. The worker on the agent drops a frame over `--reactor-value-max-bytes`
+(8 KiB by default) and counts it in
+`cloacina_accumulator_values_over_limit_total{at="socket"}`. A frame that the
+server cannot hand over (the outbox write fails, or no reactor of the tenant
+has the accumulator any more) closes the connection with `4404` and the
+reason `accumulator '{name}' not reachable`.
+
 ## Reactor Endpoint Messages
 
 The client sends each command as a text frame with JSON. The server sends
@@ -149,6 +164,11 @@ that source, as an array of byte values (integers from 0 to 255).
 | Paused | `{"type": "paused"}` | The reactor is paused |
 | Resumed | `{"type": "resumed"}` | The reactor is not paused |
 | Error | `{"type": "error", "message": "..."}` | The command failed |
+
+On a server without single trust, the reactor runs on an agent. `state` is the
+last cache that the owner agent reported. A fire, a pause or a resume is a
+packet for the owner agent: `fired`, `paused` and `resumed` say that the
+command is sent, not that the reactor has done it.
 
 :::note
 Only this WebSocket endpoint pauses and resumes a reactor. The REST API has a
@@ -234,6 +254,34 @@ acknowledges the row by its ID:
   `cloacina_delivery_refused_acks_total`.
 - When the server sends the work packet of an evicted agent to another agent,
   an ack from the old agent does not apply.
+
+### Reactor Frames of an Agent
+
+An agent that runs a reactor sends three more frames on its `agent:<agent_id>`
+connection. The server takes each one only from the owner agent of the
+reactor at `epoch`.
+
+| Frame | Fields | Answer |
+|---|---|---|
+| `reactor_checkpoint` | `reactor_name`, `epoch`, `version` (the agent's count of its checkpoints), `state` (base64 of all the state of the reactor and its accumulators), `firings` (the firings since the checkpoint before; each has `reactor`, `payload` and `fired_at_unix_ms`) | `reactor_checkpoint_stored` or `reactor_checkpoint_refused` |
+| `reactor_status` | `reactor_name`, `epoch`, `status` (JSON text: the health, the counters and the state that the reactor API shows) | None |
+| `reactor_metrics` | `reactor_name`, `epoch`, `metrics` (JSON text: the increases of the counters, the values of the gauges and the observations of the histograms since the frame before) | None |
+
+```json
+{"type": "reactor_checkpoint", "protocol_version": 1, "reactor_name": "price_signal",
+ "epoch": 2, "version": 17, "state": "eyJyZWFjdG9ycyI6..."}
+{"type": "reactor_checkpoint_stored", "protocol_version": 1,
+ "reactor_name": "price_signal", "epoch": 2, "version": 17}
+{"type": "reactor_checkpoint_refused", "protocol_version": 1,
+ "reactor_name": "price_signal", "epoch": 1}
+```
+
+`reactor_checkpoint_stored` gives the version that is stored now. The server
+sends `reactor_checkpoint_refused` to an agent that is not the owner at that
+epoch: it stored nothing, and the agent stops the reactor. An agent sends
+again a checkpoint that has no answer, or whose answer gives an older
+version. See
+[Reactors on agents](../../explanation/service/execution-agent-fleet/#reactors-on-agents).
 
 ### Delivery Semantics: At Least Once, and Resync
 

@@ -100,8 +100,16 @@ affinity. Each piece of state they share is in PostgreSQL:
   cannot be migrated; the error names the tenant.
 - **Loops that one replica must drive** (the fleet's autoscaler and
   reconcile, the retention loop) take an advisory lock each tick.
-- **Reactors** run on one replica each, the owner, recorded in the database.
-  Another replica redirects an accumulator WebSocket to the owner
+- **Reactors** run on the tenant's agents, not on a replica. The table
+  `reactor_assignments` has the owner agent and the epoch of each reactor.
+  Every replica runs the placement, and one update with a compare on the
+  epoch decides which one sends the start. A checkpoint is stored by the
+  replica that holds the owner agent's WebSocket, and any replica answers
+  the reactor API from what is stored. See
+  [Reactors on agents](../execution-agent-fleet/#reactors-on-agents).
+- **Reactors with `--single-trust`** run on one replica each, the owner,
+  through a Postgres advisory lock. Another replica redirects an accumulator
+  WebSocket to the owner
   ([WebSocket protocol](../../../reference/websocket-protocol/)), and
   forwards an injected event to it, or to the outbox when the owner has
   published no address.

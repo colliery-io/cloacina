@@ -158,6 +158,7 @@ A database error during the key check gives `500 internal_error`, not `401`.
 |---|---|---|
 | `body_too_large` | Each route that reads a JSON body | The body is larger than the request body limit: `--max-package-bytes` and 64 KiB. The message gives the limit. |
 | `package_too_large` | `POST /v1/tenants/{tenant_id}/workflows` | The upload is larger than `--max-package-bytes`. The message gives the size and the limit. |
+| `accumulator_event_too_large` | `POST /v1/health/accumulators/{name}/inject` | The event is larger than `--reactor-value-max-bytes`, the limit of one value of a reactor that runs on an agent. The message gives the size and the limit. Send a pointer to large data. |
 
 ### 429 Too Many Requests
 
@@ -189,7 +190,7 @@ A database error during the key check gives `500 internal_error`, not `401`.
 | HTTP status | `code` examples | Retry? |
 |---|---|---|
 | 400 | `invalid_request`, `invalid_pagination`, `tenant_creation_failed` | **No.** Correct the request first. |
-| 413 | `body_too_large`, `package_too_large` | **No.** Send a smaller body, or ask the operator to raise the limit. |
+| 413 | `body_too_large`, `package_too_large`, `accumulator_event_too_large` | **No.** Send a smaller body, or ask the operator to raise the limit. |
 | 401 | `unauthorized`, `key_expired` | **No.** Get a new key or a new ticket. |
 | 403 (role or tenant) | `admin_required`, `tenant_access_denied`, `insufficient_permissions` | **No.** The key does not have the role. Speak to your operator. |
 | 403 (signature) | `signature_required`, `invalid_signature`, `untrusted_signer`, `signer_revoked`, `package_tampered` | **No.** Correct the signature or the trusted keys. A retry fails in the same way. |

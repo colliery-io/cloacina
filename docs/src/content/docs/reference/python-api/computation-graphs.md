@@ -252,10 +252,10 @@ The arguments of the decorators are keyword-only:
   configuration of the decorator.
 - **`polling_accumulator`**: `interval` (required), a duration string such as
   `"5s"`, `"100ms"` or `"1m"`. If the server runs without `--single-trust`,
-  the poll function runs on an agent of the tenant, one poll for each
-  interval. The return value must be JSON, and module globals stay only
-  while the worker process of the agent stays. See
-  [polling accumulators on agents](../../../explanation/service/execution-agent-fleet/#polling-accumulators-on-agents).
+  the poll function runs in the worker of its reactor, on an agent of the
+  tenant, one poll for each interval. The return value must be JSON, and
+  module globals stay only while that worker process stays. See
+  [reactors on agents](../../../explanation/service/execution-agent-fleet/#reactors-on-agents).
 - **`batch_accumulator`**: `flush_interval` (required, for example `"10s"`)
   and `max_buffer_size`. The accumulator flushes the buffer to the graph
   when the buffer gets to `max_buffer_size` or when `flush_interval` ends,

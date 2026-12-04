@@ -343,6 +343,57 @@ Obey these two rules:
 Stream accumulators work only in native providers. For a complete
 implementation, see `providers/cloacina-provider-kafka`.
 
+### Commit only what the host stored
+
+A source that reads from a broker must not commit its position by itself: a
+message that the host read and did not store is then lost at a restart. Mark
+the member `acked = true` and write `source_acked` in place of `source`. It
+returns the iterator and a function:
+
+```rust
+#[constructor(kind = accumulator, mode = stream, acked = true, name = "kafka_source", version = "0.1.0")]
+pub struct KafkaSource { /* #[config] fields */ }
+
+impl KafkaSource {
+    fn source_acked(&self) -> (impl Iterator<Item = String>, impl Fn(u64) + Send + Sync) {
+        // A consumer with no auto-commit. The iterator owns it.
+        let consumer = std::sync::Arc::new(connect(&self.broker, &self.topic, &self.group));
+        let committer = std::sync::Arc::downgrade(&consumer);
+        let items = std::iter::from_fn(move || next_item(&consumer)); // As in `source`.
+        let durable = move |count: u64| {
+            if let Some(consumer) = committer.upgrade() {
+                commit_through(&consumer, count);
+            }
+        };
+        (items, durable)
+    }
+}
+```
+
+`next_item` and `commit_through` are your own code. `commit_through` commits
+the position after the item of that count. The function holds the consumer
+weakly, so a dropped stream still drops the consumer.
+
+The host calls the function with a count: the first `count` items of the
+iterator are stored and are not needed again after a restart. Keepalive items
+(the empty string) are not counted, and the count never goes down. Commit the
+position there and nowhere else.
+
+When the host calls it depends on where the reactor runs:
+
+- With a state store in the database (a server with `--single-trust`), when
+  the boundary of the event is saved.
+- In a worker on an agent, when the server has stored the checkpoint that
+  covers the event.
+
+A message that is not stored is read again after a restart, so delivery is at
+least once. `acked = true` is valid only with `mode = stream`.
+
+The stream accumulator interface is version 2. A host of this release does
+not load a stream provider built for interface version 1: build the provider
+again with the `cloacina-macros` and `cloacina-constructor-contract` of this
+release. A member with no `acked` needs no source change.
+
 ## Worked examples
 
 - `providers/cloacina-provider-fs`, used by `examples/constructor-contract/fs-grant-demo` (`cargo run` in the demo crate).

@@ -70,6 +70,13 @@ contract breaks consumers invisibly.
     provider that resolves NATIVE is a hard load error unless the author
     acknowledges it with `runtime = "native"` — so unenforced grants can never be
     reached silently.
+- **A stream source commits only what the host stored** (CLOACINA-T-1323). A
+  stream member that reads from a broker is marked `acked = true` and writes
+  `source_acked`, which returns the items and a function. The host calls the
+  function with how many items it has stored, and the source commits its
+  position there and nowhere else (no auto-commit). A message the host did not
+  store is read again after a restart: at least once. The stream accumulator
+  interface is version 2; a provider built for version 1 does not load.
 - Per-provider `CHANGELOG.md`; the **`certify/` harness** is the certification
   instrument: a bin crate whose cloacina deps resolve from CRATES.IO (never
   path deps, never patched) and which runs the provider E2E. Exit 0 EARNS the

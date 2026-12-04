@@ -98,7 +98,7 @@ fn aggregate_audit(events: Vec<AuditEvent>) -> Option<AuditBatch> {
 }
 ```
 
-The macro generates the unit struct `AggregateAuditAccumulator`. Its function `config()` returns a `BatchAccumulatorConfig` with the values of the macro arguments. Run it with `batch_accumulator_runtime`. Create the flush channel with `flush_signal()`, and give the sender to `Reactor::with_batch_flush_senders`.
+The macro generates the unit struct `AggregateAuditAccumulator`. Its function `config()` returns a `BatchAccumulatorConfig` with the values of the macro arguments. Run it with `batch_accumulator_runtime`. Create the flush channel with `flush_signal()` and give the receiver to the runtime. A send on the channel flushes the buffer at once.
 
 At shutdown, the runtime flushes the events that stay in the buffer.
 
@@ -130,17 +130,19 @@ The runtime reports the health state `SocketOnly`. A graph that restarts gets it
 
 ## In a package on a server
 
-In a package, the server builds each accumulator from its type and its config. The `[[metadata.accumulators]]` entry wins over the macro. The server does not call the body of a function under an accumulator macro or decorator. A server without single trust runs no tenant code in its process ([security model](../../../explanation/service/security-model/#tenant-code-and-the-server-process)). So it accepts these types:
+In a package, each accumulator is built from its type and its config. The `[[metadata.accumulators]]` entry wins over the macro. A server without single trust runs no tenant code in its process ([security model](../../../explanation/service/security-model/#tenant-code-and-the-server-process)): the reactor of a package, its accumulators and its graph run in one worker process on an agent of the tenant. So the server loads each type:
 
 | Type | Rust package | Python package |
 |---|---|---|
 | `passthrough`, `batch`, `state` | loads | loads |
-| `stream` | loads, unless its `provider` is native | refused |
-| `polling` | refused: a package carries no poll code | loads; the poll function runs on an agent of the tenant |
+| `stream` | loads, with a WASM or a native `provider` | loads |
+| `polling` | loads; a Rust package carries no poll code, so the accumulator emits nothing | loads; the poll function runs in the worker of its reactor |
 
-The graph of a package that loads runs on an agent of the tenant at each firing. The server gives a refused package the `build_status` `failed`, and the `build_error` names the accumulators. With `--single-trust`, in embedded use and in the daemon, the server refuses no type.
+The server gives a package with a type that is not in this table the `build_status` `failed`, and the `build_error` names the accumulator.
 
-For a Python `polling` accumulator, the server keeps the timer and the checkpoint, and an agent of the tenant runs each poll. Each poll needs a live agent of the tenant. Keep durable state outside the worker process. The full rules are in [polling accumulators on agents](../../../explanation/service/execution-agent-fleet/#polling-accumulators-on-agents).
+A reactor needs a live agent of its tenant. A `{{ VAR }}` in an accumulator's config resolves in the worker, so set `CLOACINA_VAR_<NAME>` in the agent's environment. With `--single-trust` the reactor runs in the server process, and the variable is read from the server's environment.
+
+A value into an accumulator, and a value an accumulator emits, has a size limit on an agent (8 KiB by default). A `state` accumulator emits its whole window as one value, so keep the window under the limit. The owner, the checkpoints and the limits are in [Reactors on agents](../../../explanation/service/execution-agent-fleet/#reactors-on-agents).
 
 ### Input strategy
 

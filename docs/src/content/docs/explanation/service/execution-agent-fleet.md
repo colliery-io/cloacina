@@ -1,6 +1,6 @@
 ---
 title: "The Agent Fleet"
-description: "How cloacina-server sends tasks to cloacina-agent processes that hold no database connection: dispatch, results, failover, pools, placement, worker processes, scaling and polls"
+description: "How cloacina-server sends tasks to cloacina-agent processes that hold no database connection: dispatch, results, failover, pools, placement, worker processes, scaling, polls and reactors"
 sidebar:
   order: 45
 ---
@@ -10,12 +10,12 @@ processes. An agent holds no database connection. The server stays the only
 process that writes the database; an agent fetches a package, runs a task
 and reports the result.
 
-The fleet is the server's default executor. Every task runs on an agent of
-its tenant, and the server loads packages from their metadata only, so no
-tenant code runs in the server process (see
+The fleet is the server's default executor. Every task, poll and reactor
+runs on an agent of its tenant, and the server loads packages from their
+metadata only, so no tenant code runs in the server process (see
 [Tenant code and the server process](../security-model/#tenant-code-and-the-server-process)).
-The server runs tasks in its own process only with `--single-trust` and
-`--default-executor default`. This keeps tenant code away from the server's
+The server runs tasks and reactors in its own process only with
+`--single-trust` and `--default-executor default`. This keeps tenant code away from the server's
 credentials, lets execution grow apart from the server, and lets tasks run
 on machines that must not reach the database.
 
@@ -104,8 +104,7 @@ heartbeat older than 60 seconds:
 
 A takeover comes 60 to 75 seconds after the replica stops. A replica that
 stops between writing the packet and recording the dispatch leaves no
-record; that task can run twice. A graph firing has no task row: a replica
-that stops ends its firings.
+record; that task can run twice.
 
 ### A packet the agent cannot decode
 
@@ -286,8 +285,9 @@ the agent holds, it takes its placement back and its task waits. So an agent
 never gets two tasks on the same room.
 
 **A memory request is also the task's limit.** Set it to the task's peak. A
-CPU request decides placement only; it caps nothing. Graph firings name no
-pool and request nothing: they go to `default` and count by slots.
+CPU request decides placement only; it caps nothing. A reactor names no
+pool and requests nothing: it goes to an agent of `default` and holds one
+slot.
 
 ### Worker processes and limits
 
@@ -342,7 +342,7 @@ requests still count for placement. Use it for short, small, frequent tasks.
 
 Loading the package is most of what a task in a worker costs. So after a
 task the worker waits, package loaded, for the next work of the same kind
-(task, graph firing or poll), package digest, tenant and memory limit. A
+(task or poll), package digest, tenant and memory limit. A
 warm worker never runs work of another tenant, package or version.
 
 | Shared between two tasks of one warm worker | Not shared |
@@ -370,15 +370,11 @@ when the agent is short of memory.
 
 #### Reactors
 
-A reactor of a server does not run in the server. The server gives each
-reactor to one agent of its tenant, and that agent runs the reactor, its
-accumulators and the graphs bound to it in one worker process for as long as
-it is the owner. The worker holds one slot of the agent. It has no time limit;
-the memory limit of a worker applies to it. A crash ends only that reactor's
-worker, and the agent starts it again from its last checkpoint.
-
-A server started with `--single-trust` has no agents: its reactors run in the
-server process.
+A reactor has a worker of its own, which is not a warm worker: it runs for as
+long as its agent owns the reactor, and holds one slot of the agent for that
+time. It has no time limit and no CPU limit. Its memory limit is what the
+agent offers divided by `max_concurrency`, and the agent kills a worker over
+it as it kills a task's worker. See [Reactors on agents](#reactors-on-agents).
 
 ### Which waiting task gets the room that frees
 
@@ -438,7 +434,7 @@ the idle agents' containers by id.
 
 | Pool | min | max |
 |---|---|---|
-| `default` | `CLOACINA_AUTOSCALE_FLOOR` (0); at least 1 for a tenant with a poll trigger or a Python polling accumulator | the tenant's agent limit |
+| `default` | `CLOACINA_AUTOSCALE_FLOOR` (0); at least 1 for a tenant with a poll trigger or a reactor | the tenant's agent limit |
 | another pool | its `min_agents`, else its `max_agents` | its `max_agents` |
 
 - **Scale to zero.** A pool with min 0 has no agent until work comes: the
@@ -466,8 +462,9 @@ On `SIGTERM` (a scale-down, a roll, a node drain) an agent:
 The pod's grace period must be longer than the drain time; the actuator sets
 `terminationGracePeriodSeconds` to the drain time plus 15 s. An inline task
 and a poll run in the agent process and cannot be handed back: the
-stale-claim sweep recovers them. The Docker actuator stops a container with
-Docker's timeout (10 s).
+stale-claim sweep recovers them. A reactor's worker is stopped, and the
+server gives the reactor to another agent when this one is gone. The Docker
+actuator stops a container with Docker's timeout (10 s).
 
 ## Poll triggers on agents
 
@@ -505,25 +502,133 @@ poll is one dispatch: a 10-second interval sends 360 packets an hour.
 
 With `--single-trust` the server polls in its own process.
 
-## Polling accumulators on agents
+## Reactors on agents
 
-A Python polling accumulator (`@cloaca.polling_accumulator(interval=...)`)
-calls its poll function at each interval and sends what it returns to its
-reactor. On the server the function runs on an agent; the accumulator stays
-on the server, with its reactor, on the replica that owns the reactor: its
-timer, its last-output checkpoint and the send to the reactor stay there.
+A server that runs no tenant code runs no reactor. Each reactor of a tenant,
+its accumulators and the graphs bound to it run in one long-lived worker
+process on an agent of the tenant: the graph runner. Nothing of a reactor
+loads in the server, so a package with a native stream provider, a native
+reactor member, a Python stream accumulator or a Rust polling accumulator
+loads on a server like any other.
 
-At each interval the server sends a poll packet to a live agent of the
-tenant, in `default`, with the capability `job:accumulator_poll`. A worker
-imports the package and calls the function; the agent answers its JSON
-value, or no change for `None`. A value goes to the reactor and becomes the
-checkpoint. The limits, the warm worker and the agent kept in `default` are
-those of a poll trigger.
+### Owner and epoch
 
-One poll runs at a time: an interval that passes while a poll is out is
-skipped, not queued. A poll with no answer emits nothing that interval.
+The server keeps one row per reactor in the table `reactor_assignments`: the
+owner agent and an epoch.
 
-With `--single-trust` the server calls the poll function in its own process.
+1. **Place.** A reactor that can run and has no live owner goes to a live
+   agent of the tenant, in pool `default`, with a free slot and the
+   capability `job:reactor`. An agent of this release registers the
+   capability on Unix. One update with a compare on the epoch sets the owner
+   and raises the epoch, so of several replicas one places the reactor.
+2. **Start.** The server sends the agent a start packet: the packages that
+   take part, the epoch, the last stored checkpoint and the
+   [size limits](#size-limits). The packet stays open while the reactor runs,
+   and the agent's heartbeat renews it.
+3. **Run.** The agent starts one worker for the reactor. The worker loads the
+   packages as a daemon loads them and keeps the state in memory. A
+   `{{ VAR }}` in an accumulator's config resolves in the worker, from
+   `CLOACINA_VAR_<NAME>` in the agent's environment.
+4. **Stop.** A reactor whose declaration changed starts again on its agent.
+   A reactor that no loaded package declares is stopped: the server sends a
+   cancel, and the agent ends the worker, acks the start and frees the slot.
+
+A reactor needs a live agent of its tenant. With none it has no owner:
+`GET /v1/health/reactors` shows it as `unassigned`, and the events injected
+into its accumulators and its manual fires wait in the outbox. They run when
+an agent takes the reactor. With an actuator, the fleet loop keeps one agent
+in `default` for a tenant with a reactor that can run; with agents you start
+yourself, keep one running.
+
+### Checkpoints
+
+After a write of its state the worker hands all of it to its agent as one
+checkpoint: the reactor's cache and queue and each accumulator's state, at
+most one every 500 ms. The agent sends it on its delivery WebSocket, with
+the firings since the checkpoint before. The server stores a checkpoint only
+from the owner at the current epoch, and writes the firings with it. It
+refuses a checkpoint of an older epoch, and the agent that sent it stops the
+reactor. A checkpoint with no answer is sent again, with the newest state.
+
+An injected event is a packet for the owner agent. The agent acks it only
+after the server has stored a checkpoint that covers it. An event that is
+not covered goes to the worker again after a restart, and to the next owner
+after a failover. So an event is not lost, and a firing can run twice.
+
+### Failover
+
+| What stops | What follows |
+|---|---|
+| The worker | Its agent starts it again from the last checkpoint after 1 second. The wait doubles with each restart, up to 30 seconds, and goes back to 1 second after a run of 60 seconds. The owner and the epoch stay. |
+| The agent | The dead-agent sweep finds the owner dead after `--agent-liveness-misses` missed beats (about 45 s by default) and closes its start. The server gives the reactor to another live agent with a new epoch, and the new worker starts from the last stored checkpoint. |
+| The server | The agents connect again. Each reactor keeps its owner and its epoch, and the checkpoints with no answer are sent again. |
+
+After a restart a `latest` reactor fires once with the values it restored. A
+`sequential` reactor keeps its queue in the checkpoint and goes on from it.
+
+### The reactor API
+
+The server answers the reactor routes from what the owner agent reports: the
+health, the counters, the last fires and the state. Every 2 seconds the
+worker looks at its report; the agent sends it on its delivery WebSocket when
+it changed, and at least every 30 seconds. The server stores the last one of
+the owner. So any replica answers `GET /v1/health/reactors`,
+`/v1/health/graphs`, `/v1/health/accumulators` and the fires of a reactor.
+
+A manual fire, a pause, a resume and an injected event are packets for the
+owner agent, from the REST routes and from the reactor and accumulator
+WebSockets. The answer to a fire, a pause or a resume says that the command
+is sent. A reactor shows `starting` from its placement to its owner's first
+report.
+
+### Size limits
+
+A reactor reacts to small pushed values. Pass large data as a pointer (a key
+or a URL), as with a task context. The server sets four limits and sends them
+in the start packet; the worker applies them. `0` turns a limit off.
+
+| Limit | Flag | Default | Over the limit |
+|---|---|---|---|
+| One value | `--reactor-value-max-bytes` | 8 KiB | An event injected over REST is refused with `413 accumulator_event_too_large`. An event from a WebSocket or a stream source is dropped, counted and logged, and the stream goes on. A value that an accumulator emits is not sent to the reactor. |
+| Checkpoint warning | `--reactor-checkpoint-warn-bytes` | 64 KiB | The checkpoint is logged and counted, and still stored. |
+| Checkpoint maximum | `--reactor-checkpoint-max-bytes` | 256 KiB | The checkpoint is not sent. The reactor keeps running and shows `degraded` with `checkpoint_over_max`: the bytes, the maximum and the largest accumulators. Nothing after its last stored checkpoint is durable, and its injected events are not acked until a checkpoint fits. |
+| Queue of a `sequential` reactor | `--reactor-queue-max-bytes` | 1 MiB | The reactor takes no new value until the queue is shorter. Nothing is dropped. |
+
+The checkpoint sizes do not count the queue of a `sequential` reactor.
+
+A value that an accumulator emits is measured as it goes to the reactor.
+Where the accumulator passes the event's bytes on, that is the event plus 8
+bytes: an injected event within 8 bytes of the value limit is accepted and
+then not sent to the reactor. A state accumulator emits its whole window as
+one value.
+
+The counters are `cloacina_accumulator_values_over_limit_total`,
+`cloacina_reactor_checkpoint_size_warnings_total` and
+`cloacina_reactor_checkpoints_over_max_total`.
+
+### Stream sources and offsets
+
+A stream source can ask to be told what is stored (`acked = true` on the
+provider's stream member). The worker tells the source how many of its items
+are stored when the server has stored the checkpoint that covers them. The
+Kafka provider commits its offsets from this, and nowhere else: a message
+that no stored checkpoint covers is read again after a restart or a
+failover. Delivery from Kafka is at least once.
+
+### Metrics
+
+The worker has no metrics endpoint. Every 2 seconds it hands what its
+reactor and accumulators recorded to its agent, the agent sends it on its
+delivery WebSocket, and the server records it under the names of the
+[Metrics Catalog](../../../reference/metrics-catalog/#reactors-on-agents),
+with the label `tenant`. The server takes a frame only from the owner at the
+current epoch.
+
+### Single trust
+
+With `--single-trust` the server has no graph runner: its reactors run in
+the server process, their state is in the database, and no size limit
+applies.
 
 ## When to use what
 

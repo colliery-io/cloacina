@@ -266,7 +266,7 @@ replica that runs it. At each tick, the loop does two steps:
 | `CLOACINA_AUTOSCALE` | Turns off **only** the autoscale step. `0`, `false`, `off` or `no` freeze the counts, so that operators set them by hand (provision API, pool `min_agents`). The reconcile step continues. | on (when the actuator is not `none`) |
 | `CLOACINA_AUTOSCALE_IDLE_S` | Seconds that a pool must be idle (no task running, none waiting) before it goes back to its min. | `300` |
 | `CLOACINA_AUTOSCALE_COOLDOWN_S` | The fewest seconds between two scale-downs of a pool. A scale-up does not wait. | `60` |
-| `CLOACINA_AUTOSCALE_FLOOR` | The min of the pool `default` of each tenant. A tenant with an active poll trigger keeps at least 1. | `0` |
+| `CLOACINA_AUTOSCALE_FLOOR` | The min of the pool `default` of each tenant. A tenant with an active poll trigger or a reactor keeps at least 1. | `0` |
 | `CLOACINA_AUTOSCALE_INTERVAL_S` | How often the control loop ticks (both steps). `0` or a value that is not a number gives the default. | `30` |
 | `CLOACINA_AGENT_DRAIN_SECONDS` | **Kubernetes actuator.** How long a managed agent drains on SIGTERM. Each agent gets it under the same name, and the `terminationGracePeriodSeconds` of the agent pods is this value plus 15. Not set: the default of the agent (25 s) and the default grace period of Kubernetes (30 s). A change rolls the agent pods once. | None |
 
@@ -289,7 +289,9 @@ some of the `CLOACINA_*` variables of the Rust engine.
 The config values of a stream accumulator can refer to a variable with the
 `{{ NAME }}` syntax (for example `broker = "{{ KAFKA_BROKER }}"`). When the
 accumulator starts, the loader replaces each reference with the value of
-`CLOACINA_VAR_<NAME>`. If a variable has no value, the accumulator does not
+`CLOACINA_VAR_<NAME>`. On a server without single trust the accumulator runs
+in the worker of its reactor, so the value is read from the environment of
+the agent, not of the server. If a variable has no value, the accumulator does not
 start, and the log names the variables. The Rust function is
 `cloacina::var::resolve_template`. See the
 [Variable Registry how-to](../../how-to/embed/variable-registry/).

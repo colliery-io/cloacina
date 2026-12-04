@@ -452,27 +452,22 @@ document that its compiler stored.
 - `not_loaded_reason` on the workflow detail: the compiler did not write the
   document yet, or could not write it. It describes the package on its next
   pass.
-- `build_status` `failed` with "is refused" in `build_error`: the package
-  uses something that runs its code in the server. This is a stream
-  accumulator on a native provider, a Python stream accumulator, or a polling
-  accumulator in a Rust package.
-- A package that an earlier compiler described has the stricter rule of that
-  document. The server refuses it for each bundled native provider, and for
-  each Python reactor, graph or accumulator.
-- A server of a release before CLOACINA-T-1077 refuses a poll trigger, and
-  one before CLOACINA-T-1156 refuses a Python polling accumulator. Both now
-  poll on agents.
+- `build_status` `failed` with "is refused" in `build_error`: an accumulator
+  of the package has a type that is not `passthrough`, `stream`, `state`,
+  `batch` or `polling`. The reason names the accumulator.
+- A server of an earlier release refused a package for its reactive code: a
+  stream accumulator on a native provider, a native reactor member, a Python
+  stream accumulator, or a polling accumulator in a Rust package. This
+  release refuses none of them: the reactor of a package runs on an agent of
+  the tenant.
 
 **Fix:**
 
 1. For `not_loaded_reason`, make sure that the compiler of the tenant runs,
    with the version of the server.
-2. For a refusal, remove what the reason names, or run the server with
-   `--single-trust`. Then publish a new version of the package.
-3. For a refusal from the document of an earlier compiler, upgrade the
-   compiler and publish a new version.
-4. For a package refused for its poll trigger or its Python polling
-   accumulator, publish a new version.
+2. For a refusal, correct the accumulator type that the reason names. Then
+   publish a new version of the package.
+3. For a package that an earlier release refused, publish a new version.
 
 ### A poll trigger does not fire: last_poll_error
 
@@ -504,6 +499,69 @@ value that is not JSON is logged by the worker and dropped.
 
 **Fix:** run an agent of the tenant, of this release. With an actuator, the
 fleet loop keeps one agent for a tenant with a reactor.
+
+### A reactor is unassigned
+
+**Symptom:** `GET /v1/health/reactors` shows the reactor with the health
+`{"state": "unassigned"}`. Injected events and manual fires have no effect.
+
+**Cause:** on a server without single trust, a reactor runs on an agent of
+its tenant. The reactor has no owner when the tenant has no live agent, when
+each agent is full (a reactor holds one slot for as long as it runs), or
+when no agent registers `job:reactor` (an agent of an earlier release, or an
+agent that is not on Unix). The events and the fires wait in the outbox.
+
+**Fix:** run an agent of the tenant, of this release, in the pool `default`,
+with a free slot. The server gives the reactor to the agent, and the events
+and the fires that waited run. With an actuator, the fleet loop keeps one
+agent for a tenant with a reactor.
+
+### A reactor is degraded: checkpoint_over_max
+
+**Symptom:** the health of the reactor is `degraded` and has
+`checkpoint_over_max`, with `bytes`, `max_bytes` and `largest_accumulators`.
+`cloacina_reactor_checkpoints_over_max_total` rises. Injected events stay
+open in the outbox.
+
+**Cause:** the state of the reactor and its accumulators is over
+`--reactor-checkpoint-max-bytes` (256 KiB by default). The agent does not
+send such a checkpoint. The reactor keeps running, but nothing after its
+last stored checkpoint is durable, and its injected events are not acked.
+
+**Fix:** make the state smaller. `largest_accumulators` names the
+accumulators to look at: lower the `capacity` of a state accumulator or the
+`max_buffer_size` of a batch accumulator, or pass large data as a pointer (a
+key or a URL). Or raise `--reactor-checkpoint-max-bytes` on the server; the
+reactor gets the new limit at its next start. The reactor goes back to its
+state when a checkpoint fits, and the events are acked then.
+
+### An injected event is refused: accumulator_event_too_large
+
+**Symptom:** `POST /v1/health/accumulators/{name}/inject` answers `413` with
+the code `accumulator_event_too_large`.
+
+**Cause:** the event is over `--reactor-value-max-bytes` (8 KiB by default),
+the limit of one value of a reactor on an agent. An event over the limit
+that comes from the accumulator WebSocket or from a stream source is
+dropped, and counted in
+`cloacina_accumulator_values_over_limit_total{at="socket"}` or
+`{at="source"}`.
+
+**Fix:** send a pointer to the data (a key or a URL) and let a node read it.
+Or raise `--reactor-value-max-bytes` on the server.
+
+### A stream accumulator does not start: a variable has no value
+
+**Symptom:** a stream accumulator with a `{{ VAR }}` in its config, for
+example `broker = "{{ KAFKA_BROKER }}"`, does not start. The variable is set
+in the server's environment.
+
+**Cause:** on a server without single trust, the accumulator runs in the
+worker of its reactor, on an agent. The worker resolves the variable from
+the agent's environment.
+
+**Fix:** set `CLOACINA_VAR_<NAME>` in the environment of the tenant's
+agents, and make sure that the agents can reach the broker.
 
 ### Pagination: total is the page size
 

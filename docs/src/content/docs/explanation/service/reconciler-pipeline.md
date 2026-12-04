@@ -38,9 +38,11 @@ package. With `--require-signatures`, the signature is checked first.
    and the workflow's trigger subscriptions are checked.
 
 That is the order in process. From the metadata document it is: cron
-schedules, reactors, the graph, tasks and the workflow, then poll triggers
-(whose code runs on agents). Before any step the server refuses a package
-whose code would have to run in the server process.
+schedules, reactors and the graph, tasks and the workflow, then poll triggers
+(whose code runs on agents). The server does not start a reactor or load a
+graph: the reconciler hands the reactors and the graph of the package to the
+server's reactor assigner, which gives each reactor to an agent of the tenant
+(see [Reactors on agents](../execution-agent-fleet/#reactors-on-agents)).
 
 ## Why the order is fixed
 
