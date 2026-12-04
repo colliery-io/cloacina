@@ -26,8 +26,12 @@ concurrency:
 # Force HTTP/1.1 for crates.io fetches — HTTP/2 multiplexing intermittently
 # fails with "[16] Error in the HTTP2 framing layer" (exit 56) on dependency
 # downloads in the integration/package-build steps. (CLOACI v0.9.0 recovery)
+# CLOACINA-T-1374: the three variables are part of the key of the build
+# cache. Each workflow with a job on a shared key has the same three (see
+# build-caches.yml).
 env:
   CARGO_NET_RETRY: "10"
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
   CARGO_HTTP_MULTIPLEXING: "false"
 
 # Lane layout (CI-perf pass, 2026-09): the account runs at most 20 jobs at
@@ -98,7 +102,8 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "cloacina-feature-${{ matrix.features.name }}"
+          shared-key: "cloacina-workspace"
+          save-if: false
 
       - name: Build cloacina (${{ matrix.features.name }})
         run: cargo build -p cloacina ${{ matrix.features.flags }}
@@ -157,14 +162,14 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "cloacina -> target"
-          shared-key: "cloacina-${{ matrix.os }}"
+          shared-key: "cloacina-workspace"
+          save-if: false
 
-      - name: Run unit tests (postgres)
-        run: angreal test unit --backend postgres
-
-      - name: Run unit tests (sqlite)
-        run: angreal test unit --backend sqlite
+      # CLOACINA-T-1374: one run. The task builds each crate once with the
+      # two backends and ignores `--backend`; the two steps that were here
+      # ran the same tests two times.
+      - name: Run unit tests
+        run: angreal test unit
 
   # Integration tests — one job per (backend, layer). `rust` is the cargo
   # `--test integration` target (+ the cloacina-server lib tests and the
@@ -201,11 +206,13 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
+      # The rust legs build the root workspace in debug; the python legs
+      # build the release wheel.
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "cloacina -> target"
-          shared-key: "cloacina-ubuntu-latest"
+          shared-key: ${{ matrix.layer == 'python' && 'cloacina-wheel' || 'cloacina-workspace' }}
+          save-if: false
 
       - name: Start PostgreSQL services
         if: matrix.backend == 'postgres'
@@ -408,8 +415,8 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "cloacina -> target"
-          shared-key: "cloacina-ubuntu-latest"
+          shared-key: "cloacina-workspace"
+          save-if: false
 
       # psql: the check of the roles the tests leave (CLOACINA-T-1300).
       - name: Install PostgreSQL dev libraries
@@ -463,12 +470,9 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: "cloacina -> target"
-          shared-key: "cloacina-ubuntu-latest"
-
+      # CLOACINA-T-1374: no build cache. The task runs `cargo check` in
+      # examples/features/workflows/validation-failures, which has its own
+      # target folder, and no run on `main` saves one for it.
       - name: Install PostgreSQL dev libraries
         uses: ./.github/actions/apt-install
         with:
@@ -514,8 +518,8 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "cloacina -> target"
-          shared-key: "cloacina-ubuntu-latest"
+          shared-key: "cloacina-workspace"
+          save-if: false
 
       - name: Install PostgreSQL dev libraries
         uses: ./.github/actions/apt-install
