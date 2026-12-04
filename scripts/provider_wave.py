@@ -319,9 +319,10 @@ def guard(provider_dir: Path) -> list:
 
 def write_compat(wave_id: str, certified: dict):
     """Regenerate providers/COMPAT.toml: one row per provider and core version.
-    `certified` = {provider name: [core minors]} of the providers that passed
-    their certify harness against each core of their window in THIS wave; their
-    rows are these. Others keep the rows they last earned, with the old wave id."""
+    `certified` = {provider name: [core minors]} of the legs that passed their
+    certify harness in THIS wave, even when another leg of the provider failed;
+    its rows are these. A provider with no passing leg keeps the rows it last
+    earned, with the old wave id."""
     old = {}
     for row in compat_rows():
         old.setdefault(row["name"], []).append(row)
@@ -600,9 +601,15 @@ def read_verdicts(verdict_dir: Path) -> dict:
 
 
 def certified_cores(verdicts: dict) -> dict:
-    """{name: [core minors]} of the providers certified across their window."""
-    return {n: sorted((c for c in v.get("cores", {}) if c), key=core_sort)
-            for n, v in verdicts.items() if v.get("certified")}
+    """{name: [core minors]} of the legs that passed, for COMPAT.toml. A
+    provider with a failed leg still records its passing legs (Dylan,
+    COLLIERY-I-0699); the failed leg refuses its publish (`gate_rows`)."""
+    out = {}
+    for n, v in verdicts.items():
+        cores = sorted((c for c, ok in v.get("cores", {}).items() if c and ok), key=core_sort)
+        if cores:
+            out[n] = cores
+    return out
 
 
 def gate_rows(verdicts: dict) -> list:

@@ -354,6 +354,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         self.assertIn("| 0.13 pass, 0.14 fail, 0.15 pass | left out: certify against core 0.14 failed |",
                       notes)
 
+    def test_compat_records_the_passing_legs_of_a_refused_provider(self):
+        db = {"name": "cloacina-provider-db", "dir": "cloacina-provider-db", "version": "0.2.0",
+              "candidate": True, "published": "no"}
+        d = self.legs(dict(db, core="0.13", certified=True),
+                      dict(db, core="0.14", certified=False, failed_step="certify against core 0.14"),
+                      dict(db, core="0.15", certified=True))
+        v = wave.read_verdicts(d)
+        self.assertEqual(wave.gate_rows(v), [])  # the failed leg refuses the publish
+
+        class Args:
+            wave = "2027.05"
+            certified = None
+            verdicts = str(d)
+        wave.cmd_compat(Args)
+        rows = [r for r in wave.compat_rows() if r["name"] == "cloacina-provider-db"]
+        self.assertEqual([(r["certified_core"], r["wave"]) for r in rows],
+                         [("0.13", "2027.05"), ("0.15", "2027.05")])
+
     def test_compat_has_one_row_per_provider_and_core(self):
         db = {"name": "cloacina-provider-db", "dir": "cloacina-provider-db", "version": "0.2.0",
               "candidate": False, "published": "no"}

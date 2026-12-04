@@ -208,9 +208,10 @@ next wave.
 
 After all legs, the `record` job:
 
-- Regenerates `COMPAT.toml` from the certified providers, one row per
-  provider and core minor, and opens a PR. A provider that is not certified
-  keeps its old rows.
+- Regenerates `COMPAT.toml` and opens a PR. It writes one row for each
+  leg that passed, per provider and core minor, also when another leg of
+  that provider failed (that leg still refuses its publish). A provider
+  with no passing leg keeps its old rows.
 - Creates the GitHub release of the wave tag. The notes give each provider
   one state: published, certified (no new version), certified (publish
   failed or not run), or left out with the step that failed.
