@@ -36,7 +36,6 @@ cloaca.constructor(
         "channel": "C0CONSUMER1",
         "text": "",
         "timeout_ms": 5000,
-        "retry_on_429": False,
     },
     grants={"http": [ADDR], "env": ["SLACK_CONSUMER_TOKEN"]},
     dependencies=["build_message"],

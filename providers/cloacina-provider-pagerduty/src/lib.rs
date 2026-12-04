@@ -101,7 +101,7 @@ pub struct TriggerIncident {
     /// `true`: a 429 answer fails the task with a retry after the
     /// `Retry-After` wait (the retry policy still decides). `false`: a 429
     /// fails the task with no retry.
-    #[config]
+    #[config(default = false)]
     retry_on_429: bool,
     /// Replaces `summary` for one run.
     #[param(optional)]
@@ -180,7 +180,7 @@ pub struct ResolveIncident {
     /// `true`: a 429 answer fails the task with a retry after the
     /// `Retry-After` wait (the retry policy still decides). `false`: a 429
     /// fails the task with no retry.
-    #[config]
+    #[config(default = false)]
     retry_on_429: bool,
     /// Replaces `dedup_key` for one run.
     #[param(optional)]

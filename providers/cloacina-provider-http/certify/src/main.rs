@@ -26,7 +26,8 @@
 //! 4. `fetch_big`: `request` gets a body over 1 MiB; the context holds the
 //!    path of the file under the `rw` grant.
 //! 5. `denied`: `request` to a host outside the `http` grant fails.
-//! 5a. `busy_default`: a 429 fails the task with no retry (CLOACINA-T-1354).
+//! 5a. `busy_default` (`retry_on_429` left out, so false): a 429 fails the
+//!     task with no retry (CLOACINA-T-1354, T-1364).
 //! 5b. `busy_retry` (`retry_on_429 = true`): after a 429 with
 //!     `Retry-After: 3`, the task runs again no sooner than 3 seconds later.
 //! 6. `ServiceReady` (`url_matches`, `status = 200`, `once = true`) fires
@@ -82,8 +83,7 @@ pub mod call_api {
             body = "{\"event\":\"deploy\"}",
             accepted_statuses = "",
             timeout_ms = 5000,
-            output_dir = "",
-            retry_on_429 = false
+            output_dir = ""
         },
         grants = { http = ["127.0.0.1:18735"], env = ["HTTP_CERTIFY_TOKEN"] },
     );
@@ -114,8 +114,7 @@ pub mod fetch_big {
             body = "",
             accepted_statuses = "",
             timeout_ms = 10000,
-            output_dir = "/tmp/cloacina-certify-http",
-            retry_on_429 = false
+            output_dir = "/tmp/cloacina-certify-http"
         },
         grants = { http = ["127.0.0.1:18735"], fs = ["rw:/tmp/cloacina-certify-http"] },
     );
@@ -135,8 +134,7 @@ pub mod denied {
             body = "",
             accepted_statuses = "",
             timeout_ms = 5000,
-            output_dir = "",
-            retry_on_429 = false
+            output_dir = ""
         },
         grants = { http = ["api.example.com"] },
     );
@@ -156,8 +154,7 @@ pub mod busy_default {
             body = "",
             accepted_statuses = "",
             timeout_ms = 5000,
-            output_dir = "",
-            retry_on_429 = false
+            output_dir = ""
         },
         grants = { http = ["127.0.0.1:18735"] },
     );
