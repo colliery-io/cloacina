@@ -1126,7 +1126,7 @@ pub async fn run(
          degraded, and nothing after its last stored checkpoint is durable."
     );
     metrics::describe_counter!(
-        cloacina::computation_graph::metrics_relay::LEFT_OUT,
+        "cloacina_reactor_metrics_left_out_total",
         "What the worker of a reactor on an agent, or its agent, did not keep \
          of the reactor's metrics for the server (CLOACINA-T-1367). `kind` ∈ \
          `observation` (a histogram observation over the most of one frame), \
@@ -1135,7 +1135,7 @@ pub async fn run(
          the worker made, or some of its series are short."
     );
     metrics::describe_counter!(
-        reactor_metrics::REFUSED_COUNTER,
+        "cloacina_reactor_metrics_refused_total",
         "Reactor metrics from an agent that the server did not record \
          (CLOACINA-T-1367). `reason` ∈ `not_owner` (a frame of an agent that \
          is not the owner of the reactor at that epoch; one after a reactor \

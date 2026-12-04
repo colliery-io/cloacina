@@ -60,20 +60,22 @@ pub(crate) fn record(tenant: &str, metrics: &str) {
     }
     for (series, by) in &delta.counters {
         match accepted(series, MetricKind::Counter, tenant) {
-            Some((name, labels)) => metrics::counter!(name, labels).increment(*by),
+            Some(key) => {
+                metrics::with_recorder(|r| r.register_counter(&key, &METADATA)).increment(*by)
+            }
             None => refused("unknown_series"),
         }
     }
     for (series, value) in &delta.gauges {
         match accepted(series, MetricKind::Gauge, tenant) {
-            Some((name, labels)) => metrics::gauge!(name, labels).set(*value),
+            Some(key) => metrics::with_recorder(|r| r.register_gauge(&key, &METADATA)).set(*value),
             None => refused("unknown_series"),
         }
     }
     for (series, values) in &delta.histograms {
         match accepted(series, MetricKind::Histogram, tenant) {
-            Some((name, labels)) => {
-                let histogram = metrics::histogram!(name, labels);
+            Some(key) => {
+                let histogram = metrics::with_recorder(|r| r.register_histogram(&key, &METADATA));
                 for value in values {
                     histogram.record(*value);
                 }
@@ -85,7 +87,13 @@ pub(crate) fn record(tenant: &str, metrics: &str) {
 
 /// The name and the labels to record a series with: its own labels and the
 /// tenant. `None`: the series is not one the graph code records.
-fn accepted(series: &Series, kind: MetricKind, tenant: &str) -> Option<(&'static str, Vec<Label>)> {
+/// The source of the relayed metrics, as the recorder asks for it. The
+/// names come from the list, so they are recorded through the recorder and
+/// not with the macros, which take a name written in the code.
+static METADATA: metrics::Metadata<'static> =
+    metrics::Metadata::new(module_path!(), metrics::Level::INFO, Some(module_path!()));
+
+fn accepted(series: &Series, kind: MetricKind, tenant: &str) -> Option<metrics::Key> {
     let (name, _, keys) = RELAYED_METRICS
         .iter()
         .find(|(name, listed, _)| *name == series.name && *listed == kind)?;
@@ -106,7 +114,7 @@ fn accepted(series: &Series, kind: MetricKind, tenant: &str) -> Option<(&'static
         .map(|(key, value)| Label::new(key.clone(), value.clone()))
         .collect();
     labels.push(Label::new("tenant", tenant.to_string()));
-    Some((name, labels))
+    Some(metrics::Key::from_parts(*name, labels))
 }
 
 #[cfg(test)]
