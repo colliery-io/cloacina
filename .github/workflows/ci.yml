@@ -656,6 +656,10 @@ jobs:
 
       - name: fmt, clippy and tests of the provider
         working-directory: providers/${{ matrix.provider }}
+        env:
+          # The TLS tests of postgres and mysql start containers with a test
+          # CA (CLOACINA-T-1360): here a missing Docker fails them.
+          CLOACINA_TLS_TESTS_REQUIRED: ${{ matrix.provider != 'cloacina-provider-duckdb' && '1' || '' }}
         run: |
           set -euo pipefail
           cargo fmt -- --check

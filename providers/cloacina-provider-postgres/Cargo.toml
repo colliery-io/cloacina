@@ -72,6 +72,8 @@ parquet = { version = "60", default-features = false, features = ["arrow", "snap
 arrow-array = "60"
 csv = "1"
 tempfile = "3"
+# The TLS tests make a test CA and a server certificate (CLOACINA-T-1360).
+rcgen = "0.14"
 
 [profile.release]
 opt-level = "s"

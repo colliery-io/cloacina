@@ -45,7 +45,15 @@ use mysql_async::{Params, Statement, Value as MyValue};
 use serde_json::Value;
 
 fn sql_error(connection: &str, e: impl std::fmt::Display) -> ConstructorError {
-    ConstructorError::msg(format!("connection `{connection}`: {e}"))
+    let mut text = format!("connection `{connection}`: {e}");
+    // CLOACINA-T-1360: say what to do about an untrusted server certificate.
+    if text.contains("UnknownIssuer") || text.contains("invalid peer certificate") {
+        text.push_str(
+            " (the server certificate is not trusted: set MYSQL_<CONNECTION>_SSLROOTCERT \
+             to the PEM file of its CA)",
+        );
+    }
+    ConstructorError::msg(text)
 }
 
 /// Gives a connection from the pool of `connection`.
@@ -508,3 +516,6 @@ constructor_provider!(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tls_tests;
