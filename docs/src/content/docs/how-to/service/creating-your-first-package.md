@@ -138,10 +138,16 @@ The package detail and each execution (`GET
 source.
 
 `--no-source` packs with no source. Outside a git checkout `pack` writes
-none. A server before 0.13 refuses a package with a source. A server started
-with `--refuse-dirty-packages` refuses a dirty package at upload with the code
-`dirty_package`: commit the changes and pack again. See
-[`[metadata] source`](../../../reference/package-manifest/#metadata-source).
+none. A server before 0.13 refuses a package with a source. A tenant with the
+setting `refuse_dirty_packages` refuses a dirty package at upload with the code
+`dirty_package`: commit the changes and pack again. A tenant admin sets it:
+
+```bash
+cloacinactl tenant settings set my_tenant --refuse-dirty-packages true
+cloacinactl tenant settings get my_tenant
+```
+
+See [`[metadata] source`](../../../reference/package-manifest/#metadata-source).
 
 ## Step 5: Upload
 

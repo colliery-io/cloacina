@@ -119,7 +119,6 @@ Start cloacina-server (execs the binary).
 | <a id="cloacinactl-server-start--max-unpacked-bytes"></a>`--max-unpacked-bytes <MAX_UNPACKED_BYTES>` | `CLOACINA_MAX_UNPACKED_BYTES` | — | The largest size, in bytes, that a package archive may unpack to. Overrides `[server].max_unpacked_bytes`. |
 | <a id="cloacinactl-server-start--agent-key-lifetime-days"></a>`--agent-key-lifetime-days <AGENT_KEY_LIFETIME_DAYS>` | `CLOACINA_AGENT_KEY_LIFETIME_DAYS` | — | Days an agent key that the Kubernetes actuator mints stays valid. Overrides `[server].agent_key_lifetime_days`. |
 | <a id="cloacinactl-server-start--agent-key-rotate-days"></a>`--agent-key-rotate-days <AGENT_KEY_ROTATE_DAYS>` | `CLOACINA_AGENT_KEY_ROTATE_DAYS` | — | Days left on an agent key at which the Kubernetes actuator replaces it. Overrides `[server].agent_key_rotate_days`. |
-| <a id="cloacinactl-server-start--refuse-dirty-packages"></a>`--refuse-dirty-packages` | `CLOACINA_REFUSE_DIRTY_PACKAGES` | — | Refuse an upload of a package packed from a working tree with changes that were not committed (`[metadata] source` with `dirty = true`). Also on with `[server].refuse_dirty_packages = true`. |
 
 ## cloacinactl server stop
 
@@ -522,7 +521,7 @@ Audit rows, newest first. Reads the tenant of the profile (tenant admin key); `-
 
 Tenant — create/list/delete tenants (admin key).
 
-Commands: [`create`](#cloacinactl-tenant-create), [`list`](#cloacinactl-tenant-list), [`delete`](#cloacinactl-tenant-delete), [`pool`](#cloacinactl-tenant-pool).
+Commands: [`create`](#cloacinactl-tenant-create), [`list`](#cloacinactl-tenant-list), [`delete`](#cloacinactl-tenant-delete), [`pool`](#cloacinactl-tenant-pool), [`settings`](#cloacinactl-tenant-settings).
 
 ## cloacinactl tenant create
 
@@ -600,6 +599,29 @@ Remove a pool (for `default`: clear its settings). The server refuses while the 
 | <a id="cloacinactl-tenant-pool-delete-tenant"></a>`<TENANT>` | — | — | Required. |
 | <a id="cloacinactl-tenant-pool-delete-pool"></a>`<POOL>` | — | — | Required. |
 | <a id="cloacinactl-tenant-pool-delete--force"></a>`--force` | — | — | — |
+
+## cloacinactl tenant settings
+
+The settings of a tenant. A tenant admin of the tenant, or a platform admin, reads and sets them.
+
+Commands: [`get`](#cloacinactl-tenant-settings-get), [`set`](#cloacinactl-tenant-settings-set).
+
+## cloacinactl tenant settings get
+
+Show the settings of a tenant.
+
+| Flag | Environment variable | Default | Description |
+|------|----------------------|---------|-------------|
+| <a id="cloacinactl-tenant-settings-get-tenant"></a>`<TENANT>` | — | — | Required. |
+
+## cloacinactl tenant settings set
+
+Set the settings that are given; the others keep their value.
+
+| Flag | Environment variable | Default | Description |
+|------|----------------------|---------|-------------|
+| <a id="cloacinactl-tenant-settings-set-tenant"></a>`<TENANT>` | — | — | Required. |
+| <a id="cloacinactl-tenant-settings-set--refuse-dirty-packages"></a>`--refuse-dirty-packages <BOOL>` | — | — | Refuse an upload of a package packed from a working tree with changes that were not committed (`[metadata] source` with `dirty = true`): `400 dirty_package`. Default false.<br><br>Values: `true`, `false`. |
 
 ## cloacinactl key
 

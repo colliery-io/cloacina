@@ -384,10 +384,6 @@ pub struct ServerSection {
     /// (`--agent-key-rotate-days`, CLOACINA-T-1083).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_key_rotate_days: Option<u32>,
-    /// Refuse an upload of a package packed from a working tree with changes
-    /// that were not committed (`--refuse-dirty-packages`, CLOACINA-T-1372).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub refuse_dirty_packages: Option<bool>,
 }
 
 impl CloacinaConfig {

@@ -505,9 +505,6 @@ pub async fn run(
     bootstrap_key: Option<String>,
     require_signatures: bool,
     verification_org_id: Option<uuid::Uuid>,
-    // CLOACINA-T-1372: refuse at upload a package packed from a working tree
-    // with changes that were not committed.
-    refuse_dirty_packages: bool,
     reconcile_interval: Option<std::time::Duration>,
     tenant_runner_cache_size: usize,
     tenant_deletion_drain_timeout: std::time::Duration,
@@ -1791,7 +1788,6 @@ pub async fn run(
         security_config: SecurityConfig {
             require_signatures,
             verification_org_id: verification_org_id.map(cloacina::UniversalUuid::from),
-            refuse_dirty_packages,
             ..SecurityConfig::default()
         },
         // CLOACI-T-0916: DB-backed tickets — minted on any replica, redeemable
@@ -2642,6 +2638,15 @@ fn registered_routes(
         .delete(
             "/tenants/{tenant_id}/trusted-keys/{key_id}",
             crate::routes::trusted_keys::revoke_trusted_key,
+        )
+        // CLOACINA-T-1372: the settings of a tenant.
+        .get(
+            "/tenants/{tenant_id}/settings",
+            crate::routes::tenant_settings::get_tenant_settings,
+        )
+        .patch(
+            "/tenants/{tenant_id}/settings",
+            crate::routes::tenant_settings::update_tenant_settings,
         )
         // CLOACI-T-0862: tenant secrets CRUD (metadata-only reads). Values are
         // write-only (create/rotate body); list/get never return a value.

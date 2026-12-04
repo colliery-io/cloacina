@@ -16,8 +16,9 @@
 
 //! The source of a package (CLOACINA-T-1372): `[metadata] source` of the
 //! uploaded `package.toml` shows in the versions list, the package detail and
-//! each execution, and `--refuse-dirty-packages` refuses a dirty package at
-//! upload. They need Postgres, like the other router tests of this crate.
+//! each execution, and the tenant setting `refuse_dirty_packages` refuses a
+//! dirty package at upload. They need Postgres, like the other router tests
+//! of this crate.
 //!
 //! Each test makes its own tenant (a schema) and removes it.
 
@@ -262,20 +263,158 @@ async fn a_package_with_no_source_shows_none() {
     clean_up(&state, &tenant).await;
 }
 
-/// `--refuse-dirty-packages`: a dirty package is refused with
-/// `400 dirty_package` and nothing is stored; a clean one, and one with no
-/// source, are accepted. Off: the dirty one is accepted.
+/// A key of `tenant` with `role`, not a platform admin.
+async fn tenant_token(state: &AppState, tenant: &str, role: &str) -> String {
+    let (plaintext, hash) = cloacina::security::api_keys::generate_api_key();
+    cloacina::dal::DAL::new(state.database.clone())
+        .api_keys()
+        .create_key(&hash, &format!("t1372-{role}"), Some(tenant), false, role)
+        .await
+        .expect("tenant key");
+    plaintext
+}
+
+async fn patch_settings(
+    state: &AppState,
+    tenant: &str,
+    token: &str,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let req = axum::http::Request::builder()
+        .method("PATCH")
+        .uri(format!("/v1/tenants/{tenant}/settings"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    send_request(build_router(state.clone()), req).await
+}
+
+/// The setting `refuse_dirty_packages` of a tenant: false by default, set and
+/// read by the tenant's admin through the route, and the setting of one
+/// tenant does not change another.
 #[tokio::test]
 #[serial]
-async fn a_dirty_package_is_refused_when_the_server_refuses_them() {
-    let mut state = test_state().await;
-    state.security_config = SecurityConfig {
-        refuse_dirty_packages: true,
-        ..SecurityConfig::default()
-    };
+async fn the_dirty_setting_defaults_false_and_is_per_tenant() {
+    let state = test_state().await;
+    let cleanup = Cleanup::new();
+    let a = make_tenant(&cleanup, &state, "seta").await;
+    let b = make_tenant(&cleanup, &state, "setb").await;
+    let admin_a = tenant_token(&state, &a, "admin").await;
+    let admin_b = tenant_token(&state, &b, "admin").await;
+
+    for (tenant, token) in [(&a, &admin_a), (&b, &admin_b)] {
+        let (status, body) = get(&state, token, &format!("/v1/tenants/{tenant}/settings")).await;
+        assert_eq!(status, StatusCode::OK, "body: {body:?}");
+        assert_eq!(
+            body,
+            serde_json::json!({ "tenant_id": tenant, "refuse_dirty_packages": false })
+        );
+    }
+
+    let (status, body) = patch_settings(
+        &state,
+        &a,
+        &admin_a,
+        serde_json::json!({ "refuse_dirty_packages": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body:?}");
+    assert_eq!(body["refuse_dirty_packages"], true);
+    let (_, body) = get(&state, &admin_a, &format!("/v1/tenants/{a}/settings")).await;
+    assert_eq!(body["refuse_dirty_packages"], true, "{body:?}");
+    let (_, body) = get(&state, &admin_b, &format!("/v1/tenants/{b}/settings")).await;
+    assert_eq!(body["refuse_dirty_packages"], false, "{body:?}");
+
+    // An empty body changes nothing; an unknown field is refused.
+    let (status, body) = patch_settings(&state, &a, &admin_a, serde_json::json!({})).await;
+    assert_eq!(status, StatusCode::OK, "body: {body:?}");
+    assert_eq!(body["refuse_dirty_packages"], true);
+    let (status, body) =
+        patch_settings(&state, &a, &admin_a, serde_json::json!({ "nope": true })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body:?}");
+    assert_eq!(body["code"], "invalid_request", "{body:?}");
+
+    // Back to false.
+    let (_, body) = patch_settings(
+        &state,
+        &a,
+        &admin_a,
+        serde_json::json!({ "refuse_dirty_packages": false }),
+    )
+    .await;
+    assert_eq!(body["refuse_dirty_packages"], false, "{body:?}");
+
+    // The change is in the tenant's audit record.
+    let (status, body) = get(&state, &admin_a, &format!("/v1/tenants/{a}/audit")).await;
+    assert_eq!(status, StatusCode::OK, "body: {body:?}");
+    let actions: Vec<&str> = body["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter_map(|e| e["action"].as_str())
+        .collect();
+    assert!(actions.contains(&"settings.set"), "{actions:?}");
+
+    clean_up(&state, &a).await;
+    clean_up(&state, &b).await;
+}
+
+/// Only a tenant admin of the tenant, or a platform admin, reads or sets the
+/// setting: a `write` or `read` key of the tenant and the admin of another
+/// tenant are refused.
+#[tokio::test]
+#[serial]
+async fn a_key_that_is_not_the_tenant_admin_cannot_set_the_dirty_setting() {
+    let state = test_state().await;
+    let platform = create_test_api_key(&state).await;
+    let cleanup = Cleanup::new();
+    let a = make_tenant(&cleanup, &state, "authza").await;
+    let b = make_tenant(&cleanup, &state, "authzb").await;
+    let set = serde_json::json!({ "refuse_dirty_packages": true });
+
+    for token in [
+        tenant_token(&state, &a, "write").await,
+        tenant_token(&state, &a, "read").await,
+        tenant_token(&state, &b, "admin").await,
+    ] {
+        let (status, body) = patch_settings(&state, &a, &token, set.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "body: {body:?}");
+        let (status, body) = get(&state, &token, &format!("/v1/tenants/{a}/settings")).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "body: {body:?}");
+    }
+    let (_, body) = get(&state, &platform, &format!("/v1/tenants/{a}/settings")).await;
+    assert_eq!(body["refuse_dirty_packages"], false, "{body:?}");
+
+    // A platform admin sets it for any tenant.
+    let (status, body) = patch_settings(&state, &a, &platform, set).await;
+    assert_eq!(status, StatusCode::OK, "body: {body:?}");
+    assert_eq!(body["refuse_dirty_packages"], true);
+
+    clean_up(&state, &a).await;
+    clean_up(&state, &b).await;
+}
+
+/// With the setting on: a dirty package is refused with `400 dirty_package`
+/// and nothing is stored; a clean one, and one with no source, are accepted.
+/// Another tenant with the setting off accepts the dirty package.
+#[tokio::test]
+#[serial]
+async fn a_dirty_package_is_refused_only_in_the_tenant_that_refuses_them() {
+    let state = test_state().await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
     let tenant = make_tenant(&cleanup, &state, "dirty").await;
+    let other = make_tenant(&cleanup, &state, "dirtyok").await;
+    let admin = tenant_token(&state, &tenant, "admin").await;
+    let (status, body) = patch_settings(
+        &state,
+        &tenant,
+        &admin,
+        serde_json::json!({ "refuse_dirty_packages": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body:?}");
 
     for fixture in ["rust-workflow.cloacina", "python-workflow.cloacina"] {
         let answer = upload(&state, &tenant, &token, &package_with_source(fixture, true)).await;
@@ -283,6 +422,7 @@ async fn a_dirty_package_is_refused_when_the_server_refuses_them() {
         assert_eq!(answer.1["code"], "dirty_package", "body: {:?}", answer.1);
         let message = answer.1["error"].as_str().unwrap_or_default().to_string();
         assert!(message.contains("not committed"), "{message}");
+        assert!(message.contains("refuse_dirty_packages"), "{message}");
     }
     let (status, _) = get(
         &state,
@@ -307,20 +447,17 @@ async fn a_dirty_package_is_refused_when_the_server_refuses_them() {
     let bare = std::fs::read(fixture_path("python-workflow.cloacina")).unwrap();
     let answer = upload(&state, &tenant, &token, &bare).await;
     assert_eq!(answer.0, StatusCode::CREATED, "body: {:?}", answer.1);
-    clean_up(&state, &tenant).await;
 
-    // Off (the default): a dirty package is accepted.
-    let state = test_state().await;
-    let token = create_test_api_key(&state).await;
-    let cleanup = Cleanup::new();
-    let tenant = make_tenant(&cleanup, &state, "dirtyok").await;
+    // The other tenant has the default (off): the dirty package is accepted.
     let answer = upload(
         &state,
-        &tenant,
+        &other,
         &token,
         &package_with_source("rust-workflow.cloacina", true),
     )
     .await;
     assert_eq!(answer.0, StatusCode::CREATED, "body: {:?}", answer.1);
+
     clean_up(&state, &tenant).await;
+    clean_up(&state, &other).await;
 }

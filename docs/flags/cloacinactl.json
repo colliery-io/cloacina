@@ -1105,25 +1105,6 @@
           "value_names": [
             "AGENT_KEY_ROTATE_DAYS"
           ]
-        },
-        {
-          "default": null,
-          "env": "CLOACINA_REFUSE_DIRTY_PACKAGES",
-          "global": false,
-          "help": "Refuse an upload of a package packed from a working tree with changes that were not committed (`[metadata] source` with `dirty = true`). Also on with `[server].refuse_dirty_packages = true`",
-          "hidden": false,
-          "id": "refuse_dirty_packages",
-          "long": "refuse-dirty-packages",
-          "multiple": false,
-          "positional": false,
-          "possible_values": [],
-          "required": false,
-          "short": null,
-          "takes_value": false,
-          "value_delimiter": null,
-          "value_names": [
-            "REFUSE_DIRTY_PACKAGES"
-          ]
         }
       ],
       "hidden": false,
@@ -4129,6 +4110,89 @@
       "hidden": false,
       "name": "delete",
       "path": "cloacinactl tenant pool delete"
+    },
+    {
+      "about": "The settings of a tenant. A tenant admin of the tenant, or a platform admin, reads and sets them",
+      "args": [],
+      "hidden": false,
+      "name": "settings",
+      "path": "cloacinactl tenant settings"
+    },
+    {
+      "about": "Show the settings of a tenant",
+      "args": [
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": null,
+          "hidden": false,
+          "id": "tenant",
+          "long": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TENANT"
+          ]
+        }
+      ],
+      "hidden": false,
+      "name": "get",
+      "path": "cloacinactl tenant settings get"
+    },
+    {
+      "about": "Set the settings that are given; the others keep their value",
+      "args": [
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": null,
+          "hidden": false,
+          "id": "tenant",
+          "long": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TENANT"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "Refuse an upload of a package packed from a working tree with changes that were not committed (`[metadata] source` with `dirty = true`): `400 dirty_package`. Default false",
+          "hidden": false,
+          "id": "refuse_dirty_packages",
+          "long": "refuse-dirty-packages",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "BOOL"
+          ]
+        }
+      ],
+      "hidden": false,
+      "name": "set",
+      "path": "cloacinactl tenant settings set"
     },
     {
       "about": "Key — API key lifecycle",

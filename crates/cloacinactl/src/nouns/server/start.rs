@@ -217,12 +217,6 @@ pub struct ServerSettingArgs {
     /// Overrides `[server].agent_key_rotate_days`.
     #[arg(long, env = "CLOACINA_AGENT_KEY_ROTATE_DAYS")]
     pub agent_key_rotate_days: Option<u32>,
-
-    /// Refuse an upload of a package packed from a working tree with changes
-    /// that were not committed (`[metadata] source` with `dirty = true`).
-    /// Also on with `[server].refuse_dirty_packages = true`.
-    #[arg(long, env = "CLOACINA_REFUSE_DIRTY_PACKAGES")]
-    pub refuse_dirty_packages: bool,
 }
 
 /// What `server start` adds to the `cloacina-server` command for the settings
@@ -441,10 +435,6 @@ pub(crate) fn forwarded_settings(
             .or(config.agent_key_rotate_days)
             .map(|n| n.to_string()),
     );
-    // CLOACINA-T-1372: a switch with no value; on with the flag or the key.
-    if cli.refuse_dirty_packages || config.refuse_dirty_packages == Some(true) {
-        out.args.push("--refuse-dirty-packages".to_string());
-    }
 
     // The URL can hold a token: an env var of the server process, so it is
     // not in the process list.
@@ -612,12 +602,11 @@ max_package_bytes = 209715200
 max_unpacked_bytes = 1073741824
 agent_key_lifetime_days = 60
 agent_key_rotate_days = 20
-refuse_dirty_packages = true
 "#;
 
     /// The arguments forwarded for [`FULL_CONFIG`] after the settings of
     /// CLOACINA-T-1039, in order.
-    const FULL_CONFIG_LATER_ARGS: [&str; 43] = [
+    const FULL_CONFIG_LATER_ARGS: [&str; 42] = [
         "--verification-org-id",
         "6f1c2a7e-3b9d-4c55-9e0a-2d4b8f1e7a60",
         "--reconcile-interval-s",
@@ -660,7 +649,6 @@ refuse_dirty_packages = true
         "60",
         "--agent-key-rotate-days",
         "20",
-        "--refuse-dirty-packages",
     ];
 
     #[test]
@@ -885,7 +873,7 @@ refuse_dirty_packages = true
         let flags: Vec<&String> = args.iter().filter(|a| a.starts_with("--")).collect();
         let unique: std::collections::BTreeSet<&String> = flags.iter().copied().collect();
         assert_eq!(flags.len(), unique.len(), "a flag is there twice: {args:?}");
-        assert_eq!(flags.len(), 41);
+        assert_eq!(flags.len(), 40);
         assert_eq!(flags[0], "--home");
         assert_eq!(flags[6], "--require-signatures");
         assert_eq!(flags[7], "--database-wait-timeout-s");
@@ -893,34 +881,6 @@ refuse_dirty_packages = true
         assert_eq!(flags[19], "--verification-org-id");
         assert_eq!(flags[37], "--max-unpacked-bytes");
         assert_eq!(flags[39], "--agent-key-rotate-days");
-        assert_eq!(flags[40], "--refuse-dirty-packages");
-    }
-
-    /// CLOACINA-T-1372: `--refuse-dirty-packages` is forwarded with no value,
-    /// from the flag or from `[server].refuse_dirty_packages = true`; a
-    /// `false` key forwards nothing.
-    #[test]
-    fn refuse_dirty_packages_is_a_switch() {
-        let on = |cli: bool, toml: &str| {
-            forwarded_settings(
-                &ServerSettingArgs {
-                    refuse_dirty_packages: cli,
-                    ..ServerSettingArgs::default()
-                },
-                &section(toml),
-            )
-            .args
-        };
-        assert_eq!(on(true, ""), ["--refuse-dirty-packages"]);
-        assert_eq!(
-            on(false, "[server]\nrefuse_dirty_packages = true\n"),
-            ["--refuse-dirty-packages"]
-        );
-        assert!(on(false, "[server]\nrefuse_dirty_packages = false\n").is_empty());
-        let flags = Flags::try_parse_from(["start", "--refuse-dirty-packages"])
-            .unwrap()
-            .settings;
-        assert!(flags.refuse_dirty_packages);
     }
 
     /// CLOACINA-T-1106: each flag of [`ServerSettingArgs`] is forwarded under

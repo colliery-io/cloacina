@@ -699,10 +699,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   signature cover it. `--no-source` turns it off. The versions list
   (`cloacinactl package versions`, `SOURCE` column), the package detail and
   each execution (`packages` of `GET /v1/tenants/{tenant}/executions/{id}`)
-  show it. `cloacina-server --refuse-dirty-packages` (`[server]
-  refuse_dirty_packages`) refuses a dirty package at upload with `400
-  dirty_package`; it is off by default. `[metadata]` is closed: a 0.12 server
-  refuses a package with `source`; pack with `--no-source` for one.
+  show it. The tenant setting `refuse_dirty_packages` refuses a dirty package
+  at upload with `400 dirty_package`; it is off by default. A tenant admin or
+  a platform admin reads and sets it with `GET` and `PATCH
+  /v1/tenants/{tenant_id}/settings` (permission `settings.manage`, audit
+  action `settings.set`) or `cloacinactl tenant settings get|set`; the Rust,
+  TypeScript and Python clients have `get_tenant_settings` and
+  `update_tenant_settings`. Migration 110 adds the table `tenant_settings`.
+  `[metadata]` is closed: a 0.12 server refuses a package with `source`; pack
+  with `--no-source` for one.
 
 - **The DuckDB provider reads and writes objects in S3** (CLOACINA-T-1362):
   `s3://` paths in the SQL and in the `path` of `query_to_file`. DuckDB's

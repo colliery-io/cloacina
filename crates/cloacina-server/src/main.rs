@@ -69,13 +69,6 @@ struct Cli {
     #[arg(long, env = "CLOACINA_VERIFICATION_ORG_ID")]
     verification_org_id: Option<Uuid>,
 
-    /// Refuse an upload of a package packed from a working tree with changes
-    /// that were not committed: `[metadata] source` with `dirty = true`. The
-    /// refusal is a 400 with the code `dirty_package`. Applies to every
-    /// tenant. A package with no source is not refused.
-    #[arg(long, env = "CLOACINA_REFUSE_DIRTY_PACKAGES")]
-    refuse_dirty_packages: bool,
-
     /// Interval (seconds) between reconciler passes that sync the in-runner
     /// workflow registry with the DB. Default matches the cloacina runtime
     /// default; override upward for quiet prod, downward for fast e2e.
@@ -540,7 +533,6 @@ async fn main() -> Result<()> {
         cli.bootstrap_key,
         cli.require_signatures,
         cli.verification_org_id,
-        cli.refuse_dirty_packages,
         cli.reconcile_interval_s.map(std::time::Duration::from_secs),
         cli.tenant_runner_cache_size,
         std::time::Duration::from_secs(cli.tenant_deletion_drain_timeout_s),

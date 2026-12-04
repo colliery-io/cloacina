@@ -106,7 +106,8 @@ pub use secrets::{
     CreateSecretRequest, RotateSecretRequest, SecretDeletedResponse, SecretMetadataResponse,
 };
 pub use tenants::{
-    CreateTenantRequest, TenantCreatedResponse, TenantRemovedResponse, TenantSummary,
+    CreateTenantRequest, TenantCreatedResponse, TenantRemovedResponse, TenantSettingsInfo,
+    TenantSummary, UpdateTenantSettingsRequest,
 };
 pub use triggers::{
     FireTriggerRequest, FireTriggerResponse, FiredExecution, ListTriggersQuery,

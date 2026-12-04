@@ -161,6 +161,22 @@ idempotent, so a retry continues from the failed step. In the `200` body,
 `runner_evicted` and `db_cache_evicted` are `false` when the cache had no
 entry for the tenant. The teardown is still successful.
 
+### Tenant settings
+
+`GET /v1/tenants/{tenant_id}/settings` gives the settings of a tenant.
+`PATCH /v1/tenants/{tenant_id}/settings` sets each setting that the body
+gives; a setting that the body does not give keeps its value. A field that is
+not a setting gets `400 invalid_request`.
+
+Both routes need the permission `settings.manage`: the `admin` role of the
+tenant, or a platform admin. A change writes the audit row `settings.set`.
+The tenant removal deletes the settings. `cloacinactl tenant settings get|set`
+uses the same routes.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `refuse_dirty_packages` | `false` | The upload refuses a package whose `[metadata] source` has `dirty = true`, with `400 dirty_package`. |
+
 ## Secrets, trusted keys and audit
 
 - Each secret route returns `503 secrets_not_configured` when the server has
@@ -261,9 +277,10 @@ Each row of the versions list and the package detail carry `source`: the
 `package.toml` (`repository`, `commit`, `path`, `dirty`). It is absent for a
 version with no source. `GET /v1/tenants/{tenant_id}/executions/{exec_id}`
 has `packages`: each package version the execution runs on, from its pins
-(`package_name`, `version`, `package_id`, `source`). A server started with
-`--refuse-dirty-packages` refuses an upload whose source has `dirty = true`,
-with `400 dirty_package`.
+(`package_name`, `version`, `package_id`, `source`). A tenant with the
+setting `refuse_dirty_packages` refuses an upload whose source has
+`dirty = true`, with `400 dirty_package`. See
+[Tenant settings](#tenant-settings).
 
 ### Named workflow instances
 

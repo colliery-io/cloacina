@@ -190,8 +190,9 @@ source = { repository = "https://git.example.com/team/jobs.git", commit = "4f6c0
 
 Each field is optional. A package with no source loads as before. The
 versions list, the package detail and each execution show the source. A
-server started with `--refuse-dirty-packages` refuses at upload a package with
-`dirty = true` (`400`, code `dirty_package`).
+tenant with the setting `refuse_dirty_packages` refuses at upload a package
+with `dirty = true` (`400`, code `dirty_package`). The setting is off by
+default; a tenant admin sets it with `cloacinactl tenant settings set`.
 
 :::caution[Servers before 0.13]
 `[metadata]` has a closed schema: a server before 0.13 refuses a package that

@@ -91,6 +91,8 @@ pub mod actions {
     pub const KEY_UPDATE: Action = action("key.update", "key");
     pub const TENANT_CREATE: Action = action("tenant.create", "tenant");
     pub const TENANT_DELETE: Action = action("tenant.delete", "tenant");
+    // CLOACINA-T-1372: the settings of a tenant.
+    pub const SETTINGS_SET: Action = action("settings.set", "tenant");
     pub const SECRET_CREATE: Action = action("secret.create", "secret");
     pub const SECRET_ROTATE: Action = action("secret.rotate", "secret");
     pub const SECRET_DELETE: Action = action("secret.delete", "secret");

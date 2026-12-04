@@ -76,7 +76,8 @@ pub struct WorkflowRegistryImpl<S: RegistryStorage> {
 impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// CLOACINA-T-1372: refuse at registration a package packed from a
     /// working tree with changes that were not committed
-    /// (`[metadata] source` with `dirty = true`). Off by default.
+    /// (`[metadata] source` with `dirty = true`). Off by default; the server
+    /// sets it from the tenant's setting `refuse_dirty_packages`.
     pub fn refuse_dirty_packages(mut self, refuse: bool) -> Self {
         self.refuse_dirty = refuse;
         self
@@ -626,7 +627,7 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
         let pkg_name = manifest.package.name.clone();
         let pkg_version = manifest.package.version.clone();
 
-        // CLOACINA-T-1372: a server set to refuse packages packed from a
+        // CLOACINA-T-1372: a tenant set to refuse packages packed from a
         // working tree with changes that were not committed.
         if self.refuse_dirty
             && manifest

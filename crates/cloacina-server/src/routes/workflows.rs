@@ -55,7 +55,7 @@ use crate::routes::error::ApiError;
     ),
     responses(
         (status = 201, description = "Package registered", body = WorkflowUploadedResponse),
-        (status = 400, description = "The package or the multipart body is not valid, the signature is not a detached signature, or the registry refused the package. Codes: `invalid_request`, `malformed_signature`, `python_dependencies_not_locked`, `dirty_package`, `upload_failed`. `dirty_package`: the server runs with `--refuse-dirty-packages` and the package's `[metadata] source` has `dirty = true`.", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "The package or the multipart body is not valid, the signature is not a detached signature, or the registry refused the package. Codes: `invalid_request`, `malformed_signature`, `python_dependencies_not_locked`, `dirty_package`, `upload_failed`. `dirty_package`: the tenant's setting `refuse_dirty_packages` is on and the package's `[metadata] source` has `dirty = true`.", body = cloacina_api_types::ErrorBody),
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key may not publish here, or the signature check refused the upload. Codes: `tenant_access_denied`, `insufficient_permissions`, `invalid_signature`, `package_tampered`, `signature_required`, `signature_verification_error`, `signer_revoked`, `untrusted_signer`.", body = cloacina_api_types::ErrorBody),
         (status = 413, description = "The package is larger than the upload limit (`--max-package-bytes`). Codes: `package_too_large`.", body = cloacina_api_types::ErrorBody),
@@ -224,6 +224,14 @@ pub async fn upload_workflow(
         }
     };
 
+    // CLOACINA-T-1372: the tenant's setting `refuse_dirty_packages`. A failed
+    // read refuses the upload, before anything is stored.
+    let refuse_dirty =
+        match crate::routes::tenant_settings::refuses_dirty_packages(&state, &tenant_id).await {
+            Ok(refuse) => refuse,
+            Err(e) => return e.into_response(),
+        };
+
     // CLOACINA-T-1062: the signature row goes where the package goes, the
     // tenant's schema, with the org whose keys accepted the signer. The
     // tenant's reconciler reads it there at load. It is stored before the
@@ -246,8 +254,7 @@ pub async fn upload_workflow(
     let storage = UnifiedRegistryStorage::new(tenant_db.clone());
     let grants_db = tenant_db.clone();
     let mut registry = match WorkflowRegistryImpl::new(storage, tenant_db) {
-        // CLOACINA-T-1372: `--refuse-dirty-packages`.
-        Ok(r) => r.refuse_dirty_packages(state.security_config.refuse_dirty_packages),
+        Ok(r) => r.refuse_dirty_packages(refuse_dirty),
         Err(e) => {
             warn!("Failed to create registry: {}", e);
             return ApiError::internal("internal registry error").into_response();
@@ -342,7 +349,7 @@ fn upload_error(e: &cloacina::registry::error::RegistryError) -> ApiError {
         cloacina::registry::error::RegistryError::PythonDependenciesNotLocked { reason } => {
             ApiError::bad_request("python_dependencies_not_locked", reason.clone())
         }
-        // CLOACINA-T-1372: the server refuses packages packed from a working
+        // CLOACINA-T-1372: the tenant refuses packages packed from a working
         // tree with changes that were not committed.
         cloacina::registry::error::RegistryError::DirtyPackage { .. } => {
             ApiError::bad_request("dirty_package", format!("{}", e))

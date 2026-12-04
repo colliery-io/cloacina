@@ -599,6 +599,11 @@ role.
   JSON object in place of the flags.
 - The server refuses `tenant pool delete` while the pool has agents: run
   `set --agents 0` first, and wait. For `default`, it clears the settings.
+- `tenant settings get <tenant>` shows the
+  [settings of the tenant](../http-api/#tenant-settings).
+  `tenant settings set <tenant> --refuse-dirty-packages true|false` sets a
+  setting; a setting that you do not give keeps its value. A tenant admin of
+  the tenant, or a platform admin, reads and sets them.
 - `tenant delete` starts the teardown steps of the
   [tenant delete](../http-api/#delete-v1tenantsschema_name).
 - `pool delete` and `tenant delete` ask for a confirmation, unless you give

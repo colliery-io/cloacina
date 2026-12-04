@@ -178,6 +178,7 @@ from .tenant_list_response_workflow_version_summary_items_item import (
     TenantListResponseWorkflowVersionSummaryItemsItem,
 )
 from .tenant_removed_response import TenantRemovedResponse
+from .tenant_settings_info import TenantSettingsInfo
 from .tenant_summary import TenantSummary
 from .trigger_detail_response import TriggerDetailResponse
 from .trigger_execution import TriggerExecution
@@ -187,6 +188,7 @@ from .trigger_schedule_summary import TriggerScheduleSummary
 from .trusted_key_revoked_response import TrustedKeyRevokedResponse
 from .trusted_key_summary import TrustedKeySummary
 from .update_key_request import UpdateKeyRequest
+from .update_tenant_settings_request import UpdateTenantSettingsRequest
 from .whoami_response import WhoamiResponse
 from .workflow_deleted_response import WorkflowDeletedResponse
 from .workflow_detail import WorkflowDetail
@@ -346,6 +348,7 @@ __all__ = (
     "TenantListResponseWorkflowVersionSummary",
     "TenantListResponseWorkflowVersionSummaryItemsItem",
     "TenantRemovedResponse",
+    "TenantSettingsInfo",
     "TenantSummary",
     "TriggerDetailResponse",
     "TriggerExecution",
@@ -355,6 +358,7 @@ __all__ = (
     "TrustedKeyRevokedResponse",
     "TrustedKeySummary",
     "UpdateKeyRequest",
+    "UpdateTenantSettingsRequest",
     "WhoamiResponse",
     "WorkflowDeletedResponse",
     "WorkflowDetail",

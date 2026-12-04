@@ -74,12 +74,13 @@ pub enum RegistryError {
     },
 
     /// The package was packed from a working tree with changes that were not
-    /// committed (`[metadata] source` with `dirty = true`), and the server
-    /// refuses such packages (CLOACINA-T-1372).
+    /// committed (`[metadata] source` with `dirty = true`), and the tenant
+    /// refuses such packages: its setting `refuse_dirty_packages`
+    /// (CLOACINA-T-1372).
     #[error(
         "package {package_name} v{version} was packed from a working tree with changes that \
-         were not committed (source.dirty = true), and this server refuses such packages: \
-         commit the changes and pack again"
+         were not committed (source.dirty = true), and this tenant refuses such packages \
+         (setting refuse_dirty_packages): commit the changes and pack again"
     )]
     DirtyPackage {
         package_name: String,
