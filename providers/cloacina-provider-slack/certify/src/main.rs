@@ -27,7 +27,7 @@
 //!    `post_message` posts them.
 //! 5. `notify` with an `ok: false` answer fails with Slack's error code.
 //! 6. `notify` with a 429 fails with the wait, with no retry
-//!    (`retry_on_429 = false`, CLOACINA-T-1354).
+//!    (`retry_on_429` left out, so false: CLOACINA-T-1354, T-1364).
 //! 6a. `notify_retry` (`retry_on_429 = true`): after a 429 with
 //!    `Retry-After: 3`, the task runs again no sooner than 3 seconds later.
 //! 7. `no_token`: a connection with no token variable fails with its name.
@@ -69,8 +69,7 @@ pub mod notify {
             api_url = "http://127.0.0.1:18736/api",
             channel = "C0CERTIFY01",
             text = "deploy finished",
-            timeout_ms = 5000,
-            retry_on_429 = false
+            timeout_ms = 5000
         },
         grants = { http = ["127.0.0.1:18736"], env = ["SLACK_CERTIFY_TOKEN"] },
     );
@@ -111,8 +110,7 @@ pub mod notify_blocks {
             api_url = "http://127.0.0.1:18736/api",
             channel = "C0CERTIFY01",
             text = "",
-            timeout_ms = 5000,
-            retry_on_429 = false
+            timeout_ms = 5000
         },
         grants = { http = ["127.0.0.1:18736"], env = ["SLACK_CERTIFY_TOKEN"] },
         dependencies = ["build_message"],
@@ -151,8 +149,7 @@ pub mod no_token {
             api_url = "http://127.0.0.1:18736/api",
             channel = "C0CERTIFY01",
             text = "never sent",
-            timeout_ms = 5000,
-            retry_on_429 = false
+            timeout_ms = 5000
         },
         grants = { http = ["127.0.0.1:18736"], env = ["SLACK_CERTIFY_NONE_TOKEN"] },
     );

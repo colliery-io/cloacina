@@ -22,6 +22,8 @@ guards can run it directly:
     python scripts/provider_wave.py boundary <provider-dir-name>
     python scripts/provider_wave.py dev-patch on|off|status
     python scripts/provider_wave.py notes --wave <wave-id> --verdicts <dir> [--dry-run]
+    python scripts/provider_wave.py pin-core <provider-dir-name> <core-minor>
+    python scripts/provider_wave.py gate --verdicts <dir>
 
 COLLIERY-I-0699 (CLOACINA-T-1345): the wave workflow runs one matrix leg per
 provider. `matrix` gives the legs: each `providers/cloacina-provider-*` folder
@@ -37,6 +39,14 @@ commit as committed. `dev-patch on` writes the git-ignored
 `crates/`, for development and CI against unreleased core; cargo reads it
 when it runs in a folder under providers/. The release never turns it on, and
 `boundary` fails when it is on or a manifest has a path dep on `crates/`.
+
+The release gate (CLOACINA-T-1365, decision 3 of COLLIERY-I-0699): a provider
+certifies against each core minor of its window, the floor of its committed
+core range and the next published minors, at most three. `matrix` gives one
+leg per provider and core; `pin-core` resolves the leg's Cargo.lock files to
+the published release of that core, with no change to the manifests. One
+failed leg refuses the provider's publish (`gate`), and COMPAT.toml gets one
+row per provider and core.
 
 `pr-check` is the PR guard: any provider whose src/ changed relative to
 --base must carry a version bump (vs crates.io) and a matching CHANGELOG
@@ -96,22 +106,85 @@ def crates_io_version(name: str):
         raise
 
 
-def core_pin(cargo_toml: Path):
-    """The provider's cloacina-constructor-contract pin — its certified-core claim.
-    Reads the string form (`= "0.13"`) and the table form
-    (`= { version = "0.13", features = [..] }`). A path dep has no pin."""
+CORE_CONTRACT = "cloacina-constructor-contract"
+# The core minors a provider release certifies against (CLOACINA-T-1365).
+CORE_WINDOW = 3
+
+
+def parse_version(text: str):
+    """(major, minor, patch) of a release version, or None (a pre-release)."""
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", text.strip())
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def minor_key(minor: str) -> tuple:
+    """`"0.13"` -> (0, 13)."""
+    major, _, rest = minor.partition(".")
+    return int(major), int(rest)
+
+
+def core_range(cargo_toml: Path):
+    """The committed range of `cloacina-constructor-contract`: the string form
+    (`= "0.13"`) or the `version` of the table form
+    (`= { version = ">=0.13, <0.16", features = [..] }`). A path dep has none."""
     text = cargo_toml.read_text()
-    m = re.search(
-        r'^cloacina-constructor-contract\s*=\s*"=?\s*([\d.]+)"', text, re.MULTILINE
-    )
+    m = re.search(rf'^{CORE_CONTRACT}\s*=\s*"([^"]+)"', text, re.MULTILINE)
     if m:
-        return m.group(1)
-    m = re.search(r"^cloacina-constructor-contract\s*=\s*\{([^}]*)\}", text, re.MULTILINE)
+        return m.group(1).strip()
+    m = re.search(rf"^{CORE_CONTRACT}\s*=\s*\{{([^}}]*)\}}", text, re.MULTILINE)
     if m and not re.search(r"\bpath\s*=", m.group(1)):
-        v = re.search(r'\bversion\s*=\s*"=?\s*([\d.]+)"', m.group(1))
+        v = re.search(r'\bversion\s*=\s*"([^"]+)"', m.group(1))
         if v:
-            return v.group(1)
+            return v.group(1).strip()
     return None
+
+
+def floor_of(requirement: str):
+    """The lowest core minor a Cargo version requirement admits, as `"0.13"`:
+    from its first comparator (`0.13`, `^0.13`, `~0.13.1`, `=0.13.0`,
+    `>=0.13, <0.16`). None when the requirement has no lower bound."""
+    first = requirement.split(",")[0].strip()
+    m = re.fullmatch(r"(\^|~|=|>=)?\s*(\d+)(?:\.(\d+))?(?:\.\d+)?", first)
+    if not m:
+        return None
+    return f"{m.group(2)}.{m.group(3) or 0}"
+
+
+def core_floor(cargo_toml: Path):
+    """The provider's core floor: the lowest minor of its committed core range
+    (decision 2 of COLLIERY-I-0699), or None (a path dep, or no lower bound)."""
+    req = core_range(cargo_toml)
+    return floor_of(req) if req else None
+
+
+def core_window(floor: str, published: list, size: int = CORE_WINDOW) -> list:
+    """The core minors a release certifies against (CLOACINA-T-1365): the
+    floor, then the next published minors, at most `size`. Only minors with a
+    published release count; a pre-release does not."""
+    minors = {v[:2] for v in (parse_version(x) for x in published) if v}
+    above = sorted(m for m in minors if m >= minor_key(floor))
+    return [f"{a}.{b}" for a, b in above[:size]]
+
+
+def newest_patch(versions: list, minor: str):
+    """The newest release of `minor` in `versions`, or None."""
+    want = minor_key(minor)
+    hits = sorted(v for v in (parse_version(x) for x in versions) if v and v[:2] == want)
+    return ".".join(map(str, hits[-1])) if hits else None
+
+
+def crate_versions(name: str) -> list:
+    """The versions of `name` on crates.io that are not yanked ([] if none)."""
+    url = f"https://crates.io/api/v1/crates/{name}/versions"
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return []
+        raise
+    return [v["num"] for v in data["versions"] if not v.get("yanked")]
 
 
 def cloacina_metadata(cargo_toml: Path) -> str:
@@ -171,17 +244,36 @@ def provider_runtime(cargo_toml: Path):
     return "wasm"
 
 
-def compat_rows():
-    """Parse providers/COMPAT.toml into {name: {key: value}}. Tolerant of rows
-    written before a key existed (e.g. pre-T-0920 rows have no `runtime`)."""
-    rows = {}
+def compat_rows() -> list:
+    """Parse providers/COMPAT.toml into a list of rows ({key: value}), one per
+    provider and core version (CLOACINA-T-1365). Tolerant of rows written
+    before a key existed (e.g. pre-T-0920 rows have no `runtime`)."""
+    rows = []
     if not COMPAT.exists():
         return rows
     for block in COMPAT.read_text().split("[[provider]]")[1:]:
         kv = dict(re.findall(r'^(\w+)\s*=\s*"([^"]*)"', block, re.MULTILINE))
         if "name" in kv:
-            rows[kv["name"]] = kv
+            rows.append(kv)
     return rows
+
+
+def compat_latest() -> dict:
+    """{name: the row of its newest certified core} from COMPAT.toml."""
+    out = {}
+    for row in compat_rows():
+        prev = out.get(row["name"])
+        if prev is None or core_sort(row.get("certified_core")) >= core_sort(prev.get("certified_core")):
+            out[row["name"]] = row
+    return out
+
+
+def core_sort(core) -> tuple:
+    """A sort key for a core minor; `unknown` or none sorts first."""
+    try:
+        return minor_key(core)
+    except (AttributeError, TypeError, ValueError):
+        return (-1, -1)
 
 
 def classify():
@@ -219,22 +311,27 @@ def guard(provider_dir: Path) -> list:
     if re.search(r"^publish\s*=\s*false", text, re.MULTILINE):
         fails.append("publish = false still set (wave prep must flip it)")
 
-    if core_pin(cargo) is None:
-        fails.append("no cloacina-constructor-contract version pin found")
+    if core_floor(cargo) is None:
+        fails.append("no cloacina-constructor-contract version range with a floor found")
 
     return fails
 
 
-def write_compat(wave_id: str, certified: set):
-    """Regenerate providers/COMPAT.toml. `certified` = provider names whose
-    certify harness passed THIS wave; others keep the claim they last earned
-    (their existing row is preserved with its old wave id)."""
-    old = compat_rows()
+def write_compat(wave_id: str, certified: dict):
+    """Regenerate providers/COMPAT.toml: one row per provider and core version.
+    `certified` = {provider name: [core minors]} of the legs that passed their
+    certify harness in THIS wave, even when another leg of the provider failed;
+    its rows are these. A provider with no passing leg keeps the rows it last
+    earned, with the old wave id."""
+    old = {}
+    for row in compat_rows():
+        old.setdefault(row["name"], []).append(row)
 
     lines = [
         "# GENERATED by scripts/provider_wave.py (CLOACI-T-0872) — the tested set.",
         "# A row is a MACHINE-EARNED claim: this provider version passed its",
         "# certify/ harness (core resolved from crates.io) in the named wave.",
+        "# One row per provider and core minor certified (CLOACINA-T-1365).",
         "# Do not hand-edit rows; hand-edits are lies about test evidence.",
         "#",
         "# `runtime` is part of the claim (CLOACI-T-0920): grants are ENFORCED on",
@@ -245,34 +342,37 @@ def write_compat(wave_id: str, certified: set):
     for d in providers():
         name = manifest_field(d / "Cargo.toml", "name")
         version = manifest_field(d / "Cargo.toml", "version")
-        core = core_pin(d / "Cargo.toml") or "unknown"
+        floor = core_floor(d / "Cargo.toml") or "unknown"
         runtime = provider_runtime(d / "Cargo.toml")
-        if name in certified:
-            row = (version, core, wave_id, runtime)
+        if certified.get(name):
+            rows = [(version, core, wave_id, runtime)
+                    for core in sorted(set(certified[name]), key=core_sort)]
         elif name in old:
-            prev = old[name]
-            # Preserve the previously EARNED claim verbatim, including the runtime
-            # it was certified at (an uncertified flip must not launder itself into
-            # the record by regenerating the file).
-            row = (
+            # Preserve the previously EARNED claims verbatim, including the
+            # runtime they were certified at (an uncertified flip must not
+            # launder itself into the record by regenerating the file).
+            rows = [(
                 prev.get("version", version),
-                prev.get("certified_core", core),
+                prev.get("certified_core", floor),
                 prev.get("wave", "never-certified"),
                 prev.get("runtime", runtime),
-            )
+            ) for prev in old[name]]
         else:
-            row = (version, core, "never-certified", runtime)
-        lines += [
-            "[[provider]]",
-            f'name = "{name}"',
-            f'version = "{row[0]}"',
-            f'certified_core = "{row[1]}"',
-            f'wave = "{row[2]}"',
-            f'runtime = "{row[3]}"',
-            "",
-        ]
+            rows = [(version, floor, "never-certified", runtime)]
+        for row in rows:
+            lines += [
+                "[[provider]]",
+                f'name = "{name}"',
+                f'version = "{row[0]}"',
+                f'certified_core = "{row[1]}"',
+                f'wave = "{row[2]}"',
+                f'runtime = "{row[3]}"',
+                "",
+            ]
     COMPAT.write_text("\n".join(lines))
-    print(f"wrote {COMPAT.relative_to(REPO)} (wave {wave_id}, certified: {sorted(certified) or '—'})")
+    done = ", ".join(f"{n} ({', '.join(sorted(c, key=core_sort))})"
+                     for n, c in sorted(certified.items()) if c)
+    print(f"wrote {COMPAT.relative_to(REPO)} (wave {wave_id}, certified: {done or '—'})")
 
 
 def changed_providers(base: str):
@@ -355,15 +455,23 @@ def dev_patch(action: str) -> str:
     return "dev patch " + ("on" if DEV_PATCH.exists() else "off")
 
 
-def matrix_rows(published_lookup=crates_io_version) -> list:
-    """One row per provider: what its wave leg needs."""
+def matrix_rows(published_lookup=crates_io_version, core_lookup=None) -> list:
+    """One row per provider and core minor of its window (CLOACINA-T-1365):
+    what each wave leg needs. The window is the floor of the provider's
+    committed core range, then the next published minors, at most
+    CORE_WINDOW. A provider with no floor, or no published minor in its
+    window, gets one row with `core` empty and `core_error` set: its leg fails
+    and the provider is left out."""
+    if core_lookup is None:
+        core_lookup = crate_versions
+    core_published = None
     rows = []
     for d in providers():
         cargo = d / "Cargo.toml"
         name = manifest_field(cargo, "name")
         local = manifest_field(cargo, "version")
         published = published_lookup(name)
-        rows.append({
+        base = {
             "dir": d.name,
             "name": name,
             "version": local,
@@ -372,8 +480,75 @@ def matrix_rows(published_lookup=crates_io_version) -> list:
             "runtime": provider_runtime(cargo),
             "wasm_target": wasm_target(cargo) or "",
             "services": certify_services(cargo),
-        })
+        }
+        floor = core_floor(cargo)
+        window, error = [], ""
+        if floor is None:
+            error = (f"no core floor: {CORE_CONTRACT} has no committed version range "
+                     f"with a lower bound ({core_range(cargo) or 'a path dep'})")
+        else:
+            if core_published is None:
+                core_published = core_lookup(CORE_CONTRACT)
+            window = core_window(floor, core_published)
+            if not window:
+                error = f"no published core at or above the floor {floor}"
+        base.update({"floor": floor or "", "window": window})
+        for core in window or [""]:
+            rows.append(dict(base, core=core, core_error=error,
+                             first=core == (window[0] if window else "")))
     return rows
+
+
+def lock_core_packages(lock_text: str) -> list:
+    """[(name, version)] of the core crates (`cloacina*`, not a provider) that a
+    Cargo.lock takes from crates.io."""
+    out = []
+    for block in lock_text.split("[[package]]")[1:]:
+        name = re.search(r'^name = "([^"]+)"', block, re.MULTILINE)
+        version = re.search(r'^version = "([^"]+)"', block, re.MULTILINE)
+        source = re.search(r'^source = "([^"]+)"', block, re.MULTILINE)
+        if not (name and version and source):
+            continue
+        n = name.group(1)
+        if (n == "cloacina" or n.startswith("cloacina-")) and not n.startswith(PROVIDER_PREFIX) \
+                and source.group(1).startswith("registry+"):
+            out.append((n, version.group(1)))
+    return out
+
+
+def pin_core(folder: Path, core: str, versions_of=crate_versions, run=subprocess.run) -> list:
+    """Resolve the core crates of `folder` (a provider or its certify harness)
+    to the newest published release of `core`, in its Cargo.lock, with
+    `cargo update --precise`. The manifests are not changed: the committed
+    range must admit `core`. Returns the failures (empty == pinned)."""
+    lock = folder / "Cargo.lock"
+    if not lock.exists():
+        r = run(["cargo", "generate-lockfile"], cwd=folder)
+        if r.returncode != 0:
+            return [f"{folder.name}: cargo generate-lockfile failed"]
+    cache = {}
+    for _ in range(50):
+        off = [(n, v) for n, v in lock_core_packages(lock.read_text())
+               if (parse_version(v) or (0, 0, 0))[:2] != minor_key(core)]
+        if not off:
+            return []
+        # A crate that another crate of the old core still holds back fails
+        # alone; try the next one. Fail when none of them moves.
+        refused = []
+        for name, version in off:
+            if name not in cache:
+                cache[name] = newest_patch(versions_of(name), core)
+            target = cache[name]
+            if target is None:
+                return [f"{folder.name}: {name} has no published release of core {core}"]
+            r = run(["cargo", "update", "-p", f"{name}@{version}", "--precise", target], cwd=folder)
+            if r.returncode == 0:
+                break
+            refused.append(f"{name} {target}")
+        else:
+            return [f"{folder.name}: cannot resolve {', '.join(refused)} (core {core}); "
+                    "does the committed range admit it?"]
+    return [f"{folder.name}: the core crates did not settle on core {core}"]
 
 
 # The state of a provider in a wave, from its verdicts.
@@ -396,28 +571,71 @@ def provider_state(v) -> str:
 
 def read_verdicts(verdict_dir: Path) -> dict:
     """{provider name: verdict} from the `*.json` verdict files of the legs.
-    A certify verdict comes first; a publish verdict (`"stage": "publish"`)
-    then sets `published`."""
+
+    A provider has one certify verdict per core of its window (`core`). It is
+    certified only when every leg certified (CLOACINA-T-1365); `cores` maps each
+    core to its outcome, and `failed_step` is the step of the first failed leg,
+    which names its core. A publish verdict (`"stage": "publish"`) then sets
+    `published`."""
     files = [json.loads(f.read_text()) for f in sorted(Path(verdict_dir).rglob("*.json"))]
     out = {}
-    for v in sorted(files, key=lambda v: v.get("stage") == "publish"):
-        out.setdefault(v["name"], {}).update(v)
+    legs = sorted((v for v in files if v.get("stage") != "publish"),
+                  key=lambda v: core_sort(v.get("core")))
+    for v in legs:
+        p = out.setdefault(v["name"], {"name": v["name"], "cores": {}, "certified": True,
+                                       "published": "no", "failed_step": ""})
+        for key in ("version", "candidate", "dir"):
+            if key in v:
+                p[key] = v[key]
+        p["cores"][v.get("core") or ""] = bool(v.get("certified"))
+        if not v.get("certified"):
+            p["certified"] = False
+            if not p["failed_step"]:
+                p["failed_step"] = v.get("failed_step") or "certify"
+        if v.get("published", "no") != "no":
+            p["published"] = v["published"]
+    for v in files:
+        if v.get("stage") == "publish":
+            out.setdefault(v["name"], {"name": v["name"], "cores": {}}).update(v)
     return out
+
+
+def certified_cores(verdicts: dict) -> dict:
+    """{name: [core minors]} of the legs that passed, for COMPAT.toml. A
+    provider with a failed leg still records its passing legs (Dylan,
+    COLLIERY-I-0699); the failed leg refuses its publish (`gate_rows`)."""
+    out = {}
+    for n, v in verdicts.items():
+        cores = sorted((c for c, ok in v.get("cores", {}).items() if c and ok), key=core_sort)
+        if cores:
+            out[n] = cores
+    return out
+
+
+def gate_rows(verdicts: dict) -> list:
+    """The publish matrix: the candidates certified against each core of their
+    window."""
+    return [{"dir": v["dir"], "name": n, "version": v["version"]}
+            for n, v in sorted(verdicts.items())
+            if v.get("certified") and v.get("candidate") and v.get("dir")]
 
 
 def wave_notes(wave_id: str, verdicts: dict, dry_run: bool) -> str:
     lines = [
         f"## Provider wave {wave_id}" + (" (dry run: nothing published)" if dry_run else ""),
         "",
-        "| Provider | Version | Runtime | State |",
-        "|---|---|---|---|",
+        "| Provider | Version | Runtime | Core | State |",
+        "|---|---|---|---|---|",
     ]
     for d in providers():
         cargo = d / "Cargo.toml"
         name = manifest_field(cargo, "name")
         v = verdicts.get(name)
         version = (v or {}).get("version") or manifest_field(cargo, "version")
-        lines.append(f"| `{name}` | {version} | {provider_runtime(cargo)} | {provider_state(v)} |")
+        cores = (v or {}).get("cores", {})
+        core = ", ".join(f"{c} {'pass' if ok else 'fail'}"
+                         for c, ok in sorted(cores.items(), key=lambda x: core_sort(x[0])) if c) or "—"
+        lines.append(f"| `{name}` | {version} | {provider_runtime(cargo)} | {core} | {provider_state(v)} |")
     lines += ["", "Tested set: `providers/COMPAT.toml`."]
     return "\n".join(lines) + "\n"
 
@@ -451,9 +669,16 @@ def cmd_guard(args) -> int:
 
 
 def cmd_compat(args) -> int:
-    certified = set(args.certified or [])
+    certified = {}
+    for item in args.certified or []:
+        name, _, core = item.partition("@")
+        if not core:
+            d = next((d for d in providers() if manifest_field(d / "Cargo.toml", "name") == name), None)
+            core = (core_floor(d / "Cargo.toml") if d else None) or "unknown"
+        certified.setdefault(name, []).append(core)
     if args.verdicts:
-        certified |= {n for n, v in read_verdicts(Path(args.verdicts)).items() if v.get("certified")}
+        for name, cores in certified_cores(read_verdicts(Path(args.verdicts))).items():
+            certified.setdefault(name, []).extend(cores)
     write_compat(args.wave, certified)
     return 0
 
@@ -471,7 +696,9 @@ def cmd_matrix(args) -> int:
         target = r["wasm_target"] or "host"
         services = ", ".join(r["services"]) or "none"
         tag = "candidate" if r["candidate"] else "re-certify only"
-        print(f"{r['name']} {r['version']} ({r['runtime']}, {target}; services: {services}) -> {tag}")
+        core = f"core {r['core']}" if r["core"] else f"no core: {r['core_error']}"
+        print(f"{r['name']} {r['version']} [{core}] ({r['runtime']}, {target}; "
+              f"services: {services}) -> {tag}")
     return 0
 
 
@@ -486,6 +713,32 @@ def cmd_boundary(args) -> int:
     if not fails:
         print(f"✓ {args.provider}: builds as committed, core from crates.io")
     return 1 if fails else 0
+
+
+def cmd_pin_core(args) -> int:
+    d = PROVIDERS_DIR / args.provider
+    if not (d / "Cargo.toml").exists():
+        print(f"no such provider: {args.provider}", file=sys.stderr)
+        return 2
+    fails = boundary(d)
+    for folder in (d, d / "certify"):
+        if not fails and (folder / "Cargo.toml").exists():
+            fails += pin_core(folder, args.core)
+    for f in fails:
+        print(f"✗ {args.provider}: core {args.core}: {f}", file=sys.stderr)
+    if fails:
+        return 1
+    for folder in (d, d / "certify"):
+        if (folder / "Cargo.lock").exists():
+            got = ", ".join(f"{n} {v}" for n, v in lock_core_packages((folder / "Cargo.lock").read_text()))
+            print(f"✓ {folder.relative_to(REPO)}: {got or 'no core crates'}")
+    return 0
+
+
+def cmd_gate(args) -> int:
+    rows = gate_rows(read_verdicts(Path(args.verdicts)))
+    print(json.dumps(rows))
+    return 0
 
 
 def cmd_dev_patch(args) -> int:
@@ -533,7 +786,7 @@ def cmd_pr_check(args) -> int:
     if not changed:
         print("pr-check: no provider source changes")
         return 0
-    recorded = compat_rows()
+    recorded = compat_latest()
     for d in changed:
         name = manifest_field(d / "Cargo.toml", "name")
         local = manifest_field(d / "Cargo.toml", "version")
@@ -580,6 +833,11 @@ def main(argv) -> int:
     b.add_argument("provider")
     dp = sub.add_parser("dev-patch")
     dp.add_argument("action", choices=["on", "off", "status"])
+    pin = sub.add_parser("pin-core")
+    pin.add_argument("provider")
+    pin.add_argument("core", help="the core minor, e.g. 0.13")
+    gt = sub.add_parser("gate")
+    gt.add_argument("--verdicts", required=True)
     n = sub.add_parser("notes")
     n.add_argument("--wave", required=True)
     n.add_argument("--verdicts", required=True)
@@ -588,7 +846,8 @@ def main(argv) -> int:
     return {"classify": cmd_classify, "guard": cmd_guard,
             "compat": cmd_compat, "pr-check": cmd_pr_check,
             "matrix": cmd_matrix, "boundary": cmd_boundary,
-            "dev-patch": cmd_dev_patch, "notes": cmd_notes}[args.cmd](args)
+            "dev-patch": cmd_dev_patch, "notes": cmd_notes,
+            "pin-core": cmd_pin_core, "gate": cmd_gate}[args.cmd](args)
 
 
 if __name__ == "__main__":

@@ -43,5 +43,5 @@ Each change that adds a feature or changes a behaviour also updates the document
 ## Submit your change
 
 1. Open a pull request. Describe your change, and name the issues that it is about.
-2. Make sure that the CI checks pass.
+2. Make sure that the CI checks pass. See [CI and the Merge Queue](ci/) for the checks that run and when.
 3. A maintainer reviews the pull request. Make the changes that the review asks for.

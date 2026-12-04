@@ -60,8 +60,31 @@ fn db_text(e: &tokio_postgres::Error) -> String {
             }
             s
         }
-        None => e.to_string(),
+        None => error_chain(e),
     }
+}
+
+/// The text of an error and of each of its sources: `tokio_postgres::Error`
+/// prints only its own kind ("error performing TLS handshake"), not why
+/// (CLOACINA-T-1360).
+fn error_chain(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut s = e.to_string();
+    let mut source = e.source();
+    while let Some(cause) = source {
+        let text = cause.to_string();
+        if !s.contains(&text) {
+            s.push_str(": ");
+            s.push_str(&text);
+        }
+        source = cause.source();
+    }
+    if s.contains("UnknownIssuer") || s.contains("invalid peer certificate") {
+        s.push_str(
+            " (the server certificate is not trusted: set POSTGRES_<CONNECTION>_SSLROOTCERT \
+             to the PEM file of its CA)",
+        );
+    }
+    s
 }
 
 /// Gives a client from the pool of `connection`.
@@ -504,3 +527,6 @@ constructor_provider!(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tls_tests;

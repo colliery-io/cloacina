@@ -7,42 +7,15 @@ name: Fleet E2E
 #
 # These tests were run by hand only. The harness then went stale without
 # notice: its agent used a key with no tenant and got no work. So they run
-# here on each pull request that touches the fleet path, each night, and on
+# for each pull request that touches the fleet path, each night, and on
 # demand.
 
+# CLOACINA-T-1373: on a pull request and in the merge queue, the job
+# `Fleet E2E` of ci.yml calls this workflow. The list of paths is the filter
+# `fleet` of the `Detect Changes` job there.
+
 on:
-  pull_request:
-    paths:
-      - 'crates/cloacina-agent/**'
-      - 'crates/cloacina-server/src/fleet_*.rs'
-      - 'crates/cloacina-server/src/agent_registry.rs'
-      - 'crates/cloacina-server/src/delivery_sink.rs'
-      - 'crates/cloacina-server/src/routes/agent.rs'
-      - 'crates/cloacina-server/src/routes/delivery_ws.rs'
-      - 'crates/cloacina/src/fleet/**'
-      - 'crates/cloacina/src/delivery/**'
-      - 'crates/cloacina/src/dal/unified/delivery_outbox.rs'
-      - 'crates/cloacina/src/dal/unified/task_execution/**'
-      - 'crates/cloacina/src/executor/result_handler.rs'
-      - 'examples/fixtures/compiler-happy-rust/**'
-      - 'examples/fixtures/fleet-long-task-rust/**'
-      - 'examples/fixtures/fleet-pools-rust/**'
-      - 'examples/fixtures/fleet-workers-rust/**'
-      - 'crates/cloacina/src/packaging/build_child.rs'
-      - 'crates/cloacina-server/src/placement_check.rs'
-      - '.angreal/test/e2e/fleet*.py'
-      - '.angreal/test/e2e/graph_runner*.py'
-      - 'crates/cloacina-server/src/reactor_*.rs'
-      - 'crates/cloacina/src/computation_graph/**'
-      - 'crates/cloacina-constructor-contract/**'
-      - 'providers/cloacina-provider-kafka/**'
-      - 'examples/fixtures/demo-routing-rust/**'
-      - 'examples/fixtures/demo-py-graph/**'
-      - 'examples/fixtures/tenant-code-polling-py/**'
-      - 'examples/fixtures/demo-kafka-stream-rust/**'
-      - '.angreal/test/e2e/_fleet_stack.py'
-      - '.angreal/test/e2e/compiler.py'
-      - '.github/workflows/fleet-e2e.yml'
+  workflow_call: {}
   schedule:
     # 4am UTC, after the nightly suite starts.
     - cron: '0 4 * * *'
@@ -50,7 +23,7 @@ on:
 
 concurrency:
   group: fleet-e2e-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 env:
   CARGO_NET_RETRY: "10"

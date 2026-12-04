@@ -2,11 +2,23 @@
 name: Examples & Documentation
 
 on:
-  workflow_call:  # Only called by ci.yml
+  workflow_call:  # Called by ci.yml and nightly.yml
+    inputs:
+      # CLOACINA-T-1373: ci.yml calls this workflow two times: the examples
+      # and tutorials are the heavy tier, the docs build is the fast tier.
+      # The nightly run takes both defaults.
+      examples:
+        type: boolean
+        default: true
+      documentation:
+        type: boolean
+        default: true
 
+# The inputs are in the group: the two calls of one ci.yml run must not
+# cancel each other.
 concurrency:
-  group: examples-docs-${{ github.ref }}
-  cancel-in-progress: true
+  group: examples-docs-${{ inputs.examples }}-${{ inputs.documentation }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 env:
   # angreal auto-installs shell completion on first run and prints a banner to
@@ -40,10 +52,19 @@ jobs:
   # the workspace deps).
   # -----------------------------------------------------------------------
 
+  # CLOACINA-T-1373: this job also lists the runnable examples for the
+  # `rust-examples` matrix (it was the job `Discover Examples`, of less than
+  # 1 minute). The matrix comes from `angreal demos matrix` (the same
+  # discovery that registers the `demos features <name>` commands), so a new
+  # example directory joins CI automatically — there is no hand-maintained
+  # list to drift. `--shards` deals that set into a fixed number of runners.
   build-cache:
     name: Build Cache
+    if: inputs.examples
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      shards: ${{ steps.list.outputs.shards }}
 
     steps:
       - uses: actions/checkout@v4
@@ -62,6 +83,16 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
+      - name: Install angreal
+        uses: ./.github/actions/install-angreal
+
+      - name: List runnable examples (sharded)
+        id: list
+        run: |
+          shards=$(angreal demos matrix --shards 4)
+          echo "$shards"
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
@@ -87,6 +118,7 @@ jobs:
 
   rust-tutorials:
     name: Rust Tutorial Tests
+    if: inputs.examples
     needs: [build-cache]
     timeout-minutes: 40
     runs-on: ubuntu-latest
@@ -144,47 +176,19 @@ jobs:
         run: angreal demos tutorials rust all --attempts 3
 
   # -----------------------------------------------------------------------
-  # Feature examples — CI executes ALL runnable examples. The matrix comes
-  # from `angreal demos matrix` (the same discovery that registers the
-  # `demos features <name>` commands), so a new example directory joins CI
-  # automatically — there is no hand-maintained list to drift. `--shards`
-  # deals that set into a fixed number of runners.
+  # Feature examples — CI executes ALL runnable examples. The `build-cache`
+  # job lists them and deals them into shards.
   # -----------------------------------------------------------------------
-
-  discover-examples:
-    name: Discover Examples
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      shards: ${{ steps.list.outputs.shards }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.ref }}
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Install angreal
-        uses: ./.github/actions/install-angreal
-
-      - name: List runnable examples (sharded)
-        id: list
-        run: |
-          shards=$(angreal demos matrix --shards 4)
-          echo "$shards"
-          echo "shards=$shards" >> "$GITHUB_OUTPUT"
 
   rust-examples:
     name: Rust Example Tests (shard ${{ matrix.shard }})
-    needs: [build-cache, discover-examples]
+    if: inputs.examples
+    needs: [build-cache]
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.discover-examples.outputs.shards) }}
+        include: ${{ fromJSON(needs.build-cache.outputs.shards) }}
     runs-on: ubuntu-latest
     env:
       RUST_BACKTRACE: full
@@ -288,6 +292,7 @@ jobs:
 
   python-tutorials:
     name: Python Tutorial Tests
+    if: inputs.examples
     timeout-minutes: 45
     # CLOACI-T-0917: continue-on-error: true removed — it dated from the
     # PyO3/tokio GIL flake era; post-I-0140 that flake class is closed, so
@@ -339,8 +344,11 @@ jobs:
   # Documentation
   # -----------------------------------------------------------------------
 
+  # CLOACINA-T-1373: on a pull request this is the one build of the docs
+  # site. The two checks below came from the pull request build of docs.yml.
   documentation:
     name: Build Documentation
+    if: inputs.documentation
     timeout-minutes: 15
     runs-on: ubuntu-latest
 
@@ -348,6 +356,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
+
+      # The Simplified Technical English check (CLOACINA-D-0020): no page
+      # gets more findings than docs/ste-baseline.json.
+      - name: STE check
+        run: python3 .angreal/ste_check.py
+
+      # Each env variable, audit action and API error code has a docs row
+      # (CLOACINA-T-1275).
+      - name: Docs coverage check
+        run: python3 scripts/check_docs_coverage.py
 
       - name: Set up Python
         uses: actions/setup-python@v5

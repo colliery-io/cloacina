@@ -81,7 +81,7 @@ pub struct Request {
     /// `true`: a 429 answer fails the task with a retry after the
     /// `Retry-After` wait (the retry policy still decides). `false`: a 429
     /// fails the task with no retry.
-    #[config]
+    #[config(default = false)]
     retry_on_429: bool,
     /// Replaces `body`: a string is sent as it is, another JSON value as JSON.
     #[param(optional)]

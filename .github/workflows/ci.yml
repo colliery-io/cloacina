@@ -14,48 +14,78 @@ on:
       - 'CHANGELOG.md'
       - '.vscode/**'
       - '.idea/**'
+  # CLOACINA-T-1373: no `paths` and no `branches` filter here. A workflow that
+  # a filter stops leaves the required check `CI result` pending, and a filter
+  # does not apply to `merge_group`. The `Detect Changes` job skips the jobs:
+  # a skipped job passes.
   pull_request:
-    branches: [main, develop]
-    paths-ignore:
-      - '.metis/**'
-      - 'docs/**'
-      - '*.md'
-      - 'LICENSE'
-      - '.gitignore'
-      - '.editorconfig'
-      - 'CHANGELOG.md'
-      - '.vscode/**'
-      - '.idea/**'
+  merge_group:
 
+# A new push to a pull request cancels the run before it. A merge group has
+# its own ref, and its run is never cancelled.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
+
+# CLOACINA-T-1373: two tiers.
+#   fast   each push to a pull request: Quick Checks, Repository Checks
+#          (Helm chart lint, release gate, provider guard), OpenAPI Spec
+#          Drift, UI Checks, Unit Tests, Macro Tests, Compiler Tests, Crate
+#          Tests, Docs build.
+#   heavy  the merge queue, a pull request with the label `full-ci`, and
+#          every run while the repository variable MERGE_QUEUE is not `on`:
+#          feature builds, integration tests, server sqlite tests, metrics
+#          format, provider tests, HTTP provider tests, examples and
+#          tutorials, Helm chart e2e, fleet e2e, CLI e2e, signing e2e, AWS
+#          Emulator, images.
+# .github/scripts/ci-plan.sh decides the tier and which jobs run. `CI result`
+# is the one check that a ruleset requires.
+# See docs/src/content/docs/contributing/ci.md.
 
 jobs:
   # Detect what changed to conditionally run jobs
   changes:
     name: Detect Changes
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
-      rust: ${{ steps.filter.outputs.rust }}
-      workflows: ${{ steps.filter.outputs.workflows }}
-      harness: ${{ steps.filter.outputs.harness }}
-      examples: ${{ steps.filter.outputs.examples }}
-      charts: ${{ steps.filter.outputs.charts }}
-      api: ${{ steps.filter.outputs.api }}
-      flags: ${{ steps.filter.outputs.flags }}
-      ui: ${{ steps.filter.outputs.ui }}
-      scripts: ${{ steps.filter.outputs.scripts }}
-      compiler: ${{ steps.filter.outputs.compiler }}
-      providers: ${{ steps.filter.outputs.providers }}
-      http-providers: ${{ steps.filter.outputs.http-providers }}
+      heavy: ${{ steps.plan.outputs.heavy }}
+      quick_checks: ${{ steps.plan.outputs.quick_checks }}
+      repo_checks: ${{ steps.plan.outputs.repo_checks }}
+      helm_lint: ${{ steps.plan.outputs.helm_lint }}
+      release_gate: ${{ steps.plan.outputs.release_gate }}
+      provider_guard: ${{ steps.plan.outputs.provider_guard }}
+      spec_check: ${{ steps.plan.outputs.spec_check }}
+      ui_checks: ${{ steps.plan.outputs.ui_checks }}
+      tests: ${{ steps.plan.outputs.tests }}
+      tests_heavy: ${{ steps.plan.outputs.tests_heavy }}
+      compiler_tests: ${{ steps.plan.outputs.compiler_tests }}
+      crate_tests: ${{ steps.plan.outputs.crate_tests }}
+      docs_build: ${{ steps.plan.outputs.docs_build }}
+      provider_tests: ${{ steps.plan.outputs.provider_tests }}
+      http_provider_tests: ${{ steps.plan.outputs.http_provider_tests }}
+      examples: ${{ steps.plan.outputs.examples }}
+      helm_e2e: ${{ steps.plan.outputs.helm_e2e }}
+      fleet_e2e: ${{ steps.plan.outputs.fleet_e2e }}
+      cli_e2e: ${{ steps.plan.outputs.cli_e2e }}
+      signing_e2e: ${{ steps.plan.outputs.signing_e2e }}
+      aws_emulator: ${{ steps.plan.outputs.aws_emulator }}
+      images: ${{ steps.plan.outputs.images }}
       crates: ${{ steps.crates.outputs.crates }}
     steps:
       - uses: actions/checkout@v4
 
+      # On a pull request the action reads the changed files from the API.
+      # It has no case for `merge_group` (v3.0.4): there it gets the two
+      # commits of the merge group and runs `git diff base..head`. Both
+      # inputs are empty on the other events.
       - uses: dorny/paths-filter@v3
         id: filter
         with:
+          base: ${{ github.event.merge_group.base_sha }}
+          ref: ${{ github.event.merge_group.head_sha }}
           filters: |
             rust:
               - 'crates/cloacina/**'
@@ -85,6 +115,7 @@ jobs:
             workflows:
               - '.github/workflows/**'
               - '.github/actions/**'
+              - '.github/scripts/**'
             harness:
               - '.angreal/**'
             examples:
@@ -166,8 +197,87 @@ jobs:
               - 'crates/cloacina-build/**'
               - 'Cargo.*'
               - 'rust-toolchain.toml'
+            # CLOACINA-T-1373: the lanes that were workflows with their own
+            # `paths` filter. Each list is the list that the workflow had.
+            fleet:
+              - 'crates/cloacina-agent/**'
+              - 'crates/cloacina-server/src/fleet_*.rs'
+              - 'crates/cloacina-server/src/agent_registry.rs'
+              - 'crates/cloacina-server/src/delivery_sink.rs'
+              - 'crates/cloacina-server/src/routes/agent.rs'
+              - 'crates/cloacina-server/src/routes/delivery_ws.rs'
+              - 'crates/cloacina/src/fleet/**'
+              - 'crates/cloacina/src/delivery/**'
+              - 'crates/cloacina/src/dal/unified/delivery_outbox.rs'
+              - 'crates/cloacina/src/dal/unified/task_execution/**'
+              - 'crates/cloacina/src/executor/result_handler.rs'
+              - 'examples/fixtures/compiler-happy-rust/**'
+              - 'examples/fixtures/fleet-long-task-rust/**'
+              - 'examples/fixtures/fleet-pools-rust/**'
+              - 'examples/fixtures/fleet-workers-rust/**'
+              - 'crates/cloacina/src/packaging/build_child.rs'
+              - 'crates/cloacina-server/src/placement_check.rs'
+              - '.angreal/test/e2e/fleet*.py'
+              # COLLIERY-I-0689: the graph runner lane of fleet-e2e.yml.
+              - '.angreal/test/e2e/graph_runner*.py'
+              - 'crates/cloacina-server/src/reactor_*.rs'
+              - 'crates/cloacina/src/computation_graph/**'
+              - 'crates/cloacina-constructor-contract/**'
+              - 'providers/cloacina-provider-kafka/**'
+              - 'examples/fixtures/demo-routing-rust/**'
+              - 'examples/fixtures/demo-py-graph/**'
+              - 'examples/fixtures/tenant-code-polling-py/**'
+              - 'examples/fixtures/demo-kafka-stream-rust/**'
+              - '.angreal/test/e2e/_fleet_stack.py'
+              - '.angreal/test/e2e/compiler.py'
+              - '.github/workflows/fleet-e2e.yml'
+            cli:
+              - 'crates/cloacinactl/**'
+              - 'crates/cloacina-client/**'
+              - 'crates/cloacina-api-types/**'
+              - 'crates/cloacina-server/src/routes/**'
+              - 'crates/cloacina-server/src/lib.rs'
+              - '.angreal/test/e2e/cli.py'
+              - '.angreal/docker-compose.yaml'
+              - '.github/workflows/cli-e2e.yml'
+            signing:
+              - 'crates/cloacina/src/security/**'
+              - 'crates/cloacina/src/crypto/**'
+              - 'crates/cloacina/src/registry/reconciler/**'
+              - 'crates/cloacina-server/src/routes/workflows.rs'
+              - 'crates/cloacina-server/src/routes/trusted_keys.rs'
+              - 'crates/cloacinactl/src/nouns/package/**'
+              - 'crates/cloacinactl/src/nouns/trusted_key/**'
+              - 'examples/fixtures/compiler-happy-rust/**'
+              - '.angreal/test/e2e/signed_publish.py'
+              - '.angreal/test/e2e/compiler.py'
+              - '.github/workflows/signing-e2e.yml'
+            aws:
+              - 'providers/aws-emulator/**'
+              - '.angreal/task_aws_emulator.py'
+              - '.github/workflows/aws-emulator.yml'
+              - 'providers/cloacina-provider-s3/**'
+              - 'providers/cloacina-provider-duckdb/**'
+              - 'providers/cloacina-provider-athena/**'
+              - 'providers/cloacina-provider-glue/**'
+              - 'providers/cloacina-provider-iceberg/**'
+            images:
+              - '.github/workflows/images.yml'
+              - 'Dockerfile'
+              - '.dockerignore'
+              - 'docker/Dockerfile.agent'
+              - 'deploy/docker/compiler.Dockerfile'
+            # The docs site (the pull request build that docs.yml had).
+            docs:
+              - 'docs/**'
+              - 'plissken.toml'
+              - 'crates/*/src/**'
+              - '.github/workflows/docs.yml'
+            # The provider guard.
+            provider-any:
+              - 'providers/**'
             # CLOACINA-T-1131: one filter per crate of the `crate-tests`
-            # matrix: the crate and the workspace crates it depends on. The
+            # job: the crate and the workspace crates it depends on. The
             # name is `crate-<crate>`; the step below makes the matrix of them.
             crate-cloacina-agent:
               - 'crates/cloacina-agent/**'
@@ -240,7 +350,7 @@ jobs:
               - 'Cargo.*'
               - 'rust-toolchain.toml'
 
-      # The crates of the `crate-tests` matrix: every one on a push, or when a
+      # The crates of the `crate-tests` job: every one on a push, or when a
       # workflow changes; else the ones whose filter matched.
       - name: Crates whose tests run
         id: crates
@@ -260,16 +370,28 @@ jobs:
           echo "crates=$crates" >> "$GITHUB_OUTPUT"
           echo "crates: $crates"
 
+      # CLOACINA-T-1373: the tier and the jobs of this run. This step is the
+      # one place that reads the event, the base branch, the label `full-ci`
+      # and the variable MERGE_QUEUE.
+      - name: Plan the jobs
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          REF: ${{ github.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          MERGE_QUEUE: ${{ vars.MERGE_QUEUE }}
+          CHANGED: ${{ steps.filter.outputs.changes }}
+          CRATES: ${{ steps.crates.outputs.crates }}
+        run: bash .github/scripts/ci-plan.sh
+
   # Quick gate - only runs if code, the API surface, harness, scripts, or workflows changed
   quick-checks:
     name: Quick Checks
     needs: changes
-    if: |
-      needs.changes.outputs.rust == 'true' ||
-      needs.changes.outputs.api == 'true' ||
-      needs.changes.outputs.workflows == 'true' ||
-      needs.changes.outputs.harness == 'true' ||
-      needs.changes.outputs.scripts == 'true'
+    if: needs.changes.outputs.quick_checks == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -346,10 +468,7 @@ jobs:
   spec-check:
     name: OpenAPI Spec Drift
     needs: changes
-    if: |
-      needs.changes.outputs.api == 'true' ||
-      needs.changes.outputs.flags == 'true' ||
-      needs.changes.outputs.workflows == 'true'
+    if: needs.changes.outputs.spec_check == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -418,10 +537,7 @@ jobs:
   ui-checks:
     name: UI Checks
     needs: changes
-    if: |
-      needs.changes.outputs.ui == 'true' ||
-      needs.changes.outputs.api == 'true' ||
-      needs.changes.outputs.workflows == 'true'
+    if: needs.changes.outputs.ui_checks == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -462,15 +578,16 @@ jobs:
           cargo check --target wasm32-unknown-unknown
           trunk build --release
 
-  # Rust + Python tests (Python is now native in cloacina core)
+  # Rust + Python tests (Python is now native in cloacina core). Unit and
+  # macro tests are the fast tier; the other lanes of cloacina.yml are heavy.
   cloacina-tests:
     name: Cloacina Tests
     needs: [quick-checks, changes]
-    if: |
-      needs.changes.outputs.rust == 'true' ||
-      needs.changes.outputs.harness == 'true' ||
-      needs.changes.outputs.workflows == 'true'
+    if: needs.changes.outputs.tests == 'true'
     uses: ./.github/workflows/cloacina.yml
+    with:
+      fast: true
+      heavy: ${{ needs.changes.outputs.tests_heavy == 'true' }}
 
   # CLOACINA-T-1131: the cloacina-compiler crate's own tests (lib, bin and
   # tests/describe.rs). They hold the compiler's security rules: the describe
@@ -481,10 +598,7 @@ jobs:
   compiler-tests:
     name: Compiler Tests
     needs: changes
-    if: |
-      github.event_name == 'push' ||
-      needs.changes.outputs.compiler == 'true' ||
-      needs.changes.outputs.workflows == 'true'
+    if: needs.changes.outputs.compiler_tests == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -511,29 +625,26 @@ jobs:
       - name: cargo test -p cloacina-compiler
         run: cargo test -p cloacina-compiler --all-targets --features postgres,sqlite
 
-  # CLOACINA-T-1131: the tests of the crates that no other lane runs, one leg
-  # per crate, on Linux. cloacina-agent's worker processes, rlimits and
-  # /proc memory reads are Linux-only code. The legs are the crates whose
-  # filter in `changes` matched; on `main` (push) every crate. The Rust tests
-  # of cloacina-python include runner tests against Postgres on port 15432,
-  # so that leg starts a Postgres service. cloacina-client runs its unit tests
-  # only: tests/contract.rs needs a live server and a key, and runs in the
-  # nightly SDK contract job.
+  # CLOACINA-T-1131: the tests of the crates that no other lane runs, on
+  # Linux. cloacina-agent's worker processes, rlimits and /proc memory reads
+  # are Linux-only code. The crates are the ones whose filter in `changes`
+  # matched; on `main` (push) every crate. The Rust tests of cloacina-python
+  # include runner tests against Postgres on port 15432, so the job starts a
+  # Postgres service. cloacina-client runs its unit tests only:
+  # tests/contract.rs needs a live server and a key, and runs in the nightly
+  # SDK contract job.
+  # CLOACINA-T-1373: one job tests the crates in sequence (it was one job per
+  # crate, and seven of the nine ran for less than 2 minutes). A crate that
+  # fails does not stop the next one; the end of the log names each failure.
   crate-tests:
-    name: Crate Tests (${{ matrix.crate }})
+    name: Crate Tests
     needs: changes
-    if: needs.changes.outputs.crates != '' && needs.changes.outputs.crates != '[]'
-    strategy:
-      fail-fast: false
-      matrix:
-        crate: ${{ fromJSON(needs.changes.outputs.crates) }}
+    if: needs.changes.outputs.crate_tests == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     services:
       postgres:
-        # An empty image starts no service: only the cloacina-python leg
-        # gets Postgres.
-        image: ${{ matrix.crate == 'cloacina-python' && 'postgres:16' || '' }}
+        image: postgres:16
         env:
           POSTGRES_USER: cloacina
           POSTGRES_PASSWORD: cloacina
@@ -551,7 +662,6 @@ jobs:
       # The agent and the Python bindings link cloacina with wasmtime and an
       # embedded interpreter: large debug builds.
       - uses: ./.github/actions/free-disk-space
-        if: matrix.crate == 'cloacina-agent' || matrix.crate == 'cloacina-python'
 
       - name: Install PostgreSQL dev libraries
         uses: ./.github/actions/apt-install
@@ -571,20 +681,46 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "cloacina-crate-tests-${{ matrix.crate }}"
+          shared-key: "cloacina-crate-tests"
 
-      - name: cargo test -p ${{ matrix.crate }}
+      - name: cargo test of each crate
         env:
-          CRATE: ${{ matrix.crate }}
+          CRATES: ${{ needs.changes.outputs.crates }}
         run: |
-          set -euo pipefail
-          case "$CRATE" in
-            cloacina-client) targets="--lib" ;;
-            # CLOACINA-T-1334: the shared HTTP base is behind the `http` feature.
-            cloacina-constructor-contract) targets="--all-targets --features http" ;;
-            *) targets="--all-targets" ;;
-          esac
-          cargo test -p "$CRATE" $targets
+          set -uo pipefail
+          failed=()
+          mapfile -t crates < <(jq -r '.[]' <<<"$CRATES")
+          for crate in "${crates[@]}"; do
+            case "$crate" in
+              cloacina-client) targets=(--lib) ;;
+              # CLOACINA-T-1334: the shared HTTP base is behind the `http` feature.
+              cloacina-constructor-contract) targets=(--all-targets --features http) ;;
+              *) targets=(--all-targets) ;;
+            esac
+            echo "::group::cargo test -p ${crate} ${targets[*]}"
+            if cargo test -p "$crate" "${targets[@]}"; then
+              result=ok
+            else
+              result=FAIL
+              failed+=("$crate")
+            fi
+            echo "::endgroup::"
+            echo "${result}  cargo test -p ${crate} ${targets[*]}"
+            if [ "$result" = FAIL ]; then
+              echo "::error::Crate Tests (${crate}) failed"
+            fi
+          done
+          echo "=== Crate Tests summary ==="
+          for crate in "${crates[@]}"; do
+            case " ${failed[*]} " in
+              *" ${crate} "*) echo "  FAIL ${crate}" ;;
+              *) echo "  ok   ${crate}" ;;
+            esac
+          done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "::error::${#failed[@]} crate(s) failed: ${failed[*]}"
+            exit 1
+          fi
 
   # COLLIERY-I-0696: the database providers' own tests, against a real
   # database. Provider crates are outside the workspace, so no other lane
@@ -593,10 +729,7 @@ jobs:
   provider-tests:
     name: Provider Tests (${{ matrix.provider }})
     needs: changes
-    if: |
-      github.event_name == 'push' ||
-      needs.changes.outputs.providers == 'true' ||
-      needs.changes.outputs.workflows == 'true'
+    if: needs.changes.outputs.provider_tests == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -656,6 +789,10 @@ jobs:
 
       - name: fmt, clippy and tests of the provider
         working-directory: providers/${{ matrix.provider }}
+        env:
+          # The TLS tests of postgres and mysql start containers with a test
+          # CA (CLOACINA-T-1360): here a missing Docker fails them.
+          CLOACINA_TLS_TESTS_REQUIRED: ${{ matrix.provider != 'cloacina-provider-duckdb' && '1' || '' }}
         run: |
           set -euo pipefail
           cargo fmt -- --check
@@ -679,25 +816,16 @@ jobs:
   # the provider for wasm32-wasip3 and runs its members through cloacina; the
   # certify harness (also the Rust consumer fixture) runs them on an embedded
   # runner. Both use the local HTTP test server of cloacina-testing.
+  # CLOACINA-T-1373: one job for the three providers (it was one job each).
+  # The loader tests and the certify harnesses share one build of cloacina in
+  # the root target directory. Each provider has its own steps, and a step
+  # that fails does not stop the steps of the next provider.
   http-provider-tests:
-    name: HTTP Provider Tests (${{ matrix.provider }})
+    name: HTTP Provider Tests
     needs: changes
-    if: |
-      github.event_name == 'push' ||
-      needs.changes.outputs.http-providers == 'true' ||
-      needs.changes.outputs.workflows == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - provider: cloacina-provider-http
-            loader-test: constructor_provider_http
-          - provider: cloacina-provider-slack
-            loader-test: constructor_provider_slack
-          - provider: cloacina-provider-pagerduty
-            loader-test: constructor_provider_pagerduty
+    if: needs.changes.outputs.http_provider_tests == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -716,13 +844,16 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "cloacina-http-provider-tests-${{ matrix.provider }}"
+          shared-key: "cloacina-http-provider-tests"
           workspaces: |
-            providers/${{ matrix.provider }} -> target
+            providers/cloacina-provider-http -> target
+            providers/cloacina-provider-slack -> target
+            providers/cloacina-provider-pagerduty -> target
             . -> target
 
-      - name: fmt, clippy and tests of the provider
-        working-directory: providers/${{ matrix.provider }}
+      - name: "cloacina-provider-http: fmt, clippy and tests"
+        if: ${{ !cancelled() }}
+        working-directory: providers/cloacina-provider-http
         run: |
           set -euo pipefail
           cargo fmt -- --check
@@ -730,11 +861,55 @@ jobs:
           cargo clippy --target wasm32-wasip3 --lib -- -D warnings
           cargo test
 
-      - name: Loader test
-        run: cargo test -p cloacina --features constructors-wasm --test ${{ matrix.loader-test }}
+      - name: "cloacina-provider-http: loader test"
+        if: ${{ !cancelled() }}
+        run: cargo test -p cloacina --features constructors-wasm --test constructor_provider_http
 
-      - name: Certify harness
-        working-directory: providers/${{ matrix.provider }}/certify
+      - name: "cloacina-provider-http: certify harness"
+        if: ${{ !cancelled() }}
+        working-directory: providers/cloacina-provider-http/certify
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: cargo run
+
+      - name: "cloacina-provider-slack: fmt, clippy and tests"
+        if: ${{ !cancelled() }}
+        working-directory: providers/cloacina-provider-slack
+        run: |
+          set -euo pipefail
+          cargo fmt -- --check
+          cargo clippy --all-targets -- -D warnings
+          cargo clippy --target wasm32-wasip3 --lib -- -D warnings
+          cargo test
+
+      - name: "cloacina-provider-slack: loader test"
+        if: ${{ !cancelled() }}
+        run: cargo test -p cloacina --features constructors-wasm --test constructor_provider_slack
+
+      - name: "cloacina-provider-slack: certify harness"
+        if: ${{ !cancelled() }}
+        working-directory: providers/cloacina-provider-slack/certify
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: cargo run
+
+      - name: "cloacina-provider-pagerduty: fmt, clippy and tests"
+        if: ${{ !cancelled() }}
+        working-directory: providers/cloacina-provider-pagerduty
+        run: |
+          set -euo pipefail
+          cargo fmt -- --check
+          cargo clippy --all-targets -- -D warnings
+          cargo clippy --target wasm32-wasip3 --lib -- -D warnings
+          cargo test
+
+      - name: "cloacina-provider-pagerduty: loader test"
+        if: ${{ !cancelled() }}
+        run: cargo test -p cloacina --features constructors-wasm --test constructor_provider_pagerduty
+
+      - name: "cloacina-provider-pagerduty: certify harness"
+        if: ${{ !cancelled() }}
+        working-directory: providers/cloacina-provider-pagerduty/certify
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: cargo run
@@ -743,47 +918,97 @@ jobs:
   examples-docs:
     name: Examples & Docs
     needs: [quick-checks, changes]
-    if: |
-      needs.changes.outputs.rust == 'true' ||
-      needs.changes.outputs.harness == 'true' ||
-      needs.changes.outputs.workflows == 'true' ||
-      needs.changes.outputs.examples == 'true'
+    if: needs.changes.outputs.examples == 'true'
     uses: ./.github/workflows/examples-docs.yml
+    with:
+      examples: true
+      documentation: false
 
-  # Helm chart lint + template (CLOACI-I-0111 / T-0605)
-  helm-chart:
-    name: Helm chart lint
+  # CLOACINA-T-1373: the one build of the docs site on a pull request: the
+  # Simplified Technical English check, the docs coverage check and
+  # `angreal docs build`. It was two jobs: `Build Documentation` of
+  # examples-docs.yml and `build` of docs.yml. docs.yml still builds and
+  # publishes the site on a push to main.
+  docs-build:
+    name: Docs
     needs: changes
-    if: |
-      needs.changes.outputs.charts == 'true' ||
-      needs.changes.outputs.harness == 'true' ||
-      needs.changes.outputs.workflows == 'true'
+    if: needs.changes.outputs.docs_build == 'true'
+    uses: ./.github/workflows/examples-docs.yml
+    with:
+      examples: false
+      documentation: true
+
+  # CLOACINA-T-1373: three short checks that build no Rust, in one job (each
+  # was a job of less than 1 minute). Each check has its own steps and its
+  # own condition; a check that fails does not stop the next one.
+  #   - Helm chart lint + template (CLOACI-I-0111 / T-0605).
+  #   - The release gate (CLOACINA-T-1089): compares the head with the last
+  #     v* tag (OpenAPI document, chart values and a render of the chart with
+  #     the old values file, metrics catalog and code, version constants,
+  #     migration folders, server flags) and asks for a CHANGELOG.md entry
+  #     for each break. It also runs on a pull request that changes only the
+  #     changelog or the docs. See
+  #     docs/src/content/docs/contributing/release-gate.md.
+  #   - The provider guard (CLOACI-T-0872): a change to providers/<name>/src
+  #     or to the provider manifest must bump the provider version (vs the
+  #     version on crates.io) and carry a matching CHANGELOG entry.
+  #     Config-schema changes are BREAKING even when no Rust signature moves
+  #     (providers/PROVIDERS.md). certify/ harness changes are exempt.
+  repo-checks:
+    name: Repository Checks
+    needs: changes
+    if: needs.changes.outputs.repo_checks == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      # `true` when the Helm chart lint ran and passed: the e2e job waits
+      # for it.
+      helm_ok: ${{ steps.helm-ok.outputs.ok }}
+    env:
+      HELM_LINT: ${{ needs.changes.outputs.helm_lint }}
+      RELEASE_GATE: ${{ needs.changes.outputs.release_gate }}
+      PROVIDER_GUARD: ${{ needs.changes.outputs.provider_guard }}
+      # "true": the gate reports its failures as warnings and the job passes.
+      # "false": a failure fails the job.
+      RELEASE_GATE_WARN_ONLY: "false"
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up Helm
-        uses: azure/setup-helm@v4
         with:
-          version: v3.15.0
-
-      - name: helm dependency update
-        # Vendors Bitnami postgresql subchart (conditional dep). Required
-        # before `helm template` even when the dep's condition is false —
-        # helm validates dep presence regardless of condition resolution.
-        run: helm dependency update charts/cloacina-server
+          # The release gate reads the files of the last release tag; the
+          # provider guard compares with the base.
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
+      - name: Set up Helm
+        if: env.HELM_LINT == 'true' || env.RELEASE_GATE == 'true'
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.15.0
+
+      - name: helm dependency update
+        if: env.HELM_LINT == 'true' || env.RELEASE_GATE == 'true'
+        # Vendors Bitnami postgresql subchart (conditional dep). Required
+        # before `helm template` even when the dep's condition is false —
+        # helm validates dep presence regardless of condition resolution.
+        # The release gate's render of the head chart needs it too.
+        run: helm dependency update charts/cloacina-server
+
+      # --- Helm chart lint ---
       - name: Install angreal
+        if: env.HELM_LINT == 'true'
         uses: ./.github/actions/install-angreal
 
       # The same task a person runs (CLOACINA-T-1044): helm lint and every
       # helm template variant of both charts live in .angreal/task_helm.py.
-      - name: helm lint + template variants
+      - name: "Helm chart lint: helm lint + template variants"
+        id: helm-lint
+        if: env.HELM_LINT == 'true'
         run: angreal helm lint
 
       # helm-docs writes the values tables of the chart READMEs
@@ -791,6 +1016,7 @@ jobs:
       # .angreal/task_helm.py; the checksum is the release's checksums.txt
       # entry for the Linux x86_64 tarball.
       - name: Install helm-docs
+        if: ${{ !cancelled() && env.HELM_LINT == 'true' }}
         env:
           HELM_DOCS_VERSION: 1.14.2
           HELM_DOCS_SHA256: a8cf72ada34fad93285ba2a452b38bdc5bd52cc9a571236244ec31022928d6cc
@@ -803,8 +1029,52 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP/helm-docs" helm-docs
           echo "$RUNNER_TEMP/helm-docs" >> "$GITHUB_PATH"
 
-      - name: Chart READMEs match values.yaml (helm-docs)
+      - name: "Helm chart lint: chart READMEs match values.yaml (helm-docs)"
+        id: helm-docs
+        if: ${{ !cancelled() && env.HELM_LINT == 'true' }}
         run: angreal helm docs --check
+
+      - name: Helm chart lint passed
+        id: helm-ok
+        if: steps.helm-lint.outcome == 'success' && steps.helm-docs.outcome == 'success'
+        run: echo "ok=true" >> "$GITHUB_OUTPUT"
+
+      # --- Release gate ---
+      - name: Install PyYAML
+        if: ${{ !cancelled() && env.RELEASE_GATE == 'true' }}
+        working-directory: ${{ runner.temp }}
+        run: python -m pip install pyyaml
+
+      - name: "Release gate: unit tests of the gate"
+        if: ${{ !cancelled() && env.RELEASE_GATE == 'true' }}
+        run: python -I scripts/tests/test_check_release_compat.py
+
+      - name: Release gate
+        if: ${{ !cancelled() && env.RELEASE_GATE == 'true' }}
+        run: |
+          if [ "$RELEASE_GATE_WARN_ONLY" = "true" ]; then
+            python -I scripts/check_release_compat.py --warn-only
+          else
+            python -I scripts/check_release_compat.py
+          fi
+
+      # --- Provider guard ---
+      # The base is the base branch of the pull request, or the parent
+      # commit of the merge group.
+      - name: "Provider guard: version bump + changelog"
+        if: ${{ !cancelled() && env.PROVIDER_GUARD == 'true' }}
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          if [ -n "$QUEUE_BASE_SHA" ]; then
+            base="$QUEUE_BASE_SHA"
+          else
+            git fetch origin "$BASE_REF" --depth=1
+            base="origin/$BASE_REF"
+          fi
+          python3 scripts/provider_wave.py pr-check --base "$base"
 
   # End-to-end Helm chart install on a kind cluster (CLOACI-I-0111 / T-0605).
   # Builds the cloacina-server image, loads it into kind, helm-installs the
@@ -813,12 +1083,12 @@ jobs:
   # runs the chart's own compiler, publishes a Python package with a lock
   # file and a Rust package that fetches its crates, and runs the Python
   # workflow on an agent the Kubernetes actuator starts.
+  # CLOACINA-T-1373: it waits for the Helm chart lint of `Repository Checks`.
+  # `!cancelled()` lets it run when a different check of that job failed.
   helm-chart-e2e:
     name: Helm chart e2e (kind)
-    needs: [helm-chart, changes]
-    if: |
-      needs.changes.outputs.charts == 'true' ||
-      needs.changes.outputs.workflows == 'true'
+    needs: [repo-checks, changes]
+    if: ${{ !cancelled() && needs.changes.outputs.helm_e2e == 'true' && needs.repo-checks.outputs.helm_ok == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -1469,3 +1739,88 @@ jobs:
           echo "=== describe ==="
           kubectl describe pods -l app.kubernetes.io/instance=cloacina \
             -n cloacina-e2e || true
+
+  # CLOACINA-T-1373: the lanes that were workflows with their own `paths`
+  # filter on pull requests. A `paths` filter does not apply to
+  # `merge_group`, so `Detect Changes` decides here.
+  fleet-e2e:
+    name: Fleet E2E
+    needs: changes
+    if: needs.changes.outputs.fleet_e2e == 'true'
+    uses: ./.github/workflows/fleet-e2e.yml
+
+  cli-e2e:
+    name: CLI E2E
+    needs: changes
+    if: needs.changes.outputs.cli_e2e == 'true'
+    uses: ./.github/workflows/cli-e2e.yml
+
+  signing-e2e:
+    name: Signing E2E
+    needs: changes
+    if: needs.changes.outputs.signing_e2e == 'true'
+    uses: ./.github/workflows/signing-e2e.yml
+
+  aws-emulator:
+    name: AWS Emulator
+    needs: changes
+    if: needs.changes.outputs.aws_emulator == 'true'
+    uses: ./.github/workflows/aws-emulator.yml
+
+  # The build job of images.yml asks for `packages: write` (the release
+  # pushes). A called workflow cannot get more than its caller has. Here
+  # `publish` is false: there is no registry login and no push.
+  images:
+    name: Images
+    needs: changes
+    if: needs.changes.outputs.images == 'true'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/images.yml
+    with:
+      publish: false
+
+  # CLOACINA-T-1373: the one check that a ruleset on `main` requires. It
+  # needs every job of the two tiers. A skipped job passes; a job that
+  # failed or was cancelled fails this job. A new job of this workflow must
+  # be in `needs`.
+  ci-result:
+    name: CI result
+    needs:
+      - changes
+      - quick-checks
+      - repo-checks
+      - spec-check
+      - ui-checks
+      - cloacina-tests
+      - compiler-tests
+      - crate-tests
+      - docs-build
+      - provider-tests
+      - http-provider-tests
+      - examples-docs
+      - helm-chart-e2e
+      - fleet-e2e
+      - cli-e2e
+      - signing-e2e
+      - aws-emulator
+      - images
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Result of each job
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<<"$NEEDS" | sort
+          bad=$(jq -r '[to_entries[]
+            | select(.value.result == "failure" or .value.result == "cancelled")
+            | .key] | join(" ")' <<<"$NEEDS")
+          if [ -n "$bad" ]; then
+            echo "::error::failed or cancelled: ${bad}"
+            exit 1
+          fi
+          echo "No job failed."
