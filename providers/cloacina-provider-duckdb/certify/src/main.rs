@@ -271,25 +271,13 @@ async fn start_runner(url: &str) -> DefaultRunner {
         .enable_registry_reconciler(false)
         .build()
         .unwrap_or_else(|e| fail(format!("runner config: {e}")));
-    // A runner that just shut down can still hold the SQLite file for a
-    // moment ("database is locked"): retry for a few seconds.
-    let mut attempt = 0;
-    loop {
-        match DefaultRunner::builder()
-            .database_url(url)
-            .with_config(config.clone())
-            .runtime_arc(Arc::new(cloacina::Runtime::new()))
-            .build()
-            .await
-        {
-            Ok(r) => return r,
-            Err(e) if attempt < 50 && e.to_string().contains("database is locked") => {
-                attempt += 1;
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            Err(e) => fail(format!("runner: {e}")),
-        }
-    }
+    DefaultRunner::builder()
+        .database_url(url)
+        .with_config(config)
+        .runtime_arc(Arc::new(cloacina::Runtime::new()))
+        .build()
+        .await
+        .unwrap_or_else(|e| fail(format!("runner: {e}")))
 }
 
 /// Schedules both triggers (an upsert keeps a stored cursor). Gives the id of

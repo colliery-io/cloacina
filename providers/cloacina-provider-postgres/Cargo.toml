@@ -26,6 +26,8 @@ ignored = ["cloacina-constructor-contract", "fidius-core", "fidius-macro", "serd
 # a tokio runtime, which a wasm32-wasip2 component does not have.
 [package.metadata.cloacina]
 runtime = "native"
+# The provider wave starts this for the certify harness (COLLIERY-I-0699).
+certify-services = ["postgres"]
 
 [lib]
 # cdylib: the library the loader opens; rlib: so `emit_manifest` links

@@ -16,8 +16,27 @@ guards can run it directly:
 
     python scripts/provider_wave.py classify [--json]
     python scripts/provider_wave.py guard <provider-dir-name>
-    python scripts/provider_wave.py compat --wave <wave-id> [--certified <name>...]
+    python scripts/provider_wave.py compat --wave <wave-id> [--certified <name>...] [--verdicts <dir>]
     python scripts/provider_wave.py pr-check --base <git-ref>
+    python scripts/provider_wave.py matrix [--json]
+    python scripts/provider_wave.py boundary <provider-dir-name>
+    python scripts/provider_wave.py dev-patch on|off|status
+    python scripts/provider_wave.py notes --wave <wave-id> --verdicts <dir> [--dry-run]
+
+COLLIERY-I-0699 (CLOACINA-T-1345): the wave workflow runs one matrix leg per
+provider. `matrix` gives the legs: each `providers/cloacina-provider-*` folder
+with a Cargo.toml, with the runtime, WASM target and certify services that its
+`[package.metadata.cloacina]` names. `notes` writes the wave notes from the
+verdict files of the legs.
+
+The build boundary (Dylan, note n-6 on COLLIERY-I-0699): a provider's
+committed manifest names the published core range it supports
+(`cloacina-constructor-contract = "0.13"`), and a release builds the tagged
+commit as committed. `dev-patch on` writes the git-ignored
+`providers/.cargo/config.toml`, a `[patch.crates-io]` to the core crates in
+`crates/`, for development and CI against unreleased core; cargo reads it
+when it runs in a folder under providers/. The release never turns it on, and
+`boundary` fails when it is on or a manifest has a path dep on `crates/`.
 
 `pr-check` is the PR guard: any provider whose src/ changed relative to
 --base must carry a version bump (vs crates.io) and a matching CHANGELOG
@@ -39,11 +58,21 @@ COMPAT = PROVIDERS_DIR / "COMPAT.toml"
 UA = "cloacina-provider-wave (https://github.com/colliery-io/cloacina)"
 
 
+# The services a certify harness can ask for in
+# `[package.metadata.cloacina] certify-services`. The wave workflow starts each.
+KNOWN_SERVICES = ("postgres", "mysql", "kafka", "aws-emulator")
+DEFAULT_WASM_TARGET = "wasm32-wasip2"
+WASM_TARGETS = ("wasm32-wasip2", "wasm32-wasip3")
+PROVIDER_PREFIX = "cloacina-provider-"
+
+
 def providers():
-    """Provider crate dirs (have Cargo.toml; certify/ harnesses excluded)."""
+    """Provider crate dirs: `providers/cloacina-provider-*` with a Cargo.toml.
+    Other folders under providers/ (for example a test emulator) are not
+    providers."""
     out = []
     for d in sorted(PROVIDERS_DIR.iterdir()):
-        if d.is_dir() and (d / "Cargo.toml").exists():
+        if d.is_dir() and d.name.startswith(PROVIDER_PREFIX) and (d / "Cargo.toml").exists():
             out.append(d)
     return out
 
@@ -68,13 +97,59 @@ def crates_io_version(name: str):
 
 
 def core_pin(cargo_toml: Path):
-    """The provider's cloacina-constructor-contract pin — its certified-core claim."""
+    """The provider's cloacina-constructor-contract pin — its certified-core claim.
+    Reads the string form (`= "0.13"`) and the table form
+    (`= { version = "0.13", features = [..] }`). A path dep has no pin."""
+    text = cargo_toml.read_text()
     m = re.search(
-        r'^cloacina-constructor-contract\s*=\s*"=?\s*([\d.]+)"',
-        cargo_toml.read_text(),
-        re.MULTILINE,
+        r'^cloacina-constructor-contract\s*=\s*"=?\s*([\d.]+)"', text, re.MULTILINE
     )
-    return m.group(1) if m else None
+    if m:
+        return m.group(1)
+    m = re.search(r"^cloacina-constructor-contract\s*=\s*\{([^}]*)\}", text, re.MULTILINE)
+    if m and not re.search(r"\bpath\s*=", m.group(1)):
+        v = re.search(r'\bversion\s*=\s*"=?\s*([\d.]+)"', m.group(1))
+        if v:
+            return v.group(1)
+    return None
+
+
+def cloacina_metadata(cargo_toml: Path) -> str:
+    """The text of the `[package.metadata.cloacina]` table, or ""."""
+    m = re.search(
+        r"^\[package\.metadata\.cloacina\](.*?)(?=^\[|\Z)",
+        cargo_toml.read_text(),
+        re.MULTILINE | re.DOTALL,
+    )
+    return m.group(1) if m else ""
+
+
+def wasm_target(cargo_toml: Path):
+    """The WASM target of a WASM provider (`wasm-target`, default
+    wasm32-wasip2), or None for a native provider."""
+    if provider_runtime(cargo_toml) == "native":
+        return None
+    m = re.search(r'^\s*wasm-target\s*=\s*"([^"]+)"', cloacina_metadata(cargo_toml), re.MULTILINE)
+    target = m.group(1) if m else DEFAULT_WASM_TARGET
+    if target not in WASM_TARGETS:
+        raise ValueError(f"{cargo_toml}: wasm-target {target!r} is not one of {WASM_TARGETS}")
+    return target
+
+
+def certify_services(cargo_toml: Path) -> list:
+    """The services the certify harness needs (`certify-services`, default none)."""
+    m = re.search(
+        r"^\s*certify-services\s*=\s*\[([^\]]*)\]", cloacina_metadata(cargo_toml), re.MULTILINE
+    )
+    if not m:
+        return []
+    services = re.findall(r'"([^"]+)"', m.group(1))
+    unknown = [x for x in services if x not in KNOWN_SERVICES]
+    if unknown:
+        raise ValueError(
+            f"{cargo_toml}: unknown certify-services {unknown}; known: {list(KNOWN_SERVICES)}"
+        )
+    return services
 
 
 def provider_runtime(cargo_toml: Path):
@@ -136,6 +211,10 @@ def guard(provider_dir: Path) -> list:
     # Ship form: no path deps anywhere in the provider manifest.
     for m in re.finditer(r"^\s*[\w-]+\s*=\s*\{[^}]*path\s*=", text, re.MULTILINE):
         fails.append(f"path dep in Cargo.toml: {m.group(0).strip()[:60]}")
+    # The build boundary: the certify harness resolves core from crates.io and
+    # the dev patch is off. (Path deps of the provider manifest: just above.)
+    own = f"{cargo.relative_to(REPO)}: path dep"
+    fails += [f for f in boundary(provider_dir) if not f.startswith(own)]
 
     if re.search(r"^publish\s*=\s*false", text, re.MULTILINE):
         fails.append("publish = false still set (wave prep must flip it)")
@@ -210,6 +289,139 @@ def changed_providers(base: str):
     return [PROVIDERS_DIR / h for h in sorted(hit) if (PROVIDERS_DIR / h / "Cargo.toml").exists()]
 
 
+# A dep whose inline table has `path = "../crates/<name>"` (any depth).
+CORE_PATH_DEP = re.compile(
+    r'^[ \t]*(?P<dep>[\w-]+)\s*=\s*\{[^}\n]*\bpath\s*=\s*"(?:\.\./)+crates/[\w-]+/?"',
+    re.MULTILINE,
+)
+DEV_PATCH = PROVIDERS_DIR / ".cargo" / "config.toml"
+
+
+def boundary(provider_dir: Path) -> list:
+    """The build boundary of a release: the provider and its certify harness
+    resolve core from crates.io, as committed. Returns the failures."""
+    fails = []
+    if DEV_PATCH.exists():
+        fails.append(f"{DEV_PATCH.relative_to(REPO)} exists: the dev patch is on "
+                     "(`provider_wave.py dev-patch off`)")
+    for cargo in (provider_dir / "Cargo.toml", provider_dir / "certify" / "Cargo.toml"):
+        if not cargo.exists():
+            continue
+        text = cargo.read_text()
+        rel = cargo.relative_to(REPO)
+        for m in CORE_PATH_DEP.finditer(text):
+            fails.append(f"{rel}: path dep on core: {m.group('dep')}")
+        if re.search(r"^\[patch[.\]]", text, re.MULTILINE):
+            fails.append(f"{rel}: has a [patch] table")
+    return fails
+
+
+def core_crates() -> list:
+    """(name, dir) of each publishable crate in crates/."""
+    out = []
+    for cargo in sorted((REPO / "crates").glob("*/Cargo.toml")):
+        text = cargo.read_text()
+        name = manifest_field(cargo, "name")
+        if name and not re.search(r"^publish\s*=\s*false", text, re.MULTILINE):
+            out.append((name, cargo.parent))
+    return out
+
+
+def dev_patch_text() -> str:
+    lines = [
+        "# GENERATED by `scripts/provider_wave.py dev-patch on` (COLLIERY-I-0699).",
+        "# Development and CI only: providers build against the core crates in",
+        "# crates/. A release never turns this on. Remove: `dev-patch off`.",
+        "# The patch applies only when the crate version in crates/ is in the",
+        "# provider's range; cargo warns about each patch that a provider does not use.",
+        "",
+        "[patch.crates-io]",
+    ]
+    lines += [f'{name} = {{ path = "{d.resolve()}" }}' for name, d in core_crates()]
+    return "\n".join(lines) + "\n"
+
+
+def dev_patch(action: str) -> str:
+    if action == "on":
+        DEV_PATCH.parent.mkdir(exist_ok=True)
+        DEV_PATCH.write_text(dev_patch_text())
+        return f"dev patch on: {DEV_PATCH.relative_to(REPO)} ({len(core_crates())} core crates)"
+    if action == "off":
+        if DEV_PATCH.exists():
+            DEV_PATCH.unlink()
+        if DEV_PATCH.parent.exists() and not any(DEV_PATCH.parent.iterdir()):
+            DEV_PATCH.parent.rmdir()
+        return "dev patch off"
+    return "dev patch " + ("on" if DEV_PATCH.exists() else "off")
+
+
+def matrix_rows(published_lookup=crates_io_version) -> list:
+    """One row per provider: what its wave leg needs."""
+    rows = []
+    for d in providers():
+        cargo = d / "Cargo.toml"
+        name = manifest_field(cargo, "name")
+        local = manifest_field(cargo, "version")
+        published = published_lookup(name)
+        rows.append({
+            "dir": d.name,
+            "name": name,
+            "version": local,
+            "published": published or "",
+            "candidate": local != published,
+            "runtime": provider_runtime(cargo),
+            "wasm_target": wasm_target(cargo) or "",
+            "services": certify_services(cargo),
+        })
+    return rows
+
+
+# The state of a provider in a wave, from its verdicts.
+def provider_state(v) -> str:
+    if v is None:
+        return "left out: the wave leg wrote no verdict"
+    if not v.get("certified"):
+        return f"left out: {v.get('failed_step') or 'certify'} failed"
+    published = v.get("published", "no")
+    if published == "yes":
+        return f"published {v.get('version')}"
+    if published == "dry-run":
+        return f"certified; `cargo publish --dry-run` of {v.get('version')} passed"
+    if published == "failed":
+        return f"certified; publish of {v.get('version')} failed"
+    if published == "pending":
+        return f"certified; {v.get('version')} not published (the publish job did not run)"
+    return "certified (no new version)"
+
+
+def read_verdicts(verdict_dir: Path) -> dict:
+    """{provider name: verdict} from the `*.json` verdict files of the legs.
+    A certify verdict comes first; a publish verdict (`"stage": "publish"`)
+    then sets `published`."""
+    files = [json.loads(f.read_text()) for f in sorted(Path(verdict_dir).rglob("*.json"))]
+    out = {}
+    for v in sorted(files, key=lambda v: v.get("stage") == "publish"):
+        out.setdefault(v["name"], {}).update(v)
+    return out
+
+
+def wave_notes(wave_id: str, verdicts: dict, dry_run: bool) -> str:
+    lines = [
+        f"## Provider wave {wave_id}" + (" (dry run: nothing published)" if dry_run else ""),
+        "",
+        "| Provider | Version | Runtime | State |",
+        "|---|---|---|---|",
+    ]
+    for d in providers():
+        cargo = d / "Cargo.toml"
+        name = manifest_field(cargo, "name")
+        v = verdicts.get(name)
+        version = (v or {}).get("version") or manifest_field(cargo, "version")
+        lines.append(f"| `{name}` | {version} | {provider_runtime(cargo)} | {provider_state(v)} |")
+    lines += ["", "Tested set: `providers/COMPAT.toml`."]
+    return "\n".join(lines) + "\n"
+
+
 def cmd_classify(args) -> int:
     rows = classify()
     if args.json:
@@ -239,7 +451,50 @@ def cmd_guard(args) -> int:
 
 
 def cmd_compat(args) -> int:
-    write_compat(args.wave, set(args.certified or []))
+    certified = set(args.certified or [])
+    if args.verdicts:
+        certified |= {n for n, v in read_verdicts(Path(args.verdicts)).items() if v.get("certified")}
+    write_compat(args.wave, certified)
+    return 0
+
+
+def cmd_matrix(args) -> int:
+    try:
+        rows = matrix_rows()
+    except ValueError as e:
+        print(f"matrix: {e}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(rows))
+        return 0
+    for r in rows:
+        target = r["wasm_target"] or "host"
+        services = ", ".join(r["services"]) or "none"
+        tag = "candidate" if r["candidate"] else "re-certify only"
+        print(f"{r['name']} {r['version']} ({r['runtime']}, {target}; services: {services}) -> {tag}")
+    return 0
+
+
+def cmd_boundary(args) -> int:
+    d = PROVIDERS_DIR / args.provider
+    if not (d / "Cargo.toml").exists():
+        print(f"no such provider: {args.provider}", file=sys.stderr)
+        return 2
+    fails = boundary(d)
+    for f in fails:
+        print(f"✗ {args.provider}: {f}", file=sys.stderr)
+    if not fails:
+        print(f"✓ {args.provider}: builds as committed, core from crates.io")
+    return 1 if fails else 0
+
+
+def cmd_dev_patch(args) -> int:
+    print(dev_patch(args.action))
+    return 0
+
+
+def cmd_notes(args) -> int:
+    print(wave_notes(args.wave, read_verdicts(Path(args.verdicts)), args.dry_run), end="")
     return 0
 
 
@@ -316,11 +571,24 @@ def main(argv) -> int:
     co = sub.add_parser("compat")
     co.add_argument("--wave", required=True)
     co.add_argument("--certified", nargs="*")
+    co.add_argument("--verdicts", help="folder of the verdict files of the wave legs")
     pc = sub.add_parser("pr-check")
     pc.add_argument("--base", required=True)
+    m = sub.add_parser("matrix")
+    m.add_argument("--json", action="store_true")
+    b = sub.add_parser("boundary")
+    b.add_argument("provider")
+    dp = sub.add_parser("dev-patch")
+    dp.add_argument("action", choices=["on", "off", "status"])
+    n = sub.add_parser("notes")
+    n.add_argument("--wave", required=True)
+    n.add_argument("--verdicts", required=True)
+    n.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
     return {"classify": cmd_classify, "guard": cmd_guard,
-            "compat": cmd_compat, "pr-check": cmd_pr_check}[args.cmd](args)
+            "compat": cmd_compat, "pr-check": cmd_pr_check,
+            "matrix": cmd_matrix, "boundary": cmd_boundary,
+            "dev-patch": cmd_dev_patch, "notes": cmd_notes}[args.cmd](args)
 
 
 if __name__ == "__main__":
