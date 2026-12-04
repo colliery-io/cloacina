@@ -19,8 +19,23 @@ use std::path::{Path, PathBuf};
 use super::manifest::{self, PackageLanguage};
 use crate::shared::error::CliError;
 
-pub fn run(dir: &Path, out: Option<&Path>, sign: Option<&Path>) -> Result<(), CliError> {
-    let produced = pack_to(dir, out)?;
+/// Whether `pack` writes the package's source into `[metadata] source`
+/// (CLOACINA-T-1372).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordSource {
+    /// From git, when the package folder is in a git checkout.
+    FromGit,
+    /// No source (`--no-source`).
+    Off,
+}
+
+pub fn run(
+    dir: &Path,
+    out: Option<&Path>,
+    sign: Option<&Path>,
+    record_source: RecordSource,
+) -> Result<(), CliError> {
+    let produced = pack_to(dir, out, record_source)?;
     // CLOACINA-T-1062: `--sign` writes the signature beside the archive
     // (`<archive>.sig`). `package upload` sends it with the archive. The
     // archive's path stays the one line on stdout.
@@ -39,7 +54,16 @@ pub fn run(dir: &Path, out: Option<&Path>, sign: Option<&Path>) -> Result<(), Cl
 /// validated for the server-expected `workflow/` layout up front so a
 /// mis-laid-out module fails here rather than at upload. (Reading the manifest
 /// through `CloacinaMetadata` also rejects `package_type` / `[[metadata.triggers]]`.)
-pub fn pack_to(dir: &Path, out: Option<&Path>) -> Result<PathBuf, CliError> {
+///
+/// CLOACINA-T-1372: with `RecordSource::FromGit`, a package folder in a git
+/// checkout gets `[metadata] source` in the archive's `package.toml`, so the
+/// content hash and the signature cover it. A `source` written in
+/// `package.toml` by hand is kept as it is.
+pub fn pack_to(
+    dir: &Path,
+    out: Option<&Path>,
+    record_source: RecordSource,
+) -> Result<PathBuf, CliError> {
     let meta = manifest::read_metadata(dir)?;
     let lang = manifest::language(&meta)?;
     match lang {
@@ -64,8 +88,13 @@ pub fn pack_to(dir: &Path, out: Option<&Path>) -> Result<PathBuf, CliError> {
     // resolution having happened.
     let raw = std::fs::read_to_string(dir.join("package.toml"))
         .map_err(|e| CliError::UserError(format!("read package.toml: {e}")))?;
-    let resolved = cloacina_workflow_plugin::manifest::resolve_manifest_str(&raw, dir)
+    let mut resolved = cloacina_workflow_plugin::manifest::resolve_manifest_str(&raw, dir)
         .map_err(CliError::UserError)?;
+    if record_source == RecordSource::FromGit
+        && let Some(source) = super::source::read_git_source(dir)
+    {
+        add_source(&mut resolved, &source)?;
+    }
     let raw_value: toml::Value = toml::from_str(&raw)
         .map_err(|e| CliError::UserError(format!("invalid package.toml: {e}")))?;
 
@@ -96,6 +125,24 @@ pub fn pack_to(dir: &Path, out: Option<&Path>) -> Result<PathBuf, CliError> {
     Ok(produced.path)
 }
 
+/// Put `source` in `[metadata]` of the resolved manifest, unless the manifest
+/// has one.
+fn add_source(
+    doc: &mut toml::Value,
+    source: &cloacina_workflow_plugin::PackageSource,
+) -> Result<(), CliError> {
+    let Some(meta) = doc.get_mut("metadata").and_then(|m| m.as_table_mut()) else {
+        return Ok(());
+    };
+    if meta.contains_key("source") {
+        return Ok(());
+    }
+    let value = toml::Value::try_from(source)
+        .map_err(|e| CliError::UserError(format!("serialize the package source: {e}")))?;
+    meta.insert("source".to_string(), value);
+    Ok(())
+}
+
 /// Recursive copy of a package source tree into `dst`, skipping build
 /// output/VCS dirs that don't belong in an archive (`target`, `.git`,
 /// `node_modules`, `__pycache__`) and any prior archives.
@@ -124,4 +171,177 @@ fn copy_package_tree(src: &Path, dst: &Path) -> Result<(), CliError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    //! CLOACINA-T-1372: `pack` records the source of a package packed in a
+    //! git checkout, for Rust and Python packages.
+
+    use super::*;
+    use crate::nouns::package::new::{ScaffoldKind, ScaffoldLang};
+    use cloacina_workflow_plugin::PackageSource;
+    use std::process::Command;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=Robin",
+                "-c",
+                "user.email=robin@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    fn head(dir: &Path) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    /// A git repository with a scaffolded package at `sub` (`""`: the
+    /// root), committed, with a remote that carries a token.
+    fn repo_with_package(lang: ScaffoldLang, sub: &str) -> (tempfile::TempDir, PathBuf) {
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q"]);
+        git(
+            repo.path(),
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://robin:tok3n@git.example.com/team/jobs.git",
+            ],
+        );
+        let dir = if sub.is_empty() {
+            repo.path().join("pkg")
+        } else {
+            repo.path().join(sub)
+        };
+        crate::nouns::package::new::run("jobs-pkg", lang, ScaffoldKind::Workflow, Some(&dir))
+            .unwrap();
+        // The package at the root: move its files up.
+        let dir = if sub.is_empty() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let entry = entry.unwrap();
+                std::fs::rename(entry.path(), repo.path().join(entry.file_name())).unwrap();
+            }
+            std::fs::remove_dir(&dir).unwrap();
+            repo.path().to_path_buf()
+        } else {
+            dir
+        };
+        git(repo.path(), &["add", "-A"]);
+        git(repo.path(), &["commit", "-q", "-m", "package"]);
+        (repo, dir)
+    }
+
+    /// Pack `dir` and read `[metadata] source` back from the archive.
+    fn packed_source(dir: &Path, record: RecordSource) -> Option<PackageSource> {
+        let out_dir = tempfile::tempdir().unwrap();
+        let archive = out_dir.path().join("pkg.cloacina");
+        let produced = pack_to(dir, Some(&archive), record).unwrap();
+        let extract = out_dir.path().join("x");
+        std::fs::create_dir_all(&extract).unwrap();
+        let source_dir =
+            cloacina_workflow_plugin::unpack_limit::unpack_package(&produced, &extract).unwrap();
+        cloacina_workflow_plugin::manifest::load_resolved_manifest(&source_dir)
+            .unwrap()
+            .metadata
+            .source
+    }
+
+    #[test]
+    fn a_clean_checkout_records_remote_commit_and_path() {
+        for lang in [ScaffoldLang::Rust, ScaffoldLang::Python] {
+            let (repo, dir) = repo_with_package(lang, "");
+            let source = packed_source(&dir, RecordSource::FromGit).unwrap();
+            assert_eq!(
+                source.repository.as_deref(),
+                Some("https://git.example.com/team/jobs.git"),
+                "the token is stripped"
+            );
+            assert_eq!(source.commit.as_deref(), Some(head(repo.path()).as_str()));
+            assert_eq!(source.path.as_deref(), Some("."));
+            assert_eq!(source.dirty, Some(false));
+        }
+    }
+
+    #[test]
+    fn a_package_in_a_subfolder_records_its_path() {
+        for lang in [ScaffoldLang::Rust, ScaffoldLang::Python] {
+            let (_repo, dir) = repo_with_package(lang, "packages/jobs");
+            let source = packed_source(&dir, RecordSource::FromGit).unwrap();
+            assert_eq!(source.path.as_deref(), Some("packages/jobs"));
+            assert_eq!(source.dirty, Some(false));
+        }
+    }
+
+    #[test]
+    fn uncommitted_changes_mark_the_package_dirty() {
+        for lang in [ScaffoldLang::Rust, ScaffoldLang::Python] {
+            let (_repo, dir) = repo_with_package(lang, "packages/jobs");
+            let manifest = dir.join("package.toml");
+            let text = std::fs::read_to_string(&manifest).unwrap();
+            std::fs::write(&manifest, format!("{text}\n# changed\n")).unwrap();
+            let source = packed_source(&dir, RecordSource::FromGit).unwrap();
+            assert_eq!(source.dirty, Some(true));
+        }
+    }
+
+    #[test]
+    fn no_source_flag_and_a_folder_outside_git_record_none() {
+        let (_repo, dir) = repo_with_package(ScaffoldLang::Python, "packages/jobs");
+        assert_eq!(packed_source(&dir, RecordSource::Off), None);
+
+        let plain = tempfile::tempdir().unwrap();
+        let dir = plain.path().join("jobs");
+        crate::nouns::package::new::run(
+            "jobs-pkg",
+            ScaffoldLang::Python,
+            ScaffoldKind::Workflow,
+            Some(&dir),
+        )
+        .unwrap();
+        if super::super::source::read_git_source(&dir).is_none() {
+            assert_eq!(packed_source(&dir, RecordSource::FromGit), None);
+        }
+    }
+
+    #[test]
+    fn a_source_written_by_hand_is_kept() {
+        let (_repo, dir) = repo_with_package(ScaffoldLang::Python, "packages/jobs");
+        let manifest = dir.join("package.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let text = text.replacen(
+            "[metadata]",
+            "[metadata]\nsource = { repository = \"https://git.example.com/other.git\" }",
+            1,
+        );
+        std::fs::write(&manifest, text).unwrap();
+        let source = packed_source(&dir, RecordSource::FromGit).unwrap();
+        assert_eq!(
+            source,
+            PackageSource {
+                repository: Some("https://git.example.com/other.git".to_string()),
+                ..Default::default()
+            }
+        );
+    }
 }

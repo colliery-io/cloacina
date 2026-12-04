@@ -49,6 +49,7 @@ async fn test_store_and_get_package_metadata() {
         declared_surfaces: vec![],
         task_docs: Default::default(),
         python_platforms: None,
+        source: None,
     };
 
     // Create a corresponding workflow_registry entry first
@@ -113,6 +114,7 @@ async fn test_store_duplicate_package_metadata() {
         declared_surfaces: vec![],
         task_docs: Default::default(),
         python_platforms: None,
+        source: None,
     };
 
     // Create a corresponding workflow_registry entry first
@@ -196,6 +198,7 @@ async fn test_list_all_packages() {
             declared_surfaces: vec![],
             task_docs: Default::default(),
             python_platforms: None,
+            source: None,
         };
 
         package_names.push(test_metadata.package_name.clone());
@@ -251,6 +254,7 @@ async fn test_delete_package_metadata() {
         declared_surfaces: vec![],
         task_docs: Default::default(),
         python_platforms: None,
+        source: None,
     };
 
     // Create a corresponding workflow_registry entry first
@@ -390,6 +394,7 @@ async fn test_store_package_with_complex_metadata() {
         declared_surfaces: vec![],
         task_docs: Default::default(),
         python_platforms: None,
+        source: None,
     };
 
     // Create a corresponding workflow_registry entry first
@@ -469,6 +474,7 @@ async fn test_store_package_with_invalid_uuid() {
         declared_surfaces: vec![],
         task_docs: Default::default(),
         python_platforms: None,
+        source: None,
     };
 
     // Try to store with invalid UUID
@@ -534,6 +540,7 @@ async fn test_package_versioning() {
         declared_surfaces: vec![],
         task_docs: Default::default(),
         python_platforms: None,
+        source: None,
     };
     workflow_packages_dal
         .store_package_metadata(&registry_id, &meta_v1, storage_type, None)
@@ -860,6 +867,7 @@ async fn test_a_pin_cannot_land_between_the_in_use_check_and_the_delete() {
                 declared_surfaces: vec![],
                 task_docs: Default::default(),
                 python_platforms: None,
+                source: None,
             },
             StorageType::Database,
             None,

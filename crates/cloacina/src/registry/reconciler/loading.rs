@@ -3836,6 +3836,7 @@ mod tests {
             accumulators: Vec::new(),
             providers: Default::default(),
             vendored: None,
+            source: None,
         }
     }
 

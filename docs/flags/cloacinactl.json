@@ -2185,6 +2185,25 @@
           ]
         },
         {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "Do not record the source of the package. By default, a package packed in a git checkout gets `[metadata] source`: the remote URL with no credentials, the commit, the package folder in the repository, and whether the working tree has changes that are not committed",
+          "hidden": false,
+          "id": "no_source",
+          "long": "no-source",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_delimiter": null,
+          "value_names": [
+            "NO_SOURCE"
+          ]
+        },
+        {
           "default": "524288000",
           "env": "CLOACINA_MAX_UNPACKED_BYTES",
           "global": false,
@@ -2266,6 +2285,25 @@
           "value_delimiter": null,
           "value_names": [
             "KEY_FILE"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "Do not record the source of the package (see `package pack`)",
+          "hidden": false,
+          "id": "no_source",
+          "long": "no-source",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_delimiter": null,
+          "value_names": [
+            "NO_SOURCE"
           ]
         },
         {
@@ -4129,6 +4167,89 @@
       "hidden": false,
       "name": "delete",
       "path": "cloacinactl tenant pool delete"
+    },
+    {
+      "about": "The settings of a tenant. A tenant admin of the tenant, or a platform admin, reads and sets them",
+      "args": [],
+      "hidden": false,
+      "name": "settings",
+      "path": "cloacinactl tenant settings"
+    },
+    {
+      "about": "Show the settings of a tenant",
+      "args": [
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": null,
+          "hidden": false,
+          "id": "tenant",
+          "long": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TENANT"
+          ]
+        }
+      ],
+      "hidden": false,
+      "name": "get",
+      "path": "cloacinactl tenant settings get"
+    },
+    {
+      "about": "Set the settings that are given; the others keep their value",
+      "args": [
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": null,
+          "hidden": false,
+          "id": "tenant",
+          "long": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TENANT"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "Refuse an upload of a package packed from a working tree with changes that were not committed (`[metadata] source` with `dirty = true`): `400 dirty_package`. Default false",
+          "hidden": false,
+          "id": "refuse_dirty_packages",
+          "long": "refuse-dirty-packages",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "BOOL"
+          ]
+        }
+      ],
+      "hidden": false,
+      "name": "set",
+      "path": "cloacinactl tenant settings set"
     },
     {
       "about": "Key — API key lifecycle",

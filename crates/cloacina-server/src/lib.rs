@@ -2655,6 +2655,15 @@ fn registered_routes(
             "/tenants/{tenant_id}/trusted-keys/{key_id}",
             crate::routes::trusted_keys::revoke_trusted_key,
         )
+        // CLOACINA-T-1372: the settings of a tenant.
+        .get(
+            "/tenants/{tenant_id}/settings",
+            crate::routes::tenant_settings::get_tenant_settings,
+        )
+        .patch(
+            "/tenants/{tenant_id}/settings",
+            crate::routes::tenant_settings::update_tenant_settings,
+        )
         // CLOACI-T-0862: tenant secrets CRUD (metadata-only reads). Values are
         // write-only (create/rotate body); list/get never return a value.
         .post(
@@ -3526,6 +3535,9 @@ mod tests {
     /// A signed upload end to end, and the signature check at load
     /// (CLOACINA-T-1062).
     mod package_signing;
+    /// The source of a package in the routes, and the dirty refusal
+    /// (CLOACINA-T-1372).
+    mod package_source;
     mod task_output;
     mod tenant_runner_start;
     /// Router tests of the trusted keys of package signing (CLOACINA-T-1061).

@@ -98,7 +98,13 @@ from ._generated.api.secrets import (
     list_secrets,
     rotate_secret,
 )
-from ._generated.api.tenants import create_tenant, list_tenants, remove_tenant
+from ._generated.api.tenants import (
+    create_tenant,
+    get_tenant_settings,
+    list_tenants,
+    remove_tenant,
+    update_tenant_settings,
+)
 from ._generated.api.triggers import (
     fire_trigger,
     get_trigger,
@@ -145,6 +151,7 @@ from ._generated.models import (
     RotateSecretRequestFields,
     SetAgentLimitRequest,
     UpdateKeyRequest,
+    UpdateTenantSettingsRequest,
 )
 from ._generated.types import UNSET, File, Response, Unset
 
@@ -167,6 +174,17 @@ class CloacinaApiError(Exception):
             self.message = str(body)
         self.status = status
         super().__init__(f"HTTP {status} [{self.code}]: {self.message}")
+
+
+def _settings_update(
+    refuse_dirty_packages: bool | None,
+) -> UpdateTenantSettingsRequest:
+    """The body of `PATCH .../settings`: a setting that is `None` is not sent."""
+    return UpdateTenantSettingsRequest(
+        refuse_dirty_packages=UNSET
+        if refuse_dirty_packages is None
+        else refuse_dirty_packages
+    )
 
 
 def _unwrap(response: Response[Any]) -> Any:
@@ -1066,6 +1084,36 @@ class Client(_Base):
             )
         )
 
+    # ---- tenant settings ----
+
+    def get_tenant_settings(self, tenant: str | None = None):
+        """The settings of the tenant.
+
+        Needs the tenant's admin key or a platform admin key.
+        """
+        return _unwrap(
+            get_tenant_settings.sync_detailed(
+                self.tenant_segment(tenant), client=self._gen
+            )
+        )
+
+    def update_tenant_settings(
+        self,
+        refuse_dirty_packages: bool | None = None,
+        tenant: str | None = None,
+    ):
+        """Set the settings that are given; the others keep their value.
+
+        Needs the tenant's admin key or a platform admin key.
+        """
+        return _unwrap(
+            update_tenant_settings.sync_detailed(
+                self.tenant_segment(tenant),
+                client=self._gen,
+                body=_settings_update(refuse_dirty_packages),
+            )
+        )
+
     # ---- compiler ----
 
     def compiler_status(self):
@@ -1385,6 +1433,36 @@ class AsyncClient(_Base):
         return _unwrap(
             await clear_tenant_limit.asyncio_detailed(
                 self.tenant_segment(tenant), client=self._gen
+            )
+        )
+
+    # ---- tenant settings ----
+
+    async def get_tenant_settings(self, tenant: str | None = None):
+        """The settings of the tenant.
+
+        Needs the tenant's admin key or a platform admin key.
+        """
+        return _unwrap(
+            await get_tenant_settings.asyncio_detailed(
+                self.tenant_segment(tenant), client=self._gen
+            )
+        )
+
+    async def update_tenant_settings(
+        self,
+        refuse_dirty_packages: bool | None = None,
+        tenant: str | None = None,
+    ):
+        """Set the settings that are given; the others keep their value.
+
+        Needs the tenant's admin key or a platform admin key.
+        """
+        return _unwrap(
+            await update_tenant_settings.asyncio_detailed(
+                self.tenant_segment(tenant),
+                client=self._gen,
+                body=_settings_update(refuse_dirty_packages),
             )
         )
 

@@ -25,6 +25,7 @@ pub async fn run(
     dir: &Path,
     release: bool,
     sign: Option<&Path>,
+    record_source: super::pack::RecordSource,
     vendor: &super::vendor::VendorArgs,
 ) -> Result<(), CliError> {
     // A key file that cannot sign stops the command before the build.
@@ -39,8 +40,9 @@ pub async fn run(
 
     let tmp = TempDir::new().map_err(CliError::Io)?;
     let pkg_path = tmp.path().join("package.cloacina");
-    // pack_to validates the Python layout before archiving.
-    let produced = super::pack::pack_to(dir, Some(&pkg_path))?;
+    // pack_to validates the Python layout before archiving, and records the
+    // source from git (CLOACINA-T-1372), as `package pack` does.
+    let produced = super::pack::pack_to(dir, Some(&pkg_path), record_source)?;
 
     // CLOACINA-T-1062: `--sign` signs the archive that was just built, on
     // this machine, and the signature goes with the upload. With no `--sign`

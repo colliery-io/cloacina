@@ -1255,6 +1255,15 @@ mod postgres_schema {
         }
     }
 
+    // CLOACINA-T-1372: the settings of each tenant (server mode only — Postgres).
+    diesel::table! {
+        tenant_settings (tenant_id) {
+            tenant_id -> Text,
+            refuse_dirty_packages -> Bool,
+            updated_at -> Timestamptz,
+        }
+    }
+
     // Auth table relationships - using allow_tables_to_appear_in_same_query instead
     // of joinable! to avoid conflicts with multiple foreign keys to same table.
     // Manual join syntax should be used in queries when joining auth tables.

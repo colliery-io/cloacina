@@ -255,6 +255,7 @@ fidius-pack the source directory into a .cloacina archive.
 | <a id="cloacinactl-package-pack-dir"></a>`<DIR>` | — | — | Required. |
 | <a id="cloacinactl-package-pack--out"></a>`--out <OUT>` | — | — | Output path (default: &lt;dir&gt;/&lt;name&gt;.cloacina). |
 | <a id="cloacinactl-package-pack--sign"></a>`--sign <KEY_FILE>` | — | — | Sign the archive with this key file and write the signature beside it, as &lt;archive&gt;.sig. The key file is an unencrypted Ed25519 private key in PKCS#8 PEM (`openssl genpkey -algorithm ed25519`) that only its owner can read. The key stays on this machine. |
+| <a id="cloacinactl-package-pack--no-source"></a>`--no-source` | — | — | Do not record the source of the package. By default, a package packed in a git checkout gets `[metadata] source`: the remote URL with no credentials, the commit, the package folder in the repository, and whether the working tree has changes that are not committed. |
 | <a id="cloacinactl-package-pack--max-unpacked-bytes"></a>`--max-unpacked-bytes <MAX_UNPACKED_BYTES>` | `CLOACINA_MAX_UNPACKED_BYTES` | `524288000` | The largest size, in bytes, that a package archive may unpack to. A larger package is refused. Use the value of the server and the agents. Default: 524288000 (500 MiB). |
 
 ## cloacinactl package publish
@@ -266,6 +267,7 @@ build + pack + upload in one shot.
 | <a id="cloacinactl-package-publish-dir"></a>`<DIR>` | — | — | Required. |
 | <a id="cloacinactl-package-publish--release"></a>`--release` | — | — | — |
 | <a id="cloacinactl-package-publish--sign"></a>`--sign <KEY_FILE>` | — | — | Sign the archive with this key file and send the signature with the upload. The key file is an unencrypted Ed25519 private key in PKCS#8 PEM that only its owner can read. Only the signature goes to the server. |
+| <a id="cloacinactl-package-publish--no-source"></a>`--no-source` | — | — | Do not record the source of the package (see `package pack`). |
 | <a id="cloacinactl-package-publish--vendor"></a>`--vendor` | — | — | Python packages: also install the dependencies into `vendor/<platform>/`, so the package ships them. Without it the build writes `requirements.lock` only, and the compiler vendors the dependencies when the package is published. |
 | <a id="cloacinactl-package-publish--python-version"></a>`--python-version <MAJOR.MINOR>` | — | `3.11` | Python packages: the Python version the dependencies are locked (and with `--vendor`, vendored) for. |
 | <a id="cloacinactl-package-publish--arch"></a>`--arch <ARCH>` | — | `both` | Python packages, with `--vendor`: the CPU architecture of the Linux agents to vendor for.<br><br>Values: `x86_64`, `aarch64`, `both`. |
@@ -522,7 +524,7 @@ Audit rows, newest first. Reads the tenant of the profile (tenant admin key); `-
 
 Tenant — create/list/delete tenants (admin key).
 
-Commands: [`create`](#cloacinactl-tenant-create), [`list`](#cloacinactl-tenant-list), [`delete`](#cloacinactl-tenant-delete), [`pool`](#cloacinactl-tenant-pool).
+Commands: [`create`](#cloacinactl-tenant-create), [`list`](#cloacinactl-tenant-list), [`delete`](#cloacinactl-tenant-delete), [`pool`](#cloacinactl-tenant-pool), [`settings`](#cloacinactl-tenant-settings).
 
 ## cloacinactl tenant create
 
@@ -600,6 +602,29 @@ Remove a pool (for `default`: clear its settings). The server refuses while the 
 | <a id="cloacinactl-tenant-pool-delete-tenant"></a>`<TENANT>` | — | — | Required. |
 | <a id="cloacinactl-tenant-pool-delete-pool"></a>`<POOL>` | — | — | Required. |
 | <a id="cloacinactl-tenant-pool-delete--force"></a>`--force` | — | — | — |
+
+## cloacinactl tenant settings
+
+The settings of a tenant. A tenant admin of the tenant, or a platform admin, reads and sets them.
+
+Commands: [`get`](#cloacinactl-tenant-settings-get), [`set`](#cloacinactl-tenant-settings-set).
+
+## cloacinactl tenant settings get
+
+Show the settings of a tenant.
+
+| Flag | Environment variable | Default | Description |
+|------|----------------------|---------|-------------|
+| <a id="cloacinactl-tenant-settings-get-tenant"></a>`<TENANT>` | — | — | Required. |
+
+## cloacinactl tenant settings set
+
+Set the settings that are given; the others keep their value.
+
+| Flag | Environment variable | Default | Description |
+|------|----------------------|---------|-------------|
+| <a id="cloacinactl-tenant-settings-set-tenant"></a>`<TENANT>` | — | — | Required. |
+| <a id="cloacinactl-tenant-settings-set--refuse-dirty-packages"></a>`--refuse-dirty-packages <BOOL>` | — | — | Refuse an upload of a package packed from a working tree with changes that were not committed (`[metadata] source` with `dirty = true`): `400 dirty_package`. Default false.<br><br>Values: `true`, `false`. |
 
 ## cloacinactl key
 
