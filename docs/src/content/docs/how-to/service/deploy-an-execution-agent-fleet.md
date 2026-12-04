@@ -168,7 +168,7 @@ Upgrade the server first, then the agents.
 - **Plugin interface.** The server sends a Rust package only to an agent that
   loads its plugin interface version. If no agent of the tenant and pool loads
   it, the task waits, and the server log says
-  `no agent of tenant <t>, pool <p> loads plugin interface 8 (agents here: 7)`.
+  `no agent of tenant <t>, pool <p> loads plugin interface 9 (agents here: 7)`.
   Upgrade the agents, or build the package again with a compiler of their
   release.
 

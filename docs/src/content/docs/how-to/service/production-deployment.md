@@ -174,7 +174,7 @@ do these steps:
    each server runs the new version. Start the new compilers after the
    servers.
 3. **Pin the new version.** Deploy a specific image tag (for example
-   `ghcr.io/colliery-io/cloacina-server:0.12.0`), never `:latest`.
+   `ghcr.io/colliery-io/cloacina-server:0.13.0`), never `:latest`.
 4. **Drain, then swap.** Stop new traffic at the reverse proxy. Let the
    requests in progress finish. Stop the old process. Start the new process
    with the **same** `DATABASE_URL`.
@@ -227,4 +227,6 @@ For the rules that each migration keeps, see
 **Rollback:** if the new version fails readiness, start the previous pinned
 tag again on the same database. The previous minor runs on the new schema. To
 go back further, or if the previous version does not work on the new schema,
-restore the backup from step 1. There is no downgrade of a schema.
+restore the backup from step 1. There is no downgrade of a schema. From 0.13.0
+to 0.12, restore the backup: 0.12 does not run once 0.13.0 has moved the
+global tables.

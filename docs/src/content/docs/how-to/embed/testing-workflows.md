@@ -13,7 +13,7 @@ Add `cloacina-testing` as a dev dependency:
 
 ```toml
 [dev-dependencies]
-cloacina-testing = "0.12"
+cloacina-testing = "0.13"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 

@@ -12,7 +12,7 @@ sidebar:
 
 ```toml
 [dependencies]
-cloacina-client = "0.12"
+cloacina-client = "0.13"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 futures-util = "0.3"
 serde_json = "1"
