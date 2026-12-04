@@ -1047,6 +1047,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`package list --needs-new-build` names the interface of a package built
+  with an older fidius** (CLOACINA-T-1370). A package built against the 0.12
+  crates uses fidius 0.5, which this release does not open. Its row had no
+  `built_for` and a vague reason. The loader now reads the plugin interface
+  version from the first fields of the old fidius descriptor (fidius 0.5 and
+  0.6 lay them out the same way), and the row names it, for example
+  `built_for: 7`. The process that reads it is the one that opened the
+  library: on a server, the compiler's describe child. When the version
+  cannot be read, the reason says so.
 - **A late scheduling pass no longer makes a completed task `Ready` again**
   (CLOACINA-T-1366). Two replicas' passes read the same waiting task. One
   made it `Ready`, ran it and completed it; the other then made it `Ready`

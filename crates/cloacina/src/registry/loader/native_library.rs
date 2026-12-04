@@ -22,7 +22,15 @@
 //! 0.6 (ABI 600). The error keeps the fidius text, which the reconciler reads
 //! ([`crate::registry::plugin_interface::is_stale_artifact_error`]), and adds the
 //! step: build the package again.
+//!
+//! For a workflow library of an older fidius, the error also names the
+//! plugin interface it was built for (CLOACINA-T-1370), read from the first
+//! fields of its fidius descriptor ([`old_plugin_interface`]). The library is
+//! already open in this process when fidius refuses its ABI, so the read runs
+//! no tenant code that the refused load did not run. On a server only the
+//! compiler's describe child opens a library (CLOACINA-A-0019).
 
+use std::ffi::{CStr, c_char};
 use std::fmt;
 use std::path::Path;
 
@@ -33,15 +41,70 @@ use fidius_host::loader::LoadedLibrary;
 pub const REBUILD_STEP: &str = "the library was built with another fidius version; build the package again \
      with this Cloacina release";
 
+/// The fidius interface name of a workflow library's descriptor.
+const WORKFLOW_INTERFACE_NAME: &str = "CloacinaPlugin";
+
+/// The fidius ABI versions whose registry and descriptor start with the
+/// fields of [`RegistryHead`] and [`DescriptorHead`]: fidius 0.5 (500) and
+/// fidius 0.6 (600). A library of another ABI is not read.
+const KNOWN_DESCRIPTOR_HEADS: [u32; 2] = [500, 600];
+
+/// The first fields of a fidius `PluginRegistry`, the same in fidius 0.5
+/// and 0.6.
+#[repr(C)]
+struct RegistryHead {
+    magic: [u8; 8],
+    registry_version: u32,
+    plugin_count: u32,
+    descriptors: *const *const DescriptorHead,
+}
+
+/// The first fields of a fidius `PluginDescriptor`, the same in fidius 0.5
+/// and 0.6.
+#[repr(C)]
+struct DescriptorHead {
+    descriptor_size: u32,
+    abi_version: u32,
+    interface_name: *const c_char,
+    interface_hash: u64,
+    interface_version: u32,
+}
+
 /// A load error of a native library. Its text is the fidius text; for a
-/// library of another ABI version it also says to build the package again.
-pub struct NativeLoadError(pub LoadError);
+/// library of another ABI version it also says to build the package again,
+/// and names the plugin interface it was built for when that can be read.
+pub struct NativeLoadError {
+    /// The fidius error.
+    pub error: LoadError,
+    /// The plugin interface version of a workflow library that fidius
+    /// refused for its ABI, read from its descriptor. `None` for any other
+    /// error, or when it cannot be read.
+    pub built_for: Option<u32>,
+}
+
+impl NativeLoadError {
+    /// An error with no interface version read.
+    pub fn new(error: LoadError) -> Self {
+        Self {
+            error,
+            built_for: None,
+        }
+    }
+}
 
 impl fmt::Display for NativeLoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.0 {
-            LoadError::IncompatibleAbiVersion { .. } => write!(f, "{}: {REBUILD_STEP}", self.0),
-            other => write!(f, "{other}"),
+        match (&self.error, self.built_for) {
+            (LoadError::IncompatibleAbiVersion { .. }, Some(v)) => write!(
+                f,
+                "{}: the library was built for plugin interface {v} with another fidius \
+                 version; build the package again with this Cloacina release",
+                self.error
+            ),
+            (LoadError::IncompatibleAbiVersion { .. }, None) => {
+                write!(f, "{}: {REBUILD_STEP}", self.error)
+            }
+            (other, _) => write!(f, "{other}"),
         }
     }
 }
@@ -54,23 +117,83 @@ impl fmt::Debug for NativeLoadError {
 
 impl std::error::Error for NativeLoadError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.0)
+        Some(&self.error)
     }
 }
 
 /// Open the native library at `path` and validate it with fidius.
 pub fn load_native_library(path: impl AsRef<Path>) -> Result<LoadedLibrary, NativeLoadError> {
-    fidius_host::loader::load_library(path.as_ref()).map_err(NativeLoadError)
+    let path = path.as_ref();
+    fidius_host::loader::load_library(path).map_err(|error| {
+        let built_for = match error {
+            LoadError::IncompatibleAbiVersion { got, .. } => old_plugin_interface(path, got),
+            _ => None,
+        };
+        NativeLoadError { error, built_for }
+    })
+}
+
+/// The plugin interface version of the workflow library at `path`, which
+/// fidius refused for its ABI version `abi`. Read from the first fields of
+/// its `CloacinaPlugin` descriptor, which fidius 0.5 and 0.6 lay out the
+/// same way. `None` when the ABI is not one of [`KNOWN_DESCRIPTOR_HEADS`],
+/// the library has no `CloacinaPlugin` descriptor (a constructor provider),
+/// or its registry does not read.
+pub fn old_plugin_interface(path: &Path, abi: u32) -> Option<u32> {
+    if !KNOWN_DESCRIPTOR_HEADS.contains(&abi) {
+        return None;
+    }
+    // SAFETY: fidius opened this library a moment ago and called its
+    // `fidius_get_registry`; this opens it again in the same process and
+    // calls the same function, which returns a pointer to static data. Only
+    // the head fields that fidius 0.5 and 0.6 share are read, each
+    // descriptor only when its `descriptor_size` covers them and its
+    // `abi_version` is a known one.
+    unsafe {
+        let library = libloading::Library::new(path).ok()?;
+        let get_registry: libloading::Symbol<unsafe extern "C" fn() -> *const RegistryHead> =
+            library.get(b"fidius_get_registry").ok()?;
+        let registry = get_registry();
+        if registry.is_null() {
+            return None;
+        }
+        let registry = std::ptr::read(registry);
+        if &registry.magic != b"FIDIUS\0\0"
+            || registry.registry_version != 1
+            || registry.descriptors.is_null()
+        {
+            return None;
+        }
+        for i in 0..registry.plugin_count as usize {
+            let desc = *registry.descriptors.add(i);
+            if desc.is_null() {
+                continue;
+            }
+            let size = std::ptr::read(desc as *const u32);
+            if (size as usize) < std::mem::size_of::<DescriptorHead>() {
+                continue;
+            }
+            let head = std::ptr::read(desc);
+            if head.abi_version != abi || head.interface_name.is_null() {
+                continue;
+            }
+            let name = CStr::from_ptr(head.interface_name);
+            if name.to_bytes() == WORKFLOW_INTERFACE_NAME.as_bytes() {
+                return Some(head.interface_version);
+            }
+        }
+        None
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::registry::plugin_interface::is_stale_artifact_error;
+    use crate::registry::plugin_interface::{built_for_of_error, is_stale_artifact_error};
 
     #[test]
     fn a_library_of_another_abi_says_to_build_it_again() {
-        let err = NativeLoadError(LoadError::IncompatibleAbiVersion {
+        let err = NativeLoadError::new(LoadError::IncompatibleAbiVersion {
             got: 500,
             expected: fidius_core::descriptor::ABI_VERSION,
         });
@@ -80,6 +203,67 @@ mod tests {
         // The reconciler still sees a stale artifact.
         assert!(is_stale_artifact_error(&msg), "{msg}");
         assert_eq!(format!("{err:?}"), msg);
+        assert_eq!(built_for_of_error(&msg), None);
+    }
+
+    #[test]
+    fn a_library_of_another_abi_names_the_interface_it_was_built_for() {
+        let err = NativeLoadError {
+            error: LoadError::IncompatibleAbiVersion {
+                got: 500,
+                expected: fidius_core::descriptor::ABI_VERSION,
+            },
+            built_for: Some(7),
+        };
+        let msg = err.to_string();
+        assert!(msg.contains("got 500"), "{msg}");
+        assert!(msg.contains("build the package again"), "{msg}");
+        assert!(is_stale_artifact_error(&msg), "{msg}");
+        // The compiler reads the old interface back from the text.
+        assert_eq!(built_for_of_error(&msg), Some(7));
+    }
+
+    #[test]
+    fn the_descriptor_head_is_the_head_of_this_fidius_descriptor() {
+        use fidius_core::descriptor::{PluginDescriptor, PluginRegistry};
+        use std::mem::offset_of;
+        assert_eq!(offset_of!(DescriptorHead, descriptor_size), 0);
+        assert_eq!(
+            offset_of!(DescriptorHead, abi_version),
+            offset_of!(PluginDescriptor, abi_version)
+        );
+        assert_eq!(
+            offset_of!(DescriptorHead, interface_name),
+            offset_of!(PluginDescriptor, interface_name)
+        );
+        assert_eq!(
+            offset_of!(DescriptorHead, interface_hash),
+            offset_of!(PluginDescriptor, interface_hash)
+        );
+        assert_eq!(
+            offset_of!(DescriptorHead, interface_version),
+            offset_of!(PluginDescriptor, interface_version)
+        );
+        assert_eq!(
+            offset_of!(RegistryHead, descriptors),
+            offset_of!(PluginRegistry, descriptors)
+        );
+        assert_eq!(
+            std::mem::size_of::<RegistryHead>(),
+            std::mem::size_of::<PluginRegistry>()
+        );
+        assert!(KNOWN_DESCRIPTOR_HEADS.contains(&fidius_core::descriptor::ABI_VERSION));
+        assert_eq!(fidius_core::descriptor::FIDIUS_MAGIC, *b"FIDIUS\0\0");
+        assert_eq!(fidius_core::descriptor::REGISTRY_VERSION, 1);
+    }
+
+    #[test]
+    fn an_unknown_abi_or_a_file_that_is_not_a_library_reads_no_interface() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("not-a-library.so");
+        std::fs::write(&path, b"not a library").unwrap();
+        assert_eq!(old_plugin_interface(&path, 400), None);
+        assert_eq!(old_plugin_interface(&path, 500), None);
     }
 
     #[test]
@@ -89,7 +273,7 @@ mod tests {
             expected: 2,
         };
         let text = inner.to_string();
-        assert_eq!(NativeLoadError(inner).to_string(), text);
+        assert_eq!(NativeLoadError::new(inner).to_string(), text);
     }
 
     #[test]
