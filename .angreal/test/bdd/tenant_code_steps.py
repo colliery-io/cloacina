@@ -529,8 +529,9 @@ def then_every_task_on_agent(world):
 def _fires(world):
     code, body = world.api("GET", f"/v1/health/reactors/{GRAPH_REACTOR}/fires?limit=20",
                            key=world.keys[TEAM_D], expect=None)
-    assert code == 200, f"the fires of {GRAPH_REACTOR} answered {code}"
-    return body.get("items", []) if isinstance(body, dict) else []
+    # 404: the server has not loaded the reactor's package yet.
+    assert code in (200, 404), f"the fires of {GRAPH_REACTOR} answered {code}"
+    return body.get("items", []) if code == 200 and isinstance(body, dict) else []
 
 
 def _fire(world):
