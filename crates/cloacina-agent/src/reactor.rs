@@ -60,6 +60,13 @@
 //! reactor runs on and its report shows it as degraded, the events the
 //! checkpoint covers are not acked, and its firings wait in the worker for
 //! the next checkpoint that is written.
+//!
+//! **Metrics** (CLOACINA-T-1367): the worker's recorder keeps what the
+//! reactor's code records. With its report the worker writes what changed
+//! since the time before, and the agent sends it on its delivery socket one
+//! time; the server records it as its own metrics. While the socket is
+//! closed the agent adds up what the worker writes, within the bounds of one
+//! frame, and sends it with the next one.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -70,6 +77,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use cloacina::computation_graph::limits::CheckpointWatch;
+use cloacina::computation_graph::metrics_relay::{MetricsDelta, RelayRecorder};
 use cloacina::computation_graph::packaging_bridge;
 use cloacina::computation_graph::registry::{EndpointRegistry, EndpointScope};
 use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
@@ -143,6 +151,8 @@ pub(crate) enum RunnerEvent {
     Started,
     /// What the reactor API shows of the reactor: the JSON of a report.
     Status(String),
+    /// What the worker recorded as metrics since the event before.
+    Metrics(MetricsDelta),
     /// All the state of the reactor and its accumulators, and the firings
     /// since the checkpoint before.
     Checkpoint {
@@ -185,6 +195,12 @@ pub(crate) async fn run_reactor_job(
 ) -> AgentOutcome {
     let packet = &job.packet;
     let tenant = packet.tenant_id.clone();
+    // CLOACINA-T-1367: what the reactor's code records as metrics from here
+    // on goes to the server with the worker's reports.
+    let relay = match RelayRecorder::install(&packet.reactor_name) {
+        Ok(relay) => relay,
+        Err(e) => return load_failure(e),
+    };
     let store = match job.checkpoint.as_deref() {
         Some(text) => {
             let snapshot = BASE64
@@ -263,7 +279,7 @@ pub(crate) async fn run_reactor_job(
     let mut written: u64 = 0;
     // CLOACINA-T-1321: what the reactor API shows, when it changes, and at
     // least every `STATUS_REFRESH`.
-    let mut status = StatusReporter::default();
+    let mut status = StatusReporter::new(relay);
     let mut status_tick = tokio::time::interval(STATUS_INTERVAL);
     // CLOACINA-T-1327: the size of each checkpoint against the limits, and
     // the pushes of the events covered by a checkpoint that was not sent.
@@ -367,14 +383,27 @@ pub(crate) async fn run_reactor_job(
 const STATUS_INTERVAL: Duration = Duration::from_secs(2);
 const STATUS_REFRESH: Duration = Duration::from_secs(30);
 
-/// Writes the worker's report when it changed.
-#[derive(Default)]
+/// The least time between two metrics events of a worker (CLOACINA-T-1367).
+const METRICS_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Writes the worker's report when it changed, and its metrics.
 struct StatusReporter {
     last: String,
     at: Option<Instant>,
+    relay: RelayRecorder,
+    metrics_at: Option<Instant>,
 }
 
 impl StatusReporter {
+    fn new(relay: RelayRecorder) -> Self {
+        StatusReporter {
+            last: String::new(),
+            at: None,
+            relay,
+            metrics_at: None,
+        }
+    }
+
     async fn report(
         &mut self,
         scheduler: &ComputationGraphScheduler,
@@ -383,6 +412,17 @@ impl StatusReporter {
         watch: &CheckpointWatch,
         write_event: &dyn Fn(&WorkerEvent),
     ) {
+        // CLOACINA-T-1367: what was recorded since the event before.
+        if self
+            .metrics_at
+            .is_none_or(|at| at.elapsed() >= METRICS_INTERVAL)
+        {
+            let delta = self.relay.drain();
+            if !delta.is_empty() {
+                write_event(&WorkerEvent::Metrics { delta });
+            }
+            self.metrics_at = Some(Instant::now());
+        }
         let mut report =
             cloacina::computation_graph::report::runner_report(scheduler, registry, tenant).await;
         // CLOACINA-T-1327: a reactor whose checkpoint is over the maximum
@@ -862,6 +902,9 @@ pub(crate) struct RunnerState {
     pub unacked: Unacked,
     /// The last report of the worker (CLOACINA-T-1321).
     pub status: Mutex<Option<String>>,
+    /// The metrics the workers recorded that are not yet handed to the
+    /// delivery socket (CLOACINA-T-1367).
+    pub metrics: Mutex<MetricsDelta>,
 }
 
 /// Send a reactor's report to the server on the delivery socket. No answer
@@ -875,6 +918,35 @@ fn send_status(packet: &ReactorStartPacket, status: &str) {
     };
     if let (Some(out), Ok(text)) = (socket().as_ref(), serde_json::to_string(&frame)) {
         let _ = out.send(crate::Message::Text(text.into()));
+    }
+}
+
+/// Send what a reactor's worker recorded as metrics to the server on the
+/// delivery socket (CLOACINA-T-1367). What is handed to the socket is not
+/// kept, so nothing is sent twice. With no socket (`out`) it is kept and
+/// added to what the worker writes next.
+fn send_metrics(
+    packet: &ReactorStartPacket,
+    state: &RunnerState,
+    delta: MetricsDelta,
+    out: Option<&mpsc::UnboundedSender<crate::Message>>,
+) {
+    let mut held = state.metrics.lock().expect("metrics lock");
+    held.merge(delta, &packet.reactor_name);
+    let Ok(metrics) = serde_json::to_string(&*held) else {
+        return;
+    };
+    let frame = ClientMessage::ReactorMetrics {
+        protocol_version: DELIVERY_PROTOCOL_VERSION,
+        reactor_name: packet.reactor_name.clone(),
+        epoch: packet.epoch,
+        metrics,
+    };
+    let Ok(text) = serde_json::to_string(&frame) else {
+        return;
+    };
+    if out.is_some_and(|out| out.send(crate::Message::Text(text.into())).is_ok()) {
+        *held = MetricsDelta::default();
     }
 }
 
@@ -1197,6 +1269,9 @@ pub(crate) async fn run_reactor(
                     RunnerEvent::Status(report) => {
                         send_status(packet, &report);
                         *state.status.lock().expect("status lock") = Some(report);
+                    }
+                    RunnerEvent::Metrics(delta) => {
+                        send_metrics(packet, state, delta, socket().as_ref())
                     }
                     RunnerEvent::Checkpoint {
                         state: text,

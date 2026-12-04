@@ -339,6 +339,163 @@ async fn a_worker_applies_the_limits_of_its_start() {
         .unwrap();
 }
 
+/// The increase of a counter in the metrics the agent holds for the server,
+/// over the series with these labels.
+fn held_count(state: &RunnerState, name: &str, labels: &[(&str, &str)]) -> u64 {
+    let held = state.metrics.lock().unwrap();
+    held.counters
+        .iter()
+        .filter(|(series, _)| {
+            series.name == name
+                && labels
+                    .iter()
+                    .all(|(key, value)| series.labels.iter().any(|(k, v)| k == key && v == value))
+        })
+        .map(|(_, by)| *by)
+        .sum()
+}
+
+/// CLOACINA-T-1367: what the reactor's code records in the worker comes to
+/// the agent with the worker's reports. With no socket the agent adds it
+/// up, also over a worker that ends and the one that follows it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_metrics_of_a_reactor_come_from_its_worker_to_the_agent() {
+    let graph = "metrics_graph";
+    let reactor = format!("__Reactor_{graph}");
+    let crash_file =
+        std::env::temp_dir().join(format!("reactor-metrics-crash-{}", std::process::id()));
+    let _ = std::fs::remove_file(&crash_file);
+    let mut settings = worker::tests::test_settings(
+        "reactor-metrics",
+        Watchdog::with_interval(AgentMemory::Unknown, Duration::from_millis(50)),
+    );
+    settings.env.push((
+        CRASH_FILE_ENV.to_string(),
+        crash_file.to_string_lossy().into_owned(),
+    ));
+    let packet = start_packet(graph, 1);
+    let state = Arc::new(RunnerState::default());
+    let (control_tx, control_rx) = mpsc::unbounded_channel::<String>();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let runner = {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let source = PackageSource::Given(vec![given_package(graph)]);
+            run_reactor(
+                &packet, &source, None, &settings, &state, control_rx, stop_rx,
+            )
+            .await;
+        })
+    };
+    wait_for("the worker to say it runs", || {
+        state.starts.load(Ordering::SeqCst) == 1
+    })
+    .await;
+
+    control_tx.send(event("alpha", r#"{"v":1}"#)).unwrap();
+    let fires = |state: &RunnerState| {
+        held_count(
+            state,
+            "cloacina_reactor_fires_total",
+            &[("reactor", &reactor), ("strategy", "when_any")],
+        )
+    };
+    wait_for("the fire in the metrics", || fires(&state) == 1).await;
+    wait_for("the accumulator's event in the metrics", || {
+        held_count(
+            &state,
+            "cloacina_accumulator_events_total",
+            &[("accumulator", "alpha"), ("kind", "passthrough")],
+        ) == 1
+    })
+    .await;
+    {
+        let held = state.metrics.lock().unwrap();
+        assert!(
+            held.histograms.iter().any(|(series, values)| {
+                series.name == "cloacina_reactor_fire_duration_seconds" && values.len() == 1
+            }),
+            "the fire's duration: {held:?}"
+        );
+        assert!(
+            held.gauges
+                .iter()
+                .any(|(series, _)| series.name == "cloacina_accumulator_buffer_depth"),
+            "the depth of an accumulator's buffer: {held:?}"
+        );
+    }
+
+    // The worker ends in the middle of a firing and the next one runs the
+    // firing again: the fires of both workers are added up.
+    std::fs::write(&crash_file, "crash").unwrap();
+    control_tx.send(event("beta", r#"{"v":2}"#)).unwrap();
+    wait_for("the second worker to say it runs", || {
+        state.starts.load(Ordering::SeqCst) == 2
+    })
+    .await;
+    wait_for("the fire of the second worker in the metrics", || {
+        fires(&state) == 2
+    })
+    .await;
+
+    stop_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(20), runner)
+        .await
+        .expect("the runner ends after a stop")
+        .unwrap();
+}
+
+/// CLOACINA-T-1367: the agent sends each increase one time. What is handed
+/// to the socket is not kept; what is not is sent with the next.
+#[test]
+fn metrics_are_sent_one_time_and_kept_while_there_is_no_socket() {
+    use cloacina::computation_graph::metrics_relay::Series;
+    use tokio_tungstenite::tungstenite::Message;
+    let packet = start_packet("send_graph", 4);
+    let state = RunnerState::default();
+    let fires = Series::new("cloacina_reactor_fires_total", &[("reactor", "rx")]);
+    let delta = |by: u64| MetricsDelta {
+        counters: vec![(fires.clone(), by)],
+        ..Default::default()
+    };
+
+    // No socket: kept, and the next is added to it.
+    send_metrics(&packet, &state, delta(2), None);
+    send_metrics(&packet, &state, delta(3), None);
+    assert_eq!(state.metrics.lock().unwrap().counters, delta(5).counters);
+
+    // A socket: all of it goes in one frame, and nothing is kept.
+    let (out, mut sent) = mpsc::unbounded_channel::<Message>();
+    send_metrics(&packet, &state, delta(1), Some(&out));
+    assert!(state.metrics.lock().unwrap().is_empty());
+    let Message::Text(text) = sent.try_recv().unwrap() else {
+        panic!("a metrics frame is a text frame")
+    };
+    let ClientMessage::ReactorMetrics {
+        reactor_name,
+        epoch,
+        metrics,
+        ..
+    } = serde_json::from_str(&text).unwrap()
+    else {
+        panic!("a metrics frame: {text}")
+    };
+    assert_eq!((reactor_name.as_str(), epoch), ("__Reactor_send_graph", 4));
+    assert_eq!(
+        serde_json::from_str::<MetricsDelta>(&metrics).unwrap(),
+        delta(6)
+    );
+    send_metrics(&packet, &state, delta(1), Some(&out));
+    assert!(sent.try_recv().is_ok());
+    assert!(sent.try_recv().is_err(), "one frame for one delta");
+
+    // A socket that is closed: kept.
+    drop(sent);
+    send_metrics(&packet, &state, delta(7), Some(&out));
+    assert_eq!(state.metrics.lock().unwrap().counters, delta(7).counters);
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reactor_holds_one_slot_an_older_start_is_ignored_and_a_stop_frees_the_slot() {

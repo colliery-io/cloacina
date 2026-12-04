@@ -166,6 +166,17 @@ pub enum ClientMessage {
         epoch: i64,
         status: String,
     },
+    /// What the worker of a reactor recorded as metrics since the frame
+    /// before (CLOACINA-T-1367): the increases of its counters, the values
+    /// of its gauges and the observations of its histograms, as JSON text.
+    /// The server records them as its own metrics when the agent is the
+    /// owner at `epoch`. An agent sends each one time. No answer is sent.
+    ReactorMetrics {
+        protocol_version: u32,
+        reactor_name: String,
+        epoch: i64,
+        metrics: String,
+    },
 }
 
 /// One firing of a reactor that runs on an agent, sent with a checkpoint.
@@ -246,6 +257,19 @@ mod tests {
             serde_json::from_str::<ClientMessage>(&json).unwrap(),
             hello_none
         );
+    }
+
+    #[test]
+    fn reactor_metrics_round_trip() {
+        let frame = ClientMessage::ReactorMetrics {
+            protocol_version: DELIVERY_PROTOCOL_VERSION,
+            reactor_name: "rx".to_string(),
+            epoch: 3,
+            metrics: "{}".to_string(),
+        };
+        let json = serde_json::to_string(&frame).unwrap();
+        assert!(json.contains("\"type\":\"reactor_metrics\""));
+        assert_eq!(serde_json::from_str::<ClientMessage>(&json).unwrap(), frame);
     }
 
     #[test]

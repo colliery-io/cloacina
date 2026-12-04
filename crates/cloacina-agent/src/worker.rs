@@ -499,6 +499,11 @@ pub(crate) enum WorkerEvent {
     /// A reactor's worker: what the reactor API shows of its reactors
     /// (CLOACINA-T-1321), as the JSON of a `RunnerReport`.
     Status { report: String },
+    /// A reactor's worker: what it recorded as metrics since the event
+    /// before (CLOACINA-T-1367).
+    Metrics {
+        delta: cloacina::computation_graph::metrics_relay::MetricsDelta,
+    },
     Checkpoint {
         version: u64,
         state: String,
@@ -1011,6 +1016,9 @@ mod spawn {
                                 }
             Some(WorkerEvent::Status { report }) => {
                                     on_event(RunnerEvent::Status(report));
+                                }
+                                Some(WorkerEvent::Metrics { delta }) => {
+                                    on_event(RunnerEvent::Metrics(delta));
                                 }
             Some(WorkerEvent::Checkpoint {
                                     version,
@@ -1803,7 +1811,11 @@ mod spawn {
                         };
                     }
                     // Only a reactor's worker writes these.
-                    Some(WorkerEvent::Checkpoint { .. } | WorkerEvent::Status { .. }) => {}
+                    Some(
+                        WorkerEvent::Checkpoint { .. }
+                        | WorkerEvent::Status { .. }
+                        | WorkerEvent::Metrics { .. },
+                    ) => {}
                     None => events_open = false,
                 },
                 Some(reason) = stop_rx.recv(), if stop.is_none() => {

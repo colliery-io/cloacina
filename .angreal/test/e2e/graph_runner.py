@@ -15,7 +15,8 @@ accumulators `orderbook` and `pricing`).
 
 4. The reactor API answers from what the owner agent reports: the reactor,
    its graph and its accumulators with their health and counters, its last
-   fires, and a manual fire that reaches the agent.
+   fires, and a manual fire that reaches the agent. The server's `/metrics`
+   shows the fires the worker counted (CLOACINA-T-1367).
 
 5. A Python package (`demo-py-graph`): its reactor and graph run in a worker
    of their own on the agent, and an injected event fires the Python graph.
@@ -30,6 +31,7 @@ Run with: `angreal test e2e graph-runner`.
 
 import subprocess
 import time
+import urllib.request
 
 import angreal  # type: ignore
 
@@ -101,6 +103,17 @@ def _reactor(stack: FleetStack, reactor: str = REACTOR) -> dict | None:
     return next((r for r in items if r["name"] == reactor), None)
 
 
+def _metric_fires(stack: FleetStack) -> float:
+    """`cloacina_reactor_fires_total` of the reactor in the server's `/metrics`."""
+    with urllib.request.urlopen(f"{stack.server_url}/metrics", timeout=10) as resp:
+        text = resp.read().decode()
+    return sum(
+        float(line.rsplit(" ", 1)[1])
+        for line in text.splitlines()
+        if line.startswith("cloacina_reactor_fires_total{") and f'reactor="{REACTOR}"' in line
+    )
+
+
 def _inject(stack: FleetStack, accumulator: str, event: dict) -> int:
     body = stack.api("POST", f"/v1/health/accumulators/{accumulator}/inject", {"event": event})
     return body["delivered"]
@@ -166,6 +179,13 @@ def graph_runner():
         assert accumulators["pricing"]["events_total"] >= 1, accumulators["pricing"]
         fires = stack.api("GET", f"/v1/health/reactors/{REACTOR}/fires")["items"]
         assert fires and fires[0]["ok"], fires
+        # CLOACINA-T-1367: the worker's metrics come to the server's /metrics.
+        counted = _wait(
+            "the reactor's fires in the server's /metrics",
+            lambda: _metric_fires(stack) >= 1 and _metric_fires(stack),
+            timeout_s=30.0,
+        )
+        print(f"  ok: the server's /metrics shows {counted:.0f} fire(s) of the reactor on the agent")
         # A manual fire goes to the agent and shows as one.
         before = listed["fires"]
         stack.api("POST", f"/v1/health/reactors/{REACTOR}/fire", {"mode": "force_fire"})

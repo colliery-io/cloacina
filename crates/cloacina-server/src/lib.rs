@@ -50,6 +50,7 @@ pub mod package_load;
 pub mod placement_check;
 pub mod priority_authority;
 pub mod reactor_assigner;
+mod reactor_metrics;
 pub mod retention;
 pub mod routes;
 pub mod secrets;
@@ -1105,6 +1106,26 @@ pub async fn run(
          `kind` ∈ `checkpoint` (polling-accumulator save), `boundary` \
          (persist_boundary), `batch_buffer` (batch accumulator buffer save). \
          Replaces the silent `let _ = persist_*` patterns flagged as OPS-15."
+    );
+    metrics::describe_counter!(
+        cloacina::computation_graph::metrics_relay::LEFT_OUT,
+        "What the worker of a reactor on an agent, or its agent, did not keep \
+         of the reactor's metrics for the server (CLOACINA-T-1367). `kind` ∈ \
+         `observation` (a histogram observation over the most of one frame), \
+         `series` (a record to a series over the most of one frame). Above \
+         zero: the histograms of the reactor have fewer observations than \
+         the worker made, or some of its series are short."
+    );
+    metrics::describe_counter!(
+        reactor_metrics::REFUSED_COUNTER,
+        "Reactor metrics from an agent that the server did not record \
+         (CLOACINA-T-1367). `reason` ∈ `not_owner` (a frame of an agent that \
+         is not the owner of the reactor at that epoch; one after a reactor \
+         moved is normal), `owner_not_read` (the database did not answer), \
+         `invalid` (a frame that does not parse), `too_large` (a frame with \
+         too many series or observations), `unknown_series` (one series that \
+         the graph code does not record). An honest agent of this release \
+         causes only `not_owner` and `owner_not_read`."
     );
     metrics::describe_counter!(
         "cloacina_context_size_warnings_total",

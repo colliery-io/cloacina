@@ -602,6 +602,36 @@ async fn reactor_checkpoint_frame(
     })
 }
 
+/// Record the metrics an agent sent for a reactor it runs (CLOACINA-T-1367),
+/// when the agent of the connection is the owner of the reactor at `epoch`.
+/// The metrics of any other frame are not recorded, and the frame is
+/// counted.
+async fn reactor_metrics_frame(
+    dal: &DAL,
+    scope: &DeliveryScope,
+    reactor_name: &str,
+    epoch: i64,
+    metrics: &str,
+) {
+    let Some((agent_id, tenant)) = agent_of(scope) else {
+        crate::reactor_metrics::refused("not_owner");
+        return;
+    };
+    match dal.reactor_assignments().get(tenant, reactor_name).await {
+        Ok(Some(row)) if row.agent_id.as_deref() == Some(agent_id) && row.epoch == epoch => {
+            crate::reactor_metrics::record(tenant, metrics);
+        }
+        Ok(_) => {
+            debug!(agent_id, reactor = %reactor_name, epoch, "delivery WS: metrics of an agent that is not the owner at that epoch are not recorded");
+            crate::reactor_metrics::refused("not_owner");
+        }
+        Err(e) => {
+            warn!(agent_id, reactor = %reactor_name, error = %e, "delivery WS: the reactor's owner could not be read; its metrics are not recorded");
+            crate::reactor_metrics::refused("owner_not_read");
+        }
+    }
+}
+
 /// Parse and act on one client frame.
 async fn handle_client_frame(text: &str, dal: &DAL, scope: &DeliveryScope) -> FrameOutcome {
     // T-0629 diagnostic: log every inbound client frame at info so the e2e
@@ -678,6 +708,14 @@ async fn handle_client_frame(text: &str, dal: &DAL, scope: &DeliveryScope) -> Fr
                 warn!(agent_id, reactor = %reactor_name, error = %e, "delivery WS: the reactor's report was not kept");
             }
         }
+        // CLOACINA-T-1367: what the worker of a reactor recorded as
+        // metrics. Recorded only when the agent is the owner at that epoch.
+        ClientMessage::ReactorMetrics {
+            reactor_name,
+            epoch,
+            metrics,
+            ..
+        } => reactor_metrics_frame(dal, scope, &reactor_name, epoch, &metrics).await,
     }
     FrameOutcome::Ok
 }
@@ -934,6 +972,85 @@ mod tests {
                 .unwrap(),
             Some(None),
             "nothing of the refused checkpoints is stored"
+        );
+    }
+
+    /// CLOACINA-T-1367: the metrics of the owner at the current epoch are
+    /// recorded with its tenant. Those of another agent, of the same agent
+    /// id in another tenant, of a recipient that is not an agent and of an
+    /// epoch that is over are not. The recorder is local to this thread, so
+    /// the test runs its own current-thread runtime.
+    #[test]
+    fn metrics_are_recorded_only_from_the_owner_of_the_reactor() {
+        use cloacina::computation_graph::metrics_relay::{MetricsDelta, Series};
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let frame = |epoch: i64, by: u64| {
+            let delta = MetricsDelta {
+                counters: vec![(
+                    Series::new(
+                        "cloacina_reactor_firings_total",
+                        &[("graph", "rx"), ("reactor", "rx")],
+                    ),
+                    by,
+                )],
+                ..Default::default()
+            };
+            serde_json::to_string(&ClientMessage::ReactorMetrics {
+                protocol_version: DELIVERY_PROTOCOL_VERSION,
+                reactor_name: "rx".to_string(),
+                epoch,
+                metrics: serde_json::to_string(&delta).unwrap(),
+            })
+            .unwrap()
+        };
+        let line = |text: &str, start: &str| -> Option<String> {
+            text.lines()
+                .find(|l| l.starts_with(start))
+                .map(str::to_string)
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        metrics::with_local_recorder(&recorder, || {
+            rt.block_on(async {
+                let dal = outbox_db().await;
+                owned_reactor(&dal).await;
+                let mine = scope("agent:a1", Some("tenant-a"));
+                handle_client_frame(&frame(1, 3), &dal, &mine).await;
+                for other in [
+                    scope("agent:a2", Some("tenant-a")),
+                    scope("agent:a1", Some("tenant-b")),
+                    scope("exec_events:1", Some("tenant-a")),
+                ] {
+                    handle_client_frame(&frame(1, 100), &dal, &other).await;
+                }
+                // An epoch the agent does not own.
+                handle_client_frame(&frame(2, 100), &dal, &mine).await;
+                // The reactor moves to a2: a late frame of a1 is not taken,
+                // and a2's is added to the same series.
+                assert!(
+                    dal.reactor_assignments()
+                        .place("tenant-a", "rx", 1, "{}", Some("a2"))
+                        .await
+                        .unwrap()
+                );
+                handle_client_frame(&frame(1, 100), &dal, &mine).await;
+                let theirs = scope("agent:a2", Some("tenant-a"));
+                handle_client_frame(&frame(2, 4), &dal, &theirs).await;
+            });
+        });
+        let text = handle.render();
+        assert_eq!(
+            line(&text, "cloacina_reactor_firings_total{").as_deref(),
+            Some(r#"cloacina_reactor_firings_total{graph="rx",reactor="rx",tenant="tenant-a"} 7"#),
+            "{text}"
+        );
+        assert_eq!(
+            line(&text, "cloacina_reactor_metrics_refused_total{").as_deref(),
+            Some(r#"cloacina_reactor_metrics_refused_total{reason="not_owner"} 5"#),
+            "{text}"
         );
     }
 
