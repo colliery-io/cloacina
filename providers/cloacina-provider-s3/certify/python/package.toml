@@ -1,0 +1,24 @@
+# The Python consumer package of `cloacina-provider-s3` (CLOACINA-T-1339).
+# It uses each member with `cloaca.constructor` and the `new_objects` trigger
+# with `@cloaca.trigger(from_=...)`. The test
+# `crates/cloacina-python/tests/provider_s3_consumption.rs` imports it with
+# the package loader and runs the members against the AWS Emulator.
+#
+# TEMPLATE: `__WORKSPACE__` is the path of the cloacina repository. Write it
+# in before you pack the package.
+[package]
+name = "s3-consumer-py"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "s3_consumer"
+language = "python"
+description = "Uses the members and the new_objects trigger of cloacina-provider-s3"
+author = "CLOACINA-T-1339"
+entry_module = "s3_consumer.tasks"
+
+[metadata.providers]
+cloacina-provider-s3 = { path = "__WORKSPACE__/providers/cloacina-provider-s3" }

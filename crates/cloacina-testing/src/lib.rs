@@ -64,6 +64,8 @@
 //!   detector output.
 //! - [`MockDataConnection`] and [`mock::ConnectionDescriptor`]: a mock
 //!   connection to an external data source.
+//! - [`http_server::TestServer`]: a local HTTP server with scripted answers,
+//!   for the tests of the HTTP providers.
 //!
 //! The crate has no cargo features: all these types are always available.
 pub mod assertions;
@@ -71,6 +73,7 @@ pub mod result;
 pub mod runner;
 
 pub mod boundary;
+pub mod http_server;
 pub mod mock;
 
 // Re-exports

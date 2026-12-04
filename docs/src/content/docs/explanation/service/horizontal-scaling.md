@@ -15,10 +15,18 @@ runners.
 
 Before a runner runs a task, it claims it: it writes its own id into the
 task's `claimed_by` with one conditional update that matches only while
-`claimed_by` is empty
+`claimed_by` is empty and the task is `Ready`
 (`claim_for_runner`, `crates/cloacina/src/dal/unified/task_execution/claiming.rs`).
 One runner's update matches; every other runner's matches no row, and that
-runner skips the task.
+runner skips the task. A runner that comes to the claim after another runner
+has run the task and released its claim also matches no row: the task is no
+longer `Ready`, and it does not run again.
+
+Each replica's scheduling pass reads the waiting tasks and makes the ones whose
+dependencies are met `Ready`. Two passes can read the same task. The write
+matches only while the task still waits (`NotStarted` or `Pending`), so a pass
+that comes after another replica has made the task `Ready`, run it and
+completed it changes nothing: the task is not made `Ready` a second time.
 
 A claim that fails with a database error is not run: the task stays `Ready`
 and the scheduler picks it again on its next pass. Running without a claim
@@ -125,7 +133,8 @@ graphs show in `GET /v1/health/graphs` and the metrics.
 
 **State held by one replica:** the wait for a fleet result is in the memory
 of the dispatching replica. When the replica stops, another one takes over
-the wait 60 to 75 seconds later. See
+the wait 60 to 75 seconds later; after a database outage, 60 seconds after
+the database is back at the earliest. See
 [A replica that stops](../execution-agent-fleet/#a-replica-that-stops-another-one-takes-over-the-wait).
 
 ## See also

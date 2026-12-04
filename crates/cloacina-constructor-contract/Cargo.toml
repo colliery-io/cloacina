@@ -40,7 +40,19 @@ fidius = { workspace = true }
 tracing-core = "0.1"
 log = "0.4"
 
+# CLOACINA-T-1334: the shared base of the HTTP providers (module `http`).
+# The WASI 0.3 transport is built only for `wasm32-wasip3`. `wasip3` is pinned to the
+# version of fidius-guest 0.6.0 (WASI 0.3.0, what the host's wasmtime 51
+# provides). Move this pin with the fidius and wasmtime pins.
+[features]
+http = ["dep:wasip3"]
+
+[target.'cfg(all(target_arch = "wasm32", target_env = "p3"))'.dependencies]
+wasip3 = { version = "=0.9.0", optional = true }
+
 [dev-dependencies]
+tempfile = "3"
+
 # CLOACINA-T-1304: `tests/member_forms.rs` builds members with `#[constructor]`
 # (a body written as `fn` and one written as `async fn`) and runs them.
 cloacina-macros = { workspace = true }

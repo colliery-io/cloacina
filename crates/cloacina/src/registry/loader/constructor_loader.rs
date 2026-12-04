@@ -578,12 +578,7 @@ impl Task for WasmTaskConstructor {
                 .ok_or_else(|| exec_err(&id, "successful outcome missing context_json"))?;
             Context::from_json(updated).map_err(|e| exec_err(&id, format!("rebuild context: {e}")))
         } else {
-            Err(exec_err(
-                &id,
-                outcome
-                    .error
-                    .unwrap_or_else(|| "constructor reported failure with no message".to_string()),
-            ))
+            Err(outcome_error(&id, outcome))
         }
     }
 
@@ -594,6 +589,18 @@ impl Task for WasmTaskConstructor {
     fn dependencies(&self) -> &[TaskNamespace] {
         &self.dependencies
     }
+}
+
+/// The task error of a failed outcome. A retry hint on the outcome goes on
+/// the error, for the host's retry check (CLOACINA-T-1354).
+fn outcome_error(task_id: &str, outcome: TaskOutcome) -> TaskError {
+    TaskError::execution_failed(
+        task_id,
+        outcome
+            .error
+            .unwrap_or_else(|| "constructor reported failure with no message".to_string()),
+        outcome.retry_hint,
+    )
 }
 
 fn exec_err(task_id: &str, message: impl Into<String>) -> TaskError {
@@ -2552,13 +2559,21 @@ fn bind_config_by_name(
         }
     }
 
-    // Pull each declared field's value in DECLARATION order; absence is an error.
+    // Pull each declared field's value in DECLARATION order. A field the
+    // author left out takes its default (CLOACINA-T-1355); with no default,
+    // absence is an error.
     let mut ordered = Vec::with_capacity(manifest.config_fields.len());
     for field in &manifest.config_fields {
         let pos = author.iter().position(|(k, _)| k == &field.name);
-        let value = match pos {
-            Some(i) => author.remove(i).1,
-            None => {
+        let value = match (pos, &field.default) {
+            (Some(i), _) => author.remove(i).1,
+            (None, Some(default)) => serde_json::from_str(default).map_err(|e| {
+                ctx(format!(
+                    "the default of config field '{}' of constructor '{}' is not JSON: {e}",
+                    field.name, manifest.name
+                ))
+            })?,
+            (None, None) => {
                 return Err(ctx(format!(
                     "missing required config field '{}' for constructor '{}'",
                     field.name, manifest.name
@@ -3261,6 +3276,36 @@ mod provider_scope_tests {
     }
 }
 
+/// CLOACINA-T-1354: the retry hint of a failed outcome reaches the task
+/// error; an outcome with no hint gives the error of before.
+#[cfg(test)]
+mod outcome_error_tests {
+    use super::*;
+    use cloacina_constructor_contract::{ConstructorError, RetryHint};
+
+    #[test]
+    fn the_retry_hint_of_the_outcome_goes_on_the_task_error() {
+        let never = outcome_error(
+            "ns::t",
+            TaskOutcome::from_error(&ConstructorError::msg("HTTP 429").never_retry()),
+        );
+        assert_eq!(never.retry_hint(), Some(RetryHint::Never));
+        assert_eq!(never.to_string(), "Task execution failed: HTTP 429");
+
+        let after = outcome_error(
+            "ns::t",
+            TaskOutcome::from_error(&ConstructorError::msg("HTTP 429").retry_after(4)),
+        );
+        assert_eq!(after.retry_hint(), Some(RetryHint::After { secs: 4 }));
+
+        // The JSON of an old provider: no hint, the error of before.
+        let old: TaskOutcome = serde_json::from_str(r#"{"success":false,"error":"boom"}"#).unwrap();
+        let plain = outcome_error("ns::t", old);
+        assert!(matches!(plain, TaskError::ExecutionFailed { .. }));
+        assert_eq!(plain.retry_hint(), None);
+    }
+}
+
 #[cfg(test)]
 mod version_pin_tests {
     use super::*;
@@ -3328,5 +3373,114 @@ mod interface_version_tests {
             assert!(interface_version_loads(kind, 1, 1));
             assert!(!interface_version_loads(kind, 2, 1));
         }
+    }
+}
+
+#[cfg(test)]
+mod config_default_tests {
+    //! CLOACINA-T-1355: a config field with a default may be left out.
+    use super::*;
+    use cloacina_constructor_contract::ConfigField;
+
+    fn manifest() -> ConstructorManifest {
+        ConstructorManifest {
+            name: "m".into(),
+            version: "0.1.0".into(),
+            primitive_kind: cloacina_constructor_contract::PrimitiveKind::Trigger,
+            interface: "trigger-constructor".into(),
+            interface_version: 1,
+            params: vec![],
+            config_fields: vec![
+                ConfigField {
+                    name: "table".into(),
+                    ty: "String".into(),
+                    default: None,
+                },
+                ConfigField {
+                    name: "filter".into(),
+                    ty: "String".into(),
+                    default: Some("\"\"".into()),
+                },
+                ConfigField {
+                    name: "max_rows".into(),
+                    ty: "u64".into(),
+                    default: Some("100".into()),
+                },
+            ],
+            dependencies: vec![],
+            description: None,
+            author: None,
+        }
+    }
+
+    fn encode(c: &OrderedConfig) -> Vec<u8> {
+        bincode::serialize(c).unwrap()
+    }
+
+    #[test]
+    fn a_left_out_field_takes_its_default() {
+        let m = manifest();
+        let given = bind_config_by_name(
+            "n",
+            "p",
+            "m",
+            &m,
+            vec![
+                ("table".into(), serde_json::json!("orders")),
+                ("filter".into(), serde_json::json!("")),
+                ("max_rows".into(), serde_json::json!(100)),
+            ],
+        )
+        .unwrap();
+        let defaulted = bind_config_by_name(
+            "n",
+            "p",
+            "m",
+            &m,
+            vec![("table".into(), serde_json::json!("orders"))],
+        )
+        .unwrap();
+        assert_eq!(encode(&given), encode(&defaulted));
+    }
+
+    #[test]
+    fn a_given_value_wins_over_the_default() {
+        let m = manifest();
+        let a = bind_config_by_name(
+            "n",
+            "p",
+            "m",
+            &m,
+            vec![
+                ("table".into(), serde_json::json!("orders")),
+                ("max_rows".into(), serde_json::json!(5)),
+            ],
+        )
+        .unwrap();
+        let b = bind_config_by_name(
+            "n",
+            "p",
+            "m",
+            &m,
+            vec![
+                ("table".into(), serde_json::json!("orders")),
+                ("filter".into(), serde_json::json!("")),
+                ("max_rows".into(), serde_json::json!(5)),
+            ],
+        )
+        .unwrap();
+        assert_eq!(encode(&a), encode(&b));
+    }
+
+    #[test]
+    fn a_field_with_no_default_is_still_required() {
+        let err = bind_config_by_name("n", "p", "m", &manifest(), vec![])
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            err.contains("missing required config field 'table'"),
+            "{err}"
+        );
     }
 }

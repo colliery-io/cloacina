@@ -1,0 +1,24 @@
+# Writes rows to a Parquet or a CSV file, a batch at a time. The database
+# providers use it for `query_to_file` (COLLIERY-I-0696, CLOACINA-T-1329).
+# It is released with core, so a provider in the wave gets it from crates.io.
+[package]
+name = "cloacina-tabular"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+description = "Writes rows to Parquet or CSV files for cloacina providers."
+
+[dependencies]
+arrow-array = "60"
+arrow-schema = "60"
+parquet = { version = "60", default-features = false, features = ["arrow", "snap"] }
+csv = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tempfile = "3"

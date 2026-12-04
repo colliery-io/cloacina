@@ -30,6 +30,19 @@ from .engine import parse_time
 SCHEMA_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 PSQL_NAMES = ("psql", "psql17", "psql16", "psql15")
 
+# How long the checker keeps the lines of a log source (`Logs`). A line older
+# than its source's keep is gone from the store. The agents' marks are kept
+# for the failure rules' lookback (`rules.failure.LOOKBACK_HOURS`), so those
+# rules count the body starts of each run they read; the other sources keep
+# 3 hours (CLOACINA-T-1353).
+LOG_KEEP_SECONDS = 3 * 3600
+LOG_KEEP_BY_SOURCE = {"marks": 6 * 3600}
+
+
+def log_keep_seconds(name):
+    """The keep of the log source `name`, in seconds."""
+    return LOG_KEEP_BY_SOURCE.get(name, LOG_KEEP_SECONDS)
+
 
 class Api:
     def __init__(self, server, timeout_s=15):
@@ -99,13 +112,17 @@ class Logs:
     (CLOACINA-T-1110).
 
     A pod that a disturbance deletes takes its output with it. So each source
-    keeps the lines it has seen in a file of its own under `store`, for
-    `keep_s` seconds: a line read once stays in later snapshots after its pod
-    is gone. The first read of a source asks for `keep_s` of output; later
-    reads ask for the time since the last one, with a margin.
+    keeps the lines it has seen in a file of its own under `store`, for the
+    keep of that source (`log_keep_seconds`): a line read once stays in later
+    snapshots after its pod is gone. The first read of a source asks for its
+    keep of output; later reads ask for the time since the last one, with a
+    margin. Each entry says from when its lines are kept (`kept_from`, an
+    epoch): a line older than that is gone, so a rule cannot count it
+    (CLOACINA-T-1352). `keep` sets the keep of named sources in place of
+    `LOG_KEEP_BY_SOURCE`.
     """
 
-    def __init__(self, kubeconfig, namespace, store, kubectl="kubectl", keep_s=3 * 3600,
+    def __init__(self, kubeconfig, namespace, store, kubectl="kubectl", keep=None,
                  timeout_s=60):
         self.env = dict(os.environ)
         if kubeconfig:
@@ -113,8 +130,12 @@ class Logs:
         self.namespace = namespace
         self.store = store
         self.kubectl = kubectl
-        self.keep_s = keep_s
+        self.keep = dict(keep or {})
         self.timeout_s = timeout_s
+
+    def keep_s(self, name):
+        """The keep of the source `name`, in seconds."""
+        return self.keep.get(name, log_keep_seconds(name))
 
     def _run(self, args):
         try:
@@ -147,11 +168,12 @@ class Logs:
         """One snapshot entry: the kept lines that hold `marker`, and the
         ready pods of the place."""
         now = time.time() if now is None else now
+        keep_s = self.keep_s(name)
         namespace, selector = self.where(place, tenant)
         path = self._path(place, tenant, name)
         kept = self._load(path)
         last = kept.get("read_at")
-        since = self.keep_s if not last else int(min(self.keep_s, max(300, now - last + 120)))
+        since = keep_s if not last else int(min(keep_s, max(300, now - last + 120)))
         listed, error = self._run(["get", "pods", "-n", namespace, "-l", selector, "-o",
                                    "jsonpath={range .items[*]}{.metadata.name} "
                                    "{.status.containerStatuses[0].ready}{\"\\n\"}{end}"])
@@ -169,14 +191,14 @@ class Logs:
         for row in parse_log_lines(text, marker):
             rows.setdefault((row["pod"], row["at"], row["text"]), row)
         fresh = sorted((row for row in rows.values()
-                        if (parse_time(row.get("at")) or now) >= now - self.keep_s),
+                        if (parse_time(row.get("at")) or now) >= now - keep_s),
                        key=lambda row: (str(row.get("at")), str(row.get("pod"))))
         os.makedirs(self.store, exist_ok=True)
         temporary = path + ".tmp"
         with open(temporary, "w", encoding="utf-8") as handle:
             json.dump({"read_at": now, "rows": fresh}, handle)
         os.replace(temporary, path)
-        return {"rows": fresh, "pods": pods}
+        return {"rows": fresh, "pods": pods, "kept_from": now - keep_s}
 
 
 FORWARDING = re.compile(r"Forwarding from 127\.0\.0\.1:(\d+)")
@@ -389,6 +411,28 @@ def write_snapshot(folder, snapshot):
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(snapshot, handle, indent=1, sort_keys=True)
     return path
+
+
+def prune_snapshots(folder, keep):
+    """Delete the oldest snapshots of `folder` past the newest `keep`
+    (CLOACINA-T-1316). No rule reads an old snapshot: they serve `--replay`
+    only. The names sort by time. Returns the paths deleted."""
+    if keep < 1:
+        raise ValueError("keep must be at least 1")
+    try:
+        names = sorted(n for n in os.listdir(folder)
+                       if n.startswith("snapshot-") and n.endswith(".json"))
+    except FileNotFoundError:
+        return []
+    deleted = []
+    for name in names[:max(0, len(names) - keep)]:
+        path = os.path.join(folder, name)
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            continue
+        deleted.append(path)
+    return deleted
 
 
 def read_snapshot(path):

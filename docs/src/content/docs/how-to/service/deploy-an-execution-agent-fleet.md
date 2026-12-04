@@ -362,7 +362,9 @@ trust in the identity provider of the cluster, and its permissions.
 **Amazon EKS, IAM roles for service accounts.** An annotation on the
 ServiceAccount names the role. A webhook in the cluster then adds a projected
 token volume and environment variables to the pods that use the
-ServiceAccount.
+ServiceAccount. For the AWS providers, the trust policy of the role and EKS
+Pod Identity, see [Give the Agents of a Tenant an AWS IAM
+Role](../give-the-agents-of-a-tenant-an-aws-iam-role/).
 
 ```bash
 cloacinactl tenant pool set tenant_acme default \
@@ -426,6 +428,48 @@ A changed pod setting rolls the agents of the pool. A change of only the
 annotations of a ServiceAccount does not restart pods, and a webhook acts
 only when a pod starts. So also change the pod template, or delete the pods.
 
+### Give the agents of a tenant their provider credentials
+
+A provider member reads its credentials from the environment of the agent
+(database passwords, API tokens). Put them in a Kubernetes Secret with the
+name `cloacina-tenant-env`, in the namespace of the tenant
+(`cloacina-tenant-<tenant>`):
+
+```bash
+kubectl -n cloacina-tenant-acme create secret generic cloacina-tenant-env \
+  --from-literal=POSTGRES_WAREHOUSE_HOST=db.example.internal \
+  --from-literal=POSTGRES_WAREHOUSE_USER=etl \
+  --from-literal=POSTGRES_WAREHOUSE_PASSWORD='…'
+```
+
+- Each agent of the tenant, in each pool, gets each key of the Secret as an
+  environment variable. Each provider gives the names of the variables that
+  it reads.
+- The deployment team owns the Secret. Cloacina does not create it, change it
+  or read it. You can fill it with the External Secrets Operator or a Vault
+  agent.
+- The Secret is optional. With no Secret, the agents start as before.
+- A pod reads only the Secrets of its own namespace. Thus, the agents of a
+  tenant never get the Secret of a different tenant.
+- A key that has the name of a variable that the actuator sets
+  (`CLOACINA_SERVER`, `CLOACINA_API_KEY`, `CLOACINA_AGENT_ID`) does not change
+  that variable. Do not use names that start with `CLOACINA_` for other keys:
+  the agent reads its settings from those names.
+- Kubernetes reads the Secret when a pod starts. After you change a value,
+  restart the agents of the tenant, for example with
+  `kubectl -n cloacina-tenant-acme rollout restart deployment`.
+- Each native provider and each task on an agent of the tenant can read
+  each variable. A WASM provider member reads only the variables that its
+  `env` grant names.
+
+For the AWS providers, a role through workload identity is the other path.
+The AWS keys in the Secret come before the role. See [Give the Agents of a
+Tenant an AWS IAM Role](../give-the-agents-of-a-tenant-an-aws-iam-role/).
+
+The tenant secret store (`cloacinactl secret`, [Manage
+Secrets](../manage-secrets/)) is a different path, for secrets that you
+set by hand and that a task reads with `context.secret`.
+
 ### Docker actuator (one user)
 
 The Docker actuator is for one user: a laptop, one machine, development. The
@@ -453,6 +497,10 @@ cloacina-server --default-executor fleet --bind 0.0.0.0:8080
 - Of the settings of a pool, it applies the image, the memory and CPU limits
   and the max concurrency. It ignores the requests, the ServiceAccount and the
   egress rules.
+- It does not give the agents a tenant Secret. For providers that need
+  credentials, use the Kubernetes actuator (see
+  [Give the agents of a tenant their provider
+  credentials](#give-the-agents-of-a-tenant-their-provider-credentials)).
 
 ### Kubernetes actuator (production)
 
@@ -486,6 +534,7 @@ a roll lets the running tasks finish. See
 ## See also
 
 - [Execution-Agent Fleet](../../../explanation/service/execution-agent-fleet/): how the fleet works.
+- [Give the Agents of a Tenant an AWS IAM Role](../give-the-agents-of-a-tenant-an-aws-iam-role/): workload identity for the AWS providers.
 - [CLI Reference](../../../reference/cli/#agent): `cloacina-agent` and the fleet flags of the server.
 - [Environment Variables](../../../reference/environment-variables/#agent): the variables of the agent and the fleet.
 - [Metrics Catalog](../../../reference/metrics-catalog/): the `cloacina_fleet_*` series.

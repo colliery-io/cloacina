@@ -183,6 +183,7 @@ fn load_failure(message: String) -> AgentOutcome {
     AgentOutcome::Failure {
         message,
         classification: FailureClassification::Validation,
+        retry_hint: None,
     }
 }
 

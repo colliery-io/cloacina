@@ -73,6 +73,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after the last message that the host stored. A message that was read and
   not stored is read again after a restart: at least once.
 
+- **`TaskError` has a new variant, `ExecutionFailedWithHint`**
+  (CLOACINA-T-1354). It carries the retry hint of a provider member. A `match`
+  on `cloacina_workflow::TaskError` with no wildcard arm needs the arm. Its
+  message is the same as `ExecutionFailed`.
+
 - **fidius 0.6.0 and Rust 1.100** (CLOACINA-T-1303). Every crate has
   `rust-version = "1.100"`. A crate that depends on Cloacina needs Rust
   1.100 or later. The fidius crates move from 0.5.10 to `=0.6.0`, and the
@@ -80,6 +85,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that fidius 0.5 built: `incompatible ABI version: got 500, expected 600:
   ... build the package again with this Cloacina release`. This applies to
   each packaged Rust workflow and each native provider.
+
+- **`TaskExecutionDAL::release_runner_claim` takes the runner id**
+  (CLOACINA-T-1349): `release_runner_claim(task_id, runner_id)` releases the
+  claim only while `runner_id` holds it, and returns `Result<bool, _>`:
+  `true` when it released the claim.
 
 - **The workflow plugin interface goes from version 8 to 9**
   (CLOACINA-T-1310, CLOACINA-T-1306, CLOACINA-T-1308). Version 8 was not
@@ -793,6 +803,115 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Compiler, development only: `--dev-workspace` also builds a bundled
   provider against the local crates** (CLOACINA-T-1323).
 
+- **The DuckDB provider reads and writes objects in S3** (CLOACINA-T-1362):
+  `s3://` paths in the SQL and in the `path` of `query_to_file`. DuckDB's
+  `httpfs` extension loads at run time, from DuckDB's extension site, a
+  mirror (`DUCKDB_EXTENSION_REPOSITORY`) or a folder in the agent image
+  (`DUCKDB_EXTENSION_DIRECTORY`). The credentials come from the AWS SDK chain.
+  The AWS Emulator CI job runs its S3 tests.
+
+- **The `new_rows` trigger of the database providers takes `key`**
+  (CLOACINA-T-1357): a unique column that orders rows with one `column`
+  value, so rows that share a timestamp are not missed.
+
+- **A task member reads any key of its incoming context with
+  `self.input(key)`** (CLOACINA-T-1356). The database providers use it: each
+  task member takes `params_key` (default `sql_params`), the context key of
+  its SQL parameters, so two members in one workflow need no task between
+  them. The members no longer declare a `sql_params` param.
+
+- **A constructor config field can have a default** (CLOACINA-T-1355).
+  `#[config(default = <literal>)]` puts the default in the member's manifest;
+  a consumer that leaves the field out of `config = { ... }` gets it. A field
+  with no default stays required. `ConfigField` has a new optional `default`
+  (JSON text); a manifest without it loads as before. The database providers
+  give defaults to `max_rows` (1000), `select` (`*`), `filter` and `start`.
+
+- **A task can say how it is retried: the retry hint** (CLOACINA-T-1354). A
+  provider member's error carries `RetryHint::Never` (no retry, whatever the
+  retry policy says) or `RetryHint::After { secs }` (a retry waits the longer
+  of the policy delay and `secs`). `ConstructorError::never_retry` and
+  `retry_after` set it; the optional field `retry_hint` of `TaskOutcome` and
+  of a fleet agent's `Failure` report carry it, and the result handler reads
+  it. The field is optional on both wires, so an old provider or agent sends
+  no hint and the policy decides as before; the task constructor interface
+  stays at version 2. New: `TaskError::ExecutionFailedWithHint`,
+  `TaskError::retry_hint`, `TaskResultHandler::retry_delay`, and
+  `TestServer::on_sequence` and `RecordedRequest::received_at` in
+  `cloacina-testing`. The HTTP providers use it for a 429: the config field
+  `retry_on_429` (see "HTTP Providers").
+
+
+- **A new crate, `cloacina-tabular`, writes rows to a Parquet or a CSV file**
+  (CLOACINA-T-1329). The database providers use it for `query_to_file`. It
+  writes one batch of rows at a time, writes to a temporary file and renames
+  it at the end, so a failed write leaves no file at the path. It has no
+  cloacina dependency and is released with core.
+
+- **The first database provider, `cloacina-provider-postgres`, and the docs
+  page "Database Providers"** (COLLIERY-I-0696). The provider has the task
+  members `query`, `execute` and `query_to_file`, and the trigger members
+  `rows_present` and `new_rows`. It reads its connection settings from
+  `POSTGRES_<CONNECTION>_*` variables of the agent. It is published in the
+  provider wave. A CI job runs its tests and its certify harness against a
+  Postgres service.
+
+- **`cloacina-provider-mysql`** (CLOACINA-T-1332): the same members for
+  MySQL, with `MYSQL_<CONNECTION>_*` variables. `angreal services up` starts a
+  MySQL container (`cloacina-mysql`, port 13306, volume
+  `cloacina_mysql_data`) for its tests.
+
+- **`cloacina-provider-duckdb`** (CLOACINA-T-1333): the same members for
+  DuckDB, with `database` (a file path or `:memory:`) in place of
+  `connection`. DuckDB is built from source into the provider, with no
+  extensions.
+- **The PagerDuty provider, `cloacina-provider-pagerduty`**
+  (CLOACINA-T-1337, COLLIERY-I-0698). Its task members `trigger_incident`
+  and `resolve_incident` send events to the PagerDuty Events API v2 and put
+  the `dedup_key` that PagerDuty returns in the context. They read the
+  routing key from `PAGERDUTY_<CONNECTION>_ROUTING_KEY`. They are built for
+  `wasm32-wasip3` and published in the provider wave. The docs page "HTTP
+  Providers" describes them, and the CI job of the HTTP providers runs their
+  tests.
+
+- **The Slack provider, `cloacina-provider-slack`** (CLOACINA-T-1336,
+  COLLIERY-I-0698). Its task member `post_message` posts a message through
+  the Slack Web API and puts `channel` and `ts` in the context. It reads the
+  token from `SLACK_<CONNECTION>_TOKEN`. It is built for `wasm32-wasip3` and
+  published in the provider wave. The docs page "HTTP Providers" describes
+  it, and the CI job of the HTTP providers runs its tests.
+
+- **The first HTTP provider, `cloacina-provider-http`, and the docs page
+  "HTTP Providers"** (CLOACINA-T-1335, COLLIERY-I-0698). The provider has the
+  task member `request` and the trigger member `url_matches`, built for
+  `wasm32-wasip3`. It reads credentials from `HTTP_<CONNECTION>_<KEY>`
+  variables of the agent. It is published in the provider wave. A CI job runs
+  its tests, its loader test and its certify harness.
+  `cloacina_testing::http_server::TestServer::start_on(port)` starts the test
+  server on a set port, for a harness whose URLs and grants are literals.
+
+- **The shared HTTP base of the HTTP providers** (CLOACINA-T-1334).
+  `cloacina-constructor-contract` has the new feature `http`: the module
+  `http` sends a request from a `wasm32-wasip3` member through WASI 0.3
+  `wasi:http`, inside the `http` grant. A response body of 1 MiB or less
+  stays in memory; a larger body goes to a file in a directory of the
+  member's `rw` grant. A 429 fails with the `Retry-After` wait; another 4xx
+  or 5xx fails with the status and a body excerpt; nothing is retried. The
+  new module `credentials` reads a credential by the pattern
+  `<PROVIDER>_<CONNECTION>_<KEY>`. `cloacina-testing` has the new module
+  `http_server`: a local HTTP test server with scripted answers. Pinned:
+  `wasip3 = "=0.9.0"` (WASI 0.3.0, as fidius-guest 0.6.0 and wasmtime 51).
+  The host trusts only public certificate authorities for HTTPS.
+
+
+- **The agents of a tenant get the `cloacina-tenant-env` Secret as
+  environment variables** (CLOACINA-T-1290). The Kubernetes actuator adds an
+  optional `envFrom` reference to the Secret `cloacina-tenant-env` in the
+  namespace of the tenant. The deployment team creates and fills the Secret;
+  providers read their credentials from it. With no Secret, an agent starts as
+  before. A variable that the actuator sets keeps its value. The Docker
+  actuator does not pass a tenant Secret.
+
 - **A poll trigger keeps a cursor between polls** (CLOACINA-T-1307,
   CLOACINA-T-1308, CLOACINA-T-1309). A poll returns a JSON value, and the
   next poll gets it back, also after a restart. Thus a trigger can fire on
@@ -1046,6 +1165,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A late scheduling pass no longer makes a completed task `Ready` again**
+  (CLOACINA-T-1366). Two replicas' passes read the same waiting task. One
+  made it `Ready`, ran it and completed it; the other then made it `Ready`
+  again, a second dispatch claimed it, and its body ran twice under one
+  attempt. The run could also end while the task was `Ready`, without the
+  task's output in its final context. `mark_ready` now changes only a task
+  that waits (`NotStarted` or `Pending`).
+- **A runner started right after another runner on the same SQLite file shut
+  down failed with "Failed to set WAL mode: database is locked"**
+  (CLOACINA-T-1363). The SQLite setup now sets `busy_timeout` before it
+  switches to WAL, so it waits for the lock. `DefaultRunner::shutdown` now
+  waits (up to 5 s) for the connections in use to close, not only the idle
+  ones. New: `Database::open_connections` and `Database::close_and_wait`.
+
+- **A fleet task in flight when the database went away ends once it is
+  back** (CLOACINA-T-1349). The outage stopped every claim heartbeat, so a
+  replica took over the wait of a dispatch whose replica was alive and still
+  waited. The replica that got the agent's report then cleared the other
+  replica's claim, and the task was left `Running` with no claim, where no
+  sweep found it; or a replica replaced its own wait and failed a task that
+  had succeeded. Now a claim is released only by the runner that holds it
+  (`release_runner_claim` takes the runner id and returns whether it
+  released); a replica does not take over a dispatch it still waits for, it
+  renews the claim heartbeat; and after a failed takeover pass, no dispatch
+  is taken over for 60 seconds once the database is back. A dispatch whose
+  replica stopped during the outage is taken over 60 seconds later.
 - **A run asked for right after a publish starts on any server replica**
   (CLOACINA-T-1312). Each replica loads a new version at its own reconcile
   pass, so a request that reached a replica before its pass got 400
@@ -1390,6 +1535,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   provider commits an offset only after the host stored the message, so
   after a restart or a failover a consumer group reads again the messages
   that were not stored: make the graph safe to run twice on one message.
+
+- **Agent pods roll one time** (CLOACINA-T-1290): the agent pod template has a
+  new `envFrom` reference, so each agent Deployment of each tenant rolls on the
+  upgrade, together with the new agent image.
 
 - **Build every Rust package and every native provider again**
   (CLOACINA-T-1303, CLOACINA-T-1310, COLLIERY-I-0700). This release moves

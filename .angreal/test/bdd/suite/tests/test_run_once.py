@@ -193,6 +193,23 @@ class RuleTest(unittest.TestCase):
         self.assertEqual(verdict.state, engine.BROKEN)
         self.assertIn("standing_hold", verdict.details[0])
 
+    def test_a_double_start_with_one_attempt_is_found_with_the_kept_span_said(self):
+        # CLOACINA-T-1350's cases: one attempt, two body starts on two pods.
+        # The log entry says from when its marks are kept (CLOACINA-T-1352).
+        data = healthy()
+        team_a(data)["logs"]["marks"]["kept_from"] = "2026-11-27T09:20:00Z"
+        marks(data).append(dict(marks(data)[0], pod="cloacina-agent-7d4b9-a1",
+                                at="2026-11-27T11:22:10.400Z"))
+        verdict = judge(data)[OTHER]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("its body started 2 times on cloacina-agent-7d4b9-a1, cloacina-agent-7d4b9-a2, "
+                      "the server recorded 1 attempt(s)", verdict.details[0])
+
+    def test_the_tasks_read_are_inside_the_kept_marks(self):
+        # A task older than the kept marks would count no mark it could see.
+        self.assertIn("interval '170 minutes'", run_once_rules.TASKS_SQL)
+        self.assertLess(170 * 60, sources.log_keep_seconds("marks"))
+
     def test_a_stored_result_that_nobody_took(self):
         data = healthy()
         task_row(data, "a004")["status"] = "Running"
@@ -306,13 +323,15 @@ class LogSourceTest(unittest.TestCase):
                                 self.OUTPUT])
                 first = logs.read("agents", "team_a", "marks", "STANDING_MARK", now=now)
                 args = called.call_args_list[1][0][0]
-                self.assertIn("--since=10800s", args)
+                self.assertIn("--since=21600s", args)
                 self.assertIn("cloacina-tenant-team-a", args)
                 # The pod a1 is gone; a2 prints nothing new.
                 answers.extend(["cloacina-agent-7d4b9-a2 true\n", ""])
                 second = logs.read("agents", "team_a", "marks", "STANDING_MARK", now=now + 60)
                 self.assertIn("--since=300s", called.call_args_list[3][0][0])
             self.assertEqual(len(first["rows"]), 2)
+            self.assertEqual(first["kept_from"], now - 6 * 3600)
+            self.assertEqual(second["kept_from"], now + 60 - 6 * 3600)
             self.assertEqual(second["rows"], first["rows"])
             self.assertEqual(second["pods"], ["cloacina-agent-7d4b9-a2"])
 

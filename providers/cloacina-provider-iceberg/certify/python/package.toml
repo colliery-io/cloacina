@@ -1,0 +1,24 @@
+# The Python consumer package of `cloacina-provider-iceberg` (CLOACINA-T-1342).
+# It uses `list_snapshots` with `cloaca.constructor` and the `new_snapshot`
+# trigger with `@cloaca.trigger(from_=...)`. The test
+# `crates/cloacina-python/tests/provider_iceberg_consumption.rs` imports it
+# with the package loader and runs the members against the AWS Emulator.
+#
+# TEMPLATE: `__WORKSPACE__` is the path of the cloacina repository. Write it
+# in before you pack the package.
+[package]
+name = "iceberg-consumer-py"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "iceberg_consumer"
+language = "python"
+description = "Uses list_snapshots and the new_snapshot trigger of cloacina-provider-iceberg"
+author = "CLOACINA-T-1342"
+entry_module = "iceberg_consumer.tasks"
+
+[metadata.providers]
+cloacina-provider-iceberg = { path = "__WORKSPACE__/providers/cloacina-provider-iceberg" }

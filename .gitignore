@@ -89,3 +89,6 @@ bdd-publish-report.txt
 # chapter's feature run, and the checker's report, state and snapshots
 bdd-*-report.txt
 bdd-standing-report/
+
+# COLLIERY-I-0699: the dev patch of the providers (`scripts/provider_wave.py dev-patch on`).
+/providers/.cargo/

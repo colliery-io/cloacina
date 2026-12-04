@@ -92,6 +92,7 @@ use crate::executor::context_size::{ContextKind, ContextSizeLimits, check_contex
 use crate::executor::types::ClaimedTask;
 #[cfg(all(test, feature = "sqlite"))]
 use crate::retry::RetryCondition;
+use crate::retry::RetryHint;
 use crate::retry::RetryPolicy;
 use cloacina_workflow::TASK_ATTEMPT_KEY;
 
@@ -355,8 +356,9 @@ impl TaskResultHandler {
                     // scenario-33 hang the first fix round missed). Retry it, and if
                     // it STILL fails, fail the task rather than leave it in limbo.
                     let error_text = error.to_string();
+                    let retry_delay = Self::retry_delay(retry_policy, claimed_task.attempt, &error);
                     match retry_transient(5, Duration::from_millis(100), || {
-                        self.schedule_task_retry(claimed_task, retry_policy, &error_text)
+                        self.schedule_task_retry(claimed_task, retry_delay, &error_text)
                     })
                     .await
                     {
@@ -571,6 +573,11 @@ impl TaskResultHandler {
         if matches!(error, ExecutorError::ContextTooLarge { .. }) {
             return false;
         }
+        // CLOACINA-T-1354: the task said not to retry it (a provider member's
+        // `RetryHint::Never`, for example an HTTP 429).
+        if task_retry_hint(error) == Some(RetryHint::Never) {
+            return false;
+        }
         if attempt >= retry_policy.max_attempts {
             return false;
         }
@@ -613,16 +620,30 @@ impl TaskResultHandler {
         }
     }
 
-    /// Schedules a task for retry via the DAL, computing the delay from the
-    /// retry policy's backoff strategy. `error_text` is the failure of the
-    /// attempt that ends here; it is kept with that attempt (CLOACINA-T-1100).
+    /// The wait before the retry of `attempt`, which failed with `error`: the
+    /// delay of the retry policy's backoff strategy, or the wait of the task's
+    /// `RetryHint::After` when that is longer (CLOACINA-T-1354).
+    pub fn retry_delay(
+        retry_policy: &RetryPolicy,
+        attempt: i32,
+        error: &ExecutorError,
+    ) -> Duration {
+        let policy_delay = retry_policy.calculate_delay(attempt);
+        match task_retry_hint(error) {
+            Some(hint) => hint.delay(policy_delay),
+            None => policy_delay,
+        }
+    }
+
+    /// Schedules a task for retry via the DAL, `retry_delay` from now (see
+    /// [`Self::retry_delay`]). `error_text` is the failure of the attempt
+    /// that ends here; it is kept with that attempt (CLOACINA-T-1100).
     async fn schedule_task_retry(
         &self,
         claimed_task: &ClaimedTask,
-        retry_policy: &RetryPolicy,
+        retry_delay: Duration,
         error_text: &str,
     ) -> Result<(), ExecutorError> {
-        let retry_delay = retry_policy.calculate_delay(claimed_task.attempt);
         let retry_at = Utc::now() + retry_delay;
 
         self.dal
@@ -643,6 +664,102 @@ impl TaskResultHandler {
         );
 
         Ok(())
+    }
+}
+
+/// The retry hint of a task's error (CLOACINA-T-1354). `None` for an error
+/// that is not the task's own.
+fn task_retry_hint(error: &ExecutorError) -> Option<RetryHint> {
+    match error {
+        ExecutorError::TaskExecution(task_error) => task_error.retry_hint(),
+        _ => None,
+    }
+}
+
+/// CLOACINA-T-1354: the retry hint of a task's error, read by the retry
+/// check and the retry delay.
+#[cfg(test)]
+mod retry_hint_tests {
+    use super::*;
+    use crate::error::TaskError;
+    use crate::retry::BackoffStrategy;
+
+    fn failed(hint: Option<RetryHint>) -> ExecutorError {
+        ExecutorError::TaskExecution(TaskError::execution_failed(
+            "ns::t",
+            "POST https://hooks.example.com: rate limited (HTTP 429)",
+            hint,
+        ))
+    }
+
+    /// The default policy of a constructor node: 3 attempts, all errors.
+    fn policy() -> RetryPolicy {
+        RetryPolicy::builder()
+            .max_attempts(3)
+            .backoff_strategy(BackoffStrategy::Fixed)
+            .initial_delay(Duration::from_secs(2))
+            .with_jitter(false)
+            .build()
+    }
+
+    #[test]
+    fn never_refuses_a_retry_the_policy_allows() {
+        assert!(TaskResultHandler::retry_allowed(
+            &policy(),
+            1,
+            &failed(None)
+        ));
+        assert!(!TaskResultHandler::retry_allowed(
+            &policy(),
+            1,
+            &failed(Some(RetryHint::Never))
+        ));
+    }
+
+    #[test]
+    fn after_keeps_the_policy_decision() {
+        let after = failed(Some(RetryHint::After { secs: 30 }));
+        assert!(TaskResultHandler::retry_allowed(&policy(), 1, &after));
+        // Max attempts still come from the policy.
+        assert!(!TaskResultHandler::retry_allowed(&policy(), 3, &after));
+    }
+
+    #[test]
+    fn after_waits_the_longer_of_the_policy_delay_and_its_wait() {
+        let delay = |hint| TaskResultHandler::retry_delay(&policy(), 1, &failed(hint));
+        assert_eq!(
+            delay(Some(RetryHint::After { secs: 30 })),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            delay(Some(RetryHint::After { secs: 1 })),
+            Duration::from_secs(2)
+        );
+        assert_eq!(delay(None), Duration::from_secs(2));
+    }
+
+    #[test]
+    fn other_errors_keep_the_policy() {
+        let policy = policy();
+        for error in [ExecutorError::TaskTimeout, failed(None)] {
+            assert!(TaskResultHandler::retry_allowed(&policy, 1, &error));
+            assert_eq!(
+                TaskResultHandler::retry_delay(&policy, 1, &error),
+                Duration::from_secs(2)
+            );
+        }
+        let context_too_large = ExecutorError::ContextTooLarge {
+            kind: "result",
+            task: "ns::t".to_string(),
+            size_bytes: 2,
+            limit_bytes: 1,
+            largest_keys: String::new(),
+        };
+        assert!(!TaskResultHandler::retry_allowed(
+            &policy,
+            1,
+            &context_too_large
+        ));
     }
 }
 

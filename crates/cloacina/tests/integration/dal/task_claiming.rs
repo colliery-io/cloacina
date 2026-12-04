@@ -34,8 +34,18 @@ use serde_json::json;
 // Runner-level claiming tests (horizontal scaling)
 // ============================================================================
 
-/// Helper: create a workflow execution and a Running task for runner claiming tests.
+/// Helper: create a workflow execution and a Running task.
 async fn create_running_task(dal: &DAL) -> (UniversalUuid, UniversalUuid) {
+    create_task(dal, "Running").await
+}
+
+/// Helper: create a workflow execution and a Ready task for runner claiming
+/// tests. Only a Ready task is claimed (CLOACINA-T-1350).
+async fn create_ready_task(dal: &DAL) -> (UniversalUuid, UniversalUuid) {
+    create_task(dal, "Ready").await
+}
+
+async fn create_task(dal: &DAL, status: &str) -> (UniversalUuid, UniversalUuid) {
     let wf_exec = dal
         .workflow_execution()
         .create(NewWorkflowExecution {
@@ -52,7 +62,7 @@ async fn create_running_task(dal: &DAL) -> (UniversalUuid, UniversalUuid) {
         .create(NewTaskExecution {
             workflow_execution_id: wf_exec.id,
             task_name: "claimable-task".to_string(),
-            status: "Running".to_string(),
+            status: status.to_string(),
             attempt: 1,
             max_attempts: 3,
             trigger_rules: json!({"type": "Always"}).to_string(),
@@ -74,7 +84,7 @@ async fn test_runner_double_claim_prevention() {
         let database = guard.get_database();
         let dal = DAL::new(database.clone());
 
-        let (_exec_id, task_id) = create_running_task(&dal).await;
+        let (_exec_id, task_id) = create_ready_task(&dal).await;
 
         let runner_a = UniversalUuid::new_v4();
         let runner_b = UniversalUuid::new_v4();
@@ -137,7 +147,7 @@ async fn test_heartbeat_ownership_guard() {
         let database = guard.get_database();
         let dal = DAL::new(database.clone());
 
-        let (_exec_id, task_id) = create_running_task(&dal).await;
+        let (_exec_id, task_id) = create_ready_task(&dal).await;
 
         let runner_a = UniversalUuid::new_v4();
         let runner_b = UniversalUuid::new_v4();
@@ -188,7 +198,7 @@ async fn test_release_claim_clears_fields() {
         let database = guard.get_database();
         let dal = DAL::new(database.clone());
 
-        let (_exec_id, task_id) = create_running_task(&dal).await;
+        let (_exec_id, task_id) = create_ready_task(&dal).await;
         let runner = UniversalUuid::new_v4();
 
         // Claim
@@ -203,7 +213,7 @@ async fn test_release_claim_clears_fields() {
 
         // Release
         dal.task_execution()
-            .release_runner_claim(task_id)
+            .release_runner_claim(task_id, runner)
             .await
             .expect("release");
 
@@ -234,7 +244,7 @@ async fn test_reclaim_after_release() {
         let database = guard.get_database();
         let dal = DAL::new(database.clone());
 
-        let (_exec_id, task_id) = create_running_task(&dal).await;
+        let (_exec_id, task_id) = create_ready_task(&dal).await;
         let runner_a = UniversalUuid::new_v4();
         let runner_b = UniversalUuid::new_v4();
 
@@ -244,7 +254,7 @@ async fn test_reclaim_after_release() {
             .await
             .expect("claim A");
         dal.task_execution()
-            .release_runner_claim(task_id)
+            .release_runner_claim(task_id, runner_a)
             .await
             .expect("release A");
 
@@ -288,7 +298,7 @@ async fn test_find_stale_claims() {
         let database = guard.get_database();
         let dal = DAL::new(database.clone());
 
-        let (_exec_id, task_id) = create_running_task(&dal).await;
+        let (_exec_id, task_id) = create_ready_task(&dal).await;
         let runner = UniversalUuid::new_v4();
 
         // Claim the task
@@ -340,13 +350,13 @@ async fn test_defer_dispatch_keeps_attempt_and_delays_the_task() {
         let database = guard.get_database();
         let dal = DAL::new(database.clone());
 
-        let (_exec_id, task_id) = create_running_task(&dal).await;
+        let (_exec_id, running_id) = create_running_task(&dal).await;
 
         // A Running task is not changed.
         let later = UniversalTimestamp(chrono::Utc::now() + chrono::Duration::seconds(60));
         let changed = dal
             .task_execution()
-            .defer_dispatch(task_id, later)
+            .defer_dispatch(running_id, later)
             .await
             .expect("defer_dispatch on a Running task");
         assert!(
@@ -355,6 +365,8 @@ async fn test_defer_dispatch_keeps_attempt_and_delays_the_task() {
             backend
         );
 
+        // CLOACINA-T-1366: only a waiting task is made Ready.
+        let (_exec_id, task_id) = create_task(&dal, "NotStarted").await;
         dal.task_execution()
             .mark_ready(task_id)
             .await
@@ -441,7 +453,7 @@ async fn test_guarded_completion_needs_the_claim() {
         let database = guard.get_database();
         let dal = DAL::new(database.clone());
 
-        let (_exec_id, task_id) = create_running_task(&dal).await;
+        let (_exec_id, task_id) = create_ready_task(&dal).await;
         let owner = UniversalUuid::new_v4();
         let late = UniversalUuid::new_v4();
         assert_eq!(
@@ -451,6 +463,10 @@ async fn test_guarded_completion_needs_the_claim() {
                 .expect("claim"),
             RunnerClaimResult::Claimed
         );
+        dal.task_execution()
+            .mark_started(task_id)
+            .await
+            .expect("mark_started");
 
         // A runner without the claim cannot complete or fail the task.
         let applied = dal
@@ -498,7 +514,8 @@ async fn test_fleet_placement_and_waiting_by_pool() {
         let database = guard.get_database();
         let dal = DAL::new(database.clone());
 
-        let (_exec_id, task_id) = create_running_task(&dal).await;
+        // CLOACINA-T-1366: only a waiting task is made Ready.
+        let (_exec_id, task_id) = create_task(&dal, "NotStarted").await;
         dal.task_execution()
             .mark_ready(task_id)
             .await
@@ -559,7 +576,7 @@ async fn test_fleet_placement_and_waiting_by_pool() {
 
         // The end of the dispatch releases the claim: the task is on no agent.
         dal.task_execution()
-            .release_runner_claim(task_id)
+            .release_runner_claim(task_id, runner)
             .await
             .expect("release_runner_claim");
         assert!(

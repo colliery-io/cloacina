@@ -119,6 +119,7 @@ pub(crate) fn no_such_trigger(packet: &PollWorkPacket) -> AgentOutcome {
             packet.package_name, packet.artifact.digest, packet.trigger_name
         ),
         classification: FailureClassification::Validation,
+        retry_hint: None,
     }
 }
 
@@ -154,6 +155,7 @@ pub(crate) async fn run_poll(
         Err(_) => AgentOutcome::Failure {
             message: format!("poll exceeded timeout of {timeout_seconds}s"),
             classification: FailureClassification::Timeout,
+            retry_hint: None,
         },
     }
 }
@@ -344,6 +346,7 @@ mod tests {
             AgentOutcome::Failure {
                 classification: FailureClassification::Timeout,
                 message,
+                retry_hint: None,
             } if message == "poll exceeded timeout of 1s"
         ));
     }

@@ -19,6 +19,16 @@ it mechanically.
 |---|---|---|---|---|---|
 | `cloacina-provider-kafka` | 0.1.1 | native stream accumulator | `kafka_source` | 0.10 (in-repo build) | pre-publication (`publish = false` until first wave) |
 | `cloacina-provider-fs` | 0.1.1 | WASM task suite | `read_file`, `write_file` | 0.10 (in-repo build) | pre-publication (`publish = false` until first wave) |
+| `cloacina-provider-postgres` | 0.1.0 | native task and trigger suite | `query`, `execute`, `query_to_file`, `rows_present`, `new_rows` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0696) |
+| `cloacina-provider-mysql` | 0.1.0 | native task and trigger suite | `query`, `execute`, `query_to_file`, `rows_present`, `new_rows` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0696) |
+| `cloacina-provider-duckdb` | 0.1.0 | native task and trigger suite | `query`, `execute`, `query_to_file`, `rows_present`, `new_rows` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0696) |
+| `cloacina-provider-http` | 0.1.0 | WASM (wasm32-wasip3) task and trigger suite | `request`, `url_matches` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0698) |
+| `cloacina-provider-slack` | 0.1.0 | WASM (wasm32-wasip3) task suite | `post_message` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0698) |
+| `cloacina-provider-pagerduty` | 0.1.0 | WASM (wasm32-wasip3) task suite | `trigger_incident`, `resolve_incident` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0698) |
+| `cloacina-provider-s3` | 0.1.0 | native task and trigger suite | `get_object`, `put_object`, `list`, `copy`, `delete`, `presign_get`, `presign_put`, `new_objects` (trigger) | core by path until the async-contract release | pre-publication (`publish = false` until first wave) |
+| `cloacina-provider-athena` | 0.1.0 | native task and trigger suite | `run_query`, `query_returns_rows` (trigger) | core by path until the async-contract release | pre-publication (`publish = false` until first wave) |
+| `cloacina-provider-glue` | 0.1.0 | native task and trigger suite | `create_database`, `create_table`, `update_table_schema`, `get_table_schema`, `add_partitions`, `list_partitions`, `schema_changed` (trigger) | core by path until the async-contract release | pre-publication (`publish = false` until first wave) |
+| `cloacina-provider-iceberg` | 0.1.0 | native task and trigger suite | `list_snapshots`, `new_snapshot` (trigger) | core by path until the async-contract release | pre-publication (`publish = false` until first wave) |
 
 ## Seed providers (in `examples/constructor-contract/`, not yet promoted)
 
@@ -45,7 +55,8 @@ contract breaks consumers invisibly.
 - Standalone crate, own `[workspace]`, own semver, excluded from the core
   workspace (`providers/*` in the root `exclude`).
 - Core deps pinned to a released minor (`cloacina-constructor-contract = "0.10"`,
-  `cloacina-macros = "0.10"`) — never path deps in ship form.
+  `cloacina-macros = "0.10"`) — never path deps in ship form. The committed
+  manifest is what the wave builds (see "The build boundary" below).
 - Any PR touching `providers/<name>/src` must bump the provider version and add
   a CHANGELOG entry (config-schema changes are breaking even when no Rust
   signature moves). Enforced by the **Provider Guard** workflow
@@ -91,8 +102,112 @@ contract breaks consumers invisibly.
 - **`angreal providers check`** — classify vs crates.io + run candidate guards.
 - **`angreal providers wave`** — pre-flight a wave and print the tag commands
   (tag push stays a human step, same convention as core's release).
-- **Tag `providers-vYYYY.MM[.N]`** (or workflow dispatch) →
-  `.github/workflows/provider_release.yml`: classify → guard → **certify
-  everyone** (unchanged providers re-earn their claim — silent rot is the
-  enemy) → publish candidates → compat PR + wave release notes. Waves are
-  per-provider atomic.
+- **`.github/workflows/provider_release.yml`** — the wave workflow. It is
+  separate from the core release workflow (`unified_release.yml`, tag `v*`).
+
+## How a wave is cut and published
+
+A wave publishes providers to crates.io. It does this as the core release
+does: in the GitHub environment `production`, with the repository secret
+`CARGO_REGISTRY_TOKEN`, with `cargo publish` for each crate. "Already
+exists" is a success.
+
+### The providers in a wave
+
+Each `providers/cloacina-provider-*` folder with a `Cargo.toml` is in the
+wave. You do not edit the workflow to add a provider. The manifest tells the
+workflow how to certify the provider:
+
+```toml
+[package.metadata.cloacina]
+runtime = "native"                # or no `runtime`: a WASM provider
+wasm-target = "wasm32-wasip3"     # WASM only; the default is wasm32-wasip2
+certify-services = ["postgres"]   # the default is no services
+```
+
+The values of `certify-services` are:
+
+| Value | What the workflow starts | Variables for the harness |
+|---|---|---|
+| `postgres` | Postgres 16 on port 15432, user, password and database `cloacina` | `PG_TEST_HOST`, `PG_TEST_PORT` |
+| `mysql` | MySQL 8.4 on port 13306, user, password and database `cloacina` | `MYSQL_TEST_HOST`, `MYSQL_TEST_PORT` |
+| `kafka` | A Kafka broker in the container `cloacina-kafka` on port 9092 | `CLOACINA_KAFKA_BROKER`, `CLOACINA_KAFKA_CONTAINER` |
+| `aws-emulator` | The AWS Emulator, with `angreal aws-emulator up` | the output of `angreal aws-emulator env` |
+
+`python3 scripts/provider_wave.py matrix` shows the wave: one row for each
+provider, with its runtime, target, services and candidate state.
+
+### The build boundary
+
+A release builds the tagged commit as it is committed. It changes no file.
+
+- The manifest of a provider names the published core range that it
+  supports, for example `cloacina-constructor-contract = "0.13"`. Its
+  `certify/` manifest names the same range for `cloacina`.
+- To move a provider to a new core minor, change the range and the version
+  of the provider in a commit, with a CHANGELOG entry. A person reviews it.
+- A manifest has no path dep on `crates/*` and no `[patch]` table.
+
+To build a provider against the core crates in `crates/` (for example
+before a core release), turn on the dev patch:
+
+```sh
+python3 scripts/provider_wave.py dev-patch on    # writes providers/.cargo/config.toml
+python3 scripts/provider_wave.py dev-patch off   # removes it
+```
+
+The dev patch is a `[patch.crates-io]` table to each core crate in
+`crates/`. Git ignores the file. Cargo reads it when it runs in a folder
+under `providers/`, so run cargo in the provider folder, not with
+`--manifest-path` from the root. The patch applies only when the version
+of the crate in `crates/` is in the range of the provider. Cargo shows a
+warning for each patch that a provider does not use.
+
+The release workflow never turns on the dev patch.
+`python3 scripts/provider_wave.py boundary <provider-dir>` fails when the
+dev patch is on, or when a manifest has a path dep on core or a `[patch]`
+table. Each wave leg runs it first.
+
+### The steps of one provider
+
+1. Build boundary.
+2. Classify: if the local version is not on crates.io, the provider is a
+   candidate.
+3. Guards (candidates only): a CHANGELOG entry, no path deps, no
+   `publish = false`, a pin of `cloacina-constructor-contract`.
+4. Certify: `cargo run --release` in `certify/`, with the services of the
+   manifest.
+5. Publish (certified candidates only): a separate job in the environment
+   `production`. A required reviewer on the environment approves it.
+
+Each provider has its own matrix leg. A provider that fails a step is not
+published. The other providers continue. A provider that is not certified
+when the wave is cut goes in the next wave.
+
+### Record
+
+After all legs, the `record` job:
+
+- Regenerates `COMPAT.toml` from the certified providers and opens a PR.
+- Creates the GitHub release of the wave tag. The notes give each provider
+  one state: published, certified (no new version), certified (publish
+  failed or not run), or left out with the step that failed.
+
+### Cut a wave
+
+1. Release core first, if the wave certifies against a new core minor.
+2. Run `angreal providers wave`.
+3. Run a dry run (see below) and read its summary.
+4. Push the tag `providers-vYYYY.MM[.N]`. This is a human step.
+
+### Dry run
+
+A workflow dispatch with `publish` off (the default) is a dry run. It
+certifies each provider. For each certified candidate, it runs
+`cargo publish --dry-run`. It writes the COMPAT diff and the notes to the
+job summary. It does not run the publish job, opens no PR and creates no
+release.
+
+```sh
+gh workflow run provider_release.yml --ref <branch>
+```

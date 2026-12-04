@@ -1,0 +1,63 @@
+# `cloacina-provider-mysql`: a native provider of MySQL task and trigger
+# members (COLLIERY-I-0696, CLOACINA-T-1332). It follows the pattern of
+# `cloacina-provider-postgres`.
+#
+# Standalone crate (empty [workspace], under providers/*, excluded from the
+# cloacina workspace). Core is a path dependency until the release that carries
+# the async provider contract (COLLIERY-I-0696, decision 32).
+[workspace]
+
+[package]
+exclude = ["certify"]
+name = "cloacina-provider-mysql"
+version = "0.1.0"
+description = "MySQL provider for cloacina: query, execute, query_to_file, rows_present and new_rows members (native)."
+license = "Apache-2.0"
+repository = "https://github.com/colliery-io/cloacina"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+# Used by macro output, which cargo-machete cannot see.
+[package.metadata.cargo-machete]
+ignored = ["cloacina-constructor-contract", "fidius-core", "fidius-macro", "serde"]
+
+[package.metadata.cloacina]
+runtime = "native"
+# The provider wave starts this for the certify harness (COLLIERY-I-0699).
+certify-services = ["mysql"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "emit_manifest"
+path = "src/bin/emit_manifest.rs"
+
+[features]
+default = ["native"]
+native = []
+
+[dependencies]
+cloacina-macros = { path = "../../crates/cloacina-macros" }
+cloacina-constructor-contract = { path = "../../crates/cloacina-constructor-contract" }
+cloacina-tabular = { path = "../../crates/cloacina-tabular" }
+fidius-core = { version = "=0.6.0", features = ["async"] }
+fidius-macro = "=0.6.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+tokio = { version = "1", features = ["rt", "time", "sync"] }
+# TLS with rustls and the ring provider; no aws-lc, no native-tls.
+mysql_async = { version = "0.37", default-features = false, features = ["default-rustls-ring"] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+parquet = { version = "60", default-features = false, features = ["arrow", "snap"] }
+arrow-array = "60"
+tempfile = "3"
+
+[profile.release]
+opt-level = "s"
+strip = true

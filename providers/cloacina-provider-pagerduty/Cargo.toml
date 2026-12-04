@@ -1,0 +1,55 @@
+# `cloacina-provider-pagerduty`: a WASM provider with the task members
+# `trigger_incident` and `resolve_incident` (COLLIERY-I-0698, CLOACINA-T-1337).
+# Built for `wasm32-wasip3` on the shared HTTP base
+# (`cloacina-constructor-contract`, feature `http`), so each call goes through
+# the member's `http` grant.
+#
+# Standalone crate (empty [workspace], under providers/*, excluded from the
+# cloacina workspace). Core is a path dependency until the release that carries
+# the async provider contract (COLLIERY-I-0696, decision 32); the wave
+# (COLLIERY-I-0699) changes it to a crates.io version.
+[workspace]
+
+[package]
+exclude = ["certify"]
+name = "cloacina-provider-pagerduty"
+version = "0.1.0"
+description = "PagerDuty provider for cloacina: trigger_incident and resolve_incident task members (WASM, wasm32-wasip3)."
+license = "Apache-2.0"
+repository = "https://github.com/colliery-io/cloacina"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[package.metadata.cloacina]
+wasm-target = "wasm32-wasip3"
+
+# Used by macro output, which cargo-machete cannot see.
+[package.metadata.cargo-machete]
+ignored = ["serde", "fidius-guest", "fidius-macro", "wit-bindgen"]
+
+[lib]
+# cdylib: the wasm component; rlib: so `emit_manifest` (host) links
+# `__provider_manifest()`.
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "emit_manifest"
+path = "src/bin/emit_manifest.rs"
+
+[dependencies]
+cloacina-macros = { path = "../../crates/cloacina-macros" }
+cloacina-constructor-contract = { path = "../../crates/cloacina-constructor-contract", features = ["http"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The fidius guest SDK is for the wasm32 component build only.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+fidius-guest = { version = "=0.6.0", features = ["wasi-p3"] }
+fidius-macro = { version = "=0.6.0", features = ["wasi-p3"] }
+wit-bindgen = "0.62"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

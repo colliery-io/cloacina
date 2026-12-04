@@ -81,19 +81,38 @@ use serde::{Deserialize, Serialize};
 #[allow(unexpected_cfgs)]
 pub mod host_log;
 
+/// Credentials from the environment, by a provider's naming rule
+/// (CLOACINA-T-1334).
+pub mod credentials;
+
+/// The shared base of the HTTP providers (CLOACINA-T-1334). Feature `http`.
+#[cfg(feature = "http")]
+pub mod http;
+
 /// Re-export of the canonical CLOACI-I-0128 input-slot descriptor. The constructor
 /// manifest's `params` reuse this verbatim (NOT a vendored copy), so an
 /// constructor's injectable runtime surface is described with the same
 /// JSON-Schema-typed slots the rest of cloacina uses.
 pub use cloacina_api_types::InputSlot;
 
+/// The retry hint of a failed task (CLOACINA-T-1354): [`TaskOutcome::retry_hint`].
+pub use cloacina_api_types::RetryHint;
+
 /// The error an `#[constructor]`-authored body returns (`Result<(), ConstructorError>`,
 /// CLOACI-T-0826). Deliberately tiny + serde/wasm-safe: it carries a message the
 /// macro-emitted glue stringifies into the failed `TaskOutcome.error`. Authors
 /// construct it with [`ConstructorError::msg`] or via `From<String>` / `From<&str>`.
+///
+/// An error can carry a [`RetryHint`] (CLOACINA-T-1354): the macro glue puts it
+/// on the failed `TaskOutcome`, and the host's retry check reads it. Set it
+/// with [`ConstructorError::never_retry`] or [`ConstructorError::retry_after`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConstructorError {
     pub message: String,
+    /// How the host retries the task. `None`: the task's retry policy alone
+    /// decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_hint: Option<RetryHint>,
 }
 
 impl ConstructorError {
@@ -101,7 +120,24 @@ impl ConstructorError {
     pub fn msg(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            retry_hint: None,
         }
+    }
+
+    /// This error with `hint` (CLOACINA-T-1354).
+    pub fn with_retry_hint(mut self, hint: Option<RetryHint>) -> Self {
+        self.retry_hint = hint;
+        self
+    }
+
+    /// This error, and the host does not retry the task.
+    pub fn never_retry(self) -> Self {
+        self.with_retry_hint(Some(RetryHint::Never))
+    }
+
+    /// This error, and a retry waits at least `secs` seconds.
+    pub fn retry_after(self, secs: u64) -> Self {
+        self.with_retry_hint(Some(RetryHint::After { secs }))
     }
 }
 
@@ -115,15 +151,13 @@ impl std::error::Error for ConstructorError {}
 
 impl From<String> for ConstructorError {
     fn from(message: String) -> Self {
-        Self { message }
+        Self::msg(message)
     }
 }
 
 impl From<&str> for ConstructorError {
     fn from(message: &str) -> Self {
-        Self {
-            message: message.to_string(),
-        }
+        Self::msg(message)
     }
 }
 
@@ -238,6 +272,12 @@ pub struct ConfigField {
     /// `bool`, `f64`. Used by the consumer to bincode-encode the kwarg value as
     /// the concrete type the guest's config struct decodes.
     pub ty: String,
+    /// The default of the field, as JSON text (`""`, `0`, `true`), from
+    /// `#[config(default = ...)]` (CLOACINA-T-1355). A consumer that leaves the
+    /// field out of `config = { … }` gets it. `None`: the field is required.
+    /// A manifest from before this field decodes as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
 }
 
 /// The cloacina constructor manifest — emitted by the macros (the same seam that
@@ -522,6 +562,12 @@ pub struct TaskOutcome {
     pub context_json: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// How the host retries a failed task (CLOACINA-T-1354): `Never`, or
+    /// `After { secs }`. `None`: the task's retry policy alone decides. The
+    /// JSON of an old provider has no field and decodes as `None`; an old host
+    /// ignores the field, so the interface version stays the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_hint: Option<RetryHint>,
 }
 
 impl TaskOutcome {
@@ -531,6 +577,7 @@ impl TaskOutcome {
             success: true,
             context_json: Some(context_json),
             error: None,
+            retry_hint: None,
         }
     }
 
@@ -540,6 +587,15 @@ impl TaskOutcome {
             success: false,
             context_json: None,
             error: Some(message.into()),
+            retry_hint: None,
+        }
+    }
+
+    /// A failed outcome from a member's error, with its retry hint.
+    pub fn from_error(error: &ConstructorError) -> Self {
+        Self {
+            retry_hint: error.retry_hint,
+            ..Self::err(error.message.clone())
         }
     }
 }
@@ -673,6 +729,35 @@ pub mod __private {
         }
     }
 
+    /// The failed outcome of the error a member body returned
+    /// (CLOACINA-T-1354). `(&ErrorOutcome(&e)).task_outcome()`: method lookup
+    /// takes [`HintedErrorOutcome`] for a [`crate::ConstructorError`], so its
+    /// retry hint goes on the outcome, else [`PlainErrorOutcome`] (the text of
+    /// the error).
+    pub struct ErrorOutcome<'a, E>(pub &'a E);
+
+    /// A [`crate::ConstructorError`]: its message and its retry hint.
+    pub trait HintedErrorOutcome {
+        fn task_outcome(&self) -> crate::TaskOutcome;
+    }
+
+    impl HintedErrorOutcome for ErrorOutcome<'_, crate::ConstructorError> {
+        fn task_outcome(&self) -> crate::TaskOutcome {
+            crate::TaskOutcome::from_error(self.0)
+        }
+    }
+
+    /// Any other error: its text, with no retry hint.
+    pub trait PlainErrorOutcome {
+        fn task_outcome(&self) -> crate::TaskOutcome;
+    }
+
+    impl<E: std::fmt::Display> PlainErrorOutcome for &ErrorOutcome<'_, E> {
+        fn task_outcome(&self) -> crate::TaskOutcome {
+            crate::TaskOutcome::err(format!("{}", self.0))
+        }
+    }
+
     struct Woken(AtomicBool);
 
     impl Wake for Woken {
@@ -777,20 +862,60 @@ mod tests {
                 "name",
                 serde_json::json!({"type": "string"}),
             )],
-            config_fields: vec![ConfigField {
-                name: "prefix".into(),
-                ty: "String".into(),
-            }],
+            config_fields: vec![
+                ConfigField {
+                    name: "prefix".into(),
+                    ty: "String".into(),
+                    default: None,
+                },
+                ConfigField {
+                    name: "suffix".into(),
+                    ty: "String".into(),
+                    default: Some("\"\"".into()),
+                },
+            ],
             dependencies: vec![],
             description: Some("prefixes a name".into()),
             author: None,
         };
         let json = m.to_json().unwrap();
+        // A field with no default writes no `default` key, so older readers
+        // see the manifest they know.
+        assert_eq!(json.matches("\"default\"").count(), 1, "{json}");
         let back = ConstructorManifest::from_json(&json).unwrap();
         assert_eq!(m, back);
         assert_eq!(back.primitive_kind, PrimitiveKind::Task);
         assert_eq!(back.params[0].name, "name");
         assert_eq!(back.config_fields[0].name, "prefix");
+    }
+
+    /// CLOACINA-T-1354: the retry hint is optional on the wire. The JSON of an
+    /// old provider (no field) decodes as no hint; an old host, which knows no
+    /// such field, still decodes the JSON of a new provider.
+    #[test]
+    fn the_retry_hint_is_optional_on_the_wire() {
+        let old: TaskOutcome =
+            serde_json::from_str(r#"{"success":false,"error":"HTTP 500"}"#).unwrap();
+        assert_eq!(old, TaskOutcome::err("HTTP 500"));
+        assert_eq!(old.retry_hint, None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("retry_hint"));
+
+        let new = TaskOutcome::from_error(&ConstructorError::msg("HTTP 429").never_retry());
+        let json = serde_json::to_string(&new).unwrap();
+        assert!(json.contains(r#""retry_hint":{"kind":"never"}"#), "{json}");
+        assert_eq!(serde_json::from_str::<TaskOutcome>(&json).unwrap(), new);
+
+        #[derive(Deserialize)]
+        struct OldTaskOutcome {
+            success: bool,
+            error: Option<String>,
+        }
+        let seen_by_old_host: OldTaskOutcome = serde_json::from_str(&json).unwrap();
+        assert!(!seen_by_old_host.success);
+        assert_eq!(seen_by_old_host.error.as_deref(), Some("HTTP 429"));
+
+        let after = TaskOutcome::from_error(&ConstructorError::msg("x").retry_after(30));
+        assert_eq!(after.retry_hint, Some(RetryHint::After { secs: 30 }));
     }
 
     #[test]

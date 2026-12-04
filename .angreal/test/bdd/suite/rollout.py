@@ -201,6 +201,28 @@ def image_updates(deployment, wanted):
     return changes
 
 
+# The prefix of the compiler Deployments the suite applies itself, one for each
+# tenant, in the server namespace (`world.deploy_compiler`).
+DRIVER_COMPILER_PREFIX = COMPILER + "-"
+
+
+def driver_compilers(deployments, server_namespace):
+    """The names of the compiler Deployments the suite applied itself: in the
+    server namespace, named `cloacina-compiler-<tenant>`, and selecting the
+    pods by `app: <name>`. With the server's actuator they are left from an
+    older run: the actuator makes each tenant's compiler (CLOACINA-T-1326)."""
+    found = []
+    for deployment in deployments:
+        meta = deployment.get("metadata") or {}
+        name = meta.get("name") or ""
+        if meta.get("namespace") != server_namespace or not name.startswith(DRIVER_COMPILER_PREFIX):
+            continue
+        selector = (((deployment.get("spec") or {}).get("selector") or {}).get("matchLabels") or {})
+        if selector.get("app") == name:
+            found.append(name)
+    return sorted(found)
+
+
 # --- the pods ---------------------------------------------------------------
 
 

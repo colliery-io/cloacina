@@ -1,0 +1,24 @@
+# The Python consumer package of `cloacina-provider-slack` (CLOACINA-T-1336).
+# It uses `post_message` with `cloaca.constructor`, after a Python task that
+# sets the message. The test
+# `crates/cloacina-python/tests/provider_slack_consumption.rs` imports it with
+# the package loader and runs it against the local test server.
+#
+# TEMPLATE: `__WORKSPACE__` is the path of the cloacina repository. Write it
+# in before you pack the package.
+[package]
+name = "slack-consumer-py"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "slack_consumer"
+language = "python"
+description = "Uses the post_message member of cloacina-provider-slack"
+author = "CLOACINA-T-1336"
+entry_module = "slack_consumer.tasks"
+
+[metadata.providers]
+cloacina-provider-slack = { path = "__WORKSPACE__/providers/cloacina-provider-slack" }

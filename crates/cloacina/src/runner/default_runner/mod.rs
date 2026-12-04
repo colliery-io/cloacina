@@ -371,8 +371,20 @@ impl DefaultRunner {
     /// closes the runner's database connection pool.
     pub async fn shutdown(&self) -> Result<(), WorkflowExecutionError> {
         self.shutdown_services().await?;
-        // Close the database connection pool to release all connections
-        self.database.close();
+        // Close the pool and wait for the connections in use to close, so a
+        // new runner on the same SQLite file does not find it locked
+        // (CLOACINA-T-1363). The wait has a cap: a task that never gives its
+        // connection back does not stop the shutdown.
+        let open = self
+            .database
+            .close_and_wait(std::time::Duration::from_secs(5))
+            .await;
+        if open > 0 {
+            tracing::warn!(
+                open,
+                "database connections still open 5 s after the runner shut down"
+            );
+        }
         Ok(())
     }
 

@@ -29,6 +29,8 @@
 use chrono::{DateTime, Utc};
 use thiserror::Error;
 
+pub use cloacina_api_types::RetryHint;
+
 /// Errors that can occur during context operations.
 ///
 /// This minimal version only includes errors that can occur without database
@@ -76,6 +78,18 @@ pub enum TaskError {
         message: String,
         task_id: String,
         timestamp: DateTime<Utc>,
+    },
+
+    /// Task execution failed, and the task says how to retry it
+    /// (CLOACINA-T-1354): a provider member's [`RetryHint`]. The text is the
+    /// one of [`TaskError::ExecutionFailed`], so a retry condition on the text
+    /// reads the same.
+    #[error("Task execution failed: {message}")]
+    ExecutionFailedWithHint {
+        message: String,
+        task_id: String,
+        timestamp: DateTime<Utc>,
+        retry_hint: RetryHint,
     },
 
     /// Task dependency not satisfied
@@ -128,6 +142,39 @@ impl From<ContextError> for TaskError {
 }
 
 impl TaskError {
+    /// The retry hint of the task (CLOACINA-T-1354). `None` for each error
+    /// but [`TaskError::ExecutionFailedWithHint`].
+    pub fn retry_hint(&self) -> Option<RetryHint> {
+        match self {
+            TaskError::ExecutionFailedWithHint { retry_hint, .. } => Some(*retry_hint),
+            _ => None,
+        }
+    }
+
+    /// A failed execution with `message`, and with `retry_hint` when there
+    /// is one: [`TaskError::ExecutionFailedWithHint`], else
+    /// [`TaskError::ExecutionFailed`].
+    pub fn execution_failed(
+        task_id: &str,
+        message: impl Into<String>,
+        retry_hint: Option<RetryHint>,
+    ) -> Self {
+        let (message, task_id, timestamp) = (message.into(), task_id.to_string(), Utc::now());
+        match retry_hint {
+            Some(retry_hint) => TaskError::ExecutionFailedWithHint {
+                message,
+                task_id,
+                timestamp,
+                retry_hint,
+            },
+            None => TaskError::ExecutionFailed {
+                message,
+                task_id,
+                timestamp,
+            },
+        }
+    }
+
     /// This error with `task_id` in place of [`UNKNOWN_TASK_ID`]. A task id
     /// already set stays. The `#[task]` macro and the executors call it where
     /// they receive the error of a task, so a context error that task code
@@ -135,6 +182,7 @@ impl TaskError {
     pub fn with_task_id(mut self, task_id: &str) -> Self {
         let id = match &mut self {
             TaskError::ExecutionFailed { task_id, .. }
+            | TaskError::ExecutionFailedWithHint { task_id, .. }
             | TaskError::DependencyNotSatisfied { task_id, .. }
             | TaskError::Timeout { task_id, .. }
             | TaskError::ContextError { task_id, .. }
@@ -187,6 +235,25 @@ impl<E> FillNoTaskId for &mut TaskIdFill<'_, E> {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CLOACINA-T-1354: a hint gives its own variant with the same text.
+    #[test]
+    fn an_execution_failure_keeps_its_retry_hint_and_its_text() {
+        let plain = TaskError::execution_failed("t", "HTTP 500", None);
+        assert!(matches!(plain, TaskError::ExecutionFailed { .. }));
+        assert_eq!(plain.retry_hint(), None);
+
+        let hinted = TaskError::execution_failed("t", "HTTP 429", Some(RetryHint::Never));
+        assert_eq!(hinted.retry_hint(), Some(RetryHint::Never));
+        assert_eq!(hinted.to_string(), "Task execution failed: HTTP 429");
+        let TaskError::ExecutionFailedWithHint { task_id, .. } =
+            TaskError::execution_failed(UNKNOWN_TASK_ID, "x", Some(RetryHint::Never))
+                .with_task_id("load")
+        else {
+            panic!("the variant stays");
+        };
+        assert_eq!(task_id, "load");
+    }
 
     #[test]
     fn with_task_id_replaces_only_the_unknown_task_id() {

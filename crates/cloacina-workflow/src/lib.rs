@@ -77,6 +77,7 @@ pub mod trigger;
 
 // Re-export primary types at crate root for convenience
 pub use context::{Context, TASK_ATTEMPT_KEY};
+pub use error::RetryHint;
 pub use error::{CheckpointError, ContextError, TaskError, UNKNOWN_TASK_ID};
 pub use input_interface::{InputSlot, schema_for};
 pub use namespace::{TaskNamespace, parse_namespace};

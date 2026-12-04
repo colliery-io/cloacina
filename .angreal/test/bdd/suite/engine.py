@@ -288,6 +288,11 @@ class Snapshot:
         tenant's source reads its agents; `tenant=None` reads the server."""
         return self._entry(tenant, "logs", name).get("rows") or []
 
+    def log_kept_from(self, tenant, name):
+        """From when a log source's lines are kept (an epoch), or None when
+        the entry does not say (CLOACINA-T-1352)."""
+        return parse_time(self._entry(tenant, "logs", name).get("kept_from"))
+
     def log_pods(self, tenant, name):
         """The pods a log source read in this pass."""
         return self._entry(tenant, "logs", name).get("pods") or []

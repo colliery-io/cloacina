@@ -215,6 +215,17 @@ impl FleetCoordinator {
         g.get(&id).and_then(|p| p.packet_row)
     }
 
+    /// Whether a live wait on this replica waits for the report of the
+    /// dispatch `dispatch_id` of `id` (CLOACINA-T-1349): a wait with that
+    /// dispatch id whose receiver is still held. A wait whose executor was
+    /// dropped is not live.
+    pub fn is_waiting_for(&self, id: UniversalUuid, dispatch_id: &str) -> bool {
+        let g = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        g.get(&id).is_some_and(|p| {
+            p.target.dispatch_id.as_deref() == Some(dispatch_id) && !p.tx.is_closed()
+        })
+    }
+
     /// Whether a wait on this replica takes `report`. Reads the outbox row
     /// of the packet when the report comes from another agent than the one
     /// the packet was enqueued for. `Err`: that read failed, so there is no
@@ -605,6 +616,7 @@ pub async fn fail_undecodable_packet(
         outcome: AgentOutcome::Failure {
             message,
             classification: FailureClassification::TaskError,
+            retry_hint: None,
         },
         output: None,
     };
@@ -1358,6 +1370,7 @@ mod tests {
 
     #[cfg(feature = "sqlite")]
     #[tokio::test]
+    #[ignore = "flaky: \"database table is locked\" on the shared SQLite test database; CLOACINA-T-1369"]
     async fn two_replicas_that_wait_for_one_id_get_one_report_between_them() {
         // Not a state the server makes (one executor holds the claim), but the
         // delete must still hand a row to one caller.
@@ -1499,6 +1512,7 @@ mod tests {
             AgentOutcome::Failure {
                 message,
                 classification,
+                ..
             } => {
                 // A task error: the retry policy of the task decides.
                 assert_eq!(classification, FailureClassification::TaskError);

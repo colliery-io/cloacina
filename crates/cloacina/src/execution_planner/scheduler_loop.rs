@@ -707,7 +707,9 @@ impl<'a> SchedulerLoop<'a> {
         //   single-process/low-concurrency, so the serial cost is a non-issue.
         //
         // Exactly-once holds for both: `claim_for_runner`'s atomic CAS
-        // (`WHERE claimed_by IS NULL`) is the guard, and `get_ready_for_retry` now
+        // (`WHERE claimed_by IS NULL AND status = 'Ready'`; the status since
+        // CLOACINA-T-1350, so a dispatch that comes after the task ended does
+        // not claim it) is the guard, and `get_ready_for_retry` now
         // excludes claimed (in-flight) tasks. In the small window before a spawned
         // dispatch claims, a re-select could re-spawn it; the CAS lets one claim
         // win, the other no-ops. Spawns/serial dispatch are bounded per tick
@@ -1481,5 +1483,109 @@ mod missing_dependency_tests {
             });
         }
         assert_eq!(warnings(&capture.text()).len(), 2);
+    }
+
+    /// CLOACINA-T-1366: two replicas read the same waiting task in their
+    /// readiness passes. The first marks it Ready, dispatches it, and it
+    /// completes. The second pass, from its older read, then marks it Ready
+    /// again. The task must stay Completed: a Ready task is claimed and its
+    /// body runs a second time, and the run ends without its context.
+    #[test]
+    fn a_late_readiness_pass_does_not_make_a_completed_task_ready_again() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let url = format!(
+                "file:late_readiness_test_{}?mode=memory&cache=shared",
+                uuid::Uuid::new_v4()
+            );
+            let db = Database::new(&url, "", 5);
+            db.run_migrations().await.expect("migrations");
+            let dal = DAL::new(db);
+            let run = dal
+                .workflow_execution()
+                .create(NewWorkflowExecution {
+                    workflow_name: WORKFLOW.into(),
+                    workflow_version: "1.0".into(),
+                    status: "Running".into(),
+                    context_id: None,
+                })
+                .await
+                .unwrap();
+            for (task, status) in [("plan", "Completed"), ("act", "NotStarted")] {
+                dal.task_execution()
+                    .create(NewTaskExecution {
+                        workflow_execution_id: run.id,
+                        task_name: ns(task).to_string(),
+                        status: status.into(),
+                        attempt: 1,
+                        max_attempts: 1,
+                        trigger_rules: r#"{"type":"Always"}"#.into(),
+                        task_configuration: "{}".into(),
+                    })
+                    .await
+                    .unwrap();
+            }
+            // Both replicas read the waiting task and the statuses now.
+            let read = dal
+                .task_execution()
+                .get_pending_tasks_batch(vec![run.id])
+                .await
+                .unwrap();
+            assert_eq!(read.len(), 1);
+            let act = read[0].id;
+            let statuses: HashMap<String, String> =
+                [(ns("plan").to_string(), "Completed".to_string())].into();
+
+            // The first replica marks it Ready; its dispatch claims it, the
+            // body runs and the task completes.
+            let first = StateManager::new(&dal, loaded());
+            first
+                .update_workflow_task_readiness(&run, &read, &statuses)
+                .await
+                .unwrap();
+            let tasks = dal.task_execution();
+            let runner = UniversalUuid::new_v4();
+            assert_eq!(
+                tasks.claim_for_runner(act, runner).await.unwrap(),
+                crate::dal::unified::task_execution::RunnerClaimResult::Claimed
+            );
+            tasks.mark_started(act).await.unwrap();
+            assert!(tasks.mark_completed(act, Some(runner)).await.unwrap());
+            assert!(tasks.release_runner_claim(act, runner).await.unwrap());
+
+            // The second replica's pass comes now, from its older read.
+            let second = StateManager::new(&dal, loaded());
+            second
+                .update_workflow_task_readiness(&run, &read, &statuses)
+                .await
+                .unwrap();
+
+            let row = tasks.get_by_id(act).await.unwrap();
+            assert_eq!(
+                row.status, "Completed",
+                "a late readiness pass made the completed task {} again",
+                row.status
+            );
+            assert_ne!(
+                tasks
+                    .claim_for_runner(act, UniversalUuid::new_v4())
+                    .await
+                    .unwrap(),
+                crate::dal::unified::task_execution::RunnerClaimResult::Claimed,
+                "a second dispatch claims the task: its body runs again"
+            );
+            let marked_ready = dal
+                .execution_event()
+                .list_by_workflow(run.id)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|e| e.task_execution_id == Some(act) && e.event_type == "task_marked_ready")
+                .count();
+            assert_eq!(marked_ready, 1, "the task is marked Ready once");
+        });
     }
 }

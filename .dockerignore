@@ -35,6 +35,21 @@ test-env-*/
 **/*.pyc
 **/*.egg-info/
 
+# Run output (CLOACINA-T-1316): the behaviour suite's reports, the checker's
+# report, state and snapshots, and other local test output. Not `*.cloacina`:
+# the test fixtures of the server and cloacinactl are packages.
+bdd-standing-report/
+bdd-*-report.txt
+wip/
+working-docs/
+test-quick/
+stress-env
+gil-stress-artifacts/
+integration-test.log
+**/*.db
+**/*.db-shm
+**/*.db-wal
+
 # Containerfiles + this very file are not needed inside the build context
 Dockerfile
 .dockerignore

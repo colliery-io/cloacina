@@ -106,6 +106,19 @@ A takeover comes 60 to 75 seconds after the replica stops. A replica that
 stops between writing the packet and recording the dispatch leaves no
 record; that task can run twice.
 
+A replica does not take over a dispatch it still waits for itself: it
+renews the claim heartbeat. A claim is released only by the runner that
+holds it, so a replica whose wait was taken over does not clear the claim
+of the replica that took it.
+
+**After a database outage** the claim heartbeat of every dispatch in flight
+is old, because none could be written. So each replica holds its takeovers:
+once the database is back, it takes over nothing for 60 seconds, and the
+replica that still waits renews its claim heartbeat in that time. A database
+error during the hold starts it again. The cost: a dispatch whose replica
+stopped during the outage is taken over 60 seconds later. A replica that
+starts after the database is back saw no outage and takes over as usual.
+
 ### A packet the agent cannot decode
 
 A packet the agent cannot read (the server and the agent are of different
