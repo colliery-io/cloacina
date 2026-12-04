@@ -66,7 +66,8 @@ Feature: Tenant code runs only on the tenant's agents and in the tenant's compil
 
   Scenario: Native provider and Python accumulator code do not run in the server, and a WASM provider runs under its grants
     When team D publishes a package whose stream source is a native provider
-    Then the build of that package fails with a reason that names its native provider
+    Then the package with the native provider is built and in service
+    And the server process has no library of a tenant open
     When team D publishes a Python package with a polling accumulator
     Then the polling accumulator's code ran in a process on an agent of team D
     And no log line of the server carries the mark of the polling accumulator

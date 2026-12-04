@@ -17,12 +17,9 @@ read them; the stack is stopped before they run.
 | `measure-datastack-py` | its workflow | `CLOACINA_AGENT_TEST_DATASTACK_ARCHIVE`, `_VENDOR`, `_TASK` |
 | `demo-kafka-stream-rust` (`--kafka`) | not run: fetched as an agent fetches it | `CLOACINA_AGENT_TEST_KAFKA_LIB`, `_PROVIDERS`, `_RX` |
 
-A server refuses a package whose stream accumulator uses a native provider
-(CLOACINA-T-1078), so the Kafka graph has no reactor to fire. Its library and
-its providers are read from the agent routes with an agent key and put in the
-cache under the names the agent gives them. The refusal marks the version as
-failed a few seconds after its build, and the routes then answer 404: the
-command reads them as soon as the build is done, before that.
+The Kafka graph is not run here: its library and its providers are read from
+the agent routes with an agent key and put in the cache under the names the
+agent gives them.
 
 Set `CLOACINA_E2E_PROFILE=release` for release binaries and
 `CLOACINA_E2E_DATABASE_URL` for a database that is already up. With `--kafka`
@@ -115,8 +112,8 @@ def _agent_get(stack: FleetStack, key: str, path: str) -> bytes:
 
 
 def _publish_and_fetch(stack: FleetStack, fixture: str, cache: Path, timeout_s: float = 1800.0) -> tuple[Path, Path]:
-    """Publish a fixture the server refuses at load, and fetch its library
-    and providers as soon as its build is done. Returns the two paths."""
+    """Publish a fixture and fetch its library and providers with an agent
+    key when its build is done. Returns the two paths."""
     assert (FIXTURES / fixture / "Cargo.toml").exists(), fixture
     _upload(stack.home, _stage_fixture(stack.home, fixture))
     deadline = time.time() + timeout_s
@@ -242,8 +239,8 @@ def measure_cache(env_file, kafka=False, kafka_broker="localhost:9092"):
         )
         found["CLOACINA_AGENT_TEST_DATASTACK_TASK"] = _task_name(tasks, "summarize")
 
-        # The Kafka graph: the library and the bundled native Kafka provider.
-        # The server refuses the package, so nothing runs: both are fetched.
+        # The Kafka graph: the library and the bundled native Kafka provider,
+        # fetched as an agent fetches them.
         if kafka:
             print("  publishing demo-kafka-stream-rust")
             lib, providers = _publish_and_fetch(stack, "demo-kafka-stream-rust", cache)

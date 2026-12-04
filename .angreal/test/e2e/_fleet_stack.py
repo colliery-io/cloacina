@@ -158,14 +158,23 @@ class FleetStack:
 
     # -- actions -----------------------------------------------------------
 
-    def compile_fixture(self, fixture: str, timeout_s: float = 900.0) -> dict:
+    def compile_fixture(self, fixture: str, timeout_s: float = 900.0, replace: dict | None = None) -> dict:
         """Publish a fixture and wait for its build. A Rust fixture is staged
         (its `__WORKSPACE__` paths rewritten); a Python fixture (no
-        `Cargo.toml`) is packed as it is. Returns what `package inspect`
-        says of the built version."""
+        `Cargo.toml`) is packed as it is. `replace` changes text of the
+        staged `package.toml` (a Rust fixture only). Returns what `package
+        inspect` says of the built version."""
         if (FIXTURES / fixture / "Cargo.toml").exists():
             fixture_dir = _stage_fixture(self.home, fixture)
+            if replace:
+                manifest = fixture_dir / "package.toml"
+                text = manifest.read_text()
+                for old, new in replace.items():
+                    assert old in text, f"{fixture}/package.toml has no {old!r}"
+                    text = text.replace(old, new)
+                manifest.write_text(text)
         else:
+            assert not replace, "replace is for a staged Rust fixture"
             fixture_dir = FIXTURES / fixture
         print("  compiling fixture (first run: ~5-10 min cold build; cached: <30s)")
         pkg_id = _upload(self.home, fixture_dir)

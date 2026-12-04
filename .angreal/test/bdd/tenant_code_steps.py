@@ -701,7 +701,6 @@ def _publish_and_settle(world, directory, name, version):
 def when_publish_native(world):
     directory = _stage_with_workspace(world, NATIVE_FIXTURE)
     world.scratch["row"] = _publish_and_settle(world, directory, NATIVE_FIXTURE, "0.1.1")
-    world.scratch["refused_names"] = ("cloacina-provider-kafka", "kafka_alpha")
 
 
 @steps.when("team D publishes a Python package with a polling accumulator")
@@ -729,17 +728,19 @@ def then_accumulator_on_agent(world):
     _on_an_agent(world, TEAM_D, marks[-1], "the polling accumulator")
 
 
-@steps.then(r"the build of that package fails with a reason that names its (native provider)")
-def then_refused(world, kind):
+@steps.then("the package with the native provider is built and in service")
+def then_native_built(world):
+    # Its reactor runs in a worker on an agent of the tenant, which opens the
+    # provider (CLOACINA-A-0024); the server loads the package from its
+    # metadata and opens nothing.
     row = world.scratch["row"]
-    error = str(row.get("build_error") or "")
-    world.note(f"{kind}: build_status={row.get('build_status')}, active={row.get('active')}, "
-               f"build_error: {error[-300:]}")
-    assert row.get("build_status") == "failed", (
-        f"the package with a {kind} is {row.get('build_status')}, not refused")
-    assert not row.get("active"), f"the refused package with a {kind} is in service"
-    assert any(name in error for name in world.scratch["refused_names"]), (
-        f"the reason does not name the {kind} ({', '.join(world.scratch['refused_names'])}): {error[-300:]}")
+    world.note(f"native provider package: build_status={row.get('build_status')}")
+    assert row.get("build_status") == "success", (
+        f"the package with a native provider is {row.get('build_status')}: "
+        f"{str(row.get('build_error'))[-300:]}")
+    active = _wait(60, lambda: (world.active_version(TEAM_D, NATIVE_FIXTURE, key=world.keys[TEAM_D]) or {})
+                   .get("version") == "0.1.1")
+    assert active, "the package with a native provider did not come into service"
 
 
 @steps.then("no log line of the server carries the mark of the polling accumulator")
