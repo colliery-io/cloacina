@@ -52,9 +52,16 @@ use cloacina::computation_graph::accumulator::{
     accumulator_runtime_with_source, shutdown_signal,
 };
 use cloacina::computation_graph::types::{SourceName, deserialize};
+use cloacina::packaging::build_child::ChildPolicy;
 use cloacina::packaging::constructor_provider::{
-    ProviderPackageOptions, package_constructor_provider,
+    ProviderPackageOptions, package_constructor_provider_with,
 };
+
+/// The provider has crates.io version deps: the test builds it against the
+/// crates of this checkout, as a compiler with `--dev-workspace` does.
+fn this_checkout() -> ChildPolicy {
+    ChildPolicy::inherit().dev_workspace(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
+}
 use cloacina::registry::loader::constructor_loader::{
     load_stream_accumulator_source, unpack_provider_archive,
 };
@@ -171,7 +178,8 @@ async fn kafka_provider_streams_real_messages_from_signed_native_package() {
         release: false,
         ..ProviderPackageOptions::new_native(provider_dir())
     };
-    let result = package_constructor_provider(&opts).expect("package kafka provider (native)");
+    let result = package_constructor_provider_with(&opts, &this_checkout())
+        .expect("package kafka provider (native)");
     assert!(result.signed, "archive should be signed");
     assert_eq!(result.provider_name, PROVIDER);
     assert_eq!(result.constructors, vec!["kafka_source".to_string()]);
@@ -285,7 +293,8 @@ async fn provider_stream_factory_drives_kafka_from_declaration_config() {
         release: false,
         ..ProviderPackageOptions::new_native(provider_dir())
     };
-    let result = package_constructor_provider(&opts).expect("package kafka provider (native)");
+    let result = package_constructor_provider_with(&opts, &this_checkout())
+        .expect("package kafka provider (native)");
     let providers_root = tempfile::TempDir::new().unwrap();
     unpack_provider_archive(&result.archive, providers_root.path(), &[])
         .expect("unpack provider archive");

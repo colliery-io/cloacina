@@ -671,11 +671,12 @@ async fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
     }
 }
 
-/// Start `acked_counter` (three items) behind a passthrough accumulator with
-/// `checkpoint`. Gives the boundary channel, the shutdown and the runtime.
+/// Start `acked_counter` (`count` items) behind a passthrough accumulator
+/// with `checkpoint`. Gives the boundary channel, the shutdown and the runtime.
 async fn start_acked_counter(
     work: &Path,
     ack_file: &Path,
+    count: u64,
     checkpoint: Option<cloacina::computation_graph::accumulator::CheckpointHandle>,
 ) -> (
     mpsc::Receiver<(SourceName, Vec<u8>)>,
@@ -689,7 +690,7 @@ async fn start_acked_counter(
         PROVIDER,
         "acked_counter",
         &AckedCounterConfig {
-            count: 3,
+            count,
             ack_file: ack_file.display().to_string(),
         },
     )
@@ -727,7 +728,7 @@ async fn a_stream_source_with_no_store_is_told_at_once() {
     let work = tempfile::TempDir::new().unwrap();
     let ack_file = work.path().join("acks.txt");
     let (mut boundaries, shutdown, runtime) =
-        start_acked_counter(work.path(), &ack_file, None).await;
+        start_acked_counter(work.path(), &ack_file, 3, None).await;
     for _ in 0..3 {
         tokio::time::timeout(Duration::from_secs(5), boundaries.recv())
             .await
@@ -754,7 +755,7 @@ async fn a_stream_source_in_a_graph_runner_is_told_after_the_checkpoint_is_store
     let store = MemoryStateStore::new();
     let checkpoint = CheckpointHandle::new(store.clone(), "rx".to_string(), "acked".to_string());
     let (mut boundaries, shutdown, runtime) =
-        start_acked_counter(work.path(), &ack_file, Some(checkpoint)).await;
+        start_acked_counter(work.path(), &ack_file, 3, Some(checkpoint)).await;
     for _ in 0..3 {
         tokio::time::timeout(Duration::from_secs(5), boundaries.recv())
             .await
@@ -776,6 +777,43 @@ async fn a_stream_source_in_a_graph_runner_is_told_after_the_checkpoint_is_store
     wait_for("the source to be told 3", || told(&ack_file) == vec![3]).await;
     let _ = shutdown.send(true);
     let _ = tokio::time::timeout(Duration::from_secs(5), runtime).await;
+}
+
+/// Back pressure: when nothing takes the accumulator's boundaries, its
+/// channels fill and the host stops pulling the stream, so the source stops
+/// producing. It goes on when the boundaries are taken again.
+#[tokio::test]
+async fn a_full_accumulator_channel_stops_the_stream_source() {
+    let work = tempfile::TempDir::new().unwrap();
+    let ack_file = work.path().join("acks.txt");
+    let given_file = work.path().join("acks.txt.given");
+    let given = || -> u64 {
+        std::fs::read_to_string(&given_file)
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+            .unwrap_or(0)
+    };
+    const COUNT: u64 = 1_000_000;
+    let (mut boundaries, shutdown, runtime) =
+        start_acked_counter(work.path(), &ack_file, COUNT, None).await;
+
+    // Nothing takes a boundary: the source comes to a stop far from its end.
+    wait_for("the source to give some items", || given() > 0).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let stopped_at = given();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(given(), stopped_at, "the source went on with nothing taken");
+    assert!(
+        stopped_at < COUNT / 10,
+        "the source gave {stopped_at} items with nothing taken"
+    );
+
+    // The boundaries are taken: the source goes on.
+    let drain = tokio::spawn(async move { while boundaries.recv().await.is_some() {} });
+    wait_for("the source to go on", || given() > stopped_at).await;
+    let _ = shutdown.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(5), runtime).await;
+    drain.abort();
 }
 
 // ---------------------------------------------------------------------------
