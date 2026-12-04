@@ -16,28 +16,11 @@
 # CLOACINA-T-1342: then those of cloacina-provider-iceberg.
 name: AWS Emulator
 
+# CLOACINA-T-1373: the job `AWS Emulator` of ci.yml calls this workflow on a
+# pull request, in the merge queue and on a push to main. The list of paths
+# is the filter `aws` of the `Detect Changes` job there.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'providers/aws-emulator/**'
-      - '.angreal/task_aws_emulator.py'
-      - '.github/workflows/aws-emulator.yml'
-      - 'providers/cloacina-provider-s3/**'
-      - 'providers/cloacina-provider-duckdb/**'
-      - 'providers/cloacina-provider-athena/**'
-      - 'providers/cloacina-provider-glue/**'
-      - 'providers/cloacina-provider-iceberg/**'
-  pull_request:
-    paths:
-      - 'providers/aws-emulator/**'
-      - '.angreal/task_aws_emulator.py'
-      - '.github/workflows/aws-emulator.yml'
-      - 'providers/cloacina-provider-s3/**'
-      - 'providers/cloacina-provider-duckdb/**'
-      - 'providers/cloacina-provider-athena/**'
-      - 'providers/cloacina-provider-glue/**'
-      - 'providers/cloacina-provider-iceberg/**'
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -45,7 +28,7 @@ permissions:
 
 concurrency:
   group: aws-emulator-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 jobs:
   smoke:

@@ -1,20 +1,14 @@
-# Builds the Starlight docs in docs/ on each pull request that changes them,
-# and publishes them to the GitHub Pages of this repository on a push to main.
+# Builds the Starlight docs in docs/ and publishes them to the GitHub Pages of
+# this repository on a push to main. On a pull request and in the merge
+# queue, the job `Docs` of ci.yml builds them (CLOACINA-T-1373).
 # The API reference is rendered by plissken (plissken.toml) before the build;
 # it is not in git.
 ---
 name: Documentation
 
 on:
-  workflow_call:
   push:
     branches: [main]
-    paths:
-      - 'docs/**'
-      - 'plissken.toml'
-      - 'crates/*/src/**'
-      - '.github/workflows/docs.yml'
-  pull_request:
     paths:
       - 'docs/**'
       - 'plissken.toml'
