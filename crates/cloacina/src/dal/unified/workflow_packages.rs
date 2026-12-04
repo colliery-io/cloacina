@@ -2310,6 +2310,7 @@ mod tests {
         assert_eq!(wp.get_build_by_content_hash("unknown").await.unwrap(), None);
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_execution_stays_on_the_version_it_started_with() {
         let dal = unique_dal().await;
