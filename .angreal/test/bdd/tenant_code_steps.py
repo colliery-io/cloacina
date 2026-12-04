@@ -695,7 +695,9 @@ def _stage_with_workspace(world, fixture, replace=None):
 def _publish_and_settle(world, directory, name, version):
     archive = world.pack(directory)
     code, out, err = world.publish_archive(archive, tenant=TEAM_D, key=world.keys[TEAM_D])
-    assert code == 0, f"the upload of {name} {version} was refused: {(err or out)[-300:]}"
+    # On a deployment that ran the chapter before, the version is there.
+    already = "already exists" in (err or out)
+    assert code == 0 or already, f"the upload of {name} {version} was refused: {(err or out)[-300:]}"
     return world.wait_build_status(TEAM_D, name, {"success", "failed"}, key=world.keys[TEAM_D],
                                    version=version)
 
