@@ -449,8 +449,9 @@ helm upgrade --install cloacina \
 
 Before you upgrade, read the upgrade notes of each release in the
 [changelog](https://github.com/colliery-io/cloacina/blob/main/CHANGELOG.md).
-The upgrade to 0.13.0 is a full stop: see
-[The upgrade to 0.13.0](../../../reference/compatibility-promise/#the-upgrade-to-0130-is-a-full-stop).
+The upgrade from 0.12 to 0.13.0 cannot roll: follow
+[The upgrade from 0.12 to 0.13.0](#the-upgrade-from-012-to-0130). From
+0.13.0 on, a minor upgrade rolls:
 
 ```sh
 helm upgrade cloacina \
@@ -483,6 +484,195 @@ Before the upgrade, stop the compilers and stop package uploads. Start them
 again when each server pod runs the new version. A compiler runs no
 migration. If it starts before the server has migrated, it waits for the
 server, up to 10 minutes.
+
+### The upgrade from 0.12 to 0.13.0
+
+At its first start, 0.13.0 moves the global tables into the schema
+`cloacina_global`, and a 0.12 server cannot run on that layout
+([why](../../../reference/compatibility-promise/#the-upgrade-to-0130-is-a-full-stop)).
+So no 0.12 server or compiler may run while 0.13.0 starts. The service is
+down from step 2 to step 5. Rollback is the restore of the backup of step 3.
+
+The commands use the release `cloacina` in the namespace `cloacina`. The
+chart names its Deployments after the release:
+
+| Deployment | Name for the release `cloacina` |
+|---|---|
+| server | `cloacina-cloacina-server` (`<release>-cloacina-server`) |
+| the chart's compiler (`compiler.enabled=true`) | `cloacina-cloacina-server-compiler` |
+| bundled PostgreSQL (`postgresql.enabled=true`) | `cloacina-postgresql` |
+
+1. **Write the values of 0.13.0.** Start from the values of the 0.12
+   release:
+
+   ```sh
+   helm -n cloacina get values cloacina -o yaml > values-0.12.yaml
+   cp values-0.12.yaml values-0.13.yaml
+   ```
+
+   In `values-0.13.yaml`, set these:
+
+   - **Where tenant tasks run.** The 0.13.0 chart fails at render with the
+     0.12 values until you set one of these
+     ([Where tenant tasks run](#where-tenant-tasks-run)):
+
+     | With 0.12 you had | Set |
+     |---|---|
+     | `fleet.actuator: kubernetes` | nothing more: the server makes the agents |
+     | agents that you run, for example with the `cloacina-agent` chart | `fleet.externalAgents: true` |
+     | no agents: tasks ran in the server process | `server.singleTrust: true`, or run agents and set `fleet.externalAgents: true` |
+
+   - **Images.** Remove a pin of `image.tag` or `compiler.image.tag` to
+     0.12.0: the chart then takes 0.13.0. With `fleet.actuator: kubernetes`,
+     set `fleet.agentImage: ghcr.io/colliery-io/cloacina-agent:0.13.0`.
+   - **Network policies.** The 0.13.0 chart closes the API port, the
+     compiler port, the metrics port and the bundled PostgreSQL. List the
+     ingress controller, the agents that you run, your tools and Prometheus
+     in `server.networkPolicy.from`, `metrics.networkPolicy.from`,
+     `compiler.networkPolicy.from` and `postgresql.networkPolicy.from`
+     ([Network policies](#network-policies)).
+   - **The bundled PostgreSQL password.** Nothing to set: the chart keeps
+     the password in the Secret `cloacina-postgresql`.
+
+   Check that the values render:
+
+   ```sh
+   helm template cloacina oci://ghcr.io/colliery-io/charts/cloacina-server \
+     --version 0.13.0 -n cloacina -f values-0.13.yaml > /dev/null
+   ```
+
+2. **Stop package uploads, then stop each server and compiler.** Tell the
+   teams to upload no package until step 6. Scale the server and the
+   chart's compiler to zero:
+
+   ```sh
+   kubectl -n cloacina scale deployment/cloacina-cloacina-server --replicas=0
+   kubectl -n cloacina scale deployment/cloacina-cloacina-server-compiler --replicas=0
+   ```
+
+   Also scale to zero each compiler that you run yourself, for example a
+   compiler for each tenant with `--tenant-schema`. List the compilers
+   that the server's actuator made in the tenant namespaces (a 0.12 server
+   makes none), and scale each one to zero:
+
+   ```sh
+   kubectl get deployments --all-namespaces --field-selector metadata.name=cloacina-compiler
+   kubectl -n cloacina-tenant-<tenant> scale deployment/cloacina-compiler --replicas=0
+   ```
+
+   Wait until no server or compiler pod of the release runs:
+
+   ```sh
+   kubectl -n cloacina wait --for=delete pod \
+     -l app.kubernetes.io/name=cloacina-server,app.kubernetes.io/instance=cloacina \
+     --timeout=5m
+   ```
+
+   Leave the agents up. Step 7 gives them keys of the role `agent` and the
+   0.13.0 image.
+
+3. **Back up the database.** With your own PostgreSQL:
+
+   ```sh
+   pg_dump -Fc --dbname="$DATABASE_URL" --file=cloacina-pre-0.13.0.dump
+   ```
+
+   With the bundled PostgreSQL:
+
+   ```sh
+   kubectl -n cloacina exec deploy/cloacina-postgresql -- \
+     pg_dump -Fc -U cloacina -d cloacina > cloacina-pre-0.13.0.dump
+   ```
+
+   Keep `values-0.12.yaml` with the backup.
+
+4. **Upgrade the chart to 0.13.0**, with the compiler kept at zero:
+
+   ```sh
+   helm -n cloacina upgrade cloacina oci://ghcr.io/colliery-io/charts/cloacina-server \
+     --version 0.13.0 -f values-0.13.yaml \
+     --set compiler.replicaCount=0 \
+     --wait --timeout 15m
+   ```
+
+   Do not use `--reuse-values`: it keeps the defaults of the 0.12 chart. The
+   upgrade
+   starts `replicaCount` server pods of 0.13.0 together. The pod that takes
+   the migration lock first moves the global tables and runs the
+   migrations. The other pods wait for the lock and find nothing to do. The
+   startup probe gives a pod 5 minutes (60 × 5 s). On a large database, give
+   the first start more time with
+   `--set startupProbe.failureThreshold=180` (15 minutes).
+
+5. **Wait for the first start.** The server Deployment is ready when each
+   pod has finished its start:
+
+   ```sh
+   kubectl -n cloacina rollout status deployment/cloacina-cloacina-server --timeout=15m
+   ```
+
+   The log of the server pods shows the move and the migrations:
+
+   ```sh
+   kubectl -n cloacina logs --tail=-1 --prefix \
+     -l app.kubernetes.io/instance=cloacina,app.kubernetes.io/component=server \
+     | grep -E "global tables moved to cloacina_global|tenant schema migrations checked"
+   ```
+
+   If a pod logs `tenant schema not migrated`, it names the tenant and
+   exits. Fix that schema, or restore the backup.
+
+6. **Start the compilers again.** Run the command of step 4 without
+   `--set compiler.replicaCount=0`:
+
+   ```sh
+   helm -n cloacina upgrade cloacina oci://ghcr.io/colliery-io/charts/cloacina-server \
+     --version 0.13.0 -f values-0.13.yaml --wait --timeout 15m
+   ```
+
+   Scale the compilers that you run yourself back up, on the 0.13.0
+   compiler image. With `fleet.actuator: kubernetes`, the server makes a
+   compiler for each tenant itself, and the chart renders no compiler of
+   its own ([A compiler for each tenant](#a-compiler-for-each-tenant)).
+   Package uploads can start again. List the Rust packages that need a new
+   build for plugin interface 9:
+
+   ```sh
+   cloacinactl package list --needs-new-build --all-tenants
+   ```
+
+7. **Upgrade the agents.** 0.13.0 accepts an agent only on a key of the
+   role `agent`. 0.12 has no such role: its actuator gave each agent a key
+   of the role `read`.
+
+   With `fleet.actuator: kubernetes`, the server makes a new key for each
+   pool and rolls its pods to `fleet.agentImage` at its first reconcile.
+
+   For each tenant whose agents you run with the `cloacina-agent` chart:
+
+   1. Make a key of the role `agent` and put it in the agents' Secret:
+
+      ```sh
+      cloacinactl --tenant <tenant> key create <tenant>-agents --role agent
+      kubectl -n <agent-namespace> create secret generic <agent-key-secret> \
+        --from-literal=api-key=<the key> --dry-run=client -o yaml | kubectl apply -f -
+      ```
+
+   2. Write the values of the release to a file, and remove a pin of
+      `image.tag` to 0.12.0 from it:
+
+      ```sh
+      helm -n <agent-namespace> get values <agent-release> -o yaml > agent-values.yaml
+      ```
+
+   3. Upgrade the release with that file. Do not use `--reuse-values`: it
+      keeps the defaults of the 0.12 chart.
+
+      ```sh
+      helm -n <agent-namespace> upgrade <agent-release> \
+        oci://ghcr.io/colliery-io/charts/cloacina-agent \
+        --version 0.13.0 -f agent-values.yaml
+      ```
 
 ## Uninstall
 
