@@ -70,7 +70,7 @@ A run can read the caches of its own ref and the caches of `main`. A pull reques
 
 For these reasons only a run on `main` saves a build cache. Each pull request and each run in the merge queue restores, and does not save.
 
-The examples jobs obey the same rule. The job `Build Cache` gives its build to the other examples jobs of the run as an artifact, not as a cache. The examples shards restore the cache `compiler-e2e`, and only the nightly run on `main` saves it.
+The examples jobs obey the same rule. The job `Build Cache` gives its build to the other examples jobs of the run as an artifact, not as a cache. The folder `target/compiler-e2e-cache` of the examples shards has no cache: a restored folder from before a change to the provider interface made an example fail.
 
 ### The keys
 

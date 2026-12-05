@@ -52,8 +52,7 @@ env:
 #   * rust-examples    — discovery still drives the matrix (no hand list),
 #                        dealt into a few shards; inside a shard the
 #                        compiler's shared target dir makes every example
-#                        after the first incremental, and that dir is cached
-#                        across runs on the lockfile (a run on `main` saves).
+#                        after the first incremental.
 # Per-item retry moved into the harness (`--attempts`) / the shard loop, so
 # the INFRA flake tolerance the per-leg retry wrapper provided is kept.
 
@@ -308,22 +307,15 @@ jobs:
         uses: ./.github/actions/examples-build
 
       # The packaged (server gold-path) examples are compiled by the
-      # cloacina-compiler service into this shared target dir. Every example
-      # resolves the same ~100 transitive deps, so once one has compiled the
-      # rest are incremental — and with the dir cached on the lockfile the
-      # first one is too. Keyed on Cargo.lock only: example source changes
-      # invalidate their own crates, not the dependency graph.
-      # CLOACINA-T-1374: every run restores this cache; a run on `main` (the
-      # nightly run) saves it, in the last step of the job. An entry that a
-      # pull request or a merge group saves is read by no other run.
-      - name: Restore the compiler target dir
-        id: compiler-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: target/compiler-e2e-cache
-          key: ${{ runner.os }}-compiler-e2e-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-compiler-e2e-
+      # cloacina-compiler service into the shared target dir
+      # target/compiler-e2e-cache. Every example resolves the same ~100
+      # transitive deps, so once one has compiled the rest are incremental.
+      # CLOACINA-T-1374: the dir has no cache between runs. The cache had
+      # only the lock file in its key. On PR #675 a run restored a dir from
+      # before a change to the provider interface, and the example
+      # cg-feature-tour failed three times ("declares interface v1, loader
+      # supports v2"). Without the cache the first packaged example of a
+      # shard takes about 1 minute more.
 
       # CLOACINA-T-1374: the packaged examples start cloacina-server,
       # cloacina-compiler and cloacinactl. Without this step each shard
@@ -385,13 +377,6 @@ jobs:
             echo "::error::${#failed[@]} example(s) failed: ${failed[*]}"
             exit 1
           fi
-
-      - name: Save the compiler target dir
-        if: github.ref == 'refs/heads/main' && steps.compiler-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: target/compiler-e2e-cache
-          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
 
   # -----------------------------------------------------------------------
   # Python tutorials — every tutorial against every backend it supports,
