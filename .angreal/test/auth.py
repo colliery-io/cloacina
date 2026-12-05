@@ -23,6 +23,10 @@ from ._utils import print_final_success, print_section_header
 
 def build_server():
     """Build the server binary."""
+    from utils import prebuilt_binaries
+
+    if prebuilt_binaries("cloacina-server"):
+        return
     print("Building cloacinactl server (debug)...")
     subprocess.run(["cargo", "build", "-p", "cloacina-server"], check=True)
 

@@ -127,20 +127,17 @@ jobs:
             df -h . | tail -1
           }
 
-          # Fleet, CLI and Signing E2E, Metrics Format, OpenAPI Spec Drift.
+          # Debug Binaries, OpenAPI Spec Drift, and the nightly e2e jobs.
           for package in cloacina-server cloacina-compiler cloacinactl cloacina-agent; do
             group cargo build -p "$package"
           done
           prune
 
-          # Unit Tests.
-          group cargo test --no-run -p cloacina-workflow --lib
-          group cargo test --no-run -p cloacina --lib --features postgres,sqlite,macros
-          group cargo test --no-run -p cloacinactl --no-default-features --features postgres,sqlite
-          prune
-
-          # Integration Tests (rust), Server Tests (sqlite feature).
-          group cargo test --no-run -p cloacina --test integration --features postgres,sqlite,macros
+          # Integration Tests (rust, postgres): the leg builds cloacina for
+          # one backend (`angreal test integration --backend postgres`).
+          # Server Tests (sqlite feature). Unit Tests, the Feature Builds
+          # and Integration Tests (rust, sqlite) do not read this cache.
+          group cargo test --no-run -p cloacina --test integration --no-default-features --features postgres,macros
           group cargo test --no-run -p cloacina-server --lib
           prune
           group cargo test --no-run -p cloacina-server --features sqlite --lib
@@ -161,8 +158,8 @@ jobs:
           group cargo test --no-run -p cloacina-client --lib
           prune
 
-          # The loader tests of the provider jobs and the nightly constructor
-          # suite (one test: they have one feature set).
+          # The nightly constructor suite (one loader test: they have one
+          # feature set).
           group cargo test --no-run -p cloacina --features constructors-wasm --test constructor_provider_http
           prune
 

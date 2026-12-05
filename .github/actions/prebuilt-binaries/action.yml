@@ -1,0 +1,37 @@
+---
+# CLOACINA-T-1374: puts the four debug binaries of the job `Debug Binaries`
+# (ci.yml) into target/debug, where the angreal tasks start them.
+#
+# The step sets CLOACINA_PREBUILT_BINARIES=1 for the steps after it: with it
+# the tasks do not run `cargo build` for the binaries (see
+# `prebuilt_binaries` in .angreal/utils.py). The binaries link libpq and
+# libpython 3.12: the job must have libpq and `actions/setup-python` 3.12
+# before this step. A library that is not found fails the step.
+name: Prebuilt debug binaries
+description: Download the debug binaries of this run into target/debug
+runs:
+  using: composite
+  steps:
+    - name: Download the debug binaries
+      uses: actions/download-artifact@v4
+      with:
+        name: debug-binaries
+        path: ${{ runner.temp }}/debug-binaries
+
+    - name: Unpack the debug binaries
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p target/debug
+        tar --zstd -xf "$RUNNER_TEMP/debug-binaries/debug-binaries.tar.zst" -C target/debug
+        rm -f "$RUNNER_TEMP/debug-binaries/debug-binaries.tar.zst"
+        missing=0
+        for binary in cloacina-server cloacina-compiler cloacinactl cloacina-agent; do
+          ls -l "target/debug/${binary}"
+          if ldd "target/debug/${binary}" | grep 'not found'; then
+            echo "::error::target/debug/${binary} needs a library that this job does not have"
+            missing=1
+          fi
+        done
+        if [ "$missing" = 1 ]; then exit 1; fi
+        echo "CLOACINA_PREBUILT_BINARIES=1" >> "$GITHUB_ENV"
