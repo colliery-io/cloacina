@@ -224,6 +224,28 @@ def provider_run_id(tenant, fired):
     return f"pv.{tenant}.{int(fired)}"
 
 
+# --- the MySQL tasks of each tenant (CLOACINA-T-1395) -------------------------
+# Each tenant runs one more workflow, whose two provider tasks are members of
+# `cloacina-provider-mysql`. They use the suite's MySQL pod (`mysql_pod.py`):
+# `my_write` calls a stored procedure that writes one row for each attempt,
+# and `my_read` counts the rows of the run. The names below are also in the
+# fixture's own source; a unit test compares them.
+MYSQL_PACKAGE = "standing-mysql-py"
+MYSQL_WORKFLOW = "standing_mysql"
+# The keys in the run's context: what the MySQL tasks gave back, and the
+# run's id.
+MYSQL_RESULT_KEY = "standing_mysql_result"
+MYSQL_RUN_KEY = "standing_mysql_run"
+# The MySQL tasks, in the order they run.
+MYSQL_TASKS = ("my_write", "my_read")
+
+
+def mysql_run_id(tenant, fired):
+    """The id of a scheduled run of the MySQL workflow: its tenant and its
+    fire time, in epoch seconds."""
+    return f"my.{tenant}.{int(fired)}"
+
+
 class Package:
     """A package the driver publishes from `examples/fixtures/<fixture>`.
 
@@ -275,6 +297,11 @@ PACKAGES = (
             # The compiler builds six providers, one cargo call for each;
             # DuckDB is built from its C++ source.
             build_timeout_s=3 * COMPILER_BUILD_TIMEOUT_S // 2),
+    Package(MYSQL_PACKAGE, MYSQL_WORKFLOW, "python",
+            "writes a row for each attempt with the mysql provider and reads the rows back; "
+            "twice an hour the database answers the first attempt with a deadlock",
+            # The compiler builds the bundled MySQL provider too.
+            build_timeout_s=2400),
 )
 
 
@@ -311,6 +338,7 @@ SCHEDULES = (
     Schedule("standing_archive", HOURLY, 3600),
     Schedule("standing_flaky", FIVE_MINUTES, 300),
     Schedule(PROVIDERS_WORKFLOW, FIVE_MINUTES, 300),
+    Schedule(MYSQL_WORKFLOW, FIVE_MINUTES, 300),
     Schedule(DRIVER_WORKFLOW, FIVE_MINUTES, 300, kind="instance", instance=DRIVER_INSTANCE,
              bind_driver_secret=True),
 )
@@ -368,6 +396,9 @@ EVIDENCE = {
     "providers.calls": [PROVIDERS_WORKFLOW],
     "providers.retry": [PROVIDERS_WORKFLOW],
     "providers.read_back": [PROVIDERS_WORKFLOW],
+    "providers.mysql_run_once": [MYSQL_WORKFLOW],
+    "providers.mysql_rows": [MYSQL_WORKFLOW],
+    "providers.mysql_retry": [MYSQL_WORKFLOW],
 }
 
 WITHOUT_EVIDENCE = {

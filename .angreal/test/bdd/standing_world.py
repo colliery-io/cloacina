@@ -21,7 +21,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from .suite import alerts, provider_services, receiver, redpanda, workload
+from .suite import alerts, mysql_pod, provider_services, receiver, redpanda, workload
 from .world import PublishWorld
 
 TERMINAL = ("Completed", "Failed", "Cancelled")
@@ -260,7 +260,8 @@ class StandingWorld(PublishWorld):
         broker of the reactor (CLOACINA-T-1393) and the services of the
         provider tasks (CLOACINA-T-1394). The Secret holds the broker, the
         topic and the group of the reactor, and the addresses and the test
-        credentials of the provider tasks. A credential that is there is
+        credentials of the provider tasks and of the MySQL tasks
+        (CLOACINA-T-1395). A credential that is there is
         kept; one that is absent is made. Returns the tenants whose Secret
         was made or changed: their running agents do not have it yet."""
         changed = []
@@ -269,8 +270,9 @@ class StandingWorld(PublishWorld):
             have = self._secret_data(workload.TENANT_ENV_SECRET, namespace)
             credentials = provider_services.new_credentials(have)
             self.provider_passwords[tenant] = credentials["POSTGRES_STANDING_PASSWORD"]
-            secret = redpanda.tenant_env_secret(
-                tenant, self.ns, provider_services.tenant_env(tenant, self.ns, credentials))
+            more = provider_services.tenant_env(tenant, self.ns, credentials)
+            more.update(mysql_pod.tenant_env(tenant, self.ns, mysql_pod.credentials(have)))
+            secret = redpanda.tenant_env_secret(tenant, self.ns, more)
             self._apply([redpanda.tenant_namespace_manifest(tenant), secret,
                          redpanda.agent_egress_policy(tenant, self.ns),
                          provider_services.agent_egress_policy(tenant, self.ns)],
@@ -302,6 +304,33 @@ class StandingWorld(PublishWorld):
             raise AssertionError("the databases of the provider tasks were not made: "
                                  f"{proc.stderr.strip()[-400:]}")
         print(f"  a role and a database for each of {', '.join(sorted(self.provider_passwords))}")
+
+    def deploy_mysql(self):
+        """The MySQL pod of the MySQL tasks (CLOACINA-T-1395) in the
+        deployment's namespace, with a user, a database, a table and a
+        procedure for each tenant, and in each tenant's namespace the
+        NetworkPolicy that lets its agents reach the pod. Call it after
+        `ensure_tenant_env`, which makes the passwords: this reads them from
+        the Secret of each tenant."""
+        passwords = {}
+        for tenant in self.tenants:
+            env = self._secret_data(workload.TENANT_ENV_SECRET, workload.agent_namespace(tenant))
+            passwords[tenant] = env.get(mysql_pod.PASSWORD_VAR)
+        root = self._secret_data(mysql_pod.INIT_SECRET, self.ns)
+        root_password = provider_services.credential(root.get(mysql_pod.ROOT_PASSWORD))
+        sql = mysql_pod.setup_sql(passwords)
+        self._apply(mysql_pod.manifests(self.ns, root_password, sql)
+                    + [mysql_pod.agent_egress_policy(tenant, self.ns) for tenant in self.tenants],
+                    "the MySQL pod")
+        self.kubectl("rollout", "status", f"deploy/{mysql_pod.NAME}", "-n", self.ns,
+                     "--timeout=600s")
+        # A pod that was there already ran the script of an older bring-up:
+        # run this one in it too. It goes in on stdin: it holds the passwords.
+        proc = self._kubectl_stdin(mysql_pod.setup_args(self.ns), sql)
+        if proc.returncode != 0:
+            raise AssertionError("the databases of the MySQL tasks were not made: "
+                                 f"{proc.stderr.strip()[-400:]}")
+        print(f"  a user and a database for each of {', '.join(sorted(passwords))}")
 
     def restart_agents(self, tenants):
         """Restart the agent Deployment of each tenant that has one, so its
