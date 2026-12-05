@@ -57,6 +57,8 @@ Before the image builds, the task prints the size of the build context and stops
 
 The task plans the roll of pods that ran other images. It takes the lock of the disturbance schedule, and no disturbance starts during the roll. It writes a window of the kind `roll` in the disturbance record. Each rule tolerates a `roll` window. The task writes the commit and the digests to `bdd-standing-report/deployed.json`.
 
+With the lock held, the task waits until no disturbance window is open or settling. Then the checker judges the roll on its own.
+
 Each feature run of a chapter writes `bdd-<chapter>-report.txt` at the root of the repository. The file begins with the commit and the image digests that it tested. It shows each scenario with its outcome and the facts that it found.
 
 | Outcome | Meaning |
@@ -76,6 +78,8 @@ angreal test bdd standing --check
 ```
 
 This command forwards the deployment to localhost, and runs the checker until you stop it. The report is at `http://127.0.0.1:8377/`, and the JSON report is at `http://127.0.0.1:8377/report.json`. The report names the commit and the image digests of the last bring-up (`deployed.json`). The checker keeps the newest 200 snapshots in `bdd-standing-report/snapshots` and deletes older ones (`--keep-snapshots`). No rule reads an old snapshot.
+
+Each rule keeps its last 20 changes of state. Each change keeps the details of its verdict: at most 50 lines. For a run-once rule, a line names the task, its start count and its pods. You can read a break after the checker deletes its snapshots.
 
 The checker is a separate program, and it runs against any deployment:
 

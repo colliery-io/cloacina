@@ -64,7 +64,8 @@ in the log. If Postgres or the server does not come back, the record shows
 that brings it back by hand.
 
 A bring-up that rolls the pods to new images (CLOACINA-T-1293) takes the
-same lock and writes a window of the kind `roll` in the same record
+same lock, waits until no window is open or settling (CLOACINA-T-1392),
+and writes a window of the kind `roll` in the same record
 (`rollout.py`). It is not a kind of the schedule.
 
 Standard library only; no angreal. Nothing here acts until a `Runner` method

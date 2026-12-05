@@ -83,7 +83,8 @@ def _rule_view(rule, entry, ledger, at):
         "rule_error": entry["rule_error"],
         "transitions": [
             {"at": engine.format_time(t["at"]), "from": t["from"], "to": t["to"],
-             "evidence": t["evidence"], "window": t.get("window")}
+             "evidence": t["evidence"], "details": t.get("details") or [],
+             "window": t.get("window")}
             for t in entry["transitions"][-5:]
         ],
     }
@@ -255,7 +256,9 @@ def _rule_html(rule):
         items = "".join(
             f'<li>{_esc(t["at"])}: {_esc(t["from"] or "first pass")} to {_esc(t["to"])}. '
             f'{_esc(t["evidence"])}'
-            + (f' (window: {_esc(t["window"])})' if t.get("window") else "") + "</li>"
+            + (f' (window: {_esc(t["window"])})' if t.get("window") else "")
+            + ("<ul>" + "".join(f"<li>{_esc(item)}</li>" for item in t["details"]) + "</ul>"
+               if t.get("details") else "") + "</li>"
             for t in reversed(rule["transitions"]))
         parts.append(f"<details><summary>last changes</summary><ul>{items}</ul></details>")
     parts.append("</div>")
