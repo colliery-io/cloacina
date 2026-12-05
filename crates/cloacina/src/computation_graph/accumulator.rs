@@ -100,7 +100,11 @@ pub enum AccumulatorError {
     Checkpoint(String),
     /// CLOACINA-T-1327: the boundary is over the value limit and was not
     /// sent.
-    #[error("the value of {bytes} bytes is over the limit of {limit} bytes")]
+    #[error(
+        "the value of {bytes} bytes is over the limit of {limit} bytes. Pass large data as a \
+         pointer, or raise {}",
+        super::limits::VALUE_SETTING
+    )]
     ValueTooLarge { bytes: usize, limit: u64 },
 }
 
@@ -1105,10 +1109,12 @@ fn drops_oversized_event(ctx: &AccumulatorContext, bytes: usize, at: &'static st
         bytes,
         limit,
         at,
-        "accumulator '{}' dropped a value of {} bytes: the limit is {} bytes",
+        "accumulator '{}' dropped a value of {} bytes: the limit is {} bytes. \
+         Pass large data as a pointer, or raise {}",
         ctx.name,
         bytes,
-        limit
+        limit,
+        super::limits::VALUE_SETTING
     );
     count_value_over_limit(&ctx.name, at);
     true

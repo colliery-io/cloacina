@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tenant, its accumulators and the graphs bound to it run in one long-lived
   worker process on an agent of the tenant. Before, they ran in the server
   process, and the server sent each firing of a graph to an agent as a job of
-  its own. With `--single-trust` and in embedded use nothing changes.
+  its own. With `--single-trust` and in embedded use the reactors stay in
+  process; only their size limits are new (see below).
   - The server gives each reactor to one agent, with an epoch (the new
     global table `reactor_assignments`, migration 111). The checkpoint of a
     reactor is tenant data: the server stores it in the new table
@@ -736,6 +737,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   criteria read, empty for all. Code that builds either struct needs it. The
   field rides plugin interface version 8, at the end of
   `ReactorPackageMetadata`.
+
+- **Reactor size limits apply everywhere** (CLOACINA-T-1380,
+  CLOACINA-A-0025). A reactor that runs in process now has the size limits of
+  a reactor on an agent, with the same defaults: one value 8 KiB, a
+  checkpoint warning at 64 KiB, a checkpoint maximum of 256 KiB, and 1 MiB
+  for the queue of a `sequential` reactor. Before, only a reactor on an agent
+  had them. This changes embedded use and a server with `--single-trust`.
+  - A value over the limit into an accumulator is dropped, logged and counted
+    (`cloacina_accumulator_values_over_limit_total`); a value over the limit
+    that an accumulator emits is not sent to the reactor. A REST inject over
+    the limit gets `413 accumulator_event_too_large` on every server.
+  - A `sequential` reactor takes no new value while its queue is at the cap.
+    It drops nothing.
+  - With a database, the two checkpoint sizes apply to the bytes of the
+    reactor's rows together. Over the maximum the state is not written, the
+    error names the setting, and the reactor runs on.
+  - To raise a limit in embedded use, give the scheduler its limits:
+    `ComputationGraphScheduler::new(registry).with_limits(ReactorLimits {
+    value_max_bytes: .., ..ReactorLimits::DEFAULT })`, or start the graph
+    with `EmbeddedGraph::spawn_with_limits(decl, limits)`. A field of `0`
+    turns that limit off; `ReactorLimits::OFF` turns all of them off.
+  - On a server, the flags are `--reactor-value-max-bytes`,
+    `--reactor-checkpoint-warn-bytes`, `--reactor-checkpoint-max-bytes` and
+    `--reactor-queue-max-bytes` (`CLOACINA_REACTOR_*`). They now apply with
+    `--single-trust` too.
 
 ### Added
 
@@ -1562,6 +1588,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Check the sizes: a value over 8 KiB and a checkpoint over 256 KiB are
     over the default limits. Raise `--reactor-value-max-bytes` and
     `--reactor-checkpoint-max-bytes`, or pass large data as a pointer.
+    The limits also apply to a server with `--single-trust` and to embedded
+    use (CLOACINA-T-1380): there, raise the fields of `ReactorLimits` with
+    `ComputationGraphScheduler::with_limits`.
   - A package that a server of an earlier commit of this release refused
     for its reactive code stays refused: publish a new version.
   - Remove `--fleet-graph-firings`, `CLOACINA_FLEET_GRAPH_FIRINGS` and the

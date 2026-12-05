@@ -1284,8 +1284,9 @@ async fn runner_inject(
 }
 
 /// The refusal of an injected event that is over the value limit of a
-/// reactor on an agent (CLOACINA-T-1327): 413 `accumulator_event_too_large`.
-/// The accumulator would drop the event; the caller is told here.
+/// reactor (CLOACINA-T-1327), on an agent or in this process
+/// (CLOACINA-T-1380): 413 `accumulator_event_too_large`. The accumulator
+/// would drop the event; the caller is told here.
 fn event_over_value_limit(
     accumulator: &str,
     bytes: usize,
@@ -1296,8 +1297,8 @@ fn event_over_value_limit(
             axum::http::StatusCode::PAYLOAD_TOO_LARGE,
             "accumulator_event_too_large",
             format!(
-                "the event for accumulator '{}' is {} bytes; the limit is {} bytes. \
-                 Pass large data as a pointer",
+                "the event for accumulator '{}' is {} bytes; the limit is {} bytes \
+                 (--reactor-value-max-bytes). Pass large data as a pointer",
                 accumulator, bytes, limits.value_max_bytes
             ),
         )
@@ -1328,7 +1329,7 @@ fn event_over_value_limit(
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The role of the key lacks the permission, or the policy of the accumulator does not allow the key. Codes: `insufficient_permissions`, `accumulator_access_denied`.", body = cloacina_api_types::ErrorBody),
         (status = 404, description = "Accumulator not found. Codes: `accumulator_not_found`.", body = cloacina_api_types::ErrorBody),
-        (status = 413, description = "The event is over the value limit of a reactor that runs on an agent. Codes: `accumulator_event_too_large`.", body = cloacina_api_types::ErrorBody),
+        (status = 413, description = "The event is over the value limit of a reactor. Codes: `accumulator_event_too_large`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
@@ -1489,6 +1490,12 @@ pub async fn inject_accumulator(
                 .into_response();
         }
     };
+    // CLOACINA-T-1380: the same refusal as for a reactor on an agent.
+    if let Some(refusal) =
+        event_over_value_limit(&name, event.len(), state.graph_scheduler.limits())
+    {
+        return refusal.into_response();
+    }
 
     // CLOACI-T-0921: resolve `{name}` inside the caller's own tenant.
     let inject_scope = EndpointScope::from_key_context(&key_context(&auth));

@@ -14,13 +14,29 @@
  *  limitations under the License.
  */
 
-//! The size limits of a reactor that runs in a graph runner
-//! (CLOACINA-T-1327).
+//! The size limits of a reactor (CLOACINA-T-1327), wherever it runs
+//! (CLOACINA-T-1380).
 //!
 //! A reactor reacts to small pushed values; large data goes in as a pointer.
-//! The server sets the limits and sends them in the reactor's start, and the
-//! worker on the agent applies them. A scheduler that is given no limits (a
-//! daemon, embedded use, a server that runs reactors itself) applies none.
+//! This module is the one definition of the limits, their defaults and their
+//! checks. Each [`ComputationGraphScheduler`] starts with
+//! [`ReactorLimits::DEFAULT`]:
+//!
+//! - A graph runner on an agent has the limits of its start: the server
+//!   sends its `--reactor-*` settings.
+//! - A server with `--single-trust` gives its own scheduler the same
+//!   settings.
+//! - Embedded use changes them with
+//!   [`ComputationGraphScheduler::with_limits`].
+//!
+//! The value limit and the queue cap are applied by the accumulators and the
+//! reactor of the scheduler. The checkpoint sizes are checked by
+//! [`CheckpointWatch`]: a graph runner asks it before it hands over a
+//! checkpoint, and a scheduler with a database asks it before each write of
+//! the reactor's rows ([`super::state_store::LimitedStateStore`]).
+//!
+//! [`ComputationGraphScheduler`]: super::scheduler::ComputationGraphScheduler
+//! [`ComputationGraphScheduler::with_limits`]: super::scheduler::ComputationGraphScheduler::with_limits
 
 use std::time::{Duration, Instant};
 
@@ -37,6 +53,14 @@ pub const DEFAULT_REACTOR_CHECKPOINT_WARN_BYTES: u64 = 64 * 1024;
 pub const DEFAULT_REACTOR_CHECKPOINT_MAX_BYTES: u64 = 256 * 1024;
 /// Default cap of the queue of a `sequential` reactor: 1 MiB.
 pub const DEFAULT_REACTOR_QUEUE_MAX_BYTES: u64 = 1024 * 1024;
+
+/// How to raise the value limit: the text that a log line and an error give.
+pub const VALUE_SETTING: &str =
+    "`--reactor-value-max-bytes` on a server, `ReactorLimits::value_max_bytes` in embedded use";
+/// How to raise the checkpoint maximum.
+pub const CHECKPOINT_MAX_SETTING: &str = "`--reactor-checkpoint-max-bytes` on a server,      `ReactorLimits::checkpoint_max_bytes` in embedded use";
+/// How to raise the checkpoint warning size.
+pub const CHECKPOINT_WARN_SETTING: &str = "`--reactor-checkpoint-warn-bytes` on a server,      `ReactorLimits::checkpoint_warn_bytes` in embedded use";
 
 /// The size limits of one reactor. A value of 0 turns that limit off. A
 /// field that is absent in JSON has its default.
@@ -71,7 +95,8 @@ pub enum CheckpointSize {
 }
 
 impl ReactorLimits {
-    /// The limits a server sets when none is given.
+    /// The limits of a reactor when none is set: on a server, on an agent
+    /// and in embedded use.
     pub const DEFAULT: Self = Self {
         value_max_bytes: DEFAULT_REACTOR_VALUE_MAX_BYTES,
         checkpoint_warn_bytes: DEFAULT_REACTOR_CHECKPOINT_WARN_BYTES,
@@ -134,8 +159,9 @@ pub struct CheckpointOverMax {
     pub largest_accumulators: Vec<AccumulatorBytes>,
 }
 
-/// Checks each checkpoint of a graph runner against the limits, before the
-/// runner sends it.
+/// Checks each checkpoint of a reactor against the limits, before it is
+/// stored: a graph runner asks before it sends a checkpoint, and a scheduler
+/// with a database asks before it writes a row of the reactor's state.
 ///
 /// Over the warning size: counted in
 /// `cloacina_reactor_checkpoint_size_warnings_total{reactor}`, logged, and
@@ -167,6 +193,17 @@ impl CheckpointWatch {
     /// of `snapshot` as it is stored.
     pub fn allows(&mut self, snapshot: &StateSnapshot, stored_bytes: usize) -> bool {
         let bytes = stored_bytes.saturating_sub(snapshot.queue_bytes());
+        self.check(bytes, || {
+            snapshot.largest_accumulators(LARGEST_ACCUMULATORS_SHOWN)
+        })
+    }
+
+    /// Whether a checkpoint of `bytes` is stored (CLOACINA-T-1380): the one
+    /// check of the runner and of a scheduler with a database. `bytes` is
+    /// the size of the reactor's state without the queue of a `sequential`
+    /// reactor. `largest` gives the largest accumulators, the largest first;
+    /// it is called only for a size over a limit.
+    pub fn check(&mut self, bytes: usize, largest: impl FnOnce() -> Vec<(String, usize)>) -> bool {
         let size = self.limits.checkpoint_size(bytes);
         let log = size != self.last
             || self
@@ -191,7 +228,8 @@ impl CheckpointWatch {
                         bytes,
                         warn_bytes = self.limits.checkpoint_warn_bytes,
                         max_bytes = self.limits.checkpoint_max_bytes,
-                        largest_accumulators = ?snapshot.largest_accumulators(LARGEST_ACCUMULATORS_SHOWN),
+                        largest_accumulators = ?largest(),
+                        setting = CHECKPOINT_WARN_SETTING,
                         "the checkpoint is over the warning size"
                     );
                     self.logged_at = Some(Instant::now());
@@ -203,14 +241,15 @@ impl CheckpointWatch {
                     "reactor" => self.reactor.clone(),
                 )
                 .increment(1);
-                let largest = snapshot.largest_accumulators(LARGEST_ACCUMULATORS_SHOWN);
+                let largest = largest();
                 if log {
                     warn!(
                         reactor = %self.reactor,
                         bytes,
                         max_bytes = self.limits.checkpoint_max_bytes,
                         largest_accumulators = ?largest,
-                        "the checkpoint is over the maximum and is not sent: the reactor \
+                        setting = CHECKPOINT_MAX_SETTING,
+                        "the checkpoint is over the maximum and is not stored: the reactor \
                          runs on, and nothing after its last stored checkpoint is kept"
                     );
                     self.logged_at = Some(Instant::now());
@@ -235,6 +274,18 @@ impl CheckpointWatch {
     /// The last checkpoint, when it was over the maximum.
     pub fn over_max(&self) -> Option<&CheckpointOverMax> {
         self.over_max.as_ref()
+    }
+
+    /// The error of a write that [`Self::check`] refused: the size, the
+    /// maximum and the setting to raise.
+    pub fn refusal(&self) -> Option<String> {
+        self.over_max.as_ref().map(|over| {
+            format!(
+                "the state of reactor '{}' is {} bytes: the checkpoint maximum is {} bytes, \
+                 and it is not stored. Pass large data as a pointer, or raise {}",
+                self.reactor, over.bytes, over.max_bytes, CHECKPOINT_MAX_SETTING
+            )
+        })
     }
 }
 
@@ -420,3 +471,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, feature = "sqlite"))]
+mod in_process_tests;

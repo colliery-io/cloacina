@@ -216,15 +216,21 @@ impl PackageBuilds for StoredBuilds {
     }
 }
 
-/// The size limits of the reactors on agents (CLOACINA-T-1327), as set at
-/// start by `--reactor-value-max-bytes`, `--reactor-checkpoint-warn-bytes`,
+/// The size limits of the server's reactors (CLOACINA-T-1327): of the
+/// reactors on agents, and of the reactors of a server with single trust
+/// (CLOACINA-T-1380). As set at start by `--reactor-value-max-bytes`, `--reactor-checkpoint-warn-bytes`,
 /// `--reactor-checkpoint-max-bytes` and `--reactor-queue-max-bytes`.
 static LIMITS: RwLock<ReactorLimits> = RwLock::new(ReactorLimits::DEFAULT);
 
-/// Set the size limits of the reactors on agents. Called once at start,
-/// before the assigner is made.
+/// Set the size limits of the server's reactors. Called once at start,
+/// before the assigner and the graph scheduler are made.
 pub fn set_limits(limits: ReactorLimits) {
     *LIMITS.write().unwrap_or_else(|e| e.into_inner()) = limits;
+}
+
+/// The size limits that [`set_limits`] set, else the defaults.
+pub fn configured_limits() -> ReactorLimits {
+    *LIMITS.read().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The server's [`ReactorHost`].

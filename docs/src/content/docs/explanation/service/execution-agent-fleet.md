@@ -612,8 +612,18 @@ report.
 ### Size limits
 
 A reactor reacts to small pushed values. Pass large data as a pointer (a key
-or a URL), as with a task context. The server sets four limits and sends them
-in the start packet; the worker applies them. `0` turns a limit off.
+or a URL), as with a task context. Each reactor has four size limits, with
+the same defaults wherever it runs. `0` turns a limit off.
+
+- **On an agent.** The server sends the limits of its four flags in the
+  start packet, and the worker applies them.
+- **In the server process** (`--single-trust`). The server applies the limits
+  of the same four flags.
+- **In embedded use.** A `ComputationGraphScheduler` starts with the
+  defaults. Change them with `with_limits(ReactorLimits { .. })`, or start
+  the graph with `EmbeddedGraph::spawn_with_limits`. The fields are
+  `value_max_bytes`, `checkpoint_warn_bytes`, `checkpoint_max_bytes` and
+  `queue_max_bytes`.
 
 | Limit | Flag | Default | Over the limit |
 |---|---|---|---|
@@ -623,6 +633,22 @@ in the start packet; the worker applies them. `0` turns a limit off.
 | Queue of a `sequential` reactor | `--reactor-queue-max-bytes` | 1 MiB | The reactor takes no new value until the queue is shorter. Nothing is dropped. |
 
 The checkpoint sizes do not count the queue of a `sequential` reactor.
+
+A reactor in the server process, or an embedded reactor with a database, has
+no checkpoint: its state is rows of the database. The two checkpoint sizes
+then apply to the bytes of those rows together: the reactor's row and the
+rows of each accumulator. Over the maximum, the write that goes over is
+refused with an error that names the setting, and no row of the reactor is
+written until the state fits again; then the rows that were refused are
+written. After 5 refused writes of its own row in a row, the reactor shows
+`degraded`. The database keeps the reactor's cache as JSON, so the same cache
+has more bytes there than in the checkpoint of a worker. An embedded reactor
+with no database has no checkpoint sizes: the value limit and the queue cap
+apply.
+
+A REST inject over the value limit gets `413 accumulator_event_too_large` on
+every server. The log line and the error of each limit name the setting to
+raise.
 
 A value that an accumulator emits is measured as it goes to the reactor.
 Where the accumulator passes the event's bytes on, that is the event plus 8
@@ -655,8 +681,8 @@ current epoch.
 ### Single trust
 
 With `--single-trust` the server has no graph runner: its reactors run in
-the server process, their state is in the database, and no size limit
-applies.
+the server process and their state is in the database. The
+[size limits](#size-limits) apply as on an agent.
 
 ## When to use what
 

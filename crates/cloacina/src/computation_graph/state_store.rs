@@ -297,6 +297,356 @@ impl StateStore for DalStateStore {
     }
 }
 
+/// One write of a reactor's state: a row of the store.
+enum Row {
+    Checkpoint(String, Vec<u8>),
+    Boundary(String, Vec<u8>, i64),
+    StateBuffer(String, Vec<u8>, i32),
+    Reactor(Vec<u8>, Vec<u8>, Option<Vec<u8>>),
+}
+
+/// Which row of a reactor a [`Row`] is: its kind, and its accumulator
+/// (empty for the reactor's own row).
+type RowKey = (u8, String);
+
+impl Row {
+    fn key(&self) -> RowKey {
+        match self {
+            Self::Checkpoint(accumulator, _) => (0, accumulator.clone()),
+            Self::Boundary(accumulator, _, _) => (1, accumulator.clone()),
+            Self::StateBuffer(accumulator, _, _) => (2, accumulator.clone()),
+            Self::Reactor(..) => (3, String::new()),
+        }
+    }
+
+    /// The bytes that count against the checkpoint sizes: the queue of a
+    /// `sequential` reactor does not.
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Checkpoint(_, data) | Self::Boundary(_, data, _) => data.len(),
+            Self::StateBuffer(_, data, _) => data.len(),
+            Self::Reactor(cache, dirty, _) => cache.len() + dirty.len(),
+        }
+    }
+}
+
+/// The rows of one reactor in a database: the size of each, the check of
+/// their sum, and the rows that were refused.
+struct ReactorRows {
+    watch: super::limits::CheckpointWatch,
+    sizes: HashMap<RowKey, usize>,
+    /// The newest refused write of each row. Written when the state fits.
+    pending: HashMap<RowKey, Row>,
+}
+
+impl ReactorRows {
+    fn total(&self) -> usize {
+        self.sizes.values().sum()
+    }
+
+    /// The largest accumulators, by the bytes of their rows.
+    fn largest(sizes: &HashMap<RowKey, usize>, limit: usize) -> Vec<(String, usize)> {
+        let mut by_name: HashMap<&str, usize> = HashMap::new();
+        for ((kind, accumulator), bytes) in sizes {
+            if *kind != 3 {
+                *by_name.entry(accumulator.as_str()).or_default() += bytes;
+            }
+        }
+        let mut sizes: Vec<(String, usize)> = by_name
+            .into_iter()
+            .map(|(name, bytes)| (name.to_string(), bytes))
+            .collect();
+        sizes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        sizes.truncate(limit);
+        sizes
+    }
+}
+
+/// The checkpoint sizes of the reactors of one scheduler that keeps its
+/// state in a database (CLOACINA-T-1380). One book for the scheduler: the
+/// stores of a reactor and of its accumulators share it.
+pub struct LimitBook {
+    limits: super::limits::ReactorLimits,
+    /// By tenant and reactor name.
+    reactors: Mutex<HashMap<(Option<String>, String), ReactorRows>>,
+}
+
+impl LimitBook {
+    pub fn new(limits: super::limits::ReactorLimits) -> Arc<Self> {
+        Arc::new(Self {
+            limits,
+            reactors: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// The state of the reactor, when its last write was over the maximum
+    /// and was not stored.
+    pub fn over_max(
+        &self,
+        tenant: Option<&str>,
+        reactor: &str,
+    ) -> Option<super::limits::CheckpointOverMax> {
+        self.reactors
+            .lock()
+            .expect("limit book lock")
+            .get(&(tenant.map(str::to_string), reactor.to_string()))
+            .and_then(|rows| rows.watch.over_max().cloned())
+    }
+}
+
+/// A database store with the checkpoint sizes of
+/// [`ReactorLimits`](super::limits::ReactorLimits) (CLOACINA-T-1380).
+///
+/// In a database the state of a reactor is the same rows as a graph runner's
+/// checkpoint: the reactor's row, and the checkpoint, the boundary and the
+/// state buffer of each accumulator. This store counts the bytes of those
+/// rows, without the queue of a `sequential` reactor, and asks the same
+/// [`CheckpointWatch`](super::limits::CheckpointWatch) as a runner before
+/// each write:
+///
+/// - Over the warning size: counted, logged, and written.
+/// - Over the maximum: counted, logged, and not written. The write gives an
+///   error that names the setting. The reactor runs on. The refused rows are
+///   written when the state fits again, before the write that fits.
+///
+/// While the state is over the maximum, a stream source is not told that its
+/// events are stored.
+pub struct LimitedStateStore {
+    inner: StateHandle,
+    book: Arc<LimitBook>,
+    tenant: Option<String>,
+}
+
+impl LimitedStateStore {
+    pub fn new(inner: StateHandle, book: Arc<LimitBook>, tenant: Option<&str>) -> Self {
+        Self {
+            inner,
+            book,
+            tenant: tenant.map(str::to_string),
+        }
+    }
+
+    fn key(&self, graph: &str) -> (Option<String>, String) {
+        (self.tenant.clone(), graph.to_string())
+    }
+
+    async fn store(&self, graph: &str, row: Row) -> Result<(), String> {
+        match row {
+            Row::Checkpoint(accumulator, data) => {
+                self.inner.save_checkpoint(graph, &accumulator, data).await
+            }
+            Row::Boundary(accumulator, data, sequence_number) => {
+                self.inner
+                    .save_boundary(graph, &accumulator, data, sequence_number)
+                    .await
+            }
+            Row::StateBuffer(accumulator, data, capacity) => {
+                self.inner
+                    .save_state_buffer(graph, &accumulator, data, capacity)
+                    .await
+            }
+            Row::Reactor(cache, dirty, queue) => {
+                self.inner
+                    .save_reactor_state(graph, cache, dirty, queue)
+                    .await
+            }
+        }
+    }
+
+    /// Check the reactor's state with `row` in it, then write `row` and the
+    /// rows that were refused before it.
+    async fn write(&self, graph: &str, row: Row) -> Result<(), String> {
+        let mut rows: Vec<Row> = {
+            let mut reactors = self.book.reactors.lock().expect("limit book lock");
+            let book = reactors
+                .entry(self.key(graph))
+                .or_insert_with(|| ReactorRows {
+                    watch: super::limits::CheckpointWatch::new(self.book.limits, graph),
+                    sizes: HashMap::new(),
+                    pending: HashMap::new(),
+                });
+            let key = row.key();
+            book.sizes.insert(key.clone(), row.bytes());
+            let total = book.total();
+            let sizes = &book.sizes;
+            let stored = book.watch.check(total, || {
+                ReactorRows::largest(sizes, super::limits::LARGEST_ACCUMULATORS_SHOWN)
+            });
+            if !stored {
+                book.pending.insert(key, row);
+                return Err(book.watch.refusal().unwrap_or_default());
+            }
+            book.pending.remove(&key);
+            let mut rows: Vec<Row> = book.pending.drain().map(|(_, row)| row).collect();
+            rows.push(row);
+            rows
+        };
+        while !rows.is_empty() {
+            let row = rows.remove(0);
+            let key = row.key();
+            // A failed write of the database: the rows not yet written wait
+            // for the next write, unless a newer one of the same row waits.
+            let again = match &row {
+                Row::Checkpoint(a, d) => Row::Checkpoint(a.clone(), d.clone()),
+                Row::Boundary(a, d, s) => Row::Boundary(a.clone(), d.clone(), *s),
+                Row::StateBuffer(a, d, c) => Row::StateBuffer(a.clone(), d.clone(), *c),
+                Row::Reactor(c, d, q) => Row::Reactor(c.clone(), d.clone(), q.clone()),
+            };
+            if let Err(e) = self.store(graph, row).await {
+                // The last row is the caller's own: its error is the answer,
+                // and the caller writes it again.
+                if !rows.is_empty() {
+                    let mut reactors = self.book.reactors.lock().expect("limit book lock");
+                    if let Some(book) = reactors.get_mut(&self.key(graph)) {
+                        book.pending.entry(key).or_insert(again);
+                        let last = rows.len() - 1;
+                        for row in rows.drain(..last) {
+                            book.pending.entry(row.key()).or_insert(row);
+                        }
+                    }
+                }
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    /// Count a row that was read at a start: it is in the database.
+    fn loaded(&self, graph: &str, key: RowKey, bytes: usize) {
+        let mut reactors = self.book.reactors.lock().expect("limit book lock");
+        let book = reactors
+            .entry(self.key(graph))
+            .or_insert_with(|| ReactorRows {
+                watch: super::limits::CheckpointWatch::new(self.book.limits, graph),
+                sizes: HashMap::new(),
+                pending: HashMap::new(),
+            });
+        book.pending.remove(&key);
+        book.sizes.insert(key, bytes);
+    }
+}
+
+#[async_trait]
+impl StateStore for LimitedStateStore {
+    async fn save_checkpoint(
+        &self,
+        graph: &str,
+        accumulator: &str,
+        data: Vec<u8>,
+    ) -> Result<(), String> {
+        self.write(graph, Row::Checkpoint(accumulator.to_string(), data))
+            .await
+    }
+
+    async fn load_checkpoint(
+        &self,
+        graph: &str,
+        accumulator: &str,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let row = self.inner.load_checkpoint(graph, accumulator).await?;
+        if let Some(data) = &row {
+            self.loaded(graph, (0, accumulator.to_string()), data.len());
+        }
+        Ok(row)
+    }
+
+    async fn save_boundary(
+        &self,
+        graph: &str,
+        accumulator: &str,
+        data: Vec<u8>,
+        sequence_number: i64,
+    ) -> Result<(), String> {
+        self.write(
+            graph,
+            Row::Boundary(accumulator.to_string(), data, sequence_number),
+        )
+        .await
+    }
+
+    async fn save_state_buffer(
+        &self,
+        graph: &str,
+        accumulator: &str,
+        data: Vec<u8>,
+        capacity: i32,
+    ) -> Result<(), String> {
+        self.write(
+            graph,
+            Row::StateBuffer(accumulator.to_string(), data, capacity),
+        )
+        .await
+    }
+
+    async fn load_state_buffer(
+        &self,
+        graph: &str,
+        accumulator: &str,
+    ) -> Result<Option<(Vec<u8>, i32)>, String> {
+        let row = self.inner.load_state_buffer(graph, accumulator).await?;
+        if let Some((data, _)) = &row {
+            self.loaded(graph, (2, accumulator.to_string()), data.len());
+        }
+        Ok(row)
+    }
+
+    async fn save_reactor_state(
+        &self,
+        graph: &str,
+        cache: Vec<u8>,
+        dirty: Vec<u8>,
+        sequential_queue: Option<Vec<u8>>,
+    ) -> Result<(), String> {
+        self.write(graph, Row::Reactor(cache, dirty, sequential_queue))
+            .await
+    }
+
+    async fn load_reactor_state(&self, graph: &str) -> Result<Option<ReactorStateRow>, String> {
+        let row = self.inner.load_reactor_state(graph).await?;
+        if let Some((cache, dirty, _)) = &row {
+            self.loaded(graph, (3, String::new()), cache.len() + dirty.len());
+        }
+        Ok(row)
+    }
+
+    fn event_consumed(&self, graph: &str, accumulator: &str) {
+        self.inner.event_consumed(graph, accumulator);
+    }
+
+    fn source_event_consumed(
+        &self,
+        graph: &str,
+        accumulator: &str,
+        taken: u64,
+        ack: &Arc<dyn super::accumulator::SourceAck>,
+    ) {
+        // Over the maximum nothing of the reactor is stored: the source is
+        // told with a later event, when the state fits again.
+        if self.book.over_max(self.tenant.as_deref(), graph).is_some() {
+            return;
+        }
+        self.inner
+            .source_event_consumed(graph, accumulator, taken, ack);
+    }
+
+    fn reactor_state_format(&self) -> ReactorStateFormat {
+        self.inner.reactor_state_format()
+    }
+
+    fn fire_after_restore(&self) -> bool {
+        self.inner.fire_after_restore()
+    }
+
+    async fn insert_firing(
+        &self,
+        reactor: &str,
+        tenant: &str,
+        payload: Option<Vec<u8>>,
+    ) -> Result<(), String> {
+        self.inner.insert_firing(reactor, tenant, payload).await
+    }
+}
+
 /// One accumulator's rows in a [`StateSnapshot`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AccumulatorState {
