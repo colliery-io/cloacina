@@ -1,0 +1,27 @@
+---
+# CLOACINA-T-1374: puts the workspace build of the job `Build Cache`
+# (examples-docs.yml) into the root `target` folder, and its downloaded
+# crates into ~/.cargo. The build is an artifact of the run, not an entry of
+# the Actions cache: an entry of 2.2 GB for each run, on a ref that no other
+# run reads, took the room of the caches of `main`.
+name: Examples build
+description: Download the workspace build of this run into target
+runs:
+  using: composite
+  steps:
+    - name: Download the workspace build
+      uses: actions/download-artifact@v4
+      with:
+        name: examples-build
+        path: ${{ runner.temp }}/examples-build
+
+    - name: Unpack the workspace build
+      shell: bash
+      run: |
+        set -euo pipefail
+        tar --zstd -xf "$RUNNER_TEMP/examples-build/target.tar.zst" -C "$GITHUB_WORKSPACE"
+        mkdir -p "$HOME/.cargo"
+        tar --zstd -xf "$RUNNER_TEMP/examples-build/cargo-home.tar.zst" -C "$HOME/.cargo"
+        rm -rf "$RUNNER_TEMP/examples-build"
+        du -sh "$GITHUB_WORKSPACE/target"
+        df -h / | tail -1

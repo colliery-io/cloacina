@@ -1,3 +1,4 @@
+import os
 import re
 import shutil
 import subprocess
@@ -524,60 +525,69 @@ def _build_and_install_cloaca_unified(venv_name, cargo_features=None):
     # Build and install unified wheel from cloacina-python
     # (pyproject.toml moved there in CLOACI-T-0529 so the Python bindings
     # stop dragging pyo3 through cloacina core).
+    # CLOACINA-T-1374: in CI one job builds the wheel with the default
+    # features one time for a run. A job that downloads it sets
+    # CLOACINA_PREBUILT_WHEEL_DIR to the folder of the wheel. A wheel with a
+    # different feature set (`cargo_features`) is always built here.
+    prebuilt_dir = os.environ.get("CLOACINA_PREBUILT_WHEEL_DIR")
+    use_prebuilt = bool(prebuilt_dir) and not cargo_features
     print("[DEBUG] Step 4: Building cloaca wheel from cloacina-python...", flush=True)
     crate_dir = project_root / "crates" / "cloacina-python"
 
-    # Build wheel using maturin (pyproject.toml is in crates/cloacina-python/)
-    maturin_exe = venv.path / "bin" / "maturin"
-    maturin_cmd = [
-        str(maturin_exe), "build",
-        "--release",
-        "--manylinux", "off",  # skip auditwheel repair (avoids libpq.so resolution)
-        # Build against the interpreter that will actually LOAD the wheel.
-        #
-        # Without this, maturin has no VIRTUAL_ENV (we invoke its binary
-        # directly rather than activating the venv) and falls back to
-        # discovering a system interpreter. On macOS that is the
-        # CommandLineTools Python 3.9 framework, so the extension linked
-        # `@rpath/Python3.framework/Versions/3.9/Python3` while the venv ran a
-        # different CPython. Two Python runtimes then coexist in one process
-        # and the first pyo3 call into the wrong one aborts the interpreter:
-        #
-        #   Fatal Python error: PyInterpreterState_Get: the function must be
-        #   called with the GIL held, but the GIL is released (the current
-        #   Python thread state is NULL)
-        #
-        # Every Python scenario was unrunnable locally as a result. CI never
-        # saw it: on Linux the extension resolves Python symbols dynamically
-        # from the host interpreter rather than linking a framework, so the
-        # mismatch is invisible there. This is the venv's own interpreter, not
-        # a pinned version — it follows whatever Python the venv was created
-        # with.
-        "--interpreter", str(python_exe),
-    ]
-    if cargo_features:
-        # Scope the wheel to a specific backend (e.g. sqlite-only lane).
-        maturin_cmd += ["--no-default-features", "--features", cargo_features]
+    if use_prebuilt:
+        print(f"[DEBUG] Step 4: prebuilt wheel from {prebuilt_dir} (no maturin build)", flush=True)
+    else:
+        # Build wheel using maturin (pyproject.toml is in crates/cloacina-python/)
+        maturin_exe = venv.path / "bin" / "maturin"
+        maturin_cmd = [
+            str(maturin_exe), "build",
+            "--release",
+            "--manylinux", "off",  # skip auditwheel repair (avoids libpq.so resolution)
+            # Build against the interpreter that will actually LOAD the wheel.
+            #
+            # Without this, maturin has no VIRTUAL_ENV (we invoke its binary
+            # directly rather than activating the venv) and falls back to
+            # discovering a system interpreter. On macOS that is the
+            # CommandLineTools Python 3.9 framework, so the extension linked
+            # `@rpath/Python3.framework/Versions/3.9/Python3` while the venv ran a
+            # different CPython. Two Python runtimes then coexist in one process
+            # and the first pyo3 call into the wrong one aborts the interpreter:
+            #
+            #   Fatal Python error: PyInterpreterState_Get: the function must be
+            #   called with the GIL held, but the GIL is released (the current
+            #   Python thread state is NULL)
+            #
+            # Every Python scenario was unrunnable locally as a result. CI never
+            # saw it: on Linux the extension resolves Python symbols dynamically
+            # from the host interpreter rather than linking a framework, so the
+            # mismatch is invisible there. This is the venv's own interpreter, not
+            # a pinned version — it follows whatever Python the venv was created
+            # with.
+            "--interpreter", str(python_exe),
+        ]
+        if cargo_features:
+            # Scope the wheel to a specific backend (e.g. sqlite-only lane).
+            maturin_cmd += ["--no-default-features", "--features", cargo_features]
 
-    print(f"[DEBUG] Running: {' '.join(maturin_cmd)} in {crate_dir}", flush=True)
-    result = subprocess.run(
-        maturin_cmd,
-        cwd=str(crate_dir),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0:
-        print(f"[DEBUG] Maturin STDERR: {result.stderr}", flush=True)
-        print(f"[DEBUG] Maturin STDOUT: {result.stdout}", flush=True)
-        raise subprocess.CalledProcessError(result.returncode, maturin_cmd)
+        print(f"[DEBUG] Running: {' '.join(maturin_cmd)} in {crate_dir}", flush=True)
+        result = subprocess.run(
+            maturin_cmd,
+            cwd=str(crate_dir),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            print(f"[DEBUG] Maturin STDERR: {result.stderr}", flush=True)
+            print(f"[DEBUG] Maturin STDOUT: {result.stdout}", flush=True)
+            raise subprocess.CalledProcessError(result.returncode, maturin_cmd)
     print("[DEBUG] Step 4 complete: wheel built", flush=True)
 
     # Find and install the wheel
     print("[DEBUG] Step 5: Finding and installing wheel...", flush=True)
     wheel_pattern = "cloaca-*.whl"
     # Maturin puts wheels in the workspace target, not the crate target
-    wheel_dir = project_root / "target" / "wheels"
+    wheel_dir = Path(prebuilt_dir) if use_prebuilt else project_root / "target" / "wheels"
     wheel_files = list(wheel_dir.glob(wheel_pattern))
 
     if not wheel_files:

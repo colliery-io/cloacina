@@ -17,7 +17,15 @@ name: Signing E2E
 
 on:
   workflow_dispatch: {}
-  workflow_call: {}
+  workflow_call:
+    inputs:
+      # CLOACINA-T-1374: `true` when the caller has the job `Debug Binaries`
+      # (ci.yml). The job then downloads the four debug binaries and builds
+      # none. Other runs (the nightly run, a manual run, the schedule) build
+      # them here.
+      prebuilt_binaries:
+        type: boolean
+        default: false
 
 env:
   CARGO_NET_RETRY: "10"
@@ -45,7 +53,10 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
+      # With the binaries of `Debug Binaries` nothing here builds in the
+      # root `target`, so the job does not restore the build cache.
       - name: Cache Rust dependencies
+        if: ${{ !inputs.prebuilt_binaries }}
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: "cloacina-workspace"
@@ -55,6 +66,10 @@ jobs:
         uses: ./.github/actions/apt-install
         with:
           packages: libpq-dev
+
+      - name: Debug binaries of this run
+        if: ${{ inputs.prebuilt_binaries }}
+        uses: ./.github/actions/prebuilt-binaries
 
       # The task starts its own Postgres with docker compose and resets it.
       - name: Signing e2e (publish --sign to a server that requires signatures)

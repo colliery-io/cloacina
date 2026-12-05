@@ -48,15 +48,18 @@ def metrics_format():
         print("  Install from https://prometheus.io/download/ and try again.")
         return 1
 
-    print("Building cloacina-server + cloacina-compiler (debug)...")
-    build = subprocess.run(
-        ["cargo", "build", "-p", "cloacina-server", "-p", "cloacina-compiler"],
-        cwd=PROJECT_ROOT,
-        check=False,
-    )
-    if build.returncode != 0:
-        print("Build failed.")
-        return build.returncode
+    from utils import prebuilt_binaries
+
+    if not prebuilt_binaries("cloacina-server", "cloacina-compiler"):
+        print("Building cloacina-server + cloacina-compiler (debug)...")
+        build = subprocess.run(
+            ["cargo", "build", "-p", "cloacina-server", "-p", "cloacina-compiler"],
+            cwd=PROJECT_ROOT,
+            check=False,
+        )
+        if build.returncode != 0:
+            print("Build failed.")
+            return build.returncode
 
     server_binary = PROJECT_ROOT / "target" / "debug" / "cloacina-server"
     compiler_binary = PROJECT_ROOT / "target" / "debug" / "cloacina-compiler"

@@ -90,7 +90,19 @@ COPY . .
 # from ONE binary/origin, the UI at the root (no separate UI service, no CORS).
 COPY --from=ui-builder /build/ui/dist ui/dist
 ENV CLOACINA_EMBEDDED_UI_SKIP_NPM=1
-RUN cargo build --release --locked --features embedded-ui --bin cloacina-server
+# CLOACINA-T-1374: the cargo registry and the `target` folder are BuildKit
+# cache mounts. A cache mount is not a layer and is not in the image: it
+# stays in the builder that ran the build. The cloacina-server and
+# cloacina-agent Dockerfiles use the same mounts (the same base image, the
+# same path, the same dependency builds), so the second of the two builds in
+# one builder compiles the dependencies zero times. A build in a new builder
+# starts with empty mounts and gives the same image. The binary is copied
+# out of the mount in the same step: a later step cannot read the mount.
+RUN --mount=type=cache,id=cloacina-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=cloacina-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=cloacina-release-target-slim,target=/build/target,sharing=locked \
+    cargo build --release --locked --features embedded-ui --bin cloacina-server \
+ && cp target/release/cloacina-server /usr/local/bin/cloacina-server
 
 # ---------------------------------------------------------------------------
 # Stage 2: runtime
@@ -118,7 +130,7 @@ RUN apt-get update \
 RUN groupadd --system --gid 10001 cloacina \
  && useradd --system --uid 10001 --gid cloacina --create-home --home-dir /home/cloacina cloacina
 
-COPY --from=builder /build/target/release/cloacina-server /usr/local/bin/cloacina-server
+COPY --from=builder /usr/local/bin/cloacina-server /usr/local/bin/cloacina-server
 RUN chmod +x /usr/local/bin/cloacina-server
 
 USER cloacina

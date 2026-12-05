@@ -126,6 +126,16 @@ class PageTest(unittest.TestCase):
         self.assertIn('id="stale"', page)
         self.assertTrue(page.startswith("<!doctype html>"))
 
+    def test_a_change_of_state_shows_its_details(self):
+        # CLOACINA-T-1392
+        registry = engine.Registry()
+        registry.rule("t.a", "tenants.key", "t", about="a")(
+            lambda s: engine.broken("1 task ran twice", ["team_a run 7: started 2 times"]))
+        made = made_from({"taken_at": 1_800_000_000, "tenants": {}}, registry)
+        rule = promise(made, "tenants.key")["rules"][0]
+        self.assertEqual(rule["transitions"][-1]["details"], ["team_a run 7: started 2 times"])
+        self.assertIn("team_a run 7: started 2 times", report.render(made))
+
     def test_text_from_the_system_under_test_is_escaped(self):
         registry = engine.Registry()
         registry.rule("t.a", "tenants.key", "t", about="a")(

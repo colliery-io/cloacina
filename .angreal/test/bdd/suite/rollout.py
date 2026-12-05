@@ -27,7 +27,7 @@ import time
 import urllib.request
 
 from . import disturb
-from .engine import ROLL, format_time
+from .engine import ROLL, format_time, parse_time
 
 # The images a bring-up builds, by their name in the registry.
 SERVER = "cloacina-server"
@@ -331,8 +331,26 @@ class Roll:
             if self.clock() >= deadline:
                 raise RolloutError("a disturbance holds the disturbance lock; the roll did not start")
             self.sleep(15)
+        # CLOACINA-T-1392: with the lock held no disturbance starts; wait for
+        # the last one to settle, so the roll is judged on its own.
+        while (busy := self.unsettled()):
+            if self.clock() >= deadline:
+                self.lock.release()
+                raise RolloutError(f"the disturbance {busy} did not settle; the roll did not start")
+            self.sleep(15)
         self.entry = self.record.open(ROLL, target, **fields)
         return self.entry
+
+    def unsettled(self):
+        """The id of a disturbance window that is open or still settling, or None."""
+        now = self.clock()
+        for entry in self.record.entries():
+            if not entry.get("end"):
+                return entry.get("id")
+            settle = parse_time(entry.get("settle_until"))
+            if settle is not None and settle > now:
+                return entry.get("id")
+        return None
 
     def end(self, outcome, **fields):
         if self.entry is None:

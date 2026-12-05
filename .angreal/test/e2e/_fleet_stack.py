@@ -44,6 +44,12 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def build_binaries():
+    from utils import prebuilt_binaries
+
+    if prebuilt_binaries(
+        "cloacina-server", "cloacina-compiler", "cloacinactl", "cloacina-agent", profile=PROFILE
+    ):
+        return
     print(f"Building cloacina-server + cloacina-compiler + cloacinactl + cloacina-agent ({PROFILE})...")
     for pkg in ("cloacina-server", "cloacina-compiler", "cloacinactl", "cloacina-agent"):
         subprocess.run(["cargo", "build", *CARGO_PROFILE_ARGS, "-p", pkg], cwd=REPO_ROOT, check=True)
