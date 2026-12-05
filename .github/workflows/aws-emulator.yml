@@ -30,14 +30,6 @@ concurrency:
   group: aws-emulator-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
-# CLOACINA-T-1374: the three variables are part of the key of the build
-# cache. Each workflow with a job on a shared key has the same three (see
-# build-caches.yml).
-env:
-  CARGO_NET_RETRY: "10"
-  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
-  CARGO_HTTP_MULTIPLEXING: "false"
-
 jobs:
   smoke:
     name: AWS Emulator smoke test
@@ -45,9 +37,6 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-
-      # CLOACINA-T-1374: the restored build cache is several GB on disk.
-      - uses: ./.github/actions/free-disk-space
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -63,17 +52,9 @@ jobs:
       # CLOACINA-T-1374: the four certify harnesses build cloacina. Each one
       # had its own target folder, so the job built cloacina four times
       # (4 minutes each). Now they build in the root `target`
-      # (CARGO_TARGET_DIR on the step, as in `Provider Tests`), and the
-      # cache of the root workspace gives the first one its dependencies.
-      # The variable is on the steps, not on the job: a variable of the job
-      # whose name starts with CARGO changes the key of the cache. The
-      # provider crates' own target folders have no cache: no run on `main`
-      # saves one (see docs/src/content/docs/contributing/ci.md).
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+      # (CARGO_TARGET_DIR on the step, as in `Provider Tests`). No build
+      # cache: the harnesses have their own lock files, and the cache of the
+      # root workspace gave them nothing (266 crates compile with it too).
 
       # The certify harness builds cloacina core, which links libpq.
       - name: Install PostgreSQL dev libraries

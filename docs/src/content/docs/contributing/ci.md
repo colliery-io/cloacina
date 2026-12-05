@@ -86,11 +86,12 @@ UI Checks has a cache of the folder `ui/target`. Each run restores it, and a run
 
 These jobs read `cloacina-workspace`:
 
-- Unit Tests, the Rust Integration Tests, Server Tests, Metrics Format and the Feature Builds
-- Compiler Tests, Crate Tests and OpenAPI Spec Drift
 - Debug Binaries
-- Provider Tests, HTTP Provider Tests and AWS Emulator, for the loader tests and the certify harnesses
+- Integration Tests (rust, postgres) and Server Tests
+- Compiler Tests, Crate Tests and OpenAPI Spec Drift
 - the nightly jobs that build the root crates
+
+The restore of this cache takes 1 to 2 minutes. The cache holds the dependencies only, and the crate `cloacina` is most of the compile time of a job. Thus the cache helps only a job that compiles the dependencies more than one time, with different features. In some jobs the restore takes longer than the cache saves. These jobs have no cache step: Unit Tests, the Feature Builds, Integration Tests (rust, sqlite), Provider Tests, HTTP Provider Tests and AWS Emulator. Measure before you add the cache to a job: compare the time of the step `Cache Rust dependencies` with the compile time that the job saves.
 
 Fleet E2E, CLI E2E, Signing E2E and Metrics Format read `cloacina-workspace` only when they build their own binaries (see [Builds that jobs share](#builds-that-jobs-share)).
 
@@ -185,15 +186,15 @@ Each `cargo run` example has its own lock file and, by default, its own `target`
 
 ### Add a test lane
 
-A test lane is a job that runs `cargo test`. Only one lane builds each test program of this repository, with the features of that lane. For this reason no lane takes its test programs from a different job. The cache `cloacina-workspace` gives the dependencies, and the lane compiles the crates of this repository.
+A test lane is a job that runs `cargo test`. Only one lane builds each test program of this repository, with the features of that lane. For this reason no lane takes its test programs from a different job. Each lane compiles the crates of this repository.
 
-1. Add the job to `ci.yml` or to `cloacina.yml`, with the steps of [Add a job to a key](#add-a-job-to-a-key).
+1. Add the job to `ci.yml` or to `cloacina.yml`. Add the cache `cloacina-workspace` only if it saves time (see [Add a job to a key](#add-a-job-to-a-key)).
 2. Give the job a tier: add an output to `ci-plan.sh` and read it in the `if` of the job.
 3. Add the job to the `needs` list of `CI result`.
 4. If the job starts one of the four binaries, use the job `Debug Binaries`.
 
 ### The provider jobs
 
-The certify harnesses of AWS Emulator, Provider Tests and HTTP Provider Tests build cloacina in the root `target` folder (`CARGO_TARGET_DIR` on the step). Thus one job builds cloacina one time.
+The certify harnesses of AWS Emulator, Provider Tests and HTTP Provider Tests build cloacina in the root `target` folder (`CARGO_TARGET_DIR` on the step). Thus one job builds cloacina one time. Each harness has its own lock file, so the cache `cloacina-workspace` gives it nothing.
 
 The DuckDB provider compiles DuckDB from its C++ source. The S3 tests of the DuckDB provider run in `Provider Tests (cloacina-provider-duckdb)`, which starts the AWS Emulator for them. Thus only one job compiles DuckDB.

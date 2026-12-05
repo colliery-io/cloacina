@@ -825,15 +825,11 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      # CLOACINA-T-1374: the cache of the root workspace, for the loader
-      # test and the certify harness (they build cloacina in the root
-      # `target`). The provider's own target folder has no cache: no run on
-      # `main` saves one, and the three folders are 7 GB (DuckDB alone 4 GB).
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+      # CLOACINA-T-1374: no build cache. The provider's own target folder
+      # has none: no run on `main` saves one, and the three folders are 7 GB
+      # (DuckDB alone 4 GB). The cache of the root workspace does not help
+      # the certify harness (it has its own lock file: 266 crates compile
+      # with the cache too), and the restore takes 1 to 2 minutes.
 
       - name: fmt, clippy and tests of the provider
         working-directory: providers/${{ matrix.provider }}
@@ -845,7 +841,11 @@ jobs:
           set -euo pipefail
           # CLOACINA-T-1374: the static libraries that a build of DuckDB
           # wrote, with their times (no line for the other providers). A new
-          # time after `cargo test` is a second build of DuckDB.
+          # line after `cargo test` is a second build of DuckDB. Today there
+          # is one: clippy and the tests give the build script of
+          # libduckdb-sys different builds of its build dependencies (sha2,
+          # cc, serde, serde_json, flate2, tar, ureq), so the script runs
+          # two times. The cause in cargo is not found.
           native() {
             echo "native libraries after $1:"
             find target -name 'libduckdb*.a' -printf '  %TT %s %p\n' 2>/dev/null || true
@@ -855,11 +855,6 @@ jobs:
           native clippy
           cargo test
           native test
-          # Each build of libduckdb-sys has a fingerprint file: its features,
-          # its profile and the variables that its build script reads. Two
-          # files with a difference show why cargo built DuckDB two times.
-          find target/debug -path '*libduckdb-sys*' -name '*.json' -print0 2>/dev/null \
-            | while IFS= read -r -d '' file; do echo "== ${file}"; cat "$file"; echo; done
 
       # CLOACINA-T-1374: the S3 tests of the DuckDB provider
       # (CLOACINA-T-1362) need the AWS Emulator. `cargo test` above built
@@ -940,14 +935,9 @@ jobs:
         with:
           targets: wasm32-wasip3
 
-      # CLOACINA-T-1374: the cache of the root workspace, for the loader
-      # tests and the certify harnesses. The providers' own target folders
-      # have no cache (see `provider-tests`).
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+      # CLOACINA-T-1374: no build cache (see `provider-tests`). The cache
+      # of the root workspace saved 1 minute in the first loader test, and
+      # its restore took 2 minutes.
 
       - name: "cloacina-provider-http: fmt, clippy and tests"
         if: ${{ !cancelled() }}

@@ -109,11 +109,8 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+      # CLOACINA-T-1374: no build cache. Measured on PR #675: the restore
+      # of the 3 GB cache takes 1 to 2 minutes, and here it saves less (the job compiles cloacina, which the cache does not hold).
 
       - name: Build cloacina (${{ matrix.features.name }})
         run: cargo build -p cloacina ${{ matrix.features.flags }}
@@ -169,11 +166,8 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+      # CLOACINA-T-1374: no build cache. Measured on PR #675: the restore
+      # of the 3 GB cache takes 1 to 2 minutes, and here it saves less (with the cache 7 crates compile in 2 min 8 s; without it 273 crates in 2 min 11 s).
 
       # CLOACINA-T-1374: one run. The task builds each crate once with the
       # two backends and ignores `--backend`; the two steps that were here
@@ -217,8 +211,11 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       # The rust legs build the root workspace in debug; the python legs
-      # build the release wheel.
+      # build the release wheel. CLOACINA-T-1374: the (rust, sqlite) leg has
+      # no cache: its time is the six fixture builds, each in its own target
+      # folder, and the restore takes longer than the cache saves there.
       - name: Cache Rust dependencies
+        if: matrix.layer == 'python' || matrix.backend == 'postgres'
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: ${{ matrix.layer == 'python' && 'cloacina-wheel' || 'cloacina-workspace' }}
