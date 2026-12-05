@@ -1682,6 +1682,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Database migration `110`** (CLOACINA-T-1372, Postgres): the table
   `tenant_settings` in `cloacina_global`, one row per tenant. A tenant with no
   row takes the defaults: dirty packages are accepted.
+- **Database migration `112`** (CLOACINA-T-1401, Postgres and SQLite): it
+  makes `reactor_checkpoints` where it is missing, and on Postgres drops the
+  columns `checkpoint`, `checkpoint_version` and `checkpoint_at` of
+  `reactor_assignments` where they exist. Only a database that ran a build of
+  main between COLLIERY-I-0689 and CLOACINA-T-1379 has that shape; on any
+  other database it changes nothing. A checkpoint in the dropped columns is
+  not kept: the reactor starts with no checkpoint.
 - **The tasks of one Rust package run at the same time** (CLOACINA-T-1310).
   Before the upgrade, check each package whose tasks share state in the
   process (a static, a file, a connection). Such a task can now run beside
