@@ -43,7 +43,7 @@ C4Container
     title Containers of providers and packaging
 
     Person(author, "Workflow author", "Writes workflows and computation graphs, and uploads them as packages.")
-    System_Ext(registry, "Package registry", "crates.io and a Python package index, or mirrors of them.")
+    System_Ext(registry, "Crate and wheel indexes", "crates.io and a Python package index, or mirrors of them.")
 
     System_Boundary(cloacina, "Cloacina") {
         Container(cloacinactl, "cloacinactl", "Rust CLI", "Packs, signs and uploads a package.")
@@ -72,8 +72,8 @@ C4Container
 The registry of uploaded packages is not a container. It is the type
 `WorkflowRegistryImpl`, which the server and the compiler use to read and
 write the package tables of the database. The code calls it the package
-registry. The outside system with that name on the diagram is a different
-thing: the indexes that cargo and uv download from.
+registry. The outside system "Crate and wheel indexes" on the diagram is a
+different thing: the indexes that cargo and uv download from.
 
 An agent has no database connection. It gets the library with
 `GET /v1/agent/artifact/{digest}` and the providers with
@@ -87,7 +87,7 @@ C4Component
 
     Container(server, "cloacina-server", "Rust, axum", "Checks the signature of an upload and registers the package.")
     ContainerDb(db, "Database", "PostgreSQL", "Holds the uploaded archives, the built libraries and the provider archives.")
-    System_Ext(registry, "Package registry", "crates.io and a Python package index, or mirrors of them.")
+    System_Ext(registry, "Crate and wheel indexes", "crates.io and a Python package index, or mirrors of them.")
 
     Container_Boundary(compiler, "cloacina-compiler") {
         Component(loopp, "loopp", "Rust", "Claims the next build, and marks it success or failed.")

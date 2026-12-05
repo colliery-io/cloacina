@@ -50,7 +50,7 @@ C4Context
 
     System_Ext(idp, "OIDC identity provider", "Signs users in for single sign-on.")
     System(cloacina, "Cloacina", "Runs workflows and computation graphs for many tenants.")
-    System_Ext(registry, "Package registry", "crates.io and a Python package index, or mirrors of them.")
+    System_Ext(registry, "Crate and wheel indexes", "crates.io and a Python package index, or mirrors of them.")
 
     System_Ext(kafka, "Kafka", "Holds the topics that stream accumulators read.")
     SystemDb_Ext(postgres, "PostgreSQL", "Holds all state, in one schema for each tenant.")
@@ -75,7 +75,7 @@ C4Context
 Only PostgreSQL is always needed. Kafka is there when a package uses
 `cloacina-provider-kafka`. Kubernetes is there with the `kubernetes`
 actuator; the `docker` actuator starts the same containers on a local Docker
-daemon, for one user. The compiler reaches a package registry for an
+daemon, for one user. The compiler reaches the crate and wheel indexes for an
 online cargo build and for Python wheels. Two more systems can read from Cloacina: Prometheus scrapes
 `/metrics`, and an OpenTelemetry collector gets traces when
 `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
@@ -125,7 +125,7 @@ C4Container
 
     System_Ext(kafka, "Kafka", "Holds the topics that stream accumulators read.")
     System_Ext(kubernetes, "Kubernetes", "Runs the agents and the compiler of each tenant.")
-    System_Ext(registry, "Package registry", "crates.io and a Python package index, or mirrors of them.")
+    System_Ext(registry, "Crate and wheel indexes", "crates.io and a Python package index, or mirrors of them.")
 
     System_Boundary(cloacina, "Cloacina") {
         Container(agent, "cloacina-agent", "Rust", "Runs the tasks, polls and reactors of one tenant in worker processes.")
