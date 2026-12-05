@@ -45,8 +45,8 @@ serde_json = "1"
 
 # The fidius guest SDK is for the wasm32 component build only.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-fidius-guest = { version = "=0.6.0", features = ["wasi-p3"] }
-fidius-macro = { version = "=0.6.0", features = ["wasi-p3"] }
+fidius-guest = { version = "=0.6.1", features = ["wasi-p3"] }
+fidius-macro = { version = "=0.6.1", features = ["wasi-p3"] }
 wit-bindgen = "0.62"
 
 [profile.release]

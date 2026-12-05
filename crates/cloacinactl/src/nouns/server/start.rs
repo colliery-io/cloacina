@@ -235,6 +235,12 @@ pub struct ServerSettingArgs {
     /// Overrides `[server].agent_key_rotate_days`.
     #[arg(long, env = "CLOACINA_AGENT_KEY_ROTATE_DAYS")]
     pub agent_key_rotate_days: Option<u32>,
+
+    /// A PEM file of CA certificates that WASM plugins' outbound HTTPS calls
+    /// trust in addition to the public roots. Overrides
+    /// `[server].extra_ca_bundle`.
+    #[arg(long, env = "CLOACINA_EXTRA_CA_BUNDLE", value_name = "PATH")]
+    pub extra_ca_bundle: Option<String>,
 }
 
 /// What `server start` adds to the `cloacina-server` command for the settings
@@ -471,6 +477,11 @@ pub(crate) fn forwarded_settings(
             .or(config.agent_key_rotate_days)
             .map(|n| n.to_string()),
     );
+    // CLOACINA-T-1398: the extra CA bundle of WASM plugins.
+    arg(
+        "--extra-ca-bundle",
+        text(&cli.extra_ca_bundle, &config.extra_ca_bundle),
+    );
 
     // The URL can hold a token: an env var of the server process, so it is
     // not in the process list.
@@ -641,11 +652,12 @@ max_package_bytes = 209715200
 max_unpacked_bytes = 1073741824
 agent_key_lifetime_days = 60
 agent_key_rotate_days = 20
+extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
 "#;
 
     /// The arguments forwarded for [`FULL_CONFIG`] after the settings of
     /// CLOACINA-T-1039, in order.
-    const FULL_CONFIG_LATER_ARGS: [&str; 48] = [
+    const FULL_CONFIG_LATER_ARGS: [&str; 50] = [
         "--verification-org-id",
         "6f1c2a7e-3b9d-4c55-9e0a-2d4b8f1e7a60",
         "--reconcile-interval-s",
@@ -694,6 +706,8 @@ agent_key_rotate_days = 20
         "60",
         "--agent-key-rotate-days",
         "20",
+        "--extra-ca-bundle",
+        "/etc/cloacina/extra-ca/ca-bundle.pem",
     ];
 
     #[test]
@@ -918,7 +932,7 @@ agent_key_rotate_days = 20
         let flags: Vec<&String> = args.iter().filter(|a| a.starts_with("--")).collect();
         let unique: std::collections::BTreeSet<&String> = flags.iter().copied().collect();
         assert_eq!(flags.len(), unique.len(), "a flag is there twice: {args:?}");
-        assert_eq!(flags.len(), 43);
+        assert_eq!(flags.len(), 44);
         assert_eq!(flags[0], "--home");
         assert_eq!(flags[6], "--require-signatures");
         assert_eq!(flags[7], "--database-wait-timeout-s");
@@ -928,6 +942,7 @@ agent_key_rotate_days = 20
         assert_eq!(flags[35], "--reactor-queue-max-bytes");
         assert_eq!(flags[40], "--max-unpacked-bytes");
         assert_eq!(flags[42], "--agent-key-rotate-days");
+        assert_eq!(flags[43], "--extra-ca-bundle");
     }
 
     /// CLOACINA-T-1106: each flag of [`ServerSettingArgs`] is forwarded under
@@ -1018,9 +1033,15 @@ agent_key_rotate_days = 20
             "45",
             "--agent-key-rotate-days",
             "15",
+            "--extra-ca-bundle",
+            "/etc/cloacina/extra-ca/ca-bundle.pem",
         ])
         .unwrap()
         .settings;
+        assert_eq!(
+            flags.extra_ca_bundle.as_deref(),
+            Some("/etc/cloacina/extra-ca/ca-bundle.pem")
+        );
         assert_eq!(flags.agent_key_lifetime_days, Some(45));
         assert_eq!(flags.agent_key_rotate_days, Some(15));
         assert_eq!(flags.fleet_artifact_fetch_wait_s, Some(60));

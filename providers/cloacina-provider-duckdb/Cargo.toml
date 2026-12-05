@@ -41,8 +41,8 @@ cloacina-macros = { path = "../../crates/cloacina-macros" }
 cloacina-constructor-contract = { path = "../../crates/cloacina-constructor-contract" }
 # CSV output in the forms of the other database providers (CLOACINA-T-1358).
 cloacina-tabular = { path = "../../crates/cloacina-tabular" }
-fidius-core = { version = "=0.6.0", features = ["async"] }
-fidius-macro = "=0.6.0"
+fidius-core = { version = "=0.6.1", features = ["async"] }
+fidius-macro = "=0.6.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

@@ -804,6 +804,7 @@ dependencies = [
  "petgraph 0.8.3",
  "rand 0.10.3",
  "regex",
+ "rustls",
  "semver",
  "serde",
  "serde_json",
@@ -813,6 +814,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-postgres",
+ "tokio-rustls",
  "toml 1.1.8+spec-1.1.0",
  "tracing",
  "tracing-log",
@@ -907,6 +909,7 @@ dependencies = [
  "metrics",
  "metrics-exporter-prometheus",
  "proc-macro2",
+ "rustls",
  "serde",
  "serde_json",
  "serial_test",
@@ -2158,9 +2161,8 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "fidius"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e6f416b4141551f96c9cc1ba2849233c9d191884d31227bdd3c35107f113f03"
+version = "0.6.1"
+source = "git+https://github.com/colliery-io/fidius?branch=release-0.6.1#64054ed347e150d13b0600761666b36e8d32db0b"
 dependencies = [
  "fidius-core",
  "fidius-host",
@@ -2169,9 +2171,8 @@ dependencies = [
 
 [[package]]
 name = "fidius-core"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5ec024c58e382cfa438563406254f94c8a4fcd6b737480cecc29bd56ff2a89b"
+version = "0.6.1"
+source = "git+https://github.com/colliery-io/fidius?branch=release-0.6.1#64054ed347e150d13b0600761666b36e8d32db0b"
 dependencies = [
  "bincode",
  "bzip2",
@@ -2190,9 +2191,8 @@ dependencies = [
 
 [[package]]
 name = "fidius-guest"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "84ddaa763209b8f64d0c95258f95eaec422ebb02c19ab21c28584eac53c4623b"
+version = "0.6.1"
+source = "git+https://github.com/colliery-io/fidius?branch=release-0.6.1#64054ed347e150d13b0600761666b36e8d32db0b"
 dependencies = [
  "bincode",
  "serde",
@@ -2203,9 +2203,8 @@ dependencies = [
 
 [[package]]
 name = "fidius-host"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28eb3959c7203a99d4654133c9ef0911d91ca48709349535def0c4db99535aaf"
+version = "0.6.1"
+source = "git+https://github.com/colliery-io/fidius?branch=release-0.6.1#64054ed347e150d13b0600761666b36e8d32db0b"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2215,23 +2214,26 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
+ "hyper",
  "libloading 0.8.9",
  "pyo3-build-config",
+ "rustls",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",
  "wasmtime-wasi-io",
+ "webpki-roots",
 ]
 
 [[package]]
 name = "fidius-macro"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "874b7850f4ca69eaae7d9bc489ca02767d51bfb5d7eaf811580744c12dedb1a4"
+version = "0.6.1"
+source = "git+https://github.com/colliery-io/fidius?branch=release-0.6.1#64054ed347e150d13b0600761666b36e8d32db0b"
 dependencies = [
  "fidius-core",
  "fidius-wit",
@@ -2242,9 +2244,8 @@ dependencies = [
 
 [[package]]
 name = "fidius-wit"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6b4639d332c2ea2de83c326612483aa92cab807577c1c442e89484ffb90a3e3"
+version = "0.6.1"
+source = "git+https://github.com/colliery-io/fidius?branch=release-0.6.1#64054ed347e150d13b0600761666b36e8d32db0b"
 dependencies = [
  "proc-macro2",
  "quote",

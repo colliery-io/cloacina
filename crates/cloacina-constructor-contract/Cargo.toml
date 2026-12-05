@@ -42,7 +42,7 @@ log = "0.4"
 
 # CLOACINA-T-1334: the shared base of the HTTP providers (module `http`).
 # The WASI 0.3 transport is built only for `wasm32-wasip3`. `wasip3` is pinned to the
-# version of fidius-guest 0.6.0 (WASI 0.3.0, what the host's wasmtime 51
+# version of fidius-guest 0.6.1 (WASI 0.3.0, what the host's wasmtime 51
 # provides). Move this pin with the fidius and wasmtime pins.
 [features]
 http = ["dep:wasip3"]

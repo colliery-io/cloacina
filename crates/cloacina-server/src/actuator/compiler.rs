@@ -334,6 +334,11 @@ pub struct CompilerSettings {
     pub python: TenantPythonSettings,
     /// The cache claim of a hardened pod (CLOACINA-T-1117).
     pub cache_claim: CacheClaimSettings,
+    /// The PEM of the server's extra CA bundle (CLOACINA-T-1398). On
+    /// Kubernetes the tenant namespace gets it as the Secret
+    /// [`super::kubernetes::EXTRA_CA_SECRET_NAME`], and the compiler pod
+    /// mounts it. `None`: neither.
+    pub extra_ca_bundle: Option<String>,
 }
 
 /// A PersistentVolumeClaim per tenant compiler that holds its cargo home, its
@@ -457,6 +462,7 @@ impl std::fmt::Debug for CompilerSettings {
             .field("home_size", &self.home_size)
             .field("python", &self.python)
             .field("cache_claim", &self.cache_claim)
+            .field("extra_ca_bundle", &self.extra_ca_bundle.is_some())
             .finish()
     }
 }
@@ -492,6 +498,7 @@ impl CompilerSettings {
                 ..TenantPythonSettings::default()
             },
             cache_claim: CacheClaimSettings::default(),
+            extra_ca_bundle: None,
         }
     }
 
@@ -705,6 +712,8 @@ impl CompilerSettings {
                     .to_string(),
             );
         }
+        // CLOACINA-T-1398: the bundle the server read at start.
+        s.extra_ca_bundle = super::kubernetes::server_extra_ca_bundle();
         Ok(Some(s))
     }
 
@@ -974,6 +983,22 @@ pub fn database_secret_manifest(namespace: &str, database_url: &str) -> serde_js
     })
 }
 
+/// The Secret with the server's extra CA bundle (CLOACINA-T-1398): the same
+/// object the agent side writes.
+pub fn extra_ca_secret_manifest(namespace: &str, pem: &str) -> serde_json::Value {
+    serde_json::json!({
+        "apiVersion": "v1",
+        "kind": "Secret",
+        "metadata": {
+            "name": super::kubernetes::EXTRA_CA_SECRET_NAME,
+            "namespace": namespace,
+            "labels": { LABEL_MANAGED: "true" },
+        },
+        "type": "Opaque",
+        "stringData": { super::kubernetes::EXTRA_CA_SECRET_KEY: pem },
+    })
+}
+
 /// The Secret a running tenant compiler reads: the database URL (the build
 /// role's, CLOACINA-T-1063) and, when one is set, the Python package index
 /// URL (CLOACINA-T-1117), both of which can hold a password.
@@ -1131,6 +1156,11 @@ pub fn compiler_deployment_manifest(
             ]);
         }
     }
+    // CLOACINA-T-1398: the extra CA bundle, for the WASM providers the
+    // describe step loads. Not set by default: the manifest is as before.
+    if settings.extra_ca_bundle.is_some() {
+        super::kubernetes::add_extra_ca_bundle(&mut manifest["spec"]["template"]["spec"]);
+    }
     manifest
 }
 
@@ -1281,6 +1311,18 @@ impl KubeCompilers {
                 &namespace_manifest(&namespace),
             )
             .await?;
+        // CLOACINA-T-1398: the server's extra CA bundle, which the pod
+        // mounts. Before the compiler's own Secret.
+        if let Some(pem) = &self.settings.extra_ca_bundle {
+            self.ops
+                .apply(
+                    KubeKind::Secret,
+                    &namespace,
+                    super::kubernetes::EXTRA_CA_SECRET_NAME,
+                    &extra_ca_secret_manifest(&namespace, pem),
+                )
+                .await?;
+        }
         // CLOACINA-T-1063: the Secret holds the build role's URL with a
         // password set at this start. It is written only when no pod runs
         // (no Deployment, or 0 replicas), or when the Deployment has no
@@ -2226,6 +2268,52 @@ mod tests {
 
     fn settings() -> CompilerSettings {
         CompilerSettings::with_database_url(URL)
+    }
+
+    /// CLOACINA-T-1398: with the server's bundle the compiler pod mounts the
+    /// Secret and the variable names the file, hardened or not. Without it
+    /// the pod has neither.
+    #[test]
+    fn the_compiler_pod_mounts_the_extra_ca_bundle_only_when_set() {
+        let has_env = |m: &serde_json::Value| {
+            m["spec"]["template"]["spec"]["containers"][0]["env"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| {
+                    e["name"] == "CLOACINA_EXTRA_CA_BUNDLE"
+                        && e["value"] == "/etc/cloacina/extra-ca/ca-bundle.pem"
+                })
+        };
+        let has_mount = |m: &serde_json::Value| {
+            let pod = &m["spec"]["template"]["spec"];
+            pod["volumes"].as_array().is_some_and(|v| {
+                v.iter()
+                    .any(|v| v["secret"]["secretName"] == "cloacina-extra-ca-bundle")
+            }) && pod["containers"][0]["volumeMounts"]
+                .as_array()
+                .is_some_and(|v| {
+                    v.iter().any(|v| {
+                        v["mountPath"] == "/etc/cloacina/extra-ca" && v["readOnly"] == true
+                    })
+                })
+        };
+        let plain = compiler_deployment_manifest("cloacina-tenant-acme", "acme", &settings());
+        assert!(!has_env(&plain) && !has_mount(&plain));
+        for hardened in [true, false] {
+            let s = CompilerSettings {
+                hardened,
+                extra_ca_bundle: Some("PEM".to_string()),
+                ..settings()
+            };
+            let m = compiler_deployment_manifest("cloacina-tenant-acme", "acme", &s);
+            assert!(has_env(&m), "hardened {hardened}");
+            assert!(has_mount(&m), "hardened {hardened}");
+        }
+        let secret = extra_ca_secret_manifest("cloacina-tenant-acme", "PEM");
+        assert_eq!(secret["metadata"]["name"], "cloacina-extra-ca-bundle");
+        assert_eq!(secret["metadata"]["namespace"], "cloacina-tenant-acme");
+        assert_eq!(secret["stringData"]["ca-bundle.pem"], "PEM");
     }
 
     fn compilers(ops: Arc<FakeKube>, settings: CompilerSettings) -> KubeCompilers {
