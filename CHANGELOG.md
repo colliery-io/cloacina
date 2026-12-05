@@ -1278,6 +1278,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A reactor's count of fires includes each fire its list shows**
+  (CLOACINA-T-1400). The report of a reactor's worker read the count first
+  and the list of fires after, and a fire went into the list before the
+  count. A report written during a fire could show the fire in
+  `GET /v1/health/reactors/{name}/fires` while `fires` in
+  `GET /v1/health/reactors` did not count it yet; the next report put it
+  right. The count, the time of the last fire and the list now change
+  together and are read together, and a graph shows the count of its reactor
+  from the same read.
 - **`package list --needs-new-build` names the interface of a package built
   with an older fidius** (CLOACINA-T-1370). A package built against the 0.12
   crates uses fidius 0.5, which this release does not open. Its row had no
