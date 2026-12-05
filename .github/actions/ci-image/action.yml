@@ -68,26 +68,54 @@ runs:
             exit 0
             ;;
         esac
-        docker pull --quiet "$reference" || none "${reference} is not in the registry, or this job cannot read it"
-        echo "reference=${reference}" >> "$GITHUB_OUTPUT"
-        pulled=$(date +%s)
-        docker image inspect "$reference" --format 'size: {{.Size}} bytes'
         case "$IMAGE" in
           deps | duckdb)
-            container=$(docker create "$reference" /files-only) || none "docker create failed"
+            # The image has two layers of files: `workspace/` and `cargo/`.
+            # The step reads each layer from the registry and unpacks it in
+            # its place. This writes the files one time; `docker pull` and
+            # `docker cp` write them two times (20 GB took 4 minutes).
+            repository=${reference#ghcr.io/}
+            repository=${repository%%:*}
+            tag=${reference##*:}
+            api="https://ghcr.io/v2/${repository}"
+            scope="https://ghcr.io/token?service=ghcr.io&scope=repository:${repository}:pull"
+            bearer=$(printf 'user = "%s:%s"\n' "$ACTOR" "$TOKEN" | curl -fsS -K - "$scope" | jq -r .token) \
+              || bearer=$(curl -fsS "$scope" | jq -r .token) \
+              || none "no token for ${repository}"
+            manifest=$(printf 'oauth2-bearer = "%s"\n' "$bearer" \
+              | curl -fsS -K - -H 'Accept: application/vnd.oci.image.manifest.v1+json' "${api}/manifests/${tag}") \
+              || none "${reference} is not in the registry, or this job cannot read it"
+            mapfile -t layers < <(jq -r '.layers[].digest' <<<"$manifest")
+            jq -r '.layers[] | "layer \(.digest[7:19]) \(.size / 1048576 | floor) MB \(.mediaType)"' <<<"$manifest"
+            [ "${#layers[@]}" -eq 2 ] || none "the image does not have two layers"
             mkdir -p "$HOME/.cargo"
-            if ! docker cp "${container}:/workspace/." "$GITHUB_WORKSPACE/" \
-              || ! docker cp "${container}:/cargo/." "$HOME/.cargo/"; then
-              docker rm "$container" >/dev/null || true
-              rm -rf "$GITHUB_WORKSPACE/target"
-              none "the copy failed"
+            places=("$GITHUB_WORKSPACE" "$HOME/.cargo")
+            for index in 0 1; do
+              if ! printf 'oauth2-bearer = "%s"\n' "$bearer" \
+                | curl -fsSL -K - "${api}/blobs/${layers[$index]}" \
+                | zstd -dc | tar -x --strip-components=1 -C "${places[$index]}"; then
+                # A part of a build is worse than no build.
+                find "$GITHUB_WORKSPACE" -maxdepth 4 -type d -name target -not -path '*/.git/*' \
+                  -prune -exec rm -rf {} +
+                none "the download of a layer failed"
+              fi
+            done
+            pulled=$(date +%s)
+            if [ "$IMAGE" = deps ]; then
+              # The cargo settings that the image was built with.
+              if [ -e "$HOME/.cargo/config.toml" ]; then
+                echo "::warning::~/.cargo/config.toml is there already: cargo can compile the dependencies again"
+              else
+                cp ci/images/deps/cargo-config.toml "$HOME/.cargo/config.toml"
+              fi
             fi
-            docker rm "$container" >/dev/null
-            docker rmi "$reference" >/dev/null || true
             find "$GITHUB_WORKSPACE" -maxdepth 4 -type d -name target -not -path '*/.git/*' \
-              -exec du -sh {} +
+              -prune -exec du -sh {} +
             ;;
           aws-emulator)
+            docker pull --quiet "$reference" || none "${reference} is not in the registry, or this job cannot read it"
+            pulled=$(date +%s)
+            docker image inspect "$reference" --format 'size: {{.Size}} bytes'
             docker tag "$reference" cloacina-aws-emulator:local || none "docker tag failed"
             echo "CLOACINA_AWS_EMULATOR_PREBUILT=1" >> "$GITHUB_ENV"
             ;;
@@ -95,6 +123,7 @@ runs:
             none "no image of this name"
             ;;
         esac
+        echo "reference=${reference}" >> "$GITHUB_OUTPUT"
         ended=$(date +%s)
         echo "pull: $((pulled - started)) s; in place: $((ended - pulled)) s"
         df -h / | tail -1

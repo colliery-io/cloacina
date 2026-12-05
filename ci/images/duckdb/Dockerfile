@@ -7,6 +7,8 @@
 # The build context is the folder that ci/images/push-data.sh makes:
 #   workspace/   goes to the checkout of the job
 #   cargo/       goes to ~/.cargo of the job
+# The step reads the two layers from the registry in this order: do not
+# change the order of the two COPY lines, and add no line.
 FROM scratch
 COPY workspace /workspace
 COPY cargo /cargo

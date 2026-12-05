@@ -3,7 +3,7 @@
 # third-party crates of the root workspace, compiled for the debug builds of
 # the CI jobs.
 #
-# epoch: 1
+# epoch: 2
 #
 # The job `CI images (deps)` runs it on a runner, in the skeleton of the
 # workspace (ci/images/skeleton.py), at the path of a checkout. It is not a
@@ -24,6 +24,16 @@ group() {
   "$@"
   echo "::endgroup::"
 }
+
+# The cargo settings of the image; the jobs that use the image get the same
+# file (.github/actions/ci-image).
+cargo_home=${CARGO_HOME:-$HOME/.cargo}
+if [ -e "$cargo_home/config.toml" ]; then
+  echo "build.sh: $cargo_home/config.toml is there already" >&2
+  exit 1
+fi
+mkdir -p "$cargo_home"
+cp "$(dirname "$0")/cargo-config.toml" "$cargo_home/config.toml"
 
 # Debug Binaries, the e2e jobs that build their own binaries, OpenAPI Spec
 # Drift.
