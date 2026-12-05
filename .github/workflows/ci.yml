@@ -208,6 +208,10 @@ jobs:
               - 'crates/cloacina-constructor-contract/**'
               - 'crates/cloacina-macros/**'
               - 'crates/cloacina/tests/constructor_provider_postgres_native.rs'
+              # CLOACINA-T-1399: the postgres leg also runs the native
+              # loader tests, so a change to them or their fixture runs it.
+              - 'crates/cloacina/tests/constructor_provider_native.rs'
+              - 'examples/constructor-contract/native-task-provider-fixture/**'
             compiler:
               - 'crates/cloacina-compiler/**'
               - 'crates/cloacina/src/packaging/**'
