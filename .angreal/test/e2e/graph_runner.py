@@ -55,7 +55,7 @@ import angreal  # type: ignore
 
 from .._utils import print_final_success, print_section_header
 from ._fleet_stack import DB_URL, FleetStack
-from .compiler import FIXTURES, REPO_ROOT, _poll_build_status, _upload
+from .compiler import FIXTURES, REPO_ROOT, _poll_build_status, _stage_fixture, _upload
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
@@ -169,15 +169,21 @@ def _stage_provider(stack: FleetStack) -> Path:
     return dst
 
 
-def _publish_python_with_provider(stack: FleetStack, fixture: str, provider: Path, timeout_s: float) -> None:
-    """Publish a Python fixture whose `package.toml` names the staged
-    provider, and wait for its build."""
-    dst = stack.home / f"staged-{fixture}"
-    shutil.copytree(FIXTURES / fixture, dst)
-    manifest = dst / "package.toml"
-    text = manifest.read_text()
-    assert PROVIDER_PATH_MARK in text, f"{fixture}/package.toml has no {PROVIDER_PATH_MARK}"
-    manifest.write_text(text.replace(PROVIDER_PATH_MARK, str(provider)))
+def _publish_with_provider(stack: FleetStack, fixture: str, provider: Path, timeout_s: float) -> None:
+    """Publish a fixture that names the staged provider, and wait for its
+    build. A Rust fixture names it as a dependency in `Cargo.toml` (the
+    compiler bundles the provider of a `from = ..` reference from there); a
+    Python fixture names it in `[metadata.providers]` of `package.toml`."""
+    if (FIXTURES / fixture / "Cargo.toml").exists():
+        dst = _stage_fixture(stack.home, fixture)
+        named_in = dst / "Cargo.toml"
+    else:
+        dst = stack.home / f"staged-{fixture}"
+        shutil.copytree(FIXTURES / fixture, dst)
+        named_in = dst / "package.toml"
+    text = named_in.read_text()
+    assert PROVIDER_PATH_MARK in text, f"{fixture}/{named_in.name} has no {PROVIDER_PATH_MARK}"
+    named_in.write_text(text.replace(PROVIDER_PATH_MARK, str(provider)))
     pkg_id = _upload(stack.home, dst)
     body = _poll_build_status(stack.home, pkg_id, {"success", "failed"}, timeout_s=timeout_s)
     assert body.get("build_status") == "success", body
@@ -375,9 +381,7 @@ def graph_runner():
         # 7. A reactor that a native provider member runs (CLOACINA-T-1382).
         provider = _stage_provider(stack)
         print("  publishing tenant-code-member-rust")
-        stack.compile_fixture(
-            "tenant-code-member-rust", timeout_s=1800.0, replace={PROVIDER_PATH_MARK: str(provider)}
-        )
+        _publish_with_provider(stack, "tenant-code-member-rust", provider, timeout_s=1800.0)
         _wait(
             "the member reactor to be given to the agent",
             lambda: (_assignment(MEMBER_REACTOR) or {}).get("agent") == agent_a,
@@ -416,7 +420,7 @@ def graph_runner():
 
         # A Python stream accumulator on a native provider member.
         print("  publishing tenant-code-stream-py")
-        _publish_python_with_provider(stack, "tenant-code-stream-py", provider, timeout_s=1800.0)
+        _publish_with_provider(stack, "tenant-code-stream-py", provider, timeout_s=1800.0)
         stream = _wait(
             "the values of the stream source to fire the Python graph",
             lambda: (_reactor(stack, STREAM_REACTOR) or {}).get("fires", 0) >= 1 and _reactor(stack, STREAM_REACTOR),
