@@ -1,45 +1,39 @@
 ---
 name: Build Caches
 
-# CLOACINA-T-1374: the one place that saves the shared build caches
-# (Swatinem/rust-cache). The job `Build Caches` of ci.yml calls this
-# workflow on a push to `main`, and nightly.yml calls it each night.
+# CLOACINA-T-1374: the one place that saves the build cache of the cloaca
+# wheel (Swatinem/rust-cache, key `cloacina-wheel`). The job `Build Caches`
+# of ci.yml calls this workflow on a push to `main`, and nightly.yml calls it
+# each night.
 #
 # Why one job saves:
 #   - A run reads the caches of its own ref and of `main`. A pull request
 #     and a merge group cannot read what a different pull request or merge
 #     group saved. So only a run on `main` saves.
-#   - The repository has 10 GB for all its caches. One cache per job was
-#     25 GB for each run, and each run removed the caches of the run before.
-#   - When many jobs have one key, the first job to end saves, and the cache
-#     holds only what that job built. Here one job builds what all the jobs
-#     of a key build, and saves that.
+#   - The repository has 10 GB for all its caches.
 #
-# The keys:
-#   cloacina-workspace  debug builds of the root workspace, in `target/`.
-#   cloacina-wheel      the release build of the cloaca wheel (maturin).
-# Quick Checks has its own key (`cloacina-quick-checks`) and saves it itself.
+# The debug builds of the root workspace do not use the Actions cache: their
+# compiled dependencies are in the prebuilt image `cloacina-ci-deps`
+# (ci/images/, .github/workflows/ci-images.yml). The key `cloacina-workspace`
+# that was here is not used.
 #
-# A leg restores its key. On an exact hit it stops: the cache is current. On
-# no hit, or on a cache of a different lock file, it runs the build commands
-# below and the action saves the result when the job ends. The action keeps
-# the dependencies and removes the crates of the workspace.
+# The job restores the key. On an exact hit it stops: the cache is current.
+# On no hit, or on a cache of a different lock file, it builds the wheel and
+# the action saves the result when the job ends. The action keeps the
+# dependencies and removes the crates of the workspace.
 #
-# A job reads a key with:
+# A job reads the key with:
 #       - uses: Swatinem/rust-cache@v2
 #         with:
-#           shared-key: "cloacina-workspace"
+#           shared-key: "cloacina-wheel"
 #           save-if: false
 # The key holds a hash of the Rust version, of each environment variable
 # whose name starts with CARGO, CC, CFLAGS, CXX, CMAKE or RUST, and of the
 # manifests and the lock file. GitHub adds the list of cached paths. So a
-# job that reads a key must have the three variables below and no other one
-# of those names on the job, and must not set `workspaces`, `cache-targets`
-# or `cache-bin`. A job with a different value gets no cache, and no error.
-#
-# When you add a job to a key, add its build command to the step of the key
-# below, with `--no-run` for a test. See
-# docs/src/content/docs/contributing/ci.md.
+# job that reads the key must have the three variables below and no other
+# one of those names on the job, and must not set `workspaces`,
+# `cache-targets` or `cache-bin`. A job with a different value gets no
+# cache, and no error. See docs/src/content/docs/contributing/ci.md.
 
 on:
   workflow_call: {}
@@ -60,7 +54,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        key: [cloacina-workspace, cloacina-wheel]
+        key: [cloacina-wheel]
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -73,8 +67,7 @@ jobs:
         with:
           packages: libpq-dev
 
-      # The server, the agent, the compiler and the wheel embed the
-      # interpreter: the build links libpython.
+      # The wheel embeds the interpreter: the build links libpython.
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -93,84 +86,6 @@ jobs:
       - name: The cache is current
         if: steps.cache.outputs.cache-hit == 'true'
         run: echo "Exact hit on ${{ matrix.key }}. Nothing to build, nothing to save."
-
-      # Each command is the build of one lane, with the same packages and
-      # features: cargo chooses the features of a dependency from the
-      # packages of one command, so a different command can build a
-      # dependency again. Between the groups the linked programs are
-      # removed: the action does not cache them, and the runner's disk does
-      # not hold them all.
-      - name: Build what the debug lanes build
-        if: matrix.key == 'cloacina-workspace' && steps.cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          group() {
-            echo "::group::$*"
-            "$@"
-            echo "::endgroup::"
-          }
-          # Linked programs of the workspace crates. cargo 1.100 puts them in
-          # target/debug/build/<package>/<hash>/out/; older cargo put them in
-          # target/debug/deps/. Build scripts stay: a removed build script
-          # runs again and makes its dependents build again.
-          prune() {
-            find target/debug -maxdepth 1 -type f -delete
-            if [ -d target/debug/deps ]; then
-              find target/debug/deps -maxdepth 1 -type f ! -name '*.*' -delete
-            fi
-            if [ -d target/debug/build ]; then
-              find target/debug/build -mindepth 4 -maxdepth 4 -type f \
-                -path 'target/debug/build/cloacina*/*/out/*' \
-                ! -name '*.*' ! -name 'build_script*' ! -name 'build-script*' \
-                -perm -u+x -delete
-            fi
-            df -h . | tail -1
-          }
-
-          # Fleet, CLI and Signing E2E, Metrics Format, OpenAPI Spec Drift.
-          for package in cloacina-server cloacina-compiler cloacinactl cloacina-agent; do
-            group cargo build -p "$package"
-          done
-          prune
-
-          # Unit Tests.
-          group cargo test --no-run -p cloacina-workflow --lib
-          group cargo test --no-run -p cloacina --lib --features postgres,sqlite,macros
-          group cargo test --no-run -p cloacinactl --no-default-features --features postgres,sqlite
-          prune
-
-          # Integration Tests (rust) and the Feature Builds: each leg builds
-          # cloacina for one backend (`angreal test integration --backend`).
-          for backend in postgres sqlite; do
-            group cargo test --no-run -p cloacina --test integration --no-default-features --features "${backend},macros"
-            group cargo test --no-run -p cloacina --lib --no-default-features --features "${backend},macros"
-            prune
-          done
-          # Integration Tests (rust, postgres), Server Tests (sqlite feature).
-          group cargo test --no-run -p cloacina-server --lib
-          prune
-          group cargo test --no-run -p cloacina-server --features sqlite --lib
-          prune
-
-          # Compiler Tests.
-          group cargo test --no-run -p cloacina-compiler --all-targets --features postgres,sqlite
-          prune
-
-          # Crate Tests.
-          for crate in cloacina-agent cloacina-python cloacina-macros \
-            cloacina-workflow-plugin cloacina-api-types cloacina-testing \
-            cloacina-tabular; do
-            group cargo test --no-run -p "$crate" --all-targets
-            prune
-          done
-          group cargo test --no-run -p cloacina-constructor-contract --all-targets --features http
-          group cargo test --no-run -p cloacina-client --lib
-          prune
-
-          # The loader tests of the provider jobs and the nightly constructor
-          # suite (one test: they have one feature set).
-          group cargo test --no-run -p cloacina --features constructors-wasm --test constructor_provider_http
-          prune
 
       # The lanes build the wheel with `maturin build --release` from
       # crates/cloacina-python (.angreal/test/_python_utils.py). pip runs

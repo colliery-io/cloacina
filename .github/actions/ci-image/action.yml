@@ -1,0 +1,84 @@
+---
+# CLOACINA-T-1374: takes one prebuilt CI image and puts its content where the
+# job uses it. The images and their tags are in ci/images/ (see
+# docs/src/content/docs/contributing/ci.md).
+#
+#   deps          the compiled third-party crates of the root workspace:
+#                 copied to `target/` and to ~/.cargo.
+#   duckdb        the compiled third-party crates of the DuckDB provider and
+#                 of its certify harness, with DuckDB: copied to the `target`
+#                 folders of the checkout and to ~/.cargo.
+#   aws-emulator  the AWS Emulator image: tagged `cloacina-aws-emulator:local`,
+#                 and `angreal aws-emulator up` then builds nothing.
+#
+# The step computes the tag from the files of the checkout
+# (ci/images/tags.sh). When the registry has no image with that tag, or the
+# job cannot read it (a pull request from a fork while the package is not
+# public), the step prints a notice and the job builds all by itself. This
+# step does not fail a job.
+#
+# Put it after the checkout and after the step that installs Rust, and
+# before the first cargo command.
+name: Prebuilt CI image
+description: Pull one prebuilt CI image and put its content in place
+inputs:
+  image:
+    description: "deps, duckdb or aws-emulator"
+    required: true
+outputs:
+  available:
+    description: "`true` when the image was there and its content is in place"
+    value: ${{ steps.image.outputs.available }}
+runs:
+  using: composite
+  steps:
+    - name: Prebuilt CI image (${{ inputs.image }})
+      id: image
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        TOKEN: ${{ github.token }}
+        ACTOR: ${{ github.actor }}
+      run: |
+        set -uo pipefail
+        none() {
+          echo "::notice::CI image ${IMAGE}: $1. The job builds without it."
+          echo "available=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        }
+        cd "$GITHUB_WORKSPACE"
+        reference=$(bash ci/images/tags.sh "$IMAGE") || none "no tag"
+        echo "image: ${reference}"
+        echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin >/dev/null 2>&1 \
+          || echo "no login to ghcr.io: only a public image can be read"
+        started=$(date +%s)
+        docker pull --quiet "$reference" || none "${reference} is not in the registry, or this job cannot read it"
+        pulled=$(date +%s)
+        docker image inspect "$reference" --format 'size: {{.Size}} bytes'
+        case "$IMAGE" in
+          deps | duckdb)
+            container=$(docker create "$reference" /files-only) || none "docker create failed"
+            mkdir -p "$HOME/.cargo"
+            if ! docker cp "${container}:/workspace/." "$GITHUB_WORKSPACE/" \
+              || ! docker cp "${container}:/cargo/." "$HOME/.cargo/"; then
+              docker rm "$container" >/dev/null || true
+              rm -rf "$GITHUB_WORKSPACE/target"
+              none "the copy failed"
+            fi
+            docker rm "$container" >/dev/null
+            docker rmi "$reference" >/dev/null || true
+            find "$GITHUB_WORKSPACE" -maxdepth 4 -type d -name target -not -path '*/.git/*' \
+              -exec du -sh {} +
+            ;;
+          aws-emulator)
+            docker tag "$reference" cloacina-aws-emulator:local || none "docker tag failed"
+            echo "CLOACINA_AWS_EMULATOR_PREBUILT=1" >> "$GITHUB_ENV"
+            ;;
+          *)
+            none "no image of this name"
+            ;;
+        esac
+        ended=$(date +%s)
+        echo "pull: $((pulled - started)) s; in place: $((ended - pulled)) s"
+        df -h / | tail -1
+        echo "available=true" >> "$GITHUB_OUTPUT"

@@ -1,0 +1,160 @@
+---
+name: CI images
+
+# CLOACINA-T-1374: builds the prebuilt CI images and pushes them to
+# ghcr.io/colliery-io/cloacina-ci-<name>. The files of the images are in
+# ci/images/; the page docs/src/content/docs/contributing/ci.md describes
+# them.
+#
+# The job `CI images` of ci.yml calls this workflow, and only for an image
+# whose tag the registry does not have (`Detect Changes` decides). A tag is
+# the hash of the inputs of the image (ci/images/tags.sh), so most runs build
+# no image. The jobs that use an image wait for this workflow.
+#
+# The images `deps` and `duckdb` hold compiled crates. Their job builds on
+# the runner, with the same steps as the jobs that use them (libpq, Python
+# 3.12, the Rust version), in the skeleton of the workspace
+# (ci/images/skeleton.py) at the path of a checkout. Then it puts the
+# `target` folders in a files-only image.
+
+on:
+  workflow_call:
+    inputs:
+      # A JSON list: the images with compiled crates that the run builds,
+      # from `deps` and `duckdb`.
+      compiled:
+        type: string
+        default: '[]'
+      aws_emulator:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# The same three variables as the jobs that use the images.
+env:
+  CARGO_NET_RETRY: "10"
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  CARGO_HTTP_MULTIPLEXING: "false"
+
+jobs:
+  compiled:
+    name: ${{ matrix.image }}
+    if: inputs.compiled != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        # A matrix must have one value or more, also when `if` skips the job.
+        image: ${{ fromJSON(inputs.compiled != '[]' && inputs.compiled || '["none"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/free-disk-space
+
+      - name: Install PostgreSQL dev libraries
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libpq-dev
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.100.0
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The checkout moves to the runner's temporary folder, and the
+      # skeleton takes its place. Thus cargo builds at the path of a
+      # checkout, and each path that a build records is the path that a job
+      # has. The `.git` folder stays for the end of `actions/checkout`.
+      - name: Put the skeleton in the place of the checkout
+        id: skeleton
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          reference=$(bash ci/images/tags.sh "$IMAGE")
+          echo "reference=${reference}" >> "$GITHUB_OUTPUT"
+          echo "image: ${reference}"
+          source_dir="$RUNNER_TEMP/checkout"
+          mkdir "$source_dir"
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec mv -t "$source_dir" {} +
+          extras=()
+          if [ "$IMAGE" = duckdb ]; then
+            extras=(--extra providers/cloacina-provider-duckdb
+              --extra providers/cloacina-provider-duckdb/certify)
+          fi
+          python3 "$source_dir/ci/images/skeleton.py" "$source_dir" . "${extras[@]}"
+          find . -path ./.git -prune -o -type f -print | sort
+
+      - name: Build
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: bash "$RUNNER_TEMP/checkout/ci/images/${IMAGE}/build.sh"
+
+      - name: Push the image
+        env:
+          IMAGE: ${{ matrix.image }}
+          REFERENCE: ${{ steps.skeleton.outputs.reference }}
+        run: |
+          df -h / | tail -1
+          bash "$RUNNER_TEMP/checkout/ci/images/push-data.sh" \
+            "$IMAGE" "$REFERENCE" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/checkout"
+          df -h / | tail -1
+
+  # The AWS Emulator image of providers/aws-emulator/Dockerfile, with the
+  # pins and the checksums of that file. The jobs AWS Emulator and Provider
+  # Tests (cloacina-provider-duckdb) start it.
+  aws-emulator:
+    name: aws-emulator
+    if: inputs.aws_emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        run: |
+          set -euo pipefail
+          reference=$(bash ci/images/tags.sh aws-emulator)
+          echo "image: ${reference}"
+          docker buildx build providers/aws-emulator \
+            --file providers/aws-emulator/Dockerfile \
+            --platform linux/amd64 \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.description=Prebuilt CI image aws-emulator of cloacina (not a release)" \
+            --provenance=false \
+            --output "type=image,name=${reference},push=true"
+          docker buildx imagetools inspect "$reference"
+          docker pull --quiet "$reference"
+          docker image inspect "$reference" --format 'size: {{.Size}} bytes'

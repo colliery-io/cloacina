@@ -11,6 +11,9 @@
 #   MERGE_QUEUE   the repository variable MERGE_QUEUE
 #   CHANGED       a JSON list of the path filters that matched
 #   CRATES        a JSON list of the crates whose tests run
+#   IMAGES_MISSING  a JSON list of the prebuilt CI images that the registry
+#                 does not have (ci/images/check.sh)
+#   CAN_PUSH      `true` when the run can push an image to the registry
 #
 # Output ($GITHUB_OUTPUT): `heavy`, and one `true` or `false` per job.
 #
@@ -27,6 +30,8 @@ PR_NUMBER=${PR_NUMBER:-}
 EVENT_LABELS=${EVENT_LABELS:-null}
 MERGE_QUEUE=${MERGE_QUEUE:-}
 CRATES=${CRATES:-[]}
+IMAGES_MISSING=${IMAGES_MISSING:-[]}
+CAN_PUSH=${CAN_PUSH:-false}
 GITHUB_OUTPUT=${GITHUB_OUTPUT:-/dev/null}
 
 # True when one of the named path filters matched.
@@ -145,14 +150,18 @@ emit repo_checks "$repo_checks"
 emit helm_lint "$helm_lint"
 emit release_gate "$release_gate"
 emit provider_guard "$provider_guard"
-emit spec_check "$(yes_if all $main_base "$spec_check")"
+spec_check=$(yes_if all $main_base "$spec_check")
+compiler_tests=$(yes_if all $main_base "$compiler_tests")
+crate_tests=$(yes_if all $main_base $crate_tests)
+emit spec_check "$spec_check"
 emit ui_checks "$(yes_if all $main_base "$ui_checks")"
 emit tests "$tests"
-emit compiler_tests "$(yes_if all $main_base "$compiler_tests")"
-emit crate_tests "$(yes_if all $main_base $crate_tests)"
+emit compiler_tests "$compiler_tests"
+emit crate_tests "$crate_tests"
 emit docs_build "$docs_build"
-# CLOACINA-T-1374: the job that saves the shared build caches. Only a run on
-# `main` can save a cache that pull requests and the merge queue read.
+# CLOACINA-T-1374: the job that saves the build cache of the cloaca wheel.
+# Only a run on `main` can save a cache that pull requests and the merge
+# queue read.
 emit build_caches "$(yes_if all $push_main "$rust_lanes")"
 
 # Heavy tier.
@@ -179,14 +188,47 @@ if $tests_heavy || $examples || $fleet_e2e || $cli_e2e || $signing_e2e; then
   debug_binaries=true
 fi
 
+provider_tests=$(yes_if all $heavy $main_base "$provider_tests")
+http_provider_tests=$(yes_if all $heavy $main_base "$http_provider_tests")
+aws_emulator=$(yes_if all $heavy $aws_event "$(yes_if any aws)")
 emit tests_heavy "$tests_heavy"
-emit provider_tests "$(yes_if all $heavy $main_base "$provider_tests")"
-emit http_provider_tests "$(yes_if all $heavy $main_base "$http_provider_tests")"
+emit provider_tests "$provider_tests"
+emit http_provider_tests "$http_provider_tests"
 emit examples "$examples"
 emit helm_e2e "$helm_e2e"
 emit fleet_e2e "$fleet_e2e"
 emit cli_e2e "$cli_e2e"
 emit signing_e2e "$signing_e2e"
 emit debug_binaries "$debug_binaries"
-emit aws_emulator "$(yes_if all $heavy $aws_event "$(yes_if any aws)")"
+emit aws_emulator "$aws_emulator"
 emit images "$(yes_if all $heavy $pr_or_queue "$(yes_if any images)")"
+
+# --- the prebuilt CI images (CLOACINA-T-1374) ---------------------------------
+# The run builds an image when three things are true: a job of the run uses
+# it, the registry does not have its tag, and the run can push (not a pull
+# request from a fork). A job that finds no image builds all by itself.
+missing() { jq -e --arg n "$1" 'index($n) != null' <<<"$IMAGES_MISSING" >/dev/null; }
+uses_deps=false
+if $tests || $tests_heavy || $compiler_tests || $crate_tests || $spec_check \
+  || $provider_tests || $http_provider_tests || $examples || $debug_binaries \
+  || $aws_emulator; then
+  uses_deps=true
+fi
+uses_duckdb=$provider_tests
+uses_aws_emulator=false
+if $aws_emulator || $provider_tests; then uses_aws_emulator=true; fi
+
+image_deps=$(yes_if all "$CAN_PUSH" $uses_deps "missing deps")
+image_duckdb=$(yes_if all "$CAN_PUSH" "$uses_duckdb" "missing duckdb")
+image_aws_emulator=$(yes_if all "$CAN_PUSH" $uses_aws_emulator "missing aws-emulator")
+ci_images=false
+if $image_deps || $image_duckdb || $image_aws_emulator; then ci_images=true; fi
+echo
+echo "images that the registry does not have: $IMAGES_MISSING; this run can push: $CAN_PUSH"
+# `images_compiled` is the matrix of the job that builds `deps` and `duckdb`.
+compiled=()
+if $image_deps; then compiled+=(deps); fi
+if $image_duckdb; then compiled+=(duckdb); fi
+emit ci_images "$ci_images"
+emit images_compiled "$(jq -cn '$ARGS.positional' --args "${compiled[@]}")"
+emit image_aws_emulator "$image_aws_emulator"

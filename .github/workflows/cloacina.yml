@@ -63,6 +63,10 @@ env:
 #                        only when unit failed, and cost ~8 min of critical
 #                        path on every green run.
 
+# CLOACINA-T-1374: each job has `!cancelled()` in its `if`. The job of ci.yml
+# that calls this workflow can have a skipped job (`CI images`) in its
+# `needs`, and a job with no status check in its `if` does not run after a
+# skipped job.
 jobs:
   # Feature builds — verify compile-time database backend selection works.
   # The sqlite-only leg removes libpq from the runner first, so a stray
@@ -71,7 +75,7 @@ jobs:
   # Python bindings, which link separately from the cloacina test binary.
   feature-builds:
     name: Feature Build (${{ matrix.features.name }})
-    if: inputs.heavy
+    if: ${{ !cancelled() && inputs.heavy }}
     strategy:
       fail-fast: false
       matrix:
@@ -109,11 +113,10 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Compiled dependencies (CI image)
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       - name: Build cloacina (${{ matrix.features.name }})
         run: cargo build -p cloacina ${{ matrix.features.flags }}
@@ -128,7 +131,7 @@ jobs:
   # Unit tests - fast, fail-fast enabled, cross-platform
   unit-tests:
     name: Unit Tests (${{ matrix.os }})
-    if: inputs.fast
+    if: ${{ !cancelled() && inputs.fast }}
     strategy:
       fail-fast: true
       matrix:
@@ -169,11 +172,10 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Compiled dependencies (CI image)
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       # CLOACINA-T-1374: one run. The task builds each crate once with the
       # two backends and ignores `--backend`; the two steps that were here
@@ -188,7 +190,7 @@ jobs:
   # disabled to catch multi-backend issues.
   integration-tests:
     name: Integration Tests (${{ matrix.layer }}, ${{ matrix.backend }})
-    if: inputs.heavy
+    if: ${{ !cancelled() && inputs.heavy }}
     strategy:
       fail-fast: false
       matrix:
@@ -218,10 +220,17 @@ jobs:
 
       # The rust legs build the root workspace in debug; the python legs
       # build the release wheel.
-      - name: Cache Rust dependencies
+      - name: Compiled dependencies (CI image)
+        if: matrix.layer == 'rust'
+        uses: ./.github/actions/ci-image
+        with:
+          image: deps
+
+      - name: Cache Rust dependencies (the wheel)
+        if: matrix.layer == 'python'
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ${{ matrix.layer == 'python' && 'cloacina-wheel' || 'cloacina-workspace' }}
+          shared-key: "cloacina-wheel"
           save-if: false
 
       - name: Start PostgreSQL services
@@ -406,7 +415,7 @@ jobs:
   # postgres: the build still holds the Postgres tests, so Postgres runs here.
   server-sqlite-tests:
     name: Server Tests (sqlite feature)
-    if: inputs.heavy
+    if: ${{ !cancelled() && inputs.heavy }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -427,11 +436,10 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Compiled dependencies (CI image)
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       # psql: the check of the roles the tests leave (CLOACINA-T-1300).
       - name: Install PostgreSQL dev libraries
@@ -462,7 +470,7 @@ jobs:
   # postgres step fails.
   macro-tests:
     name: Macro Tests
-    if: inputs.fast
+    if: ${{ !cancelled() && inputs.fast }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -509,7 +517,7 @@ jobs:
   # promtool /metrics exposition-format check (T-0536)
   metrics-format:
     name: Metrics Format (promtool)
-    if: inputs.heavy
+    if: ${{ !cancelled() && inputs.heavy }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -531,13 +539,12 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       # With the binaries of `Debug Binaries` the job builds nothing, so it
-      # does not restore the build cache.
-      - name: Cache Rust dependencies
+      # does not take the CI image `deps`.
+      - name: Compiled dependencies (CI image)
         if: ${{ !inputs.prebuilt_binaries }}
-        uses: Swatinem/rust-cache@v2
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       - name: Install PostgreSQL dev libraries
         uses: ./.github/actions/apt-install

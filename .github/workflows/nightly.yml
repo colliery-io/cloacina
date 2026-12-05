@@ -53,10 +53,11 @@ env:
 
 jobs:
   # -----------------------------------------------------------------------
-  # CLOACINA-T-1374: the shared build caches. The job saves on `main` only,
-  # and builds only when a cache is not there (a new lock file, or GitHub
-  # removed the cache). The other jobs of this workflow restore and do not
-  # save.
+  # CLOACINA-T-1374: the build cache of the cloaca wheel. The job saves on
+  # `main` only, and builds only when the cache is not there (a new lock
+  # file, or GitHub removed the cache). The jobs that build the root
+  # workspace take the prebuilt image `cloacina-ci-deps`
+  # (.github/actions/ci-image); the runs of ci.yml build that image.
   # -----------------------------------------------------------------------
 
   build-caches:
@@ -109,7 +110,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # CLOACINA-T-1374: the restored build cache is several GB on disk.
+      # CLOACINA-T-1374: the compiled dependencies of the CI image `deps` are several GB on disk.
       - uses: ./.github/actions/free-disk-space
 
       - name: Set up Rust (with wasm32-wasip2 and wasm32-wasip3)
@@ -117,11 +118,10 @@ jobs:
         with:
           targets: wasm32-wasip2, wasm32-wasip3
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Compiled dependencies (CI image)
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       - name: Install PostgreSQL dev libraries
         # cloacina's default features include postgres → links libpq.
@@ -149,7 +149,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # CLOACINA-T-1374: the restored build cache is several GB on disk.
+      # CLOACINA-T-1374: the compiled dependencies of the CI image `deps` are several GB on disk.
       - uses: ./.github/actions/free-disk-space
 
       - name: Install PostgreSQL dev libraries
@@ -166,11 +166,10 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Compiled dependencies (CI image)
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       - name: Old minor from crates.io, the release under test through a path override
         run: cargo test -p cloacina-compiler --features sqlite --test interface_registry -- --ignored --nocapture
@@ -331,17 +330,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # CLOACINA-T-1374: the restored build cache is several GB on disk.
+      # CLOACINA-T-1374: the compiled dependencies of the CI image `deps` are several GB on disk.
       - uses: ./.github/actions/free-disk-space
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Compiled dependencies (CI image)
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -679,12 +677,11 @@ jobs:
         if: steps.plan.outputs.run == 'true'
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
+      - name: Compiled dependencies (CI image)
         if: steps.plan.outputs.run == 'true'
-        uses: Swatinem/rust-cache@v2
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       - name: Install libpq
         if: steps.plan.outputs.run == 'true'
@@ -774,7 +771,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # CLOACINA-T-1374: the restored build cache is several GB on disk.
+      # CLOACINA-T-1374: the compiled dependencies of the CI image `deps` are several GB on disk.
       - uses: ./.github/actions/free-disk-space
 
       - name: Set up Rust
@@ -789,11 +786,10 @@ jobs:
           curl -fsSL "https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz" \
             | tar -xz -C /usr/local/bin trunk
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Compiled dependencies (CI image)
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       - name: Set up Python
         uses: actions/setup-python@v5
