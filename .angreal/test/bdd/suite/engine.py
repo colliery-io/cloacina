@@ -522,6 +522,7 @@ class Ledger:
         if state != previous:
             entry["transitions"].append({
                 "at": at, "from": previous, "to": state, "evidence": verdict.evidence,
+                "details": verdict.details[:50],
                 "window": active[0].label() if active else None,
             })
             del entry["transitions"][:-MAX_TRANSITIONS]

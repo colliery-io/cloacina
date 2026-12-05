@@ -72,6 +72,17 @@ class HoldsTest(unittest.TestCase):
         self.assertEqual([t["to"] for t in entry["transitions"]],
                          [engine.SHOW_HOLDS, engine.SHOW_BROKEN, engine.SHOW_HOLDS])
 
+    def test_a_transition_keeps_the_details_of_its_verdict(self):
+        # CLOACINA-T-1392: the details of a break outlive the next pass.
+        ledger = engine.Ledger()
+        bad = engine.broken("1 of 2 tasks did not run one time", ["team_a run 7: started 2 times"])
+        entry = run(rule(Scripted(OK, bad, OK)), ledger, [T0, T0 + 60, T0 + 120])
+        self.assertEqual(entry["details"], [])
+        broke = entry["transitions"][1]
+        self.assertEqual(broke["to"], engine.SHOW_BROKEN)
+        self.assertEqual(broke["details"], ["team_a run 7: started 2 times"])
+        self.assertEqual(entry["transitions"][2]["details"], [])
+
     def test_two_broken_passes_are_one_break(self):
         ledger = engine.Ledger()
         entry = run(rule(Scripted(OK, BAD, BAD, BAD)), ledger, [T0, T0 + 60, T0 + 120, T0 + 180])

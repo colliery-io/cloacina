@@ -55,7 +55,7 @@ On a deployment that is up, the pods of the server, the agents and the compilers
 
 Before the image builds, the task prints the size of the build context and stops when the free disk is under 30 GiB (`--disk-floor-gib`). `.dockerignore` leaves `bdd-standing-report/`, the chapter reports and `target/` out of the context.
 
-The task plans the roll of pods that ran other images. It takes the lock of the disturbance schedule, and no disturbance starts during the roll. It writes a window of the kind `roll` in the disturbance record. Each rule tolerates a `roll` window. The task writes the commit and the digests to `bdd-standing-report/deployed.json`.
+The task plans the roll of pods that ran other images. It takes the lock of the disturbance schedule, and no disturbance starts during the roll. With the lock held, it waits until no disturbance window is open or settling, so the roll is judged on its own. It writes a window of the kind `roll` in the disturbance record. Each rule tolerates a `roll` window. The task writes the commit and the digests to `bdd-standing-report/deployed.json`.
 
 Each feature run of a chapter writes `bdd-<chapter>-report.txt` at the root of the repository. The file begins with the commit and the image digests that it tested. It shows each scenario with its outcome and the facts that it found.
 
@@ -75,7 +75,7 @@ The retention scenario of the Operations chapter gives "cannot judge" until team
 angreal test bdd standing --check
 ```
 
-This command forwards the deployment to localhost, and runs the checker until you stop it. The report is at `http://127.0.0.1:8377/`, and the JSON report is at `http://127.0.0.1:8377/report.json`. The report names the commit and the image digests of the last bring-up (`deployed.json`). The checker keeps the newest 200 snapshots in `bdd-standing-report/snapshots` and deletes older ones (`--keep-snapshots`). No rule reads an old snapshot.
+This command forwards the deployment to localhost, and runs the checker until you stop it. The report is at `http://127.0.0.1:8377/`, and the JSON report is at `http://127.0.0.1:8377/report.json`. The report names the commit and the image digests of the last bring-up (`deployed.json`). The checker keeps the newest 200 snapshots in `bdd-standing-report/snapshots` and deletes older ones (`--keep-snapshots`). No rule reads an old snapshot. Each rule keeps its last 20 changes of state, each with the details of its verdict (at most 50 lines: for a run-once rule, the task, its start count and its pods), so a break can be read after its snapshots are gone.
 
 The checker is a separate program, and it runs against any deployment:
 
