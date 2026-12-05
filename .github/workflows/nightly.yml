@@ -713,6 +713,15 @@ jobs:
 
       # The images of this build, loaded into the runner's Docker under the
       # names the driver pushes to the cluster's registry (--skip-build).
+      # The stage `deps` of the Dockerfile is a prebuilt image, when the
+      # registry has it (CLOACINA-T-1374); else the build makes the stage.
+      - name: Dependency layer of the server image (CI image)
+        id: server-deps
+        if: steps.plan.outputs.run == 'true'
+        uses: ./.github/actions/ci-image
+        with:
+          image: server-deps
+
       - name: Server image of this build
         if: steps.plan.outputs.run == 'true'
         uses: docker/build-push-action@v6
@@ -721,7 +730,8 @@ jobs:
           file: Dockerfile
           load: true
           tags: localhost:5050/cloacina-server:bdd-upgrade
-          cache-from: type=gha,scope=server-image-amd64
+          build-args: |
+            DEPS_IMAGE=${{ steps.server-deps.outputs.reference || 'deps' }}
 
       - name: Agent image of this build
         if: steps.plan.outputs.run == 'true'
@@ -897,11 +907,10 @@ jobs:
           platforms: ${{ matrix.platform }}
           outputs: type=image,name=${{ steps.img.outputs.image }},push-by-digest=true,name-canonical=true,push=true
           provenance: false
-          cache-from: type=gha,scope=server-image-${{ matrix.arch }}
-          # ignore-error: the GHA cache backend intermittently 404s on cache
-          # export (`ERROR: failed to solve: not_found`) AFTER the image has
-          # already been pushed — a lost cache is not worth a red nightly.
-          cache-to: type=gha,mode=max,ignore-error=true,scope=server-image-${{ matrix.arch }}
+          # No layer cache (CLOACINA-T-1374): an export would put the `deps`
+          # stage, about 1 GB for each architecture, in the Actions cache of
+          # the repository each night, and push the build caches of main out
+          # of its 10 GB.
 
       - name: Export digest
         env:
