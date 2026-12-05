@@ -15,7 +15,7 @@ It has three parts:
 | The standing workload | Three tenants. Each tenant has its own agents, tasks on schedules, and a workflow that drives the server. | `examples/fixtures/standing-*`, `.angreal/test/bdd/` |
 | The checker | A program outside the deployment. It reads the server's API and database, judges each promise on each pass, and writes the report. | `.angreal/test/bdd/suite/` |
 
-The rows are Publish, Run once, Schedules, Failure, Tenants, Capacity, Operations, Upgrade and Reactors. The table of promises is `.angreal/test/bdd/suite/promises.py`. Each promise has an ID, for example `publish.bad_build`. `check.py --list` prints each rule and each promise that no rule judges yet.
+The rows are Publish, Run once, Schedules, Failure, Tenants, Capacity, Operations, Upgrade, Reactors and Providers. The table of promises is `.angreal/test/bdd/suite/promises.py`. Each promise has an ID, for example `publish.bad_build`. `check.py --list` prints each rule and each promise that no rule judges yet.
 
 The workload is `.angreal/test/bdd/suite/workload.py`: the tenants, packages and schedules, and the workflows that give evidence for each promise. The driver and the checker both read it.
 
@@ -102,6 +102,56 @@ The checker reads the committed offset of each partition with `rpk group describ
 | `reactors.stale_epoch` | the server refused a checkpoint of an epoch below the reactor's epoch, and the stored checkpoint of each reactor has its owner's epoch | none. "Cannot judge" while no stale checkpoint was sent |
 
 The server logs each checkpoint that it refuses ("a checkpoint of an agent that is not the owner at that epoch is refused"). The checker reads these lines.
+
+## The provider tasks
+
+Each tenant runs the workflow `standing_providers` each five minutes. The package is `examples/fixtures/standing-providers-py`, a Python package. Nine of its tasks are members of six providers. The compiler of the tenant builds each provider into the package.
+
+| Task | Provider and member | What it does |
+|---|---|---|
+| `pg_write`, `pg_read` | `cloacina-provider-postgres`: `execute`, `query` | Writes one row for the run in the table `provider_marks`, then counts the rows of the run. |
+| `http_call` | `cloacina-provider-http`: `request` | Sends a POST to the receiver. |
+| `slack_post` | `cloacina-provider-slack`: `post_message`, with `retry_on_429 = true` | Posts a message to the receiver. |
+| `fs_write`, `fs_read` | `cloacina-provider-fs`: `write_file`, `read_file` | Writes the ID of the run to a file in `/tmp` of the agent, then reads the file. |
+| `duck_write`, `duck_read` | `cloacina-provider-duckdb`: `query_to_file`, `query` | Writes the ID of the run to a CSV file in `/tmp` of the agent, then reads the file. |
+| `page` | `cloacina-provider-pagerduty`: `trigger_incident`, with the default `retry_on_429` (false) | Sends an event to the receiver. |
+
+The ID of a run is `pv.<tenant>.<fire time in epoch seconds>`. Python tasks between the members give each member its parameters and keep the result of each member in the context of the run, in `standing_providers_result`.
+
+The bring-up applies two services in the namespace of the deployment:
+
+- The receiver, `standing-receiver` (`suite/receiver.py`), on the agent image. It keeps each call of the HTTP, Slack and PagerDuty members and gives the list at `GET /calls`. It keeps a digest of the credential of a call, not the credential.
+- A Postgres pod, `standing-providers-pg` (`suite/provider_services.py`), with a role, a database and the table `provider_marks` for each tenant. Its data is in an `emptyDir`. A new pod makes the roles and the databases from a script in a Secret.
+
+The Postgres members do not use the Postgres of the deployment. The agents of a tenant have no route to that Postgres, and the rule `tenants.probe_reach` checks this.
+
+In the namespace of each tenant, the bring-up adds the variables of the provider tasks to the Secret `cloacina-tenant-env`. The connection `standing` of the package selects them: `POSTGRES_STANDING_HOST` and the other Postgres settings, `HTTP_STANDING_TOKEN`, `SLACK_STANDING_TOKEN` and `PAGERDUTY_STANDING_ROUTING_KEY`. The first bring-up makes the four credentials. A later bring-up keeps them. The bring-up also applies a NetworkPolicy that lets the agents send to the receiver and to the Postgres pod. It sets the build time limit of the tenant compilers to 3600 seconds, because one build of the package compiles DuckDB from source.
+
+A member prints no mark. The checker counts what each start did: a call that the receiver kept, or a row in the table of the tenant.
+
+On some fire times the receiver gives an error on purpose:
+
+| Minute of the fire time | Call | Answer | What the contract of the provider says |
+|---|---|---|---|
+| 10 | the first HTTP call of the run | 503 | The retry policy of the task retries it. |
+| 25 | the first Slack call of the run | 429 with `Retry-After: 5` | With `retry_on_429 = true`, the engine retries the task after the `Retry-After` time. |
+| 40 | the first PagerDuty call of the run | 500 | The retry policy of the task retries it. |
+| 55 | each PagerDuty call of the run | 429 | With `retry_on_429` false, the task fails and the engine does not retry it. The run ends Failed on purpose. |
+
+The two agents of a tenant do not share `/tmp`. Thus the write task and the read task of a run can go to different agents. When the module of the package loads, it makes an empty file at each path. A read on an agent that did not run the write then gives old text or no text, and the task does not fail. The checker compares the text only when the two tasks ran on one agent (`fleet_agent_id` of the task rows). The DuckDB members use the in-memory database and a CSV file, because only one process can open a DuckDB database file.
+
+The rules of the row:
+
+| Rule | Holds when | Tolerates |
+|---|---|---|
+| `providers.run_once` | each ended run ended Completed, or Failed on the fire time of minute 55; each provider task has one attempt when no disturbance was near; the Postgres task wrote one row for each attempt | `postgres_away` |
+| `providers.calls` | for each ended run, the receiver got one call for each attempt of `http_call`, `slack_post` and `page`, each with a credential | `postgres_away` |
+| `providers.retry` | after each planned error, the task did what the contract of its provider says | `postgres_away` |
+| `providers.read_back` | in each completed run, the Postgres query found the row of the run, and the fs read and the DuckDB read gave the ID of the run when both tasks of the pair ran on one agent | `postgres_away` |
+
+A run next to a `kill_agent`, `restart_server` or `postgres_away` window can have one more attempt or one call less. The rules do not count these as faults. The fs and DuckDB members have no count of their starts: the rules judge their attempts and the text that the read gave.
+
+The rules `failure.postgres_runs_end` and `capacity.no_failure_while_full` do not count the planned failures of this workflow. The Providers row judges them.
 
 ## Run the checker
 

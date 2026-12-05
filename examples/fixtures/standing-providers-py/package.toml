@@ -1,0 +1,37 @@
+# Fixture of the behaviour suite's standing workload (CLOACINA-T-1394): a
+# workflow of each tenant whose tasks are members of six providers. In order:
+# postgres (`execute`, `query`), http (`request`), slack (`post_message`), fs
+# (`write_file`, `read_file`), duckdb (`query_to_file`, `query`) and pagerduty
+# (`trigger_incident`). Python tasks between them give each member its
+# parameters and keep what it gave back.
+#
+# The HTTP, Slack and PagerDuty members call the receiver of the suite. The
+# Postgres members use the Postgres pod of the suite. The connection
+# `standing` selects the variables that each member reads on the agent
+# (`POSTGRES_STANDING_HOST`, `HTTP_STANDING_TOKEN`, `SLACK_STANDING_TOKEN`,
+# `PAGERDUTY_STANDING_ROUTING_KEY`): the bring-up puts them in the Secret
+# `cloacina-tenant-env` of each tenant's namespace.
+#
+# The compiler builds each provider below into the package. The bring-up
+# rewrites `__WORKSPACE__` to the workspace the compiler image carries.
+[package]
+name = "standing-providers-py"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "standing_providers"
+language = "python"
+description = "standing workload: a task for each of six providers, every five minutes"
+author = "behaviour-suite"
+entry_module = "standing_providers.tasks"
+
+[metadata.providers]
+cloacina-provider-postgres = { path = "__WORKSPACE__/providers/cloacina-provider-postgres" }
+cloacina-provider-http = { path = "__WORKSPACE__/providers/cloacina-provider-http" }
+cloacina-provider-slack = { path = "__WORKSPACE__/providers/cloacina-provider-slack" }
+cloacina-provider-fs = { path = "__WORKSPACE__/providers/cloacina-provider-fs" }
+cloacina-provider-duckdb = { path = "__WORKSPACE__/providers/cloacina-provider-duckdb" }
+cloacina-provider-pagerduty = { path = "__WORKSPACE__/providers/cloacina-provider-pagerduty" }

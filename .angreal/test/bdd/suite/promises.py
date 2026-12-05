@@ -24,6 +24,7 @@ ROWS = (
     "Operations",
     "Upgrade",
     "Reactors",
+    "Providers",
 )
 
 # The task of each row's chapter.
@@ -38,6 +39,7 @@ CHAPTER_TASK = {
     "Operations": "CLOACINA-T-1115",
     "Upgrade": "CLOACINA-T-1046",
     "Reactors": "CLOACINA-T-1393",
+    "Providers": "CLOACINA-T-1394",
 }
 
 # id -> (row, sentence)
@@ -123,6 +125,22 @@ PROMISES = {
         "Reactors", "The committed offset of each partition never passes the last stored checkpoint."),
     "reactors.stale_epoch": (
         "Reactors", "A checkpoint of a stale epoch is refused after the reactor moves to another agent."),
+    # COLLIERY-I-0704, CLOACINA-T-1394: a task for each provider, in a
+    # workflow of each tenant.
+    "providers.run_once": (
+        "Providers",
+        "Each provider task of a team's workflow runs one time for each attempt, and the run "
+        "ends completed.",
+    ),
+    "providers.calls": (
+        "Providers", "A service that a provider task calls gets one call for each attempt of the task."),
+    "providers.retry": (
+        "Providers",
+        "After an error of the service, a provider task is retried as the contract of its "
+        "provider says.",
+    ),
+    "providers.read_back": (
+        "Providers", "A provider task reads back what a provider task of the same run wrote."),
 }
 
 
@@ -131,10 +149,11 @@ PROMISES = {
 # disturbance; the runner refuses a kind that is not here.
 DISTURBANCE_TESTS = {
     "kill_agent": ("failure.agent_dies", "run_once.long_task", "reactors.no_lost_firing",
-                   "reactors.stale_epoch"),
+                   "reactors.stale_epoch", "providers.run_once"),
     "restart_server": ("failure.server_restart", "run_once.other_replica", "schedules.on_time",
-                       "reactors.no_lost_firing"),
-    "postgres_away": ("failure.postgres_away", "schedules.backlog", "reactors.no_lost_firing"),
+                       "reactors.no_lost_firing", "providers.run_once"),
+    "postgres_away": ("failure.postgres_away", "schedules.backlog", "reactors.no_lost_firing",
+                      "providers.run_once"),
     "fill_capacity": ("capacity.waits", "run_once.no_free_agent", "schedules.on_time"),
 }
 

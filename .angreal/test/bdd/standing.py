@@ -9,7 +9,8 @@ What it does, by flag:
 - `--self-test`: run the unit tests of the suite's shared code and checker.
   No cluster, no server.
 - no flag: bring the deployment up (or attach to it), deploy the Redpanda
-  broker of the reactors (CLOACINA-T-1393), the tenants and the workload, and
+  broker of the reactors (CLOACINA-T-1393), the receiver and the Postgres pod
+  of the provider tasks (CLOACINA-T-1394), the tenants and the workload, and
   run the workload's feature. The deployment is left
   standing: this is not a test that tears down. The images are tagged with
   the commit and deployed by digest; on a deployment that is up, the server,
@@ -49,7 +50,7 @@ from ..e2e import k8s_fleet as k8s
 from . import chapters, gherkin
 from . import publish as publish_chapter
 from .standing_world import StandingWorld
-from .suite import alerts, disk, disturb, rollout, workload
+from .suite import alerts, disk, disturb, receiver, rollout, workload
 from .suite.check import DEFAULT_KEEP_SNAPSHOTS
 
 test = angreal.command_group(
@@ -87,6 +88,7 @@ SERVER_REPLICAS = 2
 # Where `--check` forwards the alert receiver and the server's metrics
 # listener (CLOACINA-T-1115).
 ALERTS_LOCAL_PORT = 18090 + _PORT_OFFSET
+RECEIVER_LOCAL_PORT = 18091 + _PORT_OFFSET
 METRICS_LOCAL_PORT = 19090 + _PORT_OFFSET
 METRICS_PORT = 9090
 
@@ -137,6 +139,13 @@ def _server_values(tag, agent_ref, chart_actuator, compiler_ref, replicas=SERVER
     assert kept in base, "the e2e server values changed: postgres persistence not found"
     assert "replicaCount" not in base, "the e2e server values set replicaCount themselves"
     base = base.replace(kept, "  persistence:\n    enabled: true\n")
+    if chart_actuator:
+        # CLOACINA-T-1394: the tenant compilers build DuckDB for the provider
+        # package, which can take longer than the compiler's default limit.
+        cooldown = "    cooldownSeconds: 86400\n"
+        assert cooldown in base, "the publishing values changed: the compiler's cooldown not found"
+        base = base.replace(
+            cooldown, cooldown + f"    buildTimeoutSeconds: {workload.COMPILER_BUILD_TIMEOUT_S}\n")
     return base + (
         f"replicaCount: {int(replicas)}\n"
         "retention:\n"
@@ -268,6 +277,8 @@ def _check(interval, port, keep_snapshots):
         _Forward(kubeconfig, f"svc/{alerts.NAME}", f"{ALERTS_LOCAL_PORT}:{alerts.PORT}", NS),
         _Forward(kubeconfig, f"svc/{RELEASE}-cloacina-server-metrics",
                  f"{METRICS_LOCAL_PORT}:{METRICS_PORT}", NS),
+        # CLOACINA-T-1394: the receiver of the provider tasks.
+        _Forward(kubeconfig, f"svc/{receiver.NAME}", f"{RECEIVER_LOCAL_PORT}:{receiver.PORT}", NS),
     ]
     try:
         k8s._wait_http(f"http://127.0.0.1:{SERVER_PORT}/ready", timeout_s=60)
@@ -278,7 +289,9 @@ def _check(interval, port, keep_snapshots):
                            "--keep-snapshots", str(keep_snapshots),
                            "--kubeconfig", str(kubeconfig), "--namespace", NS,
                            "--alerts-url", f"http://127.0.0.1:{ALERTS_LOCAL_PORT}{alerts.PATH}",
-                           "--metrics-url", f"http://127.0.0.1:{METRICS_LOCAL_PORT}/metrics"])
+                           "--metrics-url", f"http://127.0.0.1:{METRICS_LOCAL_PORT}/metrics",
+                           "--receiver-url",
+                           f"http://127.0.0.1:{RECEIVER_LOCAL_PORT}{receiver.PATH}"])
     finally:
         for forward in forwards:
             forward.close()
@@ -505,7 +518,11 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
             print("\n--- the Redpanda broker of the reactors, a topic and an agent "
                   "environment for each tenant (CLOACINA-T-1393) ---\n")
             world.deploy_redpanda()
-            env_changed = world.ensure_reactor_env()
+            env_changed = world.ensure_tenant_env()
+
+            print("\n--- the receiver and the Postgres pod of the provider tasks "
+                  "(CLOACINA-T-1394) ---\n")
+            world.deploy_provider_services(agent_ref)
 
             print("\n--- port-forward the server API ---\n")
             # A forward that starts again when its pod is replaced: the Failure
@@ -527,7 +544,7 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
             # again with it.
             restarted = world.restart_agents(env_changed)
             if restarted:
-                print(f"  agents restarted for the reactor's environment: {', '.join(restarted)}")
+                print(f"  agents restarted for their tenant's environment: {', '.join(restarted)}")
 
             print("\n--- check: every server, agent and compiler pod runs the pushed images ---\n")
             problems, counts = rollout.wait_for_images(lambda: _kube_items(kubeconfig, "pods"),
@@ -548,7 +565,7 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
                                     "server pods restarted with no window open", commit=revision)
             elif restarted:
                 roll.after_the_fact(upgrade_started, "agents",
-                                    "agents restarted for the reactor's environment",
+                                    "agents restarted for their tenant's environment",
                                     commit=revision)
         deployed = rollout.deployed_record(revision, dirty, tag, refs, digests, time.time())
         rollout.write_deployed(str(REPORT_DIR / "deployed.json"), deployed)
