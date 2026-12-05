@@ -900,8 +900,8 @@ then apply to the bytes of those rows together: the reactor's row and the
 rows of each accumulator. Over the maximum, the write that goes over is
 refused with an error that names the setting, and no row of the reactor is
 written until the state fits again; then the rows that were refused are
-written. After 5 refused writes of its own row in a row, the reactor shows
-`degraded`. The database keeps the reactor's cache as JSON, so the same cache
+written. On a server, the reactor shows `degraded` with `checkpoint_over_max`
+until the state fits again, as a reactor on an agent does. The database keeps the reactor's cache as JSON, so the same cache
 has more bytes there than in the checkpoint of a worker. An embedded reactor
 with no database has no checkpoint sizes: the value limit and the queue cap
 apply.

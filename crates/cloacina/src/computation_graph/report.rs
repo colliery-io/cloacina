@@ -64,24 +64,34 @@ pub struct RunnerReport {
 impl RunnerReport {
     /// Show every reactor of the report as degraded, with the size of the
     /// checkpoint that was not sent and its largest accumulators
-    /// (CLOACINA-T-1327). The reactors run on; what they hold after their
-    /// last stored checkpoint is not kept. The health is then
-    /// `{"state": "degraded", "disconnected": [..], "checkpoint_over_max":
-    /// {"bytes", "max_bytes", "largest_accumulators": [{"name", "bytes"}]}}`.
+    /// (CLOACINA-T-1327): see [`health_over_checkpoint_max`].
     pub fn mark_checkpoint_over_max(&mut self, over: &super::limits::CheckpointOverMax) {
         for reactor in &mut self.reactors {
-            let disconnected = reactor
-                .health
-                .get("disconnected")
-                .cloned()
-                .unwrap_or_else(|| serde_json::json!([]));
-            reactor.health = serde_json::json!({
-                "state": "degraded",
-                "disconnected": disconnected,
-                "checkpoint_over_max": over,
-            });
+            reactor.health = health_over_checkpoint_max(&reactor.health, over);
         }
     }
+}
+
+/// The health the reactor API shows for a reactor whose state is over the
+/// checkpoint maximum and was not stored (CLOACINA-T-1327), on an agent or
+/// in process (CLOACINA-T-1380). The reactor runs on; what it holds after
+/// its last stored state is not kept. `health` is its health without the
+/// limit. The result is `{"state": "degraded", "disconnected": [..],
+/// "checkpoint_over_max": {"bytes", "max_bytes", "largest_accumulators":
+/// [{"name", "bytes"}]}}`.
+pub fn health_over_checkpoint_max(
+    health: &serde_json::Value,
+    over: &super::limits::CheckpointOverMax,
+) -> serde_json::Value {
+    let disconnected = health
+        .get("disconnected")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!([]));
+    serde_json::json!({
+        "state": "degraded",
+        "disconnected": disconnected,
+        "checkpoint_over_max": over,
+    })
 }
 
 fn rfc3339(unix_ms: i64) -> Option<String> {

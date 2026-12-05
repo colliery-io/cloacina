@@ -123,7 +123,7 @@ The counter `cloacina_reactor_persist_failures_total` counts these failures. Its
 
 ### A checkpoint over the maximum
 
-On a server without single trust, a reactor also goes to `degraded` when its checkpoint is over `--reactor-checkpoint-max-bytes` (256 KiB by default). The health then has `checkpoint_over_max`:
+A reactor also shows `degraded` while its checkpoint is over `--reactor-checkpoint-max-bytes` (256 KiB by default). The health then has `checkpoint_over_max`:
 
 ```json
 {
@@ -137,7 +137,7 @@ On a server without single trust, a reactor also goes to `degraded` when its che
 }
 ```
 
-The agent does not send such a checkpoint. The reactor keeps running, nothing after its last stored checkpoint is durable, and the agent does not ack its injected events until a checkpoint fits. `bytes` does not count the queue of a `sequential` reactor. `largest_accumulators` names at most 3 accumulators, the largest first. The counter is `cloacina_reactor_checkpoints_over_max_total`.
+For a reactor on an agent, the agent does not send such a checkpoint. The reactor keeps running, nothing after its last stored checkpoint is durable, and the agent does not ack its injected events until a checkpoint fits. For a reactor in the server process (`--single-trust`), the checkpoint is the rows of the reactor in the database. `bytes` is the size of those rows. The server does not write them until the state fits again. `bytes` does not count the queue of a `sequential` reactor. `largest_accumulators` names at most 3 accumulators, the largest first. The counter is `cloacina_reactor_checkpoints_over_max_total`.
 
 ## Inspect the reactor firings
 
