@@ -33,6 +33,236 @@ the [Metrics Catalog](../../../reference/metrics-catalog/).
 | `cloacina-compiler` | Builds and describes the packages the agents load. |
 | Delivery outbox | A table of work packets, each sent to its agent over the agent's delivery WebSocket and acked by the agent. |
 
+## The fleet as C4 diagrams
+
+These diagrams show the fleet in the [C4 model](https://c4model.com/). The
+whole system is on the
+[Architecture overview](../../engine/architecture-overview/#the-system): its
+context and its containers. The diagrams here start at the containers of the
+fleet and stop at the components.
+
+### Containers
+
+```mermaid
+C4Container
+    title Containers of the agent fleet
+
+    System_Ext(kubernetes, "Kubernetes", "Runs the agents and the compiler of each tenant.")
+
+    System_Boundary(cloacina, "Cloacina") {
+        Container(agent, "cloacina-agent", "Rust", "Runs the tasks, polls and reactors of one tenant in worker processes.")
+        Container(server, "cloacina-server", "Rust, axum", "The HTTP and WebSocket API, a runner for each tenant, and the fleet control loops.")
+        ContainerDb(db, "Database", "PostgreSQL", "A schema for each tenant, and cloacina_global for keys, agents and the delivery outbox.")
+    }
+
+    Rel(server, kubernetes, "Applies a Deployment for each pool", "Kubernetes API")
+    Rel(agent, server, "Registers, gets work, fetches packages, reports results", "HTTP, WebSocket")
+    Rel(server, db, "Reads and writes all state", "SQL")
+
+    UpdateRelStyle(server, kubernetes, $offsetX="20", $offsetY="-60")
+    UpdateRelStyle(agent, server, $offsetY="75")
+    UpdateRelStyle(server, db, $offsetY="100")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+```
+
+Each call between an agent and the server starts at the agent: the server
+opens no connection to an agent. Kubernetes is there with the `kubernetes`
+actuator only. With the `docker` actuator the server starts the same agents
+as containers on a local Docker daemon, and with `none` you start them.
+
+### The server: how many agents run
+
+```mermaid
+C4Component
+    title Components of fleet scaling in cloacina-server
+
+    System_Ext(kubernetes, "Kubernetes", "Runs the agents and the compiler of each tenant.")
+    ContainerDb(db, "Database", "PostgreSQL", "A schema for each tenant, and cloacina_global for keys, agents and the delivery outbox.")
+
+    Container_Boundary(server, "cloacina-server") {
+        Component(kubernetes_actuator, "KubernetesActuator", "Rust, kube", "Makes the agents of each pool of a tenant match the agent count.")
+        Component(fleet_control_loop, "fleet control loop", "Rust, tokio task", "Runs one tick on an interval, on the replica that holds the advisory lock.")
+        Component(autoscaler, "autoscaler", "Rust", "Sets the agent count of each pool from the waiting tasks that do not fit.")
+    }
+
+    Rel(fleet_control_loop, autoscaler, "Calls step::run")
+    Rel(fleet_control_loop, kubernetes_actuator, "Calls reconcile")
+    Rel(autoscaler, db, "Reads the waiting tasks, writes the agent counts", "SQL")
+    Rel(kubernetes_actuator, db, "Reads the pools, mints the agent key", "SQL")
+    Rel(kubernetes_actuator, kubernetes, "Applies the Deployments", "Kubernetes API")
+
+    UpdateRelStyle(fleet_control_loop, autoscaler, $offsetY="75")
+    UpdateRelStyle(fleet_control_loop, kubernetes_actuator, $offsetY="75")
+    UpdateRelStyle(autoscaler, db, $offsetX="55", $offsetY="-45")
+    UpdateRelStyle(kubernetes_actuator, db, $offsetX="30", $offsetY="-45")
+    UpdateRelStyle(kubernetes_actuator, kubernetes, $offsetX="-180", $offsetY="-10")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+```
+
+`KubernetesActuator` is one implementation of the trait `FleetActuator`.
+`DockerActuator` and `NoopActuator` are the others, and `actuator::guard`
+chooses one when the server starts. The fleet control loop does not run with
+`NoopActuator`. The loop also reads the desired counts for the reconcile,
+and it starts and stops the compiler of each tenant through the same
+actuator. See
+[Pluggable actuators & substrate guard](#pluggable-actuators--substrate-guard)
+and [Capacity limits & autoscaling](#capacity-limits--autoscaling).
+
+### The server: which agent gets a task
+
+```mermaid
+C4Component
+    title Components of task placement in cloacina-server
+
+    Container(agent, "cloacina-agent", "Rust", "Runs the tasks, polls and reactors of one tenant in worker processes.")
+    ContainerDb(db, "Database", "PostgreSQL", "A schema for each tenant, and cloacina_global for keys, agents and the delivery outbox.")
+
+    Container_Boundary(server, "cloacina-server") {
+        Component(routes_agent, "routes::agent", "Rust, axum", "Serves the agent routes: register, heartbeat, result, keys and package fetch.")
+        Component(agent_registry, "AgentRegistry", "Rust", "Keeps the roster of agents and selects an agent for a task.")
+        Component(fleet_executor, "FleetExecutor", "Rust", "Places a ready task on an agent, sends the work packet and waits for the result.")
+        Component(fleet_sweep, "fleet_sweep", "Rust", "Removes the agents with no heartbeat and moves their open work packets.")
+    }
+
+    Rel(agent, routes_agent, "Registers, sends heartbeats", "HTTP")
+    Rel(routes_agent, agent_registry, "Calls register and record_heartbeat")
+    Rel(agent_registry, db, "Reads and writes fleet_agents", "SQL")
+    Rel(fleet_executor, agent_registry, "Calls live_agents and select_fleet_agent")
+    Rel(fleet_executor, db, "Writes the placement and the work packet", "SQL")
+    Rel(fleet_sweep, agent_registry, "Calls sweep_dead")
+
+    UpdateRelStyle(agent, routes_agent, $offsetX="-165", $offsetY="-10")
+    UpdateRelStyle(routes_agent, agent_registry, $offsetX="-40", $offsetY="-100")
+    UpdateRelStyle(agent_registry, db, $offsetX="-180", $offsetY="-45")
+    UpdateRelStyle(fleet_executor, agent_registry, $offsetY="75")
+    UpdateRelStyle(fleet_executor, db, $offsetX="50", $offsetY="-45")
+    UpdateRelStyle(fleet_sweep, agent_registry, $offsetX="-40", $offsetY="30")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+```
+
+Each tenant has a `FleetExecutor` of its own, as the executor of the
+tenant's runner. The placement is on the task row, in the schema of the
+tenant, and the work packet is a row of the table `delivery_outbox`.
+`fleet_sweep` also writes the database: it gives the open work packets of a
+removed agent to a live agent. The rule of the selection is in
+[How a task is placed](#how-a-task-is-placed).
+
+### The server: how a work packet reaches the agent
+
+```mermaid
+C4Component
+    title Components of work delivery in cloacina-server
+
+    Container(agent, "cloacina-agent", "Rust", "Runs the tasks, polls and reactors of one tenant in worker processes.")
+    ContainerDb(db, "Database", "PostgreSQL", "A schema for each tenant, and cloacina_global for keys, agents and the delivery outbox.")
+
+    Container_Boundary(server, "cloacina-server") {
+        Component(routes_delivery_ws, "routes::delivery_ws", "Rust, axum", "Serves the delivery WebSocket of one recipient and applies its acks.")
+        Component(ws_delivery_sink, "WsDeliverySink", "Rust", "Holds the open sockets of this replica, by recipient and tenant.")
+        Component(delivery_relay, "DeliveryRelay", "Rust", "Gives each pending row of the outbox to the sink.")
+    }
+
+    Rel(agent, routes_delivery_ws, "Opens the socket, sends acks", "WebSocket")
+    Rel(routes_delivery_ws, ws_delivery_sink, "Calls register")
+    Rel(delivery_relay, ws_delivery_sink, "Calls deliver")
+    Rel(routes_delivery_ws, db, "Marks a row acked", "SQL")
+    Rel(delivery_relay, db, "Reads the pending rows, marks them delivered", "SQL")
+
+    UpdateRelStyle(agent, routes_delivery_ws, $offsetX="-180", $offsetY="-10")
+    UpdateRelStyle(routes_delivery_ws, ws_delivery_sink, $offsetY="75")
+    UpdateRelStyle(delivery_relay, ws_delivery_sink, $offsetY="75")
+    UpdateRelStyle(routes_delivery_ws, db, $offsetX="25", $offsetY="-45")
+    UpdateRelStyle(delivery_relay, db, $offsetX="55", $offsetY="-45")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+```
+
+`DeliveryRelay` is a type of the `cloacina` crate, and each server replica
+runs one. A relay whose sink has no socket for the recipient leaves the row
+pending, and the relay of the replica that holds the socket sends it. The
+sink puts a row on the channel of the socket, and `routes::delivery_ws`
+writes it to the agent as a `push` frame. The same socket carries the
+checkpoints and the reports of a reactor from the agent to the server.
+
+### The server: how the result comes back
+
+```mermaid
+C4Component
+    title Components of the result path in cloacina-server
+
+    Container(agent, "cloacina-agent", "Rust", "Runs the tasks, polls and reactors of one tenant in worker processes.")
+    ContainerDb(db, "Database", "PostgreSQL", "A schema for each tenant, and cloacina_global for keys, agents and the delivery outbox.")
+
+    Container_Boundary(server, "cloacina-server") {
+        Component(routes_agent, "routes::agent", "Rust, axum", "Serves the agent routes: register, heartbeat, result, keys and package fetch.")
+        Component(fleet_coordinator, "FleetCoordinator", "Rust", "Holds the waits for results and gives each report to its wait.")
+        Component(fleet_executor, "FleetExecutor", "Rust", "Places a ready task on an agent, sends the work packet and waits for the result.")
+    }
+
+    Rel(agent, routes_agent, "Posts the result", "HTTP")
+    Rel(routes_agent, fleet_coordinator, "Calls accept")
+    Rel(fleet_executor, fleet_coordinator, "Calls register_pending")
+    Rel(fleet_coordinator, db, "Stores a report for a different replica", "SQL")
+    Rel(fleet_executor, db, "Writes the result of the task", "SQL")
+
+    UpdateRelStyle(agent, routes_agent, $offsetX="-110", $offsetY="-10")
+    UpdateRelStyle(routes_agent, fleet_coordinator, $offsetY="75")
+    UpdateRelStyle(fleet_executor, fleet_coordinator, $offsetY="75")
+    UpdateRelStyle(fleet_coordinator, db, $offsetX="-212", $offsetY="-45")
+    UpdateRelStyle(fleet_executor, db, $offsetX="50", $offsetY="-45")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+```
+
+`FleetExecutor` registers the wait before it writes the work packet, and it
+writes the result through the `TaskResultHandler` of the in-process
+executor. A report for a wait of a different replica goes to the table
+`fleet_result_inbox`; see
+[A report can reach any server replica](#a-report-can-reach-any-server-replica).
+
+### One agent
+
+```mermaid
+C4Component
+    title Components of cloacina-agent
+
+    Container(server, "cloacina-server", "Rust, axum", "The HTTP and WebSocket API, a runner for each tenant, and the fleet control loops.")
+
+    Container_Boundary(agent, "cloacina-agent") {
+        Component(connect_and_serve, "connect_and_serve", "Rust", "Registers the agent, sends its heartbeats and reads its delivery socket.")
+        Component(spawn_packet_worker, "spawn_packet_worker", "Rust", "Fetches the package of a work packet, runs the packet and reports the result.")
+        Component(warm_pool, "WarmPool", "Rust", "Keeps idle worker processes that have a package loaded.")
+        Component(watchdog, "Watchdog", "Rust", "Reads the memory of each worker and stops a worker over its limit.")
+        Component(worker, "worker", "Rust", "Gives a job to a worker process and holds it to its time limit.")
+        Component(worker_main, "worker_main", "Rust, child process", "Loads the package and runs one task at a time.")
+    }
+
+    Rel(connect_and_serve, server, "Registers, opens the socket", "HTTP, WebSocket")
+    Rel(spawn_packet_worker, server, "Fetches the package, posts the result", "HTTP")
+    Rel(connect_and_serve, spawn_packet_worker, "Starts one for each work packet")
+    Rel(spawn_packet_worker, worker, "Calls run_here_or_in_worker")
+    Rel(worker, warm_pool, "Takes a warm worker, gives it back")
+    Rel(worker, watchdog, "Calls watch")
+    Rel(worker, worker_main, "Starts the process, writes the job", "stdin pipe")
+
+    UpdateRelStyle(connect_and_serve, server, $offsetX="-170", $offsetY="-50")
+    UpdateRelStyle(spawn_packet_worker, server, $offsetX="40", $offsetY="-45")
+    UpdateRelStyle(connect_and_serve, spawn_packet_worker, $offsetY="75")
+    UpdateRelStyle(spawn_packet_worker, worker, $offsetX="-170", $offsetY="-10")
+    UpdateRelStyle(worker, warm_pool, $offsetX="40", $offsetY="-10")
+    UpdateRelStyle(worker, watchdog, $offsetY="75")
+    UpdateRelStyle(worker, worker_main, $offsetY="75")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+```
+
+`worker_main` is the agent binary started again as `cloacina-agent __worker`:
+a process, not a part of the agent process. It writes its result on a pipe
+that `worker` reads. A task marked `inline` runs in the agent process, with
+no worker. The diagram shows the path of a task. A poll takes the same path
+through `spawn_poll_worker`, and a reactor has a worker of its own; see
+[Computation graph architecture](../../engine/architecture/). The module
+`drain` stops the agent on `SIGTERM`, and the module `output` reads the
+output of each worker. The limits of a worker are in
+[Worker processes and limits](#worker-processes-and-limits).
+
 ## How a task reaches an agent
 
 On the server:

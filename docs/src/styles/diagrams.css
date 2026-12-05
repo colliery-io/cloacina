@@ -1,0 +1,19 @@
+/* A C4 diagram keeps its desktop layout on a narrow screen (see the head
+   script in astro.config.mjs). There it is wider than the page: show it at a
+   size that can be read, and let the reader scroll it sideways. */
+@media (max-width: 50rem) {
+	pre.mermaid:has(svg[aria-roledescription='c4']) {
+		display: block;
+		overflow-x: auto;
+		text-align: start;
+		justify-content: flex-start;
+		-webkit-overflow-scrolling: touch;
+	}
+	pre.mermaid svg[aria-roledescription='c4'] {
+		display: block;
+		min-width: 48rem;
+		max-width: none;
+		margin: 0;
+		height: auto;
+	}
+}
