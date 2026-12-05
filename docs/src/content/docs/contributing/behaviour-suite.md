@@ -32,7 +32,7 @@ angreal test bdd standing --self-test
 
 ## Bring the deployment up
 
-The full run needs `docker`, `kubectl` and `helm` on the host. It builds the server, agent and compiler images. It starts a k3s cluster and a local registry in Docker, and leaves the cluster up.
+The full run needs `docker`, `kubectl` and `helm` on the host. It builds the server, agent and compiler images. It also builds the image of the AWS Emulator, when Docker does not have it. It starts a k3s cluster and a local registry in Docker, and leaves the cluster up.
 
 ```bash
 angreal test bdd standing                  # bring up, deploy the workload, run its feature
@@ -152,6 +152,54 @@ The rules of the row:
 A run next to a `kill_agent`, `restart_server` or `postgres_away` window can have one more attempt or one call less. The rules do not count these as faults. The fs and DuckDB members have no count of their starts: the rules judge their attempts and the text that the read gave.
 
 The rules `failure.postgres_runs_end` and `capacity.no_failure_while_full` do not count the planned failures of this workflow. The Providers row judges them.
+
+## The AWS provider tasks
+
+Each tenant runs the workflow `standing_aws` each five minutes. The package is `examples/fixtures/standing-aws-py`, a Python package. Thirteen of its tasks are members of the four AWS providers. Each member is native. The compiler of the tenant builds each provider into the package.
+
+| Task | Provider and member | What it does |
+|---|---|---|
+| `s3_put`, `s3_list` | `cloacina-provider-s3`: `put_object`, `list` | Writes one CSV row with the ID of the run to an object, then lists the keys of the run. |
+| `glue_db`, `glue_table` | `cloacina-provider-glue`: `create_database`, `create_table` | Makes the database of the tenant and the table `marks` over the folder of the object. Each succeeds when the same one is there. |
+| `lake_table` | `cloacina-provider-athena`: `run_query` | Makes the Iceberg table `lake` if it is not there. |
+| `athena_query`, `s3_get` | `cloacina-provider-athena`: `run_query`; `cloacina-provider-s3`: `get_object` | Selects the row of the run from `marks`, then reads the result file of the query. |
+| `lake_before`, `lake_append`, `lake_after` | `cloacina-provider-iceberg`: `list_snapshots`; `cloacina-provider-athena`: `run_query` | Counts the snapshots of `lake`, inserts the row of the run, and counts the snapshots again. |
+| `lake_trim` | `cloacina-provider-athena`: `run_query` | Drops `lake` when it has 48 snapshots. If not, it runs `SELECT 1`. |
+| `scratch_list`, `s3_delete` | `cloacina-provider-s3`: `list`, `delete` | Deletes the objects of the run, the result files that no task reads, and data objects that are more than one hour old. |
+
+The ID of a run is `aw.<tenant>.<fire time in epoch seconds>`. Python tasks between the members give each member its parameters and keep the result of each member in the context of the run, in `standing_aws_result`.
+
+The iceberg provider only reads. The Athena insert of `lake_append` commits the snapshot that `lake_after` reads.
+
+The bring-up builds the image of `providers/aws-emulator/Dockerfile` and pushes it to the registry of the cluster. The tag of the image comes from the Dockerfile, so the bring-up builds the image only when Docker does not have it. Then the bring-up applies the pod `standing-aws-emulator` (`suite/aws_emulator.py`) in the namespace of the deployment. The pod has two containers:
+
+- `emulator`: the AWS Emulator, on the loopback address of the pod. It runs with `--auth off`, as in the provider tests. It accepts only HTTPS, and it makes a new certificate each time it starts.
+- `relay`: a Python program on the agent image. It accepts plain TCP on port 9298 and sends each connection to the emulator through TLS. It reads the certificate of the emulator from a folder that the two containers share. The members call `http://standing-aws-emulator.<namespace>.svc.cluster.local:9298`.
+
+The emulator keeps its buckets, objects, databases and tables in memory. A new emulator is empty. A run after a restart of the pod must still pass:
+
+- The s3 provider has no member that makes a bucket. The relay makes the bucket of each tenant, and makes it again each five seconds. The pod is ready when the emulator has each bucket.
+- Each run makes the database and the two tables when they are not there.
+
+The emulator is one AWS account with one Glue catalog, and it does not examine a credential. Each tenant has its own bucket (`standing-<tenant>`) and its own Glue database (`standing_<tenant>`). In the namespace of each tenant, the bring-up adds these variables to the Secret `cloacina-tenant-env`: `AWS_ENDPOINT_URL`, `AWS_REGION`, `AWS_DEFAULT_REGION`, `AWS_EC2_METADATA_DISABLED`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. The first bring-up makes the secret access key of each tenant. A later bring-up keeps it.
+
+The members get the variables from the default credential chain of the AWS SDK. The module of the package reads the tenant and the endpoint when it loads, and sets the endpoint in the config of each member. With an endpoint in its config, a member calls S3 in path style, and the emulator accepts only path style. The NetworkPolicy of the provider tasks lets the agents send to the relay.
+
+A member prints no mark, and the emulator keeps no list of its calls. The checker reads the task rows of the server, and the data that the members of a run read from the emulator.
+
+The rules of the AWS tasks are in the Providers row. Their chapter is `providers_aws`:
+
+| Rule | Holds when | Tolerates |
+|---|---|---|
+| `providers_aws.run_once` | each ended run ended Completed; each AWS task has one attempt when no disturbance was near | `postgres_away` |
+| `providers_aws.written_once` | each completed run wrote in the bucket and the database of its tenant: `s3_list` found one key with the ID of the run, `glue_table` gave the table `marks` over the folder of the object, and `lake` got one snapshot with one record for each attempt of `lake_append` | `postgres_away` |
+| `providers_aws.read_back` | in each completed run, the Athena query found one row, the row with the ID of the run, and `s3_get` read it from the result file | `postgres_away` |
+
+A run next to a `kill_agent`, `restart_server` or `postgres_away` window can have one more attempt. The rules do not count this as a fault. The rule `providers_aws.written_once` does not count the snapshots of a run next to a disturbance. It also does not count them when two runs of a tenant ran at the same time. The two runs insert into one table. For such a run, the rule only checks that the table got a snapshot.
+
+No run of this workflow fails on purpose. The emulator gives no planned error, so no rule of the AWS tasks judges a retry.
+
+The test `crates/cloacina-python/tests/standing_aws_fixture.rs` loads the package and runs its tasks in sequence against the AWS Emulator, three times. The third time is after a drop of the Iceberg table. It runs in the CI job `AWS Emulator`. The job runs it again through the relay, with plain HTTP.
 
 ## Run the checker
 

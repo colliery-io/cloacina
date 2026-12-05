@@ -49,8 +49,8 @@ class RegistryTest(unittest.TestCase):
         registry = rules.load()
         self.assertEqual(registry.problems(), [])
         self.assertEqual(rules.chapter_modules(),
-                         ["capacity", "failure", "operations", "providers", "publishing", "reactors",
-                          "run_once", "schedules", "standing", "tenant_code", "tenants"])
+                         ["capacity", "failure", "operations", "providers", "providers_aws", "publishing",
+                          "reactors", "run_once", "schedules", "standing", "tenant_code", "tenants"])
         ids = sorted(rule.id for rule in registry.rules)
         self.assertEqual(ids, ["capacity.fits_in_flight", "capacity.held_back_reasons",
                                "capacity.held_work_runs",
@@ -64,6 +64,8 @@ class RegistryTest(unittest.TestCase):
                                "operations.retention",
                                "providers.calls", "providers.read_back", "providers.retry",
                                "providers.run_once",
+                               "providers_aws.read_back", "providers_aws.run_once",
+                               "providers_aws.written_once",
                                "publishing.bad_build_keeps_running", "publishing.new_version_built",
                                "publishing.step_back", "reactors.committed_offset",
                                "reactors.every_event", "reactors.no_lost_firing",
@@ -96,7 +98,7 @@ class HealthyTest(unittest.TestCase):
     def test_the_evidence_says_what_was_read(self):
         verdicts = judge(healthy())
         self.assertIn("team_a 2", verdicts["standing.agents"].evidence)
-        self.assertIn("18 schedules", verdicts["standing.schedules"].evidence)
+        self.assertIn("21 schedules", verdicts["standing.schedules"].evidence)
         self.assertIn("3 published versions", verdicts["publishing.new_version_built"].evidence)
         self.assertIn("team_a standing-target-py 0.1.2", verdicts["publishing.step_back"].evidence)
 
@@ -142,7 +144,7 @@ class WorkloadRulesTest(unittest.TestCase):
             rows[:] = [r for r in rows if r["workflow_name"] != "standing_archive"]
         verdict = judge(data)["standing.schedules"]
         self.assertEqual(verdict.state, engine.HOLDS, verdict.evidence)
-        self.assertIn("15 schedules", verdict.evidence)
+        self.assertIn("18 schedules", verdict.evidence)
 
     def test_no_run_anywhere_is_cannot_judge(self):
         data = healthy()
@@ -403,7 +405,7 @@ class ReplayTest(unittest.TestCase):
             code, text = self.run_check(["--replay", HEALTHY, "--out", folder])
             self.assertEqual(code, 0, text)
             # No rule of this snapshot is a gap any more (CLOACINA-T-1080 is in).
-            self.assertIn("holds 33", text)
+            self.assertIn("holds 36", text)
             self.assertNotIn("holds now", text)
             with open(os.path.join(folder, "report", "report.json"), encoding="utf-8") as handle:
                 made = json.load(handle)

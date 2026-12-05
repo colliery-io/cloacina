@@ -141,6 +141,23 @@ PROMISES = {
     ),
     "providers.read_back": (
         "Providers", "A provider task reads back what a provider task of the same run wrote."),
+    # COLLIERY-I-0704, CLOACINA-T-1396: the s3, glue, athena and iceberg
+    # providers on the AWS Emulator, in a workflow of each tenant.
+    "providers.aws_run_once": (
+        "Providers",
+        "Each AWS provider task of a team's workflow runs one time for each attempt, and the run "
+        "ends completed.",
+    ),
+    "providers.aws_written_once": (
+        "Providers",
+        "A completed run of the AWS provider tasks wrote one object, one table of each kind and "
+        "one Iceberg snapshot for each attempt.",
+    ),
+    "providers.aws_read_back": (
+        "Providers",
+        "An AWS provider task reads back, with the id of the run, what a task of the same run "
+        "wrote.",
+    ),
 }
 
 
@@ -149,11 +166,12 @@ PROMISES = {
 # disturbance; the runner refuses a kind that is not here.
 DISTURBANCE_TESTS = {
     "kill_agent": ("failure.agent_dies", "run_once.long_task", "reactors.no_lost_firing",
-                   "reactors.stale_epoch", "providers.run_once"),
+                   "reactors.stale_epoch", "providers.run_once", "providers.aws_run_once"),
     "restart_server": ("failure.server_restart", "run_once.other_replica", "schedules.on_time",
-                       "reactors.no_lost_firing", "providers.run_once"),
+                       "reactors.no_lost_firing", "providers.run_once",
+                       "providers.aws_run_once"),
     "postgres_away": ("failure.postgres_away", "schedules.backlog", "reactors.no_lost_firing",
-                      "providers.run_once"),
+                      "providers.run_once", "providers.aws_run_once"),
     "fill_capacity": ("capacity.waits", "run_once.no_free_agent", "schedules.on_time"),
 }
 
