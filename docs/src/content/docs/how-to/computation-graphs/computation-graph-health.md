@@ -137,7 +137,11 @@ A reactor also shows `degraded` while its checkpoint is over `--reactor-checkpoi
 }
 ```
 
-For a reactor on an agent, the agent does not send such a checkpoint. The reactor keeps running, nothing after its last stored checkpoint is durable, and the agent does not ack its injected events until a checkpoint fits. For a reactor in the server process (`--single-trust`), the checkpoint is the rows of the reactor in the database. `bytes` is the size of those rows. The server does not write them until the state fits again. `bytes` does not count the queue of a `sequential` reactor. `largest_accumulators` names at most 3 accumulators, the largest first. The counter is `cloacina_reactor_checkpoints_over_max_total`.
+For a reactor on an agent, the agent does not send such a checkpoint. The reactor keeps running, nothing after its last stored checkpoint is durable, and the agent does not ack its injected events until a checkpoint fits.
+
+For a reactor in the server process (`--single-trust`), the checkpoint is the rows of the reactor in the database. `bytes` is the size of those rows. The server does not write them until the state fits again.
+
+`bytes` does not count the queue of a `sequential` reactor. `largest_accumulators` names at most 3 accumulators, the largest first. The counter is `cloacina_reactor_checkpoints_over_max_total`.
 
 ## Inspect the reactor firings
 
