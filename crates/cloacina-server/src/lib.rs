@@ -3567,6 +3567,10 @@ mod tests {
     /// The reactive state of a tenant's graphs is in its schema (CLOACINA-T-1080).
     mod reactor_firings_tenant;
 
+    /// The size limits of a reactor in the server process, through the
+    /// router (CLOACINA-T-1380).
+    mod reactor_limits_in_process;
+
     /// The global tables move to `cloacina_global`; `public`'s own pool
     /// (CLOACINA-T-1080).
     mod global_split;

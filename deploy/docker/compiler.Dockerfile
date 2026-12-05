@@ -18,13 +18,16 @@ ARG RUST_VERSION=1.100.0
 # with uv (CLOACINA-T-1073). The same version as docker/Dockerfile.compiler;
 # a test of cloacina-server checks that the two agree.
 ARG UV_VERSION=0.9.21
+# CLOACINA-T-1374: the stage (or the image) with the compiled third-party
+# crates. See "The dependency layer" below.
+ARG DEPS_IMAGE=deps
 
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 
 # ---------------------------------------------------------------------------
 # Stage 1: Build
 # ---------------------------------------------------------------------------
-FROM rust:${RUST_VERSION}-bookworm AS builder
+FROM rust:${RUST_VERSION}-bookworm AS toolchain
 
 # Same build chain as the cloacina-server builder stage.
 RUN apt-get update \
@@ -42,17 +45,37 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY . .
 
-# CLOACINA-T-1374: the cargo registry is a BuildKit cache mount, shared with
-# the cloacina-server and cloacina-agent Dockerfiles: a build after one of
-# them in the same builder downloads no crate. A cache mount is not a layer
-# and is not in the image. The `target` folder is not shared with them: this
-# stage has a different base image (not `slim`), and a build script can find
-# a system library here that their base image does not have.
-RUN --mount=type=cache,id=cloacina-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=cloacina-cargo-git,target=/usr/local/cargo/git,sharing=locked \
-    cargo build --release --locked -p cloacina-compiler --bin cloacina-compiler
+# ---------------------------------------------------------------------------
+# The dependency layer (CLOACINA-T-1374)
+# ---------------------------------------------------------------------------
+# The stage `skeleton` makes the skeleton of the workspace: each Cargo.toml,
+# the Cargo.lock, and an empty source file for each target
+# (ci/images/skeleton.py). The stage `deps` compiles the third-party crates
+# from it. A change to a source file gives the same skeleton, so Docker uses
+# the layer of `deps` again and the last stage compiles only the crates of
+# this repository.
+#
+# In CI the layer is a prebuilt image (`compiler-deps` in ci/images/tags.sh): the
+# build gets it with `--build-arg DEPS_IMAGE=<image>`. With no argument the
+# build makes the stage here. The two give the same image.
+FROM toolchain AS skeleton
+COPY . /src
+RUN python3 /src/ci/images/skeleton.py /src /skeleton
+
+FROM toolchain AS deps
+COPY --from=skeleton /skeleton /app
+COPY ci/images/prune.sh /usr/local/bin/cloacina-prune
+# The prune removes the output of the empty crates of this repository:
+# cargo must compile them from the real source files in the next stage.
+RUN cargo build --release --locked -p cloacina-compiler --bin cloacina-compiler \
+ && bash /usr/local/bin/cloacina-prune /app/target /app
+
+FROM ${DEPS_IMAGE} AS builder
+
+# The real source files.
+COPY . .
+RUN cargo build --release --locked -p cloacina-compiler --bin cloacina-compiler
 
 # ---------------------------------------------------------------------------
 # Stage 2: Runtime — full rust image so `cargo build` works on uploaded packages

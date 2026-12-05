@@ -500,6 +500,26 @@ worker logs and drops a value that is not JSON.
 **Fix:** run an agent of the tenant, of this release. With an actuator, the
 fleet loop keeps one agent for a tenant with a reactor.
 
+### A Rust polling accumulator in a package sends nothing
+
+**Cause:** the host calls the poll function through the plugin interface of
+the package. The log of the process that runs the reactor (on a server
+without single trust, the log of the agent) gives the reason:
+
+- A warning that has `CLOACINA-T-1378` in it: the package library has no
+  method `invoke_accumulator_poll`.
+- "the poll gave no value": the poll function panicked, or the poll passed
+  its time limit. The next interval polls again.
+- "the poll before has not returned": a poll blocks its thread. The host
+  polls nothing for that accumulator until the poll returns.
+
+A poll function that returns `None` sends nothing and writes no warning.
+
+**Fix:** build the package again with this release. For a slow poll, make
+the function faster, or set a longer limit with `timeout` on
+`#[polling_accumulator]`. Do not block the thread in the poll function: use
+async calls.
+
 ### A reactor is unassigned
 
 **Symptom:** `GET /v1/health/reactors` shows the reactor with the health
@@ -544,6 +564,8 @@ open in the outbox.
 `--reactor-checkpoint-max-bytes` (256 KiB by default). The agent does not
 send such a checkpoint. The reactor keeps running, but nothing after its
 last stored checkpoint is durable, and the agent does not ack its injected events.
+On a server with `--single-trust`, the size is that of the reactor's rows in
+the database, and the server does not write them.
 
 **Fix:** make the state smaller. `largest_accumulators` names the
 accumulators to look at. Lower the `capacity` of a state accumulator or the

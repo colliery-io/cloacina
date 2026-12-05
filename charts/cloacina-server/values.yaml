@@ -309,6 +309,29 @@ packages:
   maxUnpackedBytes: 524288000
 
 # ===========================================================================
+# Extra CA bundle of WASM plugins (CLOACINA-T-1398)
+#
+# CA certificates that the outbound HTTPS calls (`wasi:http`) of WASM plugins
+# trust in addition to the public roots: for an internal service whose
+# certificate a private CA signs. They grant no egress. Both empty: no bundle.
+# ===========================================================================
+extraCaBundle:
+  # -- A ConfigMap in the release namespace that holds a PEM bundle under
+  # `extraCaBundle.key`. The chart mounts it read-only into the server and the
+  # chart's compiler and sets `CLOACINA_EXTRA_CA_BUNDLE`
+  # (`--extra-ca-bundle`). With `fleet.actuator=kubernetes` the server copies
+  # the bundle into a Secret `cloacina-extra-ca-bundle` of each tenant
+  # namespace and mounts it into the agents and compilers it starts. Agents
+  # installed apart from this chart need their own (the cloacina-agent
+  # chart's `extraCaBundle`). Set this or `extraCaBundle.secret`, not both.
+  configMap: ""
+  # -- A Secret in the release namespace that holds the bundle; in place of
+  # `extraCaBundle.configMap`.
+  secret: ""
+  # -- Key of the bundle in the ConfigMap or Secret.
+  key: ca-bundle.pem
+
+# ===========================================================================
 # Fleet actuator (CLOACI-I-0127 / T-0814)
 #
 # The server sends every tenant task to an agent of the tenant (CLOACINA-T-1075),

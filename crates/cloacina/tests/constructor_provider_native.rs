@@ -787,26 +787,42 @@ async fn a_full_accumulator_channel_stops_the_stream_source() {
     let work = tempfile::TempDir::new().unwrap();
     let ack_file = work.path().join("acks.txt");
     let given_file = work.path().join("acks.txt.given");
+    // The fixture replaces the file with a rename: it is not there yet, or it
+    // holds a whole count (CLOACINA-T-1399).
     let given = || -> u64 {
-        std::fs::read_to_string(&given_file)
-            .ok()
-            .and_then(|t| t.trim().parse().ok())
-            .unwrap_or(0)
+        match std::fs::read_to_string(&given_file) {
+            Ok(text) => text
+                .parse()
+                .unwrap_or_else(|e| panic!("the count file holds {text:?}: {e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => panic!("read the count file: {e}"),
+        }
     };
     const COUNT: u64 = 1_000_000;
     let (mut boundaries, shutdown, runtime) =
         start_acked_counter(work.path(), &ack_file, COUNT, None).await;
 
     // Nothing takes a boundary: the source comes to a stop far from its end.
-    wait_for("the source to give some items", || given() > 0).await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let stopped_at = given();
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(given(), stopped_at, "the source went on with nothing taken");
-    assert!(
-        stopped_at < COUNT / 10,
-        "the source gave {stopped_at} items with nothing taken"
-    );
+    // It has stopped when its count stays the same for a second.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let mut stopped_at = 0;
+    let mut same_since = std::time::Instant::now();
+    while stopped_at == 0 || same_since.elapsed() < Duration::from_secs(1) {
+        let now = given();
+        assert!(
+            now < COUNT / 10,
+            "the source gave {now} items with nothing taken"
+        );
+        if now != stopped_at {
+            stopped_at = now;
+            same_since = std::time::Instant::now();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the source did not stop: {now} items given"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 
     // The boundaries are taken: the source goes on.
     let drain = tokio::spawn(async move { while boundaries.recv().await.is_some() {} });

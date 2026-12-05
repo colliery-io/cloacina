@@ -20,6 +20,8 @@ The heavy tier runs in three cases:
 - The pull request has the label `full-ci`.
 - The repository variable `MERGE_QUEUE` is not `on`. Then each pull request and each push to `main` runs the two tiers.
 
+The job `CI images` is not in a tier. It runs only when a job of the run uses a prebuilt image that the registry does not have (see [Prebuilt CI images](#prebuilt-ci-images)).
+
 When `MERGE_QUEUE` is `on`, a push to `main` runs the fast tier only. The merge queue ran the heavy tier on the same files. The docs workflow (`.github/workflows/docs.yml`) still publishes the site on a push to `main`.
 
 ## Which jobs run
@@ -35,6 +37,8 @@ The base branch of a pull request also decides some jobs. The jobs that build th
 The last job of the workflow is `CI result`. It needs each job of the two tiers. It fails when a job failed or when GitHub cancelled a job. A job that the workflow skipped passes. `CI result` is the only check that the ruleset on `main` requires.
 
 When you add a job to `ci.yml`, add it to the `needs` list of `CI result`. If you do not, a failure of the new job does not stop a merge.
+
+GitHub does not start a job after a skipped job, unless the `if` of the job has a status check such as `!cancelled()`. GitHub skips the job `CI images` in most runs. Thus each job that has `ci-images` in its `needs` has `!cancelled()` in its `if`. Its `if` also names the result that it needs of each other job, for example `needs.debug-binaries.result == 'success'`. The jobs of the workflows that `ci.yml` calls have `!cancelled()` for the same reason.
 
 ## The label `full-ci`
 
@@ -62,6 +66,114 @@ Do steps 3 and 4 at the same time. With the variable only, no heavy job runs bef
 
 To turn the queue off, delete the variable `MERGE_QUEUE` and disable the ruleset.
 
+## Prebuilt CI images
+
+Some jobs need a build that changes only when a lock file or a pinned version changes. A prebuilt image holds such a build. The images are packages on `ghcr.io`, with the name `ghcr.io/colliery-io/cloacina-ci-<name>`. They are not in the 10 GB of the Actions cache. They are not release images.
+
+| Image | Contents | The jobs that use it |
+|---|---|---|
+| `deps` | The compiled third-party crates of the root crates, for the debug builds of the jobs, and the crate files that cargo downloaded | Debug Binaries, Integration Tests (rust, postgres), Server Tests, Compiler Tests, Crate Tests, OpenAPI Spec Drift, the job `Build Cache` of the examples, and the nightly jobs that build the root crates. Unit Tests, the Feature Builds, Integration Tests (rust, sqlite) and the provider jobs do not use it: the crate `cloacina` is most of their compile time, and the step takes longer than it saves |
+| `duckdb` | The compiled third-party crates of the DuckDB provider and of its certify harness. DuckDB is one of them: its debug build and its release build | Provider Tests (cloacina-provider-duckdb) |
+| `aws-emulator` | The image that `providers/aws-emulator/Dockerfile` builds | AWS Emulator, Provider Tests (cloacina-provider-duckdb) |
+| `server-deps`, `agent-deps`, `compiler-deps` | The stage `deps` of the Dockerfile of a release image: the third-party crates, compiled in release mode | Helm chart e2e, Images (amd64), the nightly Upgrade job (`server-deps`) |
+
+The files of the images are in the folder `ci/images/`. The workflow `.github/workflows/ci-images.yml` builds them.
+
+### How a tag is computed
+
+The tag of an image is a hash of the inputs of the image. The script `ci/images/tags.sh` computes it from the files of the checkout. The same inputs give the same tag in each run. Thus a run uses an image that a different run built, and a pull request that changes an input gets its own image.
+
+| Image | Inputs |
+|---|---|
+| `deps` | The skeleton of the root crates, the folder `ci/images/deps/`, and the scripts `skeleton.py`, `prune.sh` and `push-data.sh` |
+| `duckdb` | The skeleton of the root crates, of the DuckDB provider and of its certify harness, the folder `ci/images/duckdb/`, and the same three scripts |
+| `aws-emulator` | `providers/aws-emulator/Dockerfile` |
+| `server-deps`, `agent-deps`, `compiler-deps` | The skeleton of the root crates, the Dockerfile of the release image, `skeleton.py` and `prune.sh` |
+
+The root crates are the crates of the folder `crates/`, with the `Cargo.toml` and the `Cargo.lock` at the root. Their skeleton is each `Cargo.toml`, the `Cargo.lock`, `rust-toolchain.toml`, and an empty source file for each target. The script `ci/images/skeleton.py` makes it. A change to a source file does not change the skeleton, and does not change a tag. A change to a dependency, to a feature list or to the Rust version changes it.
+
+This command shows the tag of each image for your checkout:
+
+```bash
+ci/images/tags.sh
+```
+
+### When an image is built
+
+The job `Detect Changes` computes the tags and asks the registry for each one. The job `CI images` builds an image when these three conditions are true:
+
+- The registry does not have the tag.
+- A job of the run uses the image.
+- The run can push a package. A pull request from a fork cannot.
+
+The jobs that use an image wait for `CI images`. In most runs each tag is there, and `CI images` does not run.
+
+The jobs `deps` and `duckdb` of `ci-images.yml` do not build in a container. They build on the runner, with the same steps as the jobs that use the image. Thus they have the same system packages, the same Python and the same Rust version. A build script of a dependency records the Python and the system libraries that it found. The jobs that use the image run on the runner, so the image must come from a runner.
+
+The job puts the skeleton at the path of a checkout. Then it runs the cargo commands of `ci/images/<name>/build.sh`. Then it puts the `target` folders in an image that holds only files.
+
+The skeleton has empty source files. The script `ci/images/prune.sh` removes the output of the crates of this repository from the image. Thus a job always compiles them from the real source files.
+
+### How a job uses an image
+
+A job uses an image with the step `./.github/actions/ci-image`:
+
+```yaml
+- name: Compiled dependencies (CI image)
+  uses: ./.github/actions/ci-image
+  with:
+    image: deps
+```
+
+Put the step after the checkout and before the first cargo command. The step computes the tag, pulls the image and copies the files into the checkout and into `~/.cargo`. Then cargo compiles only the crates of this repository. For `aws-emulator`, the step gives the image the tag that `angreal aws-emulator up` starts, and the task builds nothing. For a `*-deps` image, the step pulls nothing: its output `reference` is the value of the build argument `DEPS_IMAGE`.
+
+The jobs do not run in a container. Most of them start containers (the backing services, the AWS Emulator, a kind cluster) and connect to them on `localhost`.
+
+If the image is not there, the step prints a notice and the job builds all by itself. The step does not fail a job.
+
+A job that is in `ci.yml` must also wait for the image. Add `ci-images` to its `needs`, and write its `if` as the section [The check `CI result`](#the-check-ci-result) describes.
+
+### A pull request from a fork
+
+A pull request from a fork cannot push a package, so it builds no image. It can read a public package. Thus it uses each image whose tag is in the registry. If it changes an input of an image (for example `Cargo.lock`), the tag is new and no image has it. Then each job builds its dependencies itself, and takes more time. No job fails for this reason.
+
+### Add a build to an image
+
+When you add a job that builds the root crates with a new set of packages or features, add its cargo command to `ci/images/deps/build.sh`. For a test, use `cargo test --no-run` with the same packages and features. Without the command, the job compiles the dependencies that only it uses.
+
+A change to a file of `ci/images/deps/` changes the tag, and the next run builds the image. To build an image again with no other change, change the number of the line `epoch` in its `build.sh`.
+
+### Add a tool or a system package
+
+The images hold no tool and no system package. A job installs its tools with its own steps (for example `./.github/actions/apt-install` and `./.github/actions/install-angreal`), as before. A step that installs a tool takes 5 to 30 seconds, and an image with the tools takes as much time to pull.
+
+If a dependency compiles against a new system library (a `-dev` package), do these steps:
+
+1. Install the package in each job that builds the dependency.
+2. Install the package in the job `compiled` of `ci-images.yml`.
+3. Change the number of the line `epoch` in `ci/images/deps/build.sh` (and in `ci/images/duckdb/build.sh`, if the DuckDB provider uses the library).
+
+### The image builds of Helm chart e2e
+
+Each Dockerfile of a release image (`Dockerfile`, `docker/Dockerfile.agent`, `deploy/docker/compiler.Dockerfile`) has a stage `deps`. The stage compiles the third-party crates from the skeleton of the root crates. The last build stage starts from it, copies the real source files and compiles the crates of this repository. A change to a source file does not change the stage `deps`.
+
+In CI the stage `deps` is a prebuilt image (`server-deps`, `agent-deps`, `compiler-deps`). Helm chart e2e and the amd64 builds of the job Images give it to the build with the build argument `DEPS_IMAGE`. Thus the layer with the dependencies is in the registry, and not in the Actions cache. The nightly Upgrade job does the same for the server image. The nightly build of the server image exports no layers to the Actions cache.
+
+A build with no `DEPS_IMAGE` argument makes the stage itself. A release build, an arm64 build and a build on your machine do this. The result is the same image.
+
+Helm chart e2e builds `cloacinactl` itself. It does not wait for the job Debug Binaries, because it is the longest job of a run.
+
+### List the images
+
+This command lists the packages and shows if each one is public:
+
+```bash
+gh api "orgs/colliery-io/packages?package_type=container" \
+  --jq '.[] | select(.name | startswith("cloacina-ci-")) | [.name, .visibility] | @tsv'
+```
+
+A run of this repository can read a private package of the repository with its token. A pull request from a fork can read only a public package.
+
 ## Build caches
 
 GitHub gives the repository 10 GB for all its caches. When the caches are larger, GitHub removes the caches with the oldest last read.
@@ -74,72 +186,28 @@ The examples jobs obey the same rule. The job `Build Cache` gives its build to t
 
 ### The keys
 
-The Rust jobs use the action `Swatinem/rust-cache`. The action caches the crates that cargo downloads and the compiled dependencies. It does not cache the compiled crates of this repository.
+Three jobs use the action `Swatinem/rust-cache`. The action caches the crates that cargo downloads and the compiled dependencies. It does not cache the compiled crates of this repository.
 
 | Key | Contents | The job that saves it |
 |---|---|---|
-| `cloacina-workspace` | The dependencies of the debug builds in the root `target` folder | `Build Caches (cloacina-workspace)` |
 | `cloacina-wheel` | The dependencies of the release build of the cloaca wheel | `Build Caches (cloacina-wheel)` |
 | `cloacina-quick-checks` | The clippy output of Quick Checks | Quick Checks, on `main` |
 
 UI Checks has a cache of the folder `ui/target`. Each run restores it, and a run on `main` saves it.
 
-These jobs read `cloacina-workspace`:
-
-- Debug Binaries
-- Integration Tests (rust, postgres) and Server Tests
-- Compiler Tests, Crate Tests and OpenAPI Spec Drift
-- the nightly jobs that build the root crates
-
-The restore of this cache takes 1 to 2 minutes. The cache holds the dependencies only, and the crate `cloacina` is most of the compile time of a job. Thus the cache helps only a job that compiles the dependencies more than one time, with different features. In some jobs the restore takes longer than the cache saves. These jobs have no cache step: Unit Tests, the Feature Builds, Integration Tests (rust, sqlite), Provider Tests, HTTP Provider Tests and AWS Emulator. Measure before you add the cache to a job: compare the time of the step `Cache Rust dependencies` with the compile time that the job saves.
-
-Fleet E2E, CLI E2E, Signing E2E and Metrics Format read `cloacina-workspace` only when they build their own binaries (see [Builds that jobs share](#builds-that-jobs-share)).
-
 The Python Integration Tests and the job Python Wheel read `cloacina-wheel`.
+
+The debug builds of the root crates do not use the Actions cache. Their dependencies are in the image `deps`.
 
 ### The job `Build Caches`
 
-The workflow `.github/workflows/build-caches.yml` has one leg for each of the first two keys. `ci.yml` calls it on a push to `main` that changes Rust code, and the nightly workflow calls it each night. A leg restores its key. If the key is there for the current lock file, the leg stops. If not, the leg runs the build commands of the jobs that read the key, and saves the result.
-
-One job saves each key. If many jobs save one key, the first job to end saves. Then the cache holds only the dependencies of that job.
+The workflow `.github/workflows/build-caches.yml` saves the key `cloacina-wheel`. `ci.yml` calls it on a push to `main` that changes Rust code, and the nightly workflow calls it each night. The job restores the key. If the key is there for the current lock file, the job stops. If not, the job builds the wheel and saves the result.
 
 After a change to `Cargo.lock` or to a `Cargo.toml`, the key is new. Until `Build Caches` saves it on `main`, a job restores the cache of the lock file before and compiles the dependencies that changed.
 
-### Add a job to a key
+A job that reads the key must have the three variables `CARGO_NET_RETRY`, `CARGO_NET_GIT_FETCH_WITH_CLI` and `CARGO_HTTP_MULTIPLEXING`, with the values of `build-caches.yml`. Do not set a different variable whose name starts with `CARGO` or `RUST` on the job: set it on the step that needs it. Do not set the inputs `workspaces`, `cache-targets` or `cache-bin`.
 
-1. Put the step `- uses: ./.github/actions/free-disk-space` after the checkout. Then put this step after the step that installs Rust:
-
-   ```yaml
-   - name: Cache Rust dependencies
-     uses: Swatinem/rust-cache@v2
-     with:
-       shared-key: "cloacina-workspace"
-       save-if: false
-   ```
-
-2. Do not set the inputs `workspaces`, `cache-targets` or `cache-bin`. GitHub puts the list of cached folders in the key.
-3. Make sure that the workflow of the job has the three variables `CARGO_NET_RETRY`, `CARGO_NET_GIT_FETCH_WITH_CLI` and `CARGO_HTTP_MULTIPLEXING`, with the values of `build-caches.yml`. Do not set a different variable whose name starts with `CARGO` or `RUST` on the job: set it on the step that needs it. The action puts these variables in the key.
-4. Add the build command of the job to the step of the key in `build-caches.yml`. For a test, add `--no-run`. Use the same packages and features as the job.
-
-If step 2 or step 3 is wrong, the job gets no cache and shows no error. To check, open the step `Cache Rust dependencies` in the log of the job. The line `Restored from cache key "..." full match: true` shows a hit. The line `No cache found.` shows that the key of the job is different.
-
-A build that no job on `main` can save gets no cache step. Examples are the target folders of the provider crates, Macro Tests and the coverage job.
-
-The restored cache of `cloacina-workspace` uses several GB of the runner's disk. A job that reads it also has the step `./.github/actions/free-disk-space`.
-
-### The image builds of Helm chart e2e
-
-Helm chart e2e has no build cache: the three images and the kind cluster need the runner's disk. The job builds `cloacinactl` itself. It does not wait for the job Debug Binaries, because it is the longest job of a run.
-
-The three image builds have no layer cache between runs. Each Dockerfile copies all the files before its one `cargo build` command. Thus a later run can use the compiled layer only when it has the same files, and a change to a chart changes the files.
-
-Inside one job, the builds share BuildKit cache mounts. A cache mount is a folder that BuildKit keeps between the builds of one job. It is not a layer, it is not in the image, and it uses none of the 10 GB of the Actions cache.
-
-The three Dockerfiles share the mount of the cargo registry. The `cloacina-server` and `cloacina-agent` Dockerfiles also share the mount of the `target` folder, because they have the same base image. Thus the agent build uses the dependencies that the server build compiled. The compiler Dockerfile has a different base image and its own `target` folder.
-
-A release build of one image starts with empty mounts and gives the same image.
-
-A layer cache between runs needs a registry. That is a decision about the packages of the repository, and the maintainers did not make it.
+The action puts the variables in the key, and GitHub puts the list of cached folders in the key. A job with a different key gets no cache and shows no error. To check, open the step of the action in the log of the job. The line `Restored from cache key "..." full match: true` shows a hit.
 
 ### Measure the caches
 
@@ -150,7 +218,7 @@ gh api --paginate "repos/colliery-io/cloacina/actions/caches?per_page=100" \
   --jq '.actions_caches[] | [.ref, (.size_in_bytes / 1048576 | floor), .key] | @tsv'
 ```
 
-After a run of `Build Caches` on `main`, the list shows the keys of the table on `refs/heads/main`. A pull request run adds no entry that starts with `v0-rust-`.
+A pull request run adds no entry that starts with `v0-rust-`.
 
 ## Builds that jobs share
 
@@ -186,9 +254,9 @@ Each `cargo run` example has its own lock file and, by default, its own `target`
 
 ### Add a test lane
 
-A test lane is a job that runs `cargo test`. Only one lane builds each test program of this repository, with the features of that lane. For this reason no lane takes its test programs from a different job. Each lane compiles the crates of this repository.
+A test lane is a job that runs `cargo test`. Only one lane builds each test program of this repository, with the features of that lane. For this reason no lane takes its test programs from a different job. The lane compiles the crates of this repository.
 
-1. Add the job to `ci.yml` or to `cloacina.yml`. Add the cache `cloacina-workspace` only if it saves time (see [Add a job to a key](#add-a-job-to-a-key)).
+1. Add the job to `ci.yml` or to `cloacina.yml`. Add the step of [How a job uses an image](#how-a-job-uses-an-image) only if it saves time. The step takes about 1 minute, and the crate `cloacina` is most of the compile time of a job. If you add the step, add the cargo command of the job to the image (see [Add a build to an image](#add-a-build-to-an-image)).
 2. Give the job a tier: add an output to `ci-plan.sh` and read it in the `if` of the job.
 3. Add the job to the `needs` list of `CI result`.
 4. If the job starts one of the four binaries, use the job `Debug Binaries`.
@@ -197,4 +265,8 @@ A test lane is a job that runs `cargo test`. Only one lane builds each test prog
 
 The certify harnesses of AWS Emulator, Provider Tests and HTTP Provider Tests build cloacina in the root `target` folder (`CARGO_TARGET_DIR` on the step). Thus one job builds cloacina one time. Each harness has its own lock file, so the cache `cloacina-workspace` gives it nothing.
 
-The DuckDB provider compiles DuckDB from its C++ source. The S3 tests of the DuckDB provider run in `Provider Tests (cloacina-provider-duckdb)`, which starts the AWS Emulator for them. Thus only one job compiles DuckDB.
+The DuckDB provider compiles DuckDB from the C++ source in the crate `libduckdb-sys` (the feature `bundled`). The S3 tests of the DuckDB provider run in `Provider Tests (cloacina-provider-duckdb)`, which starts the AWS Emulator for them. Thus only one job builds the DuckDB provider.
+
+That job takes the image `duckdb`, which has DuckDB compiled from the same crate, and compiles no C++. The provider that a release ships does not change: it compiles DuckDB from the source.
+
+With no image, the job compiles DuckDB two times. One debug build is for `cargo clippy` and `cargo test`. One release build is for the package of the certify harness. The step sets `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG`. Without it, cargo compiles the crates that a build script uses with different settings in `cargo clippy` and in `cargo test`. Then the build script of `libduckdb-sys` runs one time for each command.

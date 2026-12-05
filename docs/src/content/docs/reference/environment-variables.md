@@ -124,6 +124,12 @@ variables on the agents that they start:
   the server can select the pod that stops when a pool scales down.
 - `CLOACINA_MAX_UNPACKED_BYTES`: the value of the server, when that is not the
   default.
+- `CLOACINA_EXTRA_CA_BUNDLE`: the Kubernetes actuator, when the server has an
+  extra CA file (`--extra-ca-bundle`). The server copies the file to the
+  Secret `cloacina-extra-ca-bundle` of the tenant namespace, mounts it
+  read-only at `/etc/cloacina/extra-ca` and sets the variable to
+  `/etc/cloacina/extra-ca/ca-bundle.pem`. It does the same for the tenant
+  compilers. The Docker actuator does not give the file to its agents.
 - `CLOACINA_AGENT_MAX_CONCURRENCY` from the `max_concurrency` of the pool, and
   `CLOACINA_AGENT_POOL` for a pool other than `default`.
 - `CLOACINA_AGENT_WARM_WORKER_IDLE_SECONDS` from the

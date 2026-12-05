@@ -31,6 +31,7 @@ re-exports all the constants except `METHOD_GET_INPUT_INTERFACE`.
 | 8 | `invoke_triggerless_graph` | `TriggerlessGraphInvokeResult` | version 2 |
 | 9 | `get_input_interface` | `InputInterfaceDescriptor` | version 3 |
 | 10 | `get_constructor_metadata` | `Vec<ConstructorPackageMetadata>` | version 4 |
+| 11 | `invoke_accumulator_poll` | `AccumulatorPollResult` | version 9 |
 
 The host treats `CallError::NotImplemented` from an optional method as
 "the package declares none of these items".
@@ -193,6 +194,28 @@ parses each value with `serde_json::from_str` before it binds the value.
 The host treats `NotImplemented` as "the package declares no constructor
 nodes". The `cloacina_workflow_plugin::package!()` shell fills the result
 from `inventory::iter::<ConstructorEntry>`.
+## Method Index 11 — `invoke_accumulator_poll`
+
+This method runs one poll of a polling accumulator of the package. The host
+calls it at each interval of the accumulator. The caller is the worker of the
+reactor on an agent, or the process that loads the package: a daemon, or a
+server with `--single-trust`.
+
+The input is an `AccumulatorPollRequest`: `accumulator_name`, the name of the
+`#[polling_accumulator]` function, and `timeout_ms`, the time limit of the
+poll (`0` for no limit). The shell finds the `PollingAccumulatorEntry` of
+that name and runs its poll function on a runtime of the package.
+
+The output is an `AccumulatorPollResult`. `value_json` holds the value of the
+poll as JSON text, or nothing when the function returned `None`. `error`
+tells why a poll gave no value:
+
+- The package has no accumulator of that name.
+- The function panicked.
+- The poll passed its time limit.
+- The value is not JSON.
+
+The host writes a warning for an error and polls again at the next interval.
 
 ## Python Packages
 
@@ -255,6 +278,10 @@ version (`plugin interface mismatch`); see the
   `TriggerPackageMetadata` got `poll_timeout`, and `TriggerInvokeRequest`
   and `TriggerInvokeResult` got `cursor_json`, the trigger cursor as JSON
   text.
+- **9, no bump**: added `invoke_accumulator_poll` at method index 11,
+  `#[optional(since = 9)]`. No release shipped version 9 before this method.
+  A package from an earlier commit of version 9 answers `NotImplemented`:
+  its polling accumulators emit nothing until you build it again.
 
 The compiler records the interface version on each Rust package that it
 builds. An agent reports its version when it registers. The server sends a

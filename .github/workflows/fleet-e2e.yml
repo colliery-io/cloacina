@@ -41,6 +41,10 @@ env:
 jobs:
   fleet-e2e:
     name: Fleet E2E
+    # CLOACINA-T-1374: `!cancelled()`, because the job of ci.yml that calls
+    # this workflow can have a skipped job (`CI images`) in its `needs`, and
+    # a job with no status check in its `if` does not run after a skipped job.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
@@ -60,13 +64,12 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       # With the binaries of `Debug Binaries` nothing here builds in the
-      # root `target`, so the job does not restore the build cache.
-      - name: Cache Rust dependencies
+      # root `target`, so the job does not take the CI image `deps`.
+      - name: Compiled dependencies (CI image)
         if: ${{ !inputs.prebuilt_binaries }}
-        uses: Swatinem/rust-cache@v2
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       - name: Install libpq
         uses: ./.github/actions/apt-install
@@ -100,6 +103,8 @@ jobs:
   # A job of its own: its builds and its waits for a failover are long.
   graph-runner:
     name: Graph runner E2E
+    # CLOACINA-T-1374: `!cancelled()`, as for the job `fleet-e2e`.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     services:
@@ -130,17 +135,15 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      # CLOACINA-T-1374: the shared key, and no save: only a run on `main`
-      # saves a build cache (build-caches.yml). A key of its own that each
-      # run saves is 2 GB for each run, on a ref that no other run reads.
-      # With the binaries of `Debug Binaries` nothing here builds in the
-      # root `target`, so the job does not restore the cache.
-      - name: Cache Rust dependencies
+      # CLOACINA-T-1374: the compiled dependencies of the root workspace, from
+      # the prebuilt image `deps`. With the binaries of `Debug Binaries`
+      # nothing here builds in the root `target`, so the job does not take
+      # the image.
+      - name: Compiled dependencies (CI image)
         if: ${{ !inputs.prebuilt_binaries }}
-        uses: Swatinem/rust-cache@v2
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       # libsasl2-dev: the compiler builds the native Kafka provider (rdkafka).
       # postgresql-client: the tests read the reactor's owner with psql.

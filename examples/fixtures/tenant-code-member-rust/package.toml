@@ -1,0 +1,16 @@
+# Fixture of the graph runner lane (CLOACINA-T-1382): a reactor that a member
+# of a NATIVE provider runs. The member decides when the reactor fires, in the
+# worker of the reactor on an agent. The provider is a dependency in
+# Cargo.toml: the compiler bundles it from there.
+[package]
+name = "tenant-code-member-rust"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+graph_name = "tenant_code_member"
+language = "rust"
+description = "graph runner fixture: a reactor run by a native provider member"
+author = "Cloacina Test Fixtures"

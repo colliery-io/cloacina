@@ -138,4 +138,46 @@ single trust.
 {{- if not (or $actuator $external $singleTrust) -}}
 {{- fail "cloacina-server: the server runs tenant tasks only on agents. Set `fleet.actuator=kubernetes` (the server makes the agents), or `fleet.externalAgents=true` (you run agents, for example with the cloacina-agent chart), or `server.singleTrust=true` (every tenant is trusted as much as the server, and tenant code runs in the server process)" -}}
 {{- end -}}
+{{- if and .Values.extraCaBundle.configMap .Values.extraCaBundle.secret -}}
+{{- fail "cloacina-server: set one of `extraCaBundle.configMap` or `extraCaBundle.secret`, not both" -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The extra CA bundle of WASM plugins' wasi:http (CLOACINA-T-1398): the
+variable, the mount and the volume of the server and compiler containers.
+Each renders nothing when neither `extraCaBundle.configMap` nor
+`extraCaBundle.secret` is set.
+*/}}
+{{- define "cloacina-server.extraCaBundleEnv" -}}
+{{- if or .Values.extraCaBundle.configMap .Values.extraCaBundle.secret }}
+- name: CLOACINA_EXTRA_CA_BUNDLE
+  value: {{ printf "/etc/cloacina/extra-ca/%s" .Values.extraCaBundle.key | quote }}
+{{- end }}
+{{- end -}}
+
+{{- define "cloacina-server.extraCaBundleMount" -}}
+{{- if or .Values.extraCaBundle.configMap .Values.extraCaBundle.secret }}
+- name: extra-ca
+  mountPath: /etc/cloacina/extra-ca
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "cloacina-server.extraCaBundleVolume" -}}
+{{- if .Values.extraCaBundle.configMap }}
+- name: extra-ca
+  configMap:
+    name: {{ .Values.extraCaBundle.configMap }}
+    items:
+      - key: {{ .Values.extraCaBundle.key }}
+        path: {{ .Values.extraCaBundle.key }}
+{{- else if .Values.extraCaBundle.secret }}
+- name: extra-ca
+  secret:
+    secretName: {{ .Values.extraCaBundle.secret }}
+    items:
+      - key: {{ .Values.extraCaBundle.key }}
+        path: {{ .Values.extraCaBundle.key }}
+{{- end }}
 {{- end -}}

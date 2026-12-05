@@ -238,6 +238,15 @@ struct Args {
     /// task runs has the task's ids under `span`.
     #[arg(long, env = "CLOACINA_AGENT_LOG_FORMAT", default_value_t)]
     log_format: cloacina::task_logs::LogFormat,
+    /// A PEM file of CA certificates that the outbound HTTPS calls
+    /// (`wasi:http`) of WASM plugins trust in addition to the public roots:
+    /// for an internal service whose certificate a private CA signs. The
+    /// agent's workers get it too. The file is read once at start; a file
+    /// that is missing, empty or holds a certificate that is not valid stops
+    /// the start. It grants no egress. Not the CA of the server connection:
+    /// that is `--ca-file`.
+    #[arg(long, env = "CLOACINA_EXTRA_CA_BUNDLE", value_name = "PATH")]
+    extra_ca_bundle: Option<std::path::PathBuf>,
 }
 
 /// The environment variable the agent's key may arrive in.
@@ -518,6 +527,33 @@ mod log_format_tests {
             Some(std::path::PathBuf::from("/etc/cloacina/ca/ca.crt"))
         );
     }
+
+    /// CLOACINA-T-1398: the extra CA bundle is optional, names a path, and
+    /// is read from the variable the chart and the actuator set.
+    #[test]
+    fn the_extra_ca_bundle_is_optional_and_read_from_its_variable() {
+        use clap::CommandFactory;
+        assert_eq!(parse(&[]).unwrap().extra_ca_bundle, None);
+        assert_eq!(
+            parse(&["--extra-ca-bundle", "/etc/cloacina/extra-ca/ca-bundle.pem"])
+                .unwrap()
+                .extra_ca_bundle,
+            Some(std::path::PathBuf::from(
+                "/etc/cloacina/extra-ca/ca-bundle.pem"
+            ))
+        );
+        let command = Args::command();
+        let arg = command
+            .get_arguments()
+            .find(|a| a.get_id() == "extra_ca_bundle")
+            .expect("the flag exists");
+        assert_eq!(
+            arg.get_env(),
+            Some(std::ffi::OsStr::new(
+                cloacina::registry::loader::extra_ca::EXTRA_CA_BUNDLE_ENV
+            ))
+        );
+    }
 }
 
 /// Backoff bounds for the reconnect loop.
@@ -669,7 +705,19 @@ fn worker_settings_from(
         },
         "tasks run in worker processes"
     );
+    // CLOACINA-T-1398: a worker loads WASM plugins too. It keeps the agent's
+    // environment, but the bundle may have come from the flag: its path goes
+    // by name.
+    let env = cloacina::registry::loader::extra_ca::child_env_value()
+        .map(|path| {
+            vec![(
+                cloacina::registry::loader::extra_ca::EXTRA_CA_BUNDLE_ENV.to_string(),
+                path.to_string_lossy().into_owned(),
+            )]
+        })
+        .unwrap_or_default();
     Ok(worker::WorkerSettings {
+        env,
         watchdog: memory::Watchdog::new(agent_memory),
         default_memory_limit,
         address_space_factor: args.task_address_space_factor,
@@ -710,6 +758,20 @@ async fn run(args: Args) -> Result<()> {
     }
     let http = extra_roots.http_client()?;
     let ws_connector = extra_roots.ws_connector();
+
+    // CLOACINA-T-1398: the extra CA bundle of WASM plugins, for tasks that
+    // run in this process and, by its path, for the workers. A bundle that
+    // cannot be used stops the start.
+    if let Some(bundle) =
+        cloacina::registry::loader::extra_ca::install_from_path(args.extra_ca_bundle.as_deref())
+            .map_err(|e| anyhow::anyhow!("--extra-ca-bundle / CLOACINA_EXTRA_CA_BUNDLE: {e}"))?
+    {
+        info!(
+            extra_ca_bundle = ?bundle.path(),
+            certificates = bundle.len(),
+            "WASM plugins trust the extra CA bundle for wasi:http"
+        );
+    }
 
     // Install the PyO3 Python runtime so the agent can load Python-packaged
     // workflows (not just Rust cdylibs). Idempotent. (CLOACI-T-0716)
@@ -4393,6 +4455,47 @@ mod tests {
 
         let bad = parse_args(&["--memory", "64Mi"]);
         assert!(worker_settings_from(&bad, &tempdir()).is_err());
+    }
+
+    /// CLOACINA-T-1398: with an extra CA bundle the workers get its path in
+    /// `CLOACINA_EXTRA_CA_BUNDLE`, where the worker reads it at its first
+    /// job. A bundle that cannot be used is refused with its path.
+    #[test]
+    fn the_workers_get_the_path_of_the_extra_ca_bundle() {
+        use cloacina::registry::loader::extra_ca;
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let dir = tempdir();
+        let bad = dir.join("bad.pem");
+        std::fs::write(&bad, "not a certificate\n").unwrap();
+        let err = extra_ca::install_from_path(Some(&bad))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(&bad.display().to_string()), "{err}");
+
+        // The test CA of `tls.rs`.
+        let pem = "-----BEGIN CERTIFICATE-----
+MIIBnjCCAUOgAwIBAgIUfkN4aMUrFO/E3cPa88tW88sGLOowCgYIKoZIzj0EAwIw
+GzEZMBcGA1UEAwwQY2xvYWNpbmEgdGVzdCBDQTAgFw0yNjExMjcyMjE0NTJaGA8y
+MTI2MTEwMzIyMTQ1MlowGzEZMBcGA1UEAwwQY2xvYWNpbmEgdGVzdCBDQTBZMBMG
+ByqGSM49AgEGCCqGSM49AwEHA0IABHHbKpLz77G7Cjfz7F1sBYKpuCOPB/5fNK7C
+bVQqSW6+g1Ouo2wGounO4qQEq/rqOgNZrag/e0nwHgjeBO7nOSWjYzBhMB0GA1Ud
+DgQWBBQPVObDqyll4COcSgfZmwPmdwW1CTAfBgNVHSMEGDAWgBQPVObDqyll4COc
+SgfZmwPmdwW1CTAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAKBggq
+hkjOPQQDAgNJADBGAiEA4lKn+iviOItlhJz8LxsxoJQIbtikQP40kSpjCiaUu28C
+IQC0jrq7JYgeR4eO19kvpDf+Yo4jlOqxrdgy91fR5Z/v1w==
+-----END CERTIFICATE-----
+";
+        let good = dir.join("ca-bundle.pem");
+        std::fs::write(&good, pem).unwrap();
+        extra_ca::install_from_path(Some(&good)).unwrap();
+        let settings = worker_settings_from(&parse_args(&[]), &dir).unwrap();
+        assert_eq!(
+            settings.env,
+            vec![(
+                extra_ca::EXTRA_CA_BUNDLE_ENV.to_string(),
+                good.to_string_lossy().into_owned()
+            )]
+        );
     }
 
     /// A cancel push stops nothing that does not run, is remembered, and is

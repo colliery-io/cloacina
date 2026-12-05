@@ -298,8 +298,8 @@ provider:
 wasm-target = "wasm32-wasip3"   # The compiler and `cloacinactl` build for WASI 0.3.
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-fidius-guest = { version = "=0.6.0", features = ["wasi-p3"] }
-fidius-macro = { version = "=0.6.0", features = ["wasi-p3"] }
+fidius-guest = { version = "=0.6.1", features = ["wasi-p3"] }
+fidius-macro = { version = "=0.6.1", features = ["wasi-p3"] }
 wit-bindgen = "0.62"
 wasip3 = "=0.9.0"               # WASI 0.3 clocks, filesystem and sockets.
 ```
@@ -327,7 +327,7 @@ impl Nap {
 - A member of a `wasm32-wasip3` provider that a time limit stops loses its
   in-memory state.
 - WASI 0.3 support in wasmtime is not semver-stable. Cloacina pins the exact
-  versions of fidius (0.6.0) and wasmtime (51.0.0), and a later release can
+  versions of fidius (0.6.1) and wasmtime (51.0.0), and a later release can
   change the WASI 0.3 interfaces that a provider uses.
 
 ## HTTP members: the shared HTTP base
@@ -439,6 +439,12 @@ fidius-core = { version = "0.6", features = ["async"] }
 fidius-macro = "0.6"
 rdkafka = "0.39"          # The C dependency goes in the provider.
 ```
+
+A Rust package that names a member of the provider with `from = ...` must
+have the provider crate in its `[dependencies]`, as for a WASM provider. The
+package sets `default-features = false` there: the `native` feature is for
+the build that the compiler makes. See
+[Consume a Constructor Provider](../consume-a-provider/).
 
 A task or trigger member of a native provider can be `fn` or `async fn`. The
 member runs on the async runtime of the provider, and the host holds no thread

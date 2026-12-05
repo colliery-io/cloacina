@@ -362,6 +362,7 @@ spec:
               value: {{ .Values.packages.maxPackageBytes | int64 | quote }}
             - name: CLOACINA_MAX_UNPACKED_BYTES
               value: {{ .Values.packages.maxUnpackedBytes | int64 | quote }}
+            {{- with include "cloacina-server.extraCaBundleEnv" . | trim }}{{ . | nindent 12 }}{{ end }}
             {{- with .Values.server.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -386,12 +387,14 @@ spec:
               mountPath: /home/cloacina
             - name: tmp
               mountPath: /tmp
+            {{- with include "cloacina-server.extraCaBundleMount" . | trim }}{{ . | nindent 12 }}{{ end }}
       volumes:
         # readOnlyRootFilesystem requires emptyDirs for any writable paths.
         - name: home
           emptyDir: {}
         - name: tmp
           emptyDir: {}
+        {{- with include "cloacina-server.extraCaBundleVolume" . | trim }}{{ . | nindent 8 }}{{ end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

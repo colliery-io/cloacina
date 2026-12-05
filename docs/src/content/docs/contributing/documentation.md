@@ -152,7 +152,7 @@ For example, from a page in `explanation/engine/`:
 
 ## Pages: Markdown and MDX
 
-Write a page in Markdown (`.md`). If a page uses a Starlight component, such as `<Tabs>`, write it in MDX (`.mdx`). In MDX text, write `{`, `}` and `<` as `\{`, `\}` and `&lt;`. Use the Starlight asides (`:::note`, `:::tip`, `:::caution`, `:::danger`) for hints. Use a `mermaid` code block for a diagram.
+Write a page in Markdown (`.md`). If a page uses a Starlight component, such as `<Tabs>`, write it in MDX (`.mdx`). In MDX text, write `{`, `}` and `<` as `\{`, `\}` and `&lt;`. Use the Starlight asides (`:::note`, `:::tip`, `:::caution`, `:::danger`) for hints. Use a `mermaid` code block for a diagram. For an architecture diagram, see [C4 Diagrams](../c4-diagrams/).
 
 Write facts only. If you did not verify a detail, do not put it on the page. Put it in the pull request.
 

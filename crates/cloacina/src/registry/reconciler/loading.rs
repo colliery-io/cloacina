@@ -609,11 +609,40 @@ impl RegistryReconciler {
                         .await?,
                 );
                 // Step 3: reactors → graph scheduler.
-                self.step_load_reactors(
+                // CLOACINA-T-1378: a polling accumulator runs its poll
+                // function in the package library, so the library is opened
+                // before the reactors; step 5 runs the graph in the same one.
+                let poll_library =
+                    if crate::computation_graph::packaging_bridge::declares_polling_accumulator(
+                        &view.reactors,
+                        view.graph.as_ref(),
+                        &cloacina_manifest.metadata.accumulators,
+                    ) {
+                        match crate::computation_graph::packaging_bridge::LoadedGraphPlugin::load(
+                            &library_data,
+                        ) {
+                            Ok(plugin) => Some(Arc::new(plugin)),
+                            Err(e) => {
+                                return Err(self
+                                .refuse_graph_load(
+                                    &metadata,
+                                    &reactor_names_of(&view),
+                                    &format!(
+                                        "the library of its polling accumulators cannot be opened: {e}"
+                                    ),
+                                )
+                                .await);
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                self.step_load_reactors_from_library(
                     &metadata,
                     &view,
                     &cloacina_manifest.metadata,
                     provider_root.as_deref(),
+                    poll_library.as_ref(),
                 )
                 .await?;
                 // Step 4: trigger-less CGs — register FFI adapters for any
@@ -633,12 +662,19 @@ impl RegistryReconciler {
                         &metadata,
                         &view,
                         &cloacina_manifest.metadata,
-                        |graph| {
-                            crate::computation_graph::packaging_bridge::try_build_declaration_from_ffi_in(
+                        |graph| match poll_library.clone() {
+                            Some(library) => Ok(
+                                crate::computation_graph::packaging_bridge::declaration_from_plugin(
+                                    graph,
+                                    library,
+                                    provider_root.as_deref(),
+                                ),
+                            ),
+                            None => crate::computation_graph::packaging_bridge::try_build_declaration_from_ffi_in(
                                 graph,
                                 &library_data,
                                 provider_root.as_deref(),
-                            )
+                            ),
                         },
                         provider_root.as_deref(),
                     )
@@ -1035,6 +1071,7 @@ impl RegistryReconciler {
                         &cloacina_manifest.metadata,
                         cg_provider_root.as_deref(),
                         graph_reactor,
+                        None,
                     )
                     .await?;
                     // CLOACINA-T-1153: each error of the graph load fails the
@@ -2455,6 +2492,21 @@ impl RegistryReconciler {
         // resolve there — never against process-wide state another tenant shares.
         provider_root: Option<&std::path::Path>,
     ) -> Result<(), RegistryError> {
+        self.step_load_reactors_from_library(metadata, view, manifest, provider_root, None)
+            .await
+    }
+
+    /// [`Self::step_load_reactors`] for a Rust package whose library is
+    /// loaded (CLOACINA-T-1378): a polling accumulator of a reactor runs its
+    /// poll function in `library`.
+    pub(super) async fn step_load_reactors_from_library(
+        &self,
+        metadata: &WorkflowMetadata,
+        view: &PackageLoadView,
+        manifest: &cloacina_workflow_plugin::CloacinaMetadata,
+        provider_root: Option<&std::path::Path>,
+        library: Option<&Arc<crate::computation_graph::packaging_bridge::LoadedGraphPlugin>>,
+    ) -> Result<(), RegistryError> {
         // CLOACINA-T-1135: the reactor of this package that its graph binds
         // to runs with the graph's input strategy (the manifest's, else the
         // graph's own), on every load path. A reactor of another package keeps
@@ -2470,8 +2522,15 @@ impl RegistryReconciler {
                 crate::computation_graph::packaging_bridge::input_strategy_named(strategy),
             ))
         });
-        self.step_load_reactors_with(metadata, view, manifest, provider_root, graph_reactor)
-            .await
+        self.step_load_reactors_with(
+            metadata,
+            view,
+            manifest,
+            provider_root,
+            graph_reactor,
+            library,
+        )
+        .await
     }
 
     /// [`Self::step_load_reactors`], with the reactor the package's graph
@@ -2485,6 +2544,7 @@ impl RegistryReconciler {
         manifest: &cloacina_workflow_plugin::CloacinaMetadata,
         provider_root: Option<&std::path::Path>,
         graph_reactor: Option<(&str, crate::computation_graph::reactor::InputStrategy)>,
+        library: Option<&Arc<crate::computation_graph::packaging_bridge::LoadedGraphPlugin>>,
     ) -> Result<(), RegistryError> {
         if view.reactors.is_empty() {
             return Ok(());
@@ -2500,13 +2560,14 @@ impl RegistryReconciler {
                 );
                 return Ok(());
             };
-            crate::computation_graph::packaging_bridge::dispatch_package_reactors_into_scheduler_in(
+            crate::computation_graph::packaging_bridge::dispatch_package_reactors_from_library(
                 &view.reactors,
                 scheduler,
                 &manifest.accumulators,
                 Some(self.config.default_tenant_id.clone()),
                 provider_root,
                 graph_reactor,
+                library,
             )
             .await
         };
