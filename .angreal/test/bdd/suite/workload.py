@@ -20,6 +20,8 @@ calculates the fire times of each schedule from its cron expression here
 
 from __future__ import annotations
 
+import re
+
 from . import promises
 
 # A schema name allows no hyphen, so `team_a`, not `team-a`.
@@ -107,11 +109,86 @@ def agent_namespace(tenant):
 # More holds at once than the tenant's agents can take.
 HOLD_BURST = 12
 
+# --- the reactor of each tenant (CLOACINA-T-1393) ----------------------------
+# Each tenant runs one reactor on an agent (the graph runner of
+# COLLIERY-I-0689). It has two sources: a Kafka stream accumulator on the
+# tenant's topic of the standing Redpanda broker, and a polling accumulator.
+# The self-driving workflow produces events to the topic and injects events
+# through the API, each with an id; the graph prints a mark with the ids it
+# saw on each firing. The fixture is Python: on the packaged path only a
+# Python package's polling accumulator polls. Its names are also in the
+# fixture's own source; a unit test compares them.
+REACTOR_PACKAGE = "standing-reactor-py"
+REACTOR_GRAPH = "standing_reactor"
+REACTOR = "standing_reactor_rx"
+# The Kafka stream accumulator. Injected events go to it too.
+REACTOR_EVENTS = "standing_events"
+REACTOR_POLLED = "standing_polled"
+REACTOR_POLL_SECONDS = 60
+# The mark the graph prints on each firing, with a JSON object after it: the
+# ids it saw (`ids`), and which source held each.
+REACTOR_MARK = "STANDING_REACTOR_MARK "
+# What one run of the self-driving workflow sends: events produced to the
+# topic, and events injected through the API.
+REACTOR_PRODUCE = 3
+REACTOR_INJECT = 2
+REACTOR_PARTITIONS = 2
+# The key of the actions of the self-driving workflow that send events.
+REACTOR_PRODUCE_ACTION = "reactor_produce"
+REACTOR_INJECT_ACTION = "reactor_inject"
+# An event id: `rx.<tenant>.<k|i|p>.<epoch seconds>.<n>`; `k` produced to the
+# topic, `i` injected, `p` polled.
+EVENT_ID = re.compile(r"rx\.[a-z0-9_]+\.[kip]\.\d+\.\d+")
+
+# The Kafka broker of the standing cluster: one Redpanda pod in the
+# deployment's namespace.
+REDPANDA = "standing-redpanda"
+REDPANDA_KAFKA_PORT = 9092
+REDPANDA_PROXY_PORT = 8082
+REDPANDA_ADMIN_PORT = 9644
+# The Secret in a tenant's namespace whose keys every agent of the tenant
+# gets as environment variables (`actuator::kubernetes::TENANT_ENV_SECRET_NAME`).
+TENANT_ENV_SECRET = "cloacina-tenant-env"
+
+
+def event_id(tenant, kind, run, number):
+    return f"rx.{tenant}.{kind}.{int(run)}.{int(number)}"
+
+
+def reactor_topic(tenant):
+    return f"standing.reactor.{tenant}"
+
+
+def reactor_group(tenant):
+    """The consumer group of a tenant's Kafka accumulator."""
+    return f"standing-reactor-{tenant}"
+
+
+def redpanda_host(namespace):
+    return f"{REDPANDA}.{namespace}.svc.cluster.local"
+
+
+def tenant_env(tenant, namespace):
+    """The variables a tenant's agents get from `TENANT_ENV_SECRET`. A worker
+    resolves `{{ NAME }}` in the package from `CLOACINA_VAR_<NAME>`."""
+    host = redpanda_host(namespace)
+    return {
+        "CLOACINA_VAR_KAFKA_BROKER": f"{host}:{REDPANDA_KAFKA_PORT}",
+        "CLOACINA_VAR_STANDING_REACTOR_TOPIC": reactor_topic(tenant),
+        "CLOACINA_VAR_STANDING_REACTOR_GROUP": reactor_group(tenant),
+        "CLOACINA_VAR_STANDING_REDPANDA_PROXY": f"http://{host}:{REDPANDA_PROXY_PORT}",
+        "CLOACINA_VAR_STANDING_TENANT": tenant,
+    }
+
 
 class Package:
-    """A package the driver publishes from `examples/fixtures/<fixture>`."""
+    """A package the driver publishes from `examples/fixtures/<fixture>`.
 
-    def __init__(self, name, workflow, language, what, version="0.1.0"):
+    `kind` is `workflow`, or `graph` for a computation graph package; for a
+    graph, `workflow` is the name of the graph."""
+
+    def __init__(self, name, workflow, language, what, version="0.1.0", kind="workflow",
+                 build_timeout_s=900):
         self.name = name
         self.fixture = name
         self.workflow = workflow
@@ -120,6 +197,9 @@ class Package:
         # The version the bring-up publishes. A fixture change that a running
         # deployment needs gets a new version, so the bring-up publishes it.
         self.version = version
+        self.kind = kind
+        # How long the bring-up waits for the build of the package.
+        self.build_timeout_s = build_timeout_s
 
 
 PACKAGES = (
@@ -135,10 +215,17 @@ PACKAGES = (
             "holds an agent for two minutes; started through the API"),
     # 0.1.1: the trigger rule of `act` taken out again (CLOACINA-T-1246).
     # 0.1.2: the trigger rule of `act` back, now that it is met (CLOACINA-T-1246).
+    # 0.1.3: it sends the events of the reactor (CLOACINA-T-1393).
     Package("standing-driver-py", DRIVER_WORKFLOW, "python",
-            "the self-driving workflow", version="0.1.2"),
+            "the self-driving workflow", version="0.1.3"),
     Package(PROBE_PACKAGE, PROBE_WORKFLOW, "python",
             "reports what a task can reach of another tenant; started by the self-driving workflow"),
+    Package(REACTOR_PACKAGE, REACTOR_GRAPH, "python",
+            "a reactor on an agent, fed by a Kafka topic and a polling accumulator; its graph "
+            "prints the ids of each firing", kind="graph",
+            # The compiler builds the bundled Kafka provider (librdkafka) too,
+            # as the graph runner's Kafka lane allows for.
+            build_timeout_s=2400),
 )
 
 
@@ -223,6 +310,10 @@ EVIDENCE = {
     "operations.backlog": [HOLD_WORKFLOW],
     "operations.retention": ["standing_rollup", "standing_extract", "standing_flaky"],
     "upgrade.in_flight": ["standing_archive", HOLD_WORKFLOW],
+    "reactors.every_event": [REACTOR_GRAPH, DRIVER_WORKFLOW],
+    "reactors.no_lost_firing": [REACTOR_GRAPH, DRIVER_WORKFLOW],
+    "reactors.committed_offset": [REACTOR_GRAPH, DRIVER_WORKFLOW],
+    "reactors.stale_epoch": [REACTOR_GRAPH],
 }
 
 WITHOUT_EVIDENCE = {

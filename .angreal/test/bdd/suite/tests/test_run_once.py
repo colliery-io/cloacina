@@ -249,10 +249,11 @@ class RuleTest(unittest.TestCase):
 
     def test_the_rule_reads_the_counter_and_no_log_line(self):
         # The tenant wall reads the server log `tenant_wall_acks`
-        # (CLOACINA-T-1113); the Run once rules read none.
+        # (CLOACINA-T-1113), the Reactors chapter `reactor_refusals`
+        # (CLOACINA-T-1393); the Run once rules read none.
         registry = rules.load()
-        self.assertEqual([name for name, (place, _m) in registry.log_needs.items()
-                          if place == "server"], ["tenant_wall_acks"])
+        self.assertEqual(sorted(name for name, (place, _m) in registry.log_needs.items()
+                                if place == "server"), ["reactor_refusals", "tenant_wall_acks"])
 
 
 class ReplicaMetricsTest(unittest.TestCase):

@@ -24,7 +24,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import workload
+from . import redpanda, workload
 from .engine import parse_time
 
 SCHEMA_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -269,6 +269,35 @@ class ReplicaMetrics:
         return {"pods": texts, "errors": errors}
 
 
+class Kafka:
+    """The consumer group of each tenant's reactor in the standing Redpanda
+    broker (CLOACINA-T-1393): `rpk group describe` in the broker's pod, with
+    `kubectl exec` from outside the cluster."""
+
+    def __init__(self, kubeconfig, namespace, kubectl="kubectl", timeout_s=30):
+        self.env = dict(os.environ)
+        if kubeconfig:
+            self.env["KUBECONFIG"] = str(kubeconfig)
+        self.namespace = namespace
+        self.kubectl = kubectl
+        self.timeout_s = timeout_s
+
+    def read_group(self, tenant):
+        """A snapshot entry: `{"group", "partitions": [...]}`, or `{"error"}`."""
+        if not SCHEMA_NAME.match(tenant or ""):
+            return {"error": f"{tenant!r} is not a tenant name"}
+        try:
+            proc = subprocess.run([self.kubectl, *redpanda.describe_group_args(self.namespace, tenant)],
+                                  env=self.env, capture_output=True, text=True,
+                                  timeout=self.timeout_s, check=False)
+        except Exception as exc:  # noqa: BLE001 - a source that fails is a record
+            return {"error": f"{exc.__class__.__name__}: {exc}"}
+        if proc.returncode != 0:
+            return {"error": (proc.stderr or proc.stdout).strip()[:500]
+                    or f"kubectl exited {proc.returncode}"}
+        return {"group": workload.reactor_group(tenant), "partitions": redpanda.parse_group(proc.stdout)}
+
+
 LOG_PREFIX = re.compile(r"^\[pod/([^/\]]+)/[^\]]*\]\s+")
 
 
@@ -347,20 +376,25 @@ def fetch(url, timeout_s=15, as_json=True):
 
 
 def collect(registry, api, database, keys, disturbances_path=None, now=None, logs=None,
-            alerts_url=None, metrics_url=None, wall=None, replica_metrics=None):
+            alerts_url=None, metrics_url=None, wall=None, replica_metrics=None, kafka=None):
     """Take one snapshot: every source the registered rules need, for each
     tenant that has a key. `logs` is a `Logs` reader, or None. With
     `alerts_url` and `metrics_url`, also the alerts of the last three hours
     and the server's metrics. With `wall` (a `tenant_wall.Wall`), also the
     checker's own calls across tenants (CLOACINA-T-1113). With
     `replica_metrics` (a `ReplicaMetrics`), also the metrics of each server
-    replica (CLOACINA-T-1165)."""
+    replica (CLOACINA-T-1165). With `kafka` (a `Kafka`), also each tenant's
+    consumer group (CLOACINA-T-1393), read before the database: a commit the
+    group shows was made after the stored checkpoint the database then
+    shows."""
     snapshot = {
         "taken_at": time.time() if now is None else now,
         "tenants": {},
         "admin": {"db": {}, "logs": {}},
         "disturbances": read_disturbances(disturbances_path),
     }
+    if kafka is not None:
+        snapshot["kafka"] = {tenant: kafka.read_group(tenant) for tenant in sorted(keys)}
     if alerts_url:
         since = int(float(snapshot["taken_at"])) - 3 * 3600
         snapshot["alerts"] = fetch(f"{alerts_url}?since={since}")

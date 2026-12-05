@@ -347,6 +347,17 @@ class Snapshot:
                       if metric == name]
                 for pod, text in (entry.get("pods") or {}).items()}
 
+    def kafka(self, tenant):
+        """The consumer group of a tenant's reactor in the standing broker:
+        `{"group", "partitions": [{topic, partition, committed, log_end}]}`
+        (CLOACINA-T-1393)."""
+        entry = (self.data.get("kafka") or {}).get(tenant)
+        if entry is None:
+            raise Missing(f"the consumer group of {tenant} was not read")
+        if entry.get("error"):
+            raise Missing(f"the consumer group of {tenant} could not be read: {entry['error']}")
+        return entry
+
     def windows(self, kind=None):
         return [w for w in self._windows if kind is None or w.kind == kind]
 

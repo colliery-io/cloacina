@@ -14,7 +14,10 @@ What each kind does:
   and delete its pod: the agent id is the pod's name (the actuator sets
   `CLOACINA_AGENT_ID` to it, CLOACINA-T-1145). Even cycles delete it
   the plain way (SIGTERM: the agent drains, CLOACINA-T-1029); odd cycles with
-  `--grace-period=0 --force` (the agent dies with its work).
+  `--grace-period=0 --force` (the agent dies with its work). In every second
+  turn of the tenants (`owner_cycle`) it deletes the agent that owns the
+  tenant's reactor in place of one with work, as `GET /v1/health/reactors`
+  names it (CLOACINA-T-1393); the record then holds `reactor` and `epoch`.
 - `restart_server`: delete one pod of the server Deployment (the same two
   modes), and wait for the Deployment to be available again. A scenario can
   also ask for the server to be down across a fire time (schedules scenario
@@ -182,15 +185,25 @@ MAX_ACTION_SECONDS = {
 }
 
 
+def owner_cycle(cycle):
+    """True for a cycle whose `kill_agent` kills the owner of the tenant's
+    reactor (CLOACINA-T-1393), not an agent with a task in flight: every
+    second turn of the tenants, so each tenant has one of each a day."""
+    return (cycle // len(workload.TENANTS)) % 2 == 1
+
+
 class Planned:
     """One disturbance of the schedule, or one asked for now."""
 
-    def __init__(self, at, kind, tenant, mode, cycle, pod=None, together=False, down_until=None):
+    def __init__(self, at, kind, tenant, mode, cycle, pod=None, together=False, down_until=None,
+                 owner=False):
         self.at = at
         self.kind = kind
         self.tenant = tenant
         self.mode = mode
         self.cycle = cycle
+        # `kill_agent` only: kill the agent that owns the tenant's reactor.
+        self.owner = owner
         # A pod named by a scenario (`kill_agent`, `restart_server`); None
         # lets the runner choose.
         self.pod = pod
@@ -208,6 +221,8 @@ class Planned:
                     f"until {format_time(self.down_until)}")
         target = self.tenant if self.kind in ("kill_agent", "fill_capacity") else (
             "one server replica" if self.kind == "restart_server" else "Postgres")
+        if self.kind == "kill_agent" and self.owner:
+            target = f"the owner of {self.tenant}'s reactor"
         return f"{format_time(self.at)}  {self.kind}{mode} of {target}"
 
 
@@ -215,7 +230,8 @@ def planned_at(cycle, slot):
     at = cycle * CYCLE_SECONDS + slot.offset_s
     tenant = workload.TENANTS[cycle % len(workload.TENANTS)]
     mode = MODES[cycle % 2] if slot.kind in ("kill_agent", "restart_server") else None
-    return Planned(at, slot.kind, tenant, mode, cycle)
+    return Planned(at, slot.kind, tenant, mode, cycle,
+                   owner=slot.kind == "kill_agent" and owner_cycle(cycle))
 
 
 def plan(start, end):
@@ -261,6 +277,15 @@ def schedule_problems():
     for kind, count in sorted(per_day.items()):
         if count < 2:
             found.append(f"{kind} runs {count} times a day; the task asks for several")
+    # CLOACINA-T-1393: some kills are of a reactor's owner, some of an agent
+    # with a task in flight, and each tenant has both.
+    kills = [item for item in plan(0, 86400 - 1) if item.kind == "kill_agent"]
+    for tenant in workload.TENANTS:
+        mine = [item for item in kills if item.tenant == tenant]
+        if not any(item.owner for item in mine):
+            found.append(f"no kill_agent of a day kills the owner of {tenant}'s reactor")
+        if all(item.owner for item in mine):
+            found.append(f"no kill_agent of a day kills an agent of {tenant} with a task in flight")
     if FILL_RUNS <= workload.AGENTS_PER_TENANT * workload.AGENT_SLOTS:
         found.append("FILL_RUNS does not exceed the tenant's agent slots")
     return found
@@ -591,9 +616,14 @@ def commands_of(item):
              f"kubectl get deployment {SERVER_DEPLOYMENT} -n {NAMESPACE} -o name"]
     if item.kind == "kill_agent":
         ns = tenant_namespace(item.tenant)
+        if item.owner:
+            find = (f"GET /v1/health/reactors with the key of {item.tenant}: the owner agent of "
+                    f"{workload.REACTOR} (wait up to {AGENT_WAIT_SECONDS} s)")
+        else:
+            find = (f"GET /v1/agents with the read key of {item.tenant}: an agent with in_flight > 0 "
+                    f"(wait up to {AGENT_WAIT_SECONDS} s)")
         steps = [
-            f"GET /v1/agents with the read key of {item.tenant}: an agent with in_flight > 0 "
-            f"(wait up to {AGENT_WAIT_SECONDS} s)",
+            find,
             f"kubectl get pods -n {ns} -l {AGENT_PODS} -o json: a running pod named as that agent",
             "kubectl " + " ".join(delete_pod_args("<the pod of that agent>", ns, item.mode)),
             "kubectl " + " ".join(rollout_args(AGENT_DEPLOYMENT, ns)),
@@ -696,17 +726,22 @@ class Runner:
 
     # -- one disturbance ---------------------------------------------------
 
-    def run_now(self, kind, tenant=None, mode=None, pod=None, together=False, down_until=None):
+    def run_now(self, kind, tenant=None, mode=None, pod=None, together=False, down_until=None,
+                owner=False):
         """One disturbance now, outside the schedule (a scenario asks for it).
         `pod` names the agent or server pod to delete; it must be a running
         pod of that tenant's agents or of the server. `together` (only
         `restart_server`, no `pod`) deletes every server pod at once, each by
         its name, in one window. `down_until` (only `restart_server`, no pod,
         no mode, not `together`) scales the server Deployment to zero until
-        that time (epoch seconds), then back to the replicas it had. Returns
-        the closed record entry, or None when nothing was done."""
+        that time (epoch seconds), then back to the replicas it had. `owner`
+        (only `kill_agent`, no `pod`) kills the owner of the tenant's
+        reactor. Returns the closed record entry, or None when nothing was
+        done."""
         if kind not in KINDS:
             raise Refused(f"unknown kind of disturbance: {kind}")
+        if owner and (kind != "kill_agent" or pod is not None):
+            raise Refused("only kill_agent, with no pod named, kills the owner of a reactor")
         tenant = tenant or workload.TENANTS[0]
         if down_until is not None:
             if kind != "restart_server" or pod is not None or together or mode is not None:
@@ -723,7 +758,7 @@ class Runner:
         if together and (kind != "restart_server" or pod is not None):
             raise Refused("only restart_server, with no pod named, restarts every replica together")
         return self.disturb(Planned(self.clock(), kind, tenant, mode, cycle=0, pod=pod,
-                                    together=together, down_until=down_until))
+                                    together=together, down_until=down_until, owner=owner))
 
     def disturb(self, item):
         if item.kind not in KINDS:
@@ -801,6 +836,24 @@ class Runner:
         return None, None, 0, (f"{len(busy)} of {len(agents)} agents hold a task, and no running "
                                f"pod in {namespace} has the name of one of them")
 
+    def reactor_owner_pod(self, tenant):
+        """(pod, agent id, epoch, why) of the agent that owns the tenant's
+        reactor (CLOACINA-T-1393), from the server's reactor list. pod is
+        None when none can be named."""
+        status, body = self.api.call("GET", "/v1/health/reactors", key=self.read_keys.get(tenant))
+        if status != 200 or not isinstance(body, dict):
+            return None, None, None, f"the reactor list answered {status}"
+        item = next((r for r in body.get("items") or [] if r.get("name") == workload.REACTOR), None)
+        if item is None:
+            return None, None, None, f"{tenant} has no reactor {workload.REACTOR}"
+        owner, epoch = item.get("owner_agent_id"), item.get("epoch")
+        if not owner:
+            return None, None, epoch, f"the reactor of {tenant} has no owner"
+        namespace = tenant_namespace(tenant)
+        if owner not in self._running_pods(namespace, AGENT_PODS):
+            return None, owner, epoch, f"the owner {owner} is not a running pod in {namespace}"
+        return owner, owner, epoch, f"the owner of {workload.REACTOR} at epoch {epoch}"
+
     def _delete_and_wait(self, pod, namespace, mode, deployment):
         """Delete a pod and wait for its Deployment. The outcome in words."""
         code, _out, err = self._call(delete_pod_args(pod, namespace, mode))
@@ -815,8 +868,11 @@ class Runner:
     def _kill_agent(self, item):
         namespace = tenant_namespace(item.tenant)
 
+        # The owner of the tenant's reactor, or an agent with a task in flight.
+        choose = self.reactor_owner_pod if item.owner else self.agent_pod_with_work
+
         def holder():
-            found = self.agent_pod_with_work(item.tenant)
+            found = choose(item.tenant)
             return found if found[0] else None
 
         if item.pod is not None:
@@ -829,14 +885,18 @@ class Runner:
         else:
             found = self._wait(AGENT_WAIT_SECONDS, step=15, until=holder)
         if not found:
-            _pod, _agent, _n, why = self.agent_pod_with_work(item.tenant)
+            _pod, _agent, _n, why = choose(item.tenant)
             self.record.log("skipped", kind=item.kind, target=item.tenant, reason=why)
             self.out(f"skipped kill_agent of {item.tenant}: {why}")
             return None
-        pod, agent, in_flight, how = found
+        pod, agent, held, how = found
+        if item.owner:
+            # `held` is the reactor's epoch.
+            fields = {"reactor": workload.REACTOR, "epoch": held}
+        else:
+            fields = {"in_flight": held}
         entry = self.record.open("kill_agent", f"{item.tenant} pod {pod}", tenant=item.tenant,
-                                 pod=pod, agent_id=agent, in_flight=in_flight, mode=item.mode,
-                                 chosen=how)
+                                 pod=pod, agent_id=agent, mode=item.mode, chosen=how, **fields)
         outcome = "interrupted"
         try:
             outcome = self._delete_and_wait(pod, namespace, item.mode, AGENT_DEPLOYMENT)

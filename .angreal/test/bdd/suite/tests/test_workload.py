@@ -102,11 +102,14 @@ class DescriptionTest(unittest.TestCase):
             with open(os.path.join(folder, "package.toml"), encoding="utf-8") as handle:
                 manifest = handle.read()
             self.assertIn(f'name = "{package.name}"', manifest)
-            self.assertIn(f'workflow_name = "{package.workflow}"', manifest)
+            # A graph package names its graph; a workflow package its workflow.
+            field = "graph_name" if package.kind == "graph" else "workflow_name"
+            self.assertIn(f'{field} = "{package.workflow}"', manifest)
             self.assertIn(f'language = "{package.language}"', manifest)
             if package.language == "python":
-                module = re.search(r'entry_module = "([a-z_]+)\.tasks"', manifest).group(1)
-                self.assertTrue(os.path.exists(os.path.join(folder, "workflow", module, "tasks.py")))
+                entry = "graph" if package.kind == "graph" else "tasks"
+                module = re.search(rf'entry_module = "([a-z_]+)\.{entry}"', manifest).group(1)
+                self.assertTrue(os.path.exists(os.path.join(folder, "workflow", module, f"{entry}.py")))
                 self.assertTrue(os.path.exists(os.path.join(folder, "workflow", module, "__init__.py")))
             else:
                 for rel in ("Cargo.toml", "build.rs", os.path.join("src", "lib.rs")):
@@ -167,6 +170,19 @@ class DriverFixtureTest(unittest.TestCase):
         self.assertEqual(driver.HOLD_SECONDS, workload.HOLD_SECONDS)
         self.assertEqual(driver.HOLD_BURST, workload.HOLD_BURST)
         self.assertEqual(driver.slot_of(1_795_780_800 + 900, 4), workload.slot_of(1_795_780_800 + 900, 4))
+        # CLOACINA-T-1393: the events of the reactor.
+        self.assertEqual(driver.REACTOR_EVENTS, workload.REACTOR_EVENTS)
+        self.assertEqual(driver.REACTOR_PRODUCE, workload.REACTOR_PRODUCE)
+        self.assertEqual(driver.REACTOR_INJECT, workload.REACTOR_INJECT)
+        self.assertEqual(driver.REACTOR_PARTITIONS, workload.REACTOR_PARTITIONS)
+        self.assertEqual(driver.REACTOR_PRODUCE_ACTION, workload.REACTOR_PRODUCE_ACTION)
+        self.assertEqual(driver.REACTOR_INJECT_ACTION, workload.REACTOR_INJECT_ACTION)
+        env = workload.tenant_env("team_a", "ns")
+        self.assertIn(driver.PROXY_ENV, env)
+        self.assertIn(driver.TOPIC_ENV, env)
+        self.assertEqual(driver.event_id("team_a", "k", 1795773600.7, 2),
+                         workload.event_id("team_a", "k", 1795773600.7, 2))
+        self.assertRegex(driver.event_id("team_a", "i", 1795773600, 0), workload.EVENT_ID)
 
     def test_the_cycle_does_each_thing_the_model_asks_for(self):
         done = {}
@@ -179,6 +195,7 @@ class DriverFixtureTest(unittest.TestCase):
         self.assertEqual(done["start_holds"], 1)
         self.assertEqual(done["run_by_hand"], 12)
         self.assertEqual(done["other_tenant"], 12)
+        self.assertEqual(done["reactor_events"], 12)
 
     def test_an_archive_is_a_bzip2_tar_under_name_and_version(self):
         files = self.driver.target_files("py", "0.1.4")
@@ -243,6 +260,8 @@ class StubServer:
     def __init__(self):
         self.calls = []
         self.versions = {}
+        self.produced = []
+        self.injected = []
         stub = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -291,6 +310,15 @@ class StubServer:
                     rows.append({"version": version, "active": not broken,
                                  "build_status": "failed" if broken else "success"})
                     self._answer(201, {"id": "0"})
+                elif self.path.startswith("/topics/"):
+                    # The broker's HTTP proxy: one offset for each record.
+                    stub.produced.append((self.path, self.headers.get("Content-Type"), json.loads(body)))
+                    records = json.loads(body)["records"]
+                    self._answer(200, {"offsets": [{"partition": r["partition"], "offset": 100 + n}
+                                                   for n, r in enumerate(records)]})
+                elif self.path.endswith("/inject"):
+                    stub.injected.append(json.loads(body))
+                    self._answer(200, {"delivered": 1})
                 elif self.path.endswith("/execute"):
                     self._answer(202, {"execution_id": "7b1e0000-0000-4000-8000-000000000001"})
                 elif self.path.endswith("/activate"):
@@ -375,6 +403,40 @@ class DriverRunTest(unittest.TestCase):
         rust = self.run_at("2026-11-27T12:45:00+00:00")["standing_driver_actions"][0]
         self.assertEqual((rust["action"], rust["package"], rust["version"]),
                          ("publish", "standing-target-rust", "0.1.2"))
+
+    def test_each_run_produces_and_injects_events_for_the_reactor(self):
+        os.environ[self.driver.PROXY_ENV] = self.stub.url
+        os.environ[self.driver.TOPIC_ENV] = "standing.reactor.team_a"
+        self.addCleanup(os.environ.pop, self.driver.PROXY_ENV, None)
+        self.addCleanup(os.environ.pop, self.driver.TOPIC_ENV, None)
+        actions = self.run_at("2026-11-27T12:05:00+00:00")["standing_driver_actions"]
+        produced = next(a for a in actions if a["action"] == workload.REACTOR_PRODUCE_ACTION)
+        injected = next(a for a in actions if a["action"] == workload.REACTOR_INJECT_ACTION)
+        run = 1_795_781_100  # 12:05
+        self.assertEqual((produced["topic"], produced["status"]), ("standing.reactor.team_a", 200))
+        self.assertEqual([(e["id"], e["partition"], e["offset"]) for e in produced["events"]],
+                         [(f"rx.team_a.k.{run}.0", 0, 100), (f"rx.team_a.k.{run}.1", 1, 101),
+                          (f"rx.team_a.k.{run}.2", 0, 102)])
+        self.assertEqual([(e["id"], e["status"], e["delivered"]) for e in injected["events"]],
+                         [(f"rx.team_a.i.{run}.0", 200, 1), (f"rx.team_a.i.{run}.1", 200, 1)])
+        # The produce went to the proxy in its JSON form, with no key of the server.
+        path, content_type, body = self.stub.produced[0]
+        self.assertEqual(path, "/topics/standing.reactor.team_a")
+        self.assertEqual(content_type, "application/vnd.kafka.json.v2+json")
+        self.assertEqual(body["records"][1]["value"]["id"], f"rx.team_a.k.{run}.1")
+        self.assertTrue(all(call[2] is None for call in self.stub.calls if call[1].startswith("/topics/")))
+        self.assertEqual([i["event"]["id"] for i in self.stub.injected],
+                         [f"rx.team_a.i.{run}.0", f"rx.team_a.i.{run}.1"])
+        self.assertIn(("POST", f"/v1/health/accumulators/{workload.REACTOR_EVENTS}/inject",
+                       "Bearer write-key-of-team-a"), self.stub.calls)
+
+    def test_with_no_broker_in_the_environment_it_still_injects(self):
+        actions = self.run_at("2026-11-27T12:05:00+00:00")["standing_driver_actions"]
+        produced = next(a for a in actions if a["action"] == workload.REACTOR_PRODUCE_ACTION)
+        self.assertIn("skipped", produced)
+        self.assertEqual(produced["events"], [])
+        injected = next(a for a in actions if a["action"] == workload.REACTOR_INJECT_ACTION)
+        self.assertEqual(len(injected["events"]), workload.REACTOR_INJECT)
 
     def test_with_no_key_it_records_that_and_calls_nothing(self):
         context = Context({"tenant": "team_a", "scheduled_time": "2026-11-27T12:00:00+00:00"})

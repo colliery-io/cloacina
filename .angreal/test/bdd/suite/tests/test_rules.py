@@ -49,8 +49,8 @@ class RegistryTest(unittest.TestCase):
         registry = rules.load()
         self.assertEqual(registry.problems(), [])
         self.assertEqual(rules.chapter_modules(),
-                         ["capacity", "failure", "operations", "publishing", "run_once", "schedules",
-                          "standing", "tenant_code", "tenants"])
+                         ["capacity", "failure", "operations", "publishing", "reactors", "run_once",
+                          "schedules", "standing", "tenant_code", "tenants"])
         ids = sorted(rule.id for rule in registry.rules)
         self.assertEqual(ids, ["capacity.fits_in_flight", "capacity.held_back_reasons",
                                "capacity.held_work_runs",
@@ -63,7 +63,9 @@ class RegistryTest(unittest.TestCase):
                                "operations.lag_gauge", "operations.no_alert_after_retry",
                                "operations.retention",
                                "publishing.bad_build_keeps_running", "publishing.new_version_built",
-                               "publishing.step_back", "run_once.long_task",
+                               "publishing.step_back", "reactors.committed_offset",
+                               "reactors.every_event", "reactors.no_lost_firing",
+                               "reactors.stale_epoch", "run_once.long_task",
                                "run_once.no_free_agent", "run_once.other_replica",
                                "schedules.backlog_order", "schedules.every_fire",
                                "schedules.interval", "schedules.on_time",
@@ -399,7 +401,7 @@ class ReplayTest(unittest.TestCase):
             code, text = self.run_check(["--replay", HEALTHY, "--out", folder])
             self.assertEqual(code, 0, text)
             # No rule of this snapshot is a gap any more (CLOACINA-T-1080 is in).
-            self.assertIn("holds 25", text)
+            self.assertIn("holds 29", text)
             self.assertNotIn("holds now", text)
             with open(os.path.join(folder, "report", "report.json"), encoding="utf-8") as handle:
                 made = json.load(handle)
