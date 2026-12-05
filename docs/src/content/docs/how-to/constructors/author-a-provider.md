@@ -440,6 +440,12 @@ fidius-macro = "0.6"
 rdkafka = "0.39"          # The C dependency goes in the provider.
 ```
 
+A Rust package that names a member of the provider with `from = ...` must
+have the provider crate in its `[dependencies]`, as for a WASM provider. The
+package sets `default-features = false` there: the `native` feature is for
+the build that the compiler makes. See
+[Consume a Constructor Provider](../consume-a-provider/).
+
 A task or trigger member of a native provider can be `fn` or `async fn`. The
 member runs on the async runtime of the provider, and the host holds no thread
 while it waits. Obey these rules:

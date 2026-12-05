@@ -41,6 +41,13 @@ pub mod constructor_demo {
 
 The compiler finds each `constructor!`, each `#[reactor(... from = ...)]` and each `#[trigger(... from = ...)]` in the source. It finds each named provider in the **resolved Cargo graph** of the crate. It builds the provider to a `wasm32-wasip2` component (or `wasm32-wasip3`, when the provider sets `wasm-target`) and puts it in the workflow package. If a provider is **not** a dependency, or the graph does not have the pinned version, the build fails.
 
+The rule is the same for a native provider. For a `from = ...` reference in a Rust package, an entry in `[metadata.providers]` does not replace the Cargo dependency. Set `default-features = false` on the dependency of a native provider, so that the host code of the provider is not in the workflow library:
+
+```toml
+[dependencies]
+cloacina-provider-acme = { version = "0.1", default-features = false }
+```
+
 ## Python: `[metadata.providers]` and `cloaca.constructor`
 
 A Python package has no Cargo manifest. Thus you declare the providers in

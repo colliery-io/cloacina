@@ -241,6 +241,15 @@ jobs:
               - 'examples/fixtures/demo-routing-rust/**'
               - 'examples/fixtures/demo-py-graph/**'
               - 'examples/fixtures/tenant-code-polling-py/**'
+              # CLOACINA-T-1378, CLOACINA-T-1382: the package shell and its
+              # macros make the poll method of a package; the fixtures of
+              # the lane's Rust polling, member and stream steps.
+              - 'crates/cloacina-workflow-plugin/**'
+              - 'crates/cloacina-macros/**'
+              - 'examples/fixtures/tenant-code-polling-rust/**'
+              - 'examples/fixtures/tenant-code-member-rust/**'
+              - 'examples/fixtures/tenant-code-stream-py/**'
+              - 'examples/constructor-contract/native-reactive-provider-fixture/**'
               - 'examples/fixtures/demo-kafka-stream-rust/**'
               - '.angreal/test/e2e/_fleet_stack.py'
               - '.angreal/test/e2e/compiler.py'

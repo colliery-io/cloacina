@@ -784,6 +784,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Graph runner: a native reactor member and a Python stream accumulator
+  are tested in a worker** (CLOACINA-T-1382). The lane
+  `angreal test e2e graph-runner` runs a reactor with a member of a native
+  provider, and a Python stream accumulator on a native provider, in a worker
+  on an agent. The server accepts the two kinds, as before. The fleet page
+  lists the kinds of reactive code that a server accepts.
+- **A polling accumulator of a Rust package polls** (CLOACINA-T-1378). Before,
+  `#[polling_accumulator]` worked only in embedded use: a package had no way
+  to give its poll function to the host, so the accumulator loaded and emitted
+  nothing. Now the host calls the function on the interval through the
+  package's plugin interface: in the worker of the reactor on an agent, in a
+  daemon, and in a server with `--single-trust`.
+  - Plugin interface: the new method `invoke_accumulator_poll` (index 11,
+    optional since version 9) and the inventory entry
+    `PollingAccumulatorEntry`. Interface version 9 is not released, so the
+    version does not change. Build a package again to make its polling
+    accumulators emit.
+  - `#[polling_accumulator]` has the new argument `timeout`: the time limit of
+    one poll in a package, 60 seconds by default. A poll that panics or
+    passes its limit emits nothing, and the next interval polls again.
+  - Rust API: `LoadedGraphPlugin::poll_closure`,
+    `packaging_bridge::declaration_from_plugin`,
+    `dispatch_package_reactors_from_library`, `declares_polling_accumulator`,
+    `PollingAccumulatorFactory::in_library`.
+
 - **Size limits of a reactor on an agent** (CLOACINA-T-1327). A reactor
   reacts to small pushed values; pass large data as a pointer (a key or a
   URL), as with a task context. Four server settings, sent to the worker in

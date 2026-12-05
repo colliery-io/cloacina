@@ -224,6 +224,18 @@ jobs:
             echo "Building $fixture..."
             (cd "examples/fixtures/$fixture" && cargo build -p "$fixture")
           done
+          # CLOACINA-T-1378: a fixture whose Cargo.toml has `__WORKSPACE__`
+          # paths is built from a copy with the paths of this checkout, as
+          # `_build_template_fixture` does. packaged_polling_accumulator.rs
+          # loads the library; without the build its tests skip.
+          for fixture in tenant-code-polling-rust; do
+            echo "Building $fixture..."
+            staged="target/test-packages/staged/$fixture"
+            mkdir -p "$staged"
+            cp -R "examples/fixtures/$fixture/." "$staged/"
+            sed -i "s|__WORKSPACE__|$PWD|g" "$staged/Cargo.toml"
+            (cd "$staged" && cargo build -p "$fixture")
+          done
 
       # CLOACINA-T-1297: compile-time instrumentation. Tarpaulin's ptrace
       # engine patched the test binary at run time, and a SQLite test read
