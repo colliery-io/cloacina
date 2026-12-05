@@ -45,6 +45,18 @@ export default defineConfig({
 			title: 'Cloacina',
 			description: 'One workflow orchestration engine, two ways to run it — embed it as a library or operate it as a service. For Rust and Python.',
 			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/colliery-io/cloacina' }],
+			// Mermaid breaks the rows of a C4 diagram at `screen.availWidth`. On a
+			// phone that gives one shape in each row, with lines through the shapes.
+			// The script gives Mermaid the width of a desktop screen, so a diagram
+			// has one layout on each device; diagrams.css lets a phone scroll it.
+			head: [
+				{
+					tag: 'script',
+					content:
+						"try{var w=screen.availWidth;if(w<1440)Object.defineProperty(screen,'availWidth',{get:function(){return 1440},configurable:true})}catch(e){}",
+				},
+			],
+			customCss: ['./src/styles/diagrams.css'],
 			plugins: [
 				starlightAurora({ hyper: true }),
 				starlightOpenAPI([

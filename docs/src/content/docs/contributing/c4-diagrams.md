@@ -76,7 +76,7 @@ Mermaid puts the shapes in rows, in the order of the source. It puts the shapes 
 - Mermaid writes a label at the middle of its line. If a label is on a shape or on a different label, move it: `UpdateRelStyle(from, to, $offsetX="-40", $offsetY="-45")`. For a relation between two shapes of one row, move the label above or below the row.
 - The label starts at the middle of the line, so a negative `$offsetX` of half the width of the label puts it at the centre. The offsets are in the units of the diagram. On a desktop screen the page shows the diagram at about half size. An offset of 40 then moves the label about 20 pixels.
 - Mermaid does not start a new row count at a boundary. The first row of a boundary holds 3 shapes minus the number of shapes in the last row before it. The shapes of a second boundary can then stack in one column. To correct this, end the boundary before it on a full row of 3 shapes, or use one boundary in the diagram.
-- Mermaid breaks a row when the row is wider than the screen. On a phone, each row has one shape. Do the check of the layout on a desktop screen.
+- Mermaid breaks a row when the row is wider than the screen. The site gives Mermaid the width of a desktop screen, so a diagram has one layout on each device. On a phone the diagram is wider than the page, and the reader moves it sideways. Do the check of the layout on a desktop screen.
 
 ## Colours
 
