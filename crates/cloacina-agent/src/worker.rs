@@ -4870,4 +4870,23 @@ pub(crate) mod tests {
             stats(label, times, counts(&settings).cold_starts - 1);
         }
     }
+
+    /// CLOACINA-T-1324: the figures of the built graph runner, to compare
+    /// with CLOACINA-T-1160. On the branch `measure-t-1324` only, which
+    /// never merges. The measurement is `reactor::tests::measure`; it has
+    /// this name because the manual workflow `measure.yml` runs
+    /// `worker::tests::firing_paths_cost` of `measure_ref`.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "a measurement, run by hand"]
+    async fn firing_paths_cost() {
+        let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name}"));
+        crate::reactor::tests::built_runner_cost(
+            &PathBuf::from(var("CLOACINA_AGENT_TEST_KAFKA_LIB")),
+            &PathBuf::from(var("CLOACINA_AGENT_TEST_KAFKA_PROVIDERS")),
+            &var("CLOACINA_AGENT_TEST_KAFKA_RX"),
+            &var("CLOACINA_AGENT_TEST_KAFKA_BROKER"),
+        )
+        .await;
+    }
 }

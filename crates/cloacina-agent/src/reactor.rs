@@ -1171,6 +1171,10 @@ pub(crate) enum PackageSource {
     },
     #[cfg(test)]
     Given(Vec<PreparedPackage>),
+    /// CLOACINA-T-1324, the measurement branch only: the files of real
+    /// packages, whose graphs run through their libraries.
+    #[cfg(test)]
+    Real(Vec<PreparedPackage>),
 }
 
 impl PackageSource {
@@ -1199,7 +1203,7 @@ impl PackageSource {
                 Ok(packages)
             }
             #[cfg(test)]
-            PackageSource::Given(packages) => Ok(packages.clone()),
+            PackageSource::Given(packages) | PackageSource::Real(packages) => Ok(packages.clone()),
         }
     }
 }

@@ -680,6 +680,7 @@ fn outgoing(number: u64, firings: usize) -> OutgoingCheckpoint {
                 tenant: "public".to_string(),
                 payload: None,
                 fired_at_unix_ms: number as i64,
+                fired_at_unix_us: 0,
             })
             .collect(),
         covered: Vec::new(),
@@ -970,3 +971,597 @@ fn a_stream_source_is_told_what_a_stored_checkpoint_covers() {
     assert_eq!(*source.0.lock().unwrap(), vec![5, 9]);
     assert!(handed.sources.is_empty());
 }
+
+// ── CLOACINA-T-1324: the figures of the built graph runner ──────────────
+//
+// On the branch `measure-t-1324` only, which never merges (decision 10 of
+// CLOACINA-T-1157: the measurement is not kept in the repository). It
+// follows `firing_paths_cost` of CLOACINA-T-1160 (branch `measure-t-1160`),
+// which measured a pipeline put together in the test before the runner was
+// built. Here the reactor runs as an agent runs it: `run_reactor` starts a
+// worker process, the worker loads the package's library and the bundled
+// Kafka provider, checkpoints go out through a link that answers "stored",
+// and events come in as control lines (an injected event) or from Kafka.
+
+mod measure {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex as StdMutex;
+
+    type Producer = rdkafka::producer::ThreadedProducer<rdkafka::producer::DefaultProducerContext>;
+
+    fn producer(broker: &str) -> Producer {
+        rdkafka::config::ClientConfig::new()
+            .set("bootstrap.servers", broker)
+            .set("linger.ms", "0")
+            .set("queue.buffering.max.messages", "100000")
+            .create()
+            .expect("create the Kafka producer")
+    }
+
+    fn produce(producer: &Producer, topic: &str, payload: &[u8]) {
+        use rdkafka::error::RDKafkaErrorCode;
+        let mut record = rdkafka::producer::BaseRecord::<(), [u8]>::to(topic).payload(payload);
+        loop {
+            match producer.send(record) {
+                Ok(()) => return,
+                Err((e, back)) if e.rdkafka_error_code() == Some(RDKafkaErrorCode::QueueFull) => {
+                    std::thread::sleep(Duration::from_millis(1));
+                    record = back;
+                }
+                Err((e, _)) => panic!("produce to {topic}: {e}"),
+            }
+        }
+    }
+
+    fn now_us() -> i64 {
+        chrono::Utc::now().timestamp_micros()
+    }
+
+    fn stats(label: &str, mut times: Vec<Duration>) {
+        if times.is_empty() {
+            println!("T1324 {label}: nothing measured");
+            return;
+        }
+        times.sort();
+        let n = times.len();
+        let total: Duration = times.iter().sum();
+        println!(
+            "T1324 {label} (n={n}): min {:?}, p50 {:?}, p90 {:?}, p99 {:?}, max {:?}, mean {:?}",
+            times[0],
+            times[n / 2],
+            times[n * 9 / 10],
+            times[(n * 99 / 100).min(n - 1)],
+            times[n - 1],
+            total / n as u32
+        );
+    }
+
+    /// The number an event of this measurement carries (`{"value":N.0}`),
+    /// read from a firing's payload: the reactor's cache, with the event's
+    /// bytes in it.
+    fn number_in(payload: &[u8]) -> Option<u64> {
+        let key = br#""value":"#;
+        let at = payload.windows(key.len()).rposition(|w| w == key)? + key.len();
+        let digits: Vec<u8> = payload[at..]
+            .iter()
+            .copied()
+            .take_while(u8::is_ascii_digit)
+            .collect();
+        std::str::from_utf8(&digits).ok()?.parse().ok()
+    }
+
+    /// One reactor that runs in a worker of its own, as on an agent.
+    struct Run {
+        control: mpsc::UnboundedSender<String>,
+        stop: tokio::sync::oneshot::Sender<()>,
+        runner: tokio::task::JoinHandle<()>,
+        state: Arc<RunnerState>,
+        /// Each firing the worker sent with a checkpoint, by its time in
+        /// microseconds: a checkpoint that is sent again has the same firings.
+        firings: Arc<StdMutex<BTreeMap<(i64, Vec<u8>), ()>>>,
+        /// The size of the last checkpoint, base64.
+        checkpoint_bytes: Arc<std::sync::atomic::AtomicU64>,
+    }
+
+    impl Run {
+        fn fired(&self) -> usize {
+            self.firings.lock().unwrap().len()
+        }
+
+        /// The firings so far, in time order: the time and the event number.
+        fn firings(&self) -> Vec<(i64, Option<u64>)> {
+            self.firings
+                .lock()
+                .unwrap()
+                .keys()
+                .map(|(at, payload)| (*at, number_in(payload)))
+                .collect()
+        }
+
+        fn clear(&self) {
+            self.firings.lock().unwrap().clear();
+            *self.state.metrics.lock().unwrap() = MetricsDelta::default();
+        }
+
+        /// Wait until no firing has come for `quiet`.
+        async fn drain(&self, quiet: Duration) {
+            let mut seen = self.fired();
+            let mut since = Instant::now();
+            loop {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let now = self.fired();
+                if now != seen {
+                    seen = now;
+                    since = Instant::now();
+                } else if since.elapsed() >= quiet {
+                    return;
+                }
+            }
+        }
+
+        async fn wait_fired(&self, count: usize, within: Duration) -> bool {
+            let at = Instant::now();
+            while self.fired() < count {
+                if at.elapsed() > within {
+                    return false;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            true
+        }
+
+        /// What the worker recorded as the time of one graph run since the
+        /// last `clear` (the metric `cloacina_reactor_fire_duration_seconds`).
+        fn graph_times(&self) -> Vec<Duration> {
+            self.state
+                .metrics
+                .lock()
+                .unwrap()
+                .histograms
+                .iter()
+                .filter(|(series, _)| series.name == "cloacina_reactor_fire_duration_seconds")
+                .flat_map(|(_, values)| values.iter().map(|s| Duration::from_secs_f64(*s)))
+                .collect()
+        }
+
+        async fn stop(self) {
+            let _ = self.stop.send(());
+            let _ = tokio::time::timeout(Duration::from_secs(30), self.runner).await;
+        }
+    }
+
+    struct Fixture {
+        library: PathBuf,
+        providers: PathBuf,
+        reactor: String,
+        broker: String,
+    }
+
+    /// The start of the fixture's reactor. With `kafka` its accumulator is
+    /// the stream source of the bundled Kafka provider on that topic; else
+    /// it is a passthrough, fed by injected events.
+    fn packet(fixture: &Fixture, strategy: &str, kafka: Option<&str>) -> ReactorStartPacket {
+        use cloacina::cloacina_workflow_plugin::ReactorPackageMetadata;
+        use cloacina::cloacina_workflow_plugin::types::AccumulatorConfig;
+        let package = "demo-kafka-stream-rust";
+        let accumulator = match kafka {
+            Some(topic) => AccumulatorDeclarationEntry {
+                name: "kafka_alpha".to_string(),
+                accumulator_type: "stream".to_string(),
+                config: [
+                    ("provider", "cloacina-provider-kafka"),
+                    ("constructor", "kafka_source"),
+                    ("broker", fixture.broker.as_str()),
+                    ("topic", topic),
+                    ("group", &format!("{topic}-group")),
+                ]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            },
+            None => passthrough("kafka_alpha"),
+        };
+        let overrides = vec![AccumulatorConfig {
+            name: accumulator.name.clone(),
+            accumulator_type: accumulator.accumulator_type.clone(),
+            config: accumulator.config.clone(),
+        }];
+        ReactorStartPacket {
+            protocol_version: AGENT_PROTOCOL_VERSION,
+            tenant_id: Some("public".to_string()),
+            reactor_name: fixture.reactor.clone(),
+            epoch: 1,
+            packages: vec![ReactorPackagePart {
+                package_name: package.to_string(),
+                artifact: ArtifactRef {
+                    digest: "measure-t1324".to_string(),
+                    fetch_url: "/v1/agent/artifact/measure-t1324".to_string(),
+                    build_target_triple: cloacina::fleet::protocol::host_target_triple(),
+                },
+                language: Some("rust".to_string()),
+                reactor: Some(ReactorPackageMetadata {
+                    name: fixture.reactor.clone(),
+                    package_name: package.to_string(),
+                    reaction_mode: "when_any".to_string(),
+                    accumulators: vec![accumulator.clone()],
+                    criteria_accumulators: Vec::new(),
+                    member: None,
+                }),
+                graph: Some(GraphPackageMetadata {
+                    graph_name: "demo_kafka_graph".to_string(),
+                    package_name: package.to_string(),
+                    reaction_mode: "when_any".to_string(),
+                    input_strategy: strategy.to_string(),
+                    accumulators: vec![accumulator],
+                    trigger_reactor: Some(fixture.reactor.clone()),
+                    graph_data_json: None,
+                }),
+                accumulator_overrides: overrides,
+                entry_module: None,
+            }],
+            memory_bytes: None,
+            checkpoint: None,
+            limits: Default::default(),
+        }
+    }
+
+    /// Start the reactor of `packet` in a worker and wait until it runs.
+    async fn start(label: &str, fixture: &Fixture, packet: ReactorStartPacket) -> Run {
+        let settings = worker::tests::test_settings(
+            "measure-t1324",
+            Watchdog::with_interval(AgentMemory::Unknown, Duration::from_millis(250)),
+        );
+        let state = Arc::new(RunnerState::default());
+        let (control_tx, control_rx) = mpsc::unbounded_channel::<String>();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let (answers_tx, answers_rx) = mpsc::unbounded_channel::<CheckpointAnswer>();
+        let firings: Arc<StdMutex<BTreeMap<(i64, Vec<u8>), ()>>> = Default::default();
+        let checkpoint_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        // The server of this measurement: it keeps the firings and says
+        // "stored" at once.
+        let link: CheckpointLink = {
+            let firings = firings.clone();
+            let checkpoint_bytes = checkpoint_bytes.clone();
+            Arc::new(move |_packet, checkpoint| {
+                let mut all = firings.lock().unwrap();
+                for firing in &checkpoint.firings {
+                    all.insert(
+                        (
+                            firing.fired_at_unix_us,
+                            firing.payload.clone().unwrap_or_default(),
+                        ),
+                        (),
+                    );
+                }
+                checkpoint_bytes.store(checkpoint.state.len() as u64, Ordering::SeqCst);
+                answers_tx
+                    .send(CheckpointAnswer::Stored(checkpoint.number))
+                    .is_ok()
+            })
+        };
+        let package = PreparedPackage {
+            digest: "measure-t1324".to_string(),
+            library: Some(fixture.library.clone()),
+            source_archive: None,
+            vendored_set: None,
+            providers: Providers::Staged(fixture.providers.clone()),
+        };
+        let at = Instant::now();
+        let runner = {
+            let state = state.clone();
+            tokio::spawn(async move {
+                let source = PackageSource::Real(vec![package]);
+                run_reactor(
+                    &packet,
+                    &source,
+                    Some((link, answers_rx)),
+                    &settings,
+                    &state,
+                    control_rx,
+                    stop_rx,
+                )
+                .await;
+            })
+        };
+        wait_for("the worker to say it runs", || {
+            state.starts.load(Ordering::SeqCst) >= 1
+        })
+        .await;
+        println!(
+            "T1324 {label}: the worker loaded the package and runs after {:?}",
+            at.elapsed()
+        );
+        Run {
+            control: control_tx,
+            stop: stop_tx,
+            runner,
+            state,
+            firings,
+            checkpoint_bytes,
+        }
+    }
+
+    /// A new topic with one event in it, and the reactor with the Kafka
+    /// provider as its source on that topic. Returns once the first event
+    /// fired and the firings stopped.
+    async fn start_kafka(
+        label: &str,
+        fixture: &Fixture,
+        strategy: &str,
+        producer: &Producer,
+    ) -> (Run, String) {
+        use rdkafka::producer::Producer as _;
+        let topic = format!(
+            "measure-t1324-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        // The first event makes the topic.
+        produce(producer, &topic, br#"{"value":0.0}"#);
+        producer
+            .flush(Duration::from_secs(30))
+            .expect("flush the first event");
+        let at = Instant::now();
+        let run = start(label, fixture, packet(fixture, strategy, Some(&topic))).await;
+        assert!(
+            run.wait_fired(1, Duration::from_secs(120)).await,
+            "{label}: the first Kafka event fired within 120 s"
+        );
+        println!(
+            "T1324 {label}: first Kafka event in a checkpoint after {:?}",
+            at.elapsed()
+        );
+        run.drain(Duration::from_secs(2)).await;
+        (run, topic)
+    }
+
+    /// Events one at a time, `gap` apart: the time from the send of each to
+    /// the start of its firing in the worker, and the time of the graph.
+    async fn latency(label: &str, run: &Run, events: u64, mut send: impl FnMut(u64, &[u8])) {
+        let gap = Duration::from_millis(3);
+        run.clear();
+        let mut sent: Vec<i64> = Vec::with_capacity(events as usize);
+        for n in 1..=events {
+            let event = format!(r#"{{"value":{n}.0}}"#);
+            sent.push(now_us());
+            send(n, event.as_bytes());
+            tokio::time::sleep(gap).await;
+        }
+        run.drain(Duration::from_secs(3)).await;
+        let firings = run.firings();
+        let numbered = firings.iter().filter(|(_, n)| n.is_some()).count();
+        let mut times = Vec::new();
+        if numbered == firings.len() && numbered > 0 {
+            // The first firing that has each event.
+            let mut first: BTreeMap<u64, i64> = BTreeMap::new();
+            for (at, n) in &firings {
+                first.entry(n.unwrap()).or_insert(*at);
+            }
+            for (n, at) in first {
+                if n >= 1 && n <= events {
+                    let us = at - sent[(n - 1) as usize];
+                    times.push(Duration::from_micros(us.max(0) as u64));
+                }
+            }
+        } else if firings.len() == events as usize {
+            // No number in the payloads: the firings are in the order of the
+            // events, one each.
+            for ((at, _), sent) in firings.iter().zip(&sent) {
+                times.push(Duration::from_micros((at - sent).max(0) as u64));
+            }
+        }
+        println!(
+            "T1324 {label}: {events} events, {} firings, {} with the event's number",
+            firings.len(),
+            numbered
+        );
+        stats(&format!("{label}, send to firing start"), times);
+        stats(&format!("{label}, one graph run"), run.graph_times());
+    }
+
+    /// `burst` events as fast as they go in: the firings a second from the
+    /// first send to the last firing.
+    async fn burst_of(
+        label: &str,
+        run: &Run,
+        burst: u64,
+        sequential: bool,
+        quiet: Duration,
+        mut send: impl FnMut(&[u8]),
+        flush: impl FnOnce(),
+    ) {
+        run.clear();
+        let written = run.state.written.load(Ordering::SeqCst);
+        let began = now_us();
+        let at = Instant::now();
+        for n in 1..=burst {
+            send(format!(r#"{{"value":{n}.0}}"#).as_bytes());
+        }
+        flush();
+        let sent = at.elapsed();
+        if sequential {
+            // An injected event that finds its accumulator's channel full
+            // is dropped by the worker, so this wait can end with fewer.
+            let all = run
+                .wait_fired(burst as usize, Duration::from_secs(60))
+                .await;
+            if !all {
+                println!(
+                    "T1324 {label}: only {} of {burst} firings after 60 s",
+                    run.fired()
+                );
+            }
+        }
+        run.drain(quiet).await;
+        let firings = run.firings();
+        let fired = firings.len();
+        let (first, last) = match (firings.first(), firings.last()) {
+            (Some(first), Some(last)) => (first.0, last.0),
+            _ => (began, began),
+        };
+        let busy = Duration::from_micros((last - began).max(1) as u64);
+        let span = Duration::from_micros((last - first).max(1) as u64);
+        println!(
+            "T1324 {label}: {burst} events sent in {sent:?}, {fired} firings, the last {busy:?} \
+             after the first send: {:.0} firings/s, {:.0} events/s; first to last firing \
+             {span:?}: {:.0} firings/s; {} checkpoints, the last {} bytes of base64",
+            fired as f64 / busy.as_secs_f64(),
+            burst as f64 / busy.as_secs_f64(),
+            fired.saturating_sub(1) as f64 / span.as_secs_f64(),
+            run.state.written.load(Ordering::SeqCst) - written,
+            run.checkpoint_bytes.load(Ordering::SeqCst),
+        );
+    }
+
+    fn inject(run: &Run, bytes: &[u8]) {
+        let line = serde_json::to_string(&ReactorControl::Event {
+            accumulator: "kafka_alpha".to_string(),
+            data: BASE64.encode(bytes),
+            id: None,
+        })
+        .unwrap();
+        run.control.send(line).unwrap();
+    }
+
+    pub(crate) async fn built_runner_cost(
+        library: &Path,
+        providers: &Path,
+        rx: &str,
+        broker: &str,
+    ) {
+        use rdkafka::producer::Producer as _;
+        let events = 1000u64;
+        let burst = 5000u64;
+        let fixture = Fixture {
+            library: library.to_path_buf(),
+            providers: providers.to_path_buf(),
+            reactor: rx.to_string(),
+            broker: broker.to_string(),
+        };
+
+        // 1. What one read of a process's memory costs here (Linux: /proc).
+        //    The watchdog reads a reactor's worker every 250 ms.
+        let pid = std::process::id();
+        let read = crate::memory::worker_memory(&[pid]);
+        println!(
+            "T1324 memory read of this process ({pid}): {}",
+            read.get(&pid)
+                .map_or("nothing".to_string(), |b| crate::memory::format_bytes(*b))
+        );
+        let mut times = Vec::new();
+        for _ in 0..200 {
+            let at = Instant::now();
+            let _ = crate::memory::worker_memory(&[pid]);
+            times.push(at.elapsed());
+        }
+        stats("one read of a worker's memory", times);
+
+        // 2. An injected event to its firing, one at a time.
+        let run = start(
+            "injected events, Latest",
+            &fixture,
+            packet(&fixture, "latest", None),
+        )
+        .await;
+        inject(&run, br#"{"value":0.0}"#);
+        assert!(
+            run.wait_fired(1, Duration::from_secs(60)).await,
+            "the first injected event fired"
+        );
+        run.drain(Duration::from_secs(2)).await;
+        latency("injected event, Latest", &run, events, |_, bytes| {
+            inject(&run, bytes)
+        })
+        .await;
+        // 3. A burst of injected events, Latest.
+        burst_of(
+            "burst, Latest, injected",
+            &run,
+            burst,
+            false,
+            Duration::from_secs(3),
+            |bytes| inject(&run, bytes),
+            || {},
+        )
+        .await;
+        run.stop().await;
+
+        // 4. The same with Sequential: one firing for each event.
+        let run = start(
+            "injected events, Sequential",
+            &fixture,
+            packet(&fixture, "sequential", None),
+        )
+        .await;
+        inject(&run, br#"{"value":0.0}"#);
+        assert!(
+            run.wait_fired(1, Duration::from_secs(60)).await,
+            "the first injected event fired"
+        );
+        run.drain(Duration::from_secs(2)).await;
+        latency("injected event, Sequential", &run, events, |_, bytes| {
+            inject(&run, bytes)
+        })
+        .await;
+        burst_of(
+            "burst, Sequential, injected",
+            &run,
+            burst,
+            true,
+            Duration::from_secs(3),
+            |bytes| inject(&run, bytes),
+            || {},
+        )
+        .await;
+        run.stop().await;
+
+        // 5. The bundled Kafka provider as the source, in the worker: an
+        //    event produced to the broker to its firing, and bursts.
+        if broker.is_empty() {
+            println!("T1324 no broker: the Kafka part is not run");
+            return;
+        }
+        let producer = producer(broker);
+        for (strategy, sequential) in [("latest", false), ("sequential", true)] {
+            let name = if sequential { "Sequential" } else { "Latest" };
+            let (run, topic) = start_kafka(
+                &format!("Kafka source, {name}"),
+                &fixture,
+                strategy,
+                &producer,
+            )
+            .await;
+            latency(&format!("kafka event, {name}"), &run, events, |_, bytes| {
+                produce(&producer, &topic, bytes)
+            })
+            .await;
+            burst_of(
+                &format!("burst, {name}, kafka"),
+                &run,
+                burst,
+                sequential,
+                Duration::from_secs(4),
+                |bytes| produce(&producer, &topic, bytes),
+                || {
+                    producer
+                        .flush(Duration::from_secs(60))
+                        .expect("flush the burst")
+                },
+            )
+            .await;
+            println!(
+                "T1324 Kafka source, {name}: {} checkpoints written, {} stored",
+                run.state.written.load(Ordering::SeqCst),
+                run.state.stored.load(Ordering::SeqCst)
+            );
+            run.stop().await;
+        }
+    }
+}
+
+pub(crate) use measure::built_runner_cost;

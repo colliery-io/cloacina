@@ -322,6 +322,10 @@ pub struct FiringRecord {
     pub payload: Option<Vec<u8>>,
     /// When the reactor fired (Unix milliseconds).
     pub fired_at_unix_ms: i64,
+    /// CLOACINA-T-1324, the measurement branch only: the same moment in
+    /// microseconds.
+    #[serde(default)]
+    pub fired_at_unix_us: i64,
 }
 
 /// All the state of a [`MemoryStateStore`] at one moment: the reactors and
@@ -652,6 +656,7 @@ impl StateStore for MemoryStateStore {
             tenant: tenant.to_string(),
             payload,
             fired_at_unix_ms: chrono::Utc::now().timestamp_millis(),
+            fired_at_unix_us: chrono::Utc::now().timestamp_micros(),
         };
         self.write(|s| {
             s.firings.push(record);
