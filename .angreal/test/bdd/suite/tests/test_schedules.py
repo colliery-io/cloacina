@@ -117,7 +117,7 @@ class EveryFireTest(unittest.TestCase):
     def test_it_holds_on_the_healthy_snapshot(self):
         verdict = judge(healthy())[EVERY]
         self.assertEqual(verdict.state, engine.HOLDS, verdict.details)
-        self.assertIn("24 fire times, each with exactly one run", verdict.evidence)
+        self.assertIn("28 fire times, each with exactly one run", verdict.evidence)
 
     def test_a_fire_time_with_no_run(self):
         data = healthy()
@@ -189,7 +189,7 @@ class OnTimeTest(unittest.TestCase):
     def test_it_holds_and_says_how_many_fires_were_while_work_was_slow(self):
         verdict = judge(healthy())[ON_TIME]
         self.assertEqual(verdict.state, engine.HOLDS, verdict.details)
-        self.assertIn("20 runs started on time, 5 of them while the long job or held tasks ran",
+        self.assertIn("24 runs started on time, 6 of them while the long job or held tasks ran",
                       verdict.evidence)
 
     def test_a_late_run(self):

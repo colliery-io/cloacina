@@ -18,6 +18,7 @@ import urllib.request
 
 from suite import disturb, engine, provider_services, receiver, rules, sources, workload
 from suite.rules import capacity, failure, providers
+from suite import aws_emulator  # noqa: E402  (CLOACINA-T-1396)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HEALTHY = os.path.join(HERE, "recorded", "healthy.json")
@@ -471,7 +472,9 @@ class ServicesTest(unittest.TestCase):
         reached = [(rule["to"][0]["podSelector"]["matchLabels"]["app.kubernetes.io/name"],
                     rule["ports"][0]["port"]) for rule in policy["spec"]["egress"]]
         self.assertEqual(reached, [(receiver.NAME, receiver.PORT),
-                                   (provider_services.PG, provider_services.PG_PORT)])
+                                   (provider_services.PG, provider_services.PG_PORT),
+                                   # CLOACINA-T-1396: the relay of the AWS Emulator.
+                                   (aws_emulator.NAME, aws_emulator.PORT)])
         # Not the deployment's own Postgres (`tenants.probe_reach`).
         self.assertNotIn("postgresql", json.dumps(policy))
 

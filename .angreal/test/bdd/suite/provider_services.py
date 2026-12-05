@@ -27,7 +27,7 @@ from __future__ import annotations
 import re
 import secrets
 
-from . import receiver, workload
+from . import aws_emulator, receiver, workload
 
 PG = "standing-providers-pg"
 PG_PORT = 5432
@@ -42,6 +42,8 @@ PG_TABLE = "provider_marks"
 # are names and addresses.
 CREDENTIALS = ("POSTGRES_STANDING_PASSWORD", "HTTP_STANDING_TOKEN", "SLACK_STANDING_TOKEN",
                "PAGERDUTY_STANDING_ROUTING_KEY")
+# CLOACINA-T-1396: the secret access key of the tenant's AWS tasks.
+CREDENTIALS += aws_emulator.CREDENTIALS
 CREDENTIAL = re.compile(r"^[0-9a-f]{32}$")
 
 
@@ -82,6 +84,9 @@ def tenant_env(tenant, namespace, credentials):
     }
     for name in CREDENTIALS:
         env[name] = credentials[name]
+    # CLOACINA-T-1396: what the AWS SDK of the s3, glue, athena and iceberg
+    # members reads.
+    env.update(aws_emulator.tenant_env(tenant, namespace, credentials))
     return env
 
 
@@ -195,4 +200,6 @@ def agent_egress_policy(tenant, namespace):
             "spec": {
                 "podSelector": {"matchLabels": {"app.kubernetes.io/name": "cloacina-agent"}},
                 "policyTypes": ["Egress"],
-                "egress": [to(receiver.LABELS, receiver.PORT), to(PG_LABELS, PG_PORT)]}}
+                "egress": [to(receiver.LABELS, receiver.PORT), to(PG_LABELS, PG_PORT),
+                           # CLOACINA-T-1396: the relay of the AWS Emulator.
+                           to(aws_emulator.LABELS, aws_emulator.PORT)]}}

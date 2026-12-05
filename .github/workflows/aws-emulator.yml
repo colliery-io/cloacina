@@ -14,6 +14,9 @@
 # CLOACINA-T-1341: then those of cloacina-provider-glue.
 #
 # CLOACINA-T-1342: then those of cloacina-provider-iceberg.
+#
+# CLOACINA-T-1396: then the AWS fixture of the behaviour suite's standing
+# workload, which uses the four providers in one workflow.
 name: AWS Emulator
 
 # CLOACINA-T-1373: the job `AWS Emulator` of ci.yml calls this workflow on a
@@ -141,6 +144,18 @@ jobs:
         run: |
           eval "$(angreal aws-emulator env)"
           cargo run --manifest-path providers/cloacina-provider-iceberg/certify/Cargo.toml
+
+      # CLOACINA-T-1396: the AWS fixture of the behaviour suite's standing
+      # workload (examples/fixtures/standing-aws-py). The test packages the
+      # four providers, loads the Python package and runs its tasks in
+      # sequence against the emulator, three times. The agent and
+      # cloacina-python embed the interpreter: the build links libpython.
+      - name: Standing AWS fixture
+        env:
+          CLOACINA_AWS_EMULATOR_REQUIRED: "1"
+        run: |
+          eval "$(angreal aws-emulator env)"
+          cargo test -p cloacina-python --test standing_aws_fixture -- --nocapture
 
       # CLOACINA-T-1374: the S3 tests of the DuckDB provider (CLOACINA-T-1362)
       # run in `Provider Tests (cloacina-provider-duckdb)` of ci.yml, which

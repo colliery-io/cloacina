@@ -293,6 +293,9 @@ jobs:
               - 'providers/cloacina-provider-athena/**'
               - 'providers/cloacina-provider-glue/**'
               - 'providers/cloacina-provider-iceberg/**'
+              # CLOACINA-T-1396: the fixture that the last step of the job runs.
+              - 'examples/fixtures/standing-aws-py/**'
+              - 'crates/cloacina-python/tests/standing_aws_fixture.rs'
             # CLOACINA-T-1374: the emulator itself. The S3 tests of the
             # DuckDB provider run in `Provider Tests`, so a change to the
             # emulator runs that job too.
