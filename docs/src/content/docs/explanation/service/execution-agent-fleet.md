@@ -524,6 +524,23 @@ loads in the server, so a package with a native stream provider, a native
 reactor member, a Python stream accumulator or a Rust polling accumulator
 loads on a server like any other.
 
+The server accepts each of these kinds of reactive code. The end-to-end
+tests of the graph runner run each kind in a worker on an agent:
+
+| Kind | What runs in the worker |
+|---|---|
+| A reactor and its graph, from a Rust or a Python package | The firing criteria and the graph |
+| An accumulator that takes injected events | The accumulator function |
+| A stream accumulator of a Rust package on a native provider | The source of the provider, for example a Kafka consumer |
+| A stream accumulator of a Python package on a native provider | The source of the provider |
+| A polling accumulator of a Python package | The poll function, on its interval |
+| A polling accumulator of a Rust package | The poll function, on its interval, through the plugin interface of the package |
+| A reactor with a member of a native provider | The member, which makes the decision to fire |
+
+For the last four kinds, the tests also read the log of the server: the
+server runs none of this code. On Linux they read the process maps of the
+server, which do not have the provider library.
+
 ### Owner and epoch
 
 The server keeps one row per reactor in the table `reactor_assignments`: the

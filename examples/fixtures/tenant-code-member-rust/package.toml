@@ -1,0 +1,19 @@
+# Fixture of the graph runner lane (CLOACINA-T-1382): a reactor that a member
+# of a NATIVE provider runs. The member decides when the reactor fires, in the
+# worker of the reactor on an agent. The lane stages the provider crate and
+# puts its path in place of `__NATIVE_REACTIVE_PROVIDER__`.
+[package]
+name = "tenant-code-member-rust"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+graph_name = "tenant_code_member"
+language = "rust"
+description = "graph runner fixture: a reactor run by a native provider member"
+author = "Cloacina Test Fixtures"
+
+[metadata.providers]
+native-reactive-provider-fixture = { path = "__NATIVE_REACTIVE_PROVIDER__" }

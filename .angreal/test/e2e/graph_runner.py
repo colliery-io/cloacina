@@ -31,20 +31,31 @@ accumulators `orderbook` and `pricing`).
    the Rust polling accumulators start from their checkpoint on the second
    agent and poll there.
 
+7. A reactor that a member of a native provider runs
+   (`tenant-code-member-rust`, CLOACINA-T-1382): the member decides in the
+   worker when the reactor fires. One value does not fire it; two do. A
+   Python stream accumulator on a member of the same provider
+   (`tenant-code-stream-py`): the source runs in the worker and its values
+   fire the graph. The server runs neither member, and on Linux its process
+   maps do not have the provider library.
+
 The owner and the epoch of the reactor are read with `psql`: the API does
 not show them.
 
 Run with: `angreal test e2e graph-runner`.
 """
 
+import shutil
 import subprocess
 import time
 import urllib.request
+from pathlib import Path
 
 import angreal  # type: ignore
 
 from .._utils import print_final_success, print_section_header
 from ._fleet_stack import DB_URL, FleetStack
+from .compiler import FIXTURES, REPO_ROOT, _poll_build_status, _upload
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
@@ -60,6 +71,14 @@ POLL_REACTOR = "tenant_code_polling_rx"
 RUST_POLL_REACTOR = "tenant_code_polling_rs_rx"
 RUST_POLL_MARK = "TENANT_CODE_RUST_ACCUMULATOR_MARK"
 RESTORED = "polling accumulator restored last output from checkpoint"
+# CLOACINA-T-1382: the native provider of the member and stream fixtures.
+PROVIDER = "native-reactive-provider-fixture"
+PROVIDER_PATH_MARK = "__NATIVE_REACTIVE_PROVIDER__"
+PROVIDER_LIBRARY = ("native-reactive-provider-fixture", "native_reactive_provider_fixture")
+MEMBER_REACTOR = "tenant_code_member_rx"
+MEMBER_MARK = "NATIVE_REACTOR_MEMBER_MARK"
+STREAM_REACTOR = "tenant_code_stream_rx"
+STREAM_MARK = "NATIVE_STREAM_SOURCE_MARK"
 
 
 def _sql(query: str) -> list[list[str]]:
@@ -135,6 +154,54 @@ def _accumulator(stack: FleetStack, name: str) -> dict:
     return next((a for a in items if a["name"] == name), {})
 
 
+def _stage_provider(stack: FleetStack) -> Path:
+    """A copy of the native provider fixture with the paths of this checkout
+    in its Cargo.toml. The compiler builds a copy of a bundled provider, so
+    the crate cannot name the cloacina crates by a relative path."""
+    dst = stack.home / f"staged-{PROVIDER}"
+    shutil.copytree(
+        REPO_ROOT / "examples" / "constructor-contract" / PROVIDER,
+        dst,
+        ignore=shutil.ignore_patterns("target", "Cargo.lock"),
+    )
+    cargo_toml = dst / "Cargo.toml"
+    cargo_toml.write_text(cargo_toml.read_text().replace("__WORKSPACE__", str(REPO_ROOT)))
+    return dst
+
+
+def _publish_python_with_provider(stack: FleetStack, fixture: str, provider: Path, timeout_s: float) -> None:
+    """Publish a Python fixture whose `package.toml` names the staged
+    provider, and wait for its build."""
+    dst = stack.home / f"staged-{fixture}"
+    shutil.copytree(FIXTURES / fixture, dst)
+    manifest = dst / "package.toml"
+    text = manifest.read_text()
+    assert PROVIDER_PATH_MARK in text, f"{fixture}/package.toml has no {PROVIDER_PATH_MARK}"
+    manifest.write_text(text.replace(PROVIDER_PATH_MARK, str(provider)))
+    pkg_id = _upload(stack.home, dst)
+    body = _poll_build_status(stack.home, pkg_id, {"success", "failed"}, timeout_s=timeout_s)
+    assert body.get("build_status") == "success", body
+
+
+def _processes_with_provider_library() -> set[int] | None:
+    """The processes whose maps have the provider library. `None` where the
+    maps cannot be read (not Linux)."""
+    proc = Path("/proc")
+    if not (proc / "self" / "maps").exists():
+        return None
+    holders = set()
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            maps = (entry / "maps").read_text()
+        except OSError:
+            continue
+        if any(name in maps for name in PROVIDER_LIBRARY):
+            holders.add(int(entry.name))
+    return holders
+
+
 def _inject(stack: FleetStack, accumulator: str, event: dict) -> int:
     body = stack.api("POST", f"/v1/health/accumulators/{accumulator}/inject", {"event": event})
     return body["delivered"]
@@ -171,7 +238,8 @@ def graph_runner():
         print("  ok: with no agent the reactor is unassigned and an event waits")
 
         # 1. An agent: the reactor is placed and its worker runs.
-        log_a = stack.start_agent(max_concurrency=4)
+        # Each reactor holds one slot of its agent for as long as it runs.
+        log_a = stack.start_agent(max_concurrency=8)
         row = _wait("the reactor to be given to the agent", lambda: (_assignment() or {}).get("agent") and _assignment())
         assert row["epoch"] == 1, row
         agent_a = row["agent"]
@@ -304,8 +372,85 @@ def graph_runner():
             f"(tc_flaky {flaky['events_total']}, tc_slow {slow['events_total']} value(s)); the worker ran on"
         )
 
+        # 7. A reactor that a native provider member runs (CLOACINA-T-1382).
+        provider = _stage_provider(stack)
+        print("  publishing tenant-code-member-rust")
+        stack.compile_fixture(
+            "tenant-code-member-rust", timeout_s=1800.0, replace={PROVIDER_PATH_MARK: str(provider)}
+        )
+        _wait(
+            "the member reactor to be given to the agent",
+            lambda: (_assignment(MEMBER_REACTOR) or {}).get("agent") == agent_a,
+        )
+        _wait(
+            "the member reactor's worker to report",
+            lambda: (_reactor(stack, MEMBER_REACTOR) or {}).get("health") not in (
+                None, {"state": "unassigned"}, {"state": "starting"}
+            ),
+            timeout_s=120.0,
+        )
+        # One value: the member (`required = 2`) says no. The reactor's own
+        # criteria, `when_any`, would fire here.
+        assert _inject(stack, "tm_alpha", {"value": 1.0}) == 1
+        _wait(
+            "the member to decide with one value held",
+            lambda: _lines(log_a, MEMBER_MARK, '"held": 1', '"fire": false'),
+            timeout_s=60.0,
+        )
+        time.sleep(5.0)
+        assert _reactor(stack, MEMBER_REACTOR).get("fires", 0) == 0, _reactor(stack, MEMBER_REACTOR)
+        # Two values: the member says yes, and the reactor fires.
+        assert _inject(stack, "tm_beta", {"value": 2.0}) == 1
+        member = _wait(
+            "the member reactor to fire with two values held",
+            lambda: (_reactor(stack, MEMBER_REACTOR) or {}).get("fires", 0) >= 1 and _reactor(stack, MEMBER_REACTOR),
+            timeout_s=60.0,
+        )
+        assert _lines(log_a, MEMBER_MARK, '"held": 2', '"fire": true'), "the member decided the firing"
+        assert member["bound_graphs"] == ["tenant_code_member"], member
+        assert MEMBER_MARK not in stack.log_text("server.log")
+        print(
+            "  ok: the native reactor member ran in the agent's worker: no firing with one value, "
+            f"{member['fires']} firing(s) with two"
+        )
+
+        # A Python stream accumulator on a native provider member.
+        print("  publishing tenant-code-stream-py")
+        _publish_python_with_provider(stack, "tenant-code-stream-py", provider, timeout_s=1800.0)
+        stream = _wait(
+            "the values of the stream source to fire the Python graph",
+            lambda: (_reactor(stack, STREAM_REACTOR) or {}).get("fires", 0) >= 1 and _reactor(stack, STREAM_REACTOR),
+            timeout_s=240.0,
+        )
+        ticks = _wait(
+            "the 3 values of the stream source at the accumulator",
+            lambda: _accumulator(stack, "tc_ticks").get("events_total", 0) >= 3 and _accumulator(stack, "tc_ticks"),
+            timeout_s=60.0,
+        )
+        assert ticks["reactor"] == STREAM_REACTOR, ticks
+        assert stream["bound_graphs"] == ["tenant_code_stream"], stream
+        assert STREAM_MARK in log_a.read_text(), "the stream source ran in the agent's worker"
+        assert STREAM_MARK not in stack.log_text("server.log")
+        print(
+            f"  ok: the Python stream accumulator took {ticks['events_total']} value(s) of its source in the "
+            f"agent's worker and its reactor fired {stream['fires']} time(s)"
+        )
+
+        # The server loads neither member: its process maps do not have the
+        # provider library, and the maps of a worker have.
+        holders = _processes_with_provider_library()
+        if holders is None:
+            print("  not checked on this platform: the process maps of the server (no /proc)")
+        else:
+            assert holders, "no process has the provider library in its maps: the check reads nothing"
+            assert stack._server.pid not in holders, f"the server {stack._server.pid} has the provider library"
+            print(
+                f"  ok: the provider library is in the maps of {len(holders)} worker process(es) "
+                f"and not in the maps of the server ({stack._server.pid})"
+            )
+
         # 3. Failover: a second agent, the first is killed.
-        log_b = stack.start_agent(max_concurrency=4)
+        log_b = stack.start_agent(max_concurrency=8)
         stack.agent_procs[0].kill()
         stack.agent_procs[0].wait(timeout=10)
         killed_at = time.time()

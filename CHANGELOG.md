@@ -735,6 +735,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Graph runner: a native reactor member and a Python stream accumulator
+  are tested in a worker** (CLOACINA-T-1382). The lane
+  `angreal test e2e graph-runner` runs a reactor with a member of a native
+  provider, and a Python stream accumulator on a native provider, in a worker
+  on an agent. The server accepts the two kinds, as before. The fleet page
+  lists the kinds of reactive code that a server accepts.
 - **A polling accumulator of a Rust package polls** (CLOACINA-T-1378). Before,
   `#[polling_accumulator]` worked only in embedded use: a package had no way
   to give its poll function to the host, so the accumulator loaded and emitted
