@@ -669,6 +669,13 @@ Kafka provider commits its offsets from this, and nowhere else: a message
 that no stored checkpoint covers is read again after a restart or a
 failover. Delivery from Kafka is at least once.
 
+This is the commit mode `after_stored` of the Kafka provider, its default.
+The provider has a second mode, `commit = "auto"`: the consumer commits by
+itself, also the offset of a message that is not stored. The worker refuses
+that mode when it loads the reactor, and the reactor does not start. The
+error names the accumulator and the reason: a failover would lose the
+message. Use `auto` only in embedded use or on a server with `--single-trust`.
+
 ### Metrics
 
 The worker has no metrics endpoint. Every 2 seconds it hands what its

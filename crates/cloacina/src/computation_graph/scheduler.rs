@@ -104,6 +104,31 @@ pub trait AccumulatorFactory: Send + Sync {
         shutdown_rx: watch::Receiver<bool>,
         config: AccumulatorSpawnConfig,
     ) -> (mpsc::Sender<Vec<u8>>, JoinHandle<()>);
+
+    /// The commit mode that the accumulator's stream source is declared
+    /// with (CLOACINA-T-1381): the config key `commit` of a provider stream
+    /// source, for example `after_stored` or `auto`. `None`: the accumulator
+    /// has no such source, or its config names no mode (the source then has
+    /// its default, `after_stored`).
+    fn commit_mode(&self) -> Option<String> {
+        None
+    }
+}
+
+/// The commit mode of a stream source that commits by itself, with no word
+/// from the host (CLOACINA-T-1381).
+pub const COMMIT_MODE_AUTO: &str = "auto";
+
+/// Why a graph runner refuses the accumulator `name`, whose stream source is
+/// declared with `commit = "auto"` (CLOACINA-T-1381).
+pub fn auto_commit_refusal(name: &str) -> String {
+    format!(
+        "accumulator '{name}': `commit = \"auto\"` is refused for a reactor on an agent. \
+         With `auto` the source commits an offset before a stored checkpoint covers its \
+         event, so a restart or a failover loses the event (the no-loss rule of \
+         CLOACINA-A-0024). Use `commit = \"after_stored\"` (the default). `auto` is for a \
+         reactor in embedded use or on a server with `--single-trust`"
+    )
 }
 
 /// Declaration for the reactor.
@@ -1086,6 +1111,19 @@ impl ComputationGraphScheduler {
         // CLOACINA-T-1080: the reactor and its accumulators keep their state
         // in the tenant's own schema.
         let state_dal = self.state_store_for(tenant_id.as_deref()).await;
+
+        // CLOACINA-T-1381: where an event is stored only at a later
+        // checkpoint (a graph runner), a stream source that commits by
+        // itself is refused before anything starts.
+        if state_dal
+            .as_ref()
+            .is_some_and(|store| store.stores_at_a_checkpoint())
+            && let Some(refused) = accumulators
+                .iter()
+                .find(|a| a.factory.commit_mode().as_deref() == Some(COMMIT_MODE_AUTO))
+        {
+            return Err(auto_commit_refusal(&refused.name));
+        }
 
         // CLOACI-T-0830: resolve the reactor-constructor reference (if any) into a
         // live firing decider BEFORE we spawn anything, so a bad constructor ref

@@ -738,6 +738,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   field rides plugin interface version 8, at the end of
   `ReactorPackageMetadata`.
 
+- **Kafka provider: two commit modes; `auto` is refused on an agent**
+  (CLOACINA-T-1381, CLOACINA-A-0025). `kafka_source` of
+  `cloacina-provider-kafka` has the config field `commit`. `after_stored`,
+  the default, commits an offset only after the host stored its message.
+  `auto` is the auto-commit of librdkafka, as before COLLIERY-I-0689: the
+  consumer commits by itself, and a message that was not stored can be lost.
+  The host reads the declared `commit` of a stream accumulator. A reactor
+  that runs on an agent stores its events at a checkpoint, so its worker
+  refuses `commit = "auto"` when the reactor loads: the load fails, and the
+  error names the accumulator and the reason (the no-loss rule of
+  CLOACINA-A-0024). In embedded use and on a server with `--single-trust`
+  both modes load. A stream source of another provider that can commit by
+  itself uses the same field (`providers/PROVIDERS.md`).
+
 - **Reactor size limits apply everywhere** (CLOACINA-T-1380,
   CLOACINA-A-0025). A reactor that runs in process now has the size limits of
   a reactor on an agent, with the same defaults: one value 8 KiB, a
@@ -1602,6 +1616,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   provider commits an offset only after the host stored the message, so
   after a restart or a failover a consumer group reads again the messages
   that were not stored: make the graph safe to run twice on one message.
+  This is the provider's default commit mode, `after_stored`. To keep the
+  auto-commit of the Kafka client, set `commit = "auto"` in the
+  accumulator's config (CLOACINA-T-1381); a server that runs reactors on
+  agents refuses that mode.
 
 - **Agent pods roll one time** (CLOACINA-T-1290): the agent pod template has a
   new `envFrom` reference, so each agent Deployment of each tenant rolls on the

@@ -142,6 +142,16 @@ pub trait StateStore: Send + Sync + 'static {
         ReactorStateFormat::Json
     }
 
+    /// Whether what an accumulator took is stored only at a later checkpoint
+    /// (CLOACINA-T-1381). A graph runner's store says yes: an event is
+    /// stored when the server has stored a checkpoint that covers it. A
+    /// database store says no: the event is saved when it is taken. A stream
+    /// source that commits by itself (`commit = "auto"`) is refused with a
+    /// store that says yes.
+    fn stores_at_a_checkpoint(&self) -> bool {
+        false
+    }
+
     /// Whether a `latest` reactor that starts from state in this store fires
     /// once with the restored values (CLOACINA-T-1320). A graph runner's
     /// store says yes: a reactor starts again there after a crash or a move
@@ -633,6 +643,10 @@ impl StateStore for LimitedStateStore {
         self.inner.reactor_state_format()
     }
 
+    fn stores_at_a_checkpoint(&self) -> bool {
+        self.inner.stores_at_a_checkpoint()
+    }
+
     fn fire_after_restore(&self) -> bool {
         self.inner.fire_after_restore()
     }
@@ -868,6 +882,10 @@ impl StateStore for MemoryStateStore {
     }
 
     fn fire_after_restore(&self) -> bool {
+        true
+    }
+
+    fn stores_at_a_checkpoint(&self) -> bool {
         true
     }
 

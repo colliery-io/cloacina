@@ -88,6 +88,14 @@ contract breaks consumers invisibly.
   position there and nowhere else (no auto-commit). A message the host did not
   store is read again after a restart: at least once. The stream accumulator
   interface is version 2; a provider built for version 1 does not load.
+- **A stream source that can also commit by itself names the mode in the
+  config field `commit`** (CLOACINA-T-1381): `after_stored`, the default
+  (`#[config(default = "after_stored")]`), or `auto`. With `auto` the source
+  commits with no word from the host, and its function does nothing. The host
+  reads the declared `commit` of a stream accumulator. A graph runner on an
+  agent stores at a checkpoint, so it refuses `auto` when the reactor loads,
+  with the reason. The provider does not know where it runs.
+  `cloacina-provider-kafka` has the two modes.
 - Per-provider `CHANGELOG.md`; the **`certify/` harness** is the certification
   instrument: a bin crate whose cloacina deps resolve from CRATES.IO (never
   path deps, never patched) and which runs the provider E2E. Exit 0 EARNS the
