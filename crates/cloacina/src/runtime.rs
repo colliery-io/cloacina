@@ -58,6 +58,20 @@
 //! — a *unique* cross-tenant match. Two tenants owning a name is never a guess.
 //! An untenanted deployment therefore behaves exactly as it did before this
 //! change: every entry is untenanted and every lookup hits step 2.
+//!
+//! # Lock order
+//!
+//! A registry of this file is the last lock a thread takes, and no
+//! constructor runs while one is held (CLOACINA-T-1403). A constructor can
+//! take a lock of its own: one that Python registered takes the interpreter
+//! lock, and a thread that holds the interpreter lock registers and looks up
+//! here. So each registry keeps its constructors in an `Arc`: a lookup copies
+//! the `Arc`, releases the registry, then calls the constructor. A constructor
+//! that a registration or a removal replaces is dropped after the registry is
+//! released, for the same reason.
+//!
+//! The stream backend registry is not part of this rule: Python registers no
+//! stream backend, and a factory only builds a future.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -81,8 +95,9 @@ use cloacina_computation_graph::{
 pub(crate) type TriggerlessGraphConstructor =
     Box<dyn Fn() -> TriggerlessGraphRegistration + Send + Sync>;
 
-/// Type alias for task constructor functions.
-pub(crate) type TaskConstructorFn = Box<dyn Fn() -> Arc<dyn Task> + Send + Sync>;
+/// Type alias for task constructor functions. In an `Arc`, so a lookup can
+/// call it with the registry released: see "Lock order" in the module docs.
+pub(crate) type TaskConstructorFn = Arc<dyn Fn() -> Arc<dyn Task> + Send + Sync>;
 
 /// Type alias for workflow constructor functions.
 pub(crate) type WorkflowConstructorFn = Box<dyn Fn() -> Workflow + Send + Sync>;
@@ -114,7 +129,9 @@ pub enum RuntimeRegistrationError {
 /// One entry in a [`ScopedRegistry`]: the constructor plus who claimed it.
 struct ScopedEntry<V> {
     owner: TenantOwner,
-    value: V,
+    /// In an `Arc`, so a lookup can call it with the registry released: see
+    /// "Lock order" in the module docs.
+    value: Arc<V>,
 }
 
 /// A `(tenant, name)`-keyed registry with owner-checked replacement.
@@ -157,17 +174,29 @@ impl<V> ScopedRegistry<V> {
                 incoming: owner.label(),
             });
         }
-        guard.insert(key, ScopedEntry { owner, value });
+        let replaced = guard.insert(
+            key,
+            ScopedEntry {
+                owner,
+                value: Arc::new(value),
+            },
+        );
+        drop(guard);
+        drop(replaced);
         Ok(())
     }
 
-    /// Resolve `name` within `scope` and apply `f` to the stored value while
-    /// the read lock is held (the values are constructor closures, so this is
-    /// "call the constructor" at every call site).
+    /// Resolve `name` within `scope` and apply `f` to the stored value (the
+    /// values are constructor closures, so this is "call the constructor" at
+    /// every call site). `f` runs after the read lock is released: see
+    /// "Lock order" in the module docs.
     fn with<R>(&self, scope: TenantScope<'_>, name: &str, f: impl FnOnce(&V) -> R) -> Option<R> {
-        let guard = self.entries.read();
-        let key = resolve_tenant_key(&*guard, scope, name).ok()?;
-        guard.get(&key).map(|entry| f(&entry.value))
+        let value = {
+            let guard = self.entries.read();
+            let key = resolve_tenant_key(&*guard, scope, name).ok()?;
+            guard.get(&key).map(|entry| entry.value.clone())
+        }?;
+        Some(f(&value))
     }
 
     /// Remove the entry `name` resolves to within `scope`. A non-admin caller
@@ -177,7 +206,9 @@ impl<V> ScopedRegistry<V> {
         let Ok(key) = resolve_tenant_key(&*guard, scope, name) else {
             return false;
         };
-        guard.remove(&key).is_some()
+        let removed = guard.remove(&key);
+        drop(guard);
+        removed.is_some()
     }
 
     /// Distinct entry names visible to `scope` (own tenant + untenanted, or
@@ -284,6 +315,8 @@ impl RuntimeScope {
     }
 }
 
+/// Lock order of the registries: see "Lock order" in the module docs. Each one
+/// is the last lock a thread takes, and no constructor runs while one is held.
 struct RuntimeInner {
     /// Already `tenant::package::workflow::task`-keyed — see the module docs
     /// for why this one keeps [`TaskNamespace`] rather than [`TenantKey`].
@@ -471,17 +504,20 @@ impl Runtime {
     where
         F: Fn() -> Arc<dyn Task> + Send + Sync + 'static,
     {
-        self.inner
+        let replaced = self
+            .inner
             .tasks
             .write()
-            .insert(namespace, Box::new(factory));
+            .insert(namespace, Arc::new(factory));
+        drop(replaced);
     }
 
     /// Remove a task constructor, and the package version recorded for it.
     /// Returns true if the entry existed.
     pub fn unregister_task(&self, namespace: &TaskNamespace) -> bool {
         self.inner.task_versions.write().remove(namespace);
-        self.inner.tasks.write().remove(namespace).is_some()
+        let removed = self.inner.tasks.write().remove(namespace);
+        removed.is_some()
     }
 
     /// Record the package version a registered task belongs to
@@ -496,9 +532,11 @@ impl Runtime {
         self.inner.task_versions.read().get(namespace).cloned()
     }
 
-    /// Look up and instantiate a task by namespace.
+    /// Look up and instantiate a task by namespace. The constructor runs
+    /// after the registry is released: see "Lock order" in the module docs.
     pub fn get_task(&self, namespace: &TaskNamespace) -> Option<Arc<dyn Task>> {
-        self.inner.tasks.read().get(namespace).map(|ctor| ctor())
+        let constructor = self.inner.tasks.read().get(namespace).cloned()?;
+        Some(constructor())
     }
 
     /// Check if a task is registered for the given namespace.
@@ -977,6 +1015,123 @@ mod tests {
 
     fn wf(name: &str) -> crate::workflow::Workflow {
         crate::workflow::Workflow::new(name)
+    }
+
+    // -----------------------------------------------------------------------
+    // CLOACINA-T-1403: a constructor runs with no registry lock held
+    // -----------------------------------------------------------------------
+
+    /// A constructor that says when it starts, then waits to be released.
+    struct SlowConstructor {
+        started: std::sync::Mutex<std::sync::mpsc::Sender<()>>,
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl SlowConstructor {
+        fn run(&self) {
+            self.started.lock().unwrap().send(()).unwrap();
+            let _ = self
+                .release
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(10));
+        }
+    }
+
+    /// Run `lookup` (it calls a slow constructor) on a thread. While the
+    /// constructor runs, `register` must return: a constructor can wait for a
+    /// lock of its own (a Python one waits for the interpreter lock), so the
+    /// registry lock must not be held across it.
+    fn registration_returns_while_a_constructor_runs(
+        install: impl FnOnce(SlowConstructor),
+        lookup: impl FnOnce() + Send + 'static,
+        register: impl FnOnce() + Send + 'static,
+    ) {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        install(SlowConstructor {
+            started: std::sync::Mutex::new(started_tx),
+            release: std::sync::Mutex::new(release_rx),
+        });
+
+        let reader = std::thread::spawn(lookup);
+        started_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the constructor started");
+
+        let (registered_tx, registered_rx) = mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            register();
+            let _ = registered_tx.send(());
+        });
+        let registered = registered_rx.recv_timeout(Duration::from_secs(3)).is_ok();
+
+        release_tx.send(()).unwrap();
+        reader.join().unwrap();
+        writer.join().unwrap();
+        assert!(
+            registered,
+            "a registration waited for a constructor that was running"
+        );
+    }
+
+    struct StubTask;
+
+    #[async_trait::async_trait]
+    impl Task for StubTask {
+        async fn execute(
+            &self,
+            context: crate::Context<serde_json::Value>,
+        ) -> Result<crate::Context<serde_json::Value>, crate::TaskError> {
+            Ok(context)
+        }
+        fn id(&self) -> &str {
+            "stub"
+        }
+        fn dependencies(&self) -> &[TaskNamespace] {
+            &[]
+        }
+    }
+
+    #[test]
+    fn task_registration_returns_while_a_task_constructor_runs() {
+        let rt = Runtime::empty();
+        let slow = TaskNamespace::new("t", "p", "w", "slow");
+        let (install_rt, lookup_rt, register_rt) = (rt.clone(), rt.clone(), rt.clone());
+        let lookup_ns = slow.clone();
+        registration_returns_while_a_constructor_runs(
+            move |constructor| {
+                install_rt.register_task(slow, move || {
+                    constructor.run();
+                    Arc::new(StubTask) as Arc<dyn Task>
+                });
+            },
+            move || assert!(lookup_rt.get_task(&lookup_ns).is_some()),
+            move || {
+                register_rt.register_task(TaskNamespace::new("t", "p", "w", "other"), || {
+                    Arc::new(StubTask) as Arc<dyn Task>
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn workflow_registration_returns_while_a_workflow_constructor_runs() {
+        let rt = Runtime::empty();
+        let (install_rt, lookup_rt, register_rt) = (rt.clone(), rt.clone(), rt.clone());
+        registration_returns_while_a_constructor_runs(
+            move |constructor| {
+                install_rt.register_workflow("slow".to_string(), move || {
+                    constructor.run();
+                    wf("slow")
+                });
+            },
+            move || assert!(lookup_rt.get_workflow("slow").is_some()),
+            move || register_rt.register_workflow("other".to_string(), || wf("other")),
+        );
     }
 
     /// Two tenants register the same workflow name on ONE shared runtime and
