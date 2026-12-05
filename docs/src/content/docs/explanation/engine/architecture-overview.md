@@ -1,6 +1,6 @@
 ---
 title: "Architecture Overview"
-description: "How the runner, the schedulers, the dispatcher and the database fit together, in each way to run Cloacina, and how the crates are split"
+description: "The system as C4 context and container diagrams, how the runner, the schedulers, the dispatcher and the database fit together in each way to run Cloacina, and how the crates are split"
 sidebar:
   order: 1
 ---
@@ -15,7 +15,8 @@ module) into your application and drive it through the
 [runner](../../primitives/workflows/runner/). There is no separate process.
 
 **Daemon (`cloacinactl daemon`).** A local process that watches directories for
-`.cloacina` packages, loads them, and runs their cron schedules and triggers. It
+`.cloacina` packages, loads the Python packages, and runs their cron schedules
+and triggers. It does not build Rust packages, so it refuses them. It
 builds a runner on SQLite, a filesystem package registry, and a reconciler that
 keeps the loaded packages equal to what is on disk. SIGHUP reloads the
 configuration and the watch directories; SIGINT and SIGTERM drain running work.
@@ -28,6 +29,149 @@ authentication, package upload, the compiler (`cloacina-compiler`) and agent
 (`cloacina-agent`) fleet, and the graph scheduler for computation graphs. See
 [Multi-tenancy](../../service/multi-tenancy/) and
 [Execution agent fleet](../../service/execution-agent-fleet/).
+
+## The system
+
+The diagrams below show the server host, in the
+[C4 model](https://c4model.com/): first Cloacina among its users and the
+systems around it, then the containers inside it. The embedded library and
+the daemon are one process and a database; see
+[Embedded use](../../embed/).
+
+### System context
+
+```mermaid
+C4Context
+    title System context of Cloacina
+
+    Person(author, "Workflow author", "Writes workflows and computation graphs, and uploads them as packages.")
+    Person(tenant_team, "Tenant team", "Runs and watches the executions of one tenant.")
+    Person(operator, "Operator", "Deploys the server and manages tenants, keys and limits.")
+
+    System_Ext(idp, "OIDC identity provider", "Signs users in for single sign-on.")
+    System(cloacina, "Cloacina", "Runs workflows and computation graphs for many tenants.")
+    System_Ext(registry, "Crate and wheel indexes", "crates.io and a Python package index, or mirrors of them.")
+
+    System_Ext(kafka, "Kafka", "Holds the topics that stream accumulators read.")
+    SystemDb_Ext(postgres, "PostgreSQL", "Holds all state, in one schema for each tenant.")
+    System_Ext(kubernetes, "Kubernetes", "Runs the agents and the compiler of each tenant.")
+
+    Rel(author, cloacina, "Uploads packages")
+    Rel(tenant_team, cloacina, "Starts and watches executions")
+    Rel(operator, cloacina, "Deploys and manages")
+    Rel(cloacina, idp, "Checks sign-ins")
+    Rel(cloacina, registry, "Gets build dependencies")
+    Rel(cloacina, kafka, "Reads topics")
+    Rel(cloacina, postgres, "Reads and writes state")
+    Rel(cloacina, kubernetes, "Starts and stops agents and compilers")
+
+    UpdateRelStyle(author, cloacina, $offsetX="-70", $offsetY="-25")
+    UpdateRelStyle(operator, cloacina, $offsetX="10", $offsetY="-25")
+    UpdateRelStyle(cloacina, idp, $offsetY="-60")
+    UpdateRelStyle(cloacina, registry, $offsetY="-60")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+```
+
+Only PostgreSQL is always needed. Kafka is there when a package uses
+`cloacina-provider-kafka`. Kubernetes is there with the `kubernetes`
+actuator; the `docker` actuator starts the same containers on a local Docker
+daemon, for one user. The compiler reaches the crate and wheel indexes for an
+online cargo build and for Python wheels. Two more systems can read from Cloacina: Prometheus scrapes
+`/metrics`, and an OpenTelemetry collector gets traces when
+`OTEL_EXPORTER_OTLP_ENDPOINT` is set.
+
+### Containers
+
+The first diagram shows the people and the containers. The second shows
+which container reaches which outside system.
+
+```mermaid
+C4Container
+    title Containers of Cloacina
+
+    Person(author, "Workflow author", "Writes workflows and computation graphs, and uploads them as packages.")
+    Person(operator, "Operator", "Deploys the server and manages tenants, keys and limits.")
+    Person(tenant_team, "Tenant team", "Runs and watches the executions of one tenant.")
+
+    System_Boundary(cloacina, "Cloacina") {
+        Container(cloacinactl, "cloacinactl", "Rust CLI", "Packs, signs and uploads packages, and calls the HTTP API.")
+        Container(ui, "Web UI", "Leptos, WebAssembly", "Shows and controls one tenant, in the browser. The server serves it.")
+        Container(compiler, "cloacina-compiler", "Rust, cargo, uv", "Builds the packages of one tenant.")
+        Container(agent, "cloacina-agent", "Rust", "Runs the tasks, polls and reactors of one tenant in worker processes.")
+        Container(server, "cloacina-server", "Rust, axum", "The HTTP and WebSocket API, a runner for each tenant, and the fleet control loops.")
+        ContainerDb(db, "Database", "PostgreSQL", "A schema for each tenant, and cloacina_global for keys, agents and the delivery outbox.")
+    }
+
+    Rel(author, cloacinactl, "Packs and uploads a package")
+    Rel(operator, cloacinactl, "Manages tenants and keys")
+    Rel(tenant_team, ui, "Starts and watches executions")
+    Rel(cloacinactl, server, "Calls the API", "HTTP")
+    Rel(ui, server, "Calls the API", "HTTP, WebSocket")
+    Rel(compiler, db, "Claims a build, stores the result", "SQL")
+    Rel(agent, server, "Gets work, fetches packages, reports results", "HTTP, WebSocket")
+    Rel(server, db, "Reads and writes all state", "SQL")
+
+    UpdateRelStyle(author, cloacinactl, $offsetY="-40")
+    UpdateRelStyle(operator, cloacinactl, $offsetY="-40")
+    UpdateRelStyle(tenant_team, ui, $offsetY="-40")
+    UpdateRelStyle(agent, server, $offsetY="75")
+    UpdateRelStyle(server, db, $offsetY="90")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+```
+
+```mermaid
+C4Container
+    title Containers of Cloacina and the outside systems
+
+    System_Ext(kafka, "Kafka", "Holds the topics that stream accumulators read.")
+    System_Ext(kubernetes, "Kubernetes", "Runs the agents and the compiler of each tenant.")
+    System_Ext(registry, "Crate and wheel indexes", "crates.io and a Python package index, or mirrors of them.")
+
+    System_Boundary(cloacina, "Cloacina") {
+        Container(agent, "cloacina-agent", "Rust", "Runs the tasks, polls and reactors of one tenant in worker processes.")
+        Container(server, "cloacina-server", "Rust, axum", "The HTTP and WebSocket API, a runner for each tenant, and the fleet control loops.")
+        Container(compiler, "cloacina-compiler", "Rust, cargo, uv", "Builds the packages of one tenant.")
+    }
+
+    Rel(agent, kafka, "Reads topics", "Kafka protocol")
+    Rel(server, kubernetes, "Starts and stops agents and compilers", "Kubernetes API")
+    Rel(compiler, registry, "Downloads crates and wheels", "HTTPS")
+
+    UpdateRelStyle(agent, kafka, $offsetY="-45")
+    UpdateRelStyle(server, kubernetes, $offsetY="-45")
+    UpdateRelStyle(compiler, registry, $offsetY="-45")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+```
+
+The database is a container of Cloacina, because Cloacina owns its schemas
+and migrations; the PostgreSQL instance that holds it is the operator's. An
+agent has no database connection: the server is the only process that writes
+the state of an execution. The compiler connects with the build role of its
+tenant, which reaches only that tenant's build tables. The server also
+checks sign-ins with the OIDC identity provider. `cloacinactl` also
+starts the server, the compiler and the daemon, and
+`cloacinactl admin cleanup-events` connects to the database directly.
+
+### The parts in more detail
+
+Each of these pages has the C4 diagrams of one feature, down to its
+components:
+
+- [Task execution](../dispatcher-architecture/): the scheduler, the
+  dispatcher and the runner.
+- [The agent fleet](../../service/execution-agent-fleet/): how tasks run on
+  agents.
+- [Computation graph architecture](../architecture/): reactors on agents and
+  the graph runner.
+- [Packages and the FFI boundary](../packaging/): the compiler, the package
+  registry, providers and how a package is loaded.
+- [Multi-tenancy](../../service/multi-tenancy/) and
+  [Secrets](../../service/secrets/): what a tenant owns, and how a secret
+  reaches a task.
+- [Embedded use](../../embed/): the library and the `cloaca` Python module,
+  with no server.
+
+To change a diagram, see [C4 diagrams](../../../contributing/c4-diagrams/).
 
 ## The parts of a runner
 

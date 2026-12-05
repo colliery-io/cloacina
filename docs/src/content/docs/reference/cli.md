@@ -232,6 +232,8 @@ server keeps the acked `delivery_outbox` rows, and the table grows. See
 **Start checks.** These values stop the server at start:
 
 - `--agent-key-rotate-days` below `1`, or not below `--agent-key-lifetime-days`.
+- An `--extra-ca-bundle` file that is missing, empty or holds a certificate
+  that is not valid. The error names the file.
 - `--fleet-task-timeout-max-s` below `--fleet-task-timeout-s`.
 - `--fleet-poll-timeout-s` at `0`.
 - A `--priority-aging-interval-s` value that is not a whole number.
@@ -273,6 +275,7 @@ into cdylib artifacts, and stores them back in the database.
     `cargo_flags_replace`, `cargo_target_dir`, `vendor_dir`, `dev_workspace`.
   - Limits: `build_rlimit_cpu`, `build_rlimit_mem`, `build_rlimit_files`,
     `build_rlimit_procs`, `log_retention_days`.
+  - WASM plugins: `extra_ca_bundle`.
 - `compiler start` gives the package index to `cloacina-compiler` as the
   variable `CLOACINA_COMPILER_PYTHON_INDEX_URL`, not as an argument, because
   the URL can hold a password.

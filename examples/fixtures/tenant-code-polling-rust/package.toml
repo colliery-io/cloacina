@@ -1,0 +1,16 @@
+# Fixture of the graph runner lane (CLOACINA-T-1378): a Rust graph whose
+# sources are polling accumulators. A host runs each poll function through the
+# package's plugin interface: in the worker of the reactor on an agent, or in
+# the process that loads the package (a daemon, a server with single trust).
+[package]
+name = "tenant-code-polling-rust"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+graph_name = "tenant_code_polling_rs"
+language = "rust"
+description = "graph runner fixture: Rust polling accumulators, one that panics and one that passes its time limit"
+author = "Cloacina Test Fixtures"

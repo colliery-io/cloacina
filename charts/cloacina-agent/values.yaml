@@ -59,6 +59,22 @@ server:
     # -- Key of the CA file in the ConfigMap or Secret.
     key: ca.crt
 
+# Extra CA certificates for the outbound HTTPS calls (`wasi:http`) of WASM
+# plugins (CLOACINA-T-1398): for an internal service whose certificate a
+# private CA signs. They are trusted in addition to the public roots and grant
+# no egress. Both empty: no bundle.
+extraCaBundle:
+  # -- A ConfigMap in the release namespace that holds a PEM bundle under
+  # `extraCaBundle.key`. The chart mounts it read-only and sets
+  # `CLOACINA_EXTRA_CA_BUNDLE` (`--extra-ca-bundle`). Set this or
+  # `extraCaBundle.secret`, not both.
+  configMap: ""
+  # -- A Secret in the release namespace that holds the bundle; in place of
+  # `extraCaBundle.configMap`.
+  secret: ""
+  # -- Key of the bundle in the ConfigMap or Secret.
+  key: ca-bundle.pem
+
 # -- Format of the agent's log lines on stdout: `text` or `json` (one JSON
 # object per line, for a log stack). In json, a line written while a task runs
 # has the task's ids under `span` (`--log-format`).

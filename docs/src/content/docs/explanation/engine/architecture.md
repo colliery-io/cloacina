@@ -106,6 +106,142 @@ one process. A firing is a call of the compiled function in that process.
   See [Reactors on agents](../../service/execution-agent-fleet/#reactors-on-agents).
 - **A server with `--single-trust`:** in the server process.
 
+## A reactor on an agent
+
+The diagrams below show a reactor of a server that runs no tenant code, in
+the [C4 model](https://c4model.com/): first the containers that take part,
+then the components of the worker. The containers of the whole system are in
+[The system](../architecture-overview/#the-system).
+
+### Containers
+
+```mermaid
+C4Container
+    title Containers of a reactor on an agent
+
+    System_Ext(kafka, "Kafka", "Holds the topics that stream accumulators read.")
+
+    System_Boundary(cloacina, "Cloacina") {
+        Container(worker, "cloacina-agent __worker", "Rust", "Runs one reactor, its accumulators and its graphs while the agent owns the reactor.")
+        Container(agent, "cloacina-agent", "Rust", "Starts one worker for each reactor that it owns, and sends the checkpoints of the worker.")
+        Container(server, "cloacina-server", "Rust, axum", "Gives each reactor to one agent, and stores a checkpoint only from the owner at the current epoch.")
+        ContainerDb(tenant_schema, "Tenant schema", "PostgreSQL schema", "Holds reactor_checkpoints: the last checkpoint of each reactor, with an epoch of its own.")
+        ContainerDb(cloacina_global, "cloacina_global", "PostgreSQL schema", "Holds reactor_assignments: the owner agent and the epoch of each reactor.")
+    }
+
+    Rel(worker, kafka, "Reads topics, commits offsets", "Kafka protocol")
+    Rel(agent, worker, "Starts it, writes events, reads checkpoints", "Pipes")
+    Rel(agent, server, "Gets the start and the events, sends checkpoints", "HTTP, WebSocket")
+    Rel(server, cloacina_global, "Sets and checks the owner agent and the epoch", "SQL")
+    Rel(server, tenant_schema, "Stores the checkpoint and the firings", "SQL")
+
+    UpdateRelStyle(worker, kafka, $offsetX="10", $offsetY="-50")
+    UpdateRelStyle(agent, worker, $offsetY="60")
+    UpdateRelStyle(agent, server, $offsetX="-60", $offsetY="-90")
+    UpdateRelStyle(server, cloacina_global, $offsetX="60", $offsetY="10")
+    UpdateRelStyle(server, tenant_schema, $offsetX="-90", $offsetY="10")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+```
+
+The worker is the agent binary, started as a child process. It has no
+database connection and no API key: the agent does each request to the
+server. The start of a reactor and each event for one of its accumulators
+are rows of the delivery outbox, which the server pushes on the delivery
+WebSocket of the owner agent. The start carries the epoch and the last
+stored checkpoint. Kafka is there when a package uses
+`cloacina-provider-kafka`; the provider is loaded in the worker.
+
+The owner agent and the epoch of a reactor are in one row of
+`reactor_assignments`. Each placement of the reactor raises the epoch by
+one. The row of `reactor_checkpoints` has an epoch of its own, because the
+two tables are in two schemas and one transaction cannot hold both. The
+server raises it to the epoch of a start before it reads the checkpoint for
+that start, and it does not store a checkpoint of a lower epoch. The status
+that `GET /v1/health/reactors` shows is the last report of the worker, in
+the row of `reactor_assignments`. For the rules of placement and failover,
+see [Reactors on agents](../../service/execution-agent-fleet/#reactors-on-agents).
+
+### Components of the worker
+
+The first diagram shows how an event becomes a firing. The second shows how
+the state becomes a checkpoint.
+
+```mermaid
+C4Component
+    title Components of the worker of a reactor, from an event to a firing
+
+    System_Ext(kafka, "Kafka", "Holds the topics that stream accumulators read.")
+    Container(agent, "cloacina-agent", "Rust", "Starts the worker, and hands it the events that the server sends.")
+
+    Container_Boundary(worker, "cloacina-agent __worker") {
+        Component(accumulator, "Accumulator", "Rust, Tokio task", "Reads one source, and makes a boundary from each event.")
+        Component(run_reactor_job, "run_reactor_job", "Rust", "Loads the packages of the job, then applies each control line of the agent.")
+        Component(scheduler, "ComputationGraphScheduler", "Rust", "Spawns the accumulators and the reactor of the packages.")
+        Component(reactor, "Reactor", "Rust, Tokio task", "Holds the input cache and the dirty flags, and decides when to fire.")
+        Component(graph_fn, "CompiledGraphFn", "Rust", "Runs each graph that is bound to the reactor on one snapshot of the cache.")
+    }
+
+    Rel(accumulator, kafka, "Reads a topic", "Kafka protocol")
+    Rel(agent, run_reactor_job, "Writes the job and the control lines", "stdin")
+    Rel(run_reactor_job, accumulator, "Hands an injected event")
+    Rel(run_reactor_job, scheduler, "Loads each package")
+    Rel(scheduler, reactor, "Spawns")
+    Rel(accumulator, reactor, "Sends a boundary")
+    Rel(reactor, graph_fn, "Calls with the snapshot")
+
+    UpdateRelStyle(accumulator, kafka, $offsetX="10", $offsetY="-50")
+    UpdateRelStyle(agent, run_reactor_job, $offsetX="10", $offsetY="-50")
+    UpdateRelStyle(run_reactor_job, accumulator, $offsetX="-35", $offsetY="-65")
+    UpdateRelStyle(run_reactor_job, scheduler, $offsetX="-35", $offsetY="-65")
+    UpdateRelStyle(scheduler, reactor, $offsetX="40", $offsetY="-10")
+    UpdateRelStyle(reactor, graph_fn, $offsetX="-20", $offsetY="70")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+```
+
+There is one `Accumulator` for each source of the reactor, and the
+scheduler spawns each of them. An injected event and a command (fire, pause,
+resume) go through the `EndpointRegistry` of the worker to the accumulator
+or to the reactor. An accumulator with no stream source reads only injected
+events. The state store of the scheduler is the `MemoryStateStore` of the
+next diagram.
+
+```mermaid
+C4Component
+    title Components of the worker of a reactor, the checkpoint
+
+    System_Ext(kafka, "Kafka", "Holds the topics that stream accumulators read.")
+    Container(agent, "cloacina-agent", "Rust", "Sends each checkpoint to the server with the epoch, and tells the worker when it is stored.")
+
+    Container_Boundary(worker, "cloacina-agent __worker") {
+        Component(accumulator, "Accumulator", "Rust, Tokio task", "Reads one source, and makes a boundary from each event.")
+        Component(run_reactor_job, "run_reactor_job", "Rust", "Writes all the state as one checkpoint after a write, at most one each 500 ms.")
+        Component(reactor, "Reactor", "Rust, Tokio task", "Holds the input cache and the dirty flags, and decides when to fire.")
+        ComponentDb(store, "MemoryStateStore", "Rust, in memory", "Holds the state of the reactor and of each accumulator.")
+    }
+
+    Rel(accumulator, kafka, "Commits offsets", "Kafka protocol")
+    Rel(run_reactor_job, agent, "Writes a checkpoint, reads the answer", "Pipes")
+    Rel(run_reactor_job, accumulator, "Tells a source what is stored")
+    Rel(accumulator, store, "Saves its state")
+    Rel(run_reactor_job, store, "Takes a StateSnapshot")
+    Rel(reactor, store, "Saves the cache, the queue and each firing")
+
+    UpdateRelStyle(accumulator, kafka, $offsetX="10", $offsetY="-50")
+    UpdateRelStyle(run_reactor_job, agent, $offsetX="10", $offsetY="-50")
+    UpdateRelStyle(run_reactor_job, accumulator, $offsetX="-40", $offsetY="-65")
+    UpdateRelStyle(reactor, store, $offsetX="40", $offsetY="10")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+```
+
+The worker stores nothing that stays: `MemoryStateStore` is lost with the
+process. The stored checkpoint is the row of `reactor_checkpoints` in the
+tenant schema, and a worker that starts gets it in its job. The worker does
+not know the owner agent, and it does not send the epoch: the agent adds
+the epoch of its start to each checkpoint. The firings since the checkpoint
+before go with a checkpoint, and the server writes them to the tenant
+schema. The agent acks an injected event only after the server stored a
+checkpoint that covers it.
+
 ## The graph scheduler
 
 `ComputationGraphScheduler` loads reactors and graphs and runs them. Embedded

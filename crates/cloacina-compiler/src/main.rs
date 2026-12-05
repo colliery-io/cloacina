@@ -257,6 +257,15 @@ struct Cli {
     /// Python packages: the `uv` program. Default: `uv` on `PATH`.
     #[arg(long, env = "CLOACINA_UV", value_name = "PATH", default_value = "uv")]
     uv: PathBuf,
+
+    /// A PEM file of CA certificates that the outbound HTTPS calls
+    /// (`wasi:http`) of WASM plugins trust in addition to the public roots.
+    /// The describe step loads the providers a Python package declares; it
+    /// gets the file too. The file is read once at start; a file that is
+    /// missing, empty or holds a certificate that is not valid stops the
+    /// start. It grants no egress.
+    #[arg(long, env = "CLOACINA_EXTRA_CA_BUNDLE", value_name = "PATH")]
+    extra_ca_bundle: Option<PathBuf>,
 }
 
 /// Parse a byte-size string with an optional `K`/`M`/`G` suffix (base-1024).
@@ -330,6 +339,10 @@ async fn serve() -> Result<()> {
     let cli = Cli::parse();
     cloacina_workflow_plugin::unpack_limit::set_max_unpacked_bytes(cli.max_unpacked_bytes)
         .map_err(|e| anyhow::anyhow!(e))?;
+    // CLOACINA-T-1398: the extra CA bundle of WASM plugins. A bundle that
+    // cannot be used stops the start; the describe child gets its path.
+    cloacina_compiler::install_extra_ca_bundle(cli.extra_ca_bundle.as_deref())
+        .map_err(|e| anyhow::anyhow!("--extra-ca-bundle / CLOACINA_EXTRA_CA_BUNDLE: {e}"))?;
 
     // Default flags include `--frozen --offline` so package builds resolve
     // only against the operator's vendor dir (CLOACI-T-0574 / SEC-06).
@@ -519,6 +532,41 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(cli.max_unpacked_bytes, 1_073_741_824);
+    }
+
+    /// CLOACINA-T-1398: the extra CA bundle is not set by default; the flag
+    /// and the variable name a path.
+    #[test]
+    fn extra_ca_bundle_is_unset_by_default_and_names_a_path() {
+        use clap::{CommandFactory, Parser};
+        let db = ["--database-url", "postgres://u:p@h:5432/d"];
+        let cli = super::Cli::try_parse_from(["cloacina-compiler", db[0], db[1]]).unwrap();
+        assert_eq!(cli.extra_ca_bundle, None);
+        let cli = super::Cli::try_parse_from([
+            "cloacina-compiler",
+            db[0],
+            db[1],
+            "--extra-ca-bundle",
+            "/etc/cloacina/extra-ca/ca-bundle.pem",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.extra_ca_bundle,
+            Some(std::path::PathBuf::from(
+                "/etc/cloacina/extra-ca/ca-bundle.pem"
+            ))
+        );
+        let command = super::Cli::command();
+        let arg = command
+            .get_arguments()
+            .find(|a| a.get_id() == "extra_ca_bundle")
+            .expect("the flag exists");
+        assert_eq!(
+            arg.get_env(),
+            Some(std::ffi::OsStr::new(
+                cloacina::registry::loader::extra_ca::EXTRA_CA_BUNDLE_ENV
+            ))
+        );
     }
 
     /// CLOACINA-T-1074: the time limit of the describe step is a setting.

@@ -91,4 +91,7 @@ secret ref). Fails the install with a clear message if either is missing.
 {{- if and .Values.server.ca.configMap .Values.server.ca.secret -}}
 {{- fail "cloacina-agent: set one of `server.ca.configMap` or `server.ca.secret`, not both" -}}
 {{- end -}}
+{{- if and .Values.extraCaBundle.configMap .Values.extraCaBundle.secret -}}
+{{- fail "cloacina-agent: set one of `extraCaBundle.configMap` or `extraCaBundle.secret`, not both" -}}
+{{- end -}}
 {{- end -}}

@@ -1,0 +1,130 @@
+---
+# CLOACINA-T-1374: takes one prebuilt CI image and puts its content where the
+# job uses it. The images and their tags are in ci/images/ (see
+# docs/src/content/docs/contributing/ci.md).
+#
+#   deps          the compiled third-party crates of the root workspace:
+#                 copied to `target/` and to ~/.cargo.
+#   duckdb        the compiled third-party crates of the DuckDB provider and
+#                 of its certify harness, with DuckDB: copied to the `target`
+#                 folders of the checkout and to ~/.cargo.
+#   aws-emulator  the AWS Emulator image: tagged `cloacina-aws-emulator:local`,
+#                 and `angreal aws-emulator up` then builds nothing.
+#   server-deps, agent-deps, compiler-deps
+#                 the stage `deps` of the Dockerfile of a release image. The
+#                 step pulls nothing: its output `reference` is the image
+#                 for `--build-arg DEPS_IMAGE`, or empty.
+#
+# The step computes the tag from the files of the checkout
+# (ci/images/tags.sh). When the registry has no image with that tag, or the
+# job cannot read it (a pull request from a fork while the package is not
+# public), the step prints a notice and the job builds all by itself. This
+# step does not fail a job.
+#
+# Put it after the checkout and after the step that installs Rust, and
+# before the first cargo command.
+name: Prebuilt CI image
+description: Pull one prebuilt CI image and put its content in place
+inputs:
+  image:
+    description: "deps, duckdb, aws-emulator, server-deps, agent-deps or compiler-deps"
+    required: true
+outputs:
+  available:
+    description: "`true` when the image was there and its content is in place"
+    value: ${{ steps.image.outputs.available }}
+  reference:
+    description: "The image, when it is in the registry; else empty"
+    value: ${{ steps.image.outputs.reference }}
+runs:
+  using: composite
+  steps:
+    - name: Prebuilt CI image (${{ inputs.image }})
+      id: image
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        TOKEN: ${{ github.token }}
+        ACTOR: ${{ github.actor }}
+      run: |
+        set -uo pipefail
+        none() {
+          echo "::notice::CI image ${IMAGE}: $1. The job builds without it."
+          echo "available=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        }
+        cd "$GITHUB_WORKSPACE"
+        reference=$(bash ci/images/tags.sh "$IMAGE") || none "no tag"
+        echo "image: ${reference}"
+        echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin >/dev/null 2>&1 \
+          || echo "no login to ghcr.io: only a public image can be read"
+        started=$(date +%s)
+        case "$IMAGE" in
+          *-deps)
+            docker manifest inspect "$reference" >/dev/null 2>&1 \
+              || none "${reference} is not in the registry, or this job cannot read it"
+            echo "reference=${reference}" >> "$GITHUB_OUTPUT"
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            exit 0
+            ;;
+        esac
+        case "$IMAGE" in
+          deps | duckdb)
+            # The image has two layers of files: `workspace/` and `cargo/`.
+            # The step reads each layer from the registry and unpacks it in
+            # its place. This writes the files one time; `docker pull` and
+            # `docker cp` write them two times (20 GB took 4 minutes).
+            repository=${reference#ghcr.io/}
+            repository=${repository%%:*}
+            tag=${reference##*:}
+            api="https://ghcr.io/v2/${repository}"
+            scope="https://ghcr.io/token?service=ghcr.io&scope=repository:${repository}:pull"
+            bearer=$(printf 'user = "%s:%s"\n' "$ACTOR" "$TOKEN" | curl -fsS -K - "$scope" | jq -r .token) \
+              || bearer=$(curl -fsS "$scope" | jq -r .token) \
+              || none "no token for ${repository}"
+            manifest=$(printf 'oauth2-bearer = "%s"\n' "$bearer" \
+              | curl -fsS -K - -H 'Accept: application/vnd.oci.image.manifest.v1+json' "${api}/manifests/${tag}") \
+              || none "${reference} is not in the registry, or this job cannot read it"
+            mapfile -t layers < <(jq -r '.layers[].digest' <<<"$manifest")
+            jq -r '.layers[] | "layer \(.digest[7:19]) \(.size / 1048576 | floor) MB \(.mediaType)"' <<<"$manifest"
+            [ "${#layers[@]}" -eq 2 ] || none "the image does not have two layers"
+            mkdir -p "$HOME/.cargo"
+            places=("$GITHUB_WORKSPACE" "$HOME/.cargo")
+            for index in 0 1; do
+              if ! printf 'oauth2-bearer = "%s"\n' "$bearer" \
+                | curl -fsSL -K - "${api}/blobs/${layers[$index]}" \
+                | zstd -dc | tar -x --strip-components=1 -C "${places[$index]}"; then
+                # A part of a build is worse than no build.
+                find "$GITHUB_WORKSPACE" -maxdepth 4 -type d -name target -not -path '*/.git/*' \
+                  -prune -exec rm -rf {} +
+                none "the download of a layer failed"
+              fi
+            done
+            pulled=$(date +%s)
+            if [ "$IMAGE" = deps ]; then
+              # The cargo settings that the image was built with.
+              if [ -e "$HOME/.cargo/config.toml" ]; then
+                echo "::warning::~/.cargo/config.toml is there already: cargo can compile the dependencies again"
+              else
+                cp ci/images/deps/cargo-config.toml "$HOME/.cargo/config.toml"
+              fi
+            fi
+            find "$GITHUB_WORKSPACE" -maxdepth 4 -type d -name target -not -path '*/.git/*' \
+              -prune -exec du -sh {} +
+            ;;
+          aws-emulator)
+            docker pull --quiet "$reference" || none "${reference} is not in the registry, or this job cannot read it"
+            pulled=$(date +%s)
+            docker image inspect "$reference" --format 'size: {{.Size}} bytes'
+            docker tag "$reference" cloacina-aws-emulator:local || none "docker tag failed"
+            echo "CLOACINA_AWS_EMULATOR_PREBUILT=1" >> "$GITHUB_ENV"
+            ;;
+          *)
+            none "no image of this name"
+            ;;
+        esac
+        echo "reference=${reference}" >> "$GITHUB_OUTPUT"
+        ended=$(date +%s)
+        echo "pull: $((pulled - started)) s; in place: $((ended - pulled)) s"
+        df -h / | tail -1
+        echo "available=true" >> "$GITHUB_OUTPUT"

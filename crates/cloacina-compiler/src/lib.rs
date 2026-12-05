@@ -30,7 +30,7 @@ pub mod schema_wait;
 pub use build::{BuildOutcome, execute_build};
 pub use cloacina_workflow_plugin::python_vendor::WheelSource;
 pub use config::{BuildRlimits, CompilerConfig, DEFAULT_DESCRIBE_TIMEOUT_S};
-pub use describe::{DESCRIBE_MODE, run_child as run_describe_child};
+pub use describe::{DESCRIBE_MODE, install_extra_ca_bundle, run_child as run_describe_child};
 pub use loopp::{describe_pass, interface_pass};
 pub use python::PythonVendorConfig;
 

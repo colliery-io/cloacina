@@ -58,8 +58,8 @@ cloacina-constructor-contract = { path = "../../../crates/cloacina-constructor-c
 # under `cfg(not(wasm32))`, so these are plain (non-target-gated) host deps.
 # CLOACINA-T-1304: the task and trigger methods are `async fn`, so the shell
 # needs fidius-core's `async` feature (the plugin's own tokio runtime).
-fidius-core = { version = "0.6.0", features = ["async"] }
-fidius-macro = "0.6.0"
+fidius-core = { version = "0.6.1", features = ["async"] }
+fidius-macro = "0.6.1"
 
 [profile.release]
 opt-level = "s"

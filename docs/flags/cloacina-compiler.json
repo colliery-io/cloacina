@@ -611,6 +611,25 @@
           "value_names": [
             "PATH"
           ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_EXTRA_CA_BUNDLE",
+          "global": false,
+          "help": "A PEM file of CA certificates that the outbound HTTPS calls (`wasi:http`) of WASM plugins trust in addition to the public roots. The describe step loads the providers a Python package declares; it gets the file too. The file is read once at start; a file that is missing, empty or holds a certificate that is not valid stops the start. It grants no egress",
+          "hidden": false,
+          "id": "extra_ca_bundle",
+          "long": "extra-ca-bundle",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "PATH"
+          ]
         }
       ],
       "hidden": false,

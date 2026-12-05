@@ -167,6 +167,12 @@ pub struct CompilerSettingArgs {
     /// `[compiler].log_retention_days`.
     #[arg(long, value_name = "DAYS")]
     pub log_retention_days: Option<u64>,
+
+    /// A PEM file of CA certificates that WASM plugins' outbound HTTPS calls
+    /// trust in addition to the public roots. Overrides
+    /// `[compiler].extra_ca_bundle`.
+    #[arg(long, env = "CLOACINA_EXTRA_CA_BUNDLE", value_name = "PATH")]
+    pub extra_ca_bundle: Option<String>,
 }
 
 /// What `compiler start` adds to the `cloacina-compiler` command for the
@@ -289,6 +295,11 @@ pub(crate) fn forwarded_compiler_settings(
     arg(
         "--log-retention-days",
         number(cli.log_retention_days, config.log_retention_days),
+    );
+    // CLOACINA-T-1398.
+    arg(
+        "--extra-ca-bundle",
+        text(&cli.extra_ca_bundle, &config.extra_ca_bundle),
     );
     // `--flag=value`: a cargo flag starts with `-`, and as a separate
     // argument the compiler would read it as a flag of its own.
@@ -512,6 +523,7 @@ build_rlimit_mem = "8G"
 build_rlimit_files = 2048
 build_rlimit_procs = 512
 log_retention_days = 7
+extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
 "#;
 
     /// CLOACINA-T-1124: each of the other compiler keys is forwarded once, as
@@ -546,6 +558,8 @@ log_retention_days = 7
                 "512",
                 "--log-retention-days",
                 "7",
+                "--extra-ca-bundle",
+                "/etc/cloacina/extra-ca/ca-bundle.pem",
                 "--cargo-flag=--features",
                 "--cargo-flag=fast",
             ]

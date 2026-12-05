@@ -309,13 +309,15 @@ fn test_plugin_info_populated() {
     //       TaskExecutionRequest, CLOACINA-T-1306 `poll_timeout` on
     //       TriggerPackageMetadata, CLOACINA-T-1308 `cursor_json` on
     //       TriggerInvokeRequest and TriggerInvokeResult (8 was not released)
+    //       and CLOACINA-T-1378 the method `invoke_accumulator_poll` at the
+    //       end (same version: 9 is not released)
     assert_eq!(
         plugin.info.interface_version, 9,
         "Interface version should be 9 (CLOACINA-T-1310 async execute_task, log_context)"
     );
     assert_eq!(
-        plugin.method_count, 11,
-        "Should have 11 methods (get_task_metadata, execute_task, get_graph_metadata, execute_graph, get_reactor_metadata, get_trigger_metadata, invoke_trigger_poll, get_triggerless_graph_metadata, invoke_triggerless_graph, get_input_interface, get_constructor_metadata)"
+        plugin.method_count, 12,
+        "Should have 12 methods (get_task_metadata, execute_task, get_graph_metadata, execute_graph, get_reactor_metadata, get_trigger_metadata, invoke_trigger_poll, get_triggerless_graph_metadata, invoke_triggerless_graph, get_input_interface, get_constructor_metadata, invoke_accumulator_poll)"
     );
 }
 
