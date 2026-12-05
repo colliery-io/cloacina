@@ -558,7 +558,7 @@ state when a checkpoint fits, and the agent acks the events then.
 the code `accumulator_event_too_large`.
 
 **Cause:** the event is over `--reactor-value-max-bytes` (8 KiB by default),
-the limit of one value of a reactor on an agent. The worker drops an event
+the limit of one value of a reactor. The accumulator drops an event
 over the limit that comes from the accumulator WebSocket or from a stream
 source. It counts the event in
 `cloacina_accumulator_values_over_limit_total{at="socket"}` or

@@ -631,3 +631,143 @@ async fn a_user_name_other_than_the_schema_name_is_dropped_too() {
         (0, 0)
     );
 }
+
+// ---------------------------------------------------------------------------
+// CLOACINA-T-1379
+// ---------------------------------------------------------------------------
+
+/// The count that `sql` gives in its column `n`, on `db`.
+async fn count_on(db: &cloacina::Database, sql: String) -> i64 {
+    let conn = db.get_postgres_connection().await.expect("connection");
+    conn.interact(move |conn| diesel::sql_query(sql).get_result::<Count>(conn))
+        .await
+        .expect("interact")
+        .expect("count")
+        .n
+}
+
+/// The checkpoint of a reactor is a row of the tenant's schema, written and
+/// read through the tenant's pool with the tenant's server role. The global
+/// table has the owner and the epoch and no checkpoint. A delete of the
+/// tenant removes the checkpoint with the schema.
+#[tokio::test]
+#[serial]
+async fn a_reactor_checkpoint_is_in_the_tenants_schema_and_goes_with_it() {
+    let state = test_state().await;
+    let token = create_test_api_key(&state).await;
+    let cleanup = Cleanup::new();
+    let tenant = cleanup.tenant(&format!(
+        "t1379_ckpt_{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..12]
+    ));
+    assert_eq!(create(&state, &token, &tenant).await, StatusCode::CREATED);
+
+    // The server's write and read, as the delivery socket of an agent of
+    // the tenant makes them: the tenant's pool.
+    let tenant_db = state
+        .tenant_databases
+        .resolve(&tenant, &state.database)
+        .await
+        .expect("the tenant's pool");
+    let role = cloacina::database::server_role_name(&tenant);
+    assert_eq!(
+        count_on(
+            &tenant_db,
+            format!("SELECT COUNT(*) AS n FROM pg_roles WHERE rolname = current_user AND rolname = '{role}'"),
+        )
+        .await,
+        1,
+        "the tenant's pool runs as the tenant's server role"
+    );
+    let tenant_dal = cloacina::dal::DAL::new(tenant_db.clone());
+    assert_eq!(
+        tenant_dal
+            .reactor_checkpoints()
+            .start_from(&tenant, "rx", 1)
+            .await
+            .expect("start"),
+        Some(None)
+    );
+    assert!(
+        tenant_dal
+            .reactor_checkpoints()
+            .store(&tenant, "rx", 1, 1, b"state-1".to_vec())
+            .await
+            .expect("store")
+    );
+    // A later owner starts from it; the owner before cannot write over it.
+    assert_eq!(
+        tenant_dal
+            .reactor_checkpoints()
+            .start_from(&tenant, "rx", 2)
+            .await
+            .expect("start"),
+        Some(Some(b"state-1".to_vec()))
+    );
+    assert!(
+        !tenant_dal
+            .reactor_checkpoints()
+            .store(&tenant, "rx", 1, 2, b"late".to_vec())
+            .await
+            .expect("store")
+    );
+
+    // The row is in the tenant's schema and in no other.
+    assert_eq!(
+        count_on(
+            &state.database,
+            format!("SELECT COUNT(*) AS n FROM \"{tenant}\".reactor_checkpoints"),
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            &state,
+            "SELECT COUNT(*) AS n FROM public.reactor_checkpoints WHERE tenant_id = $1",
+            &tenant,
+        )
+        .await,
+        0
+    );
+    // The global table holds no checkpoint, and the global schema has no
+    // checkpoint table.
+    assert_eq!(
+        count(
+            &state,
+            "SELECT COUNT(*) AS n FROM information_schema.columns \
+             WHERE table_name = 'reactor_assignments' AND column_name LIKE $1",
+            "checkpoint%",
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        count(
+            &state,
+            "SELECT COUNT(*) AS n FROM pg_tables \
+             WHERE schemaname = 'cloacina_global' AND tablename = $1",
+            "reactor_checkpoints",
+        )
+        .await,
+        0
+    );
+    drop(tenant_dal);
+    drop(tenant_db);
+
+    let (status, body) = delete(&state, &token, &tenant).await;
+    assert_eq!(status, StatusCode::OK, "body: {body:?}");
+    assert_eq!(body["status"], "removed");
+    assert_eq!(schemas_named(&state, &tenant).await, 0);
+    assert_eq!(
+        count(
+            &state,
+            "SELECT COUNT(*) AS n FROM pg_tables \
+             WHERE schemaname = $1 AND tablename = 'reactor_checkpoints'",
+            &tenant,
+        )
+        .await,
+        0,
+        "the checkpoints went with the schema"
+    );
+}

@@ -268,8 +268,9 @@ struct Cli {
     context_max_bytes: u64,
 
     /// Largest size in bytes of one value into an accumulator, and of one
-    /// value an accumulator gives its reactor, for a reactor that runs on an
-    /// agent. An injected event that is larger is refused with 413; a larger
+    /// value an accumulator gives its reactor. The four reactor limits apply
+    /// to a reactor on an agent and to a reactor in this process
+    /// (`--single-trust`). An injected event that is larger is refused with 413; a larger
     /// value from a stream source, and a larger value of an accumulator, is
     /// dropped, logged and counted. 0 turns the limit off. Default 8192
     /// (8 KiB).
@@ -280,8 +281,9 @@ struct Cli {
     )]
     reactor_value_max_bytes: u64,
 
-    /// Size in bytes above which the checkpoint of a reactor that runs on an
-    /// agent is logged and counted. The queue of a `sequential` reactor is
+    /// Size in bytes above which the checkpoint of a reactor (on an agent),
+    /// or its state in the database (`--single-trust`), is logged and
+    /// counted. The queue of a `sequential` reactor is
     /// not in the size. 0 turns the warning off. Default 65536 (64 KiB).
     #[arg(
         long,
@@ -290,9 +292,9 @@ struct Cli {
     )]
     reactor_checkpoint_warn_bytes: u64,
 
-    /// Largest size in bytes of the checkpoint of a reactor that runs on an
-    /// agent. A larger checkpoint is not sent and not stored; the reactor
-    /// runs on and shows as degraded. The queue of a `sequential` reactor is
+    /// Largest size in bytes of the checkpoint of a reactor (on an agent),
+    /// or of its state in the database (`--single-trust`). A larger one is
+    /// not stored; the reactor runs on and shows as degraded. The queue of a `sequential` reactor is
     /// not in the size. 0 turns the limit off. Default 262144 (256 KiB).
     #[arg(
         long,
@@ -302,7 +304,7 @@ struct Cli {
     reactor_checkpoint_max_bytes: u64,
 
     /// Largest size in bytes of the values in the queue of a `sequential`
-    /// reactor that runs on an agent. At this size the reactor takes no new
+    /// reactor. At this size the reactor takes no new
     /// value until the queue is shorter. 0 turns the cap off. Default 1048576
     /// (1 MiB).
     #[arg(
@@ -548,7 +550,8 @@ async fn main() -> Result<()> {
         .map_err(|e| anyhow::anyhow!(e))?;
     // CLOACINA-T-1091: the end of each attempt's output that is kept.
     cloacina_server::task_output::set_max_bytes(cli.task_output_max_bytes);
-    // CLOACINA-T-1327: the size limits of the reactors on agents.
+    // CLOACINA-T-1327, CLOACINA-T-1380: the size limits of the reactors,
+    // on agents and in this process.
     cloacina_server::reactor_assigner::set_limits(
         cloacina::computation_graph::limits::ReactorLimits {
             value_max_bytes: cli.reactor_value_max_bytes,

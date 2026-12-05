@@ -142,7 +142,7 @@ The server gives a package with a type that is not in this table the `build_stat
 
 A reactor needs a live agent of its tenant. A `{{ VAR }}` in an accumulator's config resolves in the worker, so set `CLOACINA_VAR_<NAME>` in the agent's environment. With `--single-trust` the reactor runs in the server process, and the variable resolves from the server's environment.
 
-A value into an accumulator, and a value an accumulator emits, has a size limit on an agent (8 KiB by default). A `state` accumulator emits its whole window as one value, so keep the window under the limit. The owner, the checkpoints and the limits are in [Reactors on agents](../../../explanation/service/execution-agent-fleet/#reactors-on-agents).
+A value into an accumulator, and a value an accumulator emits, has a size limit (8 KiB by default). The limit applies on an agent, on a server with `--single-trust` and in embedded use. A `state` accumulator emits its whole window as one value, so keep the window under the limit. The owner, the checkpoints and the limits are in [Reactors on agents](../../../explanation/service/execution-agent-fleet/#reactors-on-agents).
 
 ### Input strategy
 

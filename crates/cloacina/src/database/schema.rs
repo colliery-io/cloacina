@@ -330,13 +330,27 @@ mod unified_schema {
             epoch -> BigInt,
             start_push_id -> Nullable<BigInt>,
             needs_placement -> Integer,
-            checkpoint -> Nullable<DbBinary>,
-            checkpoint_version -> Nullable<BigInt>,
-            checkpoint_at -> Nullable<DbTimestamp>,
             status -> Nullable<Text>,
             status_at -> Nullable<DbTimestamp>,
             assigned_at -> Nullable<DbTimestamp>,
             updated_at -> DbTimestamp,
+        }
+    }
+
+    diesel::table! {
+        use diesel::sql_types::*;
+        use crate::database::universal_types::{DbUuid, DbTimestamp, DbBool, DbBinary};
+
+        /// The last stored checkpoint of each reactor that runs on an agent
+        /// (CLOACINA-T-1379): a tenant table. `epoch` is the epoch of the
+        /// owner that wrote the row or that started from it.
+        reactor_checkpoints (tenant_id, reactor_name) {
+            tenant_id -> Text,
+            reactor_name -> Text,
+            epoch -> BigInt,
+            version -> Nullable<BigInt>,
+            state -> Nullable<DbBinary>,
+            stored_at -> Nullable<DbTimestamp>,
         }
     }
 

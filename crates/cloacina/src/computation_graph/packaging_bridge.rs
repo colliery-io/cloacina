@@ -539,6 +539,16 @@ impl ProviderStreamAccumulatorFactory {
 }
 
 impl AccumulatorFactory for ProviderStreamAccumulatorFactory {
+    /// The declared `commit` of the member's config, with its `{{ VAR }}`
+    /// resolved (CLOACINA-T-1381). A value that cannot be resolved gives
+    /// `None` here; the start of the source then fails with the variable.
+    fn commit_mode(&self) -> Option<String> {
+        let declared = self.config.get("commit")?;
+        crate::var::resolve_template(declared)
+            .ok()
+            .map(|mode| mode.trim().to_string())
+    }
+
     fn spawn(
         &self,
         name: String,
@@ -1404,5 +1414,125 @@ mod tests {
             decl_all.reactor.strategy,
             InputStrategy::Sequential
         ));
+    }
+}
+
+/// CLOACINA-T-1381: the host refuses a stream source with `commit = "auto"`
+/// where an event is stored only at a later checkpoint (a graph runner), when
+/// the reactor loads. The provider is not opened: the refusal is the host's.
+#[cfg(test)]
+mod commit_mode_tests {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use cloacina_computation_graph::{CompiledGraphFn, GraphResult, InputCache};
+
+    use super::ProviderStreamAccumulatorFactory;
+    use crate::computation_graph::reactor::{InputStrategy, ReactionCriteria};
+    use crate::computation_graph::registry::EndpointRegistry;
+    use crate::computation_graph::scheduler::{
+        AccumulatorDeclaration, AccumulatorFactory, ComputationGraphDeclaration,
+        ComputationGraphScheduler, ReactorDeclaration,
+    };
+    use crate::computation_graph::state_store::MemoryStateStore;
+
+    fn factory(commit: Option<&str>) -> ProviderStreamAccumulatorFactory {
+        let mut config: HashMap<String, String> = [
+            ("provider", "cloacina-provider-kafka"),
+            ("constructor", "kafka_source"),
+            ("broker", "localhost:9092"),
+            ("topic", "orders"),
+            ("group", "orders-group"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        if let Some(commit) = commit {
+            config.insert("commit".to_string(), commit.to_string());
+        }
+        ProviderStreamAccumulatorFactory::new_in(config, std::env::temp_dir().join("no-providers"))
+    }
+
+    fn declaration(commit: Option<&str>) -> ComputationGraphDeclaration {
+        let graph_fn: CompiledGraphFn =
+            Arc::new(|_cache: InputCache| Box::pin(async { GraphResult::completed(vec![]) }));
+        ComputationGraphDeclaration {
+            name: "orders_graph".to_string(),
+            accumulators: vec![AccumulatorDeclaration {
+                name: "orders".to_string(),
+                factory: Arc::new(factory(commit)),
+            }],
+            reactor: ReactorDeclaration {
+                criteria: ReactionCriteria::WhenAny,
+                strategy: InputStrategy::Latest,
+                graph_fn,
+                constructor: None,
+            },
+            tenant_id: None,
+            reactor_name: None,
+            topology: None,
+        }
+    }
+
+    /// A scheduler as the worker of a graph runner makes it.
+    fn runner() -> ComputationGraphScheduler {
+        ComputationGraphScheduler::new(EndpointRegistry::new())
+            .with_state_store(MemoryStateStore::new().into(), None)
+    }
+
+    #[test]
+    fn the_factory_gives_the_declared_commit_mode() {
+        assert_eq!(factory(None).commit_mode(), None);
+        assert_eq!(factory(Some("auto")).commit_mode().as_deref(), Some("auto"));
+        assert_eq!(
+            factory(Some("after_stored")).commit_mode().as_deref(),
+            Some("after_stored")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_graph_runner_refuses_auto_commit_at_load_and_says_why() {
+        let scheduler = runner();
+        let error = scheduler
+            .load_graph(declaration(Some("auto")))
+            .await
+            .expect_err("`auto` is refused in a graph runner");
+        assert!(error.contains("accumulator 'orders'"), "{error}");
+        assert!(error.contains("`commit = \"auto\"` is refused"), "{error}");
+        assert!(
+            error.contains("before a stored checkpoint covers its event"),
+            "{error}"
+        );
+        assert!(error.contains("CLOACINA-A-0024"), "{error}");
+        assert!(error.contains("after_stored"), "{error}");
+        // Nothing of the reactor started.
+        assert!(scheduler.list_reactors().await.is_empty());
+        scheduler.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn a_graph_runner_loads_the_default_and_after_stored() {
+        for commit in [None, Some("after_stored")] {
+            let scheduler = runner();
+            scheduler
+                .load_graph(declaration(commit))
+                .await
+                .unwrap_or_else(|e| panic!("{commit:?}: {e}"));
+            assert_eq!(scheduler.list_reactors().await.len(), 1);
+            scheduler.shutdown_all().await;
+        }
+    }
+
+    /// With no store (embedded use) and with a database, the host refuses no
+    /// mode: `auto` is the choice of the package.
+    #[tokio::test]
+    async fn a_host_that_stores_at_once_loads_auto_commit() {
+        let scheduler = ComputationGraphScheduler::new(EndpointRegistry::new());
+        scheduler
+            .load_graph(declaration(Some("auto")))
+            .await
+            .expect("`auto` loads in embedded use");
+        assert_eq!(scheduler.list_reactors().await.len(), 1);
+        scheduler.shutdown_all().await;
     }
 }

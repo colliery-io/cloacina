@@ -74,6 +74,8 @@ struct KafkaSourceConfig {
     broker: String,
     topic: String,
     group: String,
+    /// CLOACINA-T-1381: `after_stored` (the member's default) or `auto`.
+    commit: String,
 }
 
 /// Passthrough accumulator: each streamed payload IS the boundary.
@@ -201,6 +203,7 @@ async fn kafka_provider_streams_real_messages_from_signed_native_package() {
             broker: broker.clone(),
             topic: topic.clone(),
             group: format!("t0906-group-{run_id}"),
+            commit: "after_stored".to_string(),
         },
     )
     .await
@@ -363,4 +366,166 @@ async fn provider_stream_factory_drives_kafka_from_declaration_config() {
         .await
         .expect("factory-spawned task joins after shutdown")
         .expect("factory-spawned task did not panic");
+}
+
+/// The committed offset of `group` on partition 0 of `topic`, from the
+/// broker's own tool. `None`: the group has committed nothing.
+fn committed(group: &str, topic: &str) -> Option<i64> {
+    let out = std::process::Command::new("docker")
+        .args([
+            "exec",
+            "cloacina-kafka",
+            "/opt/kafka/bin/kafka-consumer-groups.sh",
+            "--bootstrap-server",
+            "localhost:9092",
+            "--describe",
+            "--group",
+            group,
+            "--offsets",
+        ])
+        .output()
+        .expect("run kafka-consumer-groups via docker exec");
+    // GROUP TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET LAG ...
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|line| {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            (cols.len() >= 4 && cols[0] == group && cols[1] == topic)
+                .then(|| cols[3].parse::<i64>().ok())
+                .flatten()
+        })
+}
+
+async fn committed_within(group: &str, topic: &str, offset: i64, wait: Duration) -> Option<i64> {
+    let until = std::time::Instant::now() + wait;
+    loop {
+        let now = committed(group, topic);
+        if now == Some(offset) || std::time::Instant::now() >= until {
+            return now;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// CLOACINA-T-1381: the two commit modes of `kafka_source`, with a broker.
+///
+/// - `auto`: the host tells the source nothing, and the group's offset still
+///   moves to the end of what the source gave (the auto-commit of
+///   librdkafka).
+/// - `after_stored`, the member's default (the config names no mode): the
+///   group commits nothing while the host tells nothing, also after the
+///   auto-commit interval; it commits when the host tells the count.
+///
+/// With `CLOACINA_KAFKA_REQUIRED` set, no broker is a failure, not a skip:
+/// the Kafka lane sets it.
+#[tokio::test]
+async fn each_commit_mode_commits_as_it_says() {
+    use cloacina::computation_graph::accumulator::EventSource;
+    use cloacina::registry::loader::constructor_loader::load_stream_accumulator_source_from_config_in;
+
+    let broker = broker();
+    if !broker_reachable(&broker) {
+        assert!(
+            std::env::var_os("CLOACINA_KAFKA_REQUIRED").is_none(),
+            "no Kafka broker at {broker}, and CLOACINA_KAFKA_REQUIRED is set"
+        );
+        eprintln!(
+            "SKIP each_commit_mode_commits_as_it_says: no Kafka broker at {broker} \
+             (bring up the dev stack), test passes vacuously"
+        );
+        return;
+    }
+
+    let work = tempfile::TempDir::new().unwrap();
+    let opts = ProviderPackageOptions {
+        output: Some(work.path().join("kafka-provider.cloacina")),
+        release: false,
+        ..ProviderPackageOptions::new_native(provider_dir())
+    };
+    let result = package_constructor_provider_with(&opts, &this_checkout())
+        .expect("package kafka provider (native)");
+    let providers = tempfile::TempDir::new().unwrap();
+    unpack_provider_archive(&result.archive, providers.path(), &[])
+        .expect("unpack provider archive");
+
+    for mode in [Some("auto"), None] {
+        let run_id = uuid::Uuid::new_v4().simple().to_string();
+        let topic = format!("t1381-{run_id}");
+        let group = format!("t1381-group-{run_id}");
+        // The config as a package declares it, by name. `None`: no `commit`
+        // key, so the member's default applies.
+        let mut config: std::collections::HashMap<String, String> = [
+            ("broker", broker.as_str()),
+            ("topic", topic.as_str()),
+            ("group", group.as_str()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        if let Some(mode) = mode {
+            config.insert("commit".to_string(), mode.to_string());
+        }
+        let source = load_stream_accumulator_source_from_config_in(
+            providers.path(),
+            PROVIDER,
+            "kafka_source",
+            &config,
+        )
+        .await
+        .expect("load kafka stream accumulator source");
+        let ack = source
+            .ack()
+            .expect("the source takes the count of the host");
+        let (events_tx, mut events_rx) = mpsc::channel::<Vec<u8>>(16);
+        let (shutdown_tx, shutdown_rx) = shutdown_signal();
+        let running = tokio::spawn(source.run(events_tx, shutdown_rx));
+
+        let payloads: Vec<String> = (1..=3)
+            .map(|n| serde_json::json!({ "n": n }).to_string())
+            .collect();
+        produce(&topic, &payloads);
+        for n in 1..=3 {
+            tokio::time::timeout(Duration::from_secs(60), events_rx.recv())
+                .await
+                .unwrap_or_else(|_| panic!("{mode:?}: message {n} within 60 s"))
+                .expect("the source runs");
+        }
+
+        match mode {
+            Some(_) => {
+                // The host told the source nothing.
+                assert_eq!(
+                    committed_within(&group, &topic, 3, Duration::from_secs(60)).await,
+                    Some(3),
+                    "auto: the consumer commits by itself"
+                );
+                eprintln!("ok: auto: offset 3 is committed with no count from the host");
+            }
+            None => {
+                // Longer than the auto-commit interval of librdkafka (5 s).
+                tokio::time::sleep(Duration::from_secs(9)).await;
+                assert_eq!(
+                    committed(&group, &topic),
+                    None,
+                    "after_stored: nothing is committed before the host stored it"
+                );
+                ack.durable(3);
+                assert_eq!(
+                    committed_within(&group, &topic, 3, Duration::from_secs(60)).await,
+                    Some(3),
+                    "after_stored: the offset after the last stored message is committed"
+                );
+                eprintln!(
+                    "ok: after_stored (the default): no offset for 9 s, offset 3 after the count"
+                );
+            }
+        }
+
+        let _ = shutdown_tx.send(true);
+        tokio::time::timeout(Duration::from_secs(15), running)
+            .await
+            .expect("the source stops after shutdown")
+            .expect("the source did not panic")
+            .expect("the source ended without an error");
+    }
 }

@@ -17,7 +17,10 @@
 //! The owner of each reactor that runs on an agent (CLOACINA-T-1317,
 //! CLOACINA-A-0024).
 //!
-//! One row per reactor of a tenant holds the owner agent and an epoch. Every
+//! One row per reactor of a tenant holds the owner agent and an epoch. The
+//! reactor's checkpoint is not here: it is tenant data, in the tenant's
+//! table `reactor_checkpoints` (CLOACINA-T-1379,
+//! [`super::reactor_checkpoints`]). Every
 //! server replica loads every package, so two replicas can try to give one
 //! reactor to an agent at the same moment. Each change is one statement with
 //! a compare in its filter: [`place`](ReactorAssignmentsDAL::place) compares
@@ -105,6 +108,23 @@ pub struct ReactorAssignmentsDAL<'a> {
 impl<'a> ReactorAssignmentsDAL<'a> {
     pub fn new(dal: &'a DAL) -> Self {
         Self { dal }
+    }
+
+    /// `true` when `agent_id` is the owner of the reactor at `epoch`. The
+    /// first check of a checkpoint and of a start (CLOACINA-T-1379); the
+    /// tenant's `reactor_checkpoints` row has the compare that holds across
+    /// a takeover.
+    pub async fn is_owner(
+        &self,
+        tenant_id: &str,
+        reactor_name: &str,
+        agent_id: &str,
+        epoch: i64,
+    ) -> Result<bool, ValidationError> {
+        Ok(self
+            .get(tenant_id, reactor_name)
+            .await?
+            .is_some_and(|row| row.agent_id.as_deref() == Some(agent_id) && row.epoch == epoch))
     }
 
     pub async fn get(
@@ -242,73 +262,6 @@ impl<'a> ReactorAssignmentsDAL<'a> {
             .execute(conn)
         })?;
         Ok(changed == 1)
-    }
-
-    /// Store the owner's checkpoint (CLOACINA-T-1319), when `agent_id` is
-    /// still the owner at `epoch`. One statement: the compare and the write
-    /// are on the same row, so a checkpoint of an owner that lost the
-    /// reactor is never stored after the takeover. Returns `false` for such
-    /// a checkpoint (a stale epoch, or another owner).
-    pub async fn store_checkpoint(
-        &self,
-        tenant_id: &str,
-        reactor_name: &str,
-        agent_id: &str,
-        epoch: i64,
-        version: i64,
-        state: Vec<u8>,
-    ) -> Result<bool, ValidationError> {
-        let (tenant, reactor, agent) = (
-            tenant_id.to_string(),
-            reactor_name.to_string(),
-            agent_id.to_string(),
-        );
-        let state = crate::database::universal_types::UniversalBinary::from(state);
-        let stored: usize = crate::interact_on_backend!(self.dal, |conn| {
-            diesel::update(
-                reactor_assignments::table
-                    .filter(reactor_assignments::tenant_id.eq(&tenant))
-                    .filter(reactor_assignments::reactor_name.eq(&reactor))
-                    .filter(reactor_assignments::agent_id.eq(&agent))
-                    .filter(reactor_assignments::epoch.eq(epoch)),
-            )
-            .set((
-                reactor_assignments::checkpoint.eq(Some(state.clone())),
-                reactor_assignments::checkpoint_version.eq(Some(version)),
-                reactor_assignments::checkpoint_at.eq(Some(UniversalTimestamp::now())),
-            ))
-            .execute(conn)
-        })?;
-        Ok(stored == 1)
-    }
-
-    /// The last stored checkpoint of the reactor, for its owner `agent_id`
-    /// at `epoch`. `None`: that agent is not the owner at that epoch.
-    /// `Some(None)`: the owner, and no checkpoint is stored yet.
-    pub async fn load_checkpoint(
-        &self,
-        tenant_id: &str,
-        reactor_name: &str,
-        agent_id: &str,
-        epoch: i64,
-    ) -> Result<Option<Option<Vec<u8>>>, ValidationError> {
-        let (tenant, reactor, agent) = (
-            tenant_id.to_string(),
-            reactor_name.to_string(),
-            agent_id.to_string(),
-        );
-        let row: Option<Option<crate::database::universal_types::UniversalBinary>> =
-            crate::interact_on_backend!(self.dal, |conn| {
-                reactor_assignments::table
-                    .filter(reactor_assignments::tenant_id.eq(&tenant))
-                    .filter(reactor_assignments::reactor_name.eq(&reactor))
-                    .filter(reactor_assignments::agent_id.eq(&agent))
-                    .filter(reactor_assignments::epoch.eq(epoch))
-                    .select(reactor_assignments::checkpoint)
-                    .first(conn)
-                    .optional()
-            })?;
-        Ok(row.map(|state| state.map(|b| b.into_inner())))
     }
 
     /// Keep the owner's report of the reactor (CLOACINA-T-1321), when
@@ -476,73 +429,6 @@ mod tests {
         let row = rows.get("acme", "rx").await.unwrap().unwrap();
         assert_eq!(row.agent_id.as_deref(), Some("agent-b"));
         assert_eq!((row.epoch, row.start_push_id), (2, None));
-    }
-
-    #[tokio::test]
-    async fn only_the_owner_at_the_current_epoch_stores_a_checkpoint() {
-        let dal = dal().await;
-        let rows = dal.reactor_assignments();
-        rows.insert_if_absent("acme", "rx", "{}").await.unwrap();
-        assert!(
-            rows.place("acme", "rx", 0, "{}", Some("agent-a"))
-                .await
-                .unwrap()
-        );
-        assert_eq!(
-            rows.load_checkpoint("acme", "rx", "agent-a", 1)
-                .await
-                .unwrap(),
-            Some(None)
-        );
-        assert!(
-            rows.store_checkpoint("acme", "rx", "agent-a", 1, 7, vec![1, 2, 3])
-                .await
-                .unwrap()
-        );
-
-        // The reactor moves. The new owner starts from the stored
-        // checkpoint; the old owner's late checkpoint is refused, and so is
-        // its read.
-        assert!(
-            rows.place("acme", "rx", 1, "{}", Some("agent-b"))
-                .await
-                .unwrap()
-        );
-        assert_eq!(
-            rows.load_checkpoint("acme", "rx", "agent-b", 2)
-                .await
-                .unwrap(),
-            Some(Some(vec![1, 2, 3]))
-        );
-        assert!(
-            !rows
-                .store_checkpoint("acme", "rx", "agent-a", 1, 8, vec![9])
-                .await
-                .unwrap()
-        );
-        assert!(
-            !rows
-                .store_checkpoint("acme", "rx", "agent-a", 2, 8, vec![9])
-                .await
-                .unwrap()
-        );
-        assert_eq!(
-            rows.load_checkpoint("acme", "rx", "agent-a", 1)
-                .await
-                .unwrap(),
-            None
-        );
-        assert!(
-            rows.store_checkpoint("acme", "rx", "agent-b", 2, 1, vec![4])
-                .await
-                .unwrap()
-        );
-        assert_eq!(
-            rows.load_checkpoint("acme", "rx", "agent-b", 2)
-                .await
-                .unwrap(),
-            Some(Some(vec![4]))
-        );
     }
 
     #[tokio::test]

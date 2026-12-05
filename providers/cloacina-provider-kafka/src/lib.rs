@@ -42,10 +42,18 @@
 //!
 //! ## Offsets
 //!
-//! The consumer commits nothing by itself (CLOACINA-T-1323). The host tells
-//! the source how many of its items it has stored; the source then commits,
-//! for each partition, the offset after the last of those items. So a message
-//! the host did not store is read again after a restart: at least once.
+//! The config field `commit` selects one of two modes (CLOACINA-T-1381).
+//!
+//! - `after_stored` (the default). The consumer commits nothing by itself
+//!   (CLOACINA-T-1323). The host tells the source how many of its items it
+//!   has stored; the source then commits, for each partition, the offset
+//!   after the last of those items. So a message the host did not store is
+//!   read again after a restart: at least once.
+//! - `auto`. The auto-commit of librdkafka (`enable.auto.commit=true`): the
+//!   consumer commits on its interval the offsets of the messages it gave,
+//!   stored by the host or not. A message that was given and not stored when
+//!   the host stops can be lost. The host refuses this mode where it stores
+//!   at a checkpoint (a graph runner on an agent).
 //!
 //! Grants are ADVISORY (native = trusted, I-0139 (e)) — the provider opens its
 //! own network connection; there is no sandbox to grant egress through.
@@ -97,6 +105,36 @@ impl Given {
     }
 }
 
+/// When the consumer's offsets are committed: the config field `commit`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OffsetCommit {
+    /// Only what the host stored, from `durable(count)`.
+    AfterStored,
+    /// The auto-commit of librdkafka.
+    Auto,
+}
+
+impl OffsetCommit {
+    fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "after_stored" => Ok(Self::AfterStored),
+            "auto" => Ok(Self::Auto),
+            other => Err(format!(
+                "kafka_source: commit = \"{other}\" is not a commit mode: \
+                 use \"after_stored\" (the default) or \"auto\""
+            )),
+        }
+    }
+
+    /// The value of `enable.auto.commit`.
+    fn auto_commit(self) -> &'static str {
+        match self {
+            Self::AfterStored => "false",
+            Self::Auto => "true",
+        }
+    }
+}
+
 /// How long one `poll` blocks before yielding the `""` keepalive tick. Bounds
 /// idle-stream teardown latency (see module docs).
 const POLL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -125,6 +163,10 @@ pub struct KafkaSource {
     /// Consumer group id (offset tracking / resume).
     #[config]
     group: String,
+    /// When offsets are committed (CLOACINA-T-1381): `after_stored` commits
+    /// only what the host stored; `auto` is the auto-commit of librdkafka.
+    #[config(default = "after_stored")]
+    commit: String,
 }
 
 impl KafkaSource {
@@ -146,10 +188,11 @@ impl KafkaSource {
         impl Iterator<Item = String> + use<>,
         impl Fn(u64) + Send + Sync + use<>,
     ) {
+        let mode = OffsetCommit::parse(&self.commit).unwrap_or_else(|e| panic!("{e}"));
         let consumer: BaseConsumer = ClientConfig::new()
             .set("bootstrap.servers", &self.broker)
             .set("group.id", &self.group)
-            .set("enable.auto.commit", "false")
+            .set("enable.auto.commit", mode.auto_commit())
             .set("auto.offset.reset", "earliest")
             .create()
             .unwrap_or_else(|e| panic!("kafka_source: create consumer for '{}': {e}", self.broker));
@@ -163,6 +206,10 @@ impl KafkaSource {
         let stored = given.clone();
         let commit_topic = self.topic.clone();
         let durable = move |count: u64| {
+            // `auto`: the consumer commits by itself.
+            if mode == OffsetCommit::Auto {
+                return;
+            }
             let Some(consumer) = committer.upgrade() else {
                 return;
             };
@@ -196,7 +243,8 @@ impl KafkaSource {
                         .payload()
                         .map(|p| String::from_utf8_lossy(p).into_owned())
                         .unwrap_or_default();
-                    if !item.is_empty() {
+                    // `auto` commits no position from here: none is kept.
+                    if !item.is_empty() && mode == OffsetCommit::AfterStored {
                         given
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
@@ -222,7 +270,20 @@ impl KafkaSource {
 
 #[cfg(test)]
 mod tests {
-    use super::Given;
+    use super::{Given, OffsetCommit};
+
+    #[test]
+    fn the_two_commit_modes_and_no_other() {
+        let after_stored = OffsetCommit::parse("after_stored").unwrap();
+        assert_eq!(after_stored.auto_commit(), "false");
+        let auto = OffsetCommit::parse("auto").unwrap();
+        assert_eq!(auto.auto_commit(), "true");
+        let error = OffsetCommit::parse("always").unwrap_err();
+        assert!(
+            error.contains("\"always\"") && error.contains("after_stored"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn the_offset_after_the_last_stored_message_of_each_partition_is_committed() {

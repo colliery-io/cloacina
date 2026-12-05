@@ -2040,7 +2040,7 @@
             }
           },
           "413": {
-            "description": "The event is over the value limit of a reactor that runs on an agent. Codes: `accumulator_event_too_large`.",
+            "description": "The event is over the value limit of a reactor. Codes: `accumulator_event_too_large`.",
             "content": {
               "application/json": {
                 "schema": {

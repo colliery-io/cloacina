@@ -861,6 +861,8 @@ mod postgres_impl {
         "package_providers",
         "package_signatures",
         "priority_grants",
+        // CLOACINA-T-1379: the stored checkpoint of each reactor on an agent.
+        "reactor_checkpoints",
         "reactor_firings",
         "reactor_state",
         "reactor_trigger_subscriptions",
@@ -916,7 +918,9 @@ mod postgres_impl {
         "login_throttle",
         "oidc_login_flows",
         "oidc_sessions",
-        // CLOACINA-T-1317: the owner agent and epoch of each reactor.
+        // CLOACINA-T-1317: the owner agent and epoch of each reactor. The
+        // reactor's checkpoint is not here: `reactor_checkpoints` is a
+        // tenant table (CLOACINA-T-1379).
         "reactor_assignments",
         "reactor_owner_addresses",
         "signing_keys",
@@ -1513,6 +1517,9 @@ mod postgres_impl {
         ("reactor_trigger_subscriptions", "tenant_id = $1"),
         ("reactor_owner_addresses", "tenant_id = $1"),
         ("reactor_assignments", "tenant_id = $1"),
+        // CLOACINA-T-1379: the rows outside the tenant's schema (a server
+        // with one schema). The rows of the schema go with the schema.
+        ("reactor_checkpoints", "tenant_id = $1"),
         ("trusted_keys", "org_id = $2::uuid"),
         ("signing_keys", "org_id = $2::uuid"),
         ("package_signatures", "org_id = $2::uuid"),

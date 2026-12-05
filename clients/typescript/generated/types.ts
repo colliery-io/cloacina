@@ -6087,7 +6087,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The event is over the value limit of a reactor that runs on an agent. Codes: `accumulator_event_too_large`. */
+            /** @description The event is over the value limit of a reactor. Codes: `accumulator_event_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;

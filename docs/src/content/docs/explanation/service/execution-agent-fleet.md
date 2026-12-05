@@ -526,8 +526,9 @@ loads on a server like any other.
 
 ### Owner and epoch
 
-The server keeps one row per reactor in the table `reactor_assignments`: the
-owner agent and an epoch.
+The server keeps one row per reactor in the global table
+`reactor_assignments`: the owner agent and an epoch. The table holds no
+checkpoint.
 
 1. **Place.** A reactor that can run and has no live owner goes to a live
    agent of the tenant, in pool `default`, with a free slot and the
@@ -562,6 +563,20 @@ the firings since the checkpoint before. The server stores a checkpoint only
 from the owner at the current epoch, and writes the firings with it. It
 refuses a checkpoint of an older epoch, and the agent that sent it stops the
 reactor. A checkpoint with no answer is sent again, with the newest state.
+
+A checkpoint is tenant data. The server stores it in the table
+`reactor_checkpoints` of the tenant's schema, through the tenant's pool and
+Postgres role, one row per reactor. The firings go to the same schema. A
+delete of the tenant drops the schema, and the checkpoints go with it.
+
+The owner and the checkpoint are in two schemas, so the server makes two
+compares. It reads the owner and the epoch in `reactor_assignments` first.
+Then the statement that writes the checkpoint compares the epoch of the
+checkpoint row: it writes only when that epoch is not above the epoch of the
+checkpoint. Before the server sends a start, it raises the epoch of the
+checkpoint row to the epoch of the start and then reads the checkpoint. So
+after the start of a new owner, a checkpoint of the owner before is not
+stored, and the new owner starts from each checkpoint that was stored.
 
 An injected event is a packet for the owner agent. The agent acks it only
 after the server has stored a checkpoint that covers it. An event that is
@@ -610,8 +625,18 @@ report.
 ### Size limits
 
 A reactor reacts to small pushed values. Pass large data as a pointer (a key
-or a URL), as with a task context. The server sets four limits and sends them
-in the start packet; the worker applies them. `0` turns a limit off.
+or a URL), as with a task context. Each reactor has four size limits, with
+the same defaults wherever it runs. `0` turns a limit off.
+
+- **On an agent.** The server sends the limits of its four flags in the
+  start packet, and the worker applies them.
+- **In the server process** (`--single-trust`). The server applies the limits
+  of the same four flags.
+- **In embedded use.** A `ComputationGraphScheduler` starts with the
+  defaults. Change them with `with_limits(ReactorLimits { .. })`, or start
+  the graph with `EmbeddedGraph::spawn_with_limits`. The fields are
+  `value_max_bytes`, `checkpoint_warn_bytes`, `checkpoint_max_bytes` and
+  `queue_max_bytes`.
 
 | Limit | Flag | Default | Over the limit |
 |---|---|---|---|
@@ -621,6 +646,22 @@ in the start packet; the worker applies them. `0` turns a limit off.
 | Queue of a `sequential` reactor | `--reactor-queue-max-bytes` | 1 MiB | The reactor takes no new value until the queue is shorter. Nothing is dropped. |
 
 The checkpoint sizes do not count the queue of a `sequential` reactor.
+
+A reactor in the server process, or an embedded reactor with a database, has
+no checkpoint: its state is rows of the database. The two checkpoint sizes
+then apply to the bytes of those rows together: the reactor's row and the
+rows of each accumulator. Over the maximum, the write that goes over is
+refused with an error that names the setting, and no row of the reactor is
+written until the state fits again; then the rows that were refused are
+written. After 5 refused writes of its own row in a row, the reactor shows
+`degraded`. The database keeps the reactor's cache as JSON, so the same cache
+has more bytes there than in the checkpoint of a worker. An embedded reactor
+with no database has no checkpoint sizes: the value limit and the queue cap
+apply.
+
+A REST inject over the value limit gets `413 accumulator_event_too_large` on
+every server. The log line and the error of each limit name the setting to
+raise.
 
 A value that an accumulator emits is measured as it goes to the reactor.
 Where the accumulator passes the event's bytes on, that is the event plus 8
@@ -641,6 +682,13 @@ Kafka provider commits its offsets from this, and nowhere else: a message
 that no stored checkpoint covers is read again after a restart or a
 failover. Delivery from Kafka is at least once.
 
+This is the commit mode `after_stored` of the Kafka provider, its default.
+The provider has a second mode, `commit = "auto"`: the consumer commits by
+itself, also the offset of a message that is not stored. The worker refuses
+that mode when it loads the reactor, and the reactor does not start. The
+error names the accumulator and the reason: a failover would lose the
+message. Use `auto` only in embedded use or on a server with `--single-trust`.
+
 ### Metrics
 
 The worker has no metrics endpoint. Every 2 seconds it hands what its
@@ -653,8 +701,8 @@ current epoch.
 ### Single trust
 
 With `--single-trust` the server has no graph runner: its reactors run in
-the server process, their state is in the database, and no size limit
-applies.
+the server process and their state is in the database. The
+[size limits](#size-limits) apply as on an agent.
 
 ## When to use what
 

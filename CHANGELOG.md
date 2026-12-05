@@ -14,9 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tenant, its accumulators and the graphs bound to it run in one long-lived
   worker process on an agent of the tenant. Before, they ran in the server
   process, and the server sent each firing of a graph to an agent as a job of
-  its own. With `--single-trust` and in embedded use nothing changes.
-  - The server gives each reactor to one agent, with an epoch (the new table
-    `reactor_assignments`, migration 111). The agent must register the
+  its own. With `--single-trust` and in embedded use the reactors stay in
+  process; only their size limits are new (see below).
+  - The server gives each reactor to one agent, with an epoch (the new
+    global table `reactor_assignments`, migration 111). The checkpoint of a
+    reactor is tenant data: the server stores it in the new table
+    `reactor_checkpoints` of the tenant's schema, through the tenant's pool
+    and Postgres role (CLOACINA-T-1379). A delete of the tenant removes it
+    with the schema. The agent must register the
     capability `job:reactor`; an agent of this release does, on Unix. An
     agent of an earlier release gets no reactor.
   - The worker holds one slot of its agent for as long as the reactor runs.
@@ -737,6 +742,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   criteria read, empty for all. Code that builds either struct needs it. The
   field rides plugin interface version 8, at the end of
   `ReactorPackageMetadata`.
+
+- **Kafka provider: two commit modes; `auto` is refused on an agent**
+  (CLOACINA-T-1381, CLOACINA-A-0025). `kafka_source` of
+  `cloacina-provider-kafka` has the config field `commit`. `after_stored`,
+  the default, commits an offset only after the host stored its message.
+  `auto` is the auto-commit of librdkafka, as before COLLIERY-I-0689: the
+  consumer commits by itself, and a message that was not stored can be lost.
+  The host reads the declared `commit` of a stream accumulator. A reactor
+  that runs on an agent stores its events at a checkpoint, so its worker
+  refuses `commit = "auto"` when the reactor loads: the load fails, and the
+  error names the accumulator and the reason (the no-loss rule of
+  CLOACINA-A-0024). In embedded use and on a server with `--single-trust`
+  both modes load. A stream source of another provider that can commit by
+  itself uses the same field (`providers/PROVIDERS.md`).
+
+- **Reactor size limits apply everywhere** (CLOACINA-T-1380,
+  CLOACINA-A-0025). A reactor that runs in process now has the size limits of
+  a reactor on an agent, with the same defaults: one value 8 KiB, a
+  checkpoint warning at 64 KiB, a checkpoint maximum of 256 KiB, and 1 MiB
+  for the queue of a `sequential` reactor. Before, only a reactor on an agent
+  had them. This changes embedded use and a server with `--single-trust`.
+  - A value over the limit into an accumulator is dropped, logged and counted
+    (`cloacina_accumulator_values_over_limit_total`); a value over the limit
+    that an accumulator emits is not sent to the reactor. A REST inject over
+    the limit gets `413 accumulator_event_too_large` on every server.
+  - A `sequential` reactor takes no new value while its queue is at the cap.
+    It drops nothing.
+  - With a database, the two checkpoint sizes apply to the bytes of the
+    reactor's rows together. Over the maximum the state is not written, the
+    error names the setting, and the reactor runs on.
+  - To raise a limit in embedded use, give the scheduler its limits:
+    `ComputationGraphScheduler::new(registry).with_limits(ReactorLimits {
+    value_max_bytes: .., ..ReactorLimits::DEFAULT })`, or start the graph
+    with `EmbeddedGraph::spawn_with_limits(decl, limits)`. A field of `0`
+    turns that limit off; `ReactorLimits::OFF` turns all of them off.
+  - On a server, the flags are `--reactor-value-max-bytes`,
+    `--reactor-checkpoint-warn-bytes`, `--reactor-checkpoint-max-bytes` and
+    `--reactor-queue-max-bytes` (`CLOACINA_REACTOR_*`). They now apply with
+    `--single-trust` too.
 
 ### Added
 
@@ -1537,8 +1581,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Reactors move to agents** (COLLIERY-I-0689). This applies to a server
   without `--single-trust`. A server with `--single-trust` keeps its reactors
   in its own process.
-  - Migration `111` (Postgres and SQLite) makes the table
-    `reactor_assignments`.
+  - Migration `111` (Postgres and SQLite) makes the tables
+    `reactor_assignments` (global) and `reactor_checkpoints` (in each
+    tenant's schema).
+  - A database of a commit of this release from before CLOACINA-T-1379 has
+    migration `111` in its first form, with the checkpoint in
+    `reactor_assignments`. No migration moves that form: make such a
+    development database again. A database of release 0.12.0 or earlier
+    needs nothing: it never had the first form.
   - Upgrade the agents with the server. A reactor runs only on an agent of
     this release (`job:reactor`); until a tenant has one, its reactors are
     `unassigned` and their events wait.
@@ -1557,6 +1607,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Check the sizes: a value over 8 KiB and a checkpoint over 256 KiB are
     over the default limits. Raise `--reactor-value-max-bytes` and
     `--reactor-checkpoint-max-bytes`, or pass large data as a pointer.
+    The limits also apply to a server with `--single-trust` and to embedded
+    use (CLOACINA-T-1380): there, raise the fields of `ReactorLimits` with
+    `ComputationGraphScheduler::with_limits`.
   - A package that a server of an earlier commit of this release refused
     for its reactive code stays refused: publish a new version.
   - Remove `--fleet-graph-firings`, `CLOACINA_FLEET_GRAPH_FIRINGS` and the
@@ -1568,6 +1621,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   provider commits an offset only after the host stored the message, so
   after a restart or a failover a consumer group reads again the messages
   that were not stored: make the graph safe to run twice on one message.
+  This is the provider's default commit mode, `after_stored`. To keep the
+  auto-commit of the Kafka client, set `commit = "auto"` in the
+  accumulator's config (CLOACINA-T-1381); a server that runs reactors on
+  agents refuses that mode.
 
 - **Agent pods roll one time** (CLOACINA-T-1290): the agent pod template has a
   new `envFrom` reference, so each agent Deployment of each tenant rolls on the
