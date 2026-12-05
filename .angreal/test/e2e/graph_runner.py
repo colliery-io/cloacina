@@ -23,6 +23,14 @@ accumulators `orderbook` and `pricing`).
    A Python polling accumulator (`tenant-code-polling-py`) polls in its
    reactor's worker, and its value fires the graph.
 
+6. A Rust package with polling accumulators (`tenant-code-polling-rust`,
+   CLOACINA-T-1378): the worker of its reactor runs each poll function
+   through the package's plugin interface, and the values fire the graph. A
+   poll that panics and a poll that passes its time limit do not stop the
+   worker: the next interval polls again. After the failover the Python and
+   the Rust polling accumulators start from their checkpoint on the second
+   agent and poll there.
+
 The owner and the epoch of the reactor are read with `psql`: the API does
 not show them.
 
@@ -49,6 +57,9 @@ ORDERBOOK = {"best_bid": 100.0, "best_ask": 100.1}
 PRICING = {"mid_price": 100.05}
 PY_REACTOR = "demo_py_graph_rx"
 POLL_REACTOR = "tenant_code_polling_rx"
+RUST_POLL_REACTOR = "tenant_code_polling_rs_rx"
+RUST_POLL_MARK = "TENANT_CODE_RUST_ACCUMULATOR_MARK"
+RESTORED = "polling accumulator restored last output from checkpoint"
 
 
 def _sql(query: str) -> list[list[str]]:
@@ -112,6 +123,16 @@ def _metric_fires(stack: FleetStack) -> float:
         for line in text.splitlines()
         if line.startswith("cloacina_reactor_fires_total{") and f'reactor="{REACTOR}"' in line
     )
+
+
+def _lines(log, *parts: str) -> list[str]:
+    """The lines of a log file that have each of `parts`."""
+    return [line for line in log.read_text().splitlines() if all(part in line for part in parts)]
+
+
+def _accumulator(stack: FleetStack, name: str) -> dict:
+    items = stack.api("GET", "/v1/health/accumulators")["items"]
+    return next((a for a in items if a["name"] == name), {})
 
 
 def _inject(stack: FleetStack, accumulator: str, event: dict) -> int:
@@ -235,6 +256,54 @@ def graph_runner():
         assert "TENANT_CODE_ACCUMULATOR_MARK" not in stack.log_text("server.log")
         print(f"  ok: the Python polling accumulator polled on the agent and fired the graph {polled['fires']} time(s)")
 
+        # 6. Rust polling accumulators (CLOACINA-T-1378): each poll function
+        # runs in the worker of the reactor, through the plugin interface.
+        print("  publishing tenant-code-polling-rust")
+        stack.compile_fixture("tenant-code-polling-rust", timeout_s=1800.0)
+        rust_polled = _wait(
+            "the value of a Rust poll to fire the graph",
+            lambda: (_reactor(stack, RUST_POLL_REACTOR) or {}).get("fires", 0) >= 1
+            and _reactor(stack, RUST_POLL_REACTOR),
+            timeout_s=180.0,
+        )
+        assert rust_polled["bound_graphs"] == ["tenant_code_polling_rs"], rust_polled
+        assert RUST_POLL_MARK in log_a.read_text(), "the Rust poll function ran in the agent's worker"
+        assert RUST_POLL_MARK not in stack.log_text("server.log")
+        print(
+            "  ok: the Rust polling accumulator polled on the agent and fired the graph "
+            f"{rust_polled['fires']} time(s)"
+        )
+        # A poll that panics (`tc_flaky`, each odd poll) and a poll that
+        # passes its time limit (`tc_slow`, the first poll, limit 1 s): the
+        # next interval polls again and gives a value, in the same worker.
+        _wait(
+            "the failed poll of tc_flaky in the agent's log",
+            lambda: _lines(log_a, "Polling accumulator 'tc_flaky' poll failed"),
+            timeout_s=60.0,
+        )
+        _wait(
+            "the poll of tc_slow past its limit in the agent's log",
+            lambda: _lines(log_a, "Polling accumulator 'tc_slow' poll failed", "time limit of 1000 ms"),
+            timeout_s=60.0,
+        )
+        flaky = _wait(
+            "a value of tc_flaky after its failed poll",
+            lambda: _accumulator(stack, "tc_flaky").get("events_total", 0) >= 1 and _accumulator(stack, "tc_flaky"),
+            timeout_s=60.0,
+        )
+        slow = _wait(
+            "a value of tc_slow after the poll that passed its limit",
+            lambda: _accumulator(stack, "tc_slow").get("events_total", 0) >= 1 and _accumulator(stack, "tc_slow"),
+            timeout_s=60.0,
+        )
+        assert flaky["reactor"] == RUST_POLL_REACTOR and slow["reactor"] == RUST_POLL_REACTOR, (flaky, slow)
+        runs = _lines(log_a, "the reactor's worker runs", RUST_POLL_REACTOR)
+        assert len(runs) == 1, f"the worker of the reactor started {len(runs)} time(s): {runs}"
+        print(
+            "  ok: a poll that panicked and a poll past its time limit gave no value; the next polls did "
+            f"(tc_flaky {flaky['events_total']}, tc_slow {slow['events_total']} value(s)); the worker ran on"
+        )
+
         # 3. Failover: a second agent, the first is killed.
         log_b = stack.start_agent(max_concurrency=4)
         stack.agent_procs[0].kill()
@@ -263,5 +332,38 @@ def graph_runner():
         )
         assert moved["agent"] == row["agent"], moved
         print(f"  ok: no event lost; {_firings()} firing(s); checkpoint of {after['size']} bytes from the second agent")
+
+        # CLOACINA-T-1378: across the failover a Rust polling accumulator
+        # behaves as a Python one. Each starts on the second agent from the
+        # last value in the checkpoint, and polls there.
+        for language, reactor, accumulator, mark in (
+            ("Python", POLL_REACTOR, "tc_poll", "TENANT_CODE_ACCUMULATOR_MARK"),
+            ("Rust", RUST_POLL_REACTOR, "tc_rate", RUST_POLL_MARK),
+        ):
+            moved = _wait(
+                f"the {language} polling reactor to move",
+                lambda: (_assignment(reactor) or {}).get("epoch") == 2 and _assignment(reactor),
+                timeout_s=60.0,
+            )
+            assert moved["agent"] == row["agent"], moved
+            _wait(
+                f"the {language} polling accumulator to start from its checkpoint on the second agent",
+                lambda: _lines(log_b, RESTORED, accumulator),
+                timeout_s=120.0,
+            )
+            _wait(
+                f"the {language} poll function to run on the second agent",
+                lambda: mark in log_b.read_text(),
+                timeout_s=60.0,
+            )
+            fires = _wait(
+                f"the {language} polling reactor to fire on the second agent",
+                lambda: (_reactor(stack, reactor) or {}).get("fires", 0) >= 1 and _reactor(stack, reactor)["fires"],
+                timeout_s=60.0,
+            )
+            print(
+                f"  ok: the {language} polling accumulator '{accumulator}' started from its checkpoint on the "
+                f"second agent at epoch 2, polled there and its reactor fired {fires} time(s)"
+            )
 
     print_final_success("graph runner e2e passed")
