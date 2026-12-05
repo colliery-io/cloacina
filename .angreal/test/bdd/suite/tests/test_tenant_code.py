@@ -27,8 +27,7 @@ CLAIMS = (
     ("A Rust package's load-time code never runs in the server process", "tenants.code_rust_load"),
     ("A Python package's import never runs in the server process", "tenants.code_python_import"),
     ("A default chart install runs no packaged work in the server process", "tenants.code_default_chart"),
-    ("A graph firing with no agent fails with a reason and does not run in the server",
-     "tenants.code_graph_no_agent"),
+    ("A reactor with no agent waits for one and does not run in the server", "tenants.code_graph_no_agent"),
     ("A poll trigger's code runs on the tenant's agent, not in the server", "tenants.code_poll_trigger"),
     ("Native provider and Python accumulator code do not run in the server, and a WASM provider "
      "runs under its grants", "tenants.code_reactive_layer"),

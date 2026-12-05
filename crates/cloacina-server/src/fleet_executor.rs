@@ -226,15 +226,17 @@ fn cancel_row(
     })
 }
 
-/// Tell the agent that has a packet to stop its work: a task dispatch or a
-/// graph firing the server gave up on (CLOACINA-T-1028, CLOACINA-T-1125).
+/// Tell the agent that has a packet to stop its work: a task dispatch the
+/// server gave up on (CLOACINA-T-1028), or a reactor that the server takes
+/// from the agent (CLOACINA-A-0024).
 ///
 /// The message goes to the agent that has the packet now: the packet's
 /// outbox row says which, and a dead agent's rows move to a live one. A
 /// packet that is acked needs no cancel: its work ended. Best effort: a
 /// failure here is logged, and the work then ends at its time limit, by the
-/// agent's own kill. `id` is the task execution id or the firing id, for
-/// the log; `dispatch_id` is what the agent stops (a firing's is its id).
+/// agent's own kill. `id` is the task execution id or the reactor's stop
+/// id, for the log; `dispatch_id` is what the agent stops (a reactor's is
+/// its stop id).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn send_cancel(
     outbox_dal: &cloacina::dal::DAL,
@@ -713,11 +715,6 @@ impl FleetExecutor {
             "fleet: the task waits: {}", why.message
         );
         self.defer_for_capacity(event, why).await
-    }
-
-    pub fn with_name(mut self, name: impl Into<String>) -> Self {
-        self.name = name.into();
-        self
     }
 
     /// Tell the agent to stop the work of a dispatch the server gave up on
@@ -1972,9 +1969,6 @@ impl FleetExecutor {
 pub(crate) enum LateWaitOf {
     /// A task dispatch: `cloacina_fleet_late_report_waits_total`.
     Task,
-    /// A graph firing (CLOACINA-T-1258):
-    /// `cloacina_fleet_graph_late_report_waits_total`.
-    GraphFiring,
 }
 
 /// The wait for a report past the result wait, while the agent still
@@ -2057,9 +2051,6 @@ pub(crate) async fn wait_on_held_packet(
             match of {
                 LateWaitOf::Task => {
                     metrics::counter!("cloacina_fleet_late_report_waits_total").increment(1)
-                }
-                LateWaitOf::GraphFiring => {
-                    metrics::counter!("cloacina_fleet_graph_late_report_waits_total").increment(1)
                 }
             }
             info!(
@@ -2748,7 +2739,7 @@ fn kind_of(v: &serde_json::Value) -> &'static str {
 
 // Agent selection lives in `crate::agent_registry::select_fleet_agent`
 // (CLOACI-T-0916): it operates on the DB-backed live roster shared by this
-// executor and the fleet graph executor.
+// executor and the poll dispatcher.
 
 // Silence unused warning on UniversalUuid if later changes drop a use.
 const _: fn(UniversalUuid) = |_| {};

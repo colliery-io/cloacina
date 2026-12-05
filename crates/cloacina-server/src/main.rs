@@ -211,18 +211,6 @@ struct Cli {
     )]
     fleet_task_timeout_max_s: u64,
 
-    /// Where an execution agent runs a computation-graph firing: `inline` (in
-    /// the agent process: no worker start per firing, and no memory limit, kill
-    /// or cancel) or `worker` (a worker process with the limits, time limit and
-    /// cancel of a task). Default `inline`.
-    #[arg(
-        long,
-        env = "CLOACINA_FLEET_GRAPH_FIRINGS",
-        value_enum,
-        default_value_t = cloacina_server::fleet_graph_executor::GraphFiringExecution::Inline
-    )]
-    fleet_graph_firings: cloacina_server::fleet_graph_executor::GraphFiringExecution,
-
     /// How long (seconds) a fleet task waits, per attempt, while agents cannot
     /// fetch its package artifact. The time counts from the first refused fetch
     /// of the attempt; the task is dispatched again after a delay (2 s, growing
@@ -278,6 +266,51 @@ struct Cli {
         default_value_t = cloacina::executor::context_size::DEFAULT_CONTEXT_MAX_BYTES
     )]
     context_max_bytes: u64,
+
+    /// Largest size in bytes of one value into an accumulator, and of one
+    /// value an accumulator gives its reactor, for a reactor that runs on an
+    /// agent. An injected event that is larger is refused with 413; a larger
+    /// value from a stream source, and a larger value of an accumulator, is
+    /// dropped, logged and counted. 0 turns the limit off. Default 8192
+    /// (8 KiB).
+    #[arg(
+        long,
+        env = "CLOACINA_REACTOR_VALUE_MAX_BYTES",
+        default_value_t = cloacina::computation_graph::limits::DEFAULT_REACTOR_VALUE_MAX_BYTES
+    )]
+    reactor_value_max_bytes: u64,
+
+    /// Size in bytes above which the checkpoint of a reactor that runs on an
+    /// agent is logged and counted. The queue of a `sequential` reactor is
+    /// not in the size. 0 turns the warning off. Default 65536 (64 KiB).
+    #[arg(
+        long,
+        env = "CLOACINA_REACTOR_CHECKPOINT_WARN_BYTES",
+        default_value_t = cloacina::computation_graph::limits::DEFAULT_REACTOR_CHECKPOINT_WARN_BYTES
+    )]
+    reactor_checkpoint_warn_bytes: u64,
+
+    /// Largest size in bytes of the checkpoint of a reactor that runs on an
+    /// agent. A larger checkpoint is not sent and not stored; the reactor
+    /// runs on and shows as degraded. The queue of a `sequential` reactor is
+    /// not in the size. 0 turns the limit off. Default 262144 (256 KiB).
+    #[arg(
+        long,
+        env = "CLOACINA_REACTOR_CHECKPOINT_MAX_BYTES",
+        default_value_t = cloacina::computation_graph::limits::DEFAULT_REACTOR_CHECKPOINT_MAX_BYTES
+    )]
+    reactor_checkpoint_max_bytes: u64,
+
+    /// Largest size in bytes of the values in the queue of a `sequential`
+    /// reactor that runs on an agent. At this size the reactor takes no new
+    /// value until the queue is shorter. 0 turns the cap off. Default 1048576
+    /// (1 MiB).
+    #[arg(
+        long,
+        env = "CLOACINA_REACTOR_QUEUE_MAX_BYTES",
+        default_value_t = cloacina::computation_graph::limits::DEFAULT_REACTOR_QUEUE_MAX_BYTES
+    )]
+    reactor_queue_max_bytes: u64,
 
     /// CORS allowed origins, comma-separated (e.g.
     /// `https://ops.example.com,https://ui.example.com`, or `*` for any). CORS
@@ -515,6 +548,15 @@ async fn main() -> Result<()> {
         .map_err(|e| anyhow::anyhow!(e))?;
     // CLOACINA-T-1091: the end of each attempt's output that is kept.
     cloacina_server::task_output::set_max_bytes(cli.task_output_max_bytes);
+    // CLOACINA-T-1327: the size limits of the reactors on agents.
+    cloacina_server::reactor_assigner::set_limits(
+        cloacina::computation_graph::limits::ReactorLimits {
+            value_max_bytes: cli.reactor_value_max_bytes,
+            checkpoint_warn_bytes: cli.reactor_checkpoint_warn_bytes,
+            checkpoint_max_bytes: cli.reactor_checkpoint_max_bytes,
+            queue_max_bytes: cli.reactor_queue_max_bytes,
+        },
+    );
 
     // CLOACINA-T-1075: where tenant code runs. A mode that would run tenant
     // tasks in this process without single trust stops the start.
@@ -541,7 +583,6 @@ async fn main() -> Result<()> {
         cli.agent_heartbeat_interval_s,
         cli.agent_liveness_misses,
         fleet_task_time_limits,
-        cli.fleet_graph_firings,
         std::time::Duration::from_secs(cli.fleet_artifact_fetch_wait_s),
         cloacina::executor::ContextSizeLimits {
             warn_bytes: cli.context_warn_bytes,
@@ -651,21 +692,6 @@ mod tests {
         assert_eq!(cli.max_unpacked_bytes, 1_073_741_824);
     }
 
-    // CLOACINA-T-1125: graph firings run inline on the agent unless set to
-    // `worker`; any other value stops the server at start.
-    #[test]
-    fn fleet_graph_firings_default_to_inline_and_take_worker() {
-        use cloacina_server::fleet_graph_executor::GraphFiringExecution;
-        let cli = Cli::try_parse_from(["cloacina-server"]).unwrap();
-        assert_eq!(cli.fleet_graph_firings, GraphFiringExecution::Inline);
-        let cli =
-            Cli::try_parse_from(["cloacina-server", "--fleet-graph-firings", "worker"]).unwrap();
-        assert_eq!(cli.fleet_graph_firings, GraphFiringExecution::Worker);
-        let cli =
-            Cli::try_parse_from(["cloacina-server", "--fleet-graph-firings", "inline"]).unwrap();
-        assert_eq!(cli.fleet_graph_firings, GraphFiringExecution::Inline);
-    }
-
     // CLOACINA-T-1083: agent keys live 30 days and are rotated with 10 left.
     #[test]
     fn agent_key_expiry_flags_default_to_30_and_10_days() {
@@ -687,16 +713,6 @@ mod tests {
         .unwrap();
         assert_eq!(rule.lifetime, chrono::Duration::days(90));
         assert_eq!(rule.rotate_before, chrono::Duration::days(30));
-    }
-
-    #[test]
-    fn a_bad_fleet_graph_firings_value_is_refused_at_start() {
-        let err = Cli::try_parse_from(["cloacina-server", "--fleet-graph-firings", "workers"])
-            .err()
-            .expect("refused");
-        let text = err.to_string();
-        assert!(text.contains("--fleet-graph-firings"), "{text}");
-        assert!(text.contains("inline") && text.contains("worker"), "{text}");
     }
 
     /// CLOACINA-T-1077: the time limit of a poll on an agent.

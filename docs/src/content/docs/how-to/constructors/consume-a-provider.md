@@ -207,7 +207,9 @@ For a Rust package, `[metadata.providers]` adds to the `constructor!` references
 The loader binds the config values **by name** to the `#[config]` fields of the
 member. An unknown key or a missing key makes the load fail, and the error names
 the key. The loader fills a `{{ VAR }}` template from the `CLOACINA_VAR_<VAR>`
-environment variable of the process that loads the package. Native providers
+environment variable of the process that runs the accumulator. On a server
+without single trust that is the worker of the reactor, so set the variable
+in the environment of the tenant's agents. Native providers
 are the trusted tier. See the trust-tier table in
 [Author a Constructor Provider](../author-a-provider/).
 
@@ -225,14 +227,18 @@ For providers, this means:
 | Use | On a server |
 |---|---|
 | A constructor node (WASM or native provider) | Loads. The node is a task and runs on an agent of the tenant. |
-| A stream accumulator on a native provider | Refused, because the server would open the provider in its own process. |
+| A stream accumulator on a native provider | Loads. The source runs in the worker of its reactor, on an agent of the tenant. |
 | A trigger from a provider member (WASM or native) | Loads. The trigger polls on an agent of the tenant. |
-| A reactor from a WASM provider member | Loads. The member runs in the server process, in the WASM sandbox. |
-| A reactor from a native provider member | Refused, because the server would open the provider in its own process. |
+| A reactor from a provider member (WASM or native) | Loads. The member runs in the worker of its reactor, on an agent of the tenant. |
 
-A refused package gets `build_status` `failed`, and `build_error` names the
-provider. Native providers load in the process in these cases: on a server
-with `--single-trust`, in embedded use and in the daemon.
+The server opens no provider. With `--single-trust` and in embedded use,
+providers load in the process itself.
+
+A stream source that commits a position (the Kafka provider) commits only
+what the host has stored. On an agent, that is what a checkpoint stored on the server
+covers. After a restart or a failover the source reads again from the last
+commit, so delivery is at least once. Make the graph safe to run twice on
+one message.
 
 ## Embedded (no server)
 

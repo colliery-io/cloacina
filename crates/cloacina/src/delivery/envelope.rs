@@ -22,7 +22,7 @@
 //! the one helper that needs the diesel-backed outbox model.
 
 pub use cloacina_api_types::delivery::{
-    ClientMessage, DELIVERY_PROTOCOL_VERSION, EnvelopeError, ServerMessage,
+    ClientMessage, DELIVERY_PROTOCOL_VERSION, EnvelopeError, ReactorFiring, ServerMessage,
 };
 
 use crate::models::delivery_outbox::DeliveryOutbox;

@@ -1330,7 +1330,7 @@ mod tests {
         assert_eq!(chosen[2], None, "two slots, two tasks");
 
         // The agent says it is full (work the server does not count, such as
-        // graph firings): nothing is placed, whatever the memory says.
+        // reactors): nothing is placed, whatever the memory says.
         let mut full = sized_agent("a", "default", 2, 64, 256);
         full.available_capacity = 0;
         assert!(select_fleet_agent(&[full], &acme(), &None, &tiny, &FleetLoad::new()).is_none());

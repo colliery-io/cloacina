@@ -130,6 +130,8 @@ A database error during the key check gives `500 internal_error`, not `401`.
 | `graph_not_found` | `GET /v1/health/graphs/{name}` | No loaded graph has this name for the caller. |
 | `reactor_not_found` | `POST /v1/health/reactors/{name}/fire`, `GET .../fires`, `GET .../fires/timeseries` | No loaded reactor has this name for the caller. |
 | `accumulator_not_found` | `POST /v1/health/accumulators/{name}/inject` | No loaded accumulator has this name for the caller. |
+| `reactor_ambiguous` | The reactor routes under `/v1/health/reactors/{name}` | A key with no tenant names a reactor that more than one tenant has, on a server that runs reactors on agents. Use a key of the tenant. |
+| `accumulator_ambiguous` | `POST /v1/health/accumulators/{name}/inject` | A key with no tenant names an accumulator that more than one tenant has, on a server that runs reactors on agents. Use a key of the tenant. |
 | `agent_not_registered` | `POST /v1/agent/heartbeat`, `.../keys`, `.../result`, `.../undecodable` | The agent ID is not registered. Register again. |
 | `delivery_row_not_found` | `POST /v1/agent/undecodable` | No delivery row with this ID is addressed to this agent. |
 | `artifact_not_found`, `source_not_found`, `package_not_found` | `GET /v1/agent/artifact/{digest}`, `.../source/{digest}`, `.../python-vendor/{digest}`, `.../providers/{digest}` | No stored object has this digest. |
@@ -159,6 +161,7 @@ A database error during the key check gives `500 internal_error`, not `401`.
 |---|---|---|
 | `body_too_large` | Each route that reads a JSON body | The body is larger than the request body limit: `--max-package-bytes` and 64 KiB. The message gives the limit. |
 | `package_too_large` | `POST /v1/tenants/{tenant_id}/workflows` | The upload is larger than `--max-package-bytes`. The message gives the size and the limit. |
+| `accumulator_event_too_large` | `POST /v1/health/accumulators/{name}/inject` | The event is larger than `--reactor-value-max-bytes`, the limit of one value of a reactor that runs on an agent. The message gives the size and the limit. Send a pointer to large data. |
 
 ### 429 Too Many Requests
 
@@ -190,7 +193,7 @@ A database error during the key check gives `500 internal_error`, not `401`.
 | HTTP status | `code` examples | Retry? |
 |---|---|---|
 | 400 | `invalid_request`, `invalid_pagination`, `tenant_creation_failed` | **No.** Correct the request first. |
-| 413 | `body_too_large`, `package_too_large` | **No.** Send a smaller body, or ask the operator to raise the limit. |
+| 413 | `body_too_large`, `package_too_large`, `accumulator_event_too_large` | **No.** Send a smaller body, or ask the operator to raise the limit. |
 | 401 | `unauthorized`, `key_expired` | **No.** Get a new key or a new ticket. |
 | 403 (role or tenant) | `admin_required`, `tenant_access_denied`, `insufficient_permissions` | **No.** The key does not have the role. Speak to your operator. |
 | 403 (signature) | `signature_required`, `invalid_signature`, `untrusted_signer`, `signer_revoked`, `package_tampered` | **No.** Correct the signature or the trusted keys. A retry fails in the same way. |

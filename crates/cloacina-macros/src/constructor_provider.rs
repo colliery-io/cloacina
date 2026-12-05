@@ -588,7 +588,10 @@ fn stream_accumulator_shell(members: &[Ident], contract: &Path) -> TokenStream2 
     let dispatch_arms = members.iter().map(|m| {
         quote! {
             if __c.name == #m::__constructor_name() {
-                return Self { inner: ::std::option::Option::Some(#m::__constructor_make(&__c.config)) };
+                return Self {
+                    inner: ::std::option::Option::Some(#m::__constructor_make(&__c.config)),
+                    durable: ::std::sync::Mutex::new(::std::option::Option::None),
+                };
             }
         }
     });
@@ -600,9 +603,12 @@ fn stream_accumulator_shell(members: &[Ident], contract: &Path) -> TokenStream2 
         // which the host routes through `call_streaming`. The `_seed` arg exists
         // only because a streaming call carries an argument tuple; it is ignored.
         #cfg
-        #[::fidius_macro::plugin_interface(version = 1, buffer = PluginAllocated, crate = #native_crate)]
+        #[::fidius_macro::plugin_interface(version = 2, buffer = PluginAllocated, crate = #native_crate)]
         pub trait #trait_ident: Send + Sync {
             fn source(&self, seed: u64) -> ::fidius_core::Stream<String>;
+            // CLOACINA-T-1323: the host stored the first `count` items of the
+            // stream. `false`: this source is told nothing.
+            fn durable(&self, count: u64) -> bool;
         }
 
         #cfg
@@ -617,6 +623,10 @@ fn stream_accumulator_shell(members: &[Ident], contract: &Path) -> TokenStream2 
             inner: ::std::option::Option<
                 ::std::boxed::Box<dyn #contract::StreamAccumulatorObject>,
             >,
+            // The function of the stream that `source` started.
+            durable: ::std::sync::Mutex<
+                ::std::option::Option<::std::boxed::Box<dyn Fn(u64) + Send + Sync>>,
+            >,
         }
 
         #cfg
@@ -626,12 +636,26 @@ fn stream_accumulator_shell(members: &[Ident], contract: &Path) -> TokenStream2 
                 // CLOACINA-T-1150: the provider's log lines go to the host's log.
                 #contract::host_log::install();
                 match &self.inner {
-                    ::std::option::Option::Some(__m) => ::fidius_core::Stream::from_iter(
-                        #contract::StreamAccumulatorObject::source(__m.as_ref()),
-                    ),
+                    ::std::option::Option::Some(__m) => {
+                        let __started =
+                            #contract::StreamAccumulatorObject::source_acked(__m.as_ref());
+                        *self.durable.lock().unwrap_or_else(|e| e.into_inner()) =
+                            __started.durable;
+                        ::fidius_core::Stream::from_iter(__started.items)
+                    }
                     ::std::option::Option::None => {
                         ::fidius_core::Stream::from_iter(::std::iter::empty::<String>())
                     }
+                }
+            }
+
+            fn durable(&self, count: u64) -> bool {
+                match &*self.durable.lock().unwrap_or_else(|e| e.into_inner()) {
+                    ::std::option::Option::Some(__durable) => {
+                        __durable(count);
+                        true
+                    }
+                    ::std::option::Option::None => false,
                 }
             }
         }
@@ -641,7 +665,10 @@ fn stream_accumulator_shell(members: &[Ident], contract: &Path) -> TokenStream2 
             fn configure(__c: #configure_ty) -> Self {
                 #contract::host_log::install();
                 #(#dispatch_arms)*
-                Self { inner: ::std::option::Option::None }
+                Self {
+                    inner: ::std::option::Option::None,
+                    durable: ::std::sync::Mutex::new(::std::option::Option::None),
+                }
             }
         }
     }

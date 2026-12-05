@@ -237,7 +237,7 @@ mod unified_schema {
         /// Fleet result inbox (CLOACINA-T-1015): an agent report that reached
         /// a server replica with no wait for it, kept until the replica that
         /// waits takes it. `task_execution_id` is the key of the wait (a task
-        /// execution id or a graph firing id). A row nobody takes is deleted
+        /// execution id or a poll id). A row nobody takes is deleted
         /// by age and changes no state.
         fleet_result_inbox (id) {
             id -> DbUuid,
@@ -312,6 +312,31 @@ mod unified_schema {
             key_id -> Text,
             public_key_b64 -> Text,
             added_at -> DbTimestamp,
+        }
+    }
+
+    diesel::table! {
+        use diesel::sql_types::*;
+        use crate::database::universal_types::{DbUuid, DbTimestamp, DbBool, DbBinary};
+
+        /// The owner of each reactor that runs on an agent (CLOACINA-T-1317,
+        /// CLOACINA-A-0024): the agent and an epoch. `tenant_id` is `''` for
+        /// no tenant. `spec` is the JSON of a `ReactorSpec`.
+        reactor_assignments (tenant_id, reactor_name) {
+            tenant_id -> Text,
+            reactor_name -> Text,
+            spec -> Text,
+            agent_id -> Nullable<Text>,
+            epoch -> BigInt,
+            start_push_id -> Nullable<BigInt>,
+            needs_placement -> Integer,
+            checkpoint -> Nullable<DbBinary>,
+            checkpoint_version -> Nullable<BigInt>,
+            checkpoint_at -> Nullable<DbTimestamp>,
+            status -> Nullable<Text>,
+            status_at -> Nullable<DbTimestamp>,
+            assigned_at -> Nullable<DbTimestamp>,
+            updated_at -> DbTimestamp,
         }
     }
 

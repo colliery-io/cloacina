@@ -161,6 +161,9 @@ pub struct ChildPolicy {
     env: Vec<(OsString, OsString)>,
     timeout: Option<Duration>,
     rlimits: Option<ChildRlimits>,
+    /// A dev stack only (CLOACI-T-0887): the cloacina checkout whose crates
+    /// a provider build takes in place of those of crates.io.
+    dev_workspace: Option<std::path::PathBuf>,
 }
 
 impl ChildPolicy {
@@ -173,6 +176,7 @@ impl ChildPolicy {
             env: Vec::new(),
             timeout: None,
             rlimits: None,
+            dev_workspace: None,
         }
     }
 
@@ -186,6 +190,7 @@ impl ChildPolicy {
             env: Vec::new(),
             timeout: Some(timeout),
             rlimits: Some(rlimits),
+            dev_workspace: None,
         }
     }
 
@@ -204,6 +209,7 @@ impl ChildPolicy {
             env: Vec::new(),
             timeout: None,
             rlimits: Some(rlimits),
+            dev_workspace: None,
         }
     }
 
@@ -213,6 +219,18 @@ impl ChildPolicy {
         self.env
             .push((key.as_ref().to_os_string(), value.as_ref().to_os_string()));
         self
+    }
+
+    /// A dev stack only: build a bundled provider against the crates of the
+    /// cloacina checkout `workspace` (see [`inject_dev_patch`]).
+    pub fn dev_workspace(mut self, workspace: impl Into<std::path::PathBuf>) -> Self {
+        self.dev_workspace = Some(workspace.into());
+        self
+    }
+
+    /// The checkout of [`dev_workspace`](Self::dev_workspace), if any.
+    pub fn dev_workspace_path(&self) -> Option<&std::path::Path> {
+        self.dev_workspace.as_deref()
     }
 
     /// True for a [`ChildPolicy::confined`] policy.
@@ -236,6 +254,68 @@ impl ChildPolicy {
             return None;
         }
         std::env::var_os(key)
+    }
+}
+
+/// DEV ESCAPE HATCH (CLOACI-T-0887): write a `[patch.crates-io]` section
+/// into the `Cargo.toml` of `source_dir` that maps every crate of the
+/// cloacina checkout (`<workspace>/crates/*`) to its path. A crate with
+/// crates.io version deps (`cloacina-macros = "0.x"`) then builds against
+/// the local crates, released or not. Not for production: only dev and e2e
+/// stacks set `--dev-workspace`.
+pub fn inject_dev_patch(source_dir: &std::path::Path, workspace: &std::path::Path) {
+    let crates_dir = workspace.join("crates");
+    let Ok(entries) = std::fs::read_dir(&crates_dir) else {
+        return;
+    };
+    let mut patches = toml::value::Table::new();
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let Ok(raw) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
+            continue;
+        };
+        let Ok(doc) = raw.parse::<toml::Table>().map(toml::Value::Table) else {
+            continue;
+        };
+        if let Some(name) = doc
+            .get("package")
+            .and_then(|p| p.get("name"))
+            .and_then(|n| n.as_str())
+        {
+            let mut spec = toml::value::Table::new();
+            spec.insert(
+                "path".into(),
+                toml::Value::String(dir.to_string_lossy().to_string()),
+            );
+            patches.insert(name.to_string(), toml::Value::Table(spec));
+        }
+    }
+    if patches.is_empty() {
+        return;
+    }
+    let manifest_path = source_dir.join("Cargo.toml");
+    let Ok(raw) = std::fs::read_to_string(&manifest_path) else {
+        return;
+    };
+    let Ok(mut doc) = raw.parse::<toml::Table>().map(toml::Value::Table) else {
+        return;
+    };
+    let Some(root) = doc.as_table_mut() else {
+        return;
+    };
+    let patch = root
+        .entry("patch")
+        .or_insert_with(|| toml::Value::Table(Default::default()));
+    if let Some(patch) = patch.as_table_mut() {
+        patch.insert("crates-io".into(), toml::Value::Table(patches));
+    }
+    if let Ok(out) = toml::to_string(&doc) {
+        let _ = std::fs::write(&manifest_path, out);
+        tracing::info!(
+            dir = %source_dir.display(),
+            workspace = %workspace.display(),
+            "DEV: injected [patch.crates-io] -> local workspace crates (CLOACI-T-0887 --dev-workspace)"
+        );
     }
 }
 

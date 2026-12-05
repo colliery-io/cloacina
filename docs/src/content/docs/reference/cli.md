@@ -233,7 +233,6 @@ server keeps the acked `delivery_outbox` rows, and the table grows. See
 
 - `--agent-key-rotate-days` below `1`, or not below `--agent-key-lifetime-days`.
 - `--fleet-task-timeout-max-s` below `--fleet-task-timeout-s`.
-- A `--fleet-graph-firings` value other than `inline` or `worker`.
 - `--fleet-poll-timeout-s` at `0`.
 - A `--priority-aging-interval-s` value that is not a whole number.
 - A `--task-log-url-template` that does not start with `http://` or `https://`.

@@ -288,7 +288,7 @@ pub struct DispatchTarget {
     /// The agent the packet was addressed to when it was enqueued.
     pub agent_id: String,
     /// The id of the dispatch (CLOACINA-A-0016). `Some` for a task dispatch.
-    /// `None` for a graph firing: its wait is keyed by the firing id, which
+    /// `None` for a poll: its wait is keyed by the poll id, which
     /// names one dispatch already.
     pub dispatch_id: Option<String>,
 }
@@ -659,7 +659,7 @@ mod tests {
     }
 
     #[test]
-    fn a_graph_firing_has_no_dispatch_id_and_keeps_the_tenant_and_agent_check() {
+    fn a_poll_has_no_dispatch_id_and_keeps_the_tenant_and_agent_check() {
         let firing = DispatchTarget {
             tenant_id: Some("a".to_string()),
             agent_id: "a1".to_string(),

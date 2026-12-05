@@ -13,10 +13,10 @@ In this tutorial, you declare a **stream accumulator** in `package.toml`. When t
 - Docker and Docker Compose.
 - `curl` and `python3`.
 
-:::caution[This package needs single trust]
+:::note[Where the accumulator runs]
 The Kafka provider is a native library. It runs in the process that runs the accumulator.
-A server without single trust runs no tenant code, so it refuses a package with a native stream provider.
-Start the server with `--single-trust`, as in [tutorial 01](../01-deploy-a-server/).
+This tutorial uses the server of [tutorial 01](../01-deploy-a-server/), started with `--single-trust`: the accumulator runs in the server process.
+On a server without single trust, the accumulator runs in a worker process on an agent of the tenant. Set `CLOACINA_VAR_KAFKA_BROKER` in the environment of the agent then, and read the agent log in place of the server log.
 :::
 
 ## Background

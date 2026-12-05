@@ -58,8 +58,7 @@ from its initial value after a restart.
 up to 5 seconds to reach the reactor. The last value is saved and loaded at start.
 
 **Batch.** Buffers events and sends them as one boundary. It flushes when the
-`flush_interval` timer ends, when the buffer reaches `max_buffer_size`, or when
-the reactor signals after each firing that completed. Use it for windows and for
+`flush_interval` timer ends or when the buffer reaches `max_buffer_size`. Use it for windows and for
 one firing per batch in place of one per event. The buffer is saved, so a
 restart does not drop it.
 
