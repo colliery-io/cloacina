@@ -663,13 +663,13 @@ impl RegistryReconciler {
                         &view,
                         &cloacina_manifest.metadata,
                         |graph| match poll_library.clone() {
-                            Some(library) => Ok(
+                            Some(library) => {
                                 crate::computation_graph::packaging_bridge::declaration_from_plugin(
                                     graph,
                                     library,
                                     provider_root.as_deref(),
-                                ),
-                            ),
+                                )
+                            }
                             None => crate::computation_graph::packaging_bridge::try_build_declaration_from_ffi_in(
                                 graph,
                                 &library_data,
@@ -4531,16 +4531,12 @@ mod tests {
     fn no_code(
         graph: &cloacina_workflow_plugin::GraphPackageMetadata,
     ) -> Result<crate::computation_graph::scheduler::ComputationGraphDeclaration, String> {
-        Ok(
-            crate::computation_graph::packaging_bridge::declaration_with_graph_fn(
-                graph,
-                Arc::new(|_cache| {
-                    Box::pin(async {
-                        cloacina_computation_graph::GraphResult::completed(Vec::new())
-                    })
-                }),
-                None,
-            ),
+        crate::computation_graph::packaging_bridge::declaration_with_graph_fn(
+            graph,
+            Arc::new(|_cache| {
+                Box::pin(async { cloacina_computation_graph::GraphResult::completed(Vec::new()) })
+            }),
+            None,
         )
     }
 

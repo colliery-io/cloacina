@@ -822,7 +822,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Rust API: `LoadedGraphPlugin::poll_closure`,
     `packaging_bridge::declaration_from_plugin`,
     `dispatch_package_reactors_from_library`, `declares_polling_accumulator`,
-    `PollingAccumulatorFactory::in_library`.
+    `PollingAccumulatorFactory::for_accumulator`.
 
 - **Size limits of a reactor on an agent** (CLOACINA-T-1327). A reactor
   reacts to small pushed values; pass large data as a pointer (a key or a
@@ -1278,6 +1278,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A polling accumulator with no poll function fails the load**
+  (CLOACINA-T-1397). Before, a packaged polling accumulator whose poll
+  function the host could not find loaded and emitted nothing, with one
+  warning in the log. Now the host finds the poll function when it loads the
+  reactor. With none, the reactor does not load, and the error names the
+  package, the reactor, the accumulator and what is missing. A daemon and a
+  server with `--single-trust` refuse the package. On an agent the worker of
+  the reactor does not start it, and the agent log has the error.
+  - Rust: the package library has no method `invoke_accumulator_poll` (a
+    build before CLOACINA-T-1378), or a `[[metadata.accumulators]]` entry
+    makes `polling` an accumulator that has no `#[polling_accumulator]`
+    function.
+  - Python: no `@cloaca.polling_accumulator` function has the name of the
+    accumulator.
+  - Rust API: `LoadedGraphPlugin::poll_closure`, `declaration_from_plugin`,
+    `declaration_with_graph_fn`, `build_declaration_from_ffi` and
+    `build_declaration_from_ffi_in` return a `Result`.
+    `PollingAccumulatorFactory::for_accumulator` replaces `new` and
+    `in_library`.
+  - Python: the search for a poll function takes the interpreter lock
+    before the accumulator registry, as a decorator does. The other order
+    could stop a load that ran at the same time as an import.
 - **A reactor's count of fires includes each fire its list shows**
   (CLOACINA-T-1400). The report of a reactor's worker read the count first
   and the list of fires after, and a fire went into the list before the

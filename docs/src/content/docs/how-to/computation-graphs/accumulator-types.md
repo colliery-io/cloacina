@@ -93,7 +93,13 @@ A polling accumulator works in three places:
 - **In a package on a daemon or on a server with `--single-trust`:** the host opens the package library. It calls the poll function on the interval.
 - **In a package on a server without single trust:** the worker of the reactor calls the poll function on an agent of the tenant. The server does not open the library.
 
-In a package, the host calls the function through the plugin interface of the package (the method `invoke_accumulator_poll`). The value goes to the host as JSON, so the output type must implement `Serialize`. A package from a build before this method gives the host no poll function. Its accumulator emits nothing, and the host log tells you to build the package again.
+In a package, the host calls the function through the plugin interface of the package (the method `invoke_accumulator_poll`). The value goes to the host as JSON, so the output type must implement `Serialize`. 
+A polling accumulator in a package must have a poll function. The host finds the function when it loads the reactor. If it finds none, the reactor does not load, and the error names the package, the reactor and the accumulator. The host finds no poll function in these conditions:
+
+- The package is from a build before the method `invoke_accumulator_poll`. Build the package again.
+- A `[[metadata.accumulators]]` entry sets `type = "polling"` for an accumulator that has no `#[polling_accumulator]` function (Rust) or no `@cloaca.polling_accumulator` function (Python) of that name. Correct the entry, or write the function.
+
+The error shows in the log of the process that loads the reactor: the worker's agent, the daemon, or the server with `--single-trust`. A daemon or a server with `--single-trust` also refuses the package.
 
 One poll of a packaged accumulator has a time limit. The default is 60 seconds. Set a different limit with `timeout`:
 
@@ -161,7 +167,7 @@ In a package, each accumulator comes from its type and its config. The `[[metada
 |---|---|---|
 | `passthrough`, `batch`, `state` | loads | loads |
 | `stream` | loads, with a WASM or a native `provider` | loads |
-| `polling` | loads; a Rust package carries no poll code, so the accumulator emits nothing | loads; the poll function runs in the worker of its reactor |
+| `polling` | loads; the poll function runs in the worker of its reactor | loads; the poll function runs in the worker of its reactor |
 
 The server gives a package with a type that is not in this table the `build_status` `failed`, and the `build_error` names the accumulator.
 

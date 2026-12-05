@@ -23,6 +23,10 @@
 //! `tc_flaky` panics at each odd poll, and the first poll of `tc_slow` waits
 //! 30 s. Each test loads its own copy of the library, so each starts at
 //! poll 1.
+//!
+//! CLOACINA-T-1397: an accumulator that the library does not declare with
+//! `#[polling_accumulator]` has no poll function there, and a load that makes
+//! it `polling` fails.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -63,6 +67,28 @@ fn fixture_dylib() -> Option<Vec<u8>> {
     })
 }
 
+/// The package's own metadata, read as a load reads it.
+fn declared_by(
+    bytes: &[u8],
+) -> (
+    Vec<cloacina_workflow_plugin::ReactorPackageMetadata>,
+    cloacina_workflow_plugin::GraphPackageMetadata,
+) {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("describe.lib");
+    std::fs::write(&path, bytes).unwrap();
+    let loaded = fidius_host::loader::load_library(&path).expect("load fixture");
+    let plugin = loaded.plugins.into_iter().next().expect("one plugin");
+    let handle = fidius_host::PluginHandle::from_loaded(plugin);
+    let reactors = call_get_reactor_metadata(&handle).expect("get_reactor_metadata");
+    let graph: cloacina_workflow_plugin::GraphPackageMetadata = handle
+        .call_method(cloacina_workflow_plugin::METHOD_GET_GRAPH_METADATA, &())
+        .expect("get_graph_metadata");
+    // Never close a package library (see `PackageLoader`).
+    std::mem::forget(handle);
+    (reactors, graph)
+}
+
 /// One poll, on a blocking thread as the polling runtime calls it: the value
 /// as JSON, and how long the call took.
 async fn poll(closure: &PollClosure) -> (Option<serde_json::Value>, Duration) {
@@ -82,7 +108,9 @@ async fn a_packaged_rust_poll_function_runs_through_the_plugin_interface() {
         return;
     };
     let library = Arc::new(LoadedGraphPlugin::load(&bytes).expect("load the fixture"));
-    let rate = library.poll_closure("tc_rate", Duration::from_secs(60));
+    let rate = library
+        .poll_closure("tc_rate", Duration::from_secs(60))
+        .expect("tc_rate has a poll function");
     assert_eq!(
         poll(&rate).await.0,
         Some(serde_json::json!({ "source": "tc_rate", "poll": 1 }))
@@ -92,9 +120,16 @@ async fn a_packaged_rust_poll_function_runs_through_the_plugin_interface() {
         Some(serde_json::json!({ "source": "tc_rate", "poll": 2 }))
     );
 
-    // A name the package does not have: no value, and no failure of the host.
-    let unknown = library.poll_closure("not_declared", Duration::from_secs(60));
-    assert_eq!(poll(&unknown).await.0, None);
+    // CLOACINA-T-1397: a name the package does not have gives no closure,
+    // and the reason names it. No poll runs for the check.
+    let unknown = library
+        .poll_closure("not_declared", Duration::from_secs(60))
+        .err()
+        .expect("the package has no accumulator 'not_declared'");
+    assert!(
+        unknown.contains("'not_declared'") && unknown.contains("`#[polling_accumulator]`"),
+        "{unknown}"
+    );
     assert_eq!(
         poll(&rate).await.0,
         Some(serde_json::json!({ "source": "tc_rate", "poll": 3 }))
@@ -108,7 +143,9 @@ async fn a_poll_that_panics_gives_no_value_and_the_next_poll_gives_one() {
         return;
     };
     let library = Arc::new(LoadedGraphPlugin::load(&bytes).expect("load the fixture"));
-    let flaky = library.poll_closure("tc_flaky", Duration::from_secs(60));
+    let flaky = library
+        .poll_closure("tc_flaky", Duration::from_secs(60))
+        .expect("tc_flaky has a poll function");
     assert_eq!(poll(&flaky).await.0, None, "poll 1 panics");
     assert_eq!(
         poll(&flaky).await.0,
@@ -124,7 +161,9 @@ async fn a_poll_past_its_time_limit_gives_no_value_and_the_next_poll_gives_one()
         return;
     };
     let library = Arc::new(LoadedGraphPlugin::load(&bytes).expect("load the fixture"));
-    let slow = library.poll_closure("tc_slow", Duration::from_millis(300));
+    let slow = library
+        .poll_closure("tc_slow", Duration::from_millis(300))
+        .expect("tc_slow has a poll function");
     let (value, took) = poll(&slow).await;
     assert_eq!(value, None, "poll 1 waits 30 s; the limit is 300 ms");
     assert!(
@@ -147,22 +186,7 @@ async fn packaged_rust_polling_accumulators_fire_their_reactor() {
         eprintln!("Skipping: {FIXTURE} not built");
         return;
     };
-    // The package's own metadata, read as a load reads it.
-    let (reactors, graph) = {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("describe.lib");
-        std::fs::write(&path, &bytes).unwrap();
-        let loaded = fidius_host::loader::load_library(&path).expect("load fixture");
-        let plugin = loaded.plugins.into_iter().next().expect("one plugin");
-        let handle = fidius_host::PluginHandle::from_loaded(plugin);
-        let reactors = call_get_reactor_metadata(&handle).expect("get_reactor_metadata");
-        let graph: cloacina_workflow_plugin::GraphPackageMetadata = handle
-            .call_method(cloacina_workflow_plugin::METHOD_GET_GRAPH_METADATA, &())
-            .expect("get_graph_metadata");
-        // Never close a package library (see `PackageLoader`).
-        std::mem::forget(handle);
-        (reactors, graph)
-    };
+    let (reactors, graph) = declared_by(&bytes);
     assert_eq!(reactors.len(), 1);
     let declared: Vec<(&str, &str, Option<&str>, Option<&str>)> = reactors[0]
         .accumulators
@@ -213,7 +237,9 @@ async fn packaged_rust_polling_accumulators_fire_their_reactor() {
     .await
     .expect("the reactor loads");
     scheduler
-        .load_graph(declaration_from_plugin(&graph, library.clone(), None))
+        .load_graph(
+            declaration_from_plugin(&graph, library.clone(), None).expect("the declaration"),
+        )
         .await
         .expect("the graph loads");
 
@@ -240,4 +266,74 @@ async fn packaged_rust_polling_accumulators_fire_their_reactor() {
     assert!(status.running, "{status:?}");
     assert_eq!(status.bound_graphs, vec!["tenant_code_polling_rs"]);
     scheduler.shutdown_all().await;
+}
+
+/// CLOACINA-T-1397: the manifest makes `tc_plain` a polling accumulator, and
+/// the library has no poll function for it. The reactor is not loaded and
+/// the graph has no declaration; each error names the package, the
+/// accumulator and what is missing. Before, the reactor loaded and `tc_plain`
+/// gave no value.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_polling_accumulator_with_no_poll_function_in_the_library_fails_the_load() {
+    let Some(bytes) = fixture_dylib() else {
+        eprintln!("Skipping: {FIXTURE} not built");
+        return;
+    };
+    let (mut reactors, mut graph) = declared_by(&bytes);
+    let plain = cloacina_workflow_plugin::AccumulatorDeclarationEntry {
+        name: "tc_plain".to_string(),
+        accumulator_type: "passthrough".to_string(),
+        config: Default::default(),
+    };
+    reactors[0].accumulators.push(plain.clone());
+    let overrides = [AccumulatorConfig {
+        name: "tc_plain".to_string(),
+        accumulator_type: "polling".to_string(),
+        config: [("interval".to_string(), "100ms".to_string())]
+            .into_iter()
+            .collect(),
+    }];
+    let says_what_is_missing = |error: &str| {
+        for part in [
+            "'tenant-code-polling-rust'",
+            "'tc_plain'",
+            "has no poll function",
+            "`#[polling_accumulator]`",
+        ] {
+            assert!(error.contains(part), "{part} is not in: {error}");
+        }
+    };
+
+    let library = Arc::new(LoadedGraphPlugin::load(&bytes).expect("load the fixture"));
+    let scheduler = ComputationGraphScheduler::new(EndpointRegistry::new());
+    let error = dispatch_package_reactors_from_library(
+        &reactors,
+        &scheduler,
+        &overrides,
+        None,
+        None,
+        None,
+        Some(&library),
+    )
+    .await
+    .expect_err("tc_plain has no poll function");
+    assert!(error.contains(&format!("'{REACTOR}'")), "{error}");
+    says_what_is_missing(&error);
+    assert!(
+        scheduler.list_reactors().await.is_empty(),
+        "the reactor is not loaded"
+    );
+
+    // The graph's own list, as a load gives it with the manifest applied.
+    graph
+        .accumulators
+        .push(cloacina_workflow_plugin::AccumulatorDeclarationEntry {
+            accumulator_type: "polling".to_string(),
+            ..plain
+        });
+    let error = declaration_from_plugin(&graph, library, None)
+        .err()
+        .expect("tc_plain has no poll function");
+    assert!(error.contains("'tenant_code_polling_rs'"), "{error}");
+    says_what_is_missing(&error);
 }

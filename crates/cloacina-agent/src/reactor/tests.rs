@@ -34,7 +34,9 @@ const CRASH_FILE_ENV: &str = "CLOACINA_AGENT_TEST_REACTOR_CRASH";
 
 /// The declaration of `graph` with a graph function of the test: it ends the
 /// worker when the crash file is there, else it completes with no output.
-pub(crate) fn test_declaration(graph: &GraphPackageMetadata) -> ComputationGraphDeclaration {
+pub(crate) fn test_declaration(
+    graph: &GraphPackageMetadata,
+) -> Result<ComputationGraphDeclaration, String> {
     packaging_bridge::declaration_with_graph_fn(
         graph,
         Arc::new(|_cache| {
@@ -101,6 +103,58 @@ fn given_package(graph: &str) -> PreparedPackage {
         vendored_set: None,
         providers: Providers::None,
     }
+}
+
+/// CLOACINA-T-1397: a reactor's worker does not load a polling accumulator
+/// that has no poll function. The load fails with the package, the reactor
+/// and the accumulator. Before, the worker ran and the accumulator gave no
+/// value.
+#[tokio::test]
+async fn a_worker_does_not_load_a_polling_accumulator_with_no_poll_function() {
+    let graph = "no_poll_graph";
+    let mut packet = start_packet(graph, 1);
+    packet.reactor_name = "no_poll_rx".to_string();
+    let part = &mut packet.packages[0];
+    part.graph = None;
+    part.reactor = Some(cloacina::cloacina_workflow_plugin::ReactorPackageMetadata {
+        name: "no_poll_rx".to_string(),
+        package_name: "test-package".to_string(),
+        reaction_mode: "when_any".to_string(),
+        accumulators: vec![AccumulatorDeclarationEntry {
+            name: "rates_without_a_function".to_string(),
+            accumulator_type: "polling".to_string(),
+            config: Default::default(),
+        }],
+        criteria_accumulators: Vec::new(),
+        member: None,
+    });
+    let job = ReactorJob {
+        packet,
+        packages: vec![given_package(graph)],
+        work_dir: PathBuf::new(),
+        log_format: "text".to_string(),
+        max_unpacked_bytes: 0,
+        checkpoint: None,
+        test_graph: true,
+    };
+    let scheduler = ComputationGraphScheduler::new(EndpointRegistry::new());
+
+    let error = load_part(&job, &job.packet.packages[0], &job.packages[0], &scheduler)
+        .await
+        .expect_err("the accumulator has no poll function");
+
+    for part in [
+        "'test-package'",
+        "'no_poll_rx'",
+        "'rates_without_a_function'",
+        "has no poll function",
+    ] {
+        assert!(error.contains(part), "{part} is not in: {error}");
+    }
+    assert!(
+        scheduler.list_reactors().await.is_empty(),
+        "the reactor is not loaded"
+    );
 }
 
 fn event(accumulator: &str, json: &str) -> String {

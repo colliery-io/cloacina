@@ -367,3 +367,163 @@ class SpecRx: pass
     assert_eq!(spec.accumulator_type, "state");
     assert_eq!(spec.config.get("capacity").map(|s| s.as_str()), Some("5"));
 }
+
+/// A graph function that counts its firings.
+fn counting_graph(
+    fires: Arc<std::sync::atomic::AtomicU32>,
+) -> cloacina_computation_graph::CompiledGraphFn {
+    Arc::new(
+        move |_cache: cloacina::computation_graph::types::InputCache| {
+            let fires = fires.clone();
+            Box::pin(async move {
+                fires.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                cloacina::computation_graph::GraphResult::completed(vec![])
+            })
+        },
+    )
+}
+
+/// CLOACINA-T-1397: the poll function of a Python polling accumulator is
+/// found when its reactor is dispatched, and it polls: the reactor fires
+/// with no event sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_python_polling_accumulator_polls_after_the_dispatch() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    pyo3::Python::initialize();
+    let registry = EndpointRegistry::new();
+    let scheduler = ComputationGraphScheduler::new(registry.clone());
+
+    let rt = Arc::new(cloacina::Runtime::empty());
+    let _scope = ScopedRuntime::new(rt.clone()).unwrap();
+
+    Python::attach(|py| {
+        // The `cloaca` module gives the bridge its poll function resolver.
+        cloacina_python::loader::ensure_cloaca_module(py).unwrap();
+        let locals = pyo3::types::PyDict::new(py);
+        locals
+            .set_item(
+                "reactor",
+                pyo3::wrap_pyfunction!(py_reactor::reactor, py).unwrap(),
+            )
+            .unwrap();
+        locals
+            .set_item(
+                "polling_accumulator",
+                pyo3::wrap_pyfunction!(
+                    cloacina_python::computation_graph::polling_accumulator_decorator,
+                    py
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        py.run(
+            c_str!(
+                r#"
+@polling_accumulator(interval="50ms")
+def t1397_polled():
+    return {"value": 1}
+
+@reactor(name="t1397_polled_rx", accumulators=["t1397_polled"], mode="when_any")
+class T1397PolledRx: pass
+"#
+            ),
+            None,
+            Some(&locals),
+        )
+        .unwrap();
+    });
+
+    py_reactor::dispatch_runtime_reactors_into_scheduler(&rt, &scheduler, &[], None)
+        .await
+        .expect("the poll function is registered");
+    let fires = Arc::new(AtomicU32::new(0));
+    scheduler
+        .bind_graph_to_reactor(
+            "t1397_polled_g".to_string(),
+            "t1397_polled_rx".to_string(),
+            TenantScope::untenanted(),
+            counting_graph(fires.clone()),
+        )
+        .await
+        .expect("bind the graph");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline && fires.load(Ordering::SeqCst) == 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        fires.load(Ordering::SeqCst) > 0,
+        "the poll function ran and fired the reactor"
+    );
+
+    scheduler
+        .unbind_graph_from_reactor("t1397_polled_g", TenantScope::untenanted())
+        .await
+        .unwrap();
+    scheduler
+        .unload_reactor("t1397_polled_rx", TenantScope::untenanted())
+        .await
+        .unwrap();
+}
+
+/// CLOACINA-T-1397: a Python accumulator that a setting makes `polling`, with
+/// no `@cloaca.polling_accumulator` function of its name, fails the dispatch
+/// of its reactor. The error names the reactor, the accumulator and what is
+/// missing. Before, the reactor loaded and the accumulator gave no value.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_python_polling_accumulator_with_no_poll_function_fails_the_dispatch() {
+    pyo3::Python::initialize();
+    let registry = EndpointRegistry::new();
+    let scheduler = ComputationGraphScheduler::new(registry.clone());
+
+    let rt = Arc::new(cloacina::Runtime::empty());
+    let _scope = ScopedRuntime::new(rt.clone()).unwrap();
+
+    Python::attach(|py| {
+        cloacina_python::loader::ensure_cloaca_module(py).unwrap();
+        let locals = pyo3::types::PyDict::new(py);
+        locals
+            .set_item(
+                "reactor",
+                pyo3::wrap_pyfunction!(py_reactor::reactor, py).unwrap(),
+            )
+            .unwrap();
+        py.run(
+            c_str!(
+                r#"
+@reactor(name="t1397_plain_rx", accumulators=["t1397_plain"], mode="when_any")
+class T1397PlainRx: pass
+"#
+            ),
+            None,
+            Some(&locals),
+        )
+        .unwrap();
+    });
+
+    let setting = cloacina_workflow_plugin::types::AccumulatorConfig {
+        name: "t1397_plain".to_string(),
+        accumulator_type: "polling".to_string(),
+        config: [("interval".to_string(), "50ms".to_string())]
+            .into_iter()
+            .collect(),
+    };
+    let error =
+        py_reactor::dispatch_runtime_reactors_into_scheduler(&rt, &scheduler, &[setting], None)
+            .await
+            .expect_err("t1397_plain has no poll function");
+
+    for part in [
+        "'t1397_plain_rx'",
+        "'t1397_plain'",
+        "has no poll function",
+        "`@cloaca.polling_accumulator`",
+    ] {
+        assert!(error.contains(part), "{part} is not in: {error}");
+    }
+    assert!(
+        scheduler.list_reactors().await.is_empty(),
+        "the reactor is not loaded"
+    );
+}

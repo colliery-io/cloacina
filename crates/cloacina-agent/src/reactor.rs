@@ -564,11 +564,11 @@ async fn load_part(
     }
     if let Some(graph) = &part.graph {
         let mut declaration = match library {
-            Some(library) => packaging_bridge::declaration_from_plugin(graph, library, providers),
+            Some(library) => packaging_bridge::declaration_from_plugin(graph, library, providers)?,
             None => {
                 #[cfg(test)]
                 {
-                    tests::test_declaration(graph)
+                    tests::test_declaration(graph)?
                 }
                 #[cfg(not(test))]
                 {

@@ -1259,8 +1259,8 @@ pub trait CloacinaHost: Send + Sync {
 // `invoke_accumulator_poll` at the end, index 11, so a host can run the poll
 // of a packaged Rust polling accumulator. Version 9 is not released, so the
 // method needs no new version. A package built from an earlier commit of
-// version 9 answers "not implemented": its polling accumulators emit nothing
-// until it is built again.
+// version 9 does not have the method: a host does not load its reactor with
+// a polling accumulator until the package is built again (CLOACINA-T-1397).
 #[fidius::plugin_interface(version = 9, buffer = PluginAllocated)]
 #[allow(async_fn_in_trait)]
 pub trait CloacinaPlugin: Send + Sync {
@@ -1383,8 +1383,8 @@ pub trait CloacinaPlugin: Send + Sync {
 
     /// Runs one poll of a polling accumulator of this package and returns its
     /// value as JSON text. Method index 11. Optional (since version 9): a
-    /// package built before the method answers `CallError::NotImplemented`,
-    /// and the host's accumulator emits nothing. The unified
+    /// host does not load a polling accumulator of a package built before
+    /// the method (CLOACINA-T-1397). The unified
     /// `cloacina::package!()` shell finds the `PollingAccumulatorEntry` of the
     /// name and runs its poll function on a runtime of the package, with the
     /// time limit of the request. A poll that panics or passes the limit
