@@ -1,5 +1,5 @@
 # CLOACINA-T-1393 (COLLIERY-I-0704). Driver: `angreal test bdd standing
-# --chapter reactors` (see ../README.md). It runs on the standing deployment,
+# --chart-actuator --chapter reactors` (see ../README.md). It runs on the standing deployment,
 # beside its workload.
 #
 # Each team runs one reactor on its own agents (the graph runner of
