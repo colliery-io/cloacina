@@ -264,6 +264,34 @@ context:
   maxBytes: 16777216
 
 # ===========================================================================
+# Reactor size limits (CLOACINA-T-1327)
+#
+# For a reactor that runs on an agent (a server without single trust). A
+# reactor reacts to small pushed values: pass large data as a pointer. The
+# server sends the limits to the agent with the reactor's start. 0 turns a
+# limit off.
+# ===========================================================================
+reactorLimits:
+  # -- Largest size in bytes of one value into an accumulator, and of one
+  # value an accumulator gives its reactor. An injected event over it is
+  # refused; one from a stream source is dropped and counted
+  # (`CLOACINA_REACTOR_VALUE_MAX_BYTES`). Default 8 KiB; `0`: off.
+  valueMaxBytes: 8192
+  # -- Size in bytes of a reactor's checkpoint above which it is logged and
+  # counted in `cloacina_reactor_checkpoint_size_warnings_total`
+  # (`CLOACINA_REACTOR_CHECKPOINT_WARN_BYTES`). Default 64 KiB; `0`: off.
+  checkpointWarnBytes: 65536
+  # -- Largest size in bytes of a reactor's checkpoint. A larger one is not
+  # stored: the reactor runs on and shows as degraded
+  # (`CLOACINA_REACTOR_CHECKPOINT_MAX_BYTES`). Default 256 KiB; `0`: off.
+  checkpointMaxBytes: 262144
+  # -- Largest size in bytes of the values that wait in the queue of a
+  # `sequential` reactor. At the cap the reactor takes no new value until the
+  # queue is shorter (`CLOACINA_REACTOR_QUEUE_MAX_BYTES`). Default 1 MiB;
+  # `0`: off.
+  queueMaxBytes: 1048576
+
+# ===========================================================================
 # Package size limits (CLOACINA-T-1048, CLOACINA-T-1106)
 #
 # The defaults are the server's own. A Python package carries its vendored
@@ -324,15 +352,6 @@ fleet:
   # are; a change to `json` rolls them. Another value stops the server at
   # start. The server's own format is `server.logFormat`.
   agentLogFormat: text
-
-  # -- Where an execution agent runs a computation-graph firing
-  # (`CLOACINA_FLEET_GRAPH_FIRINGS`, CLOACINA-T-1125); applies with every
-  # actuator, hand-started agents too. `inline`: in the agent process, with
-  # no worker start per firing, and no memory limit, kill or cancel.
-  # `worker`: in a worker process, with the limits, time limit and cancel of a
-  # task; each firing pays a process start and a package load. Any other value
-  # stops the server at start.
-  graphFirings: inline
 
   # -- Kubernetes actuator: how long (seconds) a managed agent drains on
   # SIGTERM (`CLOACINA_AGENT_DRAIN_SECONDS`, CLOACINA-T-1029). The server and
@@ -597,13 +616,13 @@ taskOutput:
 # ===========================================================================
 # Time limits of fleet tasks (CLOACINA-T-1014)
 #
-# Apply to tasks that run on execution agents, and to graph firings sent to
-# an agent. The defaults are the server's own. The server does not start when
+# Apply to tasks that run on execution agents. The defaults are the server's
+# own. The server does not start when
 # defaultSeconds is above maxSeconds or either is 0.
 # ===========================================================================
 fleetTaskTimeLimits:
-  # -- Time limit (seconds) of a fleet task that sets none of its own, and of
-  # a graph firing on the fleet. `CLOACINA_FLEET_TASK_TIMEOUT_S`.
+  # -- Time limit (seconds) of a fleet task that sets none of its own.
+  # `CLOACINA_FLEET_TASK_TIMEOUT_S`.
   defaultSeconds: 300
   # -- Longest time limit (seconds) a fleet task can get; a task that asks
   # for more gets this value. `CLOACINA_FLEET_TASK_TIMEOUT_MAX_S`.

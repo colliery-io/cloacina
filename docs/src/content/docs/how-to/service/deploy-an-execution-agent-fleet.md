@@ -145,11 +145,20 @@ seconds:
 CLOACINA_AGENT_HEARTBEAT_INTERVAL_S=5 CLOACINA_AGENT_LIVENESS_MISSES=2 cloacina-server ...
 ```
 
-A tenant with a poll trigger or a Python poll accumulator needs a running
-agent: each poll runs on an agent of the tenant
+A tenant with a poll trigger or a reactor needs a running agent. Each poll
+runs on an agent of the tenant
 ([Poll triggers on agents](../../../explanation/service/execution-agent-fleet/#poll-triggers-on-agents)).
+Each reactor runs in a worker process on one agent for as long as it stays
+loaded
+([Reactors on agents](../../../explanation/service/execution-agent-fleet/#reactors-on-agents)).
 With an actuator, the server keeps one agent for such a tenant. With agents
 that you run yourself, keep one running.
+
+A reactor holds one slot of its agent all the time: count one slot for each
+reactor of the tenant in `--max-concurrency`. A `{{ VAR }}` in the config of
+an accumulator takes its value from `CLOACINA_VAR_<NAME>` in the environment
+of the agent. So set there what the reactors of the tenant need (for example
+`CLOACINA_VAR_KAFKA_BROKER`).
 
 ## Agent and server versions
 

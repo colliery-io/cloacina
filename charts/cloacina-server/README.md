@@ -53,9 +53,10 @@ By default the server runs no tenant code in its own process. It loads each
 package from the metadata document its compiler stored, opens no tenant
 library and imports no tenant Python module, and sends every task to an agent
 of the tenant. A task waits until such an agent can take it. A poll trigger's
-polls also run on an agent of the tenant; a tenant with a poll trigger keeps
-one agent. A package that uses a native provider or Python reactive code does
-not load; its `build_error` names what it uses.
+polls also run on an agent of the tenant, and each reactor of a tenant runs
+in a worker process on one of its agents; a tenant with a poll trigger or a
+reactor keeps one agent. A `{{ VAR }}` in an accumulator's config is read
+from `CLOACINA_VAR_<NAME>` in the agent's environment, not the server's.
 
 `server.singleTrust=true` (`--single-trust`) is for a server whose every
 tenant is trusted as much as the server. The server then loads packages and
@@ -111,6 +112,10 @@ Each value of [`values.yaml`](./values.yaml), with its default.
 | server.networkPolicy.from | list | `[]` | NetworkPolicy peers allowed to reach the API port. Every other client of the API goes here: the ingress controller or gateway (the UI and cloacinactl from outside the cluster come through it), agents you run yourself (`fleet.externalAgents`, the cloacina-agent chart), and tools in the cluster. |
 | context.warnBytes | int | `1048576` | Size in bytes above which a task context is logged as a warning and counted in `cloacina_context_size_warnings_total` (`CLOACINA_CONTEXT_WARN_BYTES`). Default 1 MiB; `0`: off. |
 | context.maxBytes | int | `16777216` | Largest size in bytes of a task context; a task with a larger one fails and is not retried (`CLOACINA_CONTEXT_MAX_BYTES`). Default 16 MiB; `0`: off. |
+| reactorLimits.valueMaxBytes | int | `8192` | Largest size in bytes of one value into an accumulator, and of one value an accumulator gives its reactor. An injected event over it is refused; one from a stream source is dropped and counted (`CLOACINA_REACTOR_VALUE_MAX_BYTES`). Default 8 KiB; `0`: off. |
+| reactorLimits.checkpointWarnBytes | int | `65536` | Size in bytes of a reactor's checkpoint above which it is logged and counted in `cloacina_reactor_checkpoint_size_warnings_total` (`CLOACINA_REACTOR_CHECKPOINT_WARN_BYTES`). Default 64 KiB; `0`: off. |
+| reactorLimits.checkpointMaxBytes | int | `262144` | Largest size in bytes of a reactor's checkpoint. A larger one is not stored: the reactor runs on and shows as degraded (`CLOACINA_REACTOR_CHECKPOINT_MAX_BYTES`). Default 256 KiB; `0`: off. |
+| reactorLimits.queueMaxBytes | int | `1048576` | Largest size in bytes of the values that wait in the queue of a `sequential` reactor. At the cap the reactor takes no new value until the queue is shorter (`CLOACINA_REACTOR_QUEUE_MAX_BYTES`). Default 1 MiB; `0`: off. |
 | packages.maxPackageBytes | int | `104857600` | The largest package archive, in bytes, that an upload accepts; a larger upload gets status 413 (`CLOACINA_MAX_PACKAGE_BYTES`). Default 100 MiB. |
 | packages.maxUnpackedBytes | int | `524288000` | The largest size, in bytes, that a package archive may unpack to (`CLOACINA_MAX_UNPACKED_BYTES`). Default 500 MiB. Set on the server and on the chart's compiler; the server passes it on to the agents its fleet actuator starts. Agents installed apart from this chart need the same value. |
 | fleet.actuator | string | `"none"` | Substrate of the fleet actuator (`CLOACINA_FLEET_ACTUATOR`). `none`: actuation off; no ServiceAccount, no RBAC and no actuator env are rendered. `kubernetes`: the server scales a per-tenant `cloacina-agent` Deployment in the tenant's own namespace, and the chart renders the least-privilege RBAC and binds it to the server pod; the RBAC is a ClusterRole that creates namespaces, Secrets, Deployments, ServiceAccounts and NetworkPolicies. The chart does not offer `docker`: the Docker actuator is for one user on one machine, not for several teams on one server, since every tenant's containers share one Docker host and one network, with no namespaces, no network policies and no hardened pods. |
@@ -118,7 +123,6 @@ Each value of [`values.yaml`](./values.yaml), with its default.
 | fleet.agentImage | string | `"ghcr.io/colliery-io/cloacina-agent:latest"` | Agent image the actuator runs for each tenant (`CLOACINA_AGENT_IMAGE`). |
 | fleet.agentServerUrl | string | `""` | Server URL injected into spawned agents as `CLOACINA_SERVER` (`CLOACINA_AGENT_SERVER_URL`). Empty: the release's in-cluster Service FQDN (`http://<fullname>.<namespace>.svc.cluster.local:<port>`). The FQDN is required because agents run in per-tenant namespaces (`cloacina-tenant-<t>`), from which the short Service name does not resolve. |
 | fleet.agentLogFormat | string | `"text"` | Format of the log lines of the agents the actuator starts: `text` or `json` (`CLOACINA_AGENT_LOG_FORMAT`). The server sets the same variable on each agent pod. `text` renders nothing and leaves the agent pods as they are; a change to `json` rolls them. Another value stops the server at start. The server's own format is `server.logFormat`. |
-| fleet.graphFirings | string | `"inline"` | Where an execution agent runs a computation-graph firing (`CLOACINA_FLEET_GRAPH_FIRINGS`, CLOACINA-T-1125); applies with every actuator, hand-started agents too. `inline`: in the agent process, with no worker start per firing, and no memory limit, kill or cancel. `worker`: in a worker process, with the limits, time limit and cancel of a task; each firing pays a process start and a package load. Any other value stops the server at start. |
 | fleet.agentDrainSeconds | string | `""` | Kubernetes actuator: how long (seconds) a managed agent drains on SIGTERM (`CLOACINA_AGENT_DRAIN_SECONDS`, CLOACINA-T-1029). The server and each agent get it under that name, and the agent pods' grace period is this plus 15. Empty: not set; the agent's default (25 s) and the Kubernetes default grace period (30 s). Setting it rolls the agent pods once. |
 | fleet.serviceAccount.name | string | `""` | Name of the ServiceAccount the server runs as with `actuator=kubernetes`. Empty: `<fullname>-fleet`. |
 | fleet.serviceAccount.annotations | object | `{}` | Annotations of that ServiceAccount. |
@@ -165,7 +169,7 @@ Each value of [`values.yaml`](./values.yaml), with its default.
 | retention.taskOutputDays | int | `30` | Days to keep the stored output of a task attempt (CLOACINA-T-1091), whether `runHistoryDays` is set or not. `0` keeps it for ever. `CLOACINA_TASK_OUTPUT_RETENTION_DAYS`. |
 | retention.intervalSeconds | int | `300` | Seconds between passes of the retention job. `CLOACINA_RETENTION_INTERVAL_S`. |
 | taskOutput.maxBytes | int | `262144` | Bytes of the end of what each fleet task attempt writes on stdout and stderr that are kept with its result; longer output is cut at its start. `0` keeps none. `CLOACINA_TASK_OUTPUT_MAX_BYTES`. |
-| fleetTaskTimeLimits.defaultSeconds | int | `300` | Time limit (seconds) of a fleet task that sets none of its own, and of a graph firing on the fleet. `CLOACINA_FLEET_TASK_TIMEOUT_S`. |
+| fleetTaskTimeLimits.defaultSeconds | int | `300` | Time limit (seconds) of a fleet task that sets none of its own. `CLOACINA_FLEET_TASK_TIMEOUT_S`. |
 | fleetTaskTimeLimits.maxSeconds | int | `86400` | Longest time limit (seconds) a fleet task can get; a task that asks for more gets this value. `CLOACINA_FLEET_TASK_TIMEOUT_MAX_S`. |
 | fleetTaskTimeLimits.artifactFetchWaitSeconds | int | `300` | How long (seconds) a fleet task waits, per attempt, while agents cannot fetch its package artifact; then the attempt fails. `0`: the first failed fetch fails the attempt. `CLOACINA_FLEET_ARTIFACT_FETCH_WAIT_S`. |
 | alertWebhook.url | string | `""` | URL that gets a JSON `POST` when a run ends (`CLOACINA_ALERT_WEBHOOK_URL`), for example `https://alerts.example.com/hook`. Empty: off. A URL that holds a token belongs in a Secret: use `urlSecretRef`. |
@@ -330,7 +334,7 @@ retention:
   intervalSeconds: 300
 
 fleetTaskTimeLimits:
-  defaultSeconds: 300       # a task with no limit of its own; a graph firing
+  defaultSeconds: 300       # a task with no limit of its own
   maxSeconds: 86400
 
 alertWebhook:
@@ -435,10 +439,10 @@ server process. After an upgrade with the old values:
 - To keep running tasks in the server, set `server.singleTrust=true`.
 - Without single trust, the server loads a package only once its compiler
   has stored the package's metadata document; upgrade the compiler with the
-  server. A package with a native provider or Python reactive code is refused
-  at its first load (`build_status` `failed`), and stays refused if the
-  setting is turned on later: set `server.singleTrust=true` before the
-  upgrade to keep such packages in service.
+  server. A package with a reactor needs a live agent of its tenant: the
+  reactor runs on the agent, not in the server. A package that a server of
+  an earlier release refused for a native provider or Python reactive code
+  stays refused: upload a new version of it.
 - A package with a poll trigger loads, and its polls run on the tenant's
   agents. A package that a server of the release before refused for its poll
   trigger stays refused: upload a new version of it.

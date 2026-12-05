@@ -40,7 +40,6 @@ pub mod delivery_sink;
 pub mod execution_mode;
 pub mod fleet_coordinator;
 pub mod fleet_executor;
-pub mod fleet_graph_executor;
 pub mod fleet_poll_dispatcher;
 pub mod fleet_sweep;
 pub mod identity;
@@ -50,6 +49,8 @@ pub mod ops_metrics;
 pub mod package_load;
 pub mod placement_check;
 pub mod priority_authority;
+pub mod reactor_assigner;
+mod reactor_metrics;
 pub mod retention;
 pub mod routes;
 pub mod secrets;
@@ -524,8 +525,6 @@ pub async fn run(
     // CLOACINA-T-1014: the default and the maximum time limit of a fleet task.
     // A task with a limit of its own gets that limit, capped at the maximum.
     fleet_task_time_limits: crate::fleet_executor::FleetTaskTimeLimits,
-    // CLOACINA-T-1125: where an agent runs a graph firing (inline by default).
-    fleet_graph_firings: crate::fleet_graph_executor::GraphFiringExecution,
     // CLOACINA-T-1064: how long a fleet task waits, per attempt, while agents
     // cannot fetch its package artifact. Zero: no wait.
     fleet_artifact_fetch_wait: std::time::Duration,
@@ -950,14 +949,6 @@ pub async fn run(
          (CLOACINA-T-1251). The wait goes on for up to 15 minutes."
     );
     metrics::describe_counter!(
-        "cloacina_fleet_graph_late_report_waits_total",
-        "Graph firing result waits that went on past the firing's time limit \
-         plus 30 seconds because the agent still held the packet: a finished \
-         firing it could not report yet, for example while the database was \
-         away (CLOACINA-T-1258). The wait goes on for up to 15 minutes, and \
-         the reactor waits for its firing meanwhile."
-    );
-    metrics::describe_counter!(
         "cloacina_fleet_undecodable_packets_total",
         "Work packets that their agent could not decode and reported with \
          POST /v1/agent/undecodable, by kind (CLOACINA-T-1058). Any value \
@@ -1004,7 +995,7 @@ pub async fn run(
     );
     metrics::describe_counter!(
         "cloacina_fleet_worker_starts_total",
-        "Jobs (tasks and graph firings) that agents ran in a worker process, \
+        "Jobs (tasks and polls) that agents ran in a worker process, \
          from the agents' heartbeats (CLOACINA-T-1126): `start` is `cold` (a \
          new worker process, which loads the package) or `warm` (a worker \
          that ran a job of the same package version and tenant before and \
@@ -1117,6 +1108,44 @@ pub async fn run(
          Replaces the silent `let _ = persist_*` patterns flagged as OPS-15."
     );
     metrics::describe_counter!(
+        "cloacina_accumulator_values_over_limit_total",
+        "Values over the value limit of a reactor in the graph runner \
+         (CLOACINA-T-1327), by `accumulator` and `at`: `socket` (an injected \
+         event, dropped), `source` (an event of a stream source, dropped) or \
+         `emit` (a value the accumulator gave, not sent to the reactor)."
+    );
+    metrics::describe_counter!(
+        "cloacina_reactor_checkpoint_size_warnings_total",
+        "Checkpoints of a reactor in the graph runner over the warning size \
+         (CLOACINA-T-1327). They are sent and stored."
+    );
+    metrics::describe_counter!(
+        "cloacina_reactor_checkpoints_over_max_total",
+        "Checkpoints of a reactor in the graph runner over the maximum size \
+         (CLOACINA-T-1327). They are not sent: the reactor runs on, shows as \
+         degraded, and nothing after its last stored checkpoint is durable."
+    );
+    metrics::describe_counter!(
+        "cloacina_reactor_metrics_left_out_total",
+        "What the worker of a reactor on an agent, or its agent, did not keep \
+         of the reactor's metrics for the server (CLOACINA-T-1367). `kind` ∈ \
+         `observation` (a histogram observation over the most of one frame), \
+         `series` (a record to a series over the most of one frame). Above \
+         zero: the histograms of the reactor have fewer observations than \
+         the worker made, or some of its series are short."
+    );
+    metrics::describe_counter!(
+        "cloacina_reactor_metrics_refused_total",
+        "Reactor metrics from an agent that the server did not record \
+         (CLOACINA-T-1367). `reason` ∈ `not_owner` (a frame of an agent that \
+         is not the owner of the reactor at that epoch; one after a reactor \
+         moved is normal), `owner_not_read` (the database did not answer), \
+         `invalid` (a frame that does not parse), `too_large` (a frame with \
+         too many series or observations), `unknown_series` (one series that \
+         the graph code does not record). An honest agent of this release \
+         causes only `not_owner` and `owner_not_read`."
+    );
+    metrics::describe_counter!(
         "cloacina_context_size_warnings_total",
         "Total task contexts over the warning size (`--context-warn-bytes`, \
          default 1 MiB) and not over the hard limit, by tenant \
@@ -1181,6 +1210,18 @@ pub async fn run(
     } else {
         info!("{}", execution_mode.start_line());
     }
+    // CLOACINA-T-1317, CLOACINA-A-0024: a server that runs no tenant code in
+    // its process runs its reactors on agents, in the graph runner. With
+    // single trust they stay in the server process. The host is registered
+    // before any runner is made: a reconciler takes it when it is made.
+    let runner_mode =
+        use_fleet && package_load_mode == cloacina::registry::PackageLoadMode::MetadataOnly;
+    let late_reactor_host = runner_mode.then(|| {
+        let host = Arc::new(crate::reactor_assigner::LateReactorHost::default());
+        cloacina::computation_graph::reactor_host::register_reactor_host(host.clone());
+        info!("reactive graphs run on agents, in the graph runner");
+        host
+    });
     runner_builder = runner_builder.default_executor(default_executor.clone());
     runner_builder = runner_builder.package_load_mode(package_load_mode);
     // CLOACINA-T-1081: an in-process task reads only the secrets its package
@@ -1904,48 +1945,6 @@ pub async fn run(
                  (push-based execution disabled); fleet dispatch will not fire"
             );
         }
-
-        // CLOACI-T-0722: computation-graph firings also dispatch to the fleet.
-        // The scheduler's default in-process executor is swapped for the fleet
-        // one. A firing no agent takes fails with its reason; the server does
-        // not run it (CLOACINA-T-1076). If the fleet graph executor cannot be
-        // built the server does not start, so firings never fall back to the
-        // in-process executor.
-        let storage =
-            cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage::new(
-                state.database.clone(),
-            );
-        match cloacina::registry::workflow_registry::WorkflowRegistryImpl::new(
-            storage,
-            state.database.clone(),
-        ) {
-            Ok(registry) => {
-                let graph_fleet = crate::fleet_graph_executor::FleetGraphExecutor::new(
-                    unified_dal.clone(),
-                    unified_dal.clone(),
-                    agent_registry.clone(),
-                    fleet_coordinator.clone(),
-                    delivery_wake.clone(),
-                    registry,
-                )
-                // CLOACINA-T-1039: a graph firing gets the server's default
-                // fleet time limit, like a task that sets none.
-                .with_task_time_limits(fleet_task_time_limits)
-                // CLOACINA-T-1125: inline in the agent process, or a worker.
-                .with_firing_execution(fleet_graph_firings);
-                info!(graph_firings = ?fleet_graph_firings, "where agents run graph firings");
-                state
-                    .graph_scheduler
-                    .set_graph_executor(Arc::new(graph_fleet))
-                    .await;
-                info!("Fleet GRAPH executor installed on the CG scheduler (CLOACI-T-0722)");
-            }
-            Err(e) => anyhow::bail!(
-                "the fleet graph executor could not be built (registry init failed: {e}); \
-                 with --default-executor fleet the server does not run graph firings \
-                 in its process"
-            ),
-        }
     }
 
     // CLOACI-T-0640: hard-match the configured default executor against the
@@ -1984,6 +1983,21 @@ pub async fn run(
     // closes the delivery socket of each agent connected to this replica that
     // has no roster row, so the agent registers again ([`fleet_sweep`]).
     {
+        // CLOACINA-T-1317: the assigner of the graph runner. The sweep closes
+        // a dead agent's reactor starts with it and places reactors.
+        let sweep_reactors = late_reactor_host.as_ref().map(|host| {
+            let assigner = Arc::new(crate::reactor_assigner::ReactorAssigner::new(
+                unified_dal.clone(),
+                Arc::new(ServerTenantDals::new(
+                    tenant_database_cache.clone(),
+                    state.database.clone(),
+                )),
+                agent_registry.clone(),
+                delivery_wake.clone(),
+            ));
+            host.set(assigner.clone());
+            assigner
+        });
         let sweep_registry = agent_registry.clone();
         let sweep_dal = unified_dal.clone();
         let sweep_wake = delivery_wake.clone();
@@ -2007,6 +2021,7 @@ pub async fn run(
                             &sweep_dal,
                             &sweep_wake,
                             &sweep_sink,
+                            sweep_reactors.as_deref(),
                         )
                         .await;
                     }
@@ -2049,8 +2064,9 @@ pub async fn run(
             state.tenant_databases.clone(),
         );
         let mut loop_shutdown = substrate_shutdown_rx.clone();
-        // CLOACINA-T-1077: with packages loaded from their metadata, a poll
-        // trigger runs on its tenant's agents, so such a tenant keeps one.
+        // CLOACINA-T-1077, CLOACINA-A-0024: with packages loaded from their
+        // metadata, a poll trigger and a reactor run on the tenant's agents,
+        // so such a tenant keeps one.
         let loop_poll_floor =
             package_load_mode == cloacina::registry::PackageLoadMode::MetadataOnly;
         let loop_tenant_databases = state.tenant_databases.clone();
@@ -2095,9 +2111,9 @@ pub async fn run(
                         // Whole body is leader-gated: only the replica holding the
                         // advisory lock runs it; others skip this tick.
                         crate::autoscaler::leader::with_fleet_leadership(&loop_db, || async {
-                            // CLOACINA-T-1077, CLOACINA-T-1164: the tenants that
-                            // keep one agent for their poll triggers and Python
-                            // polling accumulators.
+                            // CLOACINA-T-1077, CLOACINA-A-0024: the tenants that
+                            // keep one agent for their poll triggers and their
+                            // reactors.
                             let poll_tenants: std::collections::HashSet<String> = if loop_poll_floor {
                                 match crate::fleet_poll_dispatcher::tenants_with_polls(
                                     &loop_db,
@@ -2107,7 +2123,7 @@ pub async fn run(
                                 {
                                     Ok(t) => t,
                                     Err(e) => {
-                                        warn!(error = %e, "fleet: tenants with poll triggers or polling accumulators could not be read; no poll floor this tick");
+                                        warn!(error = %e, "fleet: tenants with poll triggers or reactors could not be read; no poll floor this tick");
                                         std::collections::HashSet::new()
                                     }
                                 }
@@ -2638,6 +2654,15 @@ fn registered_routes(
         .delete(
             "/tenants/{tenant_id}/trusted-keys/{key_id}",
             crate::routes::trusted_keys::revoke_trusted_key,
+        )
+        // CLOACINA-T-1372: the settings of a tenant.
+        .get(
+            "/tenants/{tenant_id}/settings",
+            crate::routes::tenant_settings::get_tenant_settings,
+        )
+        .patch(
+            "/tenants/{tenant_id}/settings",
+            crate::routes::tenant_settings::update_tenant_settings,
         )
         // CLOACI-T-0862: tenant secrets CRUD (metadata-only reads). Values are
         // write-only (create/rotate body); list/get never return a value.
@@ -3510,6 +3535,9 @@ mod tests {
     /// A signed upload end to end, and the signature check at load
     /// (CLOACINA-T-1062).
     mod package_signing;
+    /// The source of a package in the routes, and the dirty refusal
+    /// (CLOACINA-T-1372).
+    mod package_source;
     mod task_output;
     mod tenant_runner_start;
     /// Router tests of the trusted keys of package signing (CLOACINA-T-1061).
@@ -3526,10 +3554,6 @@ mod tests {
 
     /// The event clean-up of one tenant leaves the others (CLOACINA-T-1223).
     mod tenant_event_cleanup;
-
-    /// A graph firing with no agent fails; it does not run in the server
-    /// (CLOACINA-T-1076).
-    mod graph_firing_fallback;
 
     /// The build role of a tenant's compiler (CLOACINA-T-1063).
     mod build_role;

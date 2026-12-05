@@ -60,6 +60,7 @@ The tables group the codes by HTTP status. A client can match `code` to retry or
 | `invalid_backfill` | `POST .../workflows/{name}/backfills`, `POST .../backfills/{id}/retry` | The range, the limit or the cron source of the backfill is not valid. See [Backfills](../http-api/#backfills). |
 | `backfill_params_invalid` | `POST .../workflows/{name}/backfills` | `params` is not an object, or it does not match the declared params of the workflow. |
 | `upload_failed` | `POST /v1/tenants/{tenant_id}/workflows` | The registry refused the package (for example an invalid manifest or a version that exists). |
+| `dirty_package` | `POST /v1/tenants/{tenant_id}/workflows` | The tenant's setting `refuse_dirty_packages` is on, and the package's `[metadata] source` has `dirty = true`: it was packed from a tree with changes that were not committed. The server stores nothing. |
 | `python_dependencies_not_locked` | `POST /v1/tenants/{tenant_id}/workflows` | A Python package with dependencies and no `vendor/` folder has no `requirements.lock`, or its lock file fails the checks of the compiler (an option line, a URL or a path, a pin with no `--hash`, a dependency with no pin). The message names the line. The server stores nothing. |
 | `malformed_signature` | `POST /v1/tenants/{tenant_id}/workflows` | The `signature` field of the upload is not a detached signature, it is larger than 16 KiB, or it names a version or an algorithm that the server does not know. |
 | `invalid_public_key` | `POST /v1/tenants/{tenant_id}/trusted-keys` | The PEM is not an Ed25519 public key, or `public_key` is not 64 hexadecimal characters. |
@@ -129,6 +130,8 @@ A database error during the key check gives `500 internal_error`, not `401`.
 | `graph_not_found` | `GET /v1/health/graphs/{name}` | No loaded graph has this name for the caller. |
 | `reactor_not_found` | `POST /v1/health/reactors/{name}/fire`, `GET .../fires`, `GET .../fires/timeseries` | No loaded reactor has this name for the caller. |
 | `accumulator_not_found` | `POST /v1/health/accumulators/{name}/inject` | No loaded accumulator has this name for the caller. |
+| `reactor_ambiguous` | The reactor routes under `/v1/health/reactors/{name}` | A key with no tenant names a reactor that more than one tenant has, on a server that runs reactors on agents. Use a key of the tenant. |
+| `accumulator_ambiguous` | `POST /v1/health/accumulators/{name}/inject` | A key with no tenant names an accumulator that more than one tenant has, on a server that runs reactors on agents. Use a key of the tenant. |
 | `agent_not_registered` | `POST /v1/agent/heartbeat`, `.../keys`, `.../result`, `.../undecodable` | The agent ID is not registered. Register again. |
 | `delivery_row_not_found` | `POST /v1/agent/undecodable` | No delivery row with this ID is addressed to this agent. |
 | `artifact_not_found`, `source_not_found`, `package_not_found` | `GET /v1/agent/artifact/{digest}`, `.../source/{digest}`, `.../python-vendor/{digest}`, `.../providers/{digest}` | No stored object has this digest. |
@@ -158,6 +161,7 @@ A database error during the key check gives `500 internal_error`, not `401`.
 |---|---|---|
 | `body_too_large` | Each route that reads a JSON body | The body is larger than the request body limit: `--max-package-bytes` and 64 KiB. The message gives the limit. |
 | `package_too_large` | `POST /v1/tenants/{tenant_id}/workflows` | The upload is larger than `--max-package-bytes`. The message gives the size and the limit. |
+| `accumulator_event_too_large` | `POST /v1/health/accumulators/{name}/inject` | The event is larger than `--reactor-value-max-bytes`, the limit of one value of a reactor that runs on an agent. The message gives the size and the limit. Send a pointer to large data. |
 
 ### 429 Too Many Requests
 
@@ -189,7 +193,7 @@ A database error during the key check gives `500 internal_error`, not `401`.
 | HTTP status | `code` examples | Retry? |
 |---|---|---|
 | 400 | `invalid_request`, `invalid_pagination`, `tenant_creation_failed` | **No.** Correct the request first. |
-| 413 | `body_too_large`, `package_too_large` | **No.** Send a smaller body, or ask the operator to raise the limit. |
+| 413 | `body_too_large`, `package_too_large`, `accumulator_event_too_large` | **No.** Send a smaller body, or ask the operator to raise the limit. |
 | 401 | `unauthorized`, `key_expired` | **No.** Get a new key or a new ticket. |
 | 403 (role or tenant) | `admin_required`, `tenant_access_denied`, `insufficient_permissions` | **No.** The key does not have the role. Speak to your operator. |
 | 403 (signature) | `signature_required`, `invalid_signature`, `untrusted_signer`, `signer_revoked`, `package_tampered` | **No.** Correct the signature or the trusted keys. A retry fails in the same way. |

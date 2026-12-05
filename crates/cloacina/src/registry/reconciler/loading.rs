@@ -633,7 +633,13 @@ impl RegistryReconciler {
                         &metadata,
                         &view,
                         &cloacina_manifest.metadata,
-                        Some(&library_data),
+                        |graph| {
+                            crate::computation_graph::packaging_bridge::try_build_declaration_from_ffi_in(
+                                graph,
+                                &library_data,
+                                provider_root.as_deref(),
+                            )
+                        },
                         provider_root.as_deref(),
                     )
                     .await
@@ -1029,7 +1035,6 @@ impl RegistryReconciler {
                         &cloacina_manifest.metadata,
                         cg_provider_root.as_deref(),
                         graph_reactor,
-                        None,
                     )
                     .await?;
                     // CLOACINA-T-1153: each error of the graph load fails the
@@ -1265,12 +1270,32 @@ impl RegistryReconciler {
         // path is preserved here for back-compat. Cross-package
         // subscribers leave the upstream reactor intact; the reactor's
         // own owning package tears it down in step 3.
+        // CLOACINA-T-1317: reactors that run on agents were never loaded
+        // into the scheduler. The host takes this package out of them.
+        let hosted = self.reactor_host.is_some()
+            && self.config.package_load_mode == super::PackageLoadMode::MetadataOnly;
+        if hosted
+            && (package_state.graph_name.is_some() || !package_state.reactor_names.is_empty())
+            && let Some(host) = &self.reactor_host
+            && let Err(e) = host
+                .remove_package(
+                    &self.config.default_tenant_id,
+                    &package_state.metadata.package_name,
+                )
+                .await
+        {
+            warn!(
+                "Failed to take package {} out of the graph runner: {}",
+                package_state.metadata.package_name, e
+            );
+        }
         if let Some(graph_name) = &package_state.graph_name {
             if let Some(runtime) = &self.runtime {
                 runtime.unregister_computation_graph(graph_name);
             }
             let scheduler_guard = self.graph_scheduler.read().await;
-            if let Some(ref scheduler) = *scheduler_guard
+            if !hosted
+                && let Some(ref scheduler) = *scheduler_guard
                 && let Err(e) = scheduler
                     .unload_graph(graph_name, self.tenant_scope())
                     .await
@@ -1294,7 +1319,7 @@ impl RegistryReconciler {
         //    cycles in a long-lived daemon this leaks (T-0564).
         let mut reactor_unload_error: Option<String> = None;
         let mut scheduler_unloaded_reactors: Vec<String> = Vec::new();
-        if !package_state.reactor_names.is_empty() {
+        if !package_state.reactor_names.is_empty() && !hosted {
             let scheduler_guard = self.graph_scheduler.read().await;
             if let Some(ref scheduler) = *scheduler_guard {
                 for reactor_name in &package_state.reactor_names {
@@ -2430,21 +2455,6 @@ impl RegistryReconciler {
         // resolve there — never against process-wide state another tenant shares.
         provider_root: Option<&std::path::Path>,
     ) -> Result<(), RegistryError> {
-        self.step_load_reactors_with_polls(metadata, view, manifest, provider_root, None)
-            .await
-    }
-
-    /// [`step_load_reactors`](Self::step_load_reactors) where, with `polls`,
-    /// each polling accumulator polls through the dispatcher of the runner
-    /// (CLOACINA-T-1156, the metadata-only load of a Python package).
-    pub(super) async fn step_load_reactors_with_polls(
-        &self,
-        metadata: &WorkflowMetadata,
-        view: &PackageLoadView,
-        manifest: &cloacina_workflow_plugin::CloacinaMetadata,
-        provider_root: Option<&std::path::Path>,
-        polls: Option<&crate::computation_graph::packaging_bridge::DispatchedPolls>,
-    ) -> Result<(), RegistryError> {
         // CLOACINA-T-1135: the reactor of this package that its graph binds
         // to runs with the graph's input strategy (the manifest's, else the
         // graph's own), on every load path. A reactor of another package keeps
@@ -2460,15 +2470,8 @@ impl RegistryReconciler {
                 crate::computation_graph::packaging_bridge::input_strategy_named(strategy),
             ))
         });
-        self.step_load_reactors_with(
-            metadata,
-            view,
-            manifest,
-            provider_root,
-            graph_reactor,
-            polls,
-        )
-        .await
+        self.step_load_reactors_with(metadata, view, manifest, provider_root, graph_reactor)
+            .await
     }
 
     /// [`Self::step_load_reactors`], with the reactor the package's graph
@@ -2482,7 +2485,6 @@ impl RegistryReconciler {
         manifest: &cloacina_workflow_plugin::CloacinaMetadata,
         provider_root: Option<&std::path::Path>,
         graph_reactor: Option<(&str, crate::computation_graph::reactor::InputStrategy)>,
-        polls: Option<&crate::computation_graph::packaging_bridge::DispatchedPolls>,
     ) -> Result<(), RegistryError> {
         if view.reactors.is_empty() {
             return Ok(());
@@ -2498,14 +2500,13 @@ impl RegistryReconciler {
                 );
                 return Ok(());
             };
-            crate::computation_graph::packaging_bridge::dispatch_package_reactors_into_scheduler_with_polls(
+            crate::computation_graph::packaging_bridge::dispatch_package_reactors_into_scheduler_in(
                 &view.reactors,
                 scheduler,
                 &manifest.accumulators,
                 Some(self.config.default_tenant_id.clone()),
                 provider_root,
                 graph_reactor,
-                polls,
             )
             .await
         };
@@ -2682,36 +2683,18 @@ impl RegistryReconciler {
         metadata: &WorkflowMetadata,
         view: &PackageLoadView,
         manifest: &cloacina_workflow_plugin::CloacinaMetadata,
-        // The package's library, opened for the graph function. `None`
-        // (CLOACINA-T-1075, metadata-only load): nothing is opened, and the
-        // graph function fails each firing it is asked to run.
-        library_data: Option<&[u8]>,
+        // Builds the graph's declaration from its metadata, with the
+        // manifest applied: a package load opens the package's library for
+        // the graph function.
+        build: impl FnOnce(
+            &cloacina_workflow_plugin::GraphPackageMetadata,
+        ) -> Result<
+            crate::computation_graph::scheduler::ComputationGraphDeclaration,
+            String,
+        >,
         // CLOACI-T-0925: this package's staged provider tree (see
         // `step_load_reactors`).
         provider_root: Option<&std::path::Path>,
-    ) -> Result<Option<String>, RegistryError> {
-        self.step_load_reactor_bound_cgs_with_polls(
-            metadata,
-            view,
-            manifest,
-            library_data,
-            provider_root,
-            None,
-        )
-        .await
-    }
-
-    /// [`step_load_reactor_bound_cgs`](Self::step_load_reactor_bound_cgs)
-    /// where, with `polls`, each polling accumulator of the graph polls
-    /// through the dispatcher of the runner (CLOACINA-T-1156).
-    pub(super) async fn step_load_reactor_bound_cgs_with_polls(
-        &self,
-        metadata: &WorkflowMetadata,
-        view: &PackageLoadView,
-        manifest: &cloacina_workflow_plugin::CloacinaMetadata,
-        library_data: Option<&[u8]>,
-        provider_root: Option<&std::path::Path>,
-        polls: Option<&crate::computation_graph::packaging_bridge::DispatchedPolls>,
     ) -> Result<Option<String>, RegistryError> {
         let Some(graph_meta) = view.graph.clone() else {
             return Ok(None);
@@ -2829,41 +2812,18 @@ impl RegistryReconciler {
             }
         }
 
-        let mut decl = match library_data {
-            // CLOACINA-T-1153: a graph library that cannot be opened fails the
-            // load, in place of a graph that fails each firing.
-            Some(library_data) => {
-                match crate::computation_graph::packaging_bridge::try_build_declaration_from_ffi_in(
-                    &graph_meta,
-                    library_data,
-                    provider_root,
-                ) {
-                    Ok(decl) => decl,
-                    Err(reason) => {
-                        drop(scheduler_guard);
-                        return Err(self
-                            .refuse_graph_load(metadata, &reactor_names_of(view), &reason)
-                            .await);
-                    }
-                }
+        // CLOACINA-T-1153: a graph library that cannot be opened fails the
+        // load, in place of a graph that fails each firing.
+        let mut decl = match build(&graph_meta) {
+            Ok(decl) => decl,
+            Err(reason) => {
+                drop(scheduler_guard);
+                return Err(self
+                    .refuse_graph_load(metadata, &reactor_names_of(view), &reason)
+                    .await);
             }
-            None => crate::computation_graph::packaging_bridge::build_declaration_without_code(
-                &graph_meta,
-                provider_root,
-                super::from_document::graph_runs_on_agents_reason(
-                    &metadata.package_name,
-                    &graph_meta.graph_name,
-                ),
-            ),
         };
         decl.tenant_id = Some(self.config.default_tenant_id.clone());
-        if let Some(polls) = polls {
-            crate::computation_graph::packaging_bridge::dispatch_polling_accumulators(
-                &mut decl.accumulators,
-                &graph_meta.accumulators,
-                polls,
-            );
-        }
 
         // Mirror the CG into the scoped Runtime so executors can look it
         // up without going through the global registry.
@@ -3876,6 +3836,7 @@ mod tests {
             accumulators: Vec::new(),
             providers: Default::default(),
             vendored: None,
+            source: None,
         }
     }
 
@@ -4488,6 +4449,40 @@ mod tests {
             .expect("publishing reactor should load");
     }
 
+    /// The declaration of a graph from a library, as a package load builds it.
+    fn from_library(
+        library: &'static [u8],
+    ) -> impl FnOnce(
+        &cloacina_workflow_plugin::GraphPackageMetadata,
+    ) -> Result<
+        crate::computation_graph::scheduler::ComputationGraphDeclaration,
+        String,
+    > {
+        move |graph| {
+            crate::computation_graph::packaging_bridge::try_build_declaration_from_ffi_in(
+                graph, library, None,
+            )
+        }
+    }
+
+    /// The declaration of a graph whose function completes with no output:
+    /// for a test of the load rules, which opens no library.
+    fn no_code(
+        graph: &cloacina_workflow_plugin::GraphPackageMetadata,
+    ) -> Result<crate::computation_graph::scheduler::ComputationGraphDeclaration, String> {
+        Ok(
+            crate::computation_graph::packaging_bridge::declaration_with_graph_fn(
+                graph,
+                Arc::new(|_cache| {
+                    Box::pin(async {
+                        cloacina_computation_graph::GraphResult::completed(Vec::new())
+                    })
+                }),
+                None,
+            ),
+        )
+    }
+
     fn make_reconciler_with_scheduler(
         scheduler: Arc<ComputationGraphScheduler>,
     ) -> RegistryReconciler {
@@ -4520,7 +4515,7 @@ mod tests {
         let manifest = make_cloacina_metadata();
 
         let err = reconciler
-            .step_load_reactor_bound_cgs(&metadata, &view, &manifest, Some(&b""[..]), None)
+            .step_load_reactor_bound_cgs(&metadata, &view, &manifest, from_library(b""), None)
             .await
             .expect_err("subscriber declaring accumulator outside upstream contract must error");
         let msg = format!("{:?}", err);
@@ -4560,7 +4555,7 @@ mod tests {
         let manifest = make_cloacina_metadata();
 
         let err = reconciler
-            .step_load_reactor_bound_cgs(&metadata, &view, &manifest, Some(&b""[..]), None)
+            .step_load_reactor_bound_cgs(&metadata, &view, &manifest, from_library(b""), None)
             .await
             .expect_err("subscriber-before-publisher must error fast, no pending bindings");
         let msg = format!("{:?}", err);
@@ -4635,7 +4630,7 @@ mod tests {
         // will spin its own reactor instance via the bundled-form path.
         // No library: an empty one fails the load (CLOACINA-T-1153).
         let result = reconciler
-            .step_load_reactor_bound_cgs(&metadata, &view, &manifest, None, None)
+            .step_load_reactor_bound_cgs(&metadata, &view, &manifest, no_code, None)
             .await;
         assert!(
             result.is_ok(),
@@ -5292,7 +5287,7 @@ mod tests {
         };
 
         reconciler
-            .step_load_reactor_bound_cgs(&metadata, &view, &manifest, None, None)
+            .step_load_reactor_bound_cgs(&metadata, &view, &manifest, no_code, None)
             .await
             .expect("bundled-form graph load should succeed");
 
@@ -5359,7 +5354,7 @@ mod tests {
             .await
             .expect("the reactor loads");
         reconciler
-            .step_load_reactor_bound_cgs(&metadata, &view, &manifest, None, None)
+            .step_load_reactor_bound_cgs(&metadata, &view, &manifest, no_code, None)
             .await
             .expect("the graph loads on its own reactor");
 
@@ -5397,7 +5392,7 @@ mod tests {
         };
 
         let err = reconciler
-            .step_load_reactor_bound_cgs(&metadata, &view, &manifest, None, None)
+            .step_load_reactor_bound_cgs(&metadata, &view, &manifest, no_code, None)
             .await
             .expect_err("a different contract fails the load");
         let msg = err.to_string();
@@ -5500,7 +5495,7 @@ mod tests {
                     &metadata,
                     &view,
                     &manifest,
-                    Some(&b"not a library"[..]),
+                    from_library(b"not a library"),
                     None,
                 )
                 .await
@@ -5543,7 +5538,7 @@ mod tests {
             view.reactors.clear();
             view.graph.as_mut().unwrap().trigger_reactor = None;
             first
-                .step_load_reactor_bound_cgs(&make_test_metadata(), &view, &manifest, None, None)
+                .step_load_reactor_bound_cgs(&make_test_metadata(), &view, &manifest, no_code, None)
                 .await
                 .expect("the first graph loads");
 
@@ -5554,7 +5549,7 @@ mod tests {
                 ..make_test_metadata()
             };
             let err = reconciler
-                .step_load_reactor_bound_cgs(&metadata, &view, &manifest, None, None)
+                .step_load_reactor_bound_cgs(&metadata, &view, &manifest, no_code, None)
                 .await
                 .expect_err("a graph the scheduler refuses fails the load");
             let message = err.to_string();
@@ -5650,7 +5645,7 @@ mod tests {
                     &metadata,
                     &view,
                     &make_cloacina_metadata(),
-                    None,
+                    no_code,
                     None,
                 )
                 .await
@@ -5722,7 +5717,7 @@ mod tests {
                     &metadata,
                     &view,
                     &make_cloacina_metadata(),
-                    None,
+                    no_code,
                     None,
                 )
                 .await
@@ -5766,7 +5761,7 @@ mod tests {
             let manifest = make_cloacina_metadata();
 
             let err = reconciler
-                .step_load_reactor_bound_cgs(&metadata, &view, &manifest, None, None)
+                .step_load_reactor_bound_cgs(&metadata, &view, &manifest, no_code, None)
                 .await
                 .expect_err("no publisher yet fails the load");
             assert!(
@@ -5781,7 +5776,7 @@ mod tests {
 
             load_publishing_reactor_into_scheduler(&scheduler, "late_rx", &["alpha"]).await;
             reconciler
-                .step_load_reactor_bound_cgs(&metadata, &view, &manifest, None, None)
+                .step_load_reactor_bound_cgs(&metadata, &view, &manifest, no_code, None)
                 .await
                 .expect("the subscriber loads once its publisher is loaded");
             assert!(registry.refused.lock().unwrap().is_empty());
@@ -6219,13 +6214,12 @@ mod tests {
             let tenant = Some(reconciler.config.default_tenant_id.clone());
 
             let scheduler = ComputationGraphScheduler::new(EndpointRegistry::new());
-            crate::computation_graph::packaging_bridge::dispatch_package_reactors_into_scheduler_with_polls(
+            crate::computation_graph::packaging_bridge::dispatch_package_reactors_into_scheduler_in(
                 &reactors,
                 &scheduler,
                 &[],
                 tenant.clone(),
                 Some(&root),
-                None,
                 None,
             )
             .await
@@ -6242,13 +6236,12 @@ mod tests {
 
             let empty = tempfile::TempDir::new().unwrap();
             let scheduler = ComputationGraphScheduler::new(EndpointRegistry::new());
-            let err = crate::computation_graph::packaging_bridge::dispatch_package_reactors_into_scheduler_with_polls(
+            let err = crate::computation_graph::packaging_bridge::dispatch_package_reactors_into_scheduler_in(
                 &reactors,
                 &scheduler,
                 &[],
                 tenant,
                 Some(empty.path()),
-                None,
                 None,
             )
             .await

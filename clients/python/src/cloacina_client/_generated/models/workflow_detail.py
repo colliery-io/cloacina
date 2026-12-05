@@ -11,6 +11,7 @@ from ..types import UNSET, Unset
 if TYPE_CHECKING:
     from ..models.input_slot import InputSlot
     from ..models.needs_new_build import NeedsNewBuild
+    from ..models.package_source import PackageSource
     from ..models.priority_grant import PriorityGrant
     from ..models.workflow_task_node import WorkflowTaskNode
 
@@ -60,6 +61,7 @@ class WorkflowDetail:
             priority (None | PriorityGrant | Unset):
             priority_notice (None | str | Unset): Set when `given` is lower than `asked`: what was asked, what is
                 given, and why.
+            source (None | PackageSource | Unset):
             task_graph (list[WorkflowTaskNode] | Unset): The task dependency graph (nodes + their upstream dependencies) for
                 rendering the full workflow DAG. Empty for packages predating
                 task-graph persistence.
@@ -86,12 +88,14 @@ class WorkflowDetail:
     plugin_interface_version: int | None | Unset = UNSET
     priority: None | PriorityGrant | Unset = UNSET
     priority_notice: None | str | Unset = UNSET
+    source: None | PackageSource | Unset = UNSET
     task_graph: list[WorkflowTaskNode] | Unset = UNSET
     uploaded_by: None | str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.needs_new_build import NeedsNewBuild
+        from ..models.package_source import PackageSource
         from ..models.priority_grant import PriorityGrant
 
         build_status = self.build_status
@@ -171,6 +175,14 @@ class WorkflowDetail:
         else:
             priority_notice = self.priority_notice
 
+        source: dict[str, Any] | None | Unset
+        if isinstance(self.source, Unset):
+            source = UNSET
+        elif isinstance(self.source, PackageSource):
+            source = self.source.to_dict()
+        else:
+            source = self.source
+
         task_graph: list[dict[str, Any]] | Unset = UNSET
         if not isinstance(self.task_graph, Unset):
             task_graph = []
@@ -218,6 +230,8 @@ class WorkflowDetail:
             field_dict["priority"] = priority
         if priority_notice is not UNSET:
             field_dict["priority_notice"] = priority_notice
+        if source is not UNSET:
+            field_dict["source"] = source
         if task_graph is not UNSET:
             field_dict["task_graph"] = task_graph
         if uploaded_by is not UNSET:
@@ -229,6 +243,7 @@ class WorkflowDetail:
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         from ..models.input_slot import InputSlot
         from ..models.needs_new_build import NeedsNewBuild
+        from ..models.package_source import PackageSource
         from ..models.priority_grant import PriorityGrant
         from ..models.workflow_task_node import WorkflowTaskNode
 
@@ -350,6 +365,23 @@ class WorkflowDetail:
 
         priority_notice = _parse_priority_notice(d.pop("priority_notice", UNSET))
 
+        def _parse_source(data: object) -> None | PackageSource | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                source_type_0 = PackageSource.from_dict(data)
+
+                return source_type_0
+            except (TypeError, ValueError, AttributeError, KeyError):
+                pass
+            return cast(None | PackageSource | Unset, data)
+
+        source = _parse_source(d.pop("source", UNSET))
+
         _task_graph = d.pop("task_graph", UNSET)
         task_graph: list[WorkflowTaskNode] | Unset = UNSET
         if _task_graph is not UNSET:
@@ -387,6 +419,7 @@ class WorkflowDetail:
             plugin_interface_version=plugin_interface_version,
             priority=priority,
             priority_notice=priority_notice,
+            source=source,
             task_graph=task_graph,
             uploaded_by=uploaded_by,
         )

@@ -66,9 +66,9 @@ pub use delivery::{ClientMessage, DELIVERY_PROTOCOL_VERSION, EnvelopeError, Serv
 pub use error::ErrorBody;
 pub use executions::{
     CancelExecutionResponse, ExecuteRequest, ExecuteResponse, ExecutionDetail, ExecutionEvent,
-    ExecutionEventsResponse, ExecutionSummary, ExecutionTasksResponse, ListExecutionsQuery,
-    TaskAttemptErrorDetail, TaskAttemptOutputDetail, TaskExecutionDetail, TaskOutputQuery,
-    TaskOutputResponse, TaskWaitReason,
+    ExecutionEventsResponse, ExecutionPackage, ExecutionSummary, ExecutionTasksResponse,
+    ListExecutionsQuery, TaskAttemptErrorDetail, TaskAttemptOutputDetail, TaskExecutionDetail,
+    TaskOutputQuery, TaskOutputResponse, TaskWaitReason,
 };
 pub use fleet::{
     AGENT_POOL_CAPABILITY_PREFIX, AgentEgressPort, AgentEgressPortInfo, AgentEgressRule,
@@ -106,7 +106,8 @@ pub use secrets::{
     CreateSecretRequest, RotateSecretRequest, SecretDeletedResponse, SecretMetadataResponse,
 };
 pub use tenants::{
-    CreateTenantRequest, TenantCreatedResponse, TenantRemovedResponse, TenantSummary,
+    CreateTenantRequest, TenantCreatedResponse, TenantRemovedResponse, TenantSettingsInfo,
+    TenantSummary, UpdateTenantSettingsRequest,
 };
 pub use triggers::{
     FireTriggerRequest, FireTriggerResponse, FiredExecution, ListTriggersQuery,
@@ -115,7 +116,7 @@ pub use triggers::{
 };
 pub use trusted_keys::{AddTrustedKeyRequest, TrustedKeyRevokedResponse, TrustedKeySummary};
 pub use workflows::{
-    NeedsNewBuild, PackageNeedingNewBuild, WorkflowDeletedResponse, WorkflowDetail,
+    NeedsNewBuild, PackageNeedingNewBuild, PackageSource, WorkflowDeletedResponse, WorkflowDetail,
     WorkflowPauseResponse, WorkflowSourceFile, WorkflowSourceResponse, WorkflowSummary,
     WorkflowTaskNode, WorkflowUploadedResponse, WorkflowVersionActivatedResponse,
     WorkflowVersionSummary,

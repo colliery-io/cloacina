@@ -518,7 +518,7 @@ pub async fn list_executions(
     get,
     path = "/v1/tenants/{tenant_id}/executions/{exec_id}",
     summary = "Read an execution",
-    description = "One execution and its status.",
+    description = "One execution, its status, and the package versions it runs on with the source of each.",
     tag = "executions",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -557,11 +557,20 @@ pub async fn get_execution(
             return ApiError::internal_logged("tenant database error", &e).into_response();
         }
     };
-    let dal = cloacina::dal::DAL::new(tenant_db);
+    let dal = cloacina::dal::DAL::new(tenant_db.clone());
     let universal_id = cloacina::database::universal_types::UniversalUuid(id);
 
     match dal.workflow_execution().get_by_id(universal_id).await {
         Ok(execution) => {
+            // CLOACINA-T-1372: the package versions the run uses, with the
+            // source of each.
+            let packages = match execution_packages(tenant_db, id).await {
+                Ok(packages) => packages,
+                Err(e) => {
+                    return ApiError::internal_logged("read execution packages failed", &e)
+                        .into_response();
+                }
+            };
             // Pass through the stored status string verbatim. Earlier code
             // had a per-variant match that returned the same value, which
             // was redundant. Trust the producer to write a valid status.
@@ -570,11 +579,34 @@ pub async fn get_execution(
                 execution_id: exec_id,
                 status: execution.status.as_str().to_string(),
                 priority: priority_of(execution.priority_asked, execution.priority),
+                packages,
             })
             .into_response()
         }
         Err(e) => ApiError::not_found("execution_not_found", format!("{}", e)).into_response(),
     }
+}
+
+/// The package versions an execution runs on, from its version pins, with
+/// the source of each (CLOACINA-T-1372).
+async fn execution_packages(
+    tenant_db: cloacina::database::Database,
+    execution_id: uuid::Uuid,
+) -> Result<Vec<cloacina_api_types::ExecutionPackage>, cloacina::registry::error::RegistryError> {
+    let storage = cloacina::dal::UnifiedRegistryStorage::new(tenant_db.clone());
+    let registry =
+        cloacina::registry::workflow_registry::WorkflowRegistryImpl::new(storage, tenant_db)?;
+    Ok(registry
+        .pinned_packages_of_execution(execution_id)
+        .await?
+        .into_iter()
+        .map(|p| cloacina_api_types::ExecutionPackage {
+            package_name: p.package_name,
+            version: p.version,
+            package_id: p.package_id.to_string(),
+            source: p.source,
+        })
+        .collect())
 }
 
 /// POST /tenants/:tenant_id/executions/:id/cancel — cancel a run

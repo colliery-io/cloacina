@@ -36,6 +36,7 @@ pub mod oidc_auth;
 pub mod pools;
 pub mod secrets;
 pub mod session;
+pub mod tenant_settings;
 pub mod tenants;
 pub mod triggers;
 pub mod trusted_keys;

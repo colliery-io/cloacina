@@ -69,6 +69,7 @@ pub mod oidc_login_flows;
 #[cfg(feature = "postgres")]
 pub mod oidc_sessions;
 pub mod priority_grants;
+pub mod reactor_assignments;
 pub mod reactor_owner_addresses;
 pub mod reactor_subscriptions;
 pub mod recovery_event;
@@ -77,6 +78,8 @@ pub mod schedule;
 pub mod schedule_execution;
 pub mod task_execution;
 pub mod task_execution_metadata;
+#[cfg(feature = "postgres")]
+pub mod tenant_settings;
 pub mod workflow_execution;
 pub mod workflow_packages;
 pub mod workflow_registry_storage;
@@ -120,6 +123,8 @@ pub use schedule_execution::{
 };
 pub use task_execution::{RetryStats, TaskExecutionDAL};
 pub use task_execution_metadata::TaskExecutionMetadataDAL;
+#[cfg(feature = "postgres")]
+pub use tenant_settings::{TenantSettings, TenantSettingsDAL};
 pub use workflow_execution::WorkflowExecutionDAL;
 pub use workflow_packages::WorkflowPackagesDAL;
 pub use workflow_registry_storage::UnifiedRegistryStorage;
@@ -189,6 +194,13 @@ impl DAL {
         AgentLimitsDAL::new(self)
     }
 
+    /// Returns the DAL of the settings of each tenant (Postgres only).
+    /// CLOACINA-T-1372.
+    #[cfg(feature = "postgres")]
+    pub fn tenant_settings(&self) -> TenantSettingsDAL<'_> {
+        TenantSettingsDAL::new(self)
+    }
+
     /// Returns an agent-desired-count DAL (Postgres only). CLOACI-T-0809.
     #[cfg(feature = "postgres")]
     pub fn agent_desired(&self) -> AgentDesiredDAL<'_> {
@@ -230,6 +242,12 @@ impl DAL {
     /// kept for the server replica that waits for them.
     pub fn fleet_result_inbox(&self) -> FleetResultInboxDAL<'_> {
         FleetResultInboxDAL::new(self)
+    }
+
+    /// The owner agent and epoch of each reactor that runs on an agent
+    /// (CLOACINA-T-1317).
+    pub fn reactor_assignments(&self) -> reactor_assignments::ReactorAssignmentsDAL<'_> {
+        reactor_assignments::ReactorAssignmentsDAL::new(self)
     }
 
     /// Returns the reactor owner-address DAL (CLOACI-T-0851 / A-0012

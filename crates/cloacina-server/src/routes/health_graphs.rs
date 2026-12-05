@@ -222,6 +222,19 @@ pub async fn list_accumulators(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
 ) -> impl IntoResponse {
+    // CLOACINA-T-1321: with the graph runner, from what the agents report.
+    if let Some(assigner) = crate::reactor_assigner::current() {
+        return match visible_reactors(&assigner, &auth).await {
+            Ok(reactors) => Json(ListResponse::new(
+                reactors
+                    .iter()
+                    .flat_map(reported_accumulators)
+                    .collect::<Vec<_>>(),
+            ))
+            .into_response(),
+            Err(e) => e.into_response(),
+        };
+    }
     let ctx = key_context(&auth);
     let accumulators_with_health = state
         .endpoint_registry
@@ -288,7 +301,7 @@ pub async fn list_accumulators(
     }
 
     // CLOACI-T-0594 / API-03: unified `{items, total}` envelope.
-    Json(ListResponse::new(accumulators))
+    Json(ListResponse::new(accumulators)).into_response()
 }
 
 /// GET /v1/health/reactors — list loaded reactors visible to the caller
@@ -312,6 +325,19 @@ pub async fn list_reactors(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
 ) -> impl IntoResponse {
+    // CLOACINA-T-1321: with the graph runner, from what the agents report.
+    if let Some(assigner) = crate::reactor_assigner::current() {
+        return match visible_reactors(&assigner, &auth).await {
+            Ok(reactors) => Json(ListResponse::new(
+                reactors
+                    .iter()
+                    .flat_map(reported_reactor_statuses)
+                    .collect::<Vec<_>>(),
+            ))
+            .into_response(),
+            Err(e) => e.into_response(),
+        };
+    }
     let loaded = state.graph_scheduler.list_reactors().await;
 
     let reactors: Vec<ReactorStatus> = loaded
@@ -342,7 +368,7 @@ pub async fn list_reactors(
         })
         .collect();
 
-    Json(ListResponse::new(reactors))
+    Json(ListResponse::new(reactors)).into_response()
 }
 
 /// GET /v1/health/graphs — list loaded graphs visible to the caller.
@@ -365,6 +391,19 @@ pub async fn list_graphs(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
 ) -> impl IntoResponse {
+    // CLOACINA-T-1321: with the graph runner, from what the agents report.
+    if let Some(assigner) = crate::reactor_assigner::current() {
+        return match visible_reactors(&assigner, &auth).await {
+            Ok(reactors) => Json(ListResponse::new(
+                reactors
+                    .iter()
+                    .flat_map(reported_graphs)
+                    .collect::<Vec<_>>(),
+            ))
+            .into_response(),
+            Err(e) => e.into_response(),
+        };
+    }
     let loaded = state.graph_scheduler.list_graphs().await;
 
     let graphs: Vec<GraphStatus> = loaded
@@ -405,7 +444,7 @@ pub async fn list_graphs(
         .collect();
 
     // CLOACI-T-0594 / API-03: unified `{items, total}` envelope.
-    Json(ListResponse::new(graphs))
+    Json(ListResponse::new(graphs)).into_response()
 }
 
 /// GET /v1/health/graphs/{name} — single graph health, gated by caller
@@ -432,6 +471,10 @@ pub async fn get_graph(
     Extension(auth): Extension<AuthenticatedKey>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
+    // CLOACINA-T-1321: with the graph runner, from what the agents report.
+    if let Some(assigner) = crate::reactor_assigner::current() {
+        return runner_get_graph(&state, &auth, &assigner, &name).await;
+    }
     load_graph_if_missing(&state, &auth, &name).await;
     let loaded = state.graph_scheduler.list_graphs().await;
 
@@ -575,6 +618,10 @@ pub async fn fire_reactor(
     Path(name): Path<String>,
     ApiJson(req): ApiJson<FireReactorRequest>,
 ) -> impl IntoResponse {
+    // CLOACINA-T-1321: with the graph runner, the fire goes to the agent.
+    if let Some(assigner) = crate::reactor_assigner::current() {
+        return runner_fire(&state, &auth, &assigner, name, req).await;
+    }
     load_reactor_if_missing(&state, &auth, &name).await;
     let ctx = key_context(&auth);
 
@@ -753,6 +800,23 @@ pub async fn list_reactor_fires(
     Path(name): Path<String>,
     Query(q): Query<FiresQuery>,
 ) -> impl IntoResponse {
+    // CLOACINA-T-1321: with the graph runner, from what the agent reports.
+    if let Some(assigner) = crate::reactor_assigner::current() {
+        return match runner_reactor(&assigner, &auth, &name).await {
+            Ok(reactor) => {
+                let limit = q.limit.unwrap_or(50).min(200);
+                let fires: Vec<ReactorFire> = reactor
+                    .report
+                    .and_then(|mut r| r.fires.remove(&name))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .take(limit)
+                    .collect();
+                Json(ListResponse::new(fires)).into_response()
+            }
+            Err(e) => e.into_response(),
+        };
+    }
     load_reactor_if_missing(&state, &auth, &name).await;
     if !reactor_visible(&state, &auth, &name).await {
         return ApiError::not_found("reactor_not_found", format!("reactor '{}' not found", name))
@@ -808,6 +872,19 @@ pub async fn reactor_fire_timeseries(
     Extension(auth): Extension<AuthenticatedKey>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
+    // CLOACINA-T-1321: with the graph runner, from what the agent reports.
+    if let Some(assigner) = crate::reactor_assigner::current() {
+        return match runner_reactor(&assigner, &auth, &name).await {
+            Ok(reactor) => Json(ReactorFireTimeseries {
+                buckets: reactor
+                    .report
+                    .and_then(|mut r| r.timeseries.remove(&name))
+                    .unwrap_or_else(|| vec![0; 60]),
+            })
+            .into_response(),
+            Err(e) => e.into_response(),
+        };
+    }
     load_reactor_if_missing(&state, &auth, &name).await;
     if !reactor_visible(&state, &auth, &name).await {
         return ApiError::not_found("reactor_not_found", format!("reactor '{}' not found", name))
@@ -822,6 +899,409 @@ pub async fn reactor_fire_timeseries(
         None => vec![0; 60],
     };
     Json(ReactorFireTimeseries { buckets }).into_response()
+}
+
+// ---------------------------------------------------------------------------
+// The reactor API of reactors that run on agents (CLOACINA-T-1321)
+// ---------------------------------------------------------------------------
+
+use crate::reactor_assigner::{ReactorAssigner, ReportedReactor};
+
+/// The reactors the caller may see: those of its tenant; all for a platform
+/// admin.
+async fn visible_reactors(
+    assigner: &ReactorAssigner,
+    auth: &AuthenticatedKey,
+) -> Result<Vec<ReportedReactor>, ApiError> {
+    let reactors = assigner
+        .reactors()
+        .await
+        .map_err(|e| ApiError::internal_logged("reactor assignments read failed", &e))?;
+    Ok(reactors
+        .into_iter()
+        .filter(|r| graph_visible(auth, r.tenant()))
+        .collect())
+}
+
+/// The reactor `name`, when the caller may see it; else 404, as for a
+/// reactor of another tenant.
+pub(crate) async fn runner_reactor(
+    assigner: &ReactorAssigner,
+    auth: &AuthenticatedKey,
+    name: &str,
+) -> Result<ReportedReactor, ApiError> {
+    let mut found: Vec<ReportedReactor> = visible_reactors(assigner, auth)
+        .await?
+        .into_iter()
+        .filter(|r| r.row.reactor_name == name)
+        .collect();
+    if found.len() > 1 {
+        return Err(ApiError::bad_request(
+            "reactor_ambiguous",
+            format!("reactor '{name}' is in more than one tenant; use a key of the tenant"),
+        ));
+    }
+    found.pop().ok_or_else(|| {
+        ApiError::not_found("reactor_not_found", format!("reactor '{name}' not found"))
+    })
+}
+
+/// Whether what the owner reported counts: the reactor has an owner now.
+/// With no owner the report is of an agent that is gone.
+fn live_report(
+    reactor: &ReportedReactor,
+) -> Option<&cloacina::computation_graph::report::RunnerReport> {
+    reactor
+        .report
+        .as_ref()
+        .filter(|_| reactor.row.agent_id.is_some())
+}
+
+/// The reactor as the API shows it: from the owner's report, or from its
+/// spec with a health of `unassigned` or `starting`.
+fn reported_reactor_statuses(reactor: &ReportedReactor) -> Vec<ReactorStatus> {
+    if let Some(report) = live_report(reactor)
+        && !report.reactors.is_empty()
+    {
+        return report.reactors.clone();
+    }
+    let graphs: Vec<&cloacina::cloacina_workflow_plugin::GraphPackageMetadata> = reactor
+        .spec
+        .parts
+        .iter()
+        .filter_map(|p| p.graph.as_ref())
+        .collect();
+    let declared = reactor.spec.parts.iter().find_map(|p| p.reactor.as_ref());
+    vec![ReactorStatus {
+        name: reactor.row.reactor_name.clone(),
+        health: reactor.placeholder_health(),
+        accumulators: reactor.spec.accumulator_names(),
+        reaction_mode: declared
+            .map(|r| r.reaction_mode.clone())
+            .or_else(|| graphs.first().map(|g| g.reaction_mode.clone())),
+        input_strategy: graphs.first().map(|g| g.input_strategy.clone()),
+        bound_graphs: graphs.iter().map(|g| g.graph_name.clone()).collect(),
+        paused: false,
+        fires: 0,
+        last_fired_at: None,
+    }]
+}
+
+fn reported_graphs(reactor: &ReportedReactor) -> Vec<GraphStatus> {
+    if let Some(report) = live_report(reactor)
+        && !report.graphs.is_empty()
+    {
+        return report.graphs.clone();
+    }
+    reactor
+        .spec
+        .parts
+        .iter()
+        .filter_map(|p| p.graph.as_ref())
+        .map(|g| GraphStatus {
+            name: g.graph_name.clone(),
+            health: reactor.placeholder_health(),
+            accumulators: g.accumulators.iter().map(|a| a.name.clone()).collect(),
+            paused: false,
+            topology: g
+                .graph_data_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok()),
+            reactor: Some(reactor.row.reactor_name.clone()),
+            reaction_mode: Some(g.reaction_mode.clone()),
+            input_strategy: Some(g.input_strategy.clone()),
+            fires: 0,
+            last_fired_at: None,
+            source_package: None,
+        })
+        .collect()
+}
+
+fn reported_accumulators(reactor: &ReportedReactor) -> Vec<AccumulatorStatus> {
+    let tenant = reactor.tenant().map(str::to_string);
+    if let Some(report) = live_report(reactor)
+        && !report.accumulators.is_empty()
+    {
+        return report
+            .accumulators
+            .iter()
+            .cloned()
+            .map(|mut a| {
+                a.tenant_id = tenant.clone();
+                if a.reactor.is_none() {
+                    a.reactor = Some(reactor.row.reactor_name.clone());
+                }
+                a
+            })
+            .collect();
+    }
+    let health = reactor.placeholder_health();
+    reactor
+        .spec
+        .accumulator_names()
+        .into_iter()
+        .map(|name| AccumulatorStatus {
+            name,
+            status: health.clone(),
+            reactor: Some(reactor.row.reactor_name.clone()),
+            tenant_id: tenant.clone(),
+            state: health["state"].as_str().map(str::to_string),
+            last_event_at: None,
+            events_total: None,
+            buffer_depth: None,
+            buffer_capacity: None,
+            error: None,
+            operator_injects: 0,
+            last_operator_inject_at: None,
+        })
+        .collect()
+}
+
+/// `GET /v1/health/graphs/{name}` for a graph whose reactor runs on an agent.
+async fn runner_get_graph(
+    state: &AppState,
+    auth: &AuthenticatedKey,
+    assigner: &ReactorAssigner,
+    name: &str,
+) -> axum::response::Response {
+    let reactors = match visible_reactors(assigner, auth).await {
+        Ok(reactors) => reactors,
+        Err(e) => return e.into_response(),
+    };
+    let found = reactors.iter().find_map(|r| {
+        reported_graphs(r)
+            .into_iter()
+            .find(|g| g.name == name)
+            .map(|g| (r, g))
+    });
+    let Some((reactor, mut graph)) = found else {
+        return ApiError::not_found("graph_not_found", format!("graph '{}' not found", name))
+            .into_response();
+    };
+    // CLOACI-T-0773: the package whose kept source defines the graph's nodes.
+    if let Some(tenant) = reactor.tenant()
+        && let Some(registry) = tenant_registry(state, tenant).await
+    {
+        let mut package = registry
+            .find_package_for_surface("reactor", &reactor.row.reactor_name)
+            .await
+            .ok()
+            .flatten();
+        if package.is_none() {
+            for accumulator in &graph.accumulators {
+                if let Ok(Some(p)) = registry
+                    .find_package_for_surface("accumulator", accumulator)
+                    .await
+                {
+                    package = Some(p);
+                    break;
+                }
+            }
+        }
+        graph.source_package = package;
+    }
+    Json(graph).into_response()
+}
+
+/// `POST /v1/health/reactors/{name}/fire` for a reactor that runs on an
+/// agent: the fire is an outbox row for the owner agent. With no owner it
+/// waits for one.
+async fn runner_fire(
+    state: &AppState,
+    auth: &AuthenticatedKey,
+    assigner: &ReactorAssigner,
+    name: String,
+    req: FireReactorRequest,
+) -> axum::response::Response {
+    use cloacina_api_types::reactor::ReactorCommand;
+    let reactor = match runner_reactor(assigner, auth, &name).await {
+        Ok(reactor) => reactor,
+        // 403 for a reactor the key may not reach, as before.
+        Err(_) => {
+            return ApiError::forbidden(
+                "reactor_op_denied",
+                format!(
+                    "operation {:?} not permitted on reactor '{}'",
+                    req.mode, name
+                ),
+            )
+            .into_response();
+        }
+    };
+    // CLOACI-T-0759: the declared type of each input.
+    if matches!(req.mode, FireMode::FireWith)
+        && !req.inputs.is_empty()
+        && let Some(tenant) = reactor.tenant()
+        && let Some(registry) = tenant_registry(state, tenant).await
+        && let Ok(slots) = registry.find_surface_input_slots("reactor", &name).await
+        && !slots.is_empty()
+    {
+        let provided: serde_json::Map<String, serde_json::Value> = req
+            .inputs
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let errors = validate_declared_params(&slots, Some(&provided));
+        if !errors.is_empty() {
+            return ApiError::bad_request(
+                "reactor_input_invalid",
+                format!("invalid reactor inputs: {}", errors.join("; ")),
+            )
+            .into_response();
+        }
+    }
+    let (command, sources_injected) = match req.mode {
+        FireMode::ForceFire => (ReactorCommand::ForceFire, Vec::new()),
+        FireMode::FireWith => {
+            if req.inputs.is_empty() {
+                return ApiError::bad_request(
+                    "empty_inputs",
+                    "mode 'fire_with' requires a non-empty 'inputs' map",
+                )
+                .into_response();
+            }
+            let mut cache = std::collections::HashMap::new();
+            for (source, value) in &req.inputs {
+                match encode_boundary_input(value) {
+                    Ok(boundary) => {
+                        cache.insert(source.clone(), boundary);
+                    }
+                    Err(e) => {
+                        return ApiError::bad_request(
+                            "invalid_input",
+                            format!("source '{}': {}", source, e),
+                        )
+                        .into_response();
+                    }
+                }
+            }
+            let mut sources: Vec<String> = cache.keys().cloned().collect();
+            sources.sort();
+            (ReactorCommand::FireWith { cache }, sources)
+        }
+    };
+    match assigner.send_command(&reactor.row, &command).await {
+        Ok(_) => {
+            audit::log_reactor_manual_fire(
+                &name,
+                auth.key_id.into(),
+                &auth.name,
+                auth.tenant_id.as_deref(),
+                if matches!(req.mode, FireMode::ForceFire) {
+                    "force_fire"
+                } else {
+                    "fire_with"
+                },
+                &sources_injected,
+            );
+            Json(FireReactorResponse {
+                reactor: name,
+                mode: req.mode.into(),
+                sources_injected,
+            })
+            .into_response()
+        }
+        Err(e) => ApiError::internal_logged("reactor fire failed", &e).into_response(),
+    }
+}
+
+/// An inject into an accumulator of a reactor that runs on an agent
+/// (CLOACINA-T-1320). The accumulator is looked for in the caller's own
+/// tenant only. The event becomes an outbox row for the reactor's owner
+/// agent; with no owner it waits and goes to the next one. `delivered` is 1
+/// when the reactor has an owner now, 0 when the event waits.
+async fn runner_inject(
+    state: &AppState,
+    auth: &AuthenticatedKey,
+    assigner: &crate::reactor_assigner::ReactorAssigner,
+    name: String,
+    value: &serde_json::Value,
+) -> axum::response::Response {
+    use crate::reactor_assigner::EventRoute;
+    let denied = || {
+        ApiError::forbidden(
+            "accumulator_access_denied",
+            format!("not authorized for accumulator '{}'", name),
+        )
+        .into_response()
+    };
+    // A key of a tenant reaches that tenant's accumulators. A platform admin
+    // key with no tenant reaches the one tenant that has the name. Any other
+    // key with no tenant reaches none (CLOACINA-T-1053).
+    if auth.tenant_id.is_none() && !auth.is_admin {
+        return denied();
+    }
+    let tenant = match assigner
+        .reactor_of_accumulator(auth.tenant_id.as_deref(), &name)
+        .await
+    {
+        Ok(Some(row)) => row.tenant_id,
+        Ok(None) => return denied(),
+        Err(e) => return ApiError::bad_request("accumulator_ambiguous", e).into_response(),
+    };
+    // The declared type of the accumulator's input, as for an accumulator
+    // in the server.
+    if let Some(registry) = tenant_registry(state, &tenant).await
+        && let Ok(Some(slot)) = registry.find_accumulator_input_slot(&name).await
+        && let Some(err) = validate_value_against_schema(value, &slot.schema)
+    {
+        return ApiError::bad_request(
+            "accumulator_input_invalid",
+            format!("invalid event for accumulator '{}': {}", name, err),
+        )
+        .into_response();
+    }
+    let event = match serde_json::to_vec(value) {
+        Ok(b) => b,
+        Err(e) => {
+            return ApiError::bad_request("invalid_input", format!("encode event: {}", e))
+                .into_response();
+        }
+    };
+    if let Some(refusal) = event_over_value_limit(&name, event.len(), assigner.limits()) {
+        return refusal.into_response();
+    }
+    match assigner.route_event(Some(&tenant), &name, &event).await {
+        Ok(route @ (EventRoute::Sent { .. } | EventRoute::Held { .. })) => {
+            let delivered = usize::from(matches!(route, EventRoute::Sent { .. }));
+            audit::log_accumulator_manual_inject(
+                &name,
+                auth.key_id.into(),
+                &auth.name,
+                auth.tenant_id.as_deref(),
+                delivered,
+            );
+            Json(InjectAccumulatorResponse {
+                accumulator: name,
+                delivered,
+            })
+            .into_response()
+        }
+        // The same answer as for an accumulator the key may not reach.
+        Ok(EventRoute::NoSuchAccumulator) => denied(),
+        Err(e) => ApiError::internal_logged("accumulator inject failed", &e).into_response(),
+    }
+}
+
+/// The refusal of an injected event that is over the value limit of a
+/// reactor on an agent (CLOACINA-T-1327): 413 `accumulator_event_too_large`.
+/// The accumulator would drop the event; the caller is told here.
+fn event_over_value_limit(
+    accumulator: &str,
+    bytes: usize,
+    limits: cloacina::computation_graph::limits::ReactorLimits,
+) -> Option<ApiError> {
+    limits.value_is_over(bytes).then(|| {
+        ApiError::new(
+            axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+            "accumulator_event_too_large",
+            format!(
+                "the event for accumulator '{}' is {} bytes; the limit is {} bytes. \
+                 Pass large data as a pointer",
+                accumulator, bytes, limits.value_max_bytes
+            ),
+        )
+    })
 }
 
 /// POST /v1/health/accumulators/{name}/inject — push a single typed event into
@@ -848,6 +1328,7 @@ pub async fn reactor_fire_timeseries(
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The role of the key lacks the permission, or the policy of the accumulator does not allow the key. Codes: `insufficient_permissions`, `accumulator_access_denied`.", body = cloacina_api_types::ErrorBody),
         (status = 404, description = "Accumulator not found. Codes: `accumulator_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 413, description = "The event is over the value limit of a reactor that runs on an agent. Codes: `accumulator_event_too_large`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
@@ -858,6 +1339,10 @@ pub async fn inject_accumulator(
     Path(name): Path<String>,
     ApiJson(req): ApiJson<InjectAccumulatorRequest>,
 ) -> impl IntoResponse {
+    // CLOACINA-T-1320: with the graph runner the accumulator is on an agent.
+    if let Some(assigner) = crate::reactor_assigner::current() {
+        return runner_inject(&state, &auth, &assigner, name, &req.event).await;
+    }
     load_accumulator_if_missing(&state, &auth, &name).await;
     let ctx = key_context(&auth);
 
@@ -1198,6 +1683,30 @@ mod tests {
             is_admin,
             max_priority: None,
         }
+    }
+
+    /// CLOACINA-T-1327: an injected event over the value limit is refused.
+    #[test]
+    fn an_event_over_the_value_limit_is_refused_with_413() {
+        use cloacina::computation_graph::limits::ReactorLimits;
+        let limits = ReactorLimits::default();
+        assert!(event_over_value_limit("orders", 8 * 1024, limits).is_none());
+        let refusal = event_over_value_limit("orders", 8 * 1024 + 1, limits).unwrap();
+        let response = refusal.into_response();
+        assert_eq!(response.status(), axum::http::StatusCode::PAYLOAD_TOO_LARGE);
+        let refusal = event_over_value_limit("orders", 9000, limits).unwrap();
+        assert_eq!(refusal.code, "accumulator_event_too_large");
+        assert!(
+            refusal.message.contains("9000 bytes"),
+            "{}",
+            refusal.message
+        );
+        assert!(
+            refusal.message.contains("8192 bytes"),
+            "{}",
+            refusal.message
+        );
+        assert!(event_over_value_limit("orders", usize::MAX, ReactorLimits::OFF).is_none());
     }
 
     /// CLOACINA-T-1247: the tenant whose declared slots a caller reads.

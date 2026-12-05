@@ -57,8 +57,7 @@ pub mod dispatched;
 
 pub use cursor::{CursorSave, TRIGGER_CURSOR_MAX_BYTES};
 pub use dispatched::{
-    AccumulatorPollRequest, DispatchedTrigger, PollDispatcher, PollDispatcherSlot, PollRequest,
-    empty_poll_dispatcher_slot,
+    DispatchedTrigger, PollDispatcher, PollDispatcherSlot, PollRequest, empty_poll_dispatcher_slot,
 };
 
 /// Errors that can occur during trigger operations.

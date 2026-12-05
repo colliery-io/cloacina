@@ -259,6 +259,10 @@ pub struct WorkflowDetail {
     /// given, and why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority_notice: Option<String>,
+    /// Where this version came from. Absent when its `package.toml` has no
+    /// source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<PackageSource>,
 }
 
 /// `POST /tenants/{tenant_id}/workflows/{name}/pause` and `/resume` response.
@@ -311,6 +315,30 @@ pub struct WorkflowVersionSummary {
     /// Time the build succeeded (RFC 3339).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compiled_at: Option<String>,
+    /// Where this version came from. Absent when its `package.toml` has no
+    /// source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<PackageSource>,
+}
+
+/// Where a package version came from: `[metadata] source` of its
+/// `package.toml` (CLOACINA-T-1372). `cloacinactl package pack` writes it
+/// when it packs in a git checkout. Each field is optional.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PackageSource {
+    /// The remote URL of the repository, with no credentials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    /// The commit the package was packed from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// The package folder from the repository root; `.` is the root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// `true` when the working tree had changes that were not committed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dirty: Option<bool>,
 }
 
 /// `POST /tenants/{tenant_id}/workflows/{name}/versions/{version}/activate`

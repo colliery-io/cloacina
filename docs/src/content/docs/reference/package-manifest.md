@@ -163,6 +163,41 @@ lock_file = "requirements.lock"
 | `reaction_mode` | string | computation graphs | `"when_any"` or `"when_all"` |
 | `input_strategy` | string | computation graphs | `"latest"` or `"sequential"`. The reconciler applies it when it loads the graph |
 | `accumulators` | array | computation graphs | `[[metadata.accumulators]]`: see below |
+| `source` | table | no | `[metadata] source`: where the package came from. `cloacinactl package pack` writes it in a git checkout: see below |
+
+### `[metadata] source`
+
+Where the package came from: the repository, the commit, the package folder
+and whether the working tree had changes that are not in a commit.
+`cloacinactl package pack` and `package publish` write it into the
+`package.toml` of the archive when the package folder is in a git checkout,
+for Rust and Python packages. The source is part of the archive, so the
+content hash and the signature cover it. `--no-source` writes none. The
+commands do not change a `source` that you write in `package.toml`.
+
+```toml
+[metadata]
+workflow_name = "data_load"
+source = { repository = "https://git.example.com/team/jobs.git", commit = "4f6c0a9e1b2d3c4e5f60718293a4b5c6d7e8f901", path = "packages/data-load", dirty = false }
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `repository` | string | no | The URL of the remote `origin`, else of the first remote. A `user:password@` or `token@` part of the URL is removed. A scp-like address (`git@host:org/repo.git`) is kept as it is |
+| `commit` | string | no | `HEAD` when the package was packed |
+| `path` | string | no | The package folder from the repository root, with `/`. `.` is the root. In a monorepo it names the package |
+| `dirty` | bool | no | `true` when `git status --porcelain` shows a change in the working tree: a changed, staged or untracked file anywhere in the repository |
+
+Each field is optional. A package with no source loads as before. The
+versions list, the package detail and each execution show the source. A
+tenant with the setting `refuse_dirty_packages` refuses at upload a package
+with `dirty = true` (`400`, code `dirty_package`). The setting is off by
+default; a tenant admin sets it with `cloacinactl tenant settings set`.
+
+:::caution[Servers before 0.13]
+`[metadata]` has a closed schema: a server before 0.13 refuses a package that
+has `source`. Pack with `--no-source` for such a server.
+:::
 
 `[metadata.vendored]` (Python only):
 

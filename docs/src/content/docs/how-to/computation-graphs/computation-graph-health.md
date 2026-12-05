@@ -80,6 +80,13 @@ A row also has `reactor`, `reaction_mode`, `input_strategy`, `fires`, `last_fire
 
 If the server has no health channel for the reactor, `health` is `{"state": "running"}`, or `{"state": "stopped"}` when the reactor task has exited.
 
+On a server without single trust, a reactor runs on an agent of its tenant. The server answers these endpoints from what the owner agent reports ([Reactors on agents](../../../explanation/service/execution-agent-fleet/#reactors-on-agents)). Two more states come from the server:
+
+| State | Meaning |
+|-------|---------|
+| `unassigned` | The reactor has no owner agent. Its injected events and manual fires wait until an agent of the tenant takes it |
+| `starting` | The reactor has an owner agent that has sent no report yet |
+
 When `paused` is `true`, the reactor accepts boundaries but starts no traversal.
 
 ### The synthetic source `persist`
@@ -89,6 +96,24 @@ A reactor can also go to `degraded` because of persistence failures, with no acc
 `persist` is a synthetic source name, not an accumulator. It tells you that the checkpoint writes of the reactor fail. All real accumulators can be `live`. The reactor is at risk because a crash recovery would lose recent boundary state. When the next persist write succeeds, the reactor goes back to `live`.
 
 The counter `cloacina_reactor_persist_failures_total` counts these failures. Its `kind` label names the branch that fails: `cache_serialize`, `dirty_serialize`, `seq_serialize` or `save`. Set an alert for a rate above zero over a time window. The alert then occurs before the fifth failure in sequence moves the reactor to `degraded`.
+
+### A checkpoint over the maximum
+
+On a server without single trust, a reactor also goes to `degraded` when its checkpoint is over `--reactor-checkpoint-max-bytes` (256 KiB by default). The health then has `checkpoint_over_max`:
+
+```json
+{
+  "state": "degraded",
+  "disconnected": [],
+  "checkpoint_over_max": {
+    "bytes": 301224,
+    "max_bytes": 262144,
+    "largest_accumulators": [{ "name": "history", "bytes": 288410 }]
+  }
+}
+```
+
+The agent does not send such a checkpoint. The reactor keeps running, nothing after its last stored checkpoint is durable, and the agent does not ack its injected events until a checkpoint fits. `bytes` does not count the queue of a `sequential` reactor. `largest_accumulators` names at most 3 accumulators, the largest first. The counter is `cloacina_reactor_checkpoints_over_max_total`.
 
 ## Inspect the reactor firings
 
@@ -117,5 +142,7 @@ A `degraded` reactor still runs. The action depends on the names in the `disconn
 4. Read the server logs for the reconnect attempts of the accumulator.
 
 When the accumulator connects again and returns to `live`, the reactor recovers.
+
+**If the health has `checkpoint_over_max`:** make the state of the accumulators in `largest_accumulators` smaller. Use a lower `capacity` or `max_buffer_size`, or a pointer in place of the data. Or raise `--reactor-checkpoint-max-bytes`. See [Troubleshooting](../../../reference/troubleshooting/#a-reactor-is-degraded-checkpoint_over_max).
 
 **If the list contains `"persist"`:** see [the synthetic source `persist`](#the-synthetic-source-persist) above. Read `cloacina_reactor_persist_failures_total{kind=...}` to find the DAL write that fails. Common causes are a full disk, no free database connections, or a short database outage. The reactor recovers on the next successful write.

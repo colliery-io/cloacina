@@ -98,6 +98,10 @@ pub enum AccumulatorError {
     Send(String),
     #[error("checkpoint error: {0}")]
     Checkpoint(String),
+    /// CLOACINA-T-1327: the boundary is over the value limit and was not
+    /// sent.
+    #[error("the value of {bytes} bytes is over the limit of {limit} bytes")]
+    ValueTooLarge { bytes: usize, limit: u64 },
 }
 
 /// An accumulator consumes events from a source and pushes boundaries to a reactor.
@@ -161,28 +165,48 @@ pub trait EventSource: Send + 'static {
         events: mpsc::Sender<Vec<u8>>,
         shutdown: watch::Receiver<bool>,
     ) -> Result<(), AccumulatorError>;
+
+    /// What tells the source how many of its events the host has stored
+    /// (CLOACINA-T-1323). Read before [`run`](Self::run). `None`: the source
+    /// is told nothing.
+    fn ack(&self) -> Option<Arc<dyn SourceAck>> {
+        None
+    }
 }
 
-/// Handle for persisting accumulator state via the DAL.
+/// Tells a stream source how far the host has stored its events
+/// (CLOACINA-T-1323). A source that reads from a broker commits its position
+/// from this, so an event that was not stored is read again after a restart.
+pub trait SourceAck: Send + Sync {
+    /// The first `count` events the source pushed are stored. Cheap, and not
+    /// blocking: it is called on the path of each event.
+    fn durable(&self, count: u64);
+}
+
+/// Handle for persisting accumulator state in a [`StateStore`]: the database,
+/// or the memory store of a graph runner (CLOACINA-T-1318).
 ///
 /// Wraps simple key-value checkpoint storage keyed by (graph_name, accumulator_name).
 /// Serialization uses bincode wire format.
+///
+/// [`StateStore`]: super::state_store::StateStore
 #[derive(Clone)]
 pub struct CheckpointHandle {
-    dal: crate::dal::unified::DAL,
+    store: super::state_store::StateHandle,
     graph_name: String,
     accumulator_name: String,
 }
 
 impl CheckpointHandle {
     /// Create a new checkpoint handle for the given graph and accumulator.
+    /// `store` is a DAL or a [`StateHandle`](super::state_store::StateHandle).
     pub fn new(
-        dal: crate::dal::unified::DAL,
+        store: impl Into<super::state_store::StateHandle>,
         graph_name: String,
         accumulator_name: String,
     ) -> Self {
         Self {
-            dal,
+            store: store.into(),
             graph_name,
             accumulator_name,
         }
@@ -193,11 +217,10 @@ impl CheckpointHandle {
         let bytes = types::serialize(state)
             .map_err(|e| AccumulatorError::Checkpoint(format!("serialization failed: {}", e)))?;
         let result = self
-            .dal
-            .checkpoint()
+            .store
             .save_checkpoint(&self.graph_name, &self.accumulator_name, bytes)
             .await
-            .map_err(|e| AccumulatorError::Checkpoint(e.to_string()));
+            .map_err(AccumulatorError::Checkpoint);
         // Only count successful writes — failed checkpoints surface via
         // `cloacina_accumulator_events_total` already (the event still
         // emitted) plus the warning log emitted by the caller.
@@ -215,11 +238,10 @@ impl CheckpointHandle {
     /// Load previously persisted accumulator state.
     pub async fn load<T: DeserializeOwned>(&self) -> Result<Option<T>, AccumulatorError> {
         let bytes = self
-            .dal
-            .checkpoint()
+            .store
             .load_checkpoint(&self.graph_name, &self.accumulator_name)
             .await
-            .map_err(|e| AccumulatorError::Checkpoint(e.to_string()))?;
+            .map_err(AccumulatorError::Checkpoint)?;
         match bytes {
             Some(data) => {
                 let state = types::deserialize(&data).map_err(|e| {
@@ -231,9 +253,9 @@ impl CheckpointHandle {
         }
     }
 
-    /// Access the underlying DAL for direct checkpoint operations.
-    pub fn dal(&self) -> &crate::dal::unified::DAL {
-        &self.dal
+    /// The store, for direct checkpoint operations.
+    pub fn store(&self) -> &super::state_store::StateHandle {
+        &self.store
     }
 
     /// Get the graph name this handle is scoped to.
@@ -285,6 +307,9 @@ pub struct BoundarySender {
     /// Declared buffer capacity for bounded kinds (state `capacity = N`, batch
     /// `max_buffer_size`); `<= 0` = unbounded / not applicable (CLOACI-T-0744).
     buffer_capacity: Arc<std::sync::atomic::AtomicI64>,
+    /// The most bytes of one value into the accumulator and of one boundary
+    /// to the reactor (CLOACINA-T-1327); 0 = no limit.
+    value_max_bytes: u64,
 }
 
 /// Read-only freshness probe for an accumulator (CLOACI-T-0765): the monotonic
@@ -355,6 +380,7 @@ impl BoundarySender {
             last_event_ms: Arc::new(std::sync::atomic::AtomicI64::new(0)),
             buffer_depth: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
             buffer_capacity: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
+            value_max_bytes: 0,
         }
     }
 
@@ -373,7 +399,16 @@ impl BoundarySender {
             last_event_ms: freshness.last_event_ms.clone(),
             buffer_depth: freshness.buffer_depth.clone(),
             buffer_capacity: freshness.buffer_capacity.clone(),
+            value_max_bytes: 0,
         }
+    }
+
+    /// Set the value limit (CLOACINA-T-1327): an event into the accumulator
+    /// that is larger is dropped, and a boundary that is larger is not sent.
+    /// 0 = no limit, which is what a sender starts with.
+    pub fn with_value_limit(mut self, max_bytes: u64) -> Self {
+        self.value_max_bytes = max_bytes;
+        self
     }
 
     /// Create a sender with a specific starting sequence number (for restart recovery).
@@ -389,14 +424,24 @@ impl BoundarySender {
             last_event_ms: Arc::new(std::sync::atomic::AtomicI64::new(0)),
             buffer_depth: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
             buffer_capacity: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
+            value_max_bytes: 0,
         }
     }
 
     /// Serialize and send a boundary to the reactor.
     /// Increments the sequence counter atomically after successful send.
+    /// A boundary over the value limit is counted and not sent
+    /// (CLOACINA-T-1327).
     pub async fn send<T: Serialize>(&self, boundary: &T) -> Result<(), AccumulatorError> {
         let bytes = types::serialize(boundary)
             .map_err(|e| AccumulatorError::Send(format!("serialization failed: {}", e)))?;
+        if super::limits::over(bytes.len(), self.value_max_bytes) {
+            count_value_over_limit(self.source_name.as_str(), "emit");
+            return Err(AccumulatorError::ValueTooLarge {
+                bytes: bytes.len(),
+                limit: self.value_max_bytes,
+            });
+        }
         self.inner
             .send((self.source_name.clone(), bytes))
             .await
@@ -551,6 +596,11 @@ async fn accumulator_runtime_inner<A: Accumulator, S: EventSource>(
     // Create merge channel — carries raw bytes from all sources
     let (event_tx, mut event_rx) = mpsc::channel::<Vec<u8>>(config.merge_channel_capacity);
 
+    // CLOACINA-T-1323: how the source learns what is stored, and how many of
+    // its events were taken all the way.
+    let source_ack = event_source.as_ref().and_then(|source| source.ack());
+    let mut source_taken: u64 = 0;
+
     // Spawn event source task (or no-op wait if none provided)
     let name_loop = ctx.name.clone();
     let loop_handle = if let Some(source) = event_source {
@@ -582,56 +632,58 @@ async fn accumulator_runtime_inner<A: Accumulator, S: EventSource>(
         })
     };
 
-    // Spawn socket receiver task — forwards raw bytes without deserialization
-    let event_tx_socket = event_tx.clone();
-    let mut shutdown_socket = ctx.shutdown.clone();
-    let name_socket = ctx.name.clone();
-    let socket_handle = tokio::spawn(async move {
-        let mut socket_rx = socket_rx;
-        loop {
-            tokio::select! {
-                Some(bytes) = socket_rx.recv() => {
-                    if event_tx_socket.send(bytes).await.is_err() {
-                        break; // merge channel closed
-                    }
-                }
-                _ = shutdown_socket.changed() => {
-                    tracing::debug!(name = %name_socket, "socket task shutting down");
-                    break;
-                }
-            }
-        }
-    });
+    // The socket channel is read by the processor itself, not through the
+    // merge channel, so the processor knows which events came from it
+    // (CLOACINA-T-1320).
+    drop(event_tx);
+    let mut socket_rx = socket_rx;
+    let mut source_open = true;
 
     // Processor task (runs on current task — owns &mut acc)
     let mut shutdown_proc = ctx.shutdown.clone();
     loop {
-        tokio::select! {
-            Some(event) = event_rx.recv() => {
-                let emit_started = std::time::Instant::now();
-                if let Some(boundary) = acc.process(event) {
-                    if let Err(e) = ctx.output.send(&boundary).await {
-                        tracing::error!(name = %ctx.name, "boundary send failed: {}", e);
-                    } else {
-                        persist_boundary(&ctx, &boundary).await;
-                    }
+        let (event, from_socket) = tokio::select! {
+            event = event_rx.recv(), if source_open => match event {
+                Some(event) => (event, false),
+                None => {
+                    source_open = false;
+                    continue;
                 }
-                if let Err(e) = acc.save_state(&ctx).await {
-                    tracing::warn!(name = %ctx.name, "accumulator state save failed: {}", e);
-                    record_accumulator_persist_failure(&ctx, "checkpoint");
-                }
-                record_accumulator_event(&ctx, kind, emit_started);
-            }
+            },
+            Some(event) = socket_rx.recv() => (event, true),
             _ = shutdown_proc.changed() => {
                 tracing::debug!(name = %ctx.name, "processor task shutting down");
                 break;
             }
+        };
+        // CLOACINA-T-1327: an event over the value limit is dropped. It still
+        // counts as taken, so the acks of the events after it go on.
+        let at = if from_socket { "socket" } else { "source" };
+        if !drops_oversized_event(&ctx, event.len(), at) {
+            let emit_started = std::time::Instant::now();
+            if let Some(boundary) = acc.process(event) {
+                if let Err(e) = ctx.output.send(&boundary).await {
+                    tracing::error!(name = %ctx.name, "boundary send failed: {}", e);
+                } else {
+                    persist_boundary(&ctx, &boundary).await;
+                }
+            }
+            if let Err(e) = acc.save_state(&ctx).await {
+                tracing::warn!(name = %ctx.name, "accumulator state save failed: {}", e);
+                record_accumulator_persist_failure(&ctx, "checkpoint");
+            }
+            record_accumulator_event(&ctx, kind, emit_started);
+        }
+        if from_socket {
+            socket_event_consumed(&ctx);
+        } else if let Some(ack) = &source_ack {
+            source_taken += 1;
+            source_event_consumed(&ctx, source_taken, ack);
         }
     }
 
     // Wait for spawned tasks to finish
     let _ = loop_handle.await;
-    let _ = socket_handle.await;
 }
 
 /// Create a shutdown signal pair.
@@ -733,6 +785,10 @@ pub async fn polling_accumulator_runtime<P: PollingAccumulator>(
                 }
             }
             Some(bytes) = socket_rx.recv() => {
+                if drops_oversized_event(&ctx, bytes.len(), "socket") {
+                    socket_event_consumed(&ctx);
+                    continue;
+                }
                 let emit_started = std::time::Instant::now();
                 // Socket receives JSON from external sources
                 match serde_json::from_slice::<P::Output>(&bytes) {
@@ -748,6 +804,7 @@ pub async fn polling_accumulator_runtime<P: PollingAccumulator>(
                     }
                 }
                 record_accumulator_event(&ctx, "polling", emit_started);
+                socket_event_consumed(&ctx);
             }
             _ = shutdown.changed() => {
                 tracing::debug!(name = %ctx.name, "polling accumulator shutting down");
@@ -798,9 +855,9 @@ pub fn flush_signal() -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
 
 /// Run a batch accumulator that buffers events and flushes on signal, timer, or size threshold.
 ///
-/// Primary flush trigger is the `flush_rx` channel — typically sent by the reactor
-/// after each graph execution ("give me everything since last run").
-/// Timer and size threshold are secondary/fallback triggers.
+/// A message on `flush_rx` flushes at once; the caller that holds the sender
+/// decides when. A packaged batch accumulator flushes on its timer and its
+/// size threshold only: no reactor sends on this channel.
 pub async fn batch_accumulator_runtime<B: BatchAccumulator>(
     mut acc: B,
     ctx: AccumulatorContext,
@@ -850,6 +907,10 @@ pub async fn batch_accumulator_runtime<B: BatchAccumulator>(
     loop {
         tokio::select! {
             Some(bytes) = socket_rx.recv() => {
+                if drops_oversized_event(&ctx, bytes.len(), "socket") {
+                    socket_event_consumed(&ctx);
+                    continue;
+                }
                 buffer.push(bytes);
                 set_accumulator_buffer_depth(&ctx, buffer.len() as f64);
                 // Persist buffer snapshot for crash resilience
@@ -860,6 +921,7 @@ pub async fn batch_accumulator_runtime<B: BatchAccumulator>(
                         flush_batch(&mut acc, &mut buffer, &ctx).await;
                         set_accumulator_buffer_depth(&ctx, 0.0);
                     }
+                socket_event_consumed(&ctx);
             }
             Some(()) = flush_rx.recv() => {
                 flush_batch(&mut acc, &mut buffer, &ctx).await;
@@ -884,6 +946,31 @@ pub async fn batch_accumulator_runtime<B: BatchAccumulator>(
                 break;
             }
         }
+    }
+}
+
+/// Tell the accumulator's store that one event from the socket channel was
+/// taken all the way (CLOACINA-T-1320).
+fn socket_event_consumed(ctx: &AccumulatorContext) {
+    if let Some(ref handle) = ctx.checkpoint {
+        handle
+            .store()
+            .event_consumed(handle.graph_name(), handle.accumulator_name());
+    }
+}
+
+/// Tell the accumulator's store that `taken` events of its stream source
+/// were taken all the way (CLOACINA-T-1323). With no store nothing is kept,
+/// so the source is told at once.
+fn source_event_consumed(ctx: &AccumulatorContext, taken: u64, ack: &Arc<dyn SourceAck>) {
+    match ctx.checkpoint {
+        Some(ref handle) => handle.store().source_event_consumed(
+            handle.graph_name(),
+            handle.accumulator_name(),
+            taken,
+            ack,
+        ),
+        None => ack.durable(taken),
     }
 }
 
@@ -1005,6 +1092,41 @@ pub fn record_dropped_event(accumulator: &str, kind: &'static str, error: &dyn s
     .increment(1);
 }
 
+/// Whether an event of `bytes` that came in at `at` (`socket` or `source`) is
+/// over the accumulator's value limit (CLOACINA-T-1327). Such an event is
+/// dropped: this logs the accumulator's name and the size, and counts it.
+fn drops_oversized_event(ctx: &AccumulatorContext, bytes: usize, at: &'static str) -> bool {
+    let limit = ctx.output.value_max_bytes;
+    if !super::limits::over(bytes, limit) {
+        return false;
+    }
+    tracing::warn!(
+        accumulator = %ctx.name,
+        bytes,
+        limit,
+        at,
+        "accumulator '{}' dropped a value of {} bytes: the limit is {} bytes",
+        ctx.name,
+        bytes,
+        limit
+    );
+    count_value_over_limit(&ctx.name, at);
+    true
+}
+
+/// One count of `cloacina_accumulator_values_over_limit_total{accumulator,
+/// at}` (CLOACINA-T-1327). `at` is where the value was refused: `socket` or
+/// `source` for an event into the accumulator, `emit` for a boundary to the
+/// reactor.
+fn count_value_over_limit(accumulator: &str, at: &'static str) {
+    metrics::counter!(
+        "cloacina_accumulator_values_over_limit_total",
+        "accumulator" => accumulator.to_string(),
+        "at" => at,
+    )
+    .increment(1);
+}
+
 /// Update the `cloacina_accumulator_buffer_depth` gauge. Only batch and
 /// stateful stream accumulators have meaningful buffers; the other kinds
 /// emit `0` from runtime startup so dashboards see a consistent series
@@ -1034,8 +1156,7 @@ async fn persist_boundary<T: Serialize>(ctx: &AccumulatorContext, boundary: &T) 
         };
         let seq = ctx.output.sequence_number() as i64;
         match handle
-            .dal()
-            .checkpoint()
+            .store()
             .save_boundary(handle.graph_name(), handle.accumulator_name(), bytes, seq)
             .await
         {
@@ -1110,8 +1231,7 @@ pub async fn state_accumulator_runtime<T: Serialize + DeserializeOwned + Send + 
     // Load from DAL on startup
     if let Some(ref handle) = ctx.checkpoint {
         match handle
-            .dal()
-            .checkpoint()
+            .store()
             .load_state_buffer(handle.graph_name(), handle.accumulator_name())
             .await
         {
@@ -1180,6 +1300,10 @@ pub async fn state_accumulator_runtime<T: Serialize + DeserializeOwned + Send + 
     loop {
         tokio::select! {
             Some(bytes) = socket_rx.recv() => {
+                if drops_oversized_event(&ctx, bytes.len(), "socket") {
+                    socket_event_consumed(&ctx);
+                    continue;
+                }
                 // Socket receives JSON from external sources
                 match serde_json::from_slice::<T>(&bytes) {
                     Ok(value) => {
@@ -1216,8 +1340,7 @@ pub async fn state_accumulator_runtime<T: Serialize + DeserializeOwned + Send + 
                                 }
                             };
                             if let Err(e) = handle
-                                .dal()
-                                .checkpoint()
+                                .store()
                                 .save_state_buffer(
                                     handle.graph_name(),
                                     handle.accumulator_name(),
@@ -1251,6 +1374,7 @@ pub async fn state_accumulator_runtime<T: Serialize + DeserializeOwned + Send + 
                         tracing::warn!(name = %ctx.name, "state accumulator deserialize error: {}", e);
                     }
                 }
+                socket_event_consumed(&ctx);
             }
             _ = shutdown.changed() => {
                 tracing::debug!(name = %ctx.name, "state accumulator shutting down");
@@ -2115,5 +2239,213 @@ mod tests {
             .or_else(|| types::deserialize::<VecDeque<u64>>(&legacy).ok())
             .expect("legacy typed row must decode via the bincode fallback");
         assert_eq!(restored, nums);
+    }
+
+    /// An accumulator whose boundary is the event's bytes, `grow` times.
+    struct Repeat {
+        grow: usize,
+    }
+
+    #[async_trait::async_trait]
+    impl Accumulator for Repeat {
+        type Output = Vec<u8>;
+        fn process(&mut self, event: Vec<u8>) -> Option<Vec<u8>> {
+            Some(event.repeat(self.grow))
+        }
+    }
+
+    /// A source that pushes its events and then waits for the shutdown.
+    struct GivenSource {
+        events: Vec<Vec<u8>>,
+        ack: Arc<dyn SourceAck>,
+    }
+
+    #[async_trait::async_trait]
+    impl EventSource for GivenSource {
+        async fn run(
+            self,
+            events: mpsc::Sender<Vec<u8>>,
+            mut shutdown: watch::Receiver<bool>,
+        ) -> Result<(), AccumulatorError> {
+            for event in self.events {
+                let _ = events.send(event).await;
+            }
+            let _ = shutdown.changed().await;
+            Ok(())
+        }
+
+        fn ack(&self) -> Option<Arc<dyn SourceAck>> {
+            Some(self.ack.clone())
+        }
+    }
+
+    struct NoAck;
+    impl SourceAck for NoAck {
+        fn durable(&self, _count: u64) {}
+    }
+
+    /// What a run of the accumulator `acc` with a value limit of 64 bytes
+    /// gave: the boundaries the reactor got, the socket events and the source
+    /// events the store saw taken, and the counts of
+    /// `cloacina_accumulator_values_over_limit_total` by `at`.
+    struct LimitedRun {
+        boundaries: Vec<Vec<u8>>,
+        socket_taken: u64,
+        source_taken: u64,
+        stored_boundary: bool,
+        over_limit: std::collections::HashMap<String, u64>,
+    }
+
+    /// Run `Repeat { grow }` with a value limit of 64 bytes, a graph runner's
+    /// store, `socket` events on its socket and `source` events from a
+    /// stream source, until it has taken them all.
+    fn run_limited(grow: usize, socket: Vec<Vec<u8>>, source: Vec<Vec<u8>>) -> LimitedRun {
+        use super::super::state_store::MemoryStateStore;
+        let recorder = metrics_util::debugging::DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut run = metrics::with_local_recorder(&recorder, || {
+            rt.block_on(async move {
+                let store = MemoryStateStore::new();
+                let (boundary_tx, mut boundary_rx) = mpsc::channel(10);
+                let (socket_tx, socket_rx) = mpsc::channel(10);
+                let (shutdown_tx, shutdown_rx) = shutdown_signal();
+                let ctx = AccumulatorContext {
+                    output: BoundarySender::new(boundary_tx, SourceName::new("acc"))
+                        .with_value_limit(64),
+                    name: "acc".to_string(),
+                    shutdown: shutdown_rx,
+                    checkpoint: Some(CheckpointHandle::new(
+                        store.clone(),
+                        "rx".to_string(),
+                        "acc".to_string(),
+                    )),
+                    health: None,
+                };
+                let (socket_count, source_count) = (socket.len() as u64, source.len() as u64);
+                let handle = tokio::spawn(accumulator_runtime_with_source(
+                    Repeat { grow },
+                    ctx,
+                    socket_rx,
+                    AccumulatorRuntimeConfig::default(),
+                    GivenSource {
+                        events: source,
+                        ack: Arc::new(NoAck),
+                    },
+                ));
+                for event in socket {
+                    socket_tx.send(event).await.unwrap();
+                }
+                let taken = |store: &MemoryStateStore| {
+                    (
+                        store.consumed().get("acc").copied().unwrap_or(0),
+                        store.sources().first().map_or(0, |s| s.taken),
+                    )
+                };
+                for _ in 0..200 {
+                    if taken(&store) == (socket_count, source_count) {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                shutdown_tx.send(true).unwrap();
+                handle.await.unwrap();
+                let mut boundaries = Vec::new();
+                while let Ok((_, bytes)) = boundary_rx.try_recv() {
+                    boundaries.push(types::deserialize::<Vec<u8>>(&bytes).unwrap());
+                }
+                let (socket_taken, source_taken) = taken(&store);
+                LimitedRun {
+                    boundaries,
+                    socket_taken,
+                    source_taken,
+                    stored_boundary: store
+                        .snapshot()
+                        .1
+                        .accumulators
+                        .get("rx")
+                        .and_then(|a| a.get("acc"))
+                        .is_some_and(|a| a.boundary.is_some()),
+                    over_limit: Default::default(),
+                }
+            })
+        });
+        for (key, _, _, value) in snapshotter.snapshot().into_vec() {
+            if key.key().name() != "cloacina_accumulator_values_over_limit_total" {
+                continue;
+            }
+            assert!(
+                key.key()
+                    .labels()
+                    .any(|l| l.key() == "accumulator" && l.value() == "acc")
+            );
+            let at = key
+                .key()
+                .labels()
+                .find(|l| l.key() == "at")
+                .map(|l| l.value().to_string())
+                .unwrap();
+            if let metrics_util::debugging::DebugValue::Counter(n) = value {
+                run.over_limit.insert(at, n);
+            }
+        }
+        run
+    }
+
+    /// CLOACINA-T-1327: a socket event over the value limit is dropped and
+    /// counted, and still counts as taken; the events after it go on.
+    #[test]
+    fn test_a_socket_event_over_the_value_limit_is_dropped_and_counted_as_taken() {
+        // The boundary of the last event is 64 bytes: its 56 bytes and the 8
+        // bytes of their length.
+        let run = run_limited(1, vec![vec![1; 100], vec![2; 10], vec![3; 56]], Vec::new());
+        assert_eq!(run.boundaries, vec![vec![2; 10], vec![3; 56]]);
+        assert_eq!(run.socket_taken, 3);
+        assert_eq!(run.over_limit, [("socket".to_string(), 1)].into());
+    }
+
+    /// CLOACINA-T-1327: an event of a stream source over the value limit is
+    /// dropped and counted, and still counts as taken, so the source's acks
+    /// go on; the stream goes on.
+    #[test]
+    fn test_a_source_event_over_the_value_limit_is_dropped_and_counted_as_taken() {
+        let run = run_limited(1, Vec::new(), vec![vec![1; 10], vec![2; 200], vec![3; 10]]);
+        assert_eq!(run.boundaries, vec![vec![1; 10], vec![3; 10]]);
+        assert_eq!(run.source_taken, 3);
+        assert_eq!(run.over_limit, [("source".to_string(), 1)].into());
+    }
+
+    /// CLOACINA-T-1327: a boundary over the value limit is not sent to the
+    /// reactor and not stored; it is counted, and its event counts as taken.
+    #[test]
+    fn test_a_boundary_over_the_value_limit_is_not_sent() {
+        // An event of 10 bytes in, a boundary of 100 bytes out.
+        let run = run_limited(10, vec![vec![1; 10]], Vec::new());
+        assert!(run.boundaries.is_empty());
+        assert!(!run.stored_boundary);
+        assert_eq!(run.socket_taken, 1);
+        assert_eq!(run.over_limit, [("emit".to_string(), 1)].into());
+    }
+
+    /// CLOACINA-T-1327: the sender names the size and the limit, and a
+    /// sender with no limit sends any size.
+    #[tokio::test]
+    async fn test_boundary_sender_refuses_a_value_over_its_limit() {
+        let (tx, mut rx) = mpsc::channel(10);
+        let limited = BoundarySender::new(tx.clone(), SourceName::new("acc")).with_value_limit(64);
+        let error = limited.send(&vec![0u8; 100]).await.unwrap_err();
+        assert!(
+            matches!(error, AccumulatorError::ValueTooLarge { bytes, limit: 64 } if bytes > 100),
+            "{error}"
+        );
+        assert_eq!(limited.sequence_number(), 0);
+        assert!(rx.try_recv().is_err());
+
+        let unlimited = BoundarySender::new(tx, SourceName::new("acc"));
+        unlimited.send(&vec![0u8; 100_000]).await.unwrap();
+        assert!(rx.try_recv().is_ok());
     }
 }

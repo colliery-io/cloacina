@@ -33,6 +33,8 @@ pub struct InspectedPackage {
     /// CLOACINA-T-1074: why the compiler could not write the package's
     /// metadata document. `None` when it could, or has not tried yet.
     pub describe_error: Option<String>,
+    /// CLOACINA-T-1372: where the package came from.
+    pub source: Option<cloacina_api_types::PackageSource>,
 }
 
 /// One stored version of a package, for the versions list (CLOACINA-T-1018).
@@ -52,6 +54,18 @@ pub struct PackageVersion {
     pub content_hash: String,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub compiled_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// CLOACINA-T-1372: where this version came from.
+    pub source: Option<cloacina_api_types::PackageSource>,
+}
+
+/// One package version an execution runs on (CLOACINA-T-1372): its version
+/// pin, with the source of the version when the row is still stored.
+#[derive(Debug, Clone)]
+pub struct PinnedPackage {
+    pub package_id: Uuid,
+    pub package_name: String,
+    pub version: String,
+    pub source: Option<cloacina_api_types::PackageSource>,
 }
 
 /// What a delete of one package name and version did (CLOACINA-T-1122).
@@ -853,6 +867,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             UniversalTimestamp,
             Option<UniversalTimestamp>,
             Option<String>,
+            String,
         );
 
         let name = package_name.to_string();
@@ -871,6 +886,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                     workflow_packages::created_at,
                     workflow_packages::compiled_at,
                     workflow_packages::describe_error,
+                    workflow_packages::metadata,
                 ))
                 .load(conn)
         })
@@ -889,6 +905,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                     created,
                     built,
                     describe_error,
+                    metadata,
                 )| {
                     let superseded = superseded.is_true();
                     PackageVersion {
@@ -903,9 +920,63 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                         content_hash,
                         created_at: created.0,
                         compiled_at: built.map(|t| t.0),
+                        source: crate::registry::loader::package_loader::source_of_metadata_json(
+                            &metadata,
+                        ),
                     }
                 },
             )
+            .collect())
+    }
+
+    /// The package versions the execution `execution_id` runs on, from its
+    /// version pins, with the source of each version (CLOACINA-T-1372). A
+    /// version whose row is gone has no source.
+    pub async fn pinned_packages_of_execution(
+        &self,
+        execution_id: Uuid,
+    ) -> Result<Vec<PinnedPackage>, RegistryError> {
+        use crate::database::schema::unified::{
+            workflow_execution_package_pins as pins, workflow_packages,
+        };
+        use crate::database::universal_types::UniversalUuid;
+
+        let exec = UniversalUuid(execution_id);
+        let dal = self.dal();
+        let pinned: Vec<(UniversalUuid, String, String)> =
+            crate::interact_on_backend!(dal, |conn| {
+                pins::table
+                    .filter(pins::workflow_execution_id.eq(exec))
+                    .order(pins::package_name.asc())
+                    .select((pins::package_id, pins::package_name, pins::version))
+                    .load(conn)
+            })
+            .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+        let ids: Vec<UniversalUuid> = pinned.iter().map(|(id, _, _)| *id).collect();
+        let stored: Vec<(UniversalUuid, String)> = if ids.is_empty() {
+            Vec::new()
+        } else {
+            crate::interact_on_backend!(dal, |conn| {
+                workflow_packages::table
+                    .filter(workflow_packages::id.eq_any(&ids))
+                    .select((workflow_packages::id, workflow_packages::metadata))
+                    .load(conn)
+            })
+            .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?
+        };
+        Ok(pinned
+            .into_iter()
+            .map(|(id, package_name, version)| PinnedPackage {
+                package_id: id.0,
+                package_name,
+                version,
+                source: stored
+                    .iter()
+                    .find(|(sid, _)| *sid == id)
+                    .and_then(|(_, m)| {
+                        crate::registry::loader::package_loader::source_of_metadata_json(m)
+                    }),
+            })
             .collect())
     }
 
@@ -1089,6 +1160,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             build_status: record.build_status,
             build_error: record.build_error,
             describe_error: record.describe_error,
+            source: package_metadata.source.clone(),
         }))
     }
 
@@ -2852,6 +2924,7 @@ mod tests {
             declared_surfaces: vec![],
             task_docs: Default::default(),
             python_platforms: None,
+            source: None,
         }
     }
 

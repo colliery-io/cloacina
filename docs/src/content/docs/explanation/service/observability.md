@@ -63,6 +63,29 @@ on the next write that succeeds. One failure is a passing database blip and
 should not page anyone; five in a row is a real fault. An alert on the
 gauge's value needs no rate window.
 
+A reactor on an agent also shows `degraded` in `GET /v1/health/reactors`
+while its checkpoint is over `--reactor-checkpoint-max-bytes`. The health
+then has `checkpoint_over_max`, with the size and the largest accumulators,
+and `cloacina_reactor_checkpoints_over_max_total` rises.
+
+## Metrics of a reactor on an agent
+
+On a server without single trust a reactor runs in a worker process on an
+agent, and neither the worker nor the agent has a metrics endpoint. The
+worker hands what its reactor and accumulators recorded to the agent, the
+agent sends it on its delivery WebSocket, and the server records it. The
+server's `/metrics` then shows the reactor and accumulator metrics under
+their catalog names, each with the label `tenant`.
+
+- A worker that dies loses the counts of its last two seconds or so.
+- A gauge of a reactor that stopped or moved keeps its last value.
+- Each replica records what the agents connected to it send: add the
+  replicas.
+- The server takes only the metrics that the graph code records, and at most
+  2048 series and 4096 histogram observations in one frame.
+  `cloacina_reactor_metrics_left_out_total` and
+  `cloacina_reactor_metrics_refused_total` count what is not recorded.
+
 ## Durations are summaries
 
 The server and the compiler install the Prometheus recorder with no bucket
@@ -91,8 +114,8 @@ of the request or task, and to traces when the slow part is not clear.
 
 ## What Cloacina does not ship
 
-Alert rules. The thresholds depend on your service levels: a graph firing at
-100 ms at p99 is fine for batch work and too slow for others. The metrics
+Alert rules. The thresholds depend on your service levels: a firing of a
+graph at 100 ms at p99 is fine for batch work and too slow for others. The metrics
 are the same everywhere; the alerts cannot be. The catalog gives example
 alerts.
 

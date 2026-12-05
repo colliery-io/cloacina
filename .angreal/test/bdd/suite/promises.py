@@ -80,7 +80,7 @@ PROMISES = {
     "tenants.code_default_chart": (
         "Tenants", "A default chart install runs no packaged work in the server process."),
     "tenants.code_graph_no_agent": (
-        "Tenants", "A graph firing with no agent fails with a reason; the server does not run it."),
+        "Tenants", "A reactor with no agent waits for one; the server does not run it."),
     "tenants.code_poll_trigger": (
         "Tenants", "A poll trigger's code runs on the tenant's agent, not in the server."),
     "tenants.code_reactive_layer": (

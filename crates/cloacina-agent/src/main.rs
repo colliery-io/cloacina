@@ -45,6 +45,7 @@ mod tls;
 mod worker;
 
 mod poll;
+mod reactor;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -58,9 +59,8 @@ use cloacina::fleet::{
     AGENT_PROTOCOL_VERSION, AGENT_RECIPIENT_PREFIX, AgentHeartbeatRequest, AgentHeartbeatResponse,
     AgentKeyReplenishRequest, AgentKeyReplenishResponse, AgentRegisterRequest,
     AgentRegisterResponse, AgentResultRequest, AgentUndecodableRequest, CANCEL_PACKET_KIND,
-    CancelPacket, EphemeralKeyEntry, GRAPH_PACKET_KIND, GraphWorkPacket, POLL_JOB_CAPABILITY,
-    POLL_PACKET_KIND, PollWorkPacket, RefusalReason, WORK_PACKET_KIND, WorkPacket,
-    host_target_triple,
+    CancelPacket, EphemeralKeyEntry, POLL_JOB_CAPABILITY, POLL_PACKET_KIND, PollWorkPacket,
+    RefusalReason, WORK_PACKET_KIND, WorkPacket, host_target_triple,
 };
 use cloacina::security::{AgentKeyPool, InMemorySecretResolver};
 use futures_util::{SinkExt, StreamExt};
@@ -866,12 +866,13 @@ async fn connect_and_serve(
     if !capabilities.iter().any(|c| c == POLL_JOB_CAPABILITY) {
         capabilities.push(POLL_JOB_CAPABILITY.to_string());
     }
-    // CLOACINA-T-1156: and polls of Python polling accumulators.
-    if !capabilities
-        .iter()
-        .any(|c| c == cloacina::fleet::ACCUMULATOR_POLL_CAPABILITY)
+    // CLOACINA-T-1318: and reactors, each in a worker process of its own.
+    if cfg!(unix)
+        && !capabilities
+            .iter()
+            .any(|c| c == cloacina::fleet::REACTOR_JOB_CAPABILITY)
     {
-        capabilities.push(cloacina::fleet::ACCUMULATOR_POLL_CAPABILITY.to_string());
+        capabilities.push(cloacina::fleet::REACTOR_JOB_CAPABILITY.to_string());
     }
     // CLOACINA-T-1027: the agent's total CPU and memory, when it was given
     // them. The server places tasks by their requests against these.
@@ -1392,6 +1393,9 @@ where
     // mpsc so per-packet tasks send acks back to the single WS sender without
     // contending for a mutex on the stream sink.
     let (ack_tx, mut ack_rx) = mpsc::unbounded_channel::<Message>();
+    // CLOACINA-T-1319: the reactors this agent runs send their checkpoints
+    // on this socket while it is open.
+    let _socket = reactor::SocketGuard::open(ack_tx.clone());
 
     loop {
         tokio::select! {
@@ -1462,6 +1466,22 @@ async fn handle_text_frame(
         "welcome" => {
             debug!("substrate welcome frame");
         }
+        // CLOACINA-T-1319: the server's answer to a checkpoint of a reactor
+        // this agent runs.
+        "reactor_checkpoint_stored" | "reactor_checkpoint_refused" => {
+            let reactor_name = env.get("reactor_name").and_then(|v| v.as_str());
+            let epoch = env.get("epoch").and_then(|v| v.as_i64());
+            if let (Some(reactor_name), Some(epoch)) = (reactor_name, epoch) {
+                let answer = if envelope_type == "reactor_checkpoint_stored" {
+                    reactor::CheckpointAnswer::Stored(
+                        env.get("version").and_then(|v| v.as_u64()).unwrap_or(0),
+                    )
+                } else {
+                    reactor::CheckpointAnswer::Refused
+                };
+                reactor::checkpoint_answer(reactor_name, epoch, answer);
+            }
+        }
         "push" => {
             let push_id = env
                 .get("id")
@@ -1484,66 +1504,6 @@ async fn handle_text_frame(
             }
             let mut guard = PushGuard::new(push_id);
             let kind = env.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-            // CLOACI-T-0722: whole-graph firings ride their own packet kind.
-            if kind == GRAPH_PACKET_KIND {
-                let cur = in_flight.load(Ordering::SeqCst);
-                // CLOACINA-T-1058: a packet that does not decode is reported
-                // by its push id, whatever the load of the agent.
-                let packet = match decode_graph_packet(&env).context("decode graph packet") {
-                    Ok(packet) => packet,
-                    Err(e) => {
-                        guard.hand_over();
-                        spawn_undecodable(
-                            http.clone(),
-                            server.to_string(),
-                            api_key.to_string(),
-                            agent_id.to_string(),
-                            format!("{e:#}"),
-                            ack_tx.clone(),
-                            push_id,
-                        );
-                        return Ok(());
-                    }
-                };
-                // CLOACINA-T-1029: a stopping agent refuses new work too.
-                let stopping = drain::draining();
-                if cur >= max_concurrency || stopping {
-                    warn!(
-                        in_flight = cur,
-                        max_concurrency, stopping, "saturated or stopping; refusing graph firing"
-                    );
-                    guard.hand_over();
-                    spawn_graph_refusal(
-                        http.clone(),
-                        server.to_string(),
-                        api_key.to_string(),
-                        agent_id.to_string(),
-                        packet,
-                        if stopping {
-                            drain::STOPPING.to_string()
-                        } else {
-                            "agent at max_concurrency".to_string()
-                        },
-                        ack_tx.clone(),
-                        push_id,
-                    );
-                    return Ok(());
-                }
-                guard.hand_over();
-                spawn_graph_worker(
-                    http.clone(),
-                    server.to_string(),
-                    api_key.to_string(),
-                    agent_id.to_string(),
-                    packet,
-                    in_flight.clone(),
-                    ack_tx.clone(),
-                    push_id,
-                    cache_dir.clone(),
-                    worker::settings(),
-                );
-                return Ok(());
-            }
             // CLOACINA-T-1028: the server gave up on a dispatch. Stop its
             // worker, and ack the cancel. Nothing is reported: the server
             // waits for no result of that dispatch.
@@ -1616,6 +1576,113 @@ async fn handle_text_frame(
                     cache_dir.clone(),
                     worker::settings(),
                 );
+                return Ok(());
+            }
+            // CLOACINA-T-1318: a reactor to run on this agent until the
+            // server stops it. It holds one slot and its push stays in work.
+            if kind == cloacina::fleet::REACTOR_PACKET_KIND {
+                let packet = match decode_payload::<cloacina::fleet::ReactorStartPacket>(&env)
+                    .context("decode reactor start packet")
+                {
+                    Ok(packet) => packet,
+                    Err(e) => {
+                        guard.hand_over();
+                        spawn_undecodable(
+                            http.clone(),
+                            server.to_string(),
+                            api_key.to_string(),
+                            agent_id.to_string(),
+                            format!("{e:#}"),
+                            ack_tx.clone(),
+                            push_id,
+                        );
+                        return Ok(());
+                    }
+                };
+                let cur = in_flight.load(Ordering::SeqCst);
+                if cur >= max_concurrency || drain::draining() {
+                    // Not acked: the start stays open and is pushed again.
+                    warn!(
+                        in_flight = cur,
+                        max_concurrency,
+                        reactor = %packet.reactor_name,
+                        "saturated or stopping; the reactor is not started now"
+                    );
+                    return Ok(());
+                }
+                guard.hand_over();
+                reactor::spawn_reactor_runner(
+                    http.clone(),
+                    server.to_string(),
+                    api_key.to_string(),
+                    packet,
+                    in_flight.clone(),
+                    ack_tx.clone(),
+                    push_id,
+                    cache_dir.clone(),
+                    worker::settings(),
+                );
+                return Ok(());
+            }
+            // CLOACINA-T-1321: a command (fire, pause, resume) for a reactor
+            // this agent runs. Acked once the worker has it.
+            if let Some(reactor_name) =
+                kind.strip_prefix(cloacina::fleet::REACTOR_COMMAND_KIND_PREFIX)
+            {
+                let tenant = env.get("tenant_id").and_then(|v| v.as_str());
+                match decode_payload::<cloacina::computation_graph::reactor::ReactorCommand>(&env) {
+                    Ok(command) => {
+                        if reactor::deliver_command(tenant, reactor_name, command) {
+                            guard.hand_over();
+                            finish_and_ack(ack_tx, push_id);
+                        } else {
+                            debug!(
+                                reactor = %reactor_name,
+                                push_id,
+                                "a command for a reactor this agent does not run; not taken"
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        warn!(reactor = %reactor_name, push_id, "a command that does not decode is dropped: {e:#}");
+                        guard.hand_over();
+                        finish_and_ack(ack_tx, push_id);
+                    }
+                }
+                return Ok(());
+            }
+            // CLOACINA-T-1320: an event for an accumulator of a reactor this
+            // agent runs. Its push stays in work until the server has stored
+            // a checkpoint that covers the event.
+            if let Some(reactor_name) =
+                kind.strip_prefix(cloacina::fleet::REACTOR_EVENT_KIND_PREFIX)
+            {
+                let tenant = env.get("tenant_id").and_then(|v| v.as_str());
+                match decode_payload::<cloacina::fleet::ReactorEventPacket>(&env) {
+                    Ok(event) => {
+                        if reactor::deliver_event(
+                            tenant,
+                            reactor_name,
+                            &event.accumulator,
+                            &event.data,
+                            push_id,
+                        ) {
+                            guard.hand_over();
+                        } else {
+                            // Not acked: the server sends it to the owner.
+                            debug!(
+                                reactor = %reactor_name,
+                                push_id,
+                                "an event for a reactor this agent does not run; not taken"
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        warn!(reactor = %reactor_name, push_id, "an event that does not decode is dropped: {e:#}");
+                        guard.hand_over();
+                        finish_and_ack(ack_tx, push_id);
+                    }
+                }
                 return Ok(());
             }
             if kind != WORK_PACKET_KIND {
@@ -1716,18 +1783,6 @@ fn decode_payload<T: serde::de::DeserializeOwned>(env: &serde_json::Value) -> Re
         .decode(b64)
         .with_context(|| "decode base64 payload")?;
     serde_json::from_slice::<T>(&bytes).with_context(|| "deserialize the payload JSON")
-}
-
-fn decode_graph_packet(env: &serde_json::Value) -> Result<GraphWorkPacket> {
-    let b64 = env
-        .get("payload_b64")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow!("push frame missing `payload_b64`"))?;
-    let bytes = BASE64
-        .decode(b64)
-        .with_context(|| "decode base64 payload")?;
-    serde_json::from_slice::<GraphWorkPacket>(&bytes)
-        .with_context(|| "deserialize GraphWorkPacket JSON")
 }
 
 /// How many finished push ids the agent remembers, to ack a late re-push
@@ -1920,318 +1975,6 @@ fn spawn_packet_worker(
         }
         finish_and_ack(&ack_tx, push_id);
         in_flight.fetch_sub(1, Ordering::SeqCst);
-    });
-}
-
-/// CLOACI-T-0841: digests whose Python source has been imported in this
-/// process — the import's side effect (graph executors in the process-global
-/// registry) persists, so one import per digest suffices. A version upgrade
-/// arrives as a NEW digest; the loader's T-0840 eviction makes its re-import
-/// actually re-execute the module.
-fn imported_py_graph_digests() -> &'static tokio::sync::Mutex<std::collections::HashSet<String>> {
-    static CACHE: std::sync::OnceLock<tokio::sync::Mutex<std::collections::HashSet<String>>> =
-        std::sync::OnceLock::new();
-    CACHE.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashSet::new()))
-}
-
-/// Import a PYTHON graph package (CLOACI-T-0841) from the files the agent
-/// fetched (CLOACINA-T-1125): set the provider search path, unpack into
-/// `staging`, import. One import per digest in a process; the graph
-/// executors it registers are global.
-async fn load_python_graph(
-    packet: &GraphWorkPacket,
-    package: &worker::PreparedPackage,
-    staging: &std::path::Path,
-) -> std::result::Result<(), cloacina::fleet::AgentOutcome> {
-    let digest = package.digest.clone();
-    let refused = |reason: RefusalReason, message: String| cloacina::fleet::AgentOutcome::Refused {
-        reason,
-        message,
-    };
-    {
-        let mut imported = imported_py_graph_digests().lock().await;
-        if !imported.contains(&digest) {
-            let archive_path = package.source_archive.as_ref().ok_or_else(|| {
-                refused(
-                    RefusalReason::ArtifactFetchFailed,
-                    "the package has no fetched source archive".to_string(),
-                )
-            })?;
-            let archive = std::fs::read(archive_path).map_err(|e| {
-                refused(
-                    RefusalReason::ArtifactFetchFailed,
-                    format!("read the cached python graph source {archive_path:?}: {e}"),
-                )
-            })?;
-            use_providers(&package.providers)
-                .map_err(|e| refused(RefusalReason::RuntimeLoadFailed, e))?;
-            let staging = staging.to_path_buf();
-            if let Err(e) = std::fs::create_dir_all(&staging) {
-                return Err(refused(
-                    RefusalReason::RuntimeLoadFailed,
-                    format!("create python staging dir {:?}: {}", staging, e),
-                ));
-            }
-            let vendored_set = match &package.vendored_set {
-                Some(path) => Some(std::fs::read(path).map_err(|e| {
-                    refused(
-                        RefusalReason::ArtifactFetchFailed,
-                        format!("read the cached python vendored dependencies {path:?}: {e}"),
-                    )
-                })?),
-                None => None,
-            };
-            let Some(py) = cloacina::python_runtime::python_runtime() else {
-                return Err(refused(
-                    RefusalReason::RuntimeLoadFailed,
-                    "no Python runtime installed in agent".to_string(),
-                ));
-            };
-            let tenant = packet
-                .tenant_id
-                .clone()
-                .unwrap_or_else(|| "public".to_string());
-            // Throwaway Runtime: we only need the import's registration side
-            // effects (graph executors land in the process-global registry).
-            let runtime_for_load = Arc::new(cloacina::Runtime::empty());
-            let result = tokio::task::spawn_blocking(move || {
-                py.load_workflow_package(
-                    &archive,
-                    vendored_set.as_deref(),
-                    &staging,
-                    &tenant,
-                    &runtime_for_load,
-                )
-                .map(|_| ())
-            })
-            .await;
-            match result {
-                Ok(Ok(())) => {
-                    imported.insert(digest.clone());
-                    debug!(digest = %digest, "python graph package imported");
-                }
-                Ok(Err(e)) => {
-                    return Err(refused(
-                        RefusalReason::RuntimeLoadFailed,
-                        format!("python graph load: {}", e),
-                    ));
-                }
-                Err(e) => {
-                    return Err(refused(
-                        RefusalReason::RuntimeLoadFailed,
-                        format!("python graph load panicked: {}", e),
-                    ));
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Run one PYTHON graph firing on an imported package (CLOACI-T-0841): look
-/// up the graph executors of the packet's reactor and run each with the
-/// packet's cache rebuilt into the in-process `InputCache` wire shape.
-async fn fire_python_graph(packet: &GraphWorkPacket) -> cloacina::fleet::AgentOutcome {
-    let digest = &packet.artifact.digest;
-    // The packet's graph_name is the REACTOR name (the reactor is the firing
-    // unit); executors register under their CG name. Try a direct CG-name hit
-    // (self-reactor graphs), then fan out to all subscriber graphs of the
-    // reactor — the agent-side analog of the scheduler's subscriber dispatcher.
-    let executors = match cloacina_python::computation_graph::get_graph_executor(&packet.graph_name)
-    {
-        Some(ex) => vec![ex],
-        None => {
-            cloacina_python::computation_graph::get_graph_executors_for_reactor(&packet.graph_name)
-        }
-    };
-    if executors.is_empty() {
-        return cloacina::fleet::AgentOutcome::Refused {
-            reason: RefusalReason::RuntimeLoadFailed,
-            message: format!(
-                "no graph executor registered for '{}' (as CG name or reactor) after \
-                 importing digest {} — package/graph mismatch",
-                packet.graph_name, digest
-            ),
-        };
-    }
-
-    // Rebuild the InputCache in the exact in-process wire shape: each entry
-    // is bincode(Vec<u8>) of the raw event JSON — byte-identical to what the
-    // server-side accumulators store, so executor behavior matches a local
-    // firing exactly.
-    let mut cache = cloacina::computation_graph::types::InputCache::new();
-    for (source, json_str) in &packet.cache {
-        let frame = match bincode::serialize(&json_str.clone().into_bytes()) {
-            Ok(f) => f,
-            Err(e) => {
-                return cloacina::fleet::AgentOutcome::Failure {
-                    message: format!("rebuild cache entry '{}': {}", source, e),
-                    classification: cloacina::fleet::FailureClassification::TaskError,
-                    retry_hint: None,
-                };
-            }
-        };
-        cache.update(
-            cloacina::cloacina_computation_graph::SourceName::new(source.clone()),
-            frame,
-        );
-    }
-
-    // Execute every subscriber graph (usually one). Any error fails the
-    // firing — the same aggregate the in-process subscriber dispatcher
-    // reports. The Python executor holds the GIL inside its own
-    // spawn_blocking.
-    for executor in executors {
-        let graph_name = executor.name.clone();
-        match executor.execute(&cache).await {
-            cloacina::cloacina_computation_graph::GraphResult::Completed { .. } => {
-                debug!(
-                    graph = %graph_name,
-                    reactor = %packet.graph_name,
-                    "python graph firing executed on agent"
-                );
-            }
-            cloacina::cloacina_computation_graph::GraphResult::Error(e) => {
-                return cloacina::fleet::AgentOutcome::Failure {
-                    message: format!("python graph '{}' execution failed: {}", graph_name, e),
-                    classification: cloacina::fleet::FailureClassification::TaskError,
-                    retry_hint: None,
-                };
-            }
-        }
-    }
-    // Python graph outputs are PyObjects the reactor discards — report
-    // success with no outputs (parity with in-process).
-    cloacina::fleet::AgentOutcome::Success {
-        context: serde_json::json!({ "outputs": [] }),
-    }
-}
-
-/// CLOACI-T-0722: per-digest cache of loaded GRAPH plugins, mirroring the
-/// task-side `loaded_runtimes()` — one dlopen per package, reused across
-/// firings for the process lifetime.
-fn loaded_graphs() -> &'static tokio::sync::Mutex<
-    std::collections::HashMap<
-        String,
-        Arc<cloacina::computation_graph::packaging_bridge::LoadedGraphPlugin>,
-    >,
-> {
-    static CACHE: std::sync::OnceLock<
-        tokio::sync::Mutex<
-            std::collections::HashMap<
-                String,
-                Arc<cloacina::computation_graph::packaging_bridge::LoadedGraphPlugin>,
-            >,
-        >,
-    > = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()))
-}
-
-/// CLOACI-T-0722: spawn the work of one whole-graph firing, report the
-/// outcome under the packet's `firing_id` (the server's rendezvous key), and
-/// ack. CLOACINA-T-1125: the firing runs in a worker process, held to the
-/// limits of a task; the slot is counted free after the worker has exited.
-#[allow(clippy::too_many_arguments)]
-fn spawn_graph_worker(
-    http: reqwest::Client,
-    server: String,
-    api_key: String,
-    agent_id: String,
-    packet: GraphWorkPacket,
-    in_flight: Arc<AtomicU32>,
-    ack_tx: mpsc::UnboundedSender<Message>,
-    push_id: i64,
-    cache_dir: Arc<std::path::PathBuf>,
-    settings: Arc<worker::WorkerSettings>,
-) {
-    in_flight.fetch_add(1, Ordering::SeqCst);
-    tokio::spawn(async move {
-        let start = Instant::now();
-        let end = process_graph_packet(
-            &packet,
-            &http,
-            &server,
-            &api_key,
-            cache_dir.as_path(),
-            &settings,
-        )
-        .await;
-        // CLOACINA-T-1029: a worker the agent stopped at the end of its drain
-        // is reported as handed back.
-        match drain::report_of(end, Some(packet.firing_id.as_str())) {
-            Some(outcome) => {
-                let req = graph_report(
-                    &agent_id,
-                    &packet,
-                    start.elapsed().as_millis() as u64,
-                    outcome,
-                );
-                let server_gives_up_at = server_wait_end(start, packet.timeout_seconds);
-                report_outcome(&http, &server, &api_key, &req, server_gives_up_at).await;
-            }
-            // The server gave up on this firing and waits for no report.
-            None => debug!(
-                firing_id = %packet.firing_id,
-                graph = %packet.graph_name,
-                "graph firing cancelled by the server; no report"
-            ),
-        }
-        finish_and_ack(&ack_tx, push_id);
-        in_flight.fetch_sub(1, Ordering::SeqCst);
-    });
-}
-
-/// The report of a graph firing: keyed by the firing id, attempt 1, no
-/// dispatch id, as before CLOACINA-T-1125.
-fn graph_report(
-    agent_id: &str,
-    packet: &GraphWorkPacket,
-    duration_ms: u64,
-    outcome: cloacina::fleet::AgentOutcome,
-) -> AgentResultRequest {
-    AgentResultRequest {
-        protocol_version: AGENT_PROTOCOL_VERSION,
-        agent_id: agent_id.to_string(),
-        task_execution_id: packet.firing_id.clone(),
-        attempt: 1,
-        dispatch_id: None,
-        duration_ms,
-        outcome,
-        output: None,
-    }
-}
-
-/// CLOACI-T-0722: refuse a graph firing pre-execution (saturation). The
-/// server treats a refusal as "the agent did NOT run it" and falls back
-/// in-process.
-#[allow(clippy::too_many_arguments)]
-fn spawn_graph_refusal(
-    http: reqwest::Client,
-    server: String,
-    api_key: String,
-    agent_id: String,
-    packet: GraphWorkPacket,
-    message: String,
-    ack_tx: mpsc::UnboundedSender<Message>,
-    push_id: i64,
-) {
-    tokio::spawn(async move {
-        let req = AgentResultRequest {
-            protocol_version: AGENT_PROTOCOL_VERSION,
-            agent_id,
-            task_execution_id: packet.firing_id.clone(),
-            attempt: 1,
-            dispatch_id: None,
-            duration_ms: 0,
-            outcome: cloacina::fleet::AgentOutcome::Refused {
-                reason: RefusalReason::Shutdown,
-                message,
-            },
-            output: None,
-        };
-        let server_gives_up_at = server_wait_end(Instant::now(), packet.timeout_seconds);
-        report_outcome(&http, &server, &api_key, &req, server_gives_up_at).await;
-        finish_and_ack(&ack_tx, push_id);
     });
 }
 
@@ -2442,19 +2185,11 @@ pub(crate) async fn run_poll_job(
         "poll",
         tenant = %packet.tenant_id.as_deref().unwrap_or("public"),
         package = %packet.package_name,
-        trigger = %packet.target_name(),
+        trigger = %packet.trigger_name,
         poll_id = %packet.poll_id,
     );
     tracing::Instrument::instrument(
         async move {
-            // CLOACINA-T-1156: a poll of a polling accumulator.
-            if let Some(accumulator) = packet.accumulator_name.clone() {
-                if let Err(outcome) = load_poll_runtime(&packet, &package, &work_dir).await {
-                    return outcome;
-                }
-                started();
-                return poll::run_accumulator_poll(&packet, accumulator, time_limit).await;
-            }
             let trigger = match load_poll_trigger(&packet, &package, &work_dir).await {
                 Ok(trigger) => trigger,
                 Err(outcome) => return outcome,
@@ -2475,16 +2210,12 @@ pub(crate) async fn run_poll_job(
 
 /// The per-build runtime of the Python package of a poll: the import runs
 /// one time per build in this process, and a poll and a task of one build
-/// share it. A polling accumulator's poll function is registered by the
-/// import (CLOACINA-T-1156). A Rust build has none: refused.
+/// share it.
 async fn load_poll_runtime(
     packet: &PollWorkPacket,
     package: &worker::PreparedPackage,
     work_dir: &std::path::Path,
 ) -> std::result::Result<Arc<cloacina::Runtime>, cloacina::fleet::AgentOutcome> {
-    if packet.language.as_deref() != Some("python") {
-        return Err(poll::not_a_python_package(packet));
-    }
     let digest = package.digest.clone();
     let load = poll::load_packet_for(packet);
     let mut cache = loaded_runtimes().lock().await;
@@ -2559,207 +2290,6 @@ async fn load_poll_trigger(
     };
     cache.insert(key, trigger.clone());
     Ok(trigger)
-}
-
-/// One whole-graph firing on the agent (CLOACI-T-0722). The agent fetches
-/// the package files, one time per digest; CLOACINA-T-1125: a worker process
-/// loads the package and runs the firing ([`run_graph_job`]), or the agent
-/// process for a packet marked `inline`.
-async fn process_graph_packet(
-    packet: &GraphWorkPacket,
-    http: &reqwest::Client,
-    server: &str,
-    api_key: &str,
-    cache_dir: &std::path::Path,
-    settings: &worker::WorkerSettings,
-) -> worker::PacketEnd {
-    // A firing whose cancel came before its packet is not started.
-    if worker::dispatch_registry().is_cancelled(&packet.firing_id) {
-        return worker::PacketEnd::Cancelled;
-    }
-    let package = match prepare_package(
-        &packet.artifact,
-        packet.language.as_deref(),
-        http,
-        server,
-        api_key,
-        cache_dir,
-    )
-    .await
-    {
-        Ok(package) => package,
-        Err(outcome) => return worker::PacketEnd::Report(outcome),
-    };
-    let job = worker::GraphJob {
-        packet: packet.clone(),
-        // An inline firing keeps its Python package unpacked for the life of
-        // the agent. A worker gets a directory of its own.
-        work_dir: cache_dir.join(format!("pysrc-{}", package.digest)),
-        package,
-        log_format: settings.log_format.to_string(),
-        max_unpacked_bytes: settings.max_unpacked_bytes,
-        warm_up: false,
-        #[cfg(test)]
-        test_action: None,
-    };
-    worker::run_graph_here_or_in_worker(job, settings).await
-}
-
-/// Load the package of a graph firing and run it (CLOACINA-T-1125): in a
-/// worker process, or in the agent process for a packet marked `inline`.
-///
-/// `started` is called when the package is loaded. `time_limit` is given
-/// for an inline firing: its future is dropped at the limit. A worker is
-/// given none: the agent holds the clock and kills the process.
-pub(crate) async fn run_graph_job(
-    job: worker::GraphJob,
-    time_limit: Option<Duration>,
-    started: impl FnOnce(),
-) -> cloacina::fleet::AgentOutcome {
-    let worker::GraphJob {
-        packet,
-        package,
-        work_dir,
-        warm_up,
-        #[cfg(test)]
-        test_action,
-        ..
-    } = job;
-
-    #[cfg(test)]
-    if warm_up && test_action.is_some() {
-        return warmed_up();
-    }
-    #[cfg(test)]
-    if let Some(action) = test_action {
-        started();
-        return worker::tests::run_test_action(action, None).await;
-    }
-
-    // CLOACI-T-0841: a Python-packaged CG runs from SOURCE: import the
-    // module (registering its graph executors), then run them.
-    let is_python = packet.language.as_deref() == Some("python");
-    let plugin = if is_python {
-        if let Err(out) = load_python_graph(&packet, &package, &work_dir).await {
-            return out;
-        }
-        None
-    } else {
-        match load_rust_graph(&package).await {
-            Ok(plugin) => Some(plugin),
-            Err(out) => return out,
-        }
-    };
-    if warm_up {
-        return warmed_up();
-    }
-    started();
-    let fire = async {
-        match plugin {
-            Some(plugin) => fire_rust_graph(plugin, &packet).await,
-            None => fire_python_graph(&packet).await,
-        }
-    };
-    match time_limit {
-        Some(limit) => tokio::time::timeout(limit, fire).await.unwrap_or_else(|_| {
-            cloacina::fleet::AgentOutcome::Failure {
-                message: format!(
-                    "graph firing exceeded timeout of {}s",
-                    packet.timeout_seconds
-                ),
-                classification: cloacina::fleet::FailureClassification::Timeout,
-                retry_hint: None,
-            }
-        }),
-        None => fire.await,
-    }
-}
-
-/// Open the library of a Rust graph package, one time per digest in a
-/// process (CLOACI-T-0722).
-async fn load_rust_graph(
-    package: &worker::PreparedPackage,
-) -> std::result::Result<
-    Arc<cloacina::computation_graph::packaging_bridge::LoadedGraphPlugin>,
-    cloacina::fleet::AgentOutcome,
-> {
-    let mut cache = loaded_graphs().lock().await;
-    if let Some(p) = cache.get(&package.digest) {
-        return Ok(p.clone());
-    }
-    let artifact_path =
-        package
-            .library
-            .as_ref()
-            .ok_or_else(|| cloacina::fleet::AgentOutcome::Refused {
-                reason: RefusalReason::ArtifactFetchFailed,
-                message: "the graph package has no fetched library".to_string(),
-            })?;
-    let bytes =
-        std::fs::read(artifact_path).map_err(|e| cloacina::fleet::AgentOutcome::Refused {
-            reason: RefusalReason::ArtifactFetchFailed,
-            message: format!("read cached graph artifact: {}", e),
-        })?;
-    let loaded = cloacina::computation_graph::packaging_bridge::LoadedGraphPlugin::load(&bytes)
-        .map(Arc::new)
-        .map_err(|e| cloacina::fleet::AgentOutcome::Refused {
-            reason: RefusalReason::RuntimeLoadFailed,
-            message: format!("load graph plugin: {}", e),
-        })?;
-    cache.insert(package.digest.clone(), loaded.clone());
-    Ok(loaded)
-}
-
-/// Call the plugin's `execute_graph` with the packet's pre-converted FFI
-/// cache, and map the result (CLOACI-T-0722).
-async fn fire_rust_graph(
-    plugin: Arc<cloacina::computation_graph::packaging_bridge::LoadedGraphPlugin>,
-    packet: &GraphWorkPacket,
-) -> cloacina::fleet::AgentOutcome {
-    let request = cloacina::cloacina_workflow_plugin::GraphExecutionRequest {
-        cache: packet.cache.clone(),
-    };
-    let plugin_for_call = plugin.clone();
-    let result = tokio::task::spawn_blocking(move || plugin_for_call.execute_graph(request)).await;
-
-    match result {
-        Ok(Ok(ffi_result)) => {
-            if ffi_result.success {
-                let outputs: Vec<serde_json::Value> = ffi_result
-                    .terminal_outputs_json
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|j| serde_json::from_str::<serde_json::Value>(&j).ok())
-                    .collect();
-                debug!(
-                    graph = %packet.graph_name,
-                    outputs = outputs.len(),
-                    "graph firing executed on agent"
-                );
-                cloacina::fleet::AgentOutcome::Success {
-                    context: serde_json::json!({ "outputs": outputs }),
-                }
-            } else {
-                cloacina::fleet::AgentOutcome::Failure {
-                    message: ffi_result
-                        .error
-                        .unwrap_or_else(|| "unknown FFI graph execution error".to_string()),
-                    classification: cloacina::fleet::FailureClassification::TaskError,
-                    retry_hint: None,
-                }
-            }
-        }
-        Ok(Err(e)) => cloacina::fleet::AgentOutcome::Failure {
-            message: format!("execute_graph FFI call failed: {}", e),
-            classification: cloacina::fleet::FailureClassification::TaskError,
-            retry_hint: None,
-        },
-        Err(join_err) => cloacina::fleet::AgentOutcome::Failure {
-            message: format!("execute_graph panicked: {}", join_err),
-            classification: cloacina::fleet::FailureClassification::TaskError,
-            retry_hint: None,
-        },
-    }
 }
 
 /// Spawn a worker that POSTs a refusal + acks. Same shape as `spawn_packet_worker`
@@ -3078,7 +2608,7 @@ fn write_cache_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
     std::fs::rename(&tmp, path)
 }
 
-/// Fetch what a task or a graph firing of this package needs into the cache
+/// Fetch what a job of this package needs into the cache
 /// directory, one time per digest: the library (Rust), or the source archive
 /// and the vendored dependencies (Python), and the bundled providers.
 async fn prepare_package(
@@ -3909,6 +3439,7 @@ fn synthetic_package_metadata(
         declared_surfaces: vec![],
         task_docs: Default::default(),
         python_platforms: None,
+        source: None,
     }
 }
 
@@ -4541,14 +4072,6 @@ mod tests {
         assert_told_and_acked(id, got);
     }
 
-    #[tokio::test]
-    async fn an_agent_reports_a_graph_packet_it_cannot_decode() {
-        let id = 1_058_003;
-        let payload = other_shape_payload();
-        let got = deliver_undecodable(id, GRAPH_PACKET_KIND, Some(&payload), 0, 1).await;
-        assert_told_and_acked(id, got);
-    }
-
     /// The payload carries no task id at all: not base64, not JSON, missing.
     #[tokio::test]
     async fn an_agent_reports_a_packet_with_no_readable_payload() {
@@ -4585,106 +4108,6 @@ mod tests {
             Message::Text(t) => assert!(t.contains("1058020"), "ack names the push id: {t}"),
             other => panic!("unexpected frame: {other:?}"),
         }
-    }
-
-    /// CLOACINA-T-1125: a graph firing runs in a worker process, and its
-    /// report reaches the server in the shape it had before: keyed by the
-    /// firing id, attempt 1, no dispatch id, the outputs under `outputs`.
-    /// The push is acked after the report, and the slot is free again.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_graph_firing_reports_to_the_server_as_before() {
-        let settings = Arc::new(worker::tests::test_settings(
-            "graph-report",
-            memory::Watchdog::with_interval(
-                memory::AgentMemory::Unknown,
-                Duration::from_millis(50),
-            ),
-        ));
-        std::fs::create_dir_all(&settings.work_root).unwrap();
-        let package = worker::tests::python_graph_package(&settings.work_root, "t1125_report");
-        let pid_file = settings.work_root.join("report.pid");
-        let mut packet =
-            worker::tests::python_graph_job("graph_report", "t1125_report", &package, &pid_file)
-                .packet;
-        packet.artifact.digest = package.digest.clone();
-        // The package files are fetched already: no request but the report.
-        prepared_packages()
-            .lock()
-            .await
-            .insert(package.digest.clone(), package.clone());
-
-        let (server, request) = capture_server().await;
-        let (ack_tx, mut ack_rx) = mpsc::unbounded_channel();
-        let in_flight = Arc::new(AtomicU32::new(0));
-        spawn_graph_worker(
-            reqwest::Client::new(),
-            server,
-            "key".into(),
-            "agent-a".into(),
-            packet,
-            in_flight.clone(),
-            ack_tx,
-            1_125_001,
-            Arc::new(settings.work_root.clone()),
-            settings.clone(),
-        );
-        let request = tokio::time::timeout(Duration::from_secs(60), request)
-            .await
-            .expect("the report comes")
-            .expect("one request");
-        assert!(
-            request.starts_with("POST /v1/agent/result "),
-            "the route: {request}"
-        );
-        let body: serde_json::Value =
-            serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
-        assert_eq!(body["task_execution_id"], "firing-graph_report");
-        assert_eq!(body["attempt"], 1);
-        assert_eq!(body["agent_id"], "agent-a");
-        assert!(body.get("dispatch_id").is_none(), "{body}");
-        assert_eq!(
-            body["outcome"],
-            serde_json::to_value(AgentOutcome::Success {
-                context: serde_json::json!({ "outputs": [] }),
-            })
-            .unwrap()
-        );
-        let ack = tokio::time::timeout(Duration::from_secs(10), ack_rx.recv())
-            .await
-            .expect("the ack comes")
-            .expect("ack channel open");
-        assert!(matches!(ack, Message::Text(t) if t.contains("1125001")));
-        let pid: u32 = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        assert_ne!(pid, std::process::id(), "a worker process ran the firing");
-        for _ in 0..100 {
-            if in_flight.load(Ordering::SeqCst) == 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert_eq!(in_flight.load(Ordering::SeqCst), 0, "the slot is free");
-    }
-
-    #[test]
-    fn graph_report_has_the_shape_of_before() {
-        let packet = worker::tests::graph_job("shape", None).packet;
-        let req = graph_report(
-            "agent-a",
-            &packet,
-            7,
-            AgentOutcome::Success {
-                context: serde_json::json!({ "outputs": [1] }),
-            },
-        );
-        assert_eq!(req.task_execution_id, packet.firing_id);
-        assert_eq!(req.attempt, 1);
-        assert_eq!(req.dispatch_id, None);
-        assert_eq!(req.duration_ms, 7);
     }
 
     #[test]

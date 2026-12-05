@@ -40,7 +40,6 @@ use cloacina_workflow_plugin::{
 };
 
 use crate::Runtime;
-pub use crate::registry::in_process::{InProcessReason, ProviderDescription};
 use crate::registry::loader::package_loader::{PackageMetadata, TaskDocs, TaskMetadata};
 use crate::task::TaskNamespace;
 
@@ -121,14 +120,6 @@ pub struct PackageDescription {
     /// (format 2) are also in `tasks`, as its import registers them.
     #[serde(default)]
     pub constructors: Vec<ConstructorPackageMetadata>,
-    /// The providers the package bundles, with their runtime (format 2).
-    #[serde(default)]
-    pub providers: Vec<ProviderDescription>,
-    /// What of the package would run tenant code in the process that loads
-    /// it, as the compiler found it (format 2). See
-    /// [`crate::registry::in_process`].
-    #[serde(default)]
-    pub in_process: Vec<InProcessReason>,
     /// The declared workflow params. A declared secret is a slot with
     /// `encrypted = true`.
     #[serde(default)]
@@ -380,8 +371,6 @@ impl PackageDescription {
             graph: meta.graph,
             triggerless_graphs: meta.triggerless_graphs,
             constructors: meta.constructors,
-            providers: Vec::new(),
-            in_process: Vec::new(),
             declared_params: meta.declared_params,
             declared_secrets: Vec::new(),
             declared_surfaces: meta.declared_surfaces,
@@ -511,8 +500,6 @@ impl PackageDescription {
             graph: view.graph,
             triggerless_graphs,
             constructors: Vec::new(),
-            providers: Vec::new(),
-            in_process: Vec::new(),
             declared_params: Vec::new(),
             declared_secrets: Vec::new(),
             declared_surfaces: Vec::new(),
@@ -976,8 +963,20 @@ mod tests {
             declared_surfaces: Vec::new(),
             task_docs: Default::default(),
             python_platforms: None,
+            // CLOACINA-T-1372: the source from the manifest at upload.
+            source: Some(cloacina_api_types::PackageSource {
+                commit: Some("abc".to_string()),
+                dirty: Some(true),
+                ..Default::default()
+            }),
         };
         doc.merge_into_legacy(&mut base);
+        // The build keeps the source of the upload.
+        let json = serde_json::to_string(&base).unwrap();
+        let source =
+            crate::registry::loader::package_loader::source_of_metadata_json(&json).unwrap();
+        assert_eq!(source.commit.as_deref(), Some("abc"));
+        assert_eq!(source.dirty, Some(true));
 
         assert_eq!(base.package_name, "from-manifest");
         assert_eq!(base.version, "2.0.0");

@@ -24,13 +24,18 @@
 
 pub mod poll;
 pub mod protocol;
+pub mod reactor;
 
 pub use poll::{
-    ACCUMULATOR_POLL_CAPABILITY, POLL_JOB_CAPABILITY, POLL_PACKET_KIND, PollFailure,
-    PollWorkPacket, accumulator_poll_from_outcome, accumulator_poll_outcome,
-    poll_answer_from_outcome, poll_outcome, poll_outcome_with_cursor, poll_result_from_outcome,
+    POLL_JOB_CAPABILITY, POLL_PACKET_KIND, PollFailure, PollWorkPacket, poll_answer_from_outcome,
+    poll_outcome, poll_outcome_with_cursor, poll_result_from_outcome,
 };
 pub use protocol::*;
+pub use reactor::{
+    REACTOR_COMMAND_KIND_PREFIX, REACTOR_EVENT_KIND_PREFIX, REACTOR_JOB_CAPABILITY,
+    REACTOR_PACKET_KIND, ReactorEventPacket, ReactorPackagePart, ReactorStartPacket,
+    reactor_command_kind, reactor_event_kind, reactor_hold_recipient, reactor_stop_id,
+};
 
 // CLOACINA-T-1086: the release rules between a server and its agents.
 pub use cloacina_api_types::version;

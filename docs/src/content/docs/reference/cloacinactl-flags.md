@@ -90,7 +90,7 @@ Start cloacina-server (execs the binary).
 | <a id="cloacinactl-server-start--retention-interval-s"></a>`--retention-interval-s <RETENTION_INTERVAL_S>` | `CLOACINA_RETENTION_INTERVAL_S` | — | Seconds between passes of the retention job. Overrides `[server].retention_interval_s`. |
 | <a id="cloacinactl-server-start--task-output-max-bytes"></a>`--task-output-max-bytes <TASK_OUTPUT_MAX_BYTES>` | `CLOACINA_TASK_OUTPUT_MAX_BYTES` | — | Bytes of the end of each fleet task attempt's output that are kept; `0` keeps none. Overrides `[server].task_output_max_bytes`. |
 | <a id="cloacinactl-server-start--task-output-retention-days"></a>`--task-output-retention-days <TASK_OUTPUT_RETENTION_DAYS>` | `CLOACINA_TASK_OUTPUT_RETENTION_DAYS` | — | Days to keep the stored output of a task attempt; `0` keeps it for ever. Overrides `[server].task_output_retention_days`. |
-| <a id="cloacinactl-server-start--fleet-task-timeout-s"></a>`--fleet-task-timeout-s <FLEET_TASK_TIMEOUT_S>` | `CLOACINA_FLEET_TASK_TIMEOUT_S` | — | Time limit (seconds) of a fleet task that sets none of its own, and of a graph firing on the fleet. Overrides `[server].fleet_task_timeout_s`. |
+| <a id="cloacinactl-server-start--fleet-task-timeout-s"></a>`--fleet-task-timeout-s <FLEET_TASK_TIMEOUT_S>` | `CLOACINA_FLEET_TASK_TIMEOUT_S` | — | Time limit (seconds) of a fleet task that sets none of its own. Overrides `[server].fleet_task_timeout_s`. |
 | <a id="cloacinactl-server-start--fleet-task-timeout-max-s"></a>`--fleet-task-timeout-max-s <FLEET_TASK_TIMEOUT_MAX_S>` | `CLOACINA_FLEET_TASK_TIMEOUT_MAX_S` | — | Longest time limit (seconds) a fleet task can get. Overrides `[server].fleet_task_timeout_max_s`. |
 | <a id="cloacinactl-server-start--alert-webhook-url"></a>`--alert-webhook-url <ALERT_WEBHOOK_URL>` | `CLOACINA_ALERT_WEBHOOK_URL` | — | URL that gets a JSON POST when a run ends. Overrides `[server].alert_webhook_url`. The URL can hold a token, so it goes to the server as an env var, not as an argument. |
 | <a id="cloacinactl-server-start--alert-webhook-events"></a>`--alert-webhook-events <ALERT_WEBHOOK_EVENTS>` | `CLOACINA_ALERT_WEBHOOK_EVENTS` | — | Run outcomes that send an alert, comma-separated: `failed`, `completed`, `cancelled`, or `all`. Overrides `[server].alert_webhook_events`.<br><br>Takes a list separated by `,`. |
@@ -107,11 +107,14 @@ Start cloacina-server (execs the binary).
 | <a id="cloacinactl-server-start--agent-heartbeat-interval-s"></a>`--agent-heartbeat-interval-s <AGENT_HEARTBEAT_INTERVAL_S>` | `CLOACINA_AGENT_HEARTBEAT_INTERVAL_S` | — | Heartbeat interval (seconds) that the server gives fleet agents. Overrides `[server].agent_heartbeat_interval_s`. |
 | <a id="cloacinactl-server-start--agent-liveness-misses"></a>`--agent-liveness-misses <AGENT_LIVENESS_MISSES>` | `CLOACINA_AGENT_LIVENESS_MISSES` | — | Missed heartbeats before a fleet agent is dead and its work is taken back. Overrides `[server].agent_liveness_misses`. |
 | <a id="cloacinactl-server-start--fleet-artifact-fetch-wait-s"></a>`--fleet-artifact-fetch-wait-s <FLEET_ARTIFACT_FETCH_WAIT_S>` | `CLOACINA_FLEET_ARTIFACT_FETCH_WAIT_S` | — | Seconds a fleet task waits, per attempt, while agents cannot fetch its package artifact; `0` fails the attempt at the first failed fetch. Overrides `[server].fleet_artifact_fetch_wait_s`. |
-| <a id="cloacinactl-server-start--fleet-graph-firings"></a>`--fleet-graph-firings <FLEET_GRAPH_FIRINGS>` | `CLOACINA_FLEET_GRAPH_FIRINGS` | — | Where an agent runs a computation-graph firing: `inline` (in the agent process) or `worker` (in a worker process, with the limits of a task). Overrides `[server].fleet_graph_firings`. |
 | <a id="cloacinactl-server-start--fleet-poll-timeout-s"></a>`--fleet-poll-timeout-s <FLEET_POLL_TIMEOUT_S>` | `CLOACINA_FLEET_POLL_TIMEOUT_S` | — | Time limit (seconds) of one poll of a poll trigger on an agent. Overrides `[server].fleet_poll_timeout_s`. |
 | <a id="cloacinactl-server-start--priority-aging-interval-s"></a>`--priority-aging-interval-s <PRIORITY_AGING_INTERVAL_S>` | `CLOACINA_PRIORITY_AGING_INTERVAL_SECONDS` | — | The ageing interval of waiting work, in seconds; `0` = no ageing. Overrides `[server].priority_aging_interval_s`. |
 | <a id="cloacinactl-server-start--context-warn-bytes"></a>`--context-warn-bytes <CONTEXT_WARN_BYTES>` | `CLOACINA_CONTEXT_WARN_BYTES` | — | Size in bytes above which a task context is logged as a warning; `0` = off. Overrides `[server].context_warn_bytes`. |
 | <a id="cloacinactl-server-start--context-max-bytes"></a>`--context-max-bytes <CONTEXT_MAX_BYTES>` | `CLOACINA_CONTEXT_MAX_BYTES` | — | Largest size in bytes of a task context; `0` = no limit. Overrides `[server].context_max_bytes`. |
+| <a id="cloacinactl-server-start--reactor-value-max-bytes"></a>`--reactor-value-max-bytes <REACTOR_VALUE_MAX_BYTES>` | `CLOACINA_REACTOR_VALUE_MAX_BYTES` | — | Largest size in bytes of one value into an accumulator of a reactor on an agent, and from it to its reactor; `0` = no limit. Overrides `[server].reactor_value_max_bytes`. |
+| <a id="cloacinactl-server-start--reactor-checkpoint-warn-bytes"></a>`--reactor-checkpoint-warn-bytes <REACTOR_CHECKPOINT_WARN_BYTES>` | `CLOACINA_REACTOR_CHECKPOINT_WARN_BYTES` | — | Size in bytes above which the checkpoint of a reactor on an agent is logged as a warning; `0` = off. Overrides `[server].reactor_checkpoint_warn_bytes`. |
+| <a id="cloacinactl-server-start--reactor-checkpoint-max-bytes"></a>`--reactor-checkpoint-max-bytes <REACTOR_CHECKPOINT_MAX_BYTES>` | `CLOACINA_REACTOR_CHECKPOINT_MAX_BYTES` | — | Largest size in bytes of the checkpoint of a reactor on an agent; a larger one is not stored. `0` = no limit. Overrides `[server].reactor_checkpoint_max_bytes`. |
+| <a id="cloacinactl-server-start--reactor-queue-max-bytes"></a>`--reactor-queue-max-bytes <REACTOR_QUEUE_MAX_BYTES>` | `CLOACINA_REACTOR_QUEUE_MAX_BYTES` | — | Largest size in bytes of the values in the queue of a `sequential` reactor on an agent; `0` = no cap. Overrides `[server].reactor_queue_max_bytes`. |
 | <a id="cloacinactl-server-start--cors-allowed-origins"></a>`--cors-allowed-origins <CORS_ALLOWED_ORIGINS>` | `CLOACINA_CORS_ALLOWED_ORIGINS` | — | CORS allowed origins, comma-separated; CORS is off unless set. Overrides `[server].cors_allowed_origins`.<br><br>Takes a list separated by `,`. |
 | <a id="cloacinactl-server-start--cors-allowed-methods"></a>`--cors-allowed-methods <CORS_ALLOWED_METHODS>` | `CLOACINA_CORS_ALLOWED_METHODS` | — | CORS allowed methods, comma-separated. Overrides `[server].cors_allowed_methods`.<br><br>Takes a list separated by `,`. |
 | <a id="cloacinactl-server-start--cors-allowed-headers"></a>`--cors-allowed-headers <CORS_ALLOWED_HEADERS>` | `CLOACINA_CORS_ALLOWED_HEADERS` | — | CORS allowed request headers, comma-separated. Overrides `[server].cors_allowed_headers`.<br><br>Takes a list separated by `,`. |
@@ -252,6 +255,7 @@ fidius-pack the source directory into a .cloacina archive.
 | <a id="cloacinactl-package-pack-dir"></a>`<DIR>` | — | — | Required. |
 | <a id="cloacinactl-package-pack--out"></a>`--out <OUT>` | — | — | Output path (default: &lt;dir&gt;/&lt;name&gt;.cloacina). |
 | <a id="cloacinactl-package-pack--sign"></a>`--sign <KEY_FILE>` | — | — | Sign the archive with this key file and write the signature beside it, as &lt;archive&gt;.sig. The key file is an unencrypted Ed25519 private key in PKCS#8 PEM (`openssl genpkey -algorithm ed25519`) that only its owner can read. The key stays on this machine. |
+| <a id="cloacinactl-package-pack--no-source"></a>`--no-source` | — | — | Do not record the source of the package. By default, a package packed in a git checkout gets `[metadata] source`: the remote URL with no credentials, the commit, the package folder in the repository, and whether the working tree has changes that are not committed. |
 | <a id="cloacinactl-package-pack--max-unpacked-bytes"></a>`--max-unpacked-bytes <MAX_UNPACKED_BYTES>` | `CLOACINA_MAX_UNPACKED_BYTES` | `524288000` | The largest size, in bytes, that a package archive may unpack to. A larger package is refused. Use the value of the server and the agents. Default: 524288000 (500 MiB). |
 
 ## cloacinactl package publish
@@ -263,6 +267,7 @@ build + pack + upload in one shot.
 | <a id="cloacinactl-package-publish-dir"></a>`<DIR>` | — | — | Required. |
 | <a id="cloacinactl-package-publish--release"></a>`--release` | — | — | — |
 | <a id="cloacinactl-package-publish--sign"></a>`--sign <KEY_FILE>` | — | — | Sign the archive with this key file and send the signature with the upload. The key file is an unencrypted Ed25519 private key in PKCS#8 PEM that only its owner can read. Only the signature goes to the server. |
+| <a id="cloacinactl-package-publish--no-source"></a>`--no-source` | — | — | Do not record the source of the package (see `package pack`). |
 | <a id="cloacinactl-package-publish--vendor"></a>`--vendor` | — | — | Python packages: also install the dependencies into `vendor/<platform>/`, so the package ships them. Without it the build writes `requirements.lock` only, and the compiler vendors the dependencies when the package is published. |
 | <a id="cloacinactl-package-publish--python-version"></a>`--python-version <MAJOR.MINOR>` | — | `3.11` | Python packages: the Python version the dependencies are locked (and with `--vendor`, vendored) for. |
 | <a id="cloacinactl-package-publish--arch"></a>`--arch <ARCH>` | — | `both` | Python packages, with `--vendor`: the CPU architecture of the Linux agents to vendor for.<br><br>Values: `x86_64`, `aarch64`, `both`. |
@@ -519,7 +524,7 @@ Audit rows, newest first. Reads the tenant of the profile (tenant admin key); `-
 
 Tenant — create/list/delete tenants (admin key).
 
-Commands: [`create`](#cloacinactl-tenant-create), [`list`](#cloacinactl-tenant-list), [`delete`](#cloacinactl-tenant-delete), [`pool`](#cloacinactl-tenant-pool).
+Commands: [`create`](#cloacinactl-tenant-create), [`list`](#cloacinactl-tenant-list), [`delete`](#cloacinactl-tenant-delete), [`pool`](#cloacinactl-tenant-pool), [`settings`](#cloacinactl-tenant-settings).
 
 ## cloacinactl tenant create
 
@@ -597,6 +602,29 @@ Remove a pool (for `default`: clear its settings). The server refuses while the 
 | <a id="cloacinactl-tenant-pool-delete-tenant"></a>`<TENANT>` | — | — | Required. |
 | <a id="cloacinactl-tenant-pool-delete-pool"></a>`<POOL>` | — | — | Required. |
 | <a id="cloacinactl-tenant-pool-delete--force"></a>`--force` | — | — | — |
+
+## cloacinactl tenant settings
+
+The settings of a tenant. A tenant admin of the tenant, or a platform admin, reads and sets them.
+
+Commands: [`get`](#cloacinactl-tenant-settings-get), [`set`](#cloacinactl-tenant-settings-set).
+
+## cloacinactl tenant settings get
+
+Show the settings of a tenant.
+
+| Flag | Environment variable | Default | Description |
+|------|----------------------|---------|-------------|
+| <a id="cloacinactl-tenant-settings-get-tenant"></a>`<TENANT>` | — | — | Required. |
+
+## cloacinactl tenant settings set
+
+Set the settings that are given; the others keep their value.
+
+| Flag | Environment variable | Default | Description |
+|------|----------------------|---------|-------------|
+| <a id="cloacinactl-tenant-settings-set-tenant"></a>`<TENANT>` | — | — | Required. |
+| <a id="cloacinactl-tenant-settings-set--refuse-dirty-packages"></a>`--refuse-dirty-packages <BOOL>` | — | — | Refuse an upload of a package packed from a working tree with changes that were not committed (`[metadata] source` with `dirty = true`): `400 dirty_package`. Default false.<br><br>Values: `true`, `false`. |
 
 ## cloacinactl key
 

@@ -9,11 +9,22 @@
       "description": "Sent first on every new connection. Echoes the negotiated protocol version and (advisory) the highest row id known at connect time.",
       "type": "object",
       "properties": {
-        "type": { "const": "welcome" },
-        "protocol_version": { "type": "integer", "minimum": 1 },
-        "max_known_id": { "type": "integer" }
+        "type": {
+          "const": "welcome"
+        },
+        "protocol_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_known_id": {
+          "type": "integer"
+        }
       },
-      "required": ["type", "protocol_version", "max_known_id"],
+      "required": [
+        "type",
+        "protocol_version",
+        "max_known_id"
+      ],
       "additionalProperties": false
     },
     {
@@ -21,15 +32,103 @@
       "description": "A delivery-outbox row addressed to this recipient. `payload_b64` is the base64-encoded raw payload bytes; the inner format is producer-defined per `kind` (execution events use JSON).",
       "type": "object",
       "properties": {
-        "type": { "const": "push" },
-        "protocol_version": { "type": "integer", "minimum": 1 },
-        "id": { "type": "integer", "description": "Outbox row id — ack with this value; dedup on it across reconnects" },
-        "kind": { "type": "string", "description": "Producer-defined payload discriminator (e.g. `execution_event`)" },
-        "recipient": { "type": "string" },
-        "tenant_id": { "type": ["string", "null"] },
-        "payload_b64": { "type": "string", "contentEncoding": "base64" }
+        "type": {
+          "const": "push"
+        },
+        "protocol_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "id": {
+          "type": "integer",
+          "description": "Outbox row id — ack with this value; dedup on it across reconnects"
+        },
+        "kind": {
+          "type": "string",
+          "description": "Producer-defined payload discriminator (e.g. `execution_event`)"
+        },
+        "recipient": {
+          "type": "string"
+        },
+        "tenant_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "payload_b64": {
+          "type": "string",
+          "contentEncoding": "base64"
+        }
       },
-      "required": ["type", "protocol_version", "id", "kind", "recipient", "tenant_id", "payload_b64"],
+      "required": [
+        "type",
+        "protocol_version",
+        "id",
+        "kind",
+        "recipient",
+        "tenant_id",
+        "payload_b64"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "title": "reactor_checkpoint_stored",
+      "description": "The answer to a `reactor_checkpoint` that the server stored. `version` is the version that is stored now.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "reactor_checkpoint_stored"
+        },
+        "protocol_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reactor_name": {
+          "type": "string"
+        },
+        "epoch": {
+          "type": "integer"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "type",
+        "protocol_version",
+        "reactor_name",
+        "epoch",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "title": "reactor_checkpoint_refused",
+      "description": "The answer to a `reactor_checkpoint` of an agent that is not the owner of the reactor at that epoch: nothing was stored, and the agent stops the reactor.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "reactor_checkpoint_refused"
+        },
+        "protocol_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reactor_name": {
+          "type": "string"
+        },
+        "epoch": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "protocol_version",
+        "reactor_name",
+        "epoch"
+      ],
       "additionalProperties": false
     }
   ]

@@ -916,8 +916,12 @@ mod postgres_impl {
         "login_throttle",
         "oidc_login_flows",
         "oidc_sessions",
+        // CLOACINA-T-1317: the owner agent and epoch of each reactor.
+        "reactor_assignments",
         "reactor_owner_addresses",
         "signing_keys",
+        // CLOACINA-T-1372: the settings of each tenant.
+        "tenant_settings",
         "trusted_keys",
         "ws_tickets",
     ];
@@ -1508,6 +1512,7 @@ mod postgres_impl {
         ("reactor_firings", "tenant_id = $1"),
         ("reactor_trigger_subscriptions", "tenant_id = $1"),
         ("reactor_owner_addresses", "tenant_id = $1"),
+        ("reactor_assignments", "tenant_id = $1"),
         ("trusted_keys", "org_id = $2::uuid"),
         ("signing_keys", "org_id = $2::uuid"),
         ("package_signatures", "org_id = $2::uuid"),
@@ -1517,6 +1522,8 @@ mod postgres_impl {
         ),
         ("secrets", "org_id = $2::uuid"),
         ("tenant_data_keys", "org_id = $2::uuid"),
+        // CLOACINA-T-1372.
+        ("tenant_settings", "tenant_id = $1"),
     ];
 
     #[derive(diesel::QueryableByName)]

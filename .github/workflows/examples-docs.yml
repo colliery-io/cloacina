@@ -21,6 +21,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 env:
+  # CLOACINA-T-1374: the three CARGO variables are part of the key of the
+  # build cache; each workflow with a job on a shared key has the same three.
+  CARGO_NET_RETRY: "10"
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  CARGO_HTTP_MULTIPLEXING: "false"
   # angreal auto-installs shell completion on first run and prints a banner to
   # stdout; that banner corrupts `angreal demos matrix` when captured into
   # $GITHUB_OUTPUT (and is noise everywhere else). Suppress it globally.
@@ -298,8 +303,6 @@ jobs:
     # PyO3/tokio GIL flake era; post-I-0140 that flake class is closed, so
     # python tutorial failures must fail CI like every other lane.
     runs-on: ubuntu-latest
-    env:
-      RUST_BACKTRACE: full
 
     steps:
       - uses: actions/checkout@v4
@@ -322,12 +325,14 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      # The wheel is a release build of the cloacina-python crate; nothing
-      # else in CI builds that profile, so this lane keeps its own cache.
+      # The wheel is a release build of the cloacina-python crate. The
+      # python legs of the integration tests build the same wheel, so the
+      # three jobs read one cache (CLOACINA-T-1374).
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "cloacina-python-tutorials"
+          shared-key: "cloacina-wheel"
+          save-if: false
 
       - name: Install angreal
         uses: ./.github/actions/install-angreal
@@ -337,7 +342,11 @@ jobs:
       # that continue-on-error is gone this retry is the ONLY tolerance
       # channel on this lane; per tutorial, so one flake never rebuilds the
       # wheel. Remove if/when run history shows attempts>1 never saves it.
+      # RUST_BACKTRACE is on the step, not on the job: a variable of the job
+      # whose name starts with RUST changes the key of the build cache.
       - name: Run all Python tutorials (sqlite + postgres)
+        env:
+          RUST_BACKTRACE: full
         run: angreal demos tutorials python all --backend both --attempts 3
 
   # -----------------------------------------------------------------------

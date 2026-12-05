@@ -885,7 +885,7 @@ export interface paths {
         };
         /**
          * Read an execution
-         * @description One execution and its status.
+         * @description One execution, its status, and the package versions it runs on with the source of each.
          */
         get: operations["get_execution"];
         put?: never;
@@ -1210,6 +1210,30 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/v1/tenants/{tenant_id}/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the settings of a tenant
+         * @description The settings of the tenant. A setting that was never set has its default.
+         */
+        get: operations["get_tenant_settings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Set the settings of a tenant
+         * @description Sets each setting that the body gives. A setting that the body does not give keeps its value.
+         */
+        patch: operations["update_tenant_settings"];
         trace?: never;
     };
     "/v1/tenants/{tenant_id}/triggers": {
@@ -1641,7 +1665,7 @@ export interface paths {
         };
         /**
          * List the versions of a package
-         * @description Every stored version, with its build status. One of them is active.
+         * @description Every stored version, with its build status and its source. One of them is active.
          */
         get: operations["list_workflow_versions"];
         put?: never;
@@ -2511,6 +2535,12 @@ export interface components {
         /** @description `GET /tenants/{tenant_id}/executions/{id}` response. */
         ExecutionDetail: {
             execution_id: string;
+            /**
+             * @description The package versions the execution runs on, with the source of each
+             *     (CLOACINA-T-1372). Empty for an execution that is not of a package,
+             *     or from before version pins.
+             */
+            packages?: components["schemas"]["ExecutionPackage"][];
             priority?: components["schemas"]["PriorityGrant"] | null;
             status: string;
             tenant_id: string;
@@ -2538,6 +2568,14 @@ export interface components {
             events: components["schemas"]["ExecutionEvent"][];
             execution_id: string;
             tenant_id: string;
+        };
+        /** @description One package version an execution runs on (CLOACINA-T-1372). */
+        ExecutionPackage: {
+            /** @description Package UUID of the version. */
+            package_id: string;
+            package_name: string;
+            source?: components["schemas"]["PackageSource"] | null;
+            version: string;
         };
         /** @description One row in the executions list. */
         ExecutionSummary: {
@@ -3302,6 +3340,21 @@ export interface components {
             version: string;
         };
         /**
+         * @description Where a package version came from: `[metadata] source` of its
+         *     `package.toml` (CLOACINA-T-1372). `cloacinactl package pack` writes it
+         *     when it packs in a git checkout. Each field is optional.
+         */
+        PackageSource: {
+            /** @description The commit the package was packed from. */
+            commit?: string | null;
+            /** @description `true` when the working tree had changes that were not committed. */
+            dirty?: boolean | null;
+            /** @description The package folder from the repository root; `.` is the root. */
+            path?: string | null;
+            /** @description The remote URL of the repository, with no credentials. */
+            repository?: string | null;
+        };
+        /**
          * @description Multipart form for workflow package upload. Spec-only type: the handler
          *     reads the fields `file` and `signature` by name.
          */
@@ -3863,6 +3916,7 @@ export interface components {
                 /** @description Package UUID of this version. */
                 id: string;
                 package_name: string;
+                source?: components["schemas"]["PackageSource"] | null;
                 /**
                  * @description `true` once another version replaced this one, or a newer upload
                  *     replaced it before it was built.
@@ -3882,6 +3936,18 @@ export interface components {
             schema_name: string;
             /** @description Always `"removed"`. */
             status: string;
+        };
+        /**
+         * @description The settings of a tenant: `GET` and `PATCH /tenants/{tenant_id}/settings`
+         *     (CLOACINA-T-1372).
+         */
+        TenantSettingsInfo: {
+            /**
+             * @description Refuse at upload a package whose `[metadata] source` has
+             *     `dirty = true` (`400 dirty_package`). Default false.
+             */
+            refuse_dirty_packages: boolean;
+            tenant_id: string;
         };
         /** @description One row in the tenant list (`GET /tenants`). */
         TenantSummary: {
@@ -4023,6 +4089,17 @@ export interface components {
             max_priority?: number | null;
         };
         /**
+         * @description Request body for `PATCH /tenants/{tenant_id}/settings`. A field that is
+         *     not given keeps its value.
+         */
+        UpdateTenantSettingsRequest: {
+            /**
+             * @description Refuse at upload a package whose `[metadata] source` has
+             *     `dirty = true`.
+             */
+            refuse_dirty_packages?: boolean | null;
+        };
+        /**
          * @description The caller's own identity and role. Lets the UI gate
          *     write/admin controls to the key's role instead of offering actions that
          *     would 403.
@@ -4099,6 +4176,7 @@ export interface components {
              *     given, and why.
              */
             priority_notice?: string | null;
+            source?: components["schemas"]["PackageSource"] | null;
             /**
              * @description The task dependency graph (nodes + their upstream dependencies) for
              *     rendering the full workflow DAG. Empty for packages predating
@@ -4335,6 +4413,7 @@ export interface components {
             /** @description Package UUID of this version. */
             id: string;
             package_name: string;
+            source?: components["schemas"]["PackageSource"] | null;
             /**
              * @description `true` once another version replaced this one, or a newer upload
              *     replaced it before it was built.
@@ -5962,7 +6041,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            /** @description The event is over the value limit of a reactor that runs on an agent. Codes: `accumulator_event_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -8667,6 +8746,128 @@ export interface operations {
             };
         };
     };
+    get_tenant_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant identifier */
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The settings of the tenant */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantSettingsInfo"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    update_tenant_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant identifier */
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateTenantSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description Settings stored; returns the settings of the tenant */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantSettingsInfo"];
+                };
+            };
+            /** @description The body is not valid JSON, or has a field that is not a setting. Codes: `invalid_request`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     list_triggers: {
         parameters: {
             query?: {
@@ -9324,7 +9525,7 @@ export interface operations {
                     "application/json": components["schemas"]["WorkflowUploadedResponse"];
                 };
             };
-            /** @description The package or the multipart body is not valid, the signature is not a detached signature, or the registry refused the package. Codes: `invalid_request`, `malformed_signature`, `python_dependencies_not_locked`, `upload_failed`. */
+            /** @description The package or the multipart body is not valid, the signature is not a detached signature, or the registry refused the package. Codes: `invalid_request`, `malformed_signature`, `python_dependencies_not_locked`, `dirty_package`, `upload_failed`. `dirty_package`: the tenant's setting `refuse_dirty_packages` is on and the package's `[metadata] source` has `dirty = true`. */
             400: {
                 headers: {
                     [name: string]: unknown;

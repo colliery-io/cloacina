@@ -623,6 +623,32 @@ pub struct CloacinaMetadata {
     /// when the package has no dependencies, or `vendor/` is filled by hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vendored: Option<crate::python_env::Vendored>,
+    /// Where the package came from (CLOACINA-T-1372): the repository, the
+    /// commit, the package folder in the repository and whether the tree had
+    /// changes that were not committed. `cloacinactl package pack` fills it
+    /// inside a git checkout. Absent: the package says nothing of its source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<PackageSource>,
+}
+
+/// `[metadata] source` of `package.toml` (CLOACINA-T-1372). Each field is
+/// optional.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackageSource {
+    /// The remote URL of the repository, with no credentials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    /// The commit the package was packed from (`HEAD`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// The package folder, from the repository root, with `/`. `.` is the
+    /// root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// `true` when the package folder had changes that were not committed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dirty: Option<bool>,
 }
 
 /// One `[metadata.providers]` dependency spec — a Cargo-style dependency
@@ -977,6 +1003,50 @@ mod tests {
         let plain: CloacinaMetadata = toml::from_str("language = \"python\"").unwrap();
         assert!(plain.vendored.is_none());
         assert!(!toml::to_string(&plain).unwrap().contains("vendored"));
+    }
+
+    /// CLOACINA-T-1372: `[metadata] source` reads, writes and reads back;
+    /// each field is optional; an unknown key in it is refused.
+    #[test]
+    fn test_cloacina_metadata_source_round_trip() {
+        let toml_str = r#"
+            workflow_name = "etl"
+            language = "python"
+
+            [source]
+            repository = "https://git.example.com/team/jobs.git"
+            commit = "0123456789abcdef0123456789abcdef01234567"
+            path = "packages/etl"
+            dirty = true
+        "#;
+        let metadata: CloacinaMetadata = toml::from_str(toml_str).unwrap();
+        let source = metadata.source.clone().unwrap();
+        assert_eq!(
+            source.repository.as_deref(),
+            Some("https://git.example.com/team/jobs.git")
+        );
+        assert_eq!(source.path.as_deref(), Some("packages/etl"));
+        assert_eq!(source.dirty, Some(true));
+        let text = toml::to_string(&metadata).unwrap();
+        let back: CloacinaMetadata = toml::from_str(&text).unwrap();
+        assert_eq!(back.source, Some(source));
+
+        let partial: CloacinaMetadata =
+            toml::from_str("language = \"rust\"\nsource = { commit = \"abc\" }").unwrap();
+        let partial = partial.source.unwrap();
+        assert_eq!(partial.commit.as_deref(), Some("abc"));
+        assert_eq!(partial.repository, None);
+        assert_eq!(partial.dirty, None);
+
+        let plain: CloacinaMetadata = toml::from_str("language = \"rust\"").unwrap();
+        assert!(plain.source.is_none());
+        assert!(!toml::to_string(&plain).unwrap().contains("source"));
+
+        let err = toml::from_str::<CloacinaMetadata>(
+            "language = \"rust\"\nsource = { branch = \"main\" }",
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("branch"), "{err}");
     }
 
     #[test]

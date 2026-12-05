@@ -249,7 +249,10 @@ def _log_marks(world, namespace, pod, marker):
             continue
         seen.add(line)
         try:
-            found.append(json.loads(line[start + len(marker):].strip()))
+            # The JSON object after the marker; a worker's line has more
+            # after it (its pid).
+            mark, _ = json.JSONDecoder().raw_decode(line[start + len(marker):].strip())
+            found.append(mark)
         except json.JSONDecodeError:
             found.append({"unparsed": True})
     return found
@@ -324,7 +327,10 @@ def _refused(world, role, sql):
     """Run `sql` as `role` (SET ROLE). Returns (refused, what Postgres said)."""
     code, _out, err = _psql(world, f'SET ROLE "{role}"; {sql}')
     refused = code != 0 and "permission denied" in err
-    return refused, (err.splitlines()[-1] if err else f"exit {code}")
+    # What Postgres said: its ERROR line, not the last line (which is
+    # kubectl's own, about the exit code).
+    said = next((line for line in err.splitlines() if "ERROR" in line), "")
+    return refused, (said or (err.splitlines()[-1] if err else f"exit {code}"))
 
 
 # --- Background ------------------------------------------------------------------
@@ -521,17 +527,18 @@ def then_every_task_on_agent(world):
         _on_an_agent(world, TEAM_D, context.get("task_mark"), f"the task of {workflow}")
 
 
-# --- Scenario 4: a graph firing with no agent ----------------------------------------------
+# --- Scenario 4: a reactor with no agent -----------------------------------------------------
 
 def _fires(world):
     code, body = world.api("GET", f"/v1/health/reactors/{GRAPH_REACTOR}/fires?limit=20",
                            key=world.keys[TEAM_D], expect=None)
-    assert code == 200, f"the fires of {GRAPH_REACTOR} answered {code}"
-    return body.get("items", []) if isinstance(body, dict) else []
+    # 404: the server has not loaded the reactor's package yet.
+    assert code in (200, 404), f"the fires of {GRAPH_REACTOR} answered {code}"
+    return body.get("items", []) if code == 200 and isinstance(body, dict) else []
 
 
-def _fire_and_wait(world, timeout_s=240):
-    """Fire the reactor and wait for the fire to be recorded. Returns it."""
+def _fire(world):
+    """Fire the reactor. Returns the fires recorded before it."""
     before = {fire.get("fired_at") for fire in _fires(world)}
     deadline = time.time() + 120
     while True:
@@ -541,10 +548,28 @@ def _fire_and_wait(world, timeout_s=240):
             break
         time.sleep(3)  # the reactor is not registered yet
     assert code == 200, f"firing {GRAPH_REACTOR} answered {code}: {str(body)[:200]}"
-    found = _wait(timeout_s, lambda: [fire for fire in _fires(world)
-                                      if fire.get("fired_at") not in before])
+    return before
+
+
+def _new_fires(world, before):
+    return [fire for fire in _fires(world) if fire.get("fired_at") not in before]
+
+
+def _fire_and_wait(world, timeout_s=240):
+    """Fire the reactor and wait for the fire to be recorded. Returns it."""
+    before = _fire(world)
+    found = _wait(timeout_s, lambda: _new_fires(world, before))
     assert found, f"the fire of {GRAPH_REACTOR} was not recorded in {timeout_s} s"
     return found[0]
+
+
+def _reactor_health(world):
+    code, body = world.api("GET", "/v1/health/reactors", key=world.keys[TEAM_D], expect=None)
+    assert code == 200, f"the reactors of {TEAM_D} answered {code}"
+    for reactor in (body or {}).get("items", []):
+        if reactor.get("name") == GRAPH_REACTOR:
+            return reactor.get("health")
+    return None
 
 
 def _graph_where(fire):
@@ -585,17 +610,35 @@ def when_no_agent(world):
 
 @steps.when("team D fires its reactor")
 def when_fire(world):
-    world.scratch["fire"] = _fire_and_wait(world)
+    world.scratch["fires_before"] = _fire(world)
 
 
-@steps.then("the firing failed with a reason that names the missing agent")
-def then_fire_failed(world):
-    fire = world.scratch["fire"]
-    error = str(fire.get("error") or "")
-    world.note(f"fire with no agent: ok={fire.get('ok')}, error: {error[:300]}")
-    assert not fire.get("ok"), "the firing with no agent of the tenant succeeded"
-    assert "agent" in error, f"the reason does not name the missing agent: {error[:300]}"
-    assert _graph_where(fire) is None, "the firing with no agent has the graph node's output"
+@steps.then("the reactor has no owner and the firing does not run")
+def then_fire_waits(world):
+    # The server takes the reactor from its dead agent at the sweep.
+    unassigned = _wait(240, lambda: _reactor_health(world) == {"state": "unassigned"}, every=5)
+    world.note(f"the reactor with no agent: {_reactor_health(world)}")
+    assert unassigned, f"the reactor still has an owner 240 s after its agent left: {_reactor_health(world)}"
+    time.sleep(20)
+    ran = _new_fires(world, world.scratch["fires_before"])
+    assert not ran, f"a firing ran with no agent of the tenant: {str(ran)[:300]}"
+
+
+@steps.when("team D has an agent again")
+def when_agent_again(world):
+    _set_agents(world, TEAM_D, 1)
+    back = _wait(300, lambda: _live_agents(world, TEAM_D))
+    assert back, "team D has no agent in the roster 300 s after the scale to 1"
+
+
+@steps.then("the firing that waited ran on an agent of team D")
+def then_waited_fire_ran(world):
+    found = _wait(300, lambda: _new_fires(world, world.scratch["fires_before"]), every=5)
+    assert found, "the firing that waited did not run in 300 s after an agent came back"
+    fire = found[0]
+    world.note(f"the firing that waited: ok={fire.get('ok')}, error={fire.get('error')}")
+    assert fire.get("ok"), f"the firing that waited failed: {fire.get('error')}"
+    _on_an_agent(world, TEAM_D, _graph_where(fire), "the graph node")
 
 
 @steps.then("no log line of the server carries the mark of the graph")
@@ -656,7 +699,9 @@ def _stage_with_workspace(world, fixture, replace=None):
 def _publish_and_settle(world, directory, name, version):
     archive = world.pack(directory)
     code, out, err = world.publish_archive(archive, tenant=TEAM_D, key=world.keys[TEAM_D])
-    assert code == 0, f"the upload of {name} {version} was refused: {(err or out)[-300:]}"
+    # On a deployment that ran the chapter before, the version is there.
+    already = "already exists" in (err or out)
+    assert code == 0 or already, f"the upload of {name} {version} was refused: {(err or out)[-300:]}"
     return world.wait_build_status(TEAM_D, name, {"success", "failed"}, key=world.keys[TEAM_D],
                                    version=version)
 
@@ -665,27 +710,46 @@ def _publish_and_settle(world, directory, name, version):
 def when_publish_native(world):
     directory = _stage_with_workspace(world, NATIVE_FIXTURE)
     world.scratch["row"] = _publish_and_settle(world, directory, NATIVE_FIXTURE, "0.1.1")
-    world.scratch["refused_names"] = ("cloacina-provider-kafka", "kafka_alpha")
 
 
 @steps.when("team D publishes a Python package with a polling accumulator")
 def when_publish_polling(world):
     directory = world.stage_fixture(POLLING_FIXTURE)
-    world.scratch["row"] = _publish_and_settle(world, directory, POLLING_FIXTURE, "0.1.0")
-    world.scratch["refused_names"] = ("tc_poll",)
+    row = _publish_and_settle(world, directory, POLLING_FIXTURE, "0.1.0")
+    assert row.get("build_status") == "success", (
+        f"the package with a polling accumulator is {row.get('build_status')}: "
+        f"{str(row.get('build_error'))[-300:]}")
 
 
-@steps.then(r"the build of that package fails with a reason that names its (native provider|polling accumulator)")
-def then_refused(world, kind):
+@steps.then("the polling accumulator's code ran in a process on an agent of team D")
+def then_accumulator_on_agent(world):
+    def marked():
+        for pod in sorted(_agent_pod_names(world, TEAM_D)):
+            marks = _log_marks(world, world.tenant_namespace(TEAM_D), pod, ACCUMULATOR_MARK)
+            if marks:
+                # The mark names its process; the pod is the one that logged it.
+                return [dict(mark, hostname=pod) for mark in marks]
+        return None
+
+    # The reactor is given to an agent, then the accumulator polls each 2 s.
+    marks = _wait(300, marked, every=10)
+    assert marks, "no agent of team D logged the polling accumulator's mark in 300 s"
+    _on_an_agent(world, TEAM_D, marks[-1], "the polling accumulator")
+
+
+@steps.then("the package with the native provider is built and in service")
+def then_native_built(world):
+    # Its reactor runs in a worker on an agent of the tenant, which opens the
+    # provider (CLOACINA-A-0024); the server loads the package from its
+    # metadata and opens nothing.
     row = world.scratch["row"]
-    error = str(row.get("build_error") or "")
-    world.note(f"{kind}: build_status={row.get('build_status')}, active={row.get('active')}, "
-               f"build_error: {error[-300:]}")
-    assert row.get("build_status") == "failed", (
-        f"the package with a {kind} is {row.get('build_status')}, not refused")
-    assert not row.get("active"), f"the refused package with a {kind} is in service"
-    assert any(name in error for name in world.scratch["refused_names"]), (
-        f"the reason does not name the {kind} ({', '.join(world.scratch['refused_names'])}): {error[-300:]}")
+    world.note(f"native provider package: build_status={row.get('build_status')}")
+    assert row.get("build_status") == "success", (
+        f"the package with a native provider is {row.get('build_status')}: "
+        f"{str(row.get('build_error'))[-300:]}")
+    active = _wait(60, lambda: (world.active_version(TEAM_D, NATIVE_FIXTURE, key=world.keys[TEAM_D]) or {})
+                   .get("version") == "0.1.1")
+    assert active, "the package with a native provider did not come into service"
 
 
 @steps.then("no log line of the server carries the mark of the polling accumulator")
@@ -778,7 +842,7 @@ def then_build_role_public(world):
     # The global tables are in the schema `cloacina_global` (CLOACINA-T-1080);
     # `public` keeps the public tenant's own tables.
     for table in ("cloacina_global.api_keys", "cloacina_global.fleet_agents",
-                  "public.tenant_secrets", "public.workflow_executions"):
+                  "public.secrets", "public.workflow_executions"):
         refused, said = _refused(world, role, f"SELECT count(*) FROM {table}")
         world.note(f"{role} reads {table}: {said if refused else 'allowed'}")
         if not refused and "does not exist" not in said:

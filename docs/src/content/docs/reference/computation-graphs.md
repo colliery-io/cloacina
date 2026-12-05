@@ -132,9 +132,15 @@ accumulator, reads all of them.
 
 A reactor constructor works in an embedded build and in a packaged build. In a
 packaged build, the package records the reference, and the host loads the
-member from the providers in the package. On a server, the member must be a
-WASM provider. The server refuses a native provider, because the reactor runs
-in the server process.
+member from the providers in the package. The member is of a WASM or a native
+provider. On a server without `--single-trust` it runs in the worker of the
+reactor, on an agent of the tenant.
+
+A server without `--single-trust` runs a reactor, its accumulators and the
+graphs bound to it in one worker process on an agent of the tenant. A
+value into an accumulator, a checkpoint and the queue of a `sequential`
+reactor have size limits there. See
+[Reactors on agents](../../explanation/service/execution-agent-fleet/#reactors-on-agents).
 
 The macro keeps the struct. It emits an `impl cloacina_computation_graph::Reactor`
 block with the constants `NAME`, `ACCUMULATORS` and `REACTION_MODE`, and an
@@ -290,15 +296,12 @@ runtime.
 - **Passthrough**: the generated `process()` reads each event as JSON into
   the parameter type, and drops an event that does not parse. The macro
   takes no attributes, and ignores attributes that you give it.
-- **Polling**: always set `interval`, with the suffix `ms`, `s` or `m`. On a
-  server without `--single-trust`, the poll runs on an agent; see
-  [Polling accumulators on agents](../../explanation/service/execution-agent-fleet/#polling-accumulators-on-agents).
+- **Polling**: always set `interval`, with the suffix `ms`, `s` or `m`.
 - **Batch**: always set `flush_interval`; `max_buffer_size` is optional. The
   generated `process_batch` reads each event as JSON and drops each event
   that does not parse. The runtime never calls it with an empty batch. A
   flush starts on the `flush_interval` timer and on a full buffer. It also
-  starts on a signal that the reactor sends after each graph run, and at
-  shutdown, which drains the buffer.
+  starts at shutdown, which drains the buffer.
 - **Stream**: always set `type` and `topic`. `group` defaults to
   `{fn_name}_group`. `state = T` takes a type with `Serialize` and
   `Deserialize`. The function then takes `(event, &mut T)`, and
@@ -307,7 +310,8 @@ runtime.
   each event as JSON and drops each event that does not parse.
 - **State**: always set `capacity`. A state accumulator keeps a bounded
   `VecDeque<T>` of past values. It saves the list at each write and loads it
-  at startup. It sends the full list to the reactor as its boundary.
+  at startup. It sends the full list to the reactor as its boundary. On an
+  agent the full list is one value, under the value limit.
 
   A capacity above 0
   is a limit: the accumulator removes the oldest value. Below 0 (for example
