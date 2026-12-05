@@ -62,6 +62,8 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      # The tags of the prebuilt CI images are read from ghcr.io.
+      packages: read
     outputs:
       heavy: ${{ steps.plan.outputs.heavy }}
       quick_checks: ${{ steps.plan.outputs.quick_checks }}
@@ -87,6 +89,10 @@ jobs:
       images: ${{ steps.plan.outputs.images }}
       build_caches: ${{ steps.plan.outputs.build_caches }}
       debug_binaries: ${{ steps.plan.outputs.debug_binaries }}
+      ci_images: ${{ steps.plan.outputs.ci_images }}
+      images_compiled: ${{ steps.plan.outputs.images_compiled }}
+      images_release: ${{ steps.plan.outputs.images_release }}
+      image_aws_emulator: ${{ steps.plan.outputs.image_aws_emulator }}
       crates: ${{ steps.crates.outputs.crates }}
     steps:
       - uses: actions/checkout@v4
@@ -398,12 +404,26 @@ jobs:
           echo "crates=$crates" >> "$GITHUB_OUTPUT"
           echo "crates: $crates"
 
+      # CLOACINA-T-1374: the tag of each prebuilt CI image is the hash of
+      # its inputs (ci/images/tags.sh). This step asks the registry which
+      # tags are there. The plan below builds a missing image only when a
+      # job of the run uses it and the run can push.
+      - name: Prebuilt CI images in the registry
+        id: images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ci/images/check.sh
+
       # CLOACINA-T-1373: the tier and the jobs of this run. This step is the
       # one place that reads the event, the base branch, the label `full-ci`
       # and the variable MERGE_QUEUE.
       - name: Plan the jobs
         id: plan
         env:
+          IMAGES_MISSING: ${{ steps.images.outputs.missing }}
+          # A pull request from a fork and a Dependabot run have a token
+          # that cannot push a package.
+          CAN_PUSH: ${{ github.repository == 'colliery-io/cloacina' && github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
@@ -498,23 +518,22 @@ jobs:
   # server. Fails when routes/DTOs change without regenerating the spec.
   spec-check:
     name: OpenAPI Spec Drift
-    needs: changes
-    if: needs.changes.outputs.spec_check == 'true'
+    needs: [changes, ci-images]
+    if: ${{ !cancelled() && needs.changes.outputs.spec_check == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      # CLOACINA-T-1374: the restored build cache is several GB on disk.
+      # CLOACINA-T-1374: the compiled dependencies of the CI image `deps` are several GB on disk.
       - uses: ./.github/actions/free-disk-space
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Compiled dependencies (CI image)
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -632,8 +651,8 @@ jobs:
   # the fast lanes do not.
   cloacina-tests:
     name: Cloacina Tests
-    needs: [quick-checks, changes]
-    if: needs.changes.outputs.tests == 'true'
+    needs: [quick-checks, changes, ci-images]
+    if: ${{ !cancelled() && needs.changes.outputs.tests == 'true' && needs.quick-checks.result == 'success' }}
     uses: ./.github/workflows/cloacina.yml
     with:
       fast: true
@@ -641,8 +660,8 @@ jobs:
 
   cloacina-tests-heavy:
     name: Cloacina Tests
-    needs: [quick-checks, changes, debug-binaries]
-    if: needs.changes.outputs.tests_heavy == 'true'
+    needs: [quick-checks, changes, debug-binaries, ci-images]
+    if: ${{ !cancelled() && needs.changes.outputs.tests_heavy == 'true' && needs.quick-checks.result == 'success' && needs.debug-binaries.result == 'success' }}
     uses: ./.github/workflows/cloacina.yml
     with:
       fast: false
@@ -657,13 +676,13 @@ jobs:
   # that macOS skips. On `main` (push) the job always runs.
   compiler-tests:
     name: Compiler Tests
-    needs: changes
-    if: needs.changes.outputs.compiler_tests == 'true'
+    needs: [changes, ci-images]
+    if: ${{ !cancelled() && needs.changes.outputs.compiler_tests == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      # CLOACINA-T-1374: the restored build cache is several GB on disk.
+      # CLOACINA-T-1374: the compiled dependencies of the CI image `deps` are several GB on disk.
       - uses: ./.github/actions/free-disk-space
 
       - name: Install PostgreSQL dev libraries
@@ -680,11 +699,10 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Compiled dependencies (CI image)
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       - name: cargo test -p cloacina-compiler
         run: cargo test -p cloacina-compiler --all-targets --features postgres,sqlite
@@ -702,8 +720,8 @@ jobs:
   # fails does not stop the next one; the end of the log names each failure.
   crate-tests:
     name: Crate Tests
-    needs: changes
-    if: needs.changes.outputs.crate_tests == 'true'
+    needs: [changes, ci-images]
+    if: ${{ !cancelled() && needs.changes.outputs.crate_tests == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     services:
@@ -742,11 +760,10 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Compiled dependencies (CI image)
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       - name: cargo test of each crate
         env:
@@ -793,15 +810,17 @@ jobs:
   # provider as a native library and runs its members through cloacina.
   provider-tests:
     name: Provider Tests (${{ matrix.provider }})
-    needs: changes
-    if: needs.changes.outputs.provider_tests == 'true'
+    needs: [changes, ci-images]
+    if: ${{ !cancelled() && needs.changes.outputs.provider_tests == 'true' }}
     strategy:
       fail-fast: false
       matrix:
         provider: [cloacina-provider-postgres, cloacina-provider-mysql, cloacina-provider-duckdb]
     runs-on: ubuntu-latest
-    # The duckdb leg builds DuckDB from source three times (tests, certify
-    # harness, its packaging) and ran past 60 minutes (CLOACINA-T-1361).
+    # The duckdb leg built DuckDB from source three times (clippy, tests,
+    # the packaging of the certify harness) and ran past 60 minutes
+    # (CLOACINA-T-1361). With no prebuilt image it builds DuckDB two times
+    # (CLOACINA-T-1374).
     timeout-minutes: 120
     services:
       postgres:
@@ -844,11 +863,19 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      # CLOACINA-T-1374: no build cache. The provider's own target folder
-      # has none: no run on `main` saves one, and the three folders are 7 GB
-      # (DuckDB alone 4 GB). The cache of the root workspace does not help
-      # the certify harness (it has its own lock file: 266 crates compile
-      # with the cache too), and the restore takes 1 to 2 minutes.
+      # CLOACINA-T-1374: the legs of postgres and mysql have no prebuilt
+      # dependencies and no build cache. The dependencies of the root
+      # workspace do not help the certify harness (it has its own lock file:
+      # 266 crates compile with them too).
+      #
+      # The image `duckdb` has the compiled dependencies of the DuckDB
+      # provider and of its certify harness, with DuckDB (debug and
+      # release). The steps below then compile no C++.
+      - name: Compiled DuckDB and dependencies (CI image)
+        if: matrix.provider == 'cloacina-provider-duckdb'
+        uses: ./.github/actions/ci-image
+        with:
+          image: duckdb
 
       - name: fmt, clippy and tests of the provider
         working-directory: providers/${{ matrix.provider }}
@@ -856,15 +883,21 @@ jobs:
           # The TLS tests of postgres and mysql start containers with a test
           # CA (CLOACINA-T-1360): here a missing Docker fails them.
           CLOACINA_TLS_TESTS_REQUIRED: ${{ matrix.provider != 'cloacina-provider-duckdb' && '1' || '' }}
+          # CLOACINA-T-1374: one build of the C and C++ sources for clippy
+          # and for the tests. By default cargo gives a crate that only
+          # build scripts use no debug information, and it shares that crate
+          # with the tests when they use it too. Then the build script of
+          # `libduckdb-sys` (and of `aws-lc-sys`) is a different build in
+          # `cargo clippy` and in `cargo test`, and DuckDB compiled two
+          # times (12 minutes each). With a fixed setting the two commands
+          # use one build. ci/images/duckdb/build.sh sets the same variable.
+          CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG: "true"
         run: |
           set -euo pipefail
-          # CLOACINA-T-1374: the static libraries that a build of DuckDB
-          # wrote, with their times (no line for the other providers). A new
-          # line after `cargo test` is a second build of DuckDB. Today there
-          # is one: clippy and the tests give the build script of
-          # libduckdb-sys different builds of its build dependencies (sha2,
-          # cc, serde, serde_json, flate2, tar, ureq), so the script runs
-          # two times. The cause in cargo is not found.
+          # The static libraries that a build of DuckDB wrote, with their
+          # times (no line for the other providers). Two files `libduckdb.a`
+          # are two builds of DuckDB. A time before the start of the job is
+          # the build of the image.
           native() {
             echo "native libraries after $1:"
             find target -name 'libduckdb*.a' -printf '  %TT %s %p\n' 2>/dev/null || true
@@ -891,6 +924,12 @@ jobs:
         if: matrix.provider == 'cloacina-provider-duckdb'
         uses: ./.github/actions/install-angreal
 
+      - name: AWS Emulator (CI image)
+        if: matrix.provider == 'cloacina-provider-duckdb'
+        uses: ./.github/actions/ci-image
+        with:
+          image: aws-emulator
+
       - name: Start the AWS Emulator
         if: matrix.provider == 'cloacina-provider-duckdb'
         run: angreal aws-emulator up
@@ -900,6 +939,8 @@ jobs:
         env:
           # In CI an emulator that does not answer is a failure, not a skip.
           CLOACINA_AWS_EMULATOR_REQUIRED: "1"
+          # The same value as in the step that built the test program.
+          CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG: "true"
         run: |
           eval "$(angreal aws-emulator env)"
           cargo test --manifest-path providers/cloacina-provider-duckdb/Cargo.toml --test s3
@@ -915,6 +956,15 @@ jobs:
       - name: Loader test
         if: matrix.provider == 'cloacina-provider-postgres'
         run: cargo test -p cloacina --features constructors-wasm --test constructor_provider_postgres_native
+
+      # COLLIERY-I-0689: the loader tests of a native provider, with the
+      # async members and the back pressure test of a stream source. They
+      # ran only in the nightly Constructor Suite. The step above built
+      # cloacina with the same features; this test builds its own fixture
+      # and needs no service.
+      - name: Native provider loader tests (constructor_provider_native)
+        if: matrix.provider == 'cloacina-provider-postgres'
+        run: cargo test -p cloacina --features constructors-wasm --test constructor_provider_native
 
       # The certify harness is also the consumer fixture: it packages the
       # provider and runs each member on an embedded runner.
@@ -935,8 +985,8 @@ jobs:
   # that fails does not stop the steps of the next provider.
   http-provider-tests:
     name: HTTP Provider Tests
-    needs: changes
-    if: needs.changes.outputs.http_provider_tests == 'true'
+    needs: [changes, ci-images]
+    if: ${{ !cancelled() && needs.changes.outputs.http_provider_tests == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -1024,8 +1074,8 @@ jobs:
   # Tutorial / feature demo matrix — verifies the `angreal demos …` surface
   examples-docs:
     name: Examples & Docs
-    needs: [quick-checks, changes, debug-binaries]
-    if: needs.changes.outputs.examples == 'true'
+    needs: [quick-checks, changes, debug-binaries, ci-images]
+    if: ${{ !cancelled() && needs.changes.outputs.examples == 'true' && needs.quick-checks.result == 'success' && needs.debug-binaries.result == 'success' }}
     uses: ./.github/workflows/examples-docs.yml
     with:
       examples: true
@@ -1195,7 +1245,7 @@ jobs:
   # `!cancelled()` lets it run when a different check of that job failed.
   helm-chart-e2e:
     name: Helm chart e2e (kind)
-    needs: [repo-checks, changes]
+    needs: [repo-checks, changes, ci-images]
     if: ${{ !cancelled() && needs.changes.outputs.helm_e2e == 'true' && needs.repo-checks.outputs.helm_ok == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -1210,13 +1260,18 @@ jobs:
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v3
 
-      # CLOACINA-T-1374: the three image builds have no layer cache. Each
-      # Dockerfile copies the whole build context before its one
-      # `cargo build`, so the layer with the compile is reused only by a
-      # run with the same files, and a change to a chart is in the context.
-      # The `type=gha` cache that was here wrote 1 GB or more per image
-      # into the 10 GB of the Actions cache on each run, on a ref that no
-      # other run reads. See docs/src/content/docs/contributing/ci.md.
+      # CLOACINA-T-1374: each Dockerfile has a stage `deps` with the
+      # compiled third-party crates. The stage is a prebuilt image
+      # (`server-deps`, `agent-deps`, `compiler-deps` of ci/images/tags.sh):
+      # the build takes it with `DEPS_IMAGE` and compiles only the crates of
+      # this repository. With no image (`DEPS_IMAGE=deps`) the build makes
+      # the stage itself. No layer goes into the Actions cache.
+      - name: Dependency layer of cloacina-server (CI image)
+        id: server-deps
+        uses: ./.github/actions/ci-image
+        with:
+          image: server-deps
+
       - name: Build cloacina-server image
         uses: docker/build-push-action@v6
         with:
@@ -1224,9 +1279,17 @@ jobs:
           file: Dockerfile
           load: true
           tags: cloacina-server:e2e
+          build-args: |
+            DEPS_IMAGE=${{ steps.server-deps.outputs.reference || 'deps' }}
 
       # The images the release publishes: the compiler with uv
       # (CLOACINA-T-1188), and the agent the actuator starts.
+      - name: Dependency layer of cloacina-compiler (CI image)
+        id: compiler-deps
+        uses: ./.github/actions/ci-image
+        with:
+          image: compiler-deps
+
       - name: Build cloacina-compiler image
         uses: docker/build-push-action@v6
         with:
@@ -1234,6 +1297,14 @@ jobs:
           file: deploy/docker/compiler.Dockerfile
           load: true
           tags: cloacina-compiler:e2e
+          build-args: |
+            DEPS_IMAGE=${{ steps.compiler-deps.outputs.reference || 'deps' }}
+
+      - name: Dependency layer of cloacina-agent (CI image)
+        id: agent-deps
+        uses: ./.github/actions/ci-image
+        with:
+          image: agent-deps
 
       - name: Build cloacina-agent image
         uses: docker/build-push-action@v6
@@ -1242,6 +1313,8 @@ jobs:
           file: docker/Dockerfile.agent
           load: true
           tags: cloacina-agent:e2e
+          build-args: |
+            DEPS_IMAGE=${{ steps.agent-deps.outputs.reference || 'deps' }}
 
       # cloacinactl packs the fixtures on the runner.
       - name: Install PostgreSQL dev libraries
@@ -1856,7 +1929,7 @@ jobs:
   fleet-e2e:
     name: Fleet E2E
     needs: [changes, debug-binaries]
-    if: needs.changes.outputs.fleet_e2e == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.fleet_e2e == 'true' && needs.debug-binaries.result == 'success' }}
     uses: ./.github/workflows/fleet-e2e.yml
     with:
       prebuilt_binaries: true
@@ -1864,7 +1937,7 @@ jobs:
   cli-e2e:
     name: CLI E2E
     needs: [changes, debug-binaries]
-    if: needs.changes.outputs.cli_e2e == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.cli_e2e == 'true' && needs.debug-binaries.result == 'success' }}
     uses: ./.github/workflows/cli-e2e.yml
     with:
       prebuilt_binaries: true
@@ -1872,15 +1945,15 @@ jobs:
   signing-e2e:
     name: Signing E2E
     needs: [changes, debug-binaries]
-    if: needs.changes.outputs.signing_e2e == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.signing_e2e == 'true' && needs.debug-binaries.result == 'success' }}
     uses: ./.github/workflows/signing-e2e.yml
     with:
       prebuilt_binaries: true
 
   aws-emulator:
     name: AWS Emulator
-    needs: changes
-    if: needs.changes.outputs.aws_emulator == 'true'
+    needs: [changes, ci-images]
+    if: ${{ !cancelled() && needs.changes.outputs.aws_emulator == 'true' }}
     uses: ./.github/workflows/aws-emulator.yml
 
   # The build job of images.yml asks for `packages: write` (the release
@@ -1888,8 +1961,8 @@ jobs:
   # `publish` is false: there is no registry login and no push.
   images:
     name: Images
-    needs: changes
-    if: needs.changes.outputs.images == 'true'
+    needs: [changes, ci-images]
+    if: ${{ !cancelled() && needs.changes.outputs.images == 'true' }}
     permissions:
       contents: read
       packages: write
@@ -1909,8 +1982,8 @@ jobs:
   # run of an e2e workflow) builds its own binaries.
   debug-binaries:
     name: Debug Binaries
-    needs: changes
-    if: needs.changes.outputs.debug_binaries == 'true'
+    needs: [changes, ci-images]
+    if: ${{ !cancelled() && needs.changes.outputs.debug_binaries == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -1933,11 +2006,10 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Compiled dependencies (CI image)
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       - name: Build the four debug binaries
         run: |
@@ -1968,9 +2040,30 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # CLOACINA-T-1374: the one job that saves the shared build caches. It
-  # runs on a push to `main`; build-caches.yml has the keys and the build
-  # commands. The nightly run calls the same workflow.
+  # CLOACINA-T-1374: the prebuilt CI images (ci/images/). `Detect Changes`
+  # computes the tag of each image from its inputs and asks the registry for
+  # it. This job runs only when a tag is missing, a job of the run uses the
+  # image, and the run can push: it builds the image one time and pushes it.
+  # The jobs that use an image wait for this job. When this job does not
+  # run, or fails, they find the image or they build without it: a job with
+  # this job in `needs` has `!cancelled()` in its `if`, and names the result
+  # that it needs of each other job.
+  ci-images:
+    name: CI images
+    needs: changes
+    if: needs.changes.outputs.ci_images == 'true'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/ci-images.yml
+    with:
+      compiled: ${{ needs.changes.outputs.images_compiled }}
+      release: ${{ needs.changes.outputs.images_release }}
+      aws_emulator: ${{ needs.changes.outputs.image_aws_emulator == 'true' }}
+
+  # CLOACINA-T-1374: the one job that saves the build cache of the cloaca
+  # wheel. It runs on a push to `main`; build-caches.yml has the key and the
+  # build command. The nightly run calls the same workflow.
   build-caches:
     name: Build Caches
     needs: changes
@@ -2005,6 +2098,7 @@ jobs:
       - images
       - build-caches
       - debug-binaries
+      - ci-images
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
