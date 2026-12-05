@@ -122,6 +122,7 @@ Start cloacina-server (execs the binary).
 | <a id="cloacinactl-server-start--max-unpacked-bytes"></a>`--max-unpacked-bytes <MAX_UNPACKED_BYTES>` | `CLOACINA_MAX_UNPACKED_BYTES` | — | The largest size, in bytes, that a package archive may unpack to. Overrides `[server].max_unpacked_bytes`. |
 | <a id="cloacinactl-server-start--agent-key-lifetime-days"></a>`--agent-key-lifetime-days <AGENT_KEY_LIFETIME_DAYS>` | `CLOACINA_AGENT_KEY_LIFETIME_DAYS` | — | Days an agent key that the Kubernetes actuator mints stays valid. Overrides `[server].agent_key_lifetime_days`. |
 | <a id="cloacinactl-server-start--agent-key-rotate-days"></a>`--agent-key-rotate-days <AGENT_KEY_ROTATE_DAYS>` | `CLOACINA_AGENT_KEY_ROTATE_DAYS` | — | Days left on an agent key at which the Kubernetes actuator replaces it. Overrides `[server].agent_key_rotate_days`. |
+| <a id="cloacinactl-server-start--extra-ca-bundle"></a>`--extra-ca-bundle <PATH>` | `CLOACINA_EXTRA_CA_BUNDLE` | — | A PEM file of CA certificates that WASM plugins' outbound HTTPS calls trust in addition to the public roots. Overrides `[server].extra_ca_bundle`. |
 
 ## cloacinactl server stop
 
@@ -183,6 +184,7 @@ Start cloacina-compiler (execs the binary).
 | <a id="cloacinactl-compiler-start--build-rlimit-files"></a>`--build-rlimit-files <N>` | `CLOACINA_COMPILER_BUILD_RLIMIT_FILES` | — | `RLIMIT_NOFILE` of the cargo build (Linux). Overrides `[compiler].build_rlimit_files`. |
 | <a id="cloacinactl-compiler-start--build-rlimit-procs"></a>`--build-rlimit-procs <N>` | `CLOACINA_COMPILER_BUILD_RLIMIT_PROCS` | — | `RLIMIT_NPROC` of the cargo build (Linux). Overrides `[compiler].build_rlimit_procs`. |
 | <a id="cloacinactl-compiler-start--log-retention-days"></a>`--log-retention-days <DAYS>` | — | — | Daily log files to keep; `0` keeps all. Overrides `[compiler].log_retention_days`. |
+| <a id="cloacinactl-compiler-start--extra-ca-bundle"></a>`--extra-ca-bundle <PATH>` | `CLOACINA_EXTRA_CA_BUNDLE` | — | A PEM file of CA certificates that WASM plugins' outbound HTTPS calls trust in addition to the public roots. Overrides `[compiler].extra_ca_bundle`. |
 
 ## cloacinactl compiler stop
 

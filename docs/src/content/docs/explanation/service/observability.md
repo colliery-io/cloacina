@@ -63,8 +63,9 @@ on the next write that succeeds. One failure is a passing database blip and
 should not page anyone; five in a row is a real fault. An alert on the
 gauge's value needs no rate window.
 
-A reactor on an agent also shows `degraded` in `GET /v1/health/reactors`
-while its checkpoint is over `--reactor-checkpoint-max-bytes`. The health
+A reactor, on an agent or in the server process, also shows `degraded` in
+`GET /v1/health/reactors` while its checkpoint is over
+`--reactor-checkpoint-max-bytes`. The health
 then has `checkpoint_over_max`, with the size and the largest accumulators,
 and `cloacina_reactor_checkpoints_over_max_total` rises.
 

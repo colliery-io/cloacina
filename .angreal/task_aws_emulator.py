@@ -41,6 +41,8 @@ AWS_EMULATOR_PORT = 9297
 AWS_EMULATOR_PROJECT = "cloacina-aws-emulator"
 AWS_EMULATOR_CONTAINER = "cloacina-aws-emulator"
 AWS_EMULATOR_NETWORK = "cloacina-aws-emulator"
+# The tag that compose.yaml gives the image it builds.
+AWS_EMULATOR_IMAGE = "cloacina-aws-emulator:local"
 # The host folder that receives the emulator's files (ca.pem, config).
 AWS_EMULATOR_HOME = PROJECT_ROOT / "target" / "aws-emulator"
 AWS_EMULATOR_REGION = "us-east-1"
@@ -297,7 +299,22 @@ def aws_emulator_up():
             print(f"  - {p}", file=sys.stderr)
         return 1
     AWS_EMULATOR_HOME.mkdir(parents=True, exist_ok=True)
-    if _awsemu_compose("up", "-d", "--build").returncode != 0:
+    # CLOACINA-T-1374: in CI the step `.github/actions/ci-image` pulls the
+    # prebuilt image and tags it `cloacina-aws-emulator:local`. It sets this
+    # variable, and compose then starts that image and builds nothing. The
+    # image comes from the same Dockerfile. Without the variable the task
+    # builds, as on a development machine.
+    build_flag = "--build"
+    if os.environ.get("CLOACINA_AWS_EMULATOR_PREBUILT") == "1":
+        if _awsemu_docker_json("image", "inspect", AWS_EMULATOR_IMAGE) is None:
+            print(
+                f"CLOACINA_AWS_EMULATOR_PREBUILT=1, but there is no image {AWS_EMULATOR_IMAGE}",
+                file=sys.stderr,
+            )
+            return 1
+        print(f"Prebuilt image {AWS_EMULATOR_IMAGE} (no docker build)", flush=True)
+        build_flag = "--no-build"
+    if _awsemu_compose("up", "-d", build_flag).returncode != 0:
         print("docker compose up failed", file=sys.stderr)
         return 1
     print(f"Waiting for the AWS Emulator at {_awsemu_endpoint()} ...")

@@ -25,6 +25,8 @@ on:
 
 permissions:
   contents: read
+  # The prebuilt CI images are read from ghcr.io.
+  packages: read
 
 concurrency:
   group: aws-emulator-${{ github.ref }}
@@ -33,6 +35,10 @@ concurrency:
 jobs:
   smoke:
     name: AWS Emulator smoke test
+    # CLOACINA-T-1374: `!cancelled()`, because the job of ci.yml that calls
+    # this workflow can have a skipped job (`CI images`) in its `needs`, and
+    # a job with no status check in its `if` does not run after a skipped job.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -53,14 +59,23 @@ jobs:
       # had its own target folder, so the job built cloacina four times
       # (4 minutes each). Now they build in the root `target`
       # (CARGO_TARGET_DIR on the step, as in `Provider Tests`). No build
-      # cache: the harnesses have their own lock files, and the cache of the
-      # root workspace gave them nothing (266 crates compile with it too).
+      # cache and no image of compiled dependencies: the harnesses have
+      # their own lock files, and the dependencies of the root workspace
+      # gave them nothing (266 crates compile with them too).
 
       # The certify harness builds cloacina core, which links libpq.
       - name: Install PostgreSQL dev libraries
         uses: ./.github/actions/apt-install
         with:
           packages: libpq-dev
+
+      # CLOACINA-T-1374: the emulator image, prebuilt from
+      # providers/aws-emulator/Dockerfile. With no image the next step
+      # builds that Dockerfile.
+      - name: AWS Emulator (CI image)
+        uses: ./.github/actions/ci-image
+        with:
+          image: aws-emulator
 
       - name: Start the AWS Emulator
         run: angreal aws-emulator up

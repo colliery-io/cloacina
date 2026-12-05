@@ -53,10 +53,11 @@ env:
 
 jobs:
   # -----------------------------------------------------------------------
-  # CLOACINA-T-1374: the shared build caches. The job saves on `main` only,
-  # and builds only when a cache is not there (a new lock file, or GitHub
-  # removed the cache). The other jobs of this workflow restore and do not
-  # save.
+  # CLOACINA-T-1374: the build cache of the cloaca wheel. The job saves on
+  # `main` only, and builds only when the cache is not there (a new lock
+  # file, or GitHub removed the cache). The jobs that build the root
+  # workspace take the prebuilt image `cloacina-ci-deps`
+  # (.github/actions/ci-image); the runs of ci.yml build that image.
   # -----------------------------------------------------------------------
 
   build-caches:
@@ -109,7 +110,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # CLOACINA-T-1374: the restored build cache is several GB on disk.
+      # CLOACINA-T-1374: the compiled dependencies of the CI image `deps` are several GB on disk.
       - uses: ./.github/actions/free-disk-space
 
       - name: Set up Rust (with wasm32-wasip2 and wasm32-wasip3)
@@ -117,11 +118,10 @@ jobs:
         with:
           targets: wasm32-wasip2, wasm32-wasip3
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Compiled dependencies (CI image)
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       - name: Install PostgreSQL dev libraries
         # cloacina's default features include postgres → links libpq.
@@ -149,7 +149,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # CLOACINA-T-1374: the restored build cache is several GB on disk.
+      # CLOACINA-T-1374: the compiled dependencies of the CI image `deps` are several GB on disk.
       - uses: ./.github/actions/free-disk-space
 
       - name: Install PostgreSQL dev libraries
@@ -166,11 +166,10 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Compiled dependencies (CI image)
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       - name: Old minor from crates.io, the release under test through a path override
         run: cargo test -p cloacina-compiler --features sqlite --test interface_registry -- --ignored --nocapture
@@ -343,17 +342,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # CLOACINA-T-1374: the restored build cache is several GB on disk.
+      # CLOACINA-T-1374: the compiled dependencies of the CI image `deps` are several GB on disk.
       - uses: ./.github/actions/free-disk-space
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Compiled dependencies (CI image)
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -691,12 +689,11 @@ jobs:
         if: steps.plan.outputs.run == 'true'
         uses: dtolnay/rust-toolchain@1.100.0
 
-      - name: Cache Rust dependencies
+      - name: Compiled dependencies (CI image)
         if: steps.plan.outputs.run == 'true'
-        uses: Swatinem/rust-cache@v2
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       - name: Install libpq
         if: steps.plan.outputs.run == 'true'
@@ -716,6 +713,15 @@ jobs:
 
       # The images of this build, loaded into the runner's Docker under the
       # names the driver pushes to the cluster's registry (--skip-build).
+      # The stage `deps` of the Dockerfile is a prebuilt image, when the
+      # registry has it (CLOACINA-T-1374); else the build makes the stage.
+      - name: Dependency layer of the server image (CI image)
+        id: server-deps
+        if: steps.plan.outputs.run == 'true'
+        uses: ./.github/actions/ci-image
+        with:
+          image: server-deps
+
       - name: Server image of this build
         if: steps.plan.outputs.run == 'true'
         uses: docker/build-push-action@v6
@@ -724,7 +730,8 @@ jobs:
           file: Dockerfile
           load: true
           tags: localhost:5050/cloacina-server:bdd-upgrade
-          cache-from: type=gha,scope=server-image-amd64
+          build-args: |
+            DEPS_IMAGE=${{ steps.server-deps.outputs.reference || 'deps' }}
 
       - name: Agent image of this build
         if: steps.plan.outputs.run == 'true'
@@ -786,7 +793,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # CLOACINA-T-1374: the restored build cache is several GB on disk.
+      # CLOACINA-T-1374: the compiled dependencies of the CI image `deps` are several GB on disk.
       - uses: ./.github/actions/free-disk-space
 
       - name: Set up Rust
@@ -801,11 +808,10 @@ jobs:
           curl -fsSL "https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz" \
             | tar -xz -C /usr/local/bin trunk
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Compiled dependencies (CI image)
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -901,11 +907,10 @@ jobs:
           platforms: ${{ matrix.platform }}
           outputs: type=image,name=${{ steps.img.outputs.image }},push-by-digest=true,name-canonical=true,push=true
           provenance: false
-          cache-from: type=gha,scope=server-image-${{ matrix.arch }}
-          # ignore-error: the GHA cache backend intermittently 404s on cache
-          # export (`ERROR: failed to solve: not_found`) AFTER the image has
-          # already been pushed — a lost cache is not worth a red nightly.
-          cache-to: type=gha,mode=max,ignore-error=true,scope=server-image-${{ matrix.arch }}
+          # No layer cache (CLOACINA-T-1374): an export would put the `deps`
+          # stage, about 1 GB for each architecture, in the Actions cache of
+          # the repository each night, and push the build caches of main out
+          # of its 10 GB.
 
       - name: Export digest
         env:

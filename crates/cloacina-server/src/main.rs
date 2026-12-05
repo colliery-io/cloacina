@@ -429,6 +429,16 @@ struct Cli {
     )]
     agent_key_rotate_days: u32,
 
+    /// A PEM file of CA certificates that the outbound HTTPS calls
+    /// (`wasi:http`) of WASM plugins trust in addition to the public roots:
+    /// for an internal service whose certificate a private CA signs. The file
+    /// is read once at start; a file that is missing, empty or holds a
+    /// certificate that is not valid stops the start. It grants no egress.
+    /// The Kubernetes actuator gives it to the agents and compilers it
+    /// starts.
+    #[arg(long, env = "CLOACINA_EXTRA_CA_BUNDLE", value_name = "PATH")]
+    extra_ca_bundle: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -505,6 +515,12 @@ async fn main() -> Result<()> {
         .map_err(anyhow::Error::msg)?;
         cloacina_server::alerts::install(config);
     }
+
+    // CLOACINA-T-1398: the extra CA bundle of WASM plugins. A bundle that
+    // cannot be used stops the start. After the crypto provider: fidius
+    // builds a rustls config from it.
+    cloacina::registry::loader::extra_ca::install_from_path(cli.extra_ca_bundle.as_deref())
+        .map_err(|e| anyhow::anyhow!("--extra-ca-bundle / CLOACINA_EXTRA_CA_BUNDLE: {e}"))?;
 
     // The package upload limit (CLOACINA-T-1048).
     cloacina_server::upload_limit::set_max_package_bytes(cli.max_package_bytes)
@@ -693,6 +709,38 @@ mod tests {
         let cli =
             Cli::try_parse_from(["cloacina-server", "--max-unpacked-bytes", "1073741824"]).unwrap();
         assert_eq!(cli.max_unpacked_bytes, 1_073_741_824);
+    }
+
+    // CLOACINA-T-1398: the extra CA bundle is not set by default, and the
+    // flag and the variable name a path.
+    #[test]
+    fn extra_ca_bundle_is_unset_by_default_and_names_a_path() {
+        use clap::CommandFactory;
+        let cli = Cli::try_parse_from(["cloacina-server"]).unwrap();
+        assert_eq!(cli.extra_ca_bundle, None);
+        let cli = Cli::try_parse_from([
+            "cloacina-server",
+            "--extra-ca-bundle",
+            "/etc/cloacina/extra-ca/ca-bundle.pem",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.extra_ca_bundle,
+            Some(std::path::PathBuf::from(
+                "/etc/cloacina/extra-ca/ca-bundle.pem"
+            ))
+        );
+        let command = Cli::command();
+        let arg = command
+            .get_arguments()
+            .find(|a| a.get_id() == "extra_ca_bundle")
+            .expect("the flag exists");
+        assert_eq!(
+            arg.get_env(),
+            Some(std::ffi::OsStr::new(
+                cloacina::registry::loader::extra_ca::EXTRA_CA_BUNDLE_ENV
+            ))
+        );
     }
 
     // CLOACINA-T-1083: agent keys live 30 days and are rotated with 10 left.

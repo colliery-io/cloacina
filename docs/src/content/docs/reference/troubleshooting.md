@@ -564,6 +564,8 @@ open in the outbox.
 `--reactor-checkpoint-max-bytes` (256 KiB by default). The agent does not
 send such a checkpoint. The reactor keeps running, but nothing after its
 last stored checkpoint is durable, and the agent does not ack its injected events.
+On a server with `--single-trust`, the size is that of the reactor's rows in
+the database, and the server does not write them.
 
 **Fix:** make the state smaller. `largest_accumulators` names the
 accumulators to look at. Lower the `capacity` of a state accumulator or the

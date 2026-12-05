@@ -65,6 +65,45 @@ to the agent:
 - The `cloacina-agent` chart mounts the file from `server.ca.configMap` or
   `server.ca.secret`, with the key in `server.ca.key` (default `ca.crt`).
 
+## A private CA for WASM providers: `--extra-ca-bundle`
+
+A WASM provider makes its HTTPS calls through `wasi:http`. These calls trust
+the public root certificates. If a private CA signs the certificate of an
+internal service that a provider calls, give the CA to each process that runs
+WASM providers:
+
+- `--extra-ca-bundle <path>` (`CLOACINA_EXTRA_CA_BUNDLE`) on
+  `cloacina-server`, `cloacina-agent` and `cloacina-compiler`: a PEM file with
+  one or more CA certificates. `wasi:http` calls trust them and the public
+  roots.
+- Each process reads the file once at start. A file that is missing, empty or
+  holds a certificate that is not valid stops the start, and the error names
+  the file.
+- The file grants no egress. A provider still needs its `http` grant, and
+  the grant decides each request.
+- The file applies to `wasi:http` only. A provider that opens its own TLS
+  connection over `wasi:sockets` does not use it.
+- Put the intermediate CA in the file when a server does not send it.
+- The agent gives the file to its worker processes, and the compiler to its
+  describe step.
+- Native providers do not use the file. They have their own settings, for
+  example `POSTGRES_<CONNECTION>_SSLROOTCERT` and
+  `MYSQL_<CONNECTION>_SSLROOTCERT` (see [Providers](../../../reference/providers/)).
+- It is not the file of `--ca-file`: that one is for the agent's connection
+  to the server.
+
+In Kubernetes:
+
+- The `cloacina-server` chart mounts the file into the server and the
+  chart's compiler from `extraCaBundle.configMap` or `extraCaBundle.secret`,
+  with the key in `extraCaBundle.key` (default `ca-bundle.pem`).
+- With `fleet.actuator=kubernetes`, the server copies the file to the Secret
+  `cloacina-extra-ca-bundle` of each tenant namespace. It mounts the Secret
+  into the agents and the compilers that it starts.
+- The `cloacina-agent` chart has the same `extraCaBundle` values, for agents
+  that you install yourself.
+- The Docker actuator does not give the file to its agents.
+
 ## The chart's network policies
 
 By default, the `cloacina-server` chart closes its ports. The policies need a

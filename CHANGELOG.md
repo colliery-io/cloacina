@@ -771,7 +771,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     It drops nothing.
   - With a database, the two checkpoint sizes apply to the bytes of the
     reactor's rows together. Over the maximum the state is not written, the
-    error names the setting, and the reactor runs on.
+    error names the setting, and the reactor runs on. On a server with
+    `--single-trust`, `GET /v1/health/reactors` then shows the reactor as
+    `degraded` with `checkpoint_over_max` (`bytes`, `max_bytes`,
+    `largest_accumulators`), as for a reactor on an agent.
   - To raise a limit in embedded use, give the scheduler its limits:
     `ComputationGraphScheduler::new(registry).with_limits(ReactorLimits {
     value_max_bytes: .., ..ReactorLimits::DEFAULT })`, or start the graph
@@ -784,6 +787,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **An extra CA file for the HTTPS calls of WASM plugins**
+  (CLOACINA-T-1398). `--extra-ca-bundle` / `CLOACINA_EXTRA_CA_BUNDLE` on
+  `cloacina-server`, `cloacina-agent` and `cloacina-compiler` (and
+  `extra_ca_bundle` in `[server]` and `[compiler]` of `cloacinactl`): a PEM
+  file of CA certificates that `wasi:http` calls of WASM plugins trust in
+  addition to the public roots. Read once at start; a file that is missing,
+  empty or holds a certificate that is not valid stops the start. It grants
+  no egress. Agent workers and the compiler's describe step get it too. The
+  Kubernetes actuator copies it to the Secret `cloacina-extra-ca-bundle` of
+  each tenant namespace and mounts it into the agents and compilers it
+  starts. Both charts have `extraCaBundle.configMap` / `.secret` / `.key`.
+  Not set: nothing changes.
 - **Graph runner: a native reactor member and a Python stream accumulator
   are tested in a worker** (CLOACINA-T-1382). The lane
   `angreal test e2e graph-runner` runs a reactor with a member of a native
@@ -1177,6 +1192,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **fidius 0.6.1** (CLOACINA-T-1398). The fidius crates move from `=0.6.0`
+  to `=0.6.1`, with the providers, examples and fixtures. The ABI version
+  stays 600. 0.6.1
+  adds the extra CA roots of `wasi:http`, and a dropped handle of a native
+  async call waits for the plugin's runtime to stop.
 - **`cloacina_fleet_poll_floor_tenants` counts tenants with a reactor too**
   (COLLIERY-I-0689). The fleet loop keeps one agent for a tenant with a poll
   trigger or a reactor.
@@ -1258,6 +1278,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A reactor's count of fires includes each fire its list shows**
+  (CLOACINA-T-1400). The report of a reactor's worker read the count first
+  and the list of fires after, and a fire went into the list before the
+  count. A report written during a fire could show the fire in
+  `GET /v1/health/reactors/{name}/fires` while `fires` in
+  `GET /v1/health/reactors` did not count it yet; the next report put it
+  right. The count, the time of the last fire and the list now change
+  together and are read together, and a graph shows the count of its reactor
+  from the same read.
 - **`package list --needs-new-build` names the interface of a package built
   with an older fidius** (CLOACINA-T-1370). A package built against the 0.12
   crates uses fidius 0.5, which this release does not open. Its row had no

@@ -36,6 +36,10 @@ jobs:
   # build that warms a cache, so they read no cache and write none.
   build:
     name: ${{ matrix.image.name }} (${{ matrix.target.arch }})
+    # CLOACINA-T-1374: `!cancelled()`, because the job of ci.yml that calls
+    # this workflow can have a skipped job (`CI images`) in its `needs`, and
+    # a job with no status check in its `if` does not run after a skipped job.
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -43,12 +47,15 @@ jobs:
           - name: cloacina-server
             file: Dockerfile
             cache: server-image
+            deps: server-deps
           - name: cloacina-agent
             file: docker/Dockerfile.agent
             cache: ''
+            deps: agent-deps
           - name: cloacina-compiler
             file: deploy/docker/compiler.Dockerfile
             cache: ''
+            deps: compiler-deps
         target:
           - platform: linux/amd64
             arch: amd64
@@ -83,6 +90,17 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # CLOACINA-T-1374: in a CI build (no `publish`) on amd64, the stage
+      # `deps` of the Dockerfile is a prebuilt image, when the registry has
+      # it. A release build, an arm64 build and a build with no image make
+      # the stage themselves (`DEPS_IMAGE=deps`).
+      - name: Dependency layer (CI image)
+        id: deps
+        if: ${{ !inputs.publish && matrix.target.arch == 'amd64' }}
+        uses: ./.github/actions/ci-image
+        with:
+          image: ${{ matrix.image.deps }}
+
       # With `publish`: push by digest, for the manifest job. Without: load the
       # image into the runner's Docker; nothing leaves the runner.
       - name: Build (native ${{ matrix.target.platform }})
@@ -94,6 +112,8 @@ jobs:
           platforms: ${{ matrix.target.platform }}
           outputs: ${{ inputs.publish && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', steps.img.outputs.image) || format('type=docker,name={0}:dry-run', steps.img.outputs.image) }}
           provenance: false
+          build-args: |
+            DEPS_IMAGE=${{ steps.deps.outputs.reference || 'deps' }}
           cache-from: ${{ matrix.image.cache != '' && format('type=gha,scope={0}-{1}', matrix.image.cache, matrix.target.arch) || '' }}
           # ignore-error: the GHA cache backend intermittently 404s on cache
           # export AFTER the image has already been pushed — a lost cache is
@@ -173,7 +193,7 @@ jobs:
   manifest:
     name: ${{ matrix.image }} manifest
     needs: [build]
-    if: inputs.publish
+    if: ${{ !cancelled() && inputs.publish && needs.build.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:

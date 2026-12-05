@@ -145,6 +145,21 @@ def _reactor(stack: FleetStack, reactor: str = REACTOR) -> dict | None:
     return next((r for r in items if r["name"] == reactor), None)
 
 
+def _wait_fires_above(stack: FleetStack, before: int, what: str, timeout_s: float = 30.0) -> int:
+    """Wait for the reactor's count of fires in the API to pass `before`; give the count."""
+    deadline = time.time() + timeout_s
+    while True:
+        count = (_reactor(stack) or {}).get("fires", 0)
+        if count > before:
+            return count
+        if time.time() >= deadline:
+            raise AssertionError(
+                f"{what}: the API shows {count} fire(s) of the reactor after {timeout_s:.0f} s, "
+                f"and it showed {before} before"
+            )
+        time.sleep(1.0)
+
+
 def _metric_fires(stack: FleetStack) -> float:
     """`cloacina_reactor_fires_total` of the reactor in the server's `/metrics`."""
     with urllib.request.urlopen(f"{stack.server_url}/metrics", timeout=10) as resp:
@@ -374,9 +389,13 @@ def graph_runner():
             ),
             timeout_s=30.0,
         )
-        assert _reactor(stack)["fires"] > before
+        # CLOACINA-T-1400: the count comes with a report of the agent, so wait for it.
+        counted = _wait_fires_above(stack, before, "the manual fire is not in the reactor's count")
         fired = _firings()
-        print(f"  ok: the API shows the reactor, its graph, accumulators and fires; a manual fire ran ({fired} firings)")
+        print(
+            "  ok: the API shows the reactor, its graph, accumulators and fires; a manual fire ran "
+            f"({fired} firings; the count went from {before} to {counted})"
+        )
 
         # CLOACINA-T-1321: a pause and a resume go to the owner agent, and
         # the worker's report says what the reactor did with them.
@@ -576,7 +595,11 @@ def graph_runner():
         _wait("the third event to be acked", lambda: _events() == {"acked": 3}, timeout_s=60.0)
         assert _inject(stack, "orderbook", {"best_bid": 101.0, "best_ask": 101.2}) == 1
         _wait("the fourth event to be acked", lambda: _events() == {"acked": 4}, timeout_s=60.0)
-        assert _firings() > fired, (_firings(), fired)
+        _wait(
+            f"a firing on the second agent (there were {fired} before the failover)",
+            lambda: _firings() > fired and _firings(),
+            timeout_s=30.0,
+        )
         after = _assignment()
         assert after["agent"] == row["agent"] and after["epoch"] == 2, after
         listed = _reactor(stack)

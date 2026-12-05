@@ -668,6 +668,32 @@ def helm_lint():
             present=[_env("CLOACINA_FLEET_ACTUATOR", "kubernetes"), "kind: ClusterRole"],
             absent=["--single-trust"])
 
+    # The extra CA bundle of WASM plugins (CLOACINA-T-1398): nothing by
+    # default; with a ConfigMap or a Secret the server and the chart's
+    # compiler mount it and name it in CLOACINA_EXTRA_CA_BUNDLE; not both.
+    ca_base = ["--set", "database.url=postgres://u:p@h:5432/d", "--set", "compiler.enabled=true"]
+    out = _render(ca_base)
+    _expect(out, "no extra CA bundle", absent=["CLOACINA_EXTRA_CA_BUNDLE", "extra-ca"])
+    for kind, ref in (("configMap", "name: private-ca"), ("secret", "secretName: private-ca")):
+        out = _render([*ca_base, "--set", f"extraCaBundle.{kind}=private-ca"])
+        for deployment in ("cloacina-cloacina-server", "cloacina-cloacina-server-compiler"):
+            doc = _doc(out, "Deployment", deployment)
+            _expect(doc, f"extra CA bundle from a {kind}, {deployment}", present=[
+                _env("CLOACINA_EXTRA_CA_BUNDLE", "/etc/cloacina/extra-ca/ca-bundle.pem"),
+                "- name: extra-ca\n              mountPath: /etc/cloacina/extra-ca\n"
+                "              readOnly: true",
+                ref,
+            ])
+    rc = subprocess.run(
+        ["helm", "template", "cloacina", str(CHART_DIR), *ca_base, "--set", FLEET_CHOICE,
+         "--set", "extraCaBundle.configMap=a", "--set", "extraCaBundle.secret=b"],
+        capture_output=True, text=True, check=False,
+    )
+    if rc.returncode == 0 or "not both" not in rc.stderr:
+        print("error: server helm template should fail with both extraCaBundle values:\n"
+              + rc.stderr, file=sys.stderr)
+        sys.exit(1)
+
     # ── cloacina-agent chart (CLOACI-T-0635) ───────────────────────────
     _run(["helm", "lint", str(AGENT_CHART_DIR)])
 
@@ -708,6 +734,31 @@ def helm_lint():
     )
     if rc.returncode == 0 or "not both" not in rc.stderr:
         print("error: agent helm template should fail with both server.ca values:\n"
+              + rc.stderr, file=sys.stderr)
+        sys.exit(1)
+
+    # The extra CA bundle of WASM plugins (CLOACINA-T-1398): none by default;
+    # a ConfigMap or a Secret is mounted and named in CLOACINA_EXTRA_CA_BUNDLE;
+    # not both.
+    print(f"$ {' '.join(agent)}", flush=True)
+    out = subprocess.run(agent, check=True, capture_output=True, text=True).stdout
+    _expect(out, "agent, no extra CA bundle", absent=["CLOACINA_EXTRA_CA_BUNDLE", "extra-ca"])
+    for kind, ref in (("configMap", "name: private-ca"), ("secret", "secretName: private-ca")):
+        cmd = agent + ["--set", f"extraCaBundle.{kind}=private-ca"]
+        print(f"$ {' '.join(cmd)}", flush=True)
+        out = subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+        _expect(out, f"agent, extra CA bundle from a {kind}", present=[
+            _env("CLOACINA_EXTRA_CA_BUNDLE", "/etc/cloacina/extra-ca/ca-bundle.pem"),
+            "- name: extra-ca\n              mountPath: /etc/cloacina/extra-ca\n"
+            "              readOnly: true",
+            ref,
+        ])
+    rc = subprocess.run(
+        agent + ["--set", "extraCaBundle.configMap=a", "--set", "extraCaBundle.secret=b"],
+        capture_output=True, text=True, check=False,
+    )
+    if rc.returncode == 0 or "not both" not in rc.stderr:
+        print("error: agent helm template should fail with both extraCaBundle values:\n"
               + rc.stderr, file=sys.stderr)
         sys.exit(1)
 
