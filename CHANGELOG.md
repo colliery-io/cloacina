@@ -771,7 +771,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     It drops nothing.
   - With a database, the two checkpoint sizes apply to the bytes of the
     reactor's rows together. Over the maximum the state is not written, the
-    error names the setting, and the reactor runs on.
+    error names the setting, and the reactor runs on. On a server with
+    `--single-trust`, `GET /v1/health/reactors` then shows the reactor as
+    `degraded` with `checkpoint_over_max` (`bytes`, `max_bytes`,
+    `largest_accumulators`), as for a reactor on an agent.
   - To raise a limit in embedded use, give the scheduler its limits:
     `ComputationGraphScheduler::new(registry).with_limits(ReactorLimits {
     value_max_bytes: .., ..ReactorLimits::DEFAULT })`, or start the graph

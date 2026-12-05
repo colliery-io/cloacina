@@ -351,6 +351,17 @@ pub async fn list_reactors(
                 .unwrap_or(
                     serde_json::json!({"state": if !r.running { "stopped" } else { "running" }}),
                 );
+            // CLOACINA-T-1380: a reactor whose state is over the checkpoint
+            // maximum shows as a reactor on an agent does.
+            let health = match state
+                .graph_scheduler
+                .checkpoint_over_max(r.tenant_id.as_deref(), &r.name)
+            {
+                Some(over) => {
+                    cloacina::computation_graph::report::health_over_checkpoint_max(&health, &over)
+                }
+                None => health,
+            };
             ReactorStatus {
                 name: r.name,
                 health,
