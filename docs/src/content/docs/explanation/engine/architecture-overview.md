@@ -15,7 +15,8 @@ module) into your application and drive it through the
 [runner](../../primitives/workflows/runner/). There is no separate process.
 
 **Daemon (`cloacinactl daemon`).** A local process that watches directories for
-`.cloacina` packages, loads them, and runs their cron schedules and triggers. It
+`.cloacina` packages, loads the Python packages, and runs their cron schedules
+and triggers. It does not build Rust packages, so it refuses them. It
 builds a runner on SQLite, a filesystem package registry, and a reconciler that
 keeps the loaded packages equal to what is on disk. SIGHUP reloads the
 configuration and the watch directories; SIGINT and SIGTERM drain running work.

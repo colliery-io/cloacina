@@ -40,7 +40,8 @@ Stop at the component level. Do not draw a code-level diagram, and do not use `C
 - **Name.** Use the name that the code has: the binary (`cloacina-server`), the type (`TaskScheduler`) or the module. Write the name the same way in each diagram. A person or an outside system has the name that the context diagram gives it.
 - **Description.** Write one sentence that says what the element does. Start with a verb, and end with a full stop.
 - **Technology.** Give it for a container and for a component, for example `Rust, axum`. A person or an outside system has none.
-- **Alias.** Use the name in lower case with `_` for each other character: `tenant_team`, `cloacina_server`.
+- **Name without a type.** If a step has no type and no module, use the name of its function (`prepare_package`). A database schema has the name of the schema (`cloacina_global`) or the words "Tenant schema". A Kubernetes object has the name of the object (`cloacina-tenant-env`) and is an outside system.
+- **Alias.** Use the name in lower case with `_` for each other character: `tenant_team`, `cloacina_server`. A short alias is also correct when the diagram has one shape of that kind: `server`, `agent`, `db`.
 
 Use these macros:
 
@@ -72,7 +73,8 @@ Mermaid puts the shapes in rows, in the order of the source. It puts the shapes 
 - End each diagram with `UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")`. Use a maximum of 3 shapes in each row.
 - Use a maximum of 9 shapes and 10 relations in a diagram. If a diagram needs more, make two diagrams. For example, one diagram shows the people and the containers, and a second diagram shows the containers and the outside systems.
 - Put the shapes in an order that keeps the lines apart. Put a caller in the row above the shape that it calls, in the same column or the next column.
-- Mermaid writes a label at the middle of its line. If a label is on a shape or on a different label, move it: `UpdateRelStyle(from, to, $offsetX="-40", $offsetY="-45")`. For a relation between two shapes of one row, move the label above or below the row.
+- Mermaid writes a label at the middle of its line. If a label is on a shape or on a different label, move it: `UpdateRelStyle(from, to, $offsetX="-40", $offsetY="-45")`. For a relation between two shapes of one row, move the label above or below the row. The label starts at the middle of the line, so a negative `$offsetX` of half the width of the label puts it at the centre. The offsets are in the units of the diagram. On a desktop screen the page shows the diagram at about half size. An offset of 40 then moves the label about 20 pixels.
+- Mermaid does not start a new row count at a boundary. The first row of a boundary holds 3 shapes minus the number of shapes in the last row before it. The shapes of a second boundary can then stack in one column. To correct this, end the boundary before it on a full row of 3 shapes, or use one boundary in the diagram.
 - Mermaid breaks a row when the row is wider than the screen. On a phone, each row has one shape. Do the check of the layout on a desktop screen.
 
 ## Colours
