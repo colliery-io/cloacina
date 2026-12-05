@@ -943,6 +943,15 @@ jobs:
         if: matrix.provider == 'cloacina-provider-postgres'
         run: cargo test -p cloacina --features constructors-wasm --test constructor_provider_postgres_native
 
+      # COLLIERY-I-0689: the loader tests of a native provider, with the
+      # async members and the back pressure test of a stream source. They
+      # ran only in the nightly Constructor Suite. The step above built
+      # cloacina with the same features; this test builds its own fixture
+      # and needs no service.
+      - name: Native provider loader tests (constructor_provider_native)
+        if: matrix.provider == 'cloacina-provider-postgres'
+        run: cargo test -p cloacina --features constructors-wasm --test constructor_provider_native
+
       # The certify harness is also the consumer fixture: it packages the
       # provider and runs each member on an embedded runner.
       - name: Certify harness

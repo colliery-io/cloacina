@@ -280,6 +280,15 @@ jobs:
       # exercises roles, isolation, whoami, local login, and the leak-fix
       # regression end-to-end. Lives in the rust/postgres leg because that leg
       # already compiled cloacina-server for its lib tests.
+      # COLLIERY-I-0689: two test files of crates/cloacina/tests that no job
+      # ran. They use a SQLite file and no service. The features are the
+      # features of the step above, so cargo compiles only the two programs.
+      - name: Embedded runner tests (sqlite_runner_restart, trigger_cursor_embedded)
+        if: matrix.layer == 'rust' && matrix.backend == 'sqlite'
+        run: |
+          cargo test -p cloacina --no-default-features --features sqlite,macros \
+            --test sqlite_runner_restart --test trigger_cursor_embedded
+
       - name: Run auth integration tests (postgres)
         if: matrix.layer == 'rust' && matrix.backend == 'postgres'
         run: angreal test auth
