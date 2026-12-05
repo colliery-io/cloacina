@@ -11,7 +11,11 @@ on the server it runs on, the way a team's own automation does:
 - every time, it starts one run by hand through the API, and tries its key on
   another tenant;
 - four times an hour it starts the probe of the chapter "tenants"
-  (`standing_probe`), which reports what a task can reach of another tenant.
+  (`standing_probe`), which reports what a task can reach of another tenant;
+- every time, it produces events to its tenant's topic of the standing
+  Redpanda broker and injects events through the API, for the reactor of its
+  tenant (CLOACINA-T-1393). It records the id of each event, and the
+  partition and offset the broker gave a produced one.
 
 It writes what it did into its context, under `standing_driver_actions`: a
 list of small records with names, versions and status codes. It never writes a
@@ -80,6 +84,19 @@ PROBE_SLOTS = (1, 4, 7, 10)
 
 # The name the broken Rust version calls and does not define: rustc names it.
 BROKEN_MARK = "standing_target_total_that_does_not_exist"
+
+# The reactor of the tenant (CLOACINA-T-1393). Each run produces events to the
+# tenant's topic, through the HTTP proxy of the standing Redpanda broker, and
+# injects events through the API into the reactor's Kafka accumulator. The
+# broker's proxy and the topic are in the agent's environment.
+REACTOR_EVENTS = "standing_events"
+REACTOR_PRODUCE = 3
+REACTOR_INJECT = 2
+REACTOR_PARTITIONS = 2
+REACTOR_PRODUCE_ACTION = "reactor_produce"
+REACTOR_INJECT_ACTION = "reactor_inject"
+PROXY_ENV = "CLOACINA_VAR_STANDING_REDPANDA_PROXY"
+TOPIC_ENV = "CLOACINA_VAR_STANDING_REACTOR_TOPIC"
 
 # --- the source of the two target packages ----------------------------------
 
@@ -262,6 +279,7 @@ def plan_actions(slot):
     actions.append({"action": "other_tenant", "kind": ""})
     if slot in PROBE_SLOTS:
         actions.append({"action": "probe", "kind": ""})
+    actions.append({"action": "reactor_events", "kind": ""})
     return actions
 
 
@@ -416,6 +434,68 @@ def _start_probe(server, key, tenant, other_tenant):
     return {"action": "probe", "workflow": PROBE_WORKFLOW, "status": status, "execution_id": execution}
 
 
+def event_id(tenant, kind, run, number):
+    """`rx.<tenant>.<k|i>.<epoch seconds of the run>.<n>`."""
+    return f"rx.{tenant}.{kind}.{int(run)}.{int(number)}"
+
+
+def _produce(proxy, topic, records):
+    """One produce through the broker's HTTP proxy. Returns (status, the
+    offsets it gave or []). No key of the server goes to the broker."""
+    request = urllib.request.Request(f"{proxy.rstrip('/')}/topics/{topic}", method="POST",
+                                     data=json.dumps({"records": records}).encode("utf-8"))
+    request.add_header("Content-Type", "application/vnd.kafka.json.v2+json")
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            text, status = response.read().decode("utf-8", "replace"), response.status
+    except urllib.error.HTTPError as exc:
+        text, status = exc.read().decode("utf-8", "replace"), exc.code
+    except Exception:  # noqa: BLE001 - a call that fails is a record, not a crash
+        return None, []
+    try:
+        body = json.loads(text) if text else {}
+    except ValueError:
+        body = {}
+    offsets = body.get("offsets") if isinstance(body, dict) else None
+    return status, offsets if isinstance(offsets, list) else []
+
+
+def _reactor_events(server, key, tenant, run):
+    """Produce events to the tenant's topic and inject events through the
+    API. Two records: what was produced, with the partition and the offset of
+    each event, and what was injected, with the status of each call."""
+    proxy, topic = os.environ.get(PROXY_ENV, ""), os.environ.get(TOPIC_ENV, "")
+    produced = {"action": REACTOR_PRODUCE_ACTION, "topic": topic, "events": []}
+    if not proxy or not topic:
+        produced["skipped"] = "no broker proxy or no topic in the environment"
+    else:
+        events = [{"id": event_id(tenant, "k", run, n), "kind": "k", "tenant": tenant,
+                   "sent_at": _now()} for n in range(REACTOR_PRODUCE)]
+        records = [{"value": event, "partition": n % REACTOR_PARTITIONS}
+                   for n, event in enumerate(events)]
+        status, offsets = _produce(proxy, topic, records)
+        produced["status"] = status
+        for n, event in enumerate(events):
+            given = offsets[n] if n < len(offsets) and isinstance(offsets[n], dict) else {}
+            produced["events"].append({
+                "id": event["id"],
+                "partition": given.get("partition", records[n]["partition"]),
+                "offset": given.get("offset"),
+                "error_code": given.get("error_code")})
+    produced["at"] = _now()
+    injected = {"action": REACTOR_INJECT_ACTION, "accumulator": REACTOR_EVENTS, "events": []}
+    for n in range(REACTOR_INJECT):
+        event = {"id": event_id(tenant, "i", run, n), "kind": "i", "tenant": tenant,
+                 "sent_at": _now()}
+        status, body = _call(server, key, "POST", f"/v1/health/accumulators/{REACTOR_EVENTS}/inject",
+                             body={"event": event})
+        delivered = body.get("delivered") if isinstance(body, dict) else None
+        injected["events"].append({"id": event["id"], "status": status, "delivered": delivered,
+                                   "sent_at": event["sent_at"]})
+    injected["at"] = _now()
+    return [produced, injected]
+
+
 def _mark(context, task):
     """One marked line for each start of a task body."""
     line = "STANDING_MARK " + json.dumps({
@@ -490,6 +570,10 @@ def act(context):
                 note(_other_tenant(context, server, key, context.get("other_tenant", "") or ""))
             elif action == "probe":
                 note(_start_probe(server, key, tenant, context.get("other_tenant", "") or ""))
+            elif action == "reactor_events":
+                run = _epoch(context.get("scheduled_time", None)) or time.time()
+                for record in _reactor_events(server, key, tenant, run):
+                    records.append(record)
         except Exception as exc:  # noqa: BLE001 - one action that fails does not stop the rest
             note({"action": action, "error": exc.__class__.__name__})
 

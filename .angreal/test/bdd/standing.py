@@ -8,8 +8,9 @@ What it does, by flag:
   description. No cluster, no containers. Safe anywhere.
 - `--self-test`: run the unit tests of the suite's shared code and checker.
   No cluster, no server.
-- no flag: bring the deployment up (or attach to it), deploy the tenants and
-  the workload, and run the workload's feature. The deployment is left
+- no flag: bring the deployment up (or attach to it), deploy the Redpanda
+  broker of the reactors (CLOACINA-T-1393), the tenants and the workload, and
+  run the workload's feature. The deployment is left
   standing: this is not a test that tears down. The images are tagged with
   the commit and deployed by digest; on a deployment that is up, the server,
   the agents and the compilers roll to them, and the bring-up fails unless
@@ -485,6 +486,7 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
             print(f"\n--- a planned roll: {len(stale)} pod(s) run older images ---\n")
             roll.begin("server, agents and compilers", commit=revision, pods=len(stale))
         rolled = False
+        restarted = []
         try:
             print("\n--- helm install or upgrade the server (fleet executor, kept database, "
                   "retention) ---\n")
@@ -499,6 +501,11 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
 
             print("\n--- the alert receiver (CLOACINA-T-1115) ---\n")
             world.deploy_alert_receiver(agent_ref)
+
+            print("\n--- the Redpanda broker of the reactors, a topic and an agent "
+                  "environment for each tenant (CLOACINA-T-1393) ---\n")
+            world.deploy_redpanda()
+            env_changed = world.ensure_reactor_env()
 
             print("\n--- port-forward the server API ---\n")
             # A forward that starts again when its pod is replaced: the Failure
@@ -516,6 +523,11 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
             world.provision_workload_tenants(compiler_ref, agent_ref=None if chart_actuator else agent_ref)
             if chart_actuator:
                 _update_actuator_compilers(world, compiler_ref)
+            # Agents that ran before their tenant's environment changed start
+            # again with it.
+            restarted = world.restart_agents(env_changed)
+            if restarted:
+                print(f"  agents restarted for the reactor's environment: {', '.join(restarted)}")
 
             print("\n--- check: every server, agent and compiler pod runs the pushed images ---\n")
             problems, counts = rollout.wait_for_images(lambda: _kube_items(kubeconfig, "pods"),
@@ -534,6 +546,10 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
             if before - after:
                 roll.after_the_fact(upgrade_started, "server, agents and compilers",
                                     "server pods restarted with no window open", commit=revision)
+            elif restarted:
+                roll.after_the_fact(upgrade_started, "agents",
+                                    "agents restarted for the reactor's environment",
+                                    commit=revision)
         deployed = rollout.deployed_record(revision, dirty, tag, refs, digests, time.time())
         rollout.write_deployed(str(REPORT_DIR / "deployed.json"), deployed)
         print(rollout.describe(deployed))

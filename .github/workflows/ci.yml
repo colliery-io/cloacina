@@ -503,6 +503,18 @@ jobs:
           python3 scripts/check_migration_compat.py --self-test
           python3 scripts/check_migration_compat.py
 
+      # CLOACINA-T-1401: a migration on the base branch does not change.
+      # Diesel does not run a changed migration again on a database that
+      # ran it; a change of schema is a new migration.
+      - name: Migrations of the base branch are unchanged
+        if: github.event_name != 'push'
+        env:
+          BASE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+        run: |
+          python3 scripts/check_migrations_frozen.py --self-test
+          git fetch --no-tags --depth=1 origin "$BASE"
+          python3 scripts/check_migrations_frozen.py FETCH_HEAD
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 

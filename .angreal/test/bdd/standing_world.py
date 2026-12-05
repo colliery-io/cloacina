@@ -14,13 +14,14 @@ Nothing in this file runs against a cluster until a method is called.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
 import time
 from pathlib import Path
 
-from .suite import alerts, workload
+from .suite import alerts, redpanda, workload
 from .world import PublishWorld
 
 TERMINAL = ("Completed", "Failed", "Cancelled")
@@ -120,7 +121,8 @@ class StandingWorld(PublishWorld):
         rows = {}
         for package in workload.PACKAGES:
             rows[package.name] = self.ensure_version(
-                tenant, package.name, package.fixture, package.version, key=self.keys[tenant])
+                tenant, package.name, package.fixture, package.version, key=self.keys[tenant],
+                timeout_s=package.build_timeout_s)
         return rows
 
     def ensure_driver_secret(self, tenant):
@@ -200,6 +202,78 @@ class StandingWorld(PublishWorld):
             self.ensure_probe_secret(tenant)
             self.setup_schedules(tenant)
         self.workload_ready = True
+
+    def stage_fixture(self, name, *, version=None, patch_crates=False):
+        """A fixture staged as the publishing chapter stages it, with
+        `__WORKSPACE__` in its manifests made the workspace the compiler image
+        carries: the reactor's package names its provider by path."""
+        staged = super().stage_fixture(name, version=version, patch_crates=patch_crates)
+        for rel in ("package.toml", "Cargo.toml"):
+            path = staged / rel
+            if path.exists():
+                text = path.read_text()
+                if "__WORKSPACE__" in text:
+                    path.write_text(text.replace("__WORKSPACE__", "/workspace"))
+        return staged
+
+    # -- the reactor's broker (CLOACINA-T-1393) ------------------------------------
+
+    def _apply(self, items, what):
+        proc = subprocess.run(["kubectl", "apply", "-f", "-"],
+                              input=json.dumps({"apiVersion": "v1", "kind": "List", "items": items}),
+                              env=self._kube_env(), text=True, capture_output=True, check=False)
+        if proc.returncode != 0:
+            raise AssertionError(f"failed to apply {what}: {proc.stderr}")
+
+    def deploy_redpanda(self):
+        """The Redpanda broker in the deployment's namespace, ready, and a
+        topic for each tenant. A broker that is there stays as it is."""
+        self._apply(redpanda.manifests(self.ns), "the Redpanda broker")
+        self.kubectl("rollout", "status", f"deploy/{workload.REDPANDA}", "-n", self.ns,
+                     "--timeout=300s")
+        for tenant in self.tenants:
+            proc = self.kubectl(*redpanda.create_topic_args(self.ns, tenant), check=False)
+            output = f"{proc.stdout}\n{proc.stderr}"
+            if not redpanda.topic_made(proc.returncode, output):
+                raise AssertionError(f"the topic of {tenant} was not made: {output.strip()[-400:]}")
+            print(f"  topic {workload.reactor_topic(tenant)}: there")
+
+    def ensure_reactor_env(self):
+        """In each tenant's namespace: the Secret the agents get their
+        environment from (the broker, the topic and the group of the
+        reactor), and the NetworkPolicy that lets them reach the broker.
+        Returns the tenants whose Secret was made or changed: their running
+        agents do not have it yet."""
+        changed = []
+        for tenant in self.tenants:
+            namespace = workload.agent_namespace(tenant)
+            wanted = workload.tenant_env(tenant, self.ns)
+            existing = self.kubectl_json("get", "secret", workload.TENANT_ENV_SECRET, "-n", namespace)
+            have = {}
+            for name, value in ((existing or {}).get("data") or {}).items():
+                have[name] = base64.b64decode(value).decode("utf-8", "replace")
+            self._apply([redpanda.tenant_namespace_manifest(tenant),
+                         redpanda.tenant_env_secret(tenant, self.ns),
+                         redpanda.agent_egress_policy(tenant, self.ns)],
+                        f"the reactor's environment of {tenant}")
+            if have != wanted:
+                changed.append(tenant)
+        return changed
+
+    def restart_agents(self, tenants):
+        """Restart the agent Deployment of each tenant that has one, so its
+        pods start with the tenant's environment. Returns the tenants
+        restarted."""
+        restarted = []
+        for tenant in tenants:
+            namespace = workload.agent_namespace(tenant)
+            if self.kubectl_json("get", "deploy", "cloacina-agent", "-n", namespace) is None:
+                continue
+            self.kubectl("rollout", "restart", "deploy/cloacina-agent", "-n", namespace)
+            self.kubectl("rollout", "status", "deploy/cloacina-agent", "-n", namespace,
+                         "--timeout=300s")
+            restarted.append(tenant)
+        return restarted
 
     def deploy_alert_receiver(self, image):
         """The suite's alert receiver (`suite/alerts.py`, CLOACINA-T-1115) in

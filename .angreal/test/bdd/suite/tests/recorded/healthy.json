@@ -1,5 +1,5 @@
 {
-  "_about": "Written by hand from the API types and the table definitions (no server was run). Three tenants, twenty minutes past noon: the self-driving workflow of team_a published a Python version at 11:40, a Rust version with a build error at 11:50, and went back a version at 12:15. Three disturbances are over: Postgres away from 09:02 (its record has the open line and the closing line), a server replica restarted at 10:02, an agent pod of team_a killed at 11:02.",
+  "_about": "Written by hand from the API types and the table definitions (no server was run). Three tenants, twenty minutes past noon: the self-driving workflow of team_a published a Python version at 11:40, a Rust version with a build error at 11:50, and went back a version at 12:15. Three disturbances are over: Postgres away from 09:02 (its record has the open line and the closing line), a server replica restarted at 10:02, an agent pod of team_a killed at 11:02. Reactors (CLOACINA-T-1393): at 10:00 each self-driving workflow produced three events to its topic and injected two; team_a again at 11:00. Each event is in a stored firing or a mark. team_a's reactor moved from the killed pod to cloacina-agent-7d4b9-a1 at epoch 2, and the server refused a checkpoint of epoch 1 from the killed pod; the other reactors are at epoch 1.",
   "taken_at": "2026-11-27T12:20:00Z",
   "disturbances": [
     {"id": "d-20261127T090200Z-postgres_away", "kind": "postgres_away", "target": "postgres", "start": "2026-11-27T09:02:00Z", "away_seconds": 660},
@@ -104,7 +104,12 @@
         {"role": "team_b$server", "tenant": "team_b", "schema": "team_b", "tables": 31},
         {"role": "team_c$server", "tenant": "team_c", "schema": "team_c", "tables": 31}
       ]},
-      "run_once_global_inbox": {"rows": []}
+      "run_once_global_inbox": {"rows": []},
+      "reactor_assignments": {"rows": [
+        {"tenant_id": "team_a", "reactor_name": "standing_reactor_rx", "agent_id": "cloacina-agent-7d4b9-a1", "epoch": 2, "assigned_at": "2026-11-27T11:03:10.200", "status_at": "2026-11-27T12:19:50.000"},
+        {"tenant_id": "team_b", "reactor_name": "standing_reactor_rx", "agent_id": "cloacina-agent-5c8e1-b1", "epoch": 1, "assigned_at": "2026-11-27T08:00:12.000", "status_at": "2026-11-27T12:19:48.000"},
+        {"tenant_id": "team_c", "reactor_name": "standing_reactor_rx", "agent_id": "cloacina-agent-9a2f4-c1", "epoch": 1, "assigned_at": "2026-11-27T08:00:14.000", "status_at": "2026-11-27T12:19:52.000"}
+      ]}
     },
     "logs": {
       "tenant_wall_acks": {"pods": ["bdd-standing-cloacina-server-5f7c9-a", "bdd-standing-cloacina-server-5f7c9-b"], "rows": [
@@ -112,8 +117,26 @@
          "text": "WARN cloacina_server::routes::delivery_ws: delivery WS: ack refused: the row is not addressed to this connection; nothing changed id=88120 recipient=exec_events:bdd-tenant-wall tenant=Some(\"team_a\")"},
         {"pod": "bdd-standing-cloacina-server-5f7c9-b", "at": "2026-11-27T12:15:01.310Z",
          "text": "\u001b[33m WARN\u001b[0m \u001b[2mcloacina_server::routes::delivery_ws\u001b[0m\u001b[2m:\u001b[0m delivery WS: ack refused: the row is not addressed to this connection; nothing changed \u001b[3mid\u001b[0m\u001b[2m=\u001b[0m88201 \u001b[3mrecipient\u001b[0m\u001b[2m=\u001b[0mexec_events:bdd-tenant-wall"}
+      ]},
+      "reactor_refusals": {"pods": ["bdd-standing-cloacina-server-5f7c9-a", "bdd-standing-cloacina-server-5f7c9-b"], "rows": [
+        {"pod": "bdd-standing-cloacina-server-5f7c9-a", "at": "2026-11-27T11:03:14.510Z",
+         "text": "INFO cloacina_server::routes::delivery_ws: delivery WS: a checkpoint of an agent that is not the owner at that epoch is refused agent_id=\"cloacina-agent-7f6b9-q8r2s\" reactor=standing_reactor_rx epoch=1"}
       ]}
     }
+  },
+  "kafka": {
+    "team_a": {"group": "standing-reactor-team_a", "partitions": [
+      {"topic": "standing.reactor.team_a", "partition": 0, "committed": 44, "log_end": 44},
+      {"topic": "standing.reactor.team_a", "partition": 1, "committed": 40, "log_end": 40}
+    ]},
+    "team_b": {"group": "standing-reactor-team_b", "partitions": [
+      {"topic": "standing.reactor.team_b", "partition": 0, "committed": 22, "log_end": 22},
+      {"topic": "standing.reactor.team_b", "partition": 1, "committed": 20, "log_end": 20}
+    ]},
+    "team_c": {"group": "standing-reactor-team_c", "partitions": [
+      {"topic": "standing.reactor.team_c", "partition": 0, "committed": 12, "log_end": 12},
+      {"topic": "standing.reactor.team_c", "partition": 1, "committed": 10, "log_end": 10}
+    ]}
   },
   "replica_metrics": {"errors": {}, "pods": {
     "bdd-standing-cloacina-server-5f7c9-a": "# TYPE cloacina_fleet_results_stored_for_replica_total counter\ncloacina_fleet_results_stored_for_replica_total{tenant=\"team_a\"} 2\ncloacina_fleet_results_stored_for_replica_total{tenant=\"team_b\"} 1\n",
@@ -207,6 +230,22 @@
            "context": "{\"tenant\": \"team_a\", \"standing_driver_actions\": [{\"action\": \"publish_broken\", \"package\": \"standing-target-rust\", \"version\": \"0.1.2\", \"status\": 201, \"bytes\": 1490, \"at\": \"2026-11-27T11:50:03Z\"}, {\"action\": \"run_by_hand\", \"workflow\": \"standing_target_py\", \"status\": 202, \"execution_id\": \"7b1e0000-0000-4000-8000-0000000a1150\", \"at\": \"2026-11-27T11:50:04Z\"}, {\"action\": \"other_tenant\", \"other_tenant\": \"team_b\", \"packages_status\": 403, \"executions_status\": 403, \"secrets_status\": 403, \"secret_by_name\": \"KeyError\", \"at\": \"2026-11-27T11:50:05Z\"}]}"},
           {"id": "5d0c1a10-0000-4000-8000-0000000a1215", "status": "Completed", "started_at": "2026-11-27T12:15:01.220", "completed_at": "2026-11-27T12:15:05.010",
            "context": "{\"tenant\": \"team_a\", \"standing_driver_actions\": [{\"action\": \"step_back\", \"package\": \"standing-target-py\", \"version\": \"0.1.2\", \"status\": 200, \"at\": \"2026-11-27T12:15:03Z\"}, {\"action\": \"run_by_hand\", \"workflow\": \"standing_target_py\", \"status\": 202, \"execution_id\": \"7b1e0000-0000-4000-8000-0000000a1215\", \"at\": \"2026-11-27T12:15:04Z\"}, {\"action\": \"other_tenant\", \"other_tenant\": \"team_b\", \"packages_status\": 403, \"executions_status\": 403, \"secrets_status\": 403, \"secret_by_name\": \"KeyError\", \"at\": \"2026-11-27T12:15:05Z\"}]}"}
+        ,
+          {"id": "5d0c1a10-0000-4000-8000-0000000a1000", "status": "Completed", "started_at": "2026-11-27T10:00:01.200", "completed_at": "2026-11-27T10:00:06.100",
+           "context": "{\"tenant\": \"team_a\", \"scheduled_time\": \"2026-11-27T10:00:00+00:00\", \"standing_driver_actions\": [{\"action\": \"reactor_produce\", \"topic\": \"standing.reactor.team_a\", \"status\": 200, \"events\": [{\"id\": \"rx.team_a.k.1795773600.0\", \"partition\": 0, \"offset\": 40, \"error_code\": null}, {\"id\": \"rx.team_a.k.1795773600.1\", \"partition\": 1, \"offset\": 38, \"error_code\": null}, {\"id\": \"rx.team_a.k.1795773600.2\", \"partition\": 0, \"offset\": 41, \"error_code\": null}], \"at\": \"2026-11-27T10:00:03Z\"}, {\"action\": \"reactor_inject\", \"accumulator\": \"standing_events\", \"events\": [{\"id\": \"rx.team_a.i.1795773600.0\", \"status\": 200, \"delivered\": 1, \"sent_at\": \"2026-11-27T10:00:03Z\"}, {\"id\": \"rx.team_a.i.1795773600.1\", \"status\": 200, \"delivered\": 1, \"sent_at\": \"2026-11-27T10:00:04Z\"}], \"at\": \"2026-11-27T10:00:04Z\"}]}"},
+          {"id": "5d0c1a10-0000-4000-8000-0000000a1100", "status": "Completed", "started_at": "2026-11-27T11:00:01.200", "completed_at": "2026-11-27T11:00:06.300",
+           "context": "{\"tenant\": \"team_a\", \"scheduled_time\": \"2026-11-27T11:00:00+00:00\", \"standing_driver_actions\": [{\"action\": \"reactor_produce\", \"topic\": \"standing.reactor.team_a\", \"status\": 200, \"events\": [{\"id\": \"rx.team_a.k.1795777200.0\", \"partition\": 0, \"offset\": 42, \"error_code\": null}, {\"id\": \"rx.team_a.k.1795777200.1\", \"partition\": 1, \"offset\": 39, \"error_code\": null}, {\"id\": \"rx.team_a.k.1795777200.2\", \"partition\": 0, \"offset\": 43, \"error_code\": null}], \"at\": \"2026-11-27T11:00:03Z\"}, {\"action\": \"reactor_inject\", \"accumulator\": \"standing_events\", \"events\": [{\"id\": \"rx.team_a.i.1795777200.0\", \"status\": 200, \"delivered\": 1, \"sent_at\": \"2026-11-27T11:00:03Z\"}, {\"id\": \"rx.team_a.i.1795777200.1\", \"status\": 200, \"delivered\": 1, \"sent_at\": \"2026-11-27T11:00:04Z\"}], \"at\": \"2026-11-27T11:00:04Z\"}]}"}
+        ]},
+        "reactor_firings": {"rows": [
+          {"id": "f1a00000-0000-4000-8000-00000000a001", "fired_at": "2026-11-27T10:00:04.100", "payload": "\\002\\000\\000\\000\\000\\000\\000\\000\\017\\000\\000\\000\\000\\000\\000\\000standing_events\\053\\000\\000\\000\\000\\000\\000\\000{\"id\":\"rx.team_a.k.1795773600.0\",\"kind\":\"k\"}\\017\\000\\000\\000\\000\\000\\000\\000standing_polled\\053\\000\\000\\000\\000\\000\\000\\000{\"id\":\"rx.team_a.p.1795773540.0\",\"kind\":\"p\"}"},
+          {"id": "f1a00000-0000-4000-8000-00000000a002", "fired_at": "2026-11-27T10:00:04.300", "payload": "standing_events{\"id\":\"rx.team_a.k.1795773600.1\",\"kind\":\"k\"}standing_polled{\"id\":\"rx.team_a.p.1795773540.0\",\"kind\":\"p\"}"},
+          {"id": "f1a00000-0000-4000-8000-00000000a003", "fired_at": "2026-11-27T10:00:04.500", "payload": "standing_events{\"id\":\"rx.team_a.k.1795773600.2\",\"kind\":\"k\"}standing_polled{\"id\":\"rx.team_a.p.1795773540.0\",\"kind\":\"p\"}"},
+          {"id": "f1a00000-0000-4000-8000-00000000a004", "fired_at": "2026-11-27T11:03:40.100", "payload": "standing_events{\"id\":\"rx.team_a.k.1795777200.0\",\"kind\":\"k\"}standing_polled{\"id\":\"rx.team_a.p.1795777140.0\",\"kind\":\"p\"}"},
+          {"id": "f1a00000-0000-4000-8000-00000000a005", "fired_at": "2026-11-27T11:03:40.300", "payload": "standing_events{\"id\":\"rx.team_a.k.1795777200.1\",\"kind\":\"k\"}standing_polled{\"id\":\"rx.team_a.p.1795777140.0\",\"kind\":\"p\"}"},
+          {"id": "f1a00000-0000-4000-8000-00000000a006", "fired_at": "2026-11-27T11:03:40.500", "payload": "standing_events{\"id\":\"rx.team_a.k.1795777200.2\",\"kind\":\"k\"}standing_polled{\"id\":\"rx.team_a.p.1795777140.0\",\"kind\":\"p\"}"}
+        ]},
+        "reactor_checkpoint": {"rows": [
+          {"tenant_id": "team_a", "reactor_name": "standing_reactor_rx", "epoch": 2, "version": 512, "stored_at": "2026-11-27T12:19:40.000"}
         ]},
         "run_once_tasks": {"rows": [
           {"task_id": "7a500000-0000-4000-8000-00000000a002", "run_id": "5e100000-0000-4000-8000-00000000a002", "workflow_name": "standing_hold", "task_name": "hold", "status": "Completed", "attempt": 1,
@@ -254,6 +293,12 @@
           {"pod": "cloacina-agent-7d4b9-a1", "at": "2026-11-27T12:00:02.611Z", "text": "STANDING_MARK {\"at\": 1764244802.6, \"host\": \"cloacina-agent-7d4b9-a1\", \"pid\": 52, \"run_once_tag\": null, \"schedule_id\": \"5c4e0000-0000-4000-8000-00000000a001\", \"scheduled_time\": \"2026-11-27T12:00:00+00:00\", \"task\": \"archive\", \"workflow\": \"standing_archive\"}"},
           {"pod": "cloacina-agent-7d4b9-a2", "at": "2026-11-27T12:10:01.390Z", "text": "STANDING_MARK {\"run_once_tag\":null,\"schedule_id\":\"5c4e0000-0000-4000-8000-00000000a003\",\"scheduled_time\":\"2026-11-27T12:10:00+00:00\",\"task\":\"read_interval\",\"workflow\":\"standing_rollup\"}"},
           {"pod": "cloacina-agent-7d4b9-a1", "at": "2026-11-27T12:15:01.400Z", "text": "STANDING_MARK {\"run_once_tag\":null,\"schedule_id\":\"5c4e0000-0000-4000-8000-00000000a003\",\"scheduled_time\":\"2026-11-27T12:15:00+00:00\",\"task\":\"read_interval\",\"workflow\":\"standing_rollup\"}"}
+        ]},
+        "reactor_marks": {"pods": ["cloacina-agent-7d4b9-a1", "cloacina-agent-7d4b9-a2"], "rows": [
+          {"pod": "cloacina-agent-7f6b9-q8r2s", "at": "2026-11-27T10:00:04.210Z", "text": "INFO worker_output: STANDING_REACTOR_MARK {\"at\": 1795773604.2, \"host\": \"cloacina-agent-7f6b9-q8r2s\", \"ids\": [\"rx.team_a.i.1795773600.0\", \"rx.team_a.p.1795773540.0\"], \"pid\": 77, \"reactor\": \"standing_reactor_rx\", \"sources\": {\"standing_events\": \"rx.team_a.i.1795773600.0\", \"standing_polled\": \"rx.team_a.p.1795773540.0\"}} pid=77"},
+          {"pod": "cloacina-agent-7f6b9-q8r2s", "at": "2026-11-27T10:00:04.400Z", "text": "INFO worker_output: STANDING_REACTOR_MARK {\"at\": 1795773604.4, \"host\": \"cloacina-agent-7f6b9-q8r2s\", \"ids\": [\"rx.team_a.i.1795773600.1\", \"rx.team_a.p.1795773540.0\"], \"pid\": 77, \"reactor\": \"standing_reactor_rx\", \"sources\": {\"standing_events\": \"rx.team_a.i.1795773600.1\", \"standing_polled\": \"rx.team_a.p.1795773540.0\"}} pid=77"},
+          {"pod": "cloacina-agent-7d4b9-a1", "at": "2026-11-27T11:03:41.010Z", "text": "\u001b[32m INFO\u001b[0m \u001b[2mworker_output\u001b[0m\u001b[2m:\u001b[0m STANDING_REACTOR_MARK {\"at\": 1795777421.0, \"host\": \"cloacina-agent-7d4b9-a1\", \"ids\": [\"rx.team_a.i.1795777200.0\", \"rx.team_a.p.1795777140.0\"], \"pid\": 90, \"reactor\": \"standing_reactor_rx\", \"sources\": {\"standing_events\": \"rx.team_a.i.1795777200.0\", \"standing_polled\": \"rx.team_a.p.1795777140.0\"}} \u001b[3mpid\u001b[0m\u001b[2m=\u001b[0m90"},
+          {"pod": "cloacina-agent-7d4b9-a1", "at": "2026-11-27T11:03:41.200Z", "text": "INFO worker_output: STANDING_REACTOR_MARK {\"at\": 1795777421.2, \"host\": \"cloacina-agent-7d4b9-a1\", \"ids\": [\"rx.team_a.i.1795777200.1\", \"rx.team_a.p.1795777140.0\"], \"pid\": 90, \"reactor\": \"standing_reactor_rx\", \"sources\": {\"standing_events\": \"rx.team_a.i.1795777200.1\", \"standing_polled\": \"rx.team_a.p.1795777140.0\"}} pid=90"}
         ]}
       }
     },
@@ -324,7 +369,26 @@
           {"id": "5d0c1a10-0000-4000-8000-0000000b1215", "status": "Completed", "started_at": "2026-11-27T12:15:01.300", "completed_at": "2026-11-27T12:15:04.800",
            "context": {"tenant": "team_b", "standing_driver_actions": [
              {"action": "run_by_hand", "workflow": "standing_target_py", "status": 202, "execution_id": "7b1e0000-0000-4000-8000-0000000b1215", "at": "2026-11-27T12:15:03Z"},
-             {"action": "other_tenant", "other_tenant": "team_c", "packages_status": 403, "executions_status": 403, "secrets_status": 403, "secret_by_name": "KeyError", "at": "2026-11-27T12:15:04Z"}]}}
+             {"action": "other_tenant", "other_tenant": "team_c", "packages_status": 403, "executions_status": 403, "secrets_status": 403, "secret_by_name": "KeyError", "at": "2026-11-27T12:15:04Z"}]}},
+          {"id": "5d0c1a10-0000-4000-8000-0000000b1000", "status": "Completed", "started_at": "2026-11-27T10:00:01.300", "completed_at": "2026-11-27T10:00:06.000",
+           "context": {"tenant": "team_b", "standing_driver_actions": [
+             {"action": "reactor_produce", "topic": "standing.reactor.team_b", "status": 200, "events": [
+               {"id": "rx.team_b.k.1795773600.0", "partition": 0, "offset": 20, "error_code": null},
+               {"id": "rx.team_b.k.1795773600.1", "partition": 1, "offset": 19, "error_code": null},
+               {"id": "rx.team_b.k.1795773600.2", "partition": 0, "offset": 21, "error_code": null}], "at": "2026-11-27T10:00:03Z"},
+             {"action": "reactor_inject", "accumulator": "standing_events", "events": [
+               {"id": "rx.team_b.i.1795773600.0", "status": 200, "delivered": 1, "sent_at": "2026-11-27T10:00:03Z"},
+               {"id": "rx.team_b.i.1795773600.1", "status": 200, "delivered": 1, "sent_at": "2026-11-27T10:00:04Z"}], "at": "2026-11-27T10:00:04Z"}]}}
+        ]},
+        "reactor_firings": {"rows": [
+          {"id": "f1b00000-0000-4000-8000-00000000b001", "fired_at": "2026-11-27T10:00:04.100", "payload": "standing_events{\"id\":\"rx.team_b.k.1795773600.0\",\"kind\":\"k\"}"},
+          {"id": "f1b00000-0000-4000-8000-00000000b002", "fired_at": "2026-11-27T10:00:04.300", "payload": "standing_events{\"id\":\"rx.team_b.k.1795773600.1\",\"kind\":\"k\"}"},
+          {"id": "f1b00000-0000-4000-8000-00000000b003", "fired_at": "2026-11-27T10:00:04.500", "payload": "standing_events{\"id\":\"rx.team_b.k.1795773600.2\",\"kind\":\"k\"}"},
+          {"id": "f1b00000-0000-4000-8000-00000000b004", "fired_at": "2026-11-27T10:00:04.700", "payload": "standing_events{\"id\":\"rx.team_b.i.1795773600.0\",\"kind\":\"i\"}"},
+          {"id": "f1b00000-0000-4000-8000-00000000b005", "fired_at": "2026-11-27T10:00:04.900", "payload": "standing_events{\"id\":\"rx.team_b.i.1795773600.1\",\"kind\":\"i\"}"}
+        ]},
+        "reactor_checkpoint": {"rows": [
+          {"tenant_id": "team_b", "reactor_name": "standing_reactor_rx", "epoch": 1, "version": 611, "stored_at": "2026-11-27T12:19:35.000"}
         ]},
         "run_once_tasks": {"rows": []},
         "schedules": {"rows": [
@@ -344,7 +408,7 @@
         ]},
         "busy_runs": {"rows": []}
       },
-      "logs": {"marks": {"pods": [], "rows": []}}
+      "logs": {"marks": {"pods": [], "rows": []}, "reactor_marks": {"pods": [], "rows": []}}
     },
     "team_c": {
       "api": {
@@ -412,7 +476,24 @@
           {"id": "5d0c1a10-0000-4000-8000-0000000c1215", "status": "Completed", "started_at": "2026-11-27T12:15:01.390", "completed_at": "2026-11-27T12:15:04.700",
            "context": {"tenant": "team_c", "standing_driver_actions": [
              {"action": "run_by_hand", "workflow": "standing_target_py", "status": 202, "execution_id": "7b1e0000-0000-4000-8000-0000000c1215", "at": "2026-11-27T12:15:03Z"},
-             {"action": "other_tenant", "other_tenant": "team_a", "packages_status": 403, "executions_status": 403, "secrets_status": 403, "secret_by_name": "KeyError", "at": "2026-11-27T12:15:04Z"}]}}
+             {"action": "other_tenant", "other_tenant": "team_a", "packages_status": 403, "executions_status": 403, "secrets_status": 403, "secret_by_name": "KeyError", "at": "2026-11-27T12:15:04Z"}]}},
+          {"id": "5d0c1a10-0000-4000-8000-0000000c1000", "status": "Completed", "started_at": "2026-11-27T10:00:01.400", "completed_at": "2026-11-27T10:00:06.200",
+           "context": {"tenant": "team_c", "standing_driver_actions": [
+             {"action": "reactor_produce", "topic": "standing.reactor.team_c", "status": 200, "events": [
+               {"id": "rx.team_c.k.1795773600.0", "partition": 0, "offset": 10, "error_code": null},
+               {"id": "rx.team_c.k.1795773600.1", "partition": 1, "offset": 9, "error_code": null},
+               {"id": "rx.team_c.k.1795773600.2", "partition": 0, "offset": 11, "error_code": null}], "at": "2026-11-27T10:00:03Z"},
+             {"action": "reactor_inject", "accumulator": "standing_events", "events": [
+               {"id": "rx.team_c.i.1795773600.0", "status": 200, "delivered": 0, "sent_at": "2026-11-27T10:00:03Z"},
+               {"id": "rx.team_c.i.1795773600.1", "status": 200, "delivered": 1, "sent_at": "2026-11-27T10:00:04Z"}], "at": "2026-11-27T10:00:04Z"}]}}
+        ]},
+        "reactor_firings": {"rows": [
+          {"id": "f1c00000-0000-4000-8000-00000000c001", "fired_at": "2026-11-27T10:00:04.100", "payload": "standing_events{\"id\":\"rx.team_c.k.1795773600.0\",\"kind\":\"k\"}"},
+          {"id": "f1c00000-0000-4000-8000-00000000c002", "fired_at": "2026-11-27T10:00:04.300", "payload": "standing_events{\"id\":\"rx.team_c.k.1795773600.1\",\"kind\":\"k\"}"},
+          {"id": "f1c00000-0000-4000-8000-00000000c003", "fired_at": "2026-11-27T10:00:04.500", "payload": "standing_events{\"id\":\"rx.team_c.k.1795773600.2\",\"kind\":\"k\"}"}
+        ]},
+        "reactor_checkpoint": {"rows": [
+          {"tenant_id": "team_c", "reactor_name": "standing_reactor_rx", "epoch": 1, "version": 598, "stored_at": "2026-11-27T12:19:45.000"}
         ]},
         "run_once_tasks": {"rows": []},
         "schedules": {"rows": [
@@ -432,7 +513,10 @@
         ]},
         "busy_runs": {"rows": []}
       },
-      "logs": {"marks": {"pods": [], "rows": []}}
+      "logs": {"marks": {"pods": [], "rows": []}, "reactor_marks": {"pods": ["cloacina-agent-9a2f4-c1"], "rows": [
+        {"pod": "cloacina-agent-9a2f4-c1", "at": "2026-11-27T10:00:05.010Z", "text": "INFO worker_output: STANDING_REACTOR_MARK {\"at\": 1795773605.0, \"host\": \"cloacina-agent-9a2f4-c1\", \"ids\": [\"rx.team_c.i.1795773600.1\"], \"pid\": 63, \"reactor\": \"standing_reactor_rx\", \"sources\": {\"standing_events\": \"rx.team_c.i.1795773600.1\"}} pid=63"},
+        {"pod": "cloacina-agent-9a2f4-c1", "at": "2026-11-27T10:00:05.220Z", "text": "INFO worker_output: STANDING_REACTOR_MARK {\"at\": 1795773605.2, \"host\": \"cloacina-agent-9a2f4-c1\", \"ids\": [\"rx.team_c.i.1795773600.0\"], \"pid\": 63, \"reactor\": \"standing_reactor_rx\", \"sources\": {\"standing_events\": \"rx.team_c.i.1795773600.0\"}} pid=63"}
+      ]}}
     }
   }
 }

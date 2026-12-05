@@ -23,6 +23,7 @@ ROWS = (
     "Capacity",
     "Operations",
     "Upgrade",
+    "Reactors",
 )
 
 # The task of each row's chapter.
@@ -36,6 +37,7 @@ CHAPTER_TASK = {
     "Capacity": "CLOACINA-T-1114",
     "Operations": "CLOACINA-T-1115",
     "Upgrade": "CLOACINA-T-1046",
+    "Reactors": "CLOACINA-T-1393",
 }
 
 # id -> (row, sentence)
@@ -106,17 +108,33 @@ PROMISES = {
     "operations.backlog": ("Operations", "The backlog and the lag are visible."),
     "operations.retention": ("Operations", "Old history is removed when retention is set."),
     "upgrade.in_flight": ("Upgrade", "The server is upgraded with runs in flight and they finish."),
+    # COLLIERY-I-0704, CLOACINA-T-1393: a reactor of each tenant on an agent.
+    "reactors.every_event": (
+        "Reactors",
+        "Each event a team produces to its topic or injects through the API reaches a firing of "
+        "its reactor, at least once.",
+    ),
+    "reactors.no_lost_firing": (
+        "Reactors",
+        "No firing is lost when an agent is killed, a server replica restarts, Postgres goes "
+        "away or the deployment rolls.",
+    ),
+    "reactors.committed_offset": (
+        "Reactors", "The committed offset of each partition never passes the last stored checkpoint."),
+    "reactors.stale_epoch": (
+        "Reactors", "A checkpoint of a stale epoch is refused after the reactor moves to another agent."),
 }
-
 
 
 # Each kind of disturbance of the schedule (CLOACINA-T-1109), and the
 # promises it puts to the test. The report shows them next to each
 # disturbance; the runner refuses a kind that is not here.
 DISTURBANCE_TESTS = {
-    "kill_agent": ("failure.agent_dies", "run_once.long_task"),
-    "restart_server": ("failure.server_restart", "run_once.other_replica", "schedules.on_time"),
-    "postgres_away": ("failure.postgres_away", "schedules.backlog"),
+    "kill_agent": ("failure.agent_dies", "run_once.long_task", "reactors.no_lost_firing",
+                   "reactors.stale_epoch"),
+    "restart_server": ("failure.server_restart", "run_once.other_replica", "schedules.on_time",
+                       "reactors.no_lost_firing"),
+    "postgres_away": ("failure.postgres_away", "schedules.backlog", "reactors.no_lost_firing"),
     "fill_capacity": ("capacity.waits", "run_once.no_free_agent", "schedules.on_time"),
 }
 
