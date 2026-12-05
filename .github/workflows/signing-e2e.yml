@@ -35,6 +35,10 @@ env:
 jobs:
   signing-e2e:
     name: Signing E2E
+    # CLOACINA-T-1374: `!cancelled()`, because the job of ci.yml that calls
+    # this workflow can have a skipped job (`CI images`) in its `needs`, and
+    # a job with no status check in its `if` does not run after a skipped job.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
@@ -54,13 +58,12 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       # With the binaries of `Debug Binaries` nothing here builds in the
-      # root `target`, so the job does not restore the build cache.
-      - name: Cache Rust dependencies
+      # root `target`, so the job does not take the CI image `deps`.
+      - name: Compiled dependencies (CI image)
         if: ${{ !inputs.prebuilt_binaries }}
-        uses: Swatinem/rust-cache@v2
+        uses: ./.github/actions/ci-image
         with:
-          shared-key: "cloacina-workspace"
-          save-if: false
+          image: deps
 
       - name: Install libpq
         uses: ./.github/actions/apt-install
