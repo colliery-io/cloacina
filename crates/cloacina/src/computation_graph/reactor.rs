@@ -315,6 +315,23 @@ const FIRE_LOG_CAP: usize = 200;
 /// Per-minute cadence buckets retained for the activity heatmap.
 const FIRE_BUCKETS: usize = 60;
 
+/// The counters and the last fires of a reactor, read at one moment
+/// (CLOACINA-T-1400): `fires` and `failures` count each fire of `recent`.
+#[derive(Debug, Clone, Default)]
+pub struct FireSnapshot {
+    /// Total successful fires.
+    pub fires: u64,
+    /// Total failed fires.
+    pub failures: u64,
+    /// Unix-epoch millis of the last fire, or `None` before the first one.
+    pub last_fire_unix_ms: Option<i64>,
+    /// The most recent fires, newest first.
+    pub recent: Vec<FireRecord>,
+}
+
+/// The counters change only under the lock of `recent`, with the push of the
+/// fire's record (CLOACINA-T-1400). So a fire that a reader sees in the ring
+/// is in the counters too.
 #[derive(Debug, Default)]
 pub struct ReactorStats {
     fires: std::sync::atomic::AtomicU64,
@@ -338,21 +355,18 @@ impl ReactorStats {
         outputs: Vec<serde_json::Value>,
         manual: bool,
     ) -> u64 {
-        let now = chrono::Utc::now().timestamp_millis();
-        self.last_fire_unix_ms
-            .store(now, std::sync::atomic::Ordering::Relaxed);
-        self.push(FireRecord {
-            fired_at_ms: now,
-            ok: true,
-            error: None,
-            duration_ms,
-            inputs,
-            outputs,
-            manual,
-        });
-        self.fires
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            + 1
+        self.push(
+            FireRecord {
+                fired_at_ms: chrono::Utc::now().timestamp_millis(),
+                ok: true,
+                error: None,
+                duration_ms,
+                inputs,
+                outputs,
+                manual,
+            },
+            &self.fires,
+        )
     }
 
     /// Record a failed graph fire (CLOACI-T-0766). Inputs are still captured so
@@ -364,31 +378,36 @@ impl ReactorStats {
         inputs: std::collections::HashMap<String, serde_json::Value>,
         manual: bool,
     ) {
-        let now = chrono::Utc::now().timestamp_millis();
-        self.last_fire_unix_ms
-            .store(now, std::sync::atomic::Ordering::Relaxed);
-        self.push(FireRecord {
-            fired_at_ms: now,
-            ok: false,
-            error: Some(error),
-            duration_ms,
-            inputs,
-            outputs: Vec::new(),
-            manual,
-        });
-        self.failures
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.push(
+            FireRecord {
+                fired_at_ms: chrono::Utc::now().timestamp_millis(),
+                ok: false,
+                error: Some(error),
+                duration_ms,
+                inputs,
+                outputs: Vec::new(),
+                manual,
+            },
+            &self.failures,
+        );
     }
 
-    /// Append to the recent ring + bump the current per-minute bucket.
-    fn push(&self, record: FireRecord) {
+    /// Append to the recent ring, add one to `counter` (the total the record
+    /// belongs to) and bump the current per-minute bucket. Returns the new
+    /// total. The ring, the counter and the time of the last fire change
+    /// under one lock (CLOACINA-T-1400).
+    fn push(&self, record: FireRecord, counter: &std::sync::atomic::AtomicU64) -> u64 {
+        use std::sync::atomic::Ordering::Relaxed;
         let minute = record.fired_at_ms / 60_000;
-        if let Ok(mut recent) = self.recent.lock() {
+        let total = {
+            let mut recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
+            self.last_fire_unix_ms.store(record.fired_at_ms, Relaxed);
             recent.push_back(record);
             while recent.len() > FIRE_LOG_CAP {
                 recent.pop_front();
             }
-        }
+            counter.fetch_add(1, Relaxed) + 1
+        };
         if let Ok(mut buckets) = self.buckets.lock() {
             match buckets.back_mut() {
                 Some((m, c)) if *m == minute => *c += 1,
@@ -399,6 +418,7 @@ impl ReactorStats {
                 buckets.pop_front();
             }
         }
+        total
     }
 
     /// Total successful fires so far.
@@ -424,10 +444,21 @@ impl ReactorStats {
 
     /// The most recent fires, newest first, up to `limit` (CLOACI-T-0766).
     pub fn recent_fires(&self, limit: usize) -> Vec<FireRecord> {
-        self.recent
-            .lock()
-            .map(|r| r.iter().rev().take(limit).cloned().collect())
-            .unwrap_or_default()
+        let recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
+        recent.iter().rev().take(limit).cloned().collect()
+    }
+
+    /// The counters and the most recent fires (newest first, up to `limit`)
+    /// at one moment (CLOACINA-T-1400). Use it where one answer shows a
+    /// count and the fires together.
+    pub fn snapshot(&self, limit: usize) -> FireSnapshot {
+        let recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
+        FireSnapshot {
+            fires: self.fires(),
+            failures: self.failures(),
+            last_fire_unix_ms: self.last_fire_unix_ms(),
+            recent: recent.iter().rev().take(limit).cloned().collect(),
+        }
     }
 
     /// Fires per minute for the last `FIRE_BUCKETS` minutes, oldest→newest,
@@ -2064,5 +2095,79 @@ mod tests {
         assert_eq!(seen.lock().unwrap()[0], value);
         shutdown_tx.send(true).unwrap();
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
+    }
+
+    /// CLOACINA-T-1400: a snapshot read while the reactor fires never has a
+    /// fire in its list that its counts do not include. The worker's report
+    /// read the count first and the list after, and a fire went into the
+    /// list before the count: one report showed a manual fire with the old
+    /// count.
+    #[test]
+    fn a_snapshot_counts_each_fire_it_lists() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        // Fewer than the ring holds, so the list has every fire.
+        const FIRES: usize = super::FIRE_LOG_CAP - 50;
+        for round in 0..40 {
+            let stats = std::sync::Arc::new(super::ReactorStats::default());
+            let done = std::sync::Arc::new(AtomicBool::new(false));
+            let writer = {
+                let (stats, done) = (stats.clone(), done.clone());
+                std::thread::spawn(move || {
+                    for i in 0..FIRES {
+                        if i % 5 == 0 {
+                            stats.record_failure(1, "failed".into(), Default::default(), false);
+                        } else {
+                            stats.record_fire(1, Default::default(), Vec::new(), i % 2 == 0);
+                        }
+                    }
+                    done.store(true, Ordering::SeqCst);
+                })
+            };
+            loop {
+                let finished = done.load(Ordering::SeqCst);
+                let snapshot = stats.snapshot(super::FIRE_LOG_CAP);
+                let ok = snapshot.recent.iter().filter(|f| f.ok).count() as u64;
+                let failed = snapshot.recent.len() as u64 - ok;
+                assert_eq!(
+                    (snapshot.fires, snapshot.failures),
+                    (ok, failed),
+                    "round {round}: the counts and the list of one snapshot differ"
+                );
+                assert_eq!(
+                    snapshot.last_fire_unix_ms,
+                    snapshot.recent.first().map(|f| f.fired_at_ms),
+                    "round {round}: the time of the last fire is not that of the newest fire"
+                );
+                if finished {
+                    break;
+                }
+            }
+            writer.join().unwrap();
+            assert_eq!(stats.fires() + stats.failures(), FIRES as u64);
+        }
+    }
+
+    /// CLOACINA-T-1400: a fire is in the count as soon as it is in the list,
+    /// also for a reader that takes the list first and the count after (two
+    /// requests of the health API).
+    #[test]
+    fn a_listed_fire_is_counted_at_once() {
+        let stats = super::ReactorStats::default();
+        assert_eq!(
+            stats.record_fire(3, Default::default(), Vec::new(), true),
+            1
+        );
+        stats.record_failure(4, "failed".into(), Default::default(), false);
+        assert_eq!(
+            stats.record_fire(5, Default::default(), Vec::new(), false),
+            2
+        );
+        let snapshot = stats.snapshot(2);
+        assert_eq!((snapshot.fires, snapshot.failures), (2, 1));
+        assert_eq!(snapshot.recent.len(), 2, "the limit holds");
+        assert_eq!(snapshot.recent[0].duration_ms, 5, "newest first");
+        assert_eq!(snapshot.last_fire_unix_ms, stats.last_fire_unix_ms());
+        assert_eq!(stats.recent_fires(10).len(), 3);
     }
 }

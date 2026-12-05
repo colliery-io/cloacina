@@ -104,13 +104,22 @@ pub async fn runner_report(
     let scope = EndpointScope::of(tenant);
     let mut report = RunnerReport::default();
 
-    for r in scheduler.list_reactors().await {
+    // CLOACINA-T-1400: by reactor name, the count and the time of the last
+    // fire that were read with the reactor's list of fires.
+    let mut counted: HashMap<String, (u64, Option<i64>)> = HashMap::new();
+
+    for mut r in scheduler.list_reactors().await {
         if let Some(handle) = registry.get_reactor_handle(&r.name, scope).await {
+            // One read gives the count and the fires. With two reads, a
+            // fire between them is in the list and not in the count.
+            let snapshot = handle.stats.snapshot(REPORTED_FIRES);
+            r.fires = snapshot.fires;
+            r.last_fire_unix_ms = snapshot.last_fire_unix_ms;
+            counted.insert(r.name.clone(), (r.fires, r.last_fire_unix_ms));
             report.fires.insert(
                 r.name.clone(),
-                handle
-                    .stats
-                    .recent_fires(REPORTED_FIRES)
+                snapshot
+                    .recent
                     .into_iter()
                     .map(|f| ReactorFire {
                         fired_at: rfc3339(f.fired_at_ms).unwrap_or_default(),
@@ -147,7 +156,12 @@ pub async fn runner_report(
         });
     }
 
-    for g in scheduler.list_graphs().await {
+    for mut g in scheduler.list_graphs().await {
+        // A graph shows the count of its reactor: the same one.
+        if let Some((fires, last)) = g.reactor.as_deref().and_then(|r| counted.get(r)) {
+            g.fires = *fires;
+            g.last_fire_unix_ms = *last;
+        }
         report.graphs.push(GraphStatus {
             health: health_json(g.health.as_ref(), g.running),
             name: g.name,
