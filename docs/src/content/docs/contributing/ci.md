@@ -75,7 +75,7 @@ Some jobs need a build that changes only when a lock file or a pinned version ch
 | `deps` | The compiled third-party crates of the root crates, for the debug builds of the jobs, and the crate files that cargo downloaded | Debug Binaries, Integration Tests (rust, postgres), Server Tests, Compiler Tests, Crate Tests, OpenAPI Spec Drift, the job `Build Cache` of the examples, and the nightly jobs that build the root crates. Unit Tests, the Feature Builds, Integration Tests (rust, sqlite) and the provider jobs do not use it: the crate `cloacina` is most of their compile time, and the step takes longer than it saves |
 | `duckdb` | The compiled third-party crates of the DuckDB provider and of its certify harness. DuckDB is one of them: its debug build and its release build | Provider Tests (cloacina-provider-duckdb) |
 | `aws-emulator` | The image that `providers/aws-emulator/Dockerfile` builds | AWS Emulator, Provider Tests (cloacina-provider-duckdb) |
-| `server-deps`, `agent-deps`, `compiler-deps` | The stage `deps` of the Dockerfile of a release image: the third-party crates, compiled in release mode | Helm chart e2e, Images (amd64) |
+| `server-deps`, `agent-deps`, `compiler-deps` | The stage `deps` of the Dockerfile of a release image: the third-party crates, compiled in release mode | Helm chart e2e, Images (amd64), the nightly Upgrade job (`server-deps`) |
 
 The files of the images are in the folder `ci/images/`. The workflow `.github/workflows/ci-images.yml` builds them.
 
@@ -157,7 +157,7 @@ If a dependency compiles against a new system library (a `-dev` package), do the
 
 Each Dockerfile of a release image (`Dockerfile`, `docker/Dockerfile.agent`, `deploy/docker/compiler.Dockerfile`) has a stage `deps`. The stage compiles the third-party crates from the skeleton of the root crates. The last build stage starts from it, copies the real source files and compiles the crates of this repository. A change to a source file does not change the stage `deps`.
 
-In CI the stage `deps` is a prebuilt image (`server-deps`, `agent-deps`, `compiler-deps`). Helm chart e2e and the amd64 builds of the job Images give it to the build with the build argument `DEPS_IMAGE`. Thus the layer with the dependencies is in the registry, and not in the Actions cache.
+In CI the stage `deps` is a prebuilt image (`server-deps`, `agent-deps`, `compiler-deps`). Helm chart e2e and the amd64 builds of the job Images give it to the build with the build argument `DEPS_IMAGE`. Thus the layer with the dependencies is in the registry, and not in the Actions cache. The nightly Upgrade job does the same for the server image. The nightly build of the server image exports no layers to the Actions cache.
 
 A build with no `DEPS_IMAGE` argument makes the stage itself. A release build, an arm64 build and a build on your machine do this. The result is the same image.
 
