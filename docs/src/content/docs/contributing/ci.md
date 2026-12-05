@@ -72,7 +72,7 @@ Some jobs need a build that changes only when a lock file or a pinned version ch
 
 | Image | Contents | The jobs that use it |
 |---|---|---|
-| `deps` | The compiled third-party crates of the root crates, for the debug builds of the jobs, and the crate files that cargo downloaded | Each job that builds the root crates: Unit Tests, the Rust Integration Tests, Server Tests, the Feature Builds, Compiler Tests, Crate Tests, OpenAPI Spec Drift, Debug Binaries, the job `Build Cache` of the examples, Provider Tests (postgres and mysql), HTTP Provider Tests, AWS Emulator, and the nightly jobs that build the root crates |
+| `deps` | The compiled third-party crates of the root crates, for the debug builds of the jobs, and the crate files that cargo downloaded | Each job that builds the root crates: Unit Tests, the Rust Integration Tests, Server Tests, the Feature Builds, Compiler Tests, Crate Tests, OpenAPI Spec Drift, Debug Binaries, the job `Build Cache` of the examples, Provider Tests (postgres and mysql), HTTP Provider Tests, and the nightly jobs that build the root crates |
 | `duckdb` | The compiled third-party crates of the DuckDB provider and of its certify harness. DuckDB is one of them: its debug build and its release build | Provider Tests (cloacina-provider-duckdb) |
 | `aws-emulator` | The image that `providers/aws-emulator/Dockerfile` builds | AWS Emulator, Provider Tests (cloacina-provider-duckdb) |
 | `server-deps`, `agent-deps`, `compiler-deps` | The stage `deps` of the Dockerfile of a release image: the third-party crates, compiled in release mode | Helm chart e2e, Images (amd64) |

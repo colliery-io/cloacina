@@ -211,8 +211,7 @@ emit images "$images"
 missing() { jq -e --arg n "$1" 'index($n) != null' <<<"$IMAGES_MISSING" >/dev/null; }
 uses_deps=false
 if $tests || $tests_heavy || $compiler_tests || $crate_tests || $spec_check \
-  || $provider_tests || $http_provider_tests || $examples || $debug_binaries \
-  || $aws_emulator; then
+  || $provider_tests || $http_provider_tests || $examples || $debug_binaries; then
   uses_deps=true
 fi
 uses_duckdb=$provider_tests

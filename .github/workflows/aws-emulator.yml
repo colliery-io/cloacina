@@ -52,7 +52,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # CLOACINA-T-1374: the compiled dependencies of the CI image `deps` are several GB on disk.
       - uses: ./.github/actions/free-disk-space
 
       - name: Set up Python
@@ -69,16 +68,10 @@ jobs:
       # CLOACINA-T-1374: the four certify harnesses build cloacina. Each one
       # had its own target folder, so the job built cloacina four times
       # (4 minutes each). Now they build in the root `target`
-      # (CARGO_TARGET_DIR on the step, as in `Provider Tests`), and the
-      # cache of the root workspace gives the first one its dependencies.
-      # The variable is on the steps, not on the job: a variable of the job
-      # whose name starts with CARGO changes the key of the cache. The
-      # provider crates' own target folders have no cache: no run on `main`
-      # saves one (see docs/src/content/docs/contributing/ci.md).
-      - name: Compiled dependencies (CI image)
-        uses: ./.github/actions/ci-image
-        with:
-          image: deps
+      # (CARGO_TARGET_DIR on the step, as in `Provider Tests`). The job
+      # takes no image of compiled dependencies: each harness and each
+      # provider has its own lock file, and the image `deps` is for the lock
+      # file of the root (measured: no step was shorter with it).
 
       # The certify harness builds cloacina core, which links libpq.
       - name: Install PostgreSQL dev libraries
