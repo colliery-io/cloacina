@@ -189,22 +189,31 @@ def _publish_with_provider(stack: FleetStack, fixture: str, provider: Path, time
     assert body.get("build_status") == "success", body
 
 
-def _processes_with_provider_library() -> set[int] | None:
-    """The processes whose maps have the provider library. `None` where the
-    maps cannot be read (not Linux)."""
-    proc = Path("/proc")
-    if not (proc / "self" / "maps").exists():
+def _maps(pid: int) -> str | None:
+    """The process maps of `pid`. An agent and its workers are not dumpable
+    (CLOACINA-T-1252), so their maps are read with `sudo`. `None` when the
+    maps cannot be read."""
+    try:
+        return Path(f"/proc/{pid}/maps").read_text()
+    except PermissionError:
+        out = subprocess.run(["sudo", "-n", "cat", f"/proc/{pid}/maps"], capture_output=True, text=True)
+        return out.stdout if out.returncode == 0 else None
+    except OSError:
         return None
+
+
+def _has_provider_library(maps: str) -> bool:
+    return any(name in maps for name in PROVIDER_LIBRARY)
+
+
+def _processes_with_provider_library() -> set[int]:
+    """The processes whose maps have the provider library."""
     holders = set()
-    for entry in proc.iterdir():
-        if not entry.name.isdigit():
-            continue
-        try:
-            maps = (entry / "maps").read_text()
-        except OSError:
-            continue
-        if any(name in maps for name in PROVIDER_LIBRARY):
-            holders.add(int(entry.name))
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit():
+            maps = _maps(int(entry.name))
+            if maps and _has_provider_library(maps):
+                holders.add(int(entry.name))
     return holders
 
 
@@ -442,16 +451,26 @@ def graph_runner():
 
         # The server loads neither member: its process maps do not have the
         # provider library, and the maps of a worker have.
-        holders = _processes_with_provider_library()
-        if holders is None:
+        if not Path("/proc/self/maps").exists():
             print("  not checked on this platform: the process maps of the server (no /proc)")
         else:
-            assert holders, "no process has the provider library in its maps: the check reads nothing"
-            assert stack._server.pid not in holders, f"the server {stack._server.pid} has the provider library"
-            print(
-                f"  ok: the provider library is in the maps of {len(holders)} worker process(es) "
-                f"and not in the maps of the server ({stack._server.pid})"
-            )
+            server_maps = _maps(stack._server.pid)
+            assert server_maps, f"the maps of the server {stack._server.pid} cannot be read"
+            assert not _has_provider_library(server_maps), f"the server {stack._server.pid} has the provider library"
+            holders = _processes_with_provider_library()
+            can_sudo = subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0
+            if holders:
+                print(
+                    f"  ok: the provider library is in the maps of {len(holders)} worker process(es) "
+                    f"and not in the maps of the server ({stack._server.pid})"
+                )
+            elif can_sudo:
+                raise AssertionError("no process has the provider library in its maps: the check reads nothing")
+            else:
+                print(
+                    "  ok: the provider library is not in the maps of the server; "
+                    "not checked: the maps of a worker (they need sudo)"
+                )
 
         # 3. Failover: a second agent, the first is killed.
         log_b = stack.start_agent(max_concurrency=8)
