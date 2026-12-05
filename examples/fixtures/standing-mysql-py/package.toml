@@ -1,0 +1,29 @@
+# Fixture of the behaviour suite's standing workload (CLOACINA-T-1395): a
+# workflow of each tenant whose tasks are members of the MySQL provider:
+# `execute`, then `query`. Python tasks before and after them give each member
+# its parameters and keep what it gave back.
+#
+# The members use the MySQL pod of the suite. The connection `standing`
+# selects the variables that each member reads on the agent
+# (`MYSQL_STANDING_HOST`, `MYSQL_STANDING_USER`, `MYSQL_STANDING_PASSWORD`,
+# ...): the bring-up puts them in the Secret `cloacina-tenant-env` of each
+# tenant's namespace.
+#
+# The compiler builds the provider below into the package. The bring-up
+# rewrites `__WORKSPACE__` to the workspace the compiler image carries.
+[package]
+name = "standing-mysql-py"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "standing_mysql"
+language = "python"
+description = "standing workload: a row for each attempt with the mysql provider, every five minutes"
+author = "behaviour-suite"
+entry_module = "standing_mysql.tasks"
+
+[metadata.providers]
+cloacina-provider-mysql = { path = "__WORKSPACE__/providers/cloacina-provider-mysql" }

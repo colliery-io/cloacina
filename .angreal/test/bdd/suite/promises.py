@@ -141,6 +141,19 @@ PROMISES = {
     ),
     "providers.read_back": (
         "Providers", "A provider task reads back what a provider task of the same run wrote."),
+    # CLOACINA-T-1395: the mysql provider, in a workflow of its own.
+    "providers.mysql_run_once": (
+        "Providers",
+        "Each MySQL task of a team's workflow runs one time for each attempt, and the run ends "
+        "completed.",
+    ),
+    "providers.mysql_rows": (
+        "Providers", "A MySQL task writes one row for each attempt, and the run reads the rows back."),
+    "providers.mysql_retry": (
+        "Providers",
+        "After a transient error of the MySQL server, the task is retried by its retry policy "
+        "and completes.",
+    ),
 }
 
 
@@ -149,11 +162,12 @@ PROMISES = {
 # disturbance; the runner refuses a kind that is not here.
 DISTURBANCE_TESTS = {
     "kill_agent": ("failure.agent_dies", "run_once.long_task", "reactors.no_lost_firing",
-                   "reactors.stale_epoch", "providers.run_once"),
+                   "reactors.stale_epoch", "providers.run_once", "providers.mysql_run_once"),
     "restart_server": ("failure.server_restart", "run_once.other_replica", "schedules.on_time",
-                       "reactors.no_lost_firing", "providers.run_once"),
+                       "reactors.no_lost_firing", "providers.run_once",
+                       "providers.mysql_run_once"),
     "postgres_away": ("failure.postgres_away", "schedules.backlog", "reactors.no_lost_firing",
-                      "providers.run_once"),
+                      "providers.run_once", "providers.mysql_run_once"),
     "fill_capacity": ("capacity.waits", "run_once.no_free_agent", "schedules.on_time"),
 }
 
