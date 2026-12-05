@@ -37,6 +37,10 @@ COMPILER_SRC_IMAGES = ("cloacina-compiler:latest", "docker-compiler:latest",
 
 
 class PublishWorld:
+    # `--build-timeout-s` of the compilers `deploy_compiler` applies. None:
+    # the compiler's default. The standing world has its own.
+    compiler_build_timeout_s = None
+
     def __init__(self, *, project_root, kubeconfig, release, namespace,
                  bootstrap_key, secret_kek, tag):
         self.root = Path(project_root)
@@ -470,6 +474,8 @@ class PublishWorld:
         """
         # A Kubernetes name allows no underscore; a schema name allows no hyphen.
         name = "cloacina-compiler-" + tenant.replace("_", "-")
+        limit = (["--build-timeout-s", str(int(self.compiler_build_timeout_s))]
+                 if self.compiler_build_timeout_s else [])
         manifest = {
             "apiVersion": "apps/v1", "kind": "Deployment",
             "metadata": {"name": name, "namespace": self.ns},
@@ -495,7 +501,7 @@ class PublishWorld:
                                  # default --frozen --offline needs a vendor dir.
                                  "--cargo-flags-replace=build",
                                  "--cargo-flags-replace=--release",
-                                 "--cargo-flags-replace=--lib"],
+                                 "--cargo-flags-replace=--lib", *limit],
                         "env": [{"name": "CLOACINA_COMPILER_DEV_WORKSPACE", "value": "/workspace"}],
                     }]},
                 },

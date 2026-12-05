@@ -16,6 +16,7 @@ deployment of server, compilers and agents.
 | `run_once/` | A task runs one time: a long task, a task with no free agent, a task whose result reaches the other server replica (CLOACINA-T-1110) | `angreal test bdd standing --chapter run_once` |
 | `schedules/` | A schedule fires on time, a run knows its interval, a backlog drains in order (CLOACINA-T-1111) | `angreal test bdd standing --chapter schedules` |
 | `reactors/` | Each team's reactor runs on its own agents, fed by its Kafka topic and a polling accumulator; every event fires, the committed offset never passes a stored checkpoint, the reactor moves when its owner dies (CLOACINA-T-1393) | `angreal test bdd standing --chart-actuator --chapter reactors` |
+| `providers/` | Each team's workflow has a task for each of six providers (postgres, http, slack, fs, duckdb, pagerduty); each task runs one time for each attempt, a service gets one call for each attempt, and a task is retried after an error as its provider says (CLOACINA-T-1394) | `angreal test bdd standing --chart-actuator --chapter providers` |
 | `upgrade/` | A rolling upgrade from the previous release with runs in flight, each check by name (CLOACINA-T-1046); a full-stop upgrade that follows the Kubernetes steps of the upgrade to 0.13.0 (CLOACINA-T-1368) | `angreal test bdd upgrade`, `angreal test bdd upgrade --mode full-stop` |
 
 The `upgrade` chapter has its own cluster: it installs the previous release

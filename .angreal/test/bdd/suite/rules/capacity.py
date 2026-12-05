@@ -50,6 +50,10 @@ DEFAULT_POOL = "default"
 # An error with this text is a planned failure of the workload
 # (`standing-flaky-py`), not a failure for lack of room.
 PLANNED_FAILURE = "planned failure"
+# The error of a provider task after a planned 429 of the suite's receiver
+# (`receiver.py`, CLOACINA-T-1394). Its planned 503 and 500 have a body with
+# PLANNED_FAILURE, and the error of the task holds that body.
+PLANNED_429 = "rate limited (HTTP 429)"
 # The disturbances that break work on purpose. A hold, a failure or a fire
 # time inside one of their windows (with its settle time) says nothing about
 # capacity: the rules of the Failure row judge it.
@@ -214,6 +218,16 @@ def _inside(stamp, windows):
     return stamp is not None and any(start <= stamp <= end for start, end in windows)
 
 
+def planned(row):
+    """True for a failure the workload plans: of `standing-flaky-py`, or of
+    a provider task that got a planned error of the receiver. The Providers
+    row judges those."""
+    error = str(row.get("error") or "")
+    if PLANNED_FAILURE in error:
+        return True
+    return row.get("workflow") == workload.PROVIDERS_WORKFLOW and PLANNED_429 in error
+
+
 def disturbed(snapshot, begin, end):
     """True when a disturbance window of DISTURBANCES overlaps [begin, end]."""
     if begin is None:
@@ -330,7 +344,7 @@ def register(registry):
         for tenant, spans in windows.items():
             count += len(spans)
             for row in snapshot.db(tenant, "capacity_failures"):
-                if PLANNED_FAILURE in str(row.get("error") or ""):
+                if planned(row):
                     continue
                 at = parse_time(row.get("at"))
                 if _inside(at, spans) and disturbed(snapshot, at, at):

@@ -358,6 +358,19 @@ class Snapshot:
             raise Missing(f"the consumer group of {tenant} could not be read: {entry['error']}")
         return entry
 
+    def receiver(self):
+        """What the provider receiver answered: `started_at` and `records`,
+        one for each call it kept (`receiver.py`, CLOACINA-T-1394)."""
+        entry = self.data.get("receiver")
+        if entry is None:
+            raise Missing("the provider receiver was not read")
+        if entry.get("error"):
+            raise Missing(f"the provider receiver is away: {entry['error']}")
+        body = entry.get("body")
+        if not isinstance(body, dict):
+            raise Missing("the provider receiver gave no list")
+        return body
+
     def windows(self, kind=None):
         return [w for w in self._windows if kind is None or w.kind == kind]
 

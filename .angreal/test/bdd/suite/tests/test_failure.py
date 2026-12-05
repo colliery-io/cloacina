@@ -49,7 +49,7 @@ class HealthyTest(unittest.TestCase):
         expected = {
             "failure.agent_death": "2 runs active at 1 kill_agent",
             "failure.server_restart": "5 runs active at 1 restart_server",
-            "failure.postgres_fire_times": "15 schedules over 1 postgres_away",
+            "failure.postgres_fire_times": "18 schedules over 1 postgres_away",
             "failure.postgres_runs_end": "3 runs active at 1 postgres_away",
         }
         for rule_id, evidence in expected.items():
