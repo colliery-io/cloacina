@@ -970,3 +970,134 @@ fn a_stream_source_is_told_what_a_stored_checkpoint_covers() {
     assert_eq!(*source.0.lock().unwrap(), vec![5, 9]);
     assert!(handed.sources.is_empty());
 }
+
+/// What the worker's last report says of the reactor: whether it is paused,
+/// and its fires.
+fn reported_pause_and_fires(state: &RunnerState) -> Option<(bool, u64)> {
+    let report = state.status.lock().unwrap().clone()?;
+    let report = serde_json::from_str::<serde_json::Value>(&report).ok()?;
+    let reactor = report["reactors"].get(0)?;
+    Some((reactor["paused"].as_bool()?, reactor["fires"].as_u64()?))
+}
+
+/// CLOACINA-T-1321: a pause and a resume reach the reactor in its worker, as
+/// the control lines the agent writes for a command of the server. A paused
+/// reactor does not fire and its report says so; a resumed one fires again.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pause_and_a_resume_reach_the_reactor_in_its_worker() {
+    use cloacina::computation_graph::reactor::ReactorCommand;
+    let graph = "pause_graph";
+    let settings = worker::tests::test_settings(
+        "reactor-pause",
+        Watchdog::with_interval(AgentMemory::Unknown, Duration::from_millis(50)),
+    );
+    let packet = start_packet(graph, 1);
+    let state = Arc::new(RunnerState::default());
+    let (control_tx, control_rx) = mpsc::unbounded_channel::<String>();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let runner = {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let source = PackageSource::Given(vec![given_package(graph)]);
+            run_reactor(
+                &packet, &source, None, &settings, &state, control_rx, stop_rx,
+            )
+            .await;
+        })
+    };
+    wait_for("the worker to say it runs", || {
+        state.starts.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    control_tx.send(event("alpha", r#"{"v":1}"#)).unwrap();
+    wait_for("the first firing in the report", || {
+        reported_pause_and_fires(&state) == Some((false, 1))
+    })
+    .await;
+
+    // A pause: the report says so, and an event does not fire the graph.
+    control_tx
+        .send(command_line(ReactorCommand::Pause).unwrap())
+        .unwrap();
+    wait_for("the report to say the reactor is paused", || {
+        reported_pause_and_fires(&state) == Some((true, 1))
+    })
+    .await;
+    control_tx.send(event("alpha", r#"{"v":2}"#)).unwrap();
+    // Longer than the worker takes to look at its report again.
+    tokio::time::sleep(STATUS_INTERVAL + Duration::from_secs(1)).await;
+    assert_eq!(
+        reported_pause_and_fires(&state),
+        Some((true, 1)),
+        "a paused reactor does not fire"
+    );
+
+    // A resume: the report says so, and the next event fires the graph.
+    control_tx
+        .send(command_line(ReactorCommand::Resume).unwrap())
+        .unwrap();
+    wait_for("the report to say the reactor runs again", || {
+        reported_pause_and_fires(&state).is_some_and(|(paused, _)| !paused)
+    })
+    .await;
+    control_tx.send(event("alpha", r#"{"v":3}"#)).unwrap();
+    wait_for("a firing after the resume", || {
+        reported_pause_and_fires(&state).is_some_and(|(paused, fires)| !paused && fires >= 2)
+    })
+    .await;
+
+    stop_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(20), runner)
+        .await
+        .expect("the runner ends after a stop")
+        .unwrap();
+}
+
+/// CLOACINA-T-1324: a burst of injected events is not cut to what the
+/// accumulator's channel holds. The worker waits for room, so each event of
+/// a `sequential` reactor fires.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_event_of_a_burst_reaches_its_accumulator() {
+    let graph = "burst_graph";
+    let burst = 5000u64;
+    let settings = worker::tests::test_settings(
+        "reactor-burst",
+        Watchdog::with_interval(AgentMemory::Unknown, Duration::from_millis(50)),
+    );
+    let mut packet = start_packet(graph, 1);
+    packet.packages[0].graph.as_mut().unwrap().input_strategy = "sequential".to_string();
+    let state = Arc::new(RunnerState::default());
+    let (control_tx, control_rx) = mpsc::unbounded_channel::<String>();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let runner = {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let source = PackageSource::Given(vec![given_package(graph)]);
+            run_reactor(
+                &packet, &source, None, &settings, &state, control_rx, stop_rx,
+            )
+            .await;
+        })
+    };
+    wait_for("the worker to say it runs", || {
+        state.starts.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    for n in 0..burst {
+        control_tx
+            .send(event("alpha", &format!(r#"{{"v":{n}}}"#)))
+            .unwrap();
+    }
+    wait_for("a firing for each event of the burst", || {
+        reported_pause_and_fires(&state).is_some_and(|(_, fires)| fires == burst)
+    })
+    .await;
+
+    stop_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(20), runner)
+        .await
+        .expect("the runner ends after a stop")
+        .unwrap();
+}

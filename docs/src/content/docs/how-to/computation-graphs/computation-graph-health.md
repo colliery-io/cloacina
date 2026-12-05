@@ -80,12 +80,36 @@ A row also has `reactor`, `reaction_mode`, `input_strategy`, `fires`, `last_fire
 
 If the server has no health channel for the reactor, `health` is `{"state": "running"}`, or `{"state": "stopped"}` when the reactor task has exited.
 
-On a server without single trust, a reactor runs on an agent of its tenant. The server answers these endpoints from what the owner agent reports ([Reactors on agents](../../../explanation/service/execution-agent-fleet/#reactors-on-agents)). Two more states come from the server:
+On a server without single trust, a reactor runs on an agent of its tenant. The server answers these endpoints from what the owner agent reports ([Reactors on agents](../../../explanation/service/execution-agent-fleet/#reactors-on-agents)). Three more states come from the server:
 
 | State | Meaning |
 |-------|---------|
 | `unassigned` | The reactor has no owner agent. Its injected events and manual fires wait until an agent of the tenant takes it |
 | `starting` | The reactor has an owner agent that has sent no report yet |
+| `stale` | The last report of the owner agent is older than 90 seconds. The health is `{"state": "stale", "reported_at": "<time>", "last": <the health of that report>}`. The counters and the fires are those of that report |
+
+A row of `GET /v1/health/reactors` for such a reactor also has these fields. They are `null` for a reactor that runs in the server process.
+
+| Field | Meaning |
+|-------|---------|
+| `owner_agent_id` | The agent that runs the reactor now. `null` while the reactor is `unassigned` |
+| `epoch` | The epoch of the reactor. It rises by one each time the server gives the reactor to an agent |
+| `reported_at` | The time at which the server stored the last report of the owner. `null` until the owner has sent one |
+
+```json
+{
+  "name": "rate_monitor",
+  "health": { "state": "live" },
+  "accumulators": ["exchange_rate_poller", "fx_stream"],
+  "paused": false,
+  "fires": 42,
+  "owner_agent_id": "agent-7f3a",
+  "epoch": 2,
+  "reported_at": "2026-12-05T10:15:30+00:00"
+}
+```
+
+The graphs and the accumulators of a reactor with a stale report show `stale` too.
 
 When `paused` is `true`, the reactor accepts boundaries but starts no traversal.
 

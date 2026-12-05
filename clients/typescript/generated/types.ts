@@ -3179,12 +3179,21 @@ export interface components {
                 bound_graphs?: string[];
                 /**
                  * Format: int64
+                 * @description The epoch of the reactor: it rises by one each time the reactor is
+                 *     given to an agent. `null` when the reactor runs in the server process.
+                 */
+                epoch?: number | null;
+                /**
+                 * Format: int64
                  * @description Total fires since load (the live fire counter of the reactor).
                  */
                 fires?: number;
                 /**
                  * @description Reactor health snapshot; `{"state": "running" | "stopped"}` when no
                  *     detailed health is available. Free-form JSON, mirroring `GraphStatus`.
+                 *     For a reactor on an agent the server also gives `unassigned` (no
+                 *     owner), `starting` (an owner that has not reported yet) and `stale`
+                 *     (the last report is older than 90 seconds).
                  */
                 health: unknown;
                 /** @description Input strategy: `"latest"` | `"sequential"`. */
@@ -3192,10 +3201,24 @@ export interface components {
                 /** @description RFC 3339 timestamp of the last fire; `null` if it hasn't fired yet. */
                 last_fired_at?: string | null;
                 name: string;
+                /**
+                 * @description The agent that runs the reactor now: its owner. `null` when the
+                 *     reactor has no owner (its health is then `unassigned`), and when the
+                 *     reactor runs in the server process.
+                 */
+                owner_agent_id?: string | null;
                 /** @description Pause state of the reactor. */
                 paused: boolean;
                 /** @description Firing criteria: `"when_any"` | `"when_all"`. */
                 reaction_mode?: string | null;
+                /**
+                 * @description RFC 3339 time at which the server stored the last report of the
+                 *     owner. `null` when the owner has sent none, and when the reactor runs
+                 *     in the server process. A report older than 90 seconds is stale: the
+                 *     health is then `{"state": "stale", "reported_at", "last"}`, where
+                 *     `last` is the health of that report.
+                 */
+                reported_at?: string | null;
             }[];
             total: number;
         };
@@ -3451,12 +3474,21 @@ export interface components {
             bound_graphs?: string[];
             /**
              * Format: int64
+             * @description The epoch of the reactor: it rises by one each time the reactor is
+             *     given to an agent. `null` when the reactor runs in the server process.
+             */
+            epoch?: number | null;
+            /**
+             * Format: int64
              * @description Total fires since load (the live fire counter of the reactor).
              */
             fires?: number;
             /**
              * @description Reactor health snapshot; `{"state": "running" | "stopped"}` when no
              *     detailed health is available. Free-form JSON, mirroring `GraphStatus`.
+             *     For a reactor on an agent the server also gives `unassigned` (no
+             *     owner), `starting` (an owner that has not reported yet) and `stale`
+             *     (the last report is older than 90 seconds).
              */
             health: unknown;
             /** @description Input strategy: `"latest"` | `"sequential"`. */
@@ -3464,10 +3496,24 @@ export interface components {
             /** @description RFC 3339 timestamp of the last fire; `null` if it hasn't fired yet. */
             last_fired_at?: string | null;
             name: string;
+            /**
+             * @description The agent that runs the reactor now: its owner. `null` when the
+             *     reactor has no owner (its health is then `unassigned`), and when the
+             *     reactor runs in the server process.
+             */
+            owner_agent_id?: string | null;
             /** @description Pause state of the reactor. */
             paused: boolean;
             /** @description Firing criteria: `"when_any"` | `"when_all"`. */
             reaction_mode?: string | null;
+            /**
+             * @description RFC 3339 time at which the server stored the last report of the
+             *     owner. `null` when the owner has sent none, and when the reactor runs
+             *     in the server process. A report older than 90 seconds is stale: the
+             *     health is then `{"state": "stale", "reported_at", "last"}`, where
+             *     `last` is the health of that report.
+             */
+            reported_at?: string | null;
         };
         /** @description Reset the password of a local account. Only an admin resets a password. */
         ResetPasswordRequest: {

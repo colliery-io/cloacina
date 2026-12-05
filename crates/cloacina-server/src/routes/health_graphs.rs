@@ -228,7 +228,7 @@ pub async fn list_accumulators(
             Ok(reactors) => Json(ListResponse::new(
                 reactors
                     .iter()
-                    .flat_map(reported_accumulators)
+                    .flat_map(|r| reported_accumulators(r, chrono::Utc::now()))
                     .collect::<Vec<_>>(),
             ))
             .into_response(),
@@ -331,7 +331,7 @@ pub async fn list_reactors(
             Ok(reactors) => Json(ListResponse::new(
                 reactors
                     .iter()
-                    .flat_map(reported_reactor_statuses)
+                    .flat_map(|r| reported_reactor_statuses(r, chrono::Utc::now()))
                     .collect::<Vec<_>>(),
             ))
             .into_response(),
@@ -364,6 +364,10 @@ pub async fn list_reactors(
                     .last_fire_unix_ms
                     .and_then(chrono::DateTime::from_timestamp_millis)
                     .map(|dt| dt.to_rfc3339()),
+                // The reactor runs in this process: it has no owner agent.
+                owner_agent_id: None,
+                epoch: None,
+                reported_at: None,
             }
         })
         .collect();
@@ -397,7 +401,7 @@ pub async fn list_graphs(
             Ok(reactors) => Json(ListResponse::new(
                 reactors
                     .iter()
-                    .flat_map(reported_graphs)
+                    .flat_map(|r| reported_graphs(r, chrono::Utc::now()))
                     .collect::<Vec<_>>(),
             ))
             .into_response(),
@@ -957,13 +961,65 @@ fn live_report(
         .filter(|_| reactor.row.agent_id.is_some())
 }
 
+/// Whether the owner's last report is stale at `now`: older than
+/// [`REPORT_STALE_AFTER`], which is three refreshes of a worker's report. The
+/// owner lives (else the dead-agent sweep takes the reactor from it and it
+/// shows as `unassigned`) and its worker does not report.
+fn report_is_stale(reactor: &ReportedReactor, now: chrono::DateTime<chrono::Utc>) -> bool {
+    use cloacina::computation_graph::report::REPORT_STALE_AFTER;
+    live_report(reactor).is_some()
+        && reactor.reported_at.is_some_and(|at| {
+            now.signed_duration_since(at)
+                .to_std()
+                .is_ok_and(|age| age > REPORT_STALE_AFTER)
+        })
+}
+
+/// The health the API shows for a part of `reactor` whose last report said
+/// `reported`: that health, or `{"state": "stale", "reported_at", "last"}`
+/// when the report is stale.
+fn shown_health(
+    reactor: &ReportedReactor,
+    reported: &serde_json::Value,
+    now: chrono::DateTime<chrono::Utc>,
+) -> serde_json::Value {
+    if !report_is_stale(reactor, now) {
+        return reported.clone();
+    }
+    serde_json::json!({
+        "state": "stale",
+        "reported_at": reactor.reported_at.map(|at| at.to_rfc3339()),
+        "last": reported,
+    })
+}
+
 /// The reactor as the API shows it: from the owner's report, or from its
-/// spec with a health of `unassigned` or `starting`.
-fn reported_reactor_statuses(reactor: &ReportedReactor) -> Vec<ReactorStatus> {
+/// spec with a health of `unassigned` or `starting`. The owner agent, the
+/// epoch and the time of the report are from the reactor's row.
+fn reported_reactor_statuses(
+    reactor: &ReportedReactor,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<ReactorStatus> {
+    let owned = |mut status: ReactorStatus| {
+        status.owner_agent_id = reactor.row.agent_id.clone();
+        status.epoch = Some(reactor.row.epoch);
+        status.reported_at = live_report(reactor)
+            .and(reactor.reported_at)
+            .map(|at| at.to_rfc3339());
+        status
+    };
     if let Some(report) = live_report(reactor)
         && !report.reactors.is_empty()
     {
-        return report.reactors.clone();
+        return report
+            .reactors
+            .iter()
+            .cloned()
+            .map(|mut status| {
+                status.health = shown_health(reactor, &status.health, now);
+                owned(status)
+            })
+            .collect();
     }
     let graphs: Vec<&cloacina::cloacina_workflow_plugin::GraphPackageMetadata> = reactor
         .spec
@@ -972,7 +1028,7 @@ fn reported_reactor_statuses(reactor: &ReportedReactor) -> Vec<ReactorStatus> {
         .filter_map(|p| p.graph.as_ref())
         .collect();
     let declared = reactor.spec.parts.iter().find_map(|p| p.reactor.as_ref());
-    vec![ReactorStatus {
+    vec![owned(ReactorStatus {
         name: reactor.row.reactor_name.clone(),
         health: reactor.placeholder_health(),
         accumulators: reactor.spec.accumulator_names(),
@@ -984,14 +1040,28 @@ fn reported_reactor_statuses(reactor: &ReportedReactor) -> Vec<ReactorStatus> {
         paused: false,
         fires: 0,
         last_fired_at: None,
-    }]
+        owner_agent_id: None,
+        epoch: None,
+        reported_at: None,
+    })]
 }
 
-fn reported_graphs(reactor: &ReportedReactor) -> Vec<GraphStatus> {
+fn reported_graphs(
+    reactor: &ReportedReactor,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<GraphStatus> {
     if let Some(report) = live_report(reactor)
         && !report.graphs.is_empty()
     {
-        return report.graphs.clone();
+        return report
+            .graphs
+            .iter()
+            .cloned()
+            .map(|mut graph| {
+                graph.health = shown_health(reactor, &graph.health, now);
+                graph
+            })
+            .collect();
     }
     reactor
         .spec
@@ -1017,11 +1087,15 @@ fn reported_graphs(reactor: &ReportedReactor) -> Vec<GraphStatus> {
         .collect()
 }
 
-fn reported_accumulators(reactor: &ReportedReactor) -> Vec<AccumulatorStatus> {
+fn reported_accumulators(
+    reactor: &ReportedReactor,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<AccumulatorStatus> {
     let tenant = reactor.tenant().map(str::to_string);
     if let Some(report) = live_report(reactor)
         && !report.accumulators.is_empty()
     {
+        let stale = report_is_stale(reactor, now);
         return report
             .accumulators
             .iter()
@@ -1030,6 +1104,10 @@ fn reported_accumulators(reactor: &ReportedReactor) -> Vec<AccumulatorStatus> {
                 a.tenant_id = tenant.clone();
                 if a.reactor.is_none() {
                     a.reactor = Some(reactor.row.reactor_name.clone());
+                }
+                if stale {
+                    a.status = shown_health(reactor, &a.status, now);
+                    a.state = Some("stale".to_string());
                 }
                 a
             })
@@ -1069,7 +1147,7 @@ async fn runner_get_graph(
         Err(e) => return e.into_response(),
     };
     let found = reactors.iter().find_map(|r| {
-        reported_graphs(r)
+        reported_graphs(r, chrono::Utc::now())
             .into_iter()
             .find(|g| g.name == name)
             .map(|g| (r, g))
@@ -1788,5 +1866,162 @@ mod tests {
         let decoded: serde_json::Value = serde_json::from_str(&json_str).expect("json parse");
 
         assert_eq!(decoded, value);
+    }
+
+    // ── CLOACINA-T-1321: a reactor on an agent, from its row and its report ──
+
+    use crate::reactor_assigner::ReportedReactor;
+    use cloacina::computation_graph::reactor_host::ReactorSpec;
+    use cloacina::computation_graph::report::{REPORT_STALE_AFTER, RunnerReport};
+    use cloacina::dal::unified::reactor_assignments::ReactorAssignment;
+
+    /// A reactor `rx` of tenant `acme` at epoch 3 whose owner `owner`
+    /// reported `age` ago that it runs, with 7 fires.
+    fn reported(owner: Option<&str>, age: Option<std::time::Duration>) -> ReportedReactor {
+        let live = serde_json::json!({"state": "live"});
+        ReportedReactor {
+            row: ReactorAssignment {
+                tenant_id: "acme".to_string(),
+                reactor_name: "rx".to_string(),
+                spec: "{}".to_string(),
+                agent_id: owner.map(str::to_string),
+                epoch: 3,
+                start_push_id: None,
+                needs_placement: false,
+            },
+            spec: ReactorSpec::default(),
+            report: age.map(|_| RunnerReport {
+                reactors: vec![ReactorStatus {
+                    name: "rx".to_string(),
+                    health: live.clone(),
+                    accumulators: vec!["alpha".to_string()],
+                    reaction_mode: Some("when_any".to_string()),
+                    input_strategy: Some("latest".to_string()),
+                    bound_graphs: vec!["g".to_string()],
+                    paused: false,
+                    fires: 7,
+                    last_fired_at: None,
+                    owner_agent_id: None,
+                    epoch: None,
+                    reported_at: None,
+                }],
+                graphs: vec![GraphStatus {
+                    name: "g".to_string(),
+                    health: live.clone(),
+                    accumulators: vec!["alpha".to_string()],
+                    paused: false,
+                    topology: None,
+                    reactor: Some("rx".to_string()),
+                    reaction_mode: None,
+                    input_strategy: None,
+                    fires: 7,
+                    last_fired_at: None,
+                    source_package: None,
+                }],
+                accumulators: vec![AccumulatorStatus {
+                    name: "alpha".to_string(),
+                    status: serde_json::json!("live"),
+                    reactor: Some("rx".to_string()),
+                    tenant_id: None,
+                    state: Some("live".to_string()),
+                    last_event_at: None,
+                    events_total: Some(9),
+                    buffer_depth: None,
+                    buffer_capacity: None,
+                    error: None,
+                    operator_injects: 0,
+                    last_operator_inject_at: None,
+                }],
+                ..RunnerReport::default()
+            }),
+            reported_at: age.map(|age| now() - age),
+        }
+    }
+
+    fn now() -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap()
+    }
+
+    #[test]
+    fn the_reactor_list_names_the_owner_agent_the_epoch_and_the_time_of_the_report() {
+        let fresh = reported(Some("agent-a"), Some(std::time::Duration::from_secs(5)));
+        let listed = reported_reactor_statuses(&fresh, now());
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].owner_agent_id.as_deref(), Some("agent-a"));
+        assert_eq!(listed[0].epoch, Some(3));
+        assert_eq!(
+            listed[0].reported_at,
+            Some((now() - std::time::Duration::from_secs(5)).to_rfc3339())
+        );
+        assert_eq!(listed[0].health, serde_json::json!({"state": "live"}));
+        assert_eq!(listed[0].fires, 7);
+
+        // An owner that has not reported yet: the owner and the epoch are
+        // from the row.
+        let starting = reported(Some("agent-a"), None);
+        let listed = reported_reactor_statuses(&starting, now());
+        assert_eq!(listed[0].health, serde_json::json!({"state": "starting"}));
+        assert_eq!(listed[0].owner_agent_id.as_deref(), Some("agent-a"));
+        assert_eq!(
+            (listed[0].epoch, listed[0].reported_at.clone()),
+            (Some(3), None)
+        );
+
+        // No owner: the epoch of the row, and no owner.
+        let unassigned = reported(None, None);
+        let listed = reported_reactor_statuses(&unassigned, now());
+        assert_eq!(listed[0].health, serde_json::json!({"state": "unassigned"}));
+        assert_eq!(
+            (listed[0].owner_agent_id.clone(), listed[0].epoch),
+            (None, Some(3))
+        );
+    }
+
+    #[test]
+    fn a_report_older_than_three_refreshes_shows_as_stale() {
+        let second = std::time::Duration::from_secs(1);
+        // At the limit the report still counts.
+        let at_limit = reported(Some("agent-a"), Some(REPORT_STALE_AFTER));
+        assert_eq!(
+            reported_reactor_statuses(&at_limit, now())[0].health,
+            serde_json::json!({"state": "live"})
+        );
+
+        let old = reported(Some("agent-a"), Some(REPORT_STALE_AFTER + second));
+        let at = (now() - REPORT_STALE_AFTER - second).to_rfc3339();
+        let stale = serde_json::json!({
+            "state": "stale",
+            "reported_at": at,
+            "last": {"state": "live"},
+        });
+        let listed = reported_reactor_statuses(&old, now());
+        assert_eq!(listed[0].health, stale);
+        // What the last report said stays, with its time.
+        assert_eq!(listed[0].fires, 7);
+        assert_eq!(listed[0].reported_at.as_deref(), Some(at.as_str()));
+        assert_eq!(listed[0].owner_agent_id.as_deref(), Some("agent-a"));
+
+        // The graphs and the accumulators of the reactor show it too.
+        assert_eq!(reported_graphs(&old, now())[0].health, stale);
+        let accumulators = reported_accumulators(&old, now());
+        assert_eq!(accumulators[0].state.as_deref(), Some("stale"));
+        assert_eq!(accumulators[0].status["state"], "stale");
+        assert_eq!(accumulators[0].status["last"], "live");
+        assert_eq!(accumulators[0].events_total, Some(9));
+        let fresh = reported(Some("agent-a"), Some(second));
+        assert_eq!(
+            reported_accumulators(&fresh, now())[0].state.as_deref(),
+            Some("live")
+        );
+    }
+
+    /// With no owner the report of the agent that is gone is not shown, also
+    /// when it is old: the reactor is `unassigned`, not `stale`.
+    #[test]
+    fn a_reactor_with_no_owner_is_unassigned_whatever_its_last_report() {
+        let gone = reported(None, Some(REPORT_STALE_AFTER * 10));
+        let listed = reported_reactor_statuses(&gone, now());
+        assert_eq!(listed[0].health, serde_json::json!({"state": "unassigned"}));
+        assert_eq!((listed[0].fires, listed[0].reported_at.clone()), (0, None));
     }
 }
