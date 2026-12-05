@@ -78,19 +78,19 @@ Each tenant runs one reactor on its own agents (the graph runner). The package i
 - `standing_events`: a Kafka stream accumulator. The bundled provider `cloacina-provider-kafka` reads the tenant's topic `standing.reactor.<tenant>` (two partitions), with the consumer group `standing-reactor-<tenant>`.
 - `standing_polled`: a polling accumulator. It gives a tick each minute.
 
-The fixture is a Python package. In a package, only a Python polling accumulator polls: a Rust `#[polling_accumulator]` has no poll function on the packaged path.
+The fixture is a Python package.
 
 The broker is one Redpanda pod in the deployment's namespace, `standing-redpanda`, in dev mode with 512 MB of memory (`suite/redpanda.py`). Its data is in an `emptyDir`. The bring-up applies it, waits until it is ready, and makes the topic of each tenant. In each tenant's namespace it applies two objects:
 
 - the Secret `cloacina-tenant-env`. Each agent of the tenant gets its keys as environment variables: `CLOACINA_VAR_KAFKA_BROKER`, the topic, the group and the address of the broker's HTTP proxy. The worker resolves `{{ KAFKA_BROKER }}` and the other names of the package from them. When the Secret changes, the bring-up restarts the agents of the tenant.
 - a NetworkPolicy that lets the agents reach the broker on ports 9092 and 8082.
 
-On each run, the self-driving workflow produces three events to the tenant's topic, through the broker's HTTP proxy, and injects two events into `standing_events` through `POST /v1/health/accumulators/{name}/inject`. Each event has an id, `rx.<tenant>.<k|i>.<run>.<n>`. The workflow keeps the id of each event, and the partition and the offset of each produced event.
+On each run, the self-driving workflow produces three events to the tenant's topic, through the broker's HTTP proxy. It also injects two events into `standing_events` through `POST /v1/health/accumulators/{name}/inject`. Each event has an id, `rx.<tenant>.<k|i>.<run>.<n>`. The workflow keeps the id of each event, and the partition and the offset of each produced event.
 
 The checker finds an event in a firing in two places:
 
 - the marks: on each firing, the graph prints `STANDING_REACTOR_MARK` and the ids that it saw. The agent writes the output of the worker to its log.
-- the stored firings: for each firing of a checkpoint that it stored, the server writes a row of `<tenant>.reactor_firings`. The ids are text in its payload. A row stays when the pod of its agent is killed.
+- the stored firings: for each firing of a checkpoint that it stored, the server writes a row of `<tenant>.reactor_firings`. The ids are text in its payload. A row stays when the pod of its agent stops.
 
 The checker reads the committed offset of each partition with `rpk group describe` in the broker's pod, before it reads the database. The rules of the row:
 
@@ -101,7 +101,7 @@ The checker reads the committed offset of each partition with `rpk group describ
 | `reactors.committed_offset` | each produced event below the committed offset of its partition is in a stored firing | none: an offset past a stored checkpoint is a lost event under any disturbance |
 | `reactors.stale_epoch` | the server refused a checkpoint of an epoch below the reactor's epoch, and the stored checkpoint of each reactor has its owner's epoch | none. "Cannot judge" while no stale checkpoint was sent |
 
-The server logs each checkpoint that it refuses ("a checkpoint of an agent that is not the owner at that epoch is refused"). The checker reads these lines.
+The server logs each checkpoint that it refuses. The checker reads these lines.
 
 ## Run the checker
 
