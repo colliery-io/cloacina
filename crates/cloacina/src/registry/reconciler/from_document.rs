@@ -192,6 +192,41 @@ fn dependency_namespace(
     }
 }
 
+/// The polling accumulators of a package's reactors and graph, each once,
+/// sorted, with the manifest's accumulator settings applied (CLOACINA-T-1378).
+/// `graph` has them applied already.
+fn rust_polling_accumulators(
+    view: &PackageLoadView,
+    graph: Option<&cloacina_workflow_plugin::GraphPackageMetadata>,
+    manifest: &cloacina_workflow_plugin::CloacinaMetadata,
+) -> Vec<String> {
+    let mut names: Vec<String> = view
+        .reactors
+        .iter()
+        .flat_map(|r| r.accumulators.iter())
+        .map(|acc| {
+            let kind = manifest
+                .accumulators
+                .iter()
+                .find(|cfg| cfg.name == acc.name)
+                .map_or(acc.accumulator_type.as_str(), |cfg| {
+                    cfg.accumulator_type.as_str()
+                });
+            (acc.name.as_str(), kind)
+        })
+        .chain(graph.iter().flat_map(|g| {
+            g.accumulators
+                .iter()
+                .map(|acc| (acc.name.as_str(), acc.accumulator_type.as_str()))
+        }))
+        .filter(|(_, kind)| *kind == "polling")
+        .map(|(name, _)| name.to_string())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 impl RegistryReconciler {
     /// Hand the reactors of a package to the reactor host (CLOACINA-T-1317):
     /// one part per reactor the package declares, and one for the reactor its
@@ -244,6 +279,26 @@ impl RegistryReconciler {
             }
             None => None,
         };
+        // CLOACINA-T-1378: a polling accumulator of a Rust package has no
+        // poll function that a host can call, so it would load and never
+        // emit. Refused until the package gives its poll function.
+        if manifest.language != "python" {
+            let polling = rust_polling_accumulators(view, graph.as_ref(), manifest);
+            if !polling.is_empty() {
+                let names: Vec<String> = polling.iter().map(|n| format!("'{n}'")).collect();
+                return Err(self
+                    .refuse_for_code(
+                        metadata,
+                        &[format!(
+                            "it declares the polling accumulator(s) {} in a Rust package: a \
+                             host cannot call their poll function, so they would never emit \
+                             (CLOACINA-T-1378)",
+                            names.join(", ")
+                        )],
+                    )
+                    .await);
+            }
+        }
         // The reactor the graph runs on: the one it names, else one of its
         // own.
         let graph_reactor = graph.as_ref().map(|g| {
@@ -1525,6 +1580,43 @@ mod tests {
             host.removed.lock().unwrap().clone(),
             vec![("acme".to_string(), "pkg".to_string())]
         );
+    }
+
+    /// CLOACINA-T-1378: a Rust package with a polling accumulator is refused,
+    /// with a message that names the accumulator; nothing of it goes to the
+    /// host. The same accumulator of a Python package loads.
+    #[tokio::test]
+    async fn a_rust_package_with_a_polling_accumulator_is_refused_by_name() {
+        let registry = Arc::new(DocumentRegistry::default());
+        let (mut reconciler, _scheduler) = reconciler_with_graphs(registry.clone());
+        let host = Arc::new(HostCalls::default());
+        reconciler.set_reactor_host(Some(host.clone()));
+        let document = || {
+            python_graph_document(vec![
+                accumulator("alpha", "passthrough", &[]),
+                accumulator("rate", "polling", &[("interval", "5s")]),
+            ])
+        };
+        let mut rust = document();
+        rust.language = "rust".to_string();
+        *registry.stored.lock().unwrap() = Some(stored(rust));
+
+        let err = load(&reconciler, &metadata("pkg"), "rust")
+            .await
+            .expect_err("refused");
+        let text = err.to_string();
+        assert!(text.contains("polling accumulator(s) 'rate'"), "{text}");
+        assert!(text.contains("Rust package"), "{text}");
+        assert!(!text.contains("'alpha'"), "{text}");
+        let refused = registry.refused.lock().unwrap().clone();
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(host.assigned.lock().unwrap().is_empty());
+
+        *registry.stored.lock().unwrap() = Some(stored(document()));
+        load(&reconciler, &metadata("pkg"), "python")
+            .await
+            .expect("a Python polling accumulator loads");
+        assert_eq!(host.assigned.lock().unwrap().len(), 1);
     }
 
     /// A graph with no reactor of another name gets a part for the reactor
