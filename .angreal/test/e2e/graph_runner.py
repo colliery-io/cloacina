@@ -14,23 +14,30 @@ accumulators `orderbook` and `pricing`).
    no live owner is not lost: it is acked by the second agent.
 
 4. The reactor API answers from what the owner agent reports: the reactor,
-   its graph and its accumulators with their health and counters, its last
-   fires, and a manual fire that reaches the agent. The server's `/metrics`
-   shows the fires the worker counted (CLOACINA-T-1367).
+   its owner agent and epoch, its graph and its accumulators with their
+   health and counters, its last fires, and a manual fire that reaches the
+   agent. A pause and a resume sent on the reactor's WebSocket reach the
+   agent too (CLOACINA-T-1321). The server's `/metrics` shows the fires the
+   worker counted (CLOACINA-T-1367).
 
 5. A Python package (`demo-py-graph`): its reactor and graph run in a worker
    of their own on the agent, and an injected event fires the Python graph.
    A Python polling accumulator (`tenant-code-polling-py`) polls in its
    reactor's worker, and its value fires the graph.
 
-The owner and the epoch of the reactor are read with `psql`: the API does
-not show them.
+The owner and the epoch of the reactor are read with `psql`, and checked
+against what the API shows.
 
 Run with: `angreal test e2e graph-runner`.
 """
 
+import base64
+import json
+import os
+import socket
 import subprocess
 import time
+import urllib.parse
 import urllib.request
 
 import angreal  # type: ignore
@@ -114,6 +121,64 @@ def _metric_fires(stack: FleetStack) -> float:
     )
 
 
+def _reactor_command(stack: FleetStack, command: str, reactor: str = REACTOR) -> dict:
+    """Send one command on the reactor's WebSocket (`/v1/ws/reactor/{name}`)
+    and give the server's answer."""
+    server = urllib.parse.urlparse(stack.server_url)
+    sock = socket.create_connection((server.hostname, server.port), timeout=15)
+    try:
+        nonce = base64.b64encode(os.urandom(16)).decode("ascii")
+        sock.sendall(
+            (
+                f"GET /v1/ws/reactor/{reactor} HTTP/1.1\r\n"
+                f"Host: {server.hostname}:{server.port}\r\n"
+                "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {nonce}\r\nSec-WebSocket-Version: 13\r\n"
+                f"Authorization: Bearer {stack.bootstrap_key}\r\n\r\n"
+            ).encode("ascii")
+        )
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = sock.recv(4096)
+            assert chunk, f"the server closed the upgrade: {buf[:200]!r}"
+            buf += chunk
+        head, _, buf = buf.partition(b"\r\n\r\n")
+        assert head.startswith(b"HTTP/1.1 101"), head[:200]
+        # One text frame, masked as a client's frames are.
+        payload = json.dumps({"command": command}).encode()
+        mask = os.urandom(4)
+        sock.sendall(
+            bytes([0x81, 0x80 | len(payload)])
+            + mask
+            + bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        )
+
+        def need(count: int) -> None:
+            nonlocal buf
+            while len(buf) < count:
+                chunk = sock.recv(4096)
+                assert chunk, "the server closed the socket before its answer"
+                buf += chunk
+
+        # The first text frame of the server is the answer.
+        while True:
+            need(2)
+            opcode, length, at = buf[0] & 0x0F, buf[1] & 0x7F, 2
+            if length == 126:
+                need(4)
+                length, at = int.from_bytes(buf[2:4], "big"), 4
+            elif length == 127:
+                need(10)
+                length, at = int.from_bytes(buf[2:10], "big"), 10
+            need(at + length)
+            body, buf = buf[at : at + length], buf[at + length :]
+            if opcode == 0x1:
+                return json.loads(body)
+            assert opcode != 0x8, "the server closed the socket before its answer"
+    finally:
+        sock.close()
+
+
 def _inject(stack: FleetStack, accumulator: str, event: dict) -> int:
     body = stack.api("POST", f"/v1/health/accumulators/{accumulator}/inject", {"event": event})
     return body["delivered"]
@@ -145,6 +210,7 @@ def graph_runner():
         assert _events() == {"pending": 1}, _events()
         listed = _reactor(stack)
         assert listed and listed["health"] == {"state": "unassigned"}, listed
+        assert listed["owner_agent_id"] is None and listed["epoch"] == 0, listed
         assert sorted(listed["accumulators"]) == ["orderbook", "pricing"], listed
         assert listed["bound_graphs"] == ["market_maker"], listed
         print("  ok: with no agent the reactor is unassigned and an event waits")
@@ -172,6 +238,9 @@ def graph_runner():
             timeout_s=30.0,
         )
         assert listed["health"] != {"state": "unassigned"} and not listed["paused"], listed
+        # CLOACINA-T-1321: the list names the owner agent and the epoch.
+        assert listed["owner_agent_id"] == agent_a and listed["epoch"] == 1, listed
+        assert listed["reported_at"] and listed["health"].get("state") != "stale", listed
         graph = stack.api("GET", "/v1/health/graphs/market_maker")
         assert graph["reactor"] == REACTOR and graph["fires"] >= 1, graph
         accumulators = {a["name"]: a for a in stack.api("GET", "/v1/health/accumulators")["items"]}
@@ -199,6 +268,18 @@ def graph_runner():
         assert _reactor(stack)["fires"] > before
         fired = _firings()
         print(f"  ok: the API shows the reactor, its graph, accumulators and fires; a manual fire ran ({fired} firings)")
+
+        # CLOACINA-T-1321: a pause and a resume go to the owner agent, and
+        # the worker's report says what the reactor did with them.
+        assert _reactor_command(stack, "pause") == {"type": "paused"}
+        _wait("the agent's report to say the reactor is paused", lambda: _reactor(stack)["paused"], timeout_s=30.0)
+        assert _reactor_command(stack, "resume") == {"type": "resumed"}
+        _wait(
+            "the agent's report to say the reactor runs again",
+            lambda: not _reactor(stack)["paused"],
+            timeout_s=30.0,
+        )
+        print("  ok: a pause and a resume on the reactor's socket reached the agent")
 
         # 5. A Python package: its reactor in a worker of its own.
         print("  publishing demo-py-graph")
@@ -256,6 +337,8 @@ def graph_runner():
         assert _firings() > fired, (_firings(), fired)
         after = _assignment()
         assert after["agent"] == row["agent"] and after["epoch"] == 2, after
+        listed = _reactor(stack)
+        assert listed["owner_agent_id"] == row["agent"] and listed["epoch"] == 2, listed
         moved = _wait(
             "the Python reactor to move too",
             lambda: (_assignment(PY_REACTOR) or {}).get("epoch") == 2 and _assignment(PY_REACTOR),

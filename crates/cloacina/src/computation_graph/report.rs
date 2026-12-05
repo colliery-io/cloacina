@@ -34,6 +34,15 @@ use super::scheduler::ComputationGraphScheduler;
 /// How many of a reactor's last fires a report carries.
 pub const REPORTED_FIRES: usize = 20;
 
+/// A worker writes its report again after this long, also when nothing
+/// changed. A changed report is written sooner.
+pub const REPORT_REFRESH: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The server shows a report older than this as stale: three refresh
+/// intervals. One refresh that is lost on its way (the agent's socket was
+/// closed) does not make a report stale; two in a row do.
+pub const REPORT_STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(90);
+
 /// The reactors, graphs and accumulators of one runner, as the reactor API
 /// shows them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -131,6 +140,10 @@ pub async fn runner_report(
             paused: r.paused,
             fires: r.fires,
             last_fired_at: r.last_fire_unix_ms.and_then(rfc3339),
+            // The server fills these from the reactor's row.
+            owner_agent_id: None,
+            epoch: None,
+            reported_at: None,
         });
     }
 
@@ -195,6 +208,9 @@ mod tests {
             paused: false,
             fires: 0,
             last_fired_at: None,
+            owner_agent_id: None,
+            epoch: None,
+            reported_at: None,
         }
     }
 

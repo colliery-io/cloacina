@@ -96,6 +96,8 @@ pub struct ReportedReactor {
     pub row: ReactorAssignment,
     pub spec: ReactorSpec,
     pub report: Option<cloacina::computation_graph::report::RunnerReport>,
+    /// When the server stored that report.
+    pub reported_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl ReportedReactor {
@@ -430,9 +432,10 @@ impl ReactorAssigner {
             .map_err(|e| e.to_string())?;
         Ok(rows
             .into_iter()
-            .map(|(row, status)| ReportedReactor {
+            .map(|(row, stored)| ReportedReactor {
                 spec: ReactorSpec::from_json(&row.spec).unwrap_or_default(),
-                report: status.and_then(|text| serde_json::from_str(&text).ok()),
+                reported_at: stored.as_ref().map(|s| s.at),
+                report: stored.and_then(|s| serde_json::from_str(&s.status).ok()),
                 row,
             })
             .collect())
@@ -1298,5 +1301,110 @@ mod tests {
             at_b.iter().map(decode).collect::<Vec<_>>(),
             vec![b"1".to_vec(), b"2".to_vec()]
         );
+    }
+
+    /// The commands of `reactor` that wait for `recipient`, in their order.
+    async fn commands(f: &Fixture, recipient: &str, reactor: &str) -> Vec<serde_json::Value> {
+        f.dal
+            .delivery_outbox()
+            .list_open_for_recipient(recipient, 100)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.kind == reactor_command_kind(reactor))
+            .map(|r| serde_json::from_slice(&r.payload).unwrap())
+            .collect()
+    }
+
+    /// CLOACINA-T-1321: a pause and a resume go to the owner agent, as a
+    /// fire does; with no owner they wait and go to the next one.
+    #[tokio::test]
+    async fn a_pause_and_a_resume_go_to_the_owner_agent_and_wait_with_none() {
+        use cloacina_api_types::reactor::ReactorCommand;
+        let f = fixture(Duration::from_secs(60)).await;
+        f.assigner
+            .assign(TENANT, part("rx", "pkg", "1.0.0", true))
+            .await
+            .unwrap();
+        // No owner yet: the pause waits.
+        assert_eq!(
+            f.assigner
+                .send_command(&row(&f, TENANT, "rx").await, &ReactorCommand::Pause)
+                .await
+                .unwrap(),
+            EventRoute::Held {
+                reactor: "rx".to_string()
+            }
+        );
+        assert!(commands(&f, "agent:agent-a", "rx").await.is_empty());
+
+        // An agent takes the reactor: the pause that waited goes to it, and
+        // a resume after it.
+        register(&f.registry, "agent-a", TENANT, true).await;
+        assert_eq!(f.assigner.tick().await, 1);
+        assert_eq!(
+            f.assigner
+                .send_command(&row(&f, TENANT, "rx").await, &ReactorCommand::Resume)
+                .await
+                .unwrap(),
+            EventRoute::Sent {
+                reactor: "rx".to_string(),
+                agent_id: "agent-a".to_string()
+            }
+        );
+        assert_eq!(
+            commands(&f, "agent:agent-a", "rx").await,
+            vec![
+                serde_json::json!({"command": "pause"}),
+                serde_json::json!({"command": "resume"}),
+            ]
+        );
+        assert!(
+            commands(&f, &reactor_hold_recipient("rx"), "rx")
+                .await
+                .is_empty()
+        );
+    }
+
+    /// CLOACINA-T-1321: the list of reactors has the time of each report,
+    /// and a reactor that moved has no report of the owner before.
+    #[tokio::test]
+    async fn a_listed_reactor_has_the_time_of_its_report_and_none_after_a_move() {
+        let f = fixture(Duration::from_secs(1)).await;
+        f.assigner
+            .assign(TENANT, part("rx", "pkg", "1.0.0", true))
+            .await
+            .unwrap();
+        register(&f.registry, "agent-a", TENANT, true).await;
+        assert_eq!(f.assigner.tick().await, 1);
+        let listed = f.assigner.reactors().await.unwrap();
+        assert!(listed[0].report.is_none() && listed[0].reported_at.is_none());
+
+        let report =
+            serde_json::to_string(&cloacina::computation_graph::report::RunnerReport::default())
+                .unwrap();
+        assert!(
+            f.dal
+                .reactor_assignments()
+                .store_status(TENANT, "rx", "agent-a", 1, &report)
+                .await
+                .unwrap()
+        );
+        let listed = f.assigner.reactors().await.unwrap();
+        assert!(listed[0].report.is_some());
+        let age = chrono::Utc::now().signed_duration_since(listed[0].reported_at.unwrap());
+        assert!(age.num_seconds().abs() < 5, "the report is of now: {age}");
+
+        // agent-a dies and agent-b takes the reactor: the report of agent-a
+        // is not shown as the report of agent-b.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        register(&f.registry, "agent-b", TENANT, true).await;
+        for agent in f.registry.sweep_dead().await.unwrap() {
+            f.assigner.close_starts_of(&agent.agent_id).await;
+        }
+        assert_eq!(f.assigner.tick().await, 1);
+        let listed = f.assigner.reactors().await.unwrap();
+        assert_eq!(listed[0].row.agent_id.as_deref(), Some("agent-b"));
+        assert!(listed[0].report.is_none() && listed[0].reported_at.is_none());
     }
 }

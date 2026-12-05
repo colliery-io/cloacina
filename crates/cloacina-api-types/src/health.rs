@@ -78,6 +78,9 @@ pub struct ReactorStatus {
     pub name: String,
     /// Reactor health snapshot; `{"state": "running" | "stopped"}` when no
     /// detailed health is available. Free-form JSON, mirroring `GraphStatus`.
+    /// For a reactor on an agent the server also gives `unassigned` (no
+    /// owner), `starting` (an owner that has not reported yet) and `stale`
+    /// (the last report is older than 90 seconds).
     pub health: serde_json::Value,
     /// Accumulators this reactor consumes (its inputs).
     pub accumulators: Vec<String>,
@@ -98,6 +101,22 @@ pub struct ReactorStatus {
     /// RFC 3339 timestamp of the last fire; `null` if it hasn't fired yet.
     #[serde(default)]
     pub last_fired_at: Option<String>,
+    /// The agent that runs the reactor now: its owner. `null` when the
+    /// reactor has no owner (its health is then `unassigned`), and when the
+    /// reactor runs in the server process.
+    #[serde(default)]
+    pub owner_agent_id: Option<String>,
+    /// The epoch of the reactor: it rises by one each time the reactor is
+    /// given to an agent. `null` when the reactor runs in the server process.
+    #[serde(default)]
+    pub epoch: Option<i64>,
+    /// RFC 3339 time at which the server stored the last report of the
+    /// owner. `null` when the owner has sent none, and when the reactor runs
+    /// in the server process. A report older than 90 seconds is stale: the
+    /// health is then `{"state": "stale", "reported_at", "last"}`, where
+    /// `last` is the health of that report.
+    #[serde(default)]
+    pub reported_at: Option<String>,
 }
 
 /// One recorded reactor fire — a row in
