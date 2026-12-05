@@ -24,6 +24,9 @@
 //! run finds the database and the tables of the first, and the third run
 //! comes after a drop of the Iceberg table.
 //!
+//! CI runs the test a second time through the relay of the standing
+//! deployment (`.angreal/test/bdd/suite/aws_emulator.py`), over plain HTTP.
+//!
 //! Needs `angreal aws-emulator up` and `eval "$(angreal aws-emulator env)"`.
 //! With no emulator, the test passes with a SKIP line; with
 //! `CLOACINA_AWS_EMULATOR_REQUIRED` set, it fails.
@@ -40,9 +43,12 @@ use cloacina::registry::loader::{set_provider_search_path, unpack_provider_archi
 use cloacina_python::loader::import_and_register_python_workflow_named;
 use serde_json::{Value, json};
 
-/// The tenant the fixture reads from its environment.
-const TENANT: &str = "t1396";
-const BUCKET: &str = "standing-t1396";
+/// The tenant the fixture reads from its environment, unless
+/// `STANDING_AWS_FIXTURE_TENANT` names one. The emulator keeps what a run
+/// made, so a second run of the test on one emulator needs its own tenant.
+fn tenant() -> String {
+    std::env::var("STANDING_AWS_FIXTURE_TENANT").unwrap_or_else(|_| "t1396".to_string())
+}
 
 /// The nodes of the workflow, in the order they run.
 const NODES: [&str; 19] = [
@@ -119,12 +125,14 @@ async fn the_standing_aws_fixture_loads_and_runs_on_the_emulator() {
         eprintln!("SKIP: {why}");
         return;
     }
+    let tenant = tenant();
+    let bucket = format!("standing-{tenant}");
     // Python copies the environment into `os.environ` when it starts, so set
     // the variable first.
     // SAFETY: no other thread of this test reads it; the test runs alone
     // (serial).
     unsafe {
-        std::env::set_var("CLOACINA_VAR_STANDING_TENANT", TENANT);
+        std::env::set_var("CLOACINA_VAR_STANDING_TENANT", &tenant);
     }
     pyo3::Python::initialize();
 
@@ -169,7 +177,7 @@ async fn the_standing_aws_fixture_loads_and_runs_on_the_emulator() {
     }
     assert_eq!(namespaces.len(), NODES.len(), "{namespaces:?}");
 
-    make_bucket(BUCKET);
+    make_bucket(&bucket);
 
     let mut results = Vec::new();
     for pass in 0..3 {
@@ -196,7 +204,7 @@ async fn the_standing_aws_fixture_loads_and_runs_on_the_emulator() {
             .expect("the result of the run");
         eprintln!("standing_aws_result: {result}");
         let run = result["run"].as_str().expect("the run id").to_string();
-        assert!(run.starts_with(&format!("aw.{TENANT}.m")), "{run}");
+        assert!(run.starts_with(&format!("aw.{tenant}.m")), "{run}");
         let slot = run.rsplit(".m").next().unwrap().to_string();
         // s3: one key of the run.
         assert_eq!(result["s3_keys"], json!([format!("{run}.csv")]));
@@ -204,7 +212,7 @@ async fn the_standing_aws_fixture_loads_and_runs_on_the_emulator() {
         assert_eq!(result["glue_table"], json!("marks"));
         assert_eq!(
             result["glue_location"],
-            json!(format!("s3://{BUCKET}/scratch/marks/"))
+            json!(format!("s3://{bucket}/scratch/marks/"))
         );
         assert_eq!(result["glue_format"], json!("csv"));
         assert_eq!(result["glue_columns"], json!(["run", "slot"]));

@@ -199,7 +199,7 @@ A run next to a `kill_agent`, `restart_server` or `postgres_away` window can hav
 
 No run of this workflow fails on purpose. The emulator gives no planned error, so no rule of the AWS tasks judges a retry.
 
-The test `crates/cloacina-python/tests/standing_aws_fixture.rs` loads the package and runs its tasks in sequence against the AWS Emulator, three times. The third time is after a drop of the Iceberg table. It runs in the CI job `AWS Emulator`.
+The test `crates/cloacina-python/tests/standing_aws_fixture.rs` loads the package and runs its tasks in sequence against the AWS Emulator, three times. The third time is after a drop of the Iceberg table. It runs in the CI job `AWS Emulator`. The job runs it again through the relay, with plain HTTP.
 
 ## Run the checker
 

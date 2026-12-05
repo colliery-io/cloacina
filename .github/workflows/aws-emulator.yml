@@ -157,6 +157,29 @@ jobs:
           eval "$(angreal aws-emulator env)"
           cargo test -p cloacina-python --test standing_aws_fixture -- --nocapture
 
+      # CLOACINA-T-1396: the same test through the relay of the standing
+      # deployment. The relay takes plain HTTP and sends it to the emulator
+      # over TLS; it also makes the bucket. Its health route answers 200
+      # when the emulator has the bucket.
+      - name: Standing AWS fixture, through the relay
+        env:
+          CLOACINA_AWS_EMULATOR_REQUIRED: "1"
+          STANDING_AWS_FIXTURE_TENANT: t1396r
+        run: |
+          eval "$(angreal aws-emulator env)"
+          python3 .angreal/test/bdd/suite/aws_emulator.py --host 127.0.0.1 \
+            --port 9298 --health-port 9299 --ca-file "$SSL_CERT_FILE" \
+            --buckets standing-t1396r &
+          relay=$!
+          trap 'kill "$relay"' EXIT
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:9299/health; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:9299/health
+          export AWS_ENDPOINT_URL=http://127.0.0.1:9298
+          cargo test -p cloacina-python --test standing_aws_fixture -- --nocapture
+
       # CLOACINA-T-1374: the S3 tests of the DuckDB provider (CLOACINA-T-1362)
       # run in `Provider Tests (cloacina-provider-duckdb)` of ci.yml, which
       # starts its own emulator. That job builds DuckDB for its other tests;
