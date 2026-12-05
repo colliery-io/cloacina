@@ -691,3 +691,68 @@ async fn the_start_list_has_the_schemas_that_hold_migrations() {
     );
     assert!(!listed.iter().any(|schema| schema == "public"));
 }
+
+/// CLOACINA-T-1401: a tenant that ran migration 111 before CLOACINA-T-1379
+/// changed it has no `reactor_checkpoints`, and the three checkpoint columns
+/// on `reactor_assignments`. A start of this version gives it the shape of a
+/// new tenant.
+#[tokio::test]
+#[serial]
+async fn a_tenant_that_ran_the_first_migration_111_gets_reactor_checkpoints() {
+    let database = admin_database();
+    database.run_migrations().await.expect("public migrations");
+
+    let cleanup = Cleanup::new();
+    let tenant = cleanup.tenant(&format!("t1401_{}", uuid::Uuid::new_v4().simple()));
+    let mut conn = connect();
+    conn.batch_execute(&format!(
+        "CREATE SCHEMA {tenant}; SET search_path TO {tenant}, public;"
+    ))
+    .expect("schema");
+    conn.applied_migrations().expect("migrations table");
+    for migration in all_migrations()
+        .iter()
+        .take_while(|m| m.name().version().to_string() != "112")
+    {
+        conn.run_migration(migration.as_ref()).expect("migration");
+    }
+    // Migration 111 as it was when it first ran on main.
+    conn.batch_execute(&format!(
+        "DROP TABLE {tenant}.reactor_checkpoints; \
+         ALTER TABLE {tenant}.reactor_assignments \
+           ADD COLUMN checkpoint BYTEA NULL, \
+           ADD COLUMN checkpoint_version BIGINT NULL, \
+           ADD COLUMN checkpoint_at TIMESTAMP NULL;"
+    ))
+    .expect("the first migration 111");
+    let before = has_table(&tenant, "reactor_checkpoints");
+
+    let result = migrate_at_start(
+        &database,
+        TenantSchemas::Named(std::slice::from_ref(&tenant)),
+    )
+    .await;
+
+    let after = has_table(&tenant, "reactor_checkpoints");
+    let old_columns = diesel::sql_query(
+        "SELECT COUNT(*) AS count FROM information_schema.columns \
+         WHERE table_schema = $1 AND table_name = 'reactor_assignments' \
+         AND column_name IN ('checkpoint', 'checkpoint_version', 'checkpoint_at')",
+    )
+    .bind::<diesel::sql_types::Text, _>(&tenant)
+    .get_result::<Count>(&mut connect())
+    .expect("count")
+    .count;
+    let level = applied(&tenant);
+    database.close();
+    drop_tenants(&[&tenant]);
+
+    result.expect("start migrations");
+    assert!(
+        !before,
+        "the first migration 111 made no reactor_checkpoints"
+    );
+    assert!(after, "the start makes reactor_checkpoints in the tenant");
+    assert_eq!(old_columns, 0, "the old checkpoint columns are gone");
+    assert_eq!(level, all_migrations().len() as i64);
+}
