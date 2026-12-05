@@ -98,3 +98,94 @@ jobs:
 
       - name: Fleet e2e (worker processes; memory limit, time limit, inline, cancel)
         run: angreal test e2e fleet-workers
+
+  # Reactors of a server with no single trust run on agents (CLOACINA-A-0024).
+  # A job of its own: its builds and its waits for a failover are long.
+  graph-runner:
+    name: Graph runner E2E
+    # CLOACINA-T-1374: `!cancelled()`, as for the job `fleet-e2e`.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: cloacina
+          POSTGRES_PASSWORD: cloacina
+          POSTGRES_DB: cloacina
+        ports:
+          - 15432:5432
+        options: >-
+          --health-cmd "pg_isready -U cloacina"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install angreal
+        uses: ./.github/actions/install-angreal
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.100.0
+
+      # CLOACINA-T-1374: the compiled dependencies of the root workspace, from
+      # the prebuilt image `deps`. With the binaries of `Debug Binaries`
+      # nothing here builds in the root `target`, so the job does not take
+      # the image.
+      - name: Compiled dependencies (CI image)
+        if: ${{ !inputs.prebuilt_binaries }}
+        uses: ./.github/actions/ci-image
+        with:
+          image: deps
+
+      # libsasl2-dev: the compiler builds the native Kafka provider (rdkafka).
+      # postgresql-client: the tests read the reactor's owner with psql.
+      - name: Install libraries
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libpq-dev libsasl2-dev postgresql-client
+
+      - name: Debug binaries of this run
+        if: ${{ inputs.prebuilt_binaries }}
+        uses: ./.github/actions/prebuilt-binaries
+
+      # Each test takes a database that is empty.
+      - name: Databases
+        env:
+          PGPASSWORD: cloacina
+        run: |
+          set -euo pipefail
+          for name in graph_runner graph_runner_kafka; do
+            psql -h localhost -p 15432 -U cloacina -d cloacina -c "create database ${name}"
+          done
+
+      - name: Graph runner e2e (a reactor on an agent; checkpoints; failover)
+        env:
+          CLOACINA_E2E_DATABASE_URL: postgres://cloacina:cloacina@localhost:15432/graph_runner
+        run: angreal test e2e graph-runner
+
+      - name: Kafka broker
+        run: |
+          set -euo pipefail
+          docker compose -f .angreal/docker-compose.yaml up -d --no-deps kafka
+          for _ in $(seq 1 60); do
+            if docker exec cloacina-kafka /opt/kafka/bin/kafka-broker-api-versions.sh \
+              --bootstrap-server localhost:9092 > /dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "the Kafka broker did not come up" >&2
+          exit 1
+
+      - name: Graph runner e2e (a Kafka source; offsets after stored checkpoints)
+        env:
+          CLOACINA_E2E_DATABASE_URL: postgres://cloacina:cloacina@localhost:15432/graph_runner_kafka
+        run: angreal test e2e graph-runner-kafka

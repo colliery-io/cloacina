@@ -30,26 +30,15 @@
 //!   loads the package and runs it;
 //! - the workflow, built from those tasks;
 //! - each cron schedule (an expression, a timezone and a policy: data);
-//! - each reactor, whose accumulators are code of this crate;
-//! - the graph, with a graph function that opens nothing and fails a firing
-//!   it is asked to run: the graph executor sends each firing to an agent.
-//!   A Python graph too, from a document of format 2 (CLOACINA-T-1078);
 //! - each poll trigger, as a [`DispatchedTrigger`] and its schedule row
 //!   (CLOACINA-T-1077): the scheduler polls it at the interval of the
 //!   document, and each poll runs on an agent of the tenant, which answers
-//!   fire or skip;
-//! - each polling accumulator of a Python package, with no code
-//!   (CLOACINA-T-1156): the timer, the boundary send and the checkpoint stay
-//!   here, and each poll runs on an agent of the tenant, which answers a
-//!   value or no change.
+//!   fire or skip.
 //!
-//! A package whose code would have to run in this process is refused, with
-//! the reason. For a document of format 2 the list is in
-//! [`crate::registry::in_process`]: a stream accumulator on a native
-//! provider, a Python stream accumulator, and a Rust package's polling
-//! accumulator. A document of format 1 keeps the rule of
-//! CLOACINA-T-1075, less the poll trigger: any bundled native provider, and
-//! any Python reactor, graph or accumulator.
+//! The reactors of the package and the graph bound to them are not loaded
+//! here: they go to the reactor host, which runs each reactor in a worker on
+//! an agent of the tenant (CLOACINA-A-0024). With no reactor host a package
+//! with a reactor or a graph is refused.
 //!
 //! [`DispatchedTrigger`]: crate::trigger::DispatchedTrigger
 
@@ -69,17 +58,6 @@ use crate::registry::types::WorkflowMetadata;
 use crate::registry::workflow_registry::StoredDescription;
 use crate::retry::RetryPolicy;
 use crate::task::{Task, TaskNamespace};
-
-/// The error a graph firing gets when this process is asked to run it
-/// (CLOACINA-T-1075): a server that loads from metadata has no code of the
-/// graph.
-pub(super) fn graph_runs_on_agents_reason(package_name: &str, graph_name: &str) -> String {
-    format!(
-        "graph '{graph_name}' of package '{package_name}' runs only on the tenant's agents: \
-         this server loads packages from their metadata and runs no tenant code; the firing \
-         could not be sent to an agent"
-    )
-}
 
 /// A task of a package that was loaded from its metadata document
 /// (CLOACINA-T-1075). It holds what the scheduler and an executor that sends
@@ -190,74 +168,6 @@ impl Task for DescribedTask {
     }
 }
 
-/// What a package uses that would run its code in this process, each named
-/// (CLOACINA-T-1075): the rule for a document of format 1. Empty: the
-/// package loads from its document.
-///
-/// - a native provider: a bundled provider whose `provider.json` declares
-///   `runtime = "native"` (`native_providers`);
-/// - Python reactive code: a reactor, a graph or an accumulator of a Python
-///   package.
-///
-/// A poll trigger is not in the list: its polls run on the tenant's agents
-/// (CLOACINA-T-1077).
-pub fn code_needed_in_process(
-    document: &PackageDescription,
-    manifest: &cloacina_workflow_plugin::CloacinaMetadata,
-    native_providers: &[String],
-) -> Vec<String> {
-    let mut reasons = Vec::new();
-
-    if !native_providers.is_empty() {
-        let names: Vec<&str> = native_providers.iter().map(String::as_str).collect();
-        reasons.push(format!(
-            "it bundles the native provider(s) {}, which are libraries opened in the \
-             process that uses them",
-            quoted(&names)
-        ));
-    }
-
-    if document.language == "python" {
-        let mut parts = Vec::new();
-        let reactors: Vec<&str> = document.reactors.iter().map(|r| r.name.as_str()).collect();
-        if !reactors.is_empty() {
-            parts.push(format!("the reactor(s) {}", quoted(&reactors)));
-        }
-        let graph = document
-            .graph
-            .as_ref()
-            .map(|g| g.graph_name.as_str())
-            .or(manifest.graph_name.as_deref());
-        if let Some(graph) = graph {
-            parts.push(format!("the graph {}", quoted(&[graph])));
-        }
-        let accumulators: Vec<&str> = manifest
-            .accumulators
-            .iter()
-            .map(|a| a.name.as_str())
-            .collect();
-        if parts.is_empty() && !accumulators.is_empty() {
-            parts.push(format!("the accumulator(s) {}", quoted(&accumulators)));
-        }
-        if !parts.is_empty() {
-            reasons.push(format!(
-                "it holds Python reactive code ({}), which runs in the process that loads it",
-                parts.join(", ")
-            ));
-        }
-    }
-
-    reasons
-}
-
-fn quoted(names: &[&str]) -> String {
-    names
-        .iter()
-        .map(|n| format!("'{n}'"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 /// The namespace of a dependency of a packaged task, read the way the task
 /// registrar reads it: a local id, or a namespace whose `{tenant}` is filled
 /// in.
@@ -283,6 +193,106 @@ fn dependency_namespace(
 }
 
 impl RegistryReconciler {
+    /// Hand the reactors of a package to the reactor host (CLOACINA-T-1317):
+    /// one part per reactor the package declares, and one for the reactor its
+    /// graph is bound to. The graph's part has the manifest's accumulator
+    /// settings and input strategy applied, as the load into a scheduler
+    /// applies them. Returns the graph's name, as that load does.
+    async fn assign_reactors_to_host(
+        &self,
+        host: &dyn crate::computation_graph::reactor_host::ReactorHost,
+        metadata: &WorkflowMetadata,
+        view: &PackageLoadView,
+        manifest: &cloacina_workflow_plugin::CloacinaMetadata,
+    ) -> Result<Option<String>, RegistryError> {
+        use crate::computation_graph::reactor_host::HostedReactorPart;
+
+        let graph = match view.graph.clone() {
+            Some(mut graph) => {
+                for manifest_acc in &manifest.accumulators {
+                    if let Some(acc) = graph
+                        .accumulators
+                        .iter_mut()
+                        .find(|a| a.name == manifest_acc.name)
+                    {
+                        acc.accumulator_type = manifest_acc.accumulator_type.clone();
+                        acc.config = manifest_acc.config.clone();
+                    }
+                }
+                if let Some(strategy) = &manifest.input_strategy {
+                    graph.input_strategy = strategy.clone();
+                }
+                for acc in &graph.accumulators {
+                    if let Err(reason) =
+                        crate::computation_graph::packaging_bridge::check_accumulator_type(
+                            &acc.name,
+                            &acc.accumulator_type,
+                        )
+                    {
+                        return Err(self
+                            .refuse_for_code(
+                                metadata,
+                                &[format!(
+                                    "computation graph '{}': {reason}",
+                                    graph.graph_name
+                                )],
+                            )
+                            .await);
+                    }
+                }
+                Some(graph)
+            }
+            None => None,
+        };
+        // The reactor the graph runs on: the one it names, else one of its
+        // own.
+        let graph_reactor = graph.as_ref().map(|g| {
+            g.trigger_reactor
+                .clone()
+                .unwrap_or_else(|| format!("__Reactor_{}", g.graph_name))
+        });
+
+        let mut parts: Vec<HostedReactorPart> = view
+            .reactors
+            .iter()
+            .map(|reactor| HostedReactorPart {
+                reactor_name: reactor.name.clone(),
+                package_name: metadata.package_name.clone(),
+                package_version: metadata.version.clone(),
+                reactor: Some(reactor.clone()),
+                graph: None,
+                accumulator_overrides: manifest.accumulators.clone(),
+                entry_module: manifest.entry_module.clone(),
+            })
+            .collect();
+        if let (Some(graph), Some(reactor_name)) = (graph.as_ref(), graph_reactor) {
+            match parts.iter_mut().find(|p| p.reactor_name == reactor_name) {
+                Some(part) => part.graph = Some(graph.clone()),
+                None => parts.push(HostedReactorPart {
+                    reactor_name,
+                    package_name: metadata.package_name.clone(),
+                    package_version: metadata.version.clone(),
+                    reactor: None,
+                    graph: Some(graph.clone()),
+                    accumulator_overrides: manifest.accumulators.clone(),
+                    entry_module: manifest.entry_module.clone(),
+                }),
+            }
+        }
+        for part in parts {
+            let reactor_name = part.reactor_name.clone();
+            host.assign(&self.config.default_tenant_id, part)
+                .await
+                .map_err(|e| RegistryError::RegistrationFailed {
+                    message: format!(
+                        "package {} v{}: reactor '{}' could not be given to the graph runner: {e}",
+                        metadata.package_name, metadata.version, reactor_name
+                    ),
+                })?;
+        }
+        Ok(graph.map(|g| g.graph_name))
+    }
+
     /// Register a package from its metadata document (CLOACINA-T-1075). See
     /// the module docs. Schedule ids it creates go into
     /// `created_schedule_ids`, as for the in-process load, so a failure
@@ -294,25 +304,6 @@ impl RegistryReconciler {
         created_schedule_ids: &mut Vec<String>,
     ) -> Result<(), RegistryError> {
         let document = self.stored_document(metadata).await?;
-
-        // The bundled providers are unpacked to read their manifests. Nothing
-        // in them is opened.
-        let provider_root = self.stage_bundled_providers(metadata).await?;
-        // CLOACINA-T-1078: a document of format 2 names its providers'
-        // runtimes and what would run in process; a document of format 1
-        // keeps the rule it was refused or loaded by.
-        let reasons = if document.format_version >= 2 {
-            crate::registry::in_process::refused_on_server(&document, &manifest.accumulators)
-                .iter()
-                .map(|r| r.text())
-                .collect()
-        } else {
-            let native_providers = native_providers_in(provider_root.as_deref())?;
-            code_needed_in_process(&document, manifest, &native_providers)
-        };
-        if !reasons.is_empty() {
-            return Err(self.refuse_for_code(metadata, &reasons).await);
-        }
 
         let runtime = self
             .runtime
@@ -332,39 +323,28 @@ impl RegistryReconciler {
 
         // Cron schedules: data.
         created_schedule_ids.extend(self.step_load_cron_triggers(metadata, &view).await?);
-        // CLOACINA-T-1156: a Python polling accumulator keeps its timer, its
-        // boundary send and its checkpoint here; each poll goes to an agent
-        // of the tenant through the runner's dispatcher.
-        let polls = (document.language == "python").then(|| {
-            crate::computation_graph::packaging_bridge::DispatchedPolls {
-                tenant_id: self.config.default_tenant_id.clone(),
-                package_name: metadata.package_name.clone(),
-                package_version: metadata.version.clone(),
-                dispatcher: self.poll_dispatcher.clone(),
+        // CLOACINA-T-1317, CLOACINA-A-0024: the reactors run on agents of the
+        // tenant, in the graph runner. Nothing of them is loaded here. With
+        // no graph runner a package with a reactor or a graph is refused.
+        let graph_name = match self.reactor_host.clone() {
+            Some(host) => {
+                self.assign_reactors_to_host(host.as_ref(), metadata, &view, manifest)
+                    .await?
             }
-        });
-        // Reactors: their accumulators are code of this crate.
-        self.step_load_reactors_with_polls(
-            metadata,
-            &view,
-            manifest,
-            provider_root.as_deref(),
-            polls.as_ref(),
-        )
-        .await?;
-        // The graph, with no code behind it: the graph executor sends each
-        // firing to an agent. A Python graph reaches here only from a
-        // document of format 2 (CLOACINA-T-1078); format 1 refused it above.
-        let graph_name = self
-            .step_load_reactor_bound_cgs_with_polls(
-                metadata,
-                &view,
-                manifest,
-                None,
-                provider_root.as_deref(),
-                polls.as_ref(),
-            )
-            .await?;
+            None if view.reactors.is_empty() && view.graph.is_none() => None,
+            None => {
+                return Err(self
+                    .refuse_for_code(
+                        metadata,
+                        &[
+                            "its reactors and its computation graph run in the graph runner, \
+                           and this process has none"
+                                .to_string(),
+                        ],
+                    )
+                    .await);
+            }
+        };
 
         // Tasks and the workflow.
         let (task_namespaces, workflow_name) =
@@ -414,14 +394,29 @@ impl RegistryReconciler {
             }
         };
 
-        // The task list the API and the UI show. A Rust package's list was
-        // written with its build; a Python package's was written at its load
-        // before the document existed. Best effort, as there.
-        if document.language == "python" && !document.tasks.is_empty() {
+        // The task list the API and the UI show, and that a dispatch reads a
+        // task's dependencies from. A Rust package's list was written with
+        // its build, without its constructor nodes (CLOACINA-T-1371); a
+        // Python package's was written at its load before the document
+        // existed. So the list is written here for a Python package, and
+        // for a Rust package with a constructor node. Best effort, as there.
+        let nodes: Vec<(String, Vec<String>)> = document
+            .constructors
+            .iter()
+            .filter(|node| !document.tasks.iter().any(|t| t.id == node.id))
+            .map(|node| (node.id.clone(), node.dependencies.clone()))
+            .collect();
+        let written_here = if document.language == "python" {
+            !document.tasks.is_empty()
+        } else {
+            !nodes.is_empty()
+        };
+        if written_here {
             let graph: Vec<(String, Vec<String>)> = document
                 .tasks
                 .iter()
                 .map(|t| (t.id.clone(), t.dependencies.clone()))
+                .chain(nodes)
                 .collect();
             if let Err(e) = self.registry.persist_task_graph(metadata.id, graph).await {
                 warn!(
@@ -713,25 +708,6 @@ impl RegistryReconciler {
                 metadata.package_name, metadata.version, missing
             ),
         })
-    }
-}
-
-/// The native providers of a staged bundle. Without `constructors-wasm` no
-/// bundle can be staged (staging a package that bundles any provider fails
-/// closed), so there is none.
-fn native_providers_in(root: Option<&std::path::Path>) -> Result<Vec<String>, RegistryError> {
-    let Some(root) = root else {
-        return Ok(Vec::new());
-    };
-    #[cfg(feature = "constructors-wasm")]
-    {
-        crate::registry::loader::constructor_loader::native_provider_names(root)
-            .map_err(RegistryError::Loader)
-    }
-    #[cfg(not(feature = "constructors-wasm"))]
-    {
-        let _ = root;
-        Ok(Vec::new())
     }
 }
 
@@ -1368,67 +1344,12 @@ mod tests {
         assert_eq!(seen[1].poll_timeout, Some(Duration::from_secs(90)));
     }
 
-    /// Python reactive code and native providers are named in the reasons.
-    #[test]
-    fn python_reactive_code_and_native_providers_are_named() {
-        let mut doc = document("python", vec![]);
-        doc.reactors = vec![ReactorPackageMetadata {
-            name: "prices".to_string(),
-            package_name: "pkg".to_string(),
-            reaction_mode: "when_any".to_string(),
-            accumulators: vec![],
-            criteria_accumulators: vec![],
-            member: None,
-        }];
-        let mut py_manifest = manifest("python");
-        py_manifest.graph_name = Some("pricing".to_string());
-        let reasons = code_needed_in_process(&doc, &py_manifest, &[]);
-        assert_eq!(reasons.len(), 1, "{reasons:?}");
-        assert!(reasons[0].contains("Python reactive code"));
-        assert!(reasons[0].contains("'prices'"));
-        assert!(reasons[0].contains("'pricing'"));
-
-        // A Rust package's reactors are not Python code; its native
-        // provider is named.
-        let mut rust_doc = document("rust", vec![]);
-        rust_doc.reactors = doc.reactors.clone();
-        let reasons = code_needed_in_process(
-            &rust_doc,
-            &manifest("rust"),
-            &["cloacina-provider-kafka".to_string()],
-        );
-        assert_eq!(reasons.len(), 1, "{reasons:?}");
-        assert!(reasons[0].contains("native provider(s) 'cloacina-provider-kafka'"));
-
-        // A plain Python workflow needs nothing in this process.
-        let plain = document("python", vec![task("a", &[])]);
-        assert!(code_needed_in_process(&plain, &manifest("python"), &[]).is_empty());
-    }
-
-    /// A Python package with a reactor is refused through the load when its
-    /// document is of format 1, and a plain Python workflow loads with its
-    /// task graph written.
+    /// A plain Python workflow loads from its document, with its task graph
+    /// written.
     #[tokio::test]
-    async fn python_packages_from_the_document() {
+    async fn a_plain_python_workflow_loads_from_the_document() {
         let registry = Arc::new(DocumentRegistry::default());
         let reconciler = reconciler("acme", registry.clone(), Arc::default());
-
-        let reactive = metadata("reactive");
-        let mut doc = document("python", vec![]);
-        // Format 1 keeps the rule of CLOACINA-T-1075 (CLOACINA-T-1078).
-        doc.format_version = 1;
-        doc.reactors = vec![ReactorPackageMetadata {
-            name: "prices".to_string(),
-            package_name: "reactive".to_string(),
-            reaction_mode: "when_any".to_string(),
-            accumulators: vec![],
-            criteria_accumulators: vec![],
-            member: None,
-        }];
-        *registry.stored.lock().unwrap() = Some(stored(doc));
-        let err = load(&reconciler, &reactive, "python").await.unwrap_err();
-        assert!(err.to_string().contains("Python reactive code"), "{err}");
-        assert_eq!(registry.refused.lock().unwrap().len(), 1);
 
         let plain = metadata("plain");
         *registry.stored.lock().unwrap() = Some(stored(document(
@@ -1450,7 +1371,6 @@ mod tests {
 
     use crate::computation_graph::registry::EndpointRegistry;
     use crate::computation_graph::scheduler::ComputationGraphScheduler;
-    use crate::registry::in_process::{InProcessReason, ProviderDescription};
     use cloacina_workflow_plugin::GraphPackageMetadata;
     use cloacina_workflow_plugin::types::AccumulatorDeclarationEntry;
 
@@ -1499,268 +1419,145 @@ mod tests {
         doc
     }
 
-    /// A Python reactor and graph with no polling or stream accumulator load
-    /// from a document of format 2: the reactor runs in the scheduler, and
-    /// the graph has no code here, so a firing that is not sent to an agent
-    /// fails with where it runs.
+    /// With no graph runner (CLOACINA-A-0024) a package with a reactor and a
+    /// graph is refused, with the reason recorded; nothing of it is loaded.
     #[tokio::test]
-    async fn a_python_reactor_and_graph_load_from_a_format_2_document() {
+    async fn with_no_reactor_host_a_package_with_a_reactor_is_refused() {
         let registry = Arc::new(DocumentRegistry::default());
         let (reconciler, scheduler) = reconciler_with_graphs(registry.clone());
+        let meta = metadata("pkg");
+        *registry.stored.lock().unwrap() = Some(stored(python_graph_document(vec![accumulator(
+            "alpha",
+            "passthrough",
+            &[],
+        )])));
+
+        let err = load(&reconciler, &meta, "python")
+            .await
+            .expect_err("refused");
+        assert!(err.to_string().contains("graph runner"), "{err}");
+        let refused = registry.refused.lock().unwrap().clone();
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(scheduler.list_reactors().await.is_empty());
+        assert!(scheduler.list_graphs().await.is_empty());
+        assert!(reconciler.loaded_packages.read().await.is_empty());
+    }
+
+    /// What a reactor host was asked, in place of the server's.
+    #[derive(Default)]
+    struct HostCalls {
+        assigned: Mutex<
+            Vec<(
+                String,
+                crate::computation_graph::reactor_host::HostedReactorPart,
+            )>,
+        >,
+        removed: Mutex<Vec<(String, String)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::computation_graph::reactor_host::ReactorHost for HostCalls {
+        async fn assign(
+            &self,
+            tenant: &str,
+            part: crate::computation_graph::reactor_host::HostedReactorPart,
+        ) -> Result<(), String> {
+            self.assigned
+                .lock()
+                .unwrap()
+                .push((tenant.to_string(), part));
+            Ok(())
+        }
+
+        async fn remove_package(&self, tenant: &str, package_name: &str) -> Result<(), String> {
+            self.removed
+                .lock()
+                .unwrap()
+                .push((tenant.to_string(), package_name.to_string()));
+            Ok(())
+        }
+    }
+
+    /// With a reactor host (CLOACINA-T-1317) the reactor and its graph are
+    /// handed to the host as one part, with the manifest applied, and nothing
+    /// of them is loaded into the scheduler of this process. The unload
+    /// takes the package out of the host.
+    #[tokio::test]
+    async fn with_a_reactor_host_the_reactors_go_to_the_host_and_not_to_the_scheduler() {
+        let registry = Arc::new(DocumentRegistry::default());
+        let (mut reconciler, scheduler) = reconciler_with_graphs(registry.clone());
+        let host = Arc::new(HostCalls::default());
+        reconciler.set_reactor_host(Some(host.clone()));
         let meta = metadata("pkg");
         *registry.stored.lock().unwrap() = Some(stored(python_graph_document(vec![
             accumulator("alpha", "passthrough", &[]),
             accumulator("window", "state", &[("capacity", "5")]),
-            accumulator("bulk", "batch", &[("flush_interval", "1s")]),
         ])));
 
         load(&reconciler, &meta, "python").await.expect("loads");
         assert!(registry.refused.lock().unwrap().is_empty());
+        assert!(scheduler.list_reactors().await.is_empty());
+        assert!(scheduler.list_graphs().await.is_empty());
 
-        let graphs = scheduler.list_graphs().await;
-        let graph = graphs
-            .iter()
-            .find(|g| g.name == "py_graph")
-            .expect("the graph is loaded");
-        let mut accumulators = graph.accumulators.clone();
-        accumulators.sort();
-        assert_eq!(accumulators, vec!["alpha", "bulk", "window"]);
-        assert_eq!(graph.tenant_id.as_deref(), Some("acme"));
-
-        let runtime = reconciler.runtime.clone().unwrap();
-        let registration = runtime
-            .get_computation_graph("py_graph")
-            .expect("the graph in the runtime");
-        let result = (registration.graph_fn)(cloacina_computation_graph::InputCache::new()).await;
-        let text = format!("{result:?}");
-        assert!(text.contains("runs only on the tenant's agents"), "{text}");
-
-        let loaded = reconciler.loaded_packages.read().await;
-        let state = loaded.get(&meta.id).expect("tracked");
-        assert_eq!(state.graph_name.as_deref(), Some("py_graph"));
-        assert_eq!(state.reactor_names, vec!["rx"]);
-        drop(loaded);
-        scheduler.shutdown_all().await;
-    }
-
-    /// Records each firing's input, in place of the fleet graph executor.
-    #[derive(Default)]
-    struct Firings(Mutex<Vec<std::collections::HashMap<String, String>>>);
-
-    #[async_trait]
-    impl crate::computation_graph::graph_executor::GraphExecutor for Firings {
-        async fn execute(
-            &self,
-            fire: crate::computation_graph::graph_executor::GraphFireEvent,
-        ) -> cloacina_computation_graph::GraphResult {
-            let cache = crate::computation_graph::packaging_bridge::input_cache_to_ffi_cache(
-                &fire.snapshot,
-            )
-            .unwrap();
-            self.0.lock().unwrap().push(cache);
-            cloacina_computation_graph::GraphResult::completed(Vec::new())
-        }
-    }
-
-    /// Stands in for the fleet: each poll of a polling accumulator answers
-    /// the next value of a count, then no change.
-    #[derive(Default)]
-    struct AccumulatorPolls(Mutex<Vec<crate::trigger::AccumulatorPollRequest>>);
-
-    #[async_trait]
-    impl crate::trigger::PollDispatcher for AccumulatorPolls {
-        async fn poll(
-            &self,
-            _request: &crate::trigger::PollRequest,
-        ) -> Result<cloacina_workflow::TriggerResult, cloacina_workflow::TriggerError> {
-            Ok(cloacina_workflow::TriggerResult::Skip)
-        }
-        async fn poll_accumulator(
-            &self,
-            request: &crate::trigger::AccumulatorPollRequest,
-        ) -> Result<Option<serde_json::Value>, String> {
-            let mut seen = self.0.lock().unwrap();
-            seen.push(request.clone());
-            Ok((seen.len() == 1).then(|| serde_json::json!({"price": 42, "from": "agent"})))
-        }
-        fn wait(&self) -> Duration {
-            Duration::from_secs(5)
-        }
-    }
-
-    /// A Python polling accumulator loads from a format 2 document
-    /// (CLOACINA-T-1156): the server keeps its timer, each poll asks the
-    /// runner's dispatcher with the tenant, the package and the accumulator,
-    /// and the value answered reaches the graph's firing. "No change" fires
-    /// nothing.
-    #[tokio::test]
-    async fn a_python_polling_accumulator_polls_through_the_dispatcher_into_the_graph() {
-        let registry = Arc::new(DocumentRegistry::default());
-        let (mut reconciler, scheduler) = reconciler_with_graphs(registry.clone());
-        let slot = crate::trigger::empty_poll_dispatcher_slot();
-        reconciler.set_poll_dispatcher_slot(slot.clone());
-        let polls = Arc::new(AccumulatorPolls::default());
-        *slot.write().unwrap() = Some(polls.clone());
-        let firings = Arc::new(Firings::default());
-        scheduler.set_graph_executor(firings.clone()).await;
-        let meta = metadata("pkg");
-        *registry.stored.lock().unwrap() = Some(stored(python_graph_document(vec![accumulator(
-            "ticks",
-            "polling",
-            &[("interval", "100ms")],
-        )])));
-
-        load(&reconciler, &meta, "python").await.expect("loads");
-        assert!(registry.refused.lock().unwrap().is_empty());
-
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while firings.0.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        // A few more intervals: each answers no change.
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        let fired = firings.0.lock().unwrap().clone();
-        assert_eq!(fired.len(), 1, "one value, one firing: {fired:?}");
-        let value: serde_json::Value = serde_json::from_str(&fired[0]["ticks"]).unwrap();
-        assert_eq!(value, serde_json::json!({"price": 42, "from": "agent"}));
-        let seen = polls.0.lock().unwrap().clone();
-        assert!(seen.len() >= 2, "{seen:?}");
+        let assigned = host.assigned.lock().unwrap().clone();
+        assert_eq!(assigned.len(), 1, "one part: the reactor with its graph");
+        let (tenant, part) = &assigned[0];
+        assert_eq!(tenant, "acme");
+        assert_eq!(part.reactor_name, "rx");
         assert_eq!(
-            seen[0],
-            crate::trigger::AccumulatorPollRequest {
-                tenant_id: "acme".to_string(),
-                package_name: "pkg".to_string(),
-                package_version: "1.0.0".to_string(),
-                accumulator_name: "ticks".to_string(),
-            }
+            (part.package_name.as_str(), part.package_version.as_str()),
+            ("pkg", "1.0.0")
         );
-        scheduler.shutdown_all().await;
+        assert!(part.reactor.is_some());
+        let graph = part.graph.as_ref().expect("the graph bound to rx");
+        assert_eq!(graph.graph_name, "py_graph");
+        assert!(part.declares_reactor());
+
+        // The package is tracked as before, so its unload finds it.
+        {
+            let loaded = reconciler.loaded_packages.read().await;
+            let state = loaded.get(&meta.id).expect("tracked");
+            assert_eq!(state.graph_name.as_deref(), Some("py_graph"));
+            assert_eq!(state.reactor_names, vec!["rx"]);
+        }
+        reconciler.unload_package(meta.id).await.expect("unload");
+        assert_eq!(
+            host.removed.lock().unwrap().clone(),
+            vec![("acme".to_string(), "pkg".to_string())]
+        );
     }
 
-    /// With no dispatcher, a polling accumulator emits nothing: its poll
-    /// function never runs in this process.
+    /// A graph with no reactor of another name gets a part for the reactor
+    /// of its own (CLOACINA-T-1317).
     #[tokio::test]
-    async fn with_no_dispatcher_a_python_polling_accumulator_emits_nothing() {
+    async fn a_graph_with_its_own_reactor_is_handed_to_the_host_under_that_reactor() {
         let registry = Arc::new(DocumentRegistry::default());
-        let (reconciler, scheduler) = reconciler_with_graphs(registry.clone());
-        let firings = Arc::new(Firings::default());
-        scheduler.set_graph_executor(firings.clone()).await;
-        *registry.stored.lock().unwrap() = Some(stored(python_graph_document(vec![accumulator(
-            "ticks",
-            "polling",
-            &[("interval", "100ms")],
-        )])));
+        let (mut reconciler, _scheduler) = reconciler_with_graphs(registry.clone());
+        let host = Arc::new(HostCalls::default());
+        reconciler.set_reactor_host(Some(host.clone()));
+        let mut doc = python_graph_document(vec![accumulator("alpha", "passthrough", &[])]);
+        doc.reactors.clear();
+        doc.graph.as_mut().unwrap().trigger_reactor = None;
+        *registry.stored.lock().unwrap() = Some(stored(doc));
+
         load(&reconciler, &metadata("pkg"), "python")
             .await
             .expect("loads");
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        assert!(firings.0.lock().unwrap().is_empty());
-        scheduler.shutdown_all().await;
+        let assigned = host.assigned.lock().unwrap().clone();
+        assert_eq!(assigned.len(), 1);
+        assert_eq!(assigned[0].1.reactor_name, "__Reactor_py_graph");
+        assert!(assigned[0].1.reactor.is_none());
+        assert!(assigned[0].1.declares_reactor());
     }
 
-    /// Each kind that stays refused on a format 2 document is refused and
-    /// recorded, with the kind and the names in the reason; nothing is
-    /// loaded.
-    #[tokio::test]
-    async fn the_refused_kinds_of_a_format_2_document() {
-        let cases: Vec<(&str, PackageDescription, &str)> = vec![
-            (
-                "python",
-                python_graph_document(vec![accumulator(
-                    "orders",
-                    "stream",
-                    &[("provider", "cloacina-provider-kafka")],
-                )]),
-                "Python stream accumulator(s) 'orders'",
-            ),
-            (
-                "rust",
-                {
-                    let mut doc = document("rust", vec![]);
-                    doc.reactors = vec![ReactorPackageMetadata {
-                        name: "rx".to_string(),
-                        package_name: "pkg".to_string(),
-                        reaction_mode: "when_any".to_string(),
-                        accumulators: vec![accumulator("prices", "polling", &[])],
-                        criteria_accumulators: vec![],
-                        member: None,
-                    }];
-                    doc
-                },
-                "polling accumulator(s) 'prices', which have no poll code",
-            ),
-            (
-                "rust",
-                {
-                    let mut doc = document("rust", vec![]);
-                    doc.providers = vec![ProviderDescription {
-                        name: "cloacina-provider-kafka".to_string(),
-                        runtime: "native".to_string(),
-                    }];
-                    doc.reactors = vec![ReactorPackageMetadata {
-                        name: "rx".to_string(),
-                        package_name: "pkg".to_string(),
-                        reaction_mode: "when_any".to_string(),
-                        accumulators: vec![accumulator(
-                            "orders",
-                            "stream",
-                            &[("provider", "cloacina-provider-kafka")],
-                        )],
-                        criteria_accumulators: vec![],
-                        member: None,
-                    }];
-                    doc
-                },
-                "native provider(s) 'cloacina-provider-kafka'",
-            ),
-            (
-                "rust",
-                {
-                    // What the compiler recorded counts, also when the
-                    // document's own data shows nothing.
-                    let mut doc = document("rust", vec![task("t", &[])]);
-                    doc.in_process = vec![InProcessReason {
-                        kind: crate::registry::in_process::NATIVE_STREAM_PROVIDER.to_string(),
-                        names: vec!["recorded-provider".to_string()],
-                    }];
-                    doc
-                },
-                "native provider(s) 'recorded-provider'",
-            ),
-        ];
-        for (language, doc, expected) in cases {
-            let registry = Arc::new(DocumentRegistry::default());
-            let (reconciler, scheduler) = reconciler_with_graphs(registry.clone());
-            let meta = metadata("pkg");
-            *registry.stored.lock().unwrap() = Some(stored(doc));
-            let err = load(&reconciler, &meta, language).await.unwrap_err();
-            let text = err.to_string();
-            assert!(text.contains("is refused"), "{text}");
-            assert!(text.contains(expected), "{expected}: {text}");
-            {
-                let refused = registry.refused.lock().unwrap();
-                assert_eq!(refused.len(), 1, "{expected}");
-                assert!(refused[0].1.contains(expected));
-            }
-            assert!(scheduler.list_graphs().await.is_empty());
-            assert!(reconciler.loaded_packages.read().await.is_empty());
-        }
-    }
-
-    /// A native provider that only a constructor-node task uses does not
-    /// refuse a format 2 document: the task runs on the tenant's agents. The
-    /// same package with a format 1 document keeps the refusal of
-    /// CLOACINA-T-1075.
+    /// A constructor-node task of a provider loads from the document: the
+    /// task runs on the tenant's agents.
     #[tokio::test]
     async fn a_native_provider_of_a_constructor_node_alone_loads() {
         let registry = Arc::new(DocumentRegistry::default());
         let reconciler = reconciler("acme", registry.clone(), Arc::default());
         let meta = metadata("pkg");
         let mut doc = document("rust", vec![task("after", &["reader"])]);
-        doc.providers = vec![ProviderDescription {
-            name: "cloacina-provider-fs".to_string(),
-            runtime: "native".to_string(),
-        }];
         doc.constructors = vec![cloacina_workflow_plugin::ConstructorPackageMetadata {
             workflow: "wf".to_string(),
             id: "reader".to_string(),
@@ -1779,16 +1576,22 @@ mod tests {
                 .is_some()
         );
         assert!(registry.refused.lock().unwrap().is_empty());
-
-        // Format 1: the rule of CLOACINA-T-1075 reads the staged bundle; the
-        // same rule with the provider found there refuses.
-        doc.format_version = 1;
-        let reasons = code_needed_in_process(
-            &doc,
-            &manifest("rust"),
-            &["cloacina-provider-fs".to_string()],
+        // CLOACINA-T-1371: the stored task list has the node, so a dispatch
+        // finds its dependencies.
+        let graphs = registry.task_graphs.lock().unwrap();
+        assert_eq!(graphs.len(), 1);
+        assert!(
+            graphs[0].1.contains(&("reader".to_string(), vec![])),
+            "{:?}",
+            graphs[0].1
         );
-        assert_eq!(reasons.len(), 1);
+        assert!(
+            graphs[0]
+                .1
+                .contains(&("after".to_string(), vec!["reader".to_string()])),
+            "{:?}",
+            graphs[0].1
+        );
     }
 
     /// A Python constructor node is a task of the document and a

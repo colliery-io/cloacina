@@ -298,14 +298,11 @@ spec:
             # The end of each task attempt's output (CLOACINA-T-1091).
             - name: CLOACINA_TASK_OUTPUT_MAX_BYTES
               value: {{ .Values.taskOutput.maxBytes | int64 | quote }}
-            # Time limits of fleet tasks and graph firings (CLOACINA-T-1014).
+            # Time limits of fleet tasks (CLOACINA-T-1014).
             - name: CLOACINA_FLEET_TASK_TIMEOUT_S
               value: {{ .Values.fleetTaskTimeLimits.defaultSeconds | int64 | quote }}
             - name: CLOACINA_FLEET_TASK_TIMEOUT_MAX_S
               value: {{ .Values.fleetTaskTimeLimits.maxSeconds | int64 | quote }}
-            # Where agents run graph firings (CLOACINA-T-1125).
-            - name: CLOACINA_FLEET_GRAPH_FIRINGS
-              value: {{ .Values.fleet.graphFirings | default "inline" | quote }}
             {{- if .Values.fleet.agentDrainSeconds }}
             # Drain time of managed agents on SIGTERM (CLOACINA-T-1029).
             - name: CLOACINA_AGENT_DRAIN_SECONDS
@@ -348,6 +345,15 @@ spec:
               value: {{ .Values.context.warnBytes | int64 | quote }}
             - name: CLOACINA_CONTEXT_MAX_BYTES
               value: {{ .Values.context.maxBytes | int64 | quote }}
+            # CLOACINA-T-1327: the size limits of a reactor on an agent.
+            - name: CLOACINA_REACTOR_VALUE_MAX_BYTES
+              value: {{ .Values.reactorLimits.valueMaxBytes | int64 | quote }}
+            - name: CLOACINA_REACTOR_CHECKPOINT_WARN_BYTES
+              value: {{ .Values.reactorLimits.checkpointWarnBytes | int64 | quote }}
+            - name: CLOACINA_REACTOR_CHECKPOINT_MAX_BYTES
+              value: {{ .Values.reactorLimits.checkpointMaxBytes | int64 | quote }}
+            - name: CLOACINA_REACTOR_QUEUE_MAX_BYTES
+              value: {{ .Values.reactorLimits.queueMaxBytes | int64 | quote }}
             # CLOACINA-T-1106: the wait for a package artifact, and the size
             # limits of a package.
             - name: CLOACINA_FLEET_ARTIFACT_FETCH_WAIT_S

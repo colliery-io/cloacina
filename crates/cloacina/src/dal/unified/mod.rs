@@ -69,6 +69,7 @@ pub mod oidc_login_flows;
 #[cfg(feature = "postgres")]
 pub mod oidc_sessions;
 pub mod priority_grants;
+pub mod reactor_assignments;
 pub mod reactor_owner_addresses;
 pub mod reactor_subscriptions;
 pub mod recovery_event;
@@ -241,6 +242,12 @@ impl DAL {
     /// kept for the server replica that waits for them.
     pub fn fleet_result_inbox(&self) -> FleetResultInboxDAL<'_> {
         FleetResultInboxDAL::new(self)
+    }
+
+    /// The owner agent and epoch of each reactor that runs on an agent
+    /// (CLOACINA-T-1317).
+    pub fn reactor_assignments(&self) -> reactor_assignments::ReactorAssignmentsDAL<'_> {
+        reactor_assignments::ReactorAssignmentsDAL::new(self)
     }
 
     /// Returns the reactor owner-address DAL (CLOACI-T-0851 / A-0012

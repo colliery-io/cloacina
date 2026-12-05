@@ -238,6 +238,16 @@ jobs:
               - 'crates/cloacina/src/packaging/build_child.rs'
               - 'crates/cloacina-server/src/placement_check.rs'
               - '.angreal/test/e2e/fleet*.py'
+              # COLLIERY-I-0689: the graph runner lane of fleet-e2e.yml.
+              - '.angreal/test/e2e/graph_runner*.py'
+              - 'crates/cloacina-server/src/reactor_*.rs'
+              - 'crates/cloacina/src/computation_graph/**'
+              - 'crates/cloacina-constructor-contract/**'
+              - 'providers/cloacina-provider-kafka/**'
+              - 'examples/fixtures/demo-routing-rust/**'
+              - 'examples/fixtures/demo-py-graph/**'
+              - 'examples/fixtures/tenant-code-polling-py/**'
+              - 'examples/fixtures/demo-kafka-stream-rust/**'
               - '.angreal/test/e2e/_fleet_stack.py'
               - '.angreal/test/e2e/compiler.py'
               - '.github/workflows/fleet-e2e.yml'
@@ -844,16 +854,11 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      # CLOACINA-T-1374: the image `deps` has the compiled dependencies of
-      # the root workspace, for the loader test and the certify harness of
-      # postgres and mysql (they build cloacina in the root `target`). Their
-      # own target folders have no prebuilt image.
-      - name: Compiled dependencies (CI image)
-        if: matrix.provider != 'cloacina-provider-duckdb'
-        uses: ./.github/actions/ci-image
-        with:
-          image: deps
-
+      # CLOACINA-T-1374: the legs of postgres and mysql have no prebuilt
+      # dependencies and no build cache. The dependencies of the root
+      # workspace do not help the certify harness (it has its own lock file:
+      # 266 crates compile with them too).
+      #
       # The image `duckdb` has the compiled dependencies of the DuckDB
       # provider and of its certify harness, with DuckDB (debug and
       # release). The steps below then compile no C++.
@@ -990,13 +995,9 @@ jobs:
         with:
           targets: wasm32-wasip3
 
-      # CLOACINA-T-1374: the cache of the root workspace, for the loader
-      # tests and the certify harnesses. The providers' own target folders
-      # have no cache (see `provider-tests`).
-      - name: Compiled dependencies (CI image)
-        uses: ./.github/actions/ci-image
-        with:
-          image: deps
+      # CLOACINA-T-1374: no build cache (see `provider-tests`). The cache
+      # of the root workspace saved 1 minute in the first loader test, and
+      # its restore took 2 minutes.
 
       - name: "cloacina-provider-http: fmt, clippy and tests"
         if: ${{ !cancelled() }}

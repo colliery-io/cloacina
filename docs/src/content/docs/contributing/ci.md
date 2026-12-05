@@ -72,7 +72,7 @@ Some jobs need a build that changes only when a lock file or a pinned version ch
 
 | Image | Contents | The jobs that use it |
 |---|---|---|
-| `deps` | The compiled third-party crates of the root crates, for the debug builds of the jobs, and the crate files that cargo downloaded | Each job that builds the root crates: Unit Tests, the Rust Integration Tests, Server Tests, the Feature Builds, Compiler Tests, Crate Tests, OpenAPI Spec Drift, Debug Binaries, the job `Build Cache` of the examples, Provider Tests (postgres and mysql), HTTP Provider Tests, and the nightly jobs that build the root crates |
+| `deps` | The compiled third-party crates of the root crates, for the debug builds of the jobs, and the crate files that cargo downloaded | Debug Binaries, Integration Tests (rust, postgres), Server Tests, Compiler Tests, Crate Tests, OpenAPI Spec Drift, the job `Build Cache` of the examples, and the nightly jobs that build the root crates. Unit Tests, the Feature Builds, Integration Tests (rust, sqlite) and the provider jobs do not use it: the crate `cloacina` is most of their compile time, and the step takes longer than it saves |
 | `duckdb` | The compiled third-party crates of the DuckDB provider and of its certify harness. DuckDB is one of them: its debug build and its release build | Provider Tests (cloacina-provider-duckdb) |
 | `aws-emulator` | The image that `providers/aws-emulator/Dockerfile` builds | AWS Emulator, Provider Tests (cloacina-provider-duckdb) |
 | `server-deps`, `agent-deps`, `compiler-deps` | The stage `deps` of the Dockerfile of a release image: the third-party crates, compiled in release mode | Helm chart e2e, Images (amd64) |
@@ -182,7 +182,7 @@ A run can read the caches of its own ref and the caches of `main`. A pull reques
 
 For these reasons only a run on `main` saves a build cache. Each pull request and each run in the merge queue restores, and does not save.
 
-The examples jobs obey the same rule. The job `Build Cache` gives its build to the other examples jobs of the run as an artifact, not as a cache. The examples shards restore the cache `compiler-e2e`, and only the nightly run on `main` saves it.
+The examples jobs obey the same rule. The job `Build Cache` gives its build to the other examples jobs of the run as an artifact, not as a cache. The folder `target/compiler-e2e-cache` of the examples shards has no cache: a restored folder from before a change to the provider interface made an example fail.
 
 ### The keys
 
@@ -254,16 +254,16 @@ Each `cargo run` example has its own lock file and, by default, its own `target`
 
 ### Add a test lane
 
-A test lane is a job that runs `cargo test`. Only one lane builds each test program of this repository, with the features of that lane. For this reason no lane takes its test programs from a different job. The image `deps` gives the dependencies, and the lane compiles the crates of this repository.
+A test lane is a job that runs `cargo test`. Only one lane builds each test program of this repository, with the features of that lane. For this reason no lane takes its test programs from a different job. The lane compiles the crates of this repository.
 
-1. Add the job to `ci.yml` or to `cloacina.yml`, with the step of [How a job uses an image](#how-a-job-uses-an-image). Add its cargo command to the image (see [Add a build to an image](#add-a-build-to-an-image)).
+1. Add the job to `ci.yml` or to `cloacina.yml`. Add the step of [How a job uses an image](#how-a-job-uses-an-image) only if it saves time. The step takes about 1 minute, and the crate `cloacina` is most of the compile time of a job. If you add the step, add the cargo command of the job to the image (see [Add a build to an image](#add-a-build-to-an-image)).
 2. Give the job a tier: add an output to `ci-plan.sh` and read it in the `if` of the job.
 3. Add the job to the `needs` list of `CI result`.
 4. If the job starts one of the four binaries, use the job `Debug Binaries`.
 
 ### The provider jobs
 
-The certify harnesses of AWS Emulator, Provider Tests and HTTP Provider Tests build cloacina in the root `target` folder (`CARGO_TARGET_DIR` on the step). Thus one job builds cloacina one time.
+The certify harnesses of AWS Emulator, Provider Tests and HTTP Provider Tests build cloacina in the root `target` folder (`CARGO_TARGET_DIR` on the step). Thus one job builds cloacina one time. Each harness has its own lock file, so the cache `cloacina-workspace` gives it nothing.
 
 The DuckDB provider compiles DuckDB from the C++ source in the crate `libduckdb-sys` (the feature `bundled`). The S3 tests of the DuckDB provider run in `Provider Tests (cloacina-provider-duckdb)`, which starts the AWS Emulator for them. Thus only one job builds the DuckDB provider.
 

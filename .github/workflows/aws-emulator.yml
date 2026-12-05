@@ -32,14 +32,6 @@ concurrency:
   group: aws-emulator-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
-# CLOACINA-T-1374: the three variables are part of the key of the build
-# cache. Each workflow with a job on a shared key has the same three (see
-# build-caches.yml).
-env:
-  CARGO_NET_RETRY: "10"
-  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
-  CARGO_HTTP_MULTIPLEXING: "false"
-
 jobs:
   smoke:
     name: AWS Emulator smoke test
@@ -51,8 +43,6 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-
-      - uses: ./.github/actions/free-disk-space
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -68,10 +58,10 @@ jobs:
       # CLOACINA-T-1374: the four certify harnesses build cloacina. Each one
       # had its own target folder, so the job built cloacina four times
       # (4 minutes each). Now they build in the root `target`
-      # (CARGO_TARGET_DIR on the step, as in `Provider Tests`). The job
-      # takes no image of compiled dependencies: each harness and each
-      # provider has its own lock file, and the image `deps` is for the lock
-      # file of the root (measured: no step was shorter with it).
+      # (CARGO_TARGET_DIR on the step, as in `Provider Tests`). No build
+      # cache and no image of compiled dependencies: the harnesses have
+      # their own lock files, and the dependencies of the root workspace
+      # gave them nothing (266 crates compile with them too).
 
       # The certify harness builds cloacina core, which links libpq.
       - name: Install PostgreSQL dev libraries

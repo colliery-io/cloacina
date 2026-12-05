@@ -3359,7 +3359,6 @@ mod tests {
                 tenant_id: Some(request.tenant_id.clone()),
                 language: Some("rust".into()),
                 not_after_unix_ms: None,
-                accumulator_name: None,
                 cursor,
             }
         }

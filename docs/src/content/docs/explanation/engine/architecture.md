@@ -67,7 +67,7 @@ criteria and runs the firing:
 
 On a firing the reactor takes a snapshot of the cache, clears the flags and
 calls the graph function. After a firing that completes, it saves the cache
-(when it has a DAL) and tells batch accumulators to flush.
+(when it has a state store).
 
 **The graph function.** The `#[computation_graph]` macro resolves the node
 topology at compile time and emits one async function. There is no graph walker
@@ -94,25 +94,17 @@ not by the work in `process()` or in the nodes. A larger channel buffer does
 not raise throughput; it lets a slow reactor fall further behind before the
 producer sees back-pressure.
 
-## Where a firing runs
+## Where a reactor runs
 
-The reactor hands the snapshot to a `GraphExecutor`, the same kind of seam as
-the task executor:
+A reactor, its accumulators and the graphs bound to it always run together in
+one process. A firing is a call of the compiled function in that process.
 
-- **In process** (embedded, and the default): the compiled function runs in
-  this process, with the lowest latency.
-- **Fleet** (server): the executor sends the snapshot and the artifact digest
-  of the owning package to a live agent and waits for the result. The
-  accumulators, the reactor and the cache stay on the server; only the compute
-  moves.
-
-The fleet executor never runs a firing in the server process. A firing it
-cannot send fails once with its reason. A firing that was sent and then timed
-out or failed is not sent again, because the agent can have run it. The
-reactor records each failed fire and fires again on its next input. A server
-started with `--default-executor default` runs firings in process. For how an
-agent runs a firing, see
-[Graph firings](../../service/execution-agent-fleet/#graph-firings).
+- **Embedded:** in your process.
+- **A server:** in one long-lived worker process on an agent of the tenant.
+  The server gives each reactor to one agent, with an epoch, and stores the
+  checkpoints that the agent sends. Nothing of a reactor loads in the server.
+  See [Reactors on agents](../../service/execution-agent-fleet/#reactors-on-agents).
+- **A server with `--single-trust`:** in the server process.
 
 ## The graph scheduler
 
@@ -122,13 +114,16 @@ graphs come from the reconciler (see [Reconciler pipeline](../../service/reconci
 
 The hosts differ:
 
-- **The server** runs one graph scheduler, with a DAL, shared by every tenant
-  runner; reactors and accumulators are keyed by tenant and name. On
-  PostgreSQL one replica owns each reactor through an advisory lock, taken
-  before it spawns anything. An event that reaches another replica goes through
-  the delivery outbox to the owner. When the owner dies, Postgres releases its
-  locks and another replica takes the reactor. Each replica holds one database
-  connection for its locks.
+- **A worker of an agent** runs one graph scheduler for one reactor. Its
+  state store is in memory, and the agent sends all of it to the server as
+  one checkpoint.
+- **A server with `--single-trust`** runs one graph scheduler, with a DAL,
+  shared by every tenant runner; reactors and accumulators are keyed by tenant
+  and name. On PostgreSQL one replica owns each reactor through an advisory
+  lock, taken before it spawns anything. An event that reaches another replica
+  goes through the delivery outbox to the owner. When the owner dies, Postgres
+  releases its locks and another replica takes the reactor. Each replica holds
+  one database connection for its locks.
 - **The embedded wrapper** runs a graph scheduler with no DAL, so the cache and
   the checkpoints are not saved.
 - **The daemon** has no graph scheduler.
@@ -161,7 +156,7 @@ DAL. The embedded wrapper (`EmbeddedGraph`) does not run this check.
 
 ## Recovery
 
-With a DAL, a restarted reactor restores its cache and works at once; it does
+With a state store, a restarted reactor restores its cache and works at once; it does
 not wait for the accumulators, which load their own checkpoints and freshen the
 cache as boundaries arrive. The firing is the unit of recovery, not the node: a
 crash during a firing means the restarted reactor fires again from the saved

@@ -3,7 +3,7 @@
 # third-party crates of the root workspace, compiled for the debug builds of
 # the CI jobs.
 #
-# epoch: 2
+# epoch: 3
 #
 # The job `CI images (deps)` runs it on a runner, in the skeleton of the
 # workspace (ci/images/skeleton.py), at the path of a checkout. It is not a
@@ -41,19 +41,10 @@ for package in cloacina-server cloacina-compiler cloacinactl cloacina-agent; do
   group cargo build -p "$package"
 done
 
-# Unit Tests.
-group cargo test --no-run -p cloacina-workflow
-group cargo test --no-run -p cloacina --features postgres,sqlite,macros
-group cargo test --no-run -p cloacinactl --no-default-features --features postgres,sqlite
-
-# Integration Tests (rust) and the Feature Builds: one backend each.
-for backend in postgres sqlite; do
-  group cargo build -p cloacina --no-default-features --features "${backend},macros"
-  group cargo test --no-run -p cloacina --no-default-features --features "${backend},macros"
-done
-group cargo build -p cloacina-python --no-default-features --features sqlite,macros,extension-module
-
-# Integration Tests (rust, postgres), Server Tests (sqlite feature).
+# Integration Tests (rust, postgres), Server Tests (sqlite feature). Unit
+# Tests, the Feature Builds and Integration Tests (rust, sqlite) do not take
+# the image: the step takes longer than it saves there.
+group cargo test --no-run -p cloacina --no-default-features --features postgres,macros
 group cargo test --no-run -p cloacina-server
 group cargo test --no-run -p cloacina-server --features sqlite
 
@@ -68,7 +59,7 @@ for crate in cloacina-agent cloacina-python cloacina-macros \
 done
 group cargo test --no-run -p cloacina-constructor-contract --features http
 
-# The loader tests of the provider jobs and the nightly constructor suite.
+# The nightly constructor suite.
 group cargo test --no-run -p cloacina --features constructors-wasm
 
 # The job Build Cache of the examples.

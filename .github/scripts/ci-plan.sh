@@ -210,8 +210,8 @@ emit images "$images"
 # request from a fork). A job that finds no image builds all by itself.
 missing() { jq -e --arg n "$1" 'index($n) != null' <<<"$IMAGES_MISSING" >/dev/null; }
 uses_deps=false
-if $tests || $tests_heavy || $compiler_tests || $crate_tests || $spec_check \
-  || $provider_tests || $http_provider_tests || $examples || $debug_binaries; then
+if $tests_heavy || $compiler_tests || $crate_tests || $spec_check \
+  || $examples || $debug_binaries; then
   uses_deps=true
 fi
 uses_duckdb=$provider_tests

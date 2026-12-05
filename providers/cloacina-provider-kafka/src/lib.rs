@@ -40,6 +40,13 @@
 //! consumer when it sends, so the tick bounds idle-stream teardown to one
 //! `POLL_TIMEOUT` instead of parking the thread (and the consumer) forever.
 //!
+//! ## Offsets
+//!
+//! The consumer commits nothing by itself (CLOACINA-T-1323). The host tells
+//! the source how many of its items it has stored; the source then commits,
+//! for each partition, the offset after the last of those items. So a message
+//! the host did not store is read again after a restart: at least once.
+//!
 //! Grants are ADVISORY (native = trusted, I-0139 (e)) — the provider opens its
 //! own network connection; there is no sandbox to grant egress through.
 
@@ -50,13 +57,45 @@
 // unknown — benign (mirrors the loader's own allow; CLOACI-T-0821).
 #![allow(unexpected_cfgs)]
 
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cloacina_macros::{constructor, constructor_provider};
 
 use rdkafka::config::ClientConfig;
-use rdkafka::consumer::{BaseConsumer, Consumer};
+use rdkafka::consumer::{BaseConsumer, CommitMode, Consumer};
 use rdkafka::message::Message;
+use rdkafka::{Offset, TopicPartitionList};
+
+/// The messages given to the host and not yet stored by it, oldest first:
+/// the partition and the offset of each.
+#[derive(Default)]
+struct Given {
+    positions: VecDeque<(i32, i64)>,
+    /// How many items the host has stored.
+    stored: u64,
+}
+
+impl Given {
+    /// The host stored the first `count` items: take those not counted yet,
+    /// and give the offset to commit for each partition (the offset after the
+    /// last stored message).
+    fn take_stored(&mut self, count: u64) -> HashMap<i32, i64> {
+        let new = usize::try_from(count.saturating_sub(self.stored))
+            .unwrap_or(usize::MAX)
+            .min(self.positions.len());
+        let mut next: HashMap<i32, i64> = HashMap::new();
+        for (partition, offset) in self.positions.drain(..new) {
+            let after = offset + 1;
+            next.entry(partition)
+                .and_modify(|o| *o = (*o).max(after))
+                .or_insert(after);
+        }
+        self.stored += new as u64;
+        next
+    }
+}
 
 /// How long one `poll` blocks before yielding the `""` keepalive tick. Bounds
 /// idle-stream teardown latency (see module docs).
@@ -69,6 +108,7 @@ const POLL_TIMEOUT: Duration = Duration::from_secs(2);
 #[constructor(
     kind = accumulator,
     mode = stream,
+    acked = true,
     name = "kafka_source",
     version = "0.1.0",
     contract = cloacina_constructor_contract,
@@ -89,36 +129,82 @@ pub struct KafkaSource {
 
 impl KafkaSource {
     /// The ONLY thing the author writes for a stream accumulator: build the
-    /// consumer from the bound config and return the poll-loop iterator. The
-    /// iterator owns the consumer (an `-> impl Iterator` return can't borrow
-    /// `&self`), so dropping the stream drops the consumer — clean teardown.
+    /// consumer from the bound config and return the poll-loop iterator, and
+    /// the function the host tells how many items it stored. The iterator
+    /// owns the consumer (an `-> impl Iterator` return can't borrow `&self`),
+    /// so dropping the stream drops the consumer — clean teardown. The
+    /// function holds the consumer weakly: after the stream is gone it does
+    /// nothing.
     ///
     /// Consumer-creation or subscribe failure panics: fidius catches the panic
     /// at the stream-init FFI boundary and surfaces it as a clear load-time
     /// error (`CallError::Panic`), which is the fail-fast behavior a
     /// misconfigured provider should have.
-    fn source(&self) -> impl Iterator<Item = String> + use<> {
+    fn source_acked(
+        &self,
+    ) -> (
+        impl Iterator<Item = String> + use<>,
+        impl Fn(u64) + Send + Sync + use<>,
+    ) {
         let consumer: BaseConsumer = ClientConfig::new()
             .set("bootstrap.servers", &self.broker)
             .set("group.id", &self.group)
-            .set("enable.auto.commit", "true")
+            .set("enable.auto.commit", "false")
             .set("auto.offset.reset", "earliest")
             .create()
             .unwrap_or_else(|e| panic!("kafka_source: create consumer for '{}': {e}", self.broker));
         consumer
             .subscribe(&[self.topic.as_str()])
             .unwrap_or_else(|e| panic!("kafka_source: subscribe '{}': {e}", self.topic));
+        let consumer = Arc::new(consumer);
+        let given = Arc::new(Mutex::new(Given::default()));
+
+        let committer = Arc::downgrade(&consumer);
+        let stored = given.clone();
+        let commit_topic = self.topic.clone();
+        let durable = move |count: u64| {
+            let Some(consumer) = committer.upgrade() else {
+                return;
+            };
+            let next = stored
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take_stored(count);
+            if next.is_empty() {
+                return;
+            }
+            let mut offsets = TopicPartitionList::new();
+            for (partition, offset) in next {
+                if let Err(e) =
+                    offsets.add_partition_offset(&commit_topic, partition, Offset::Offset(offset))
+                {
+                    eprintln!("kafka_source[{commit_topic}]: offset of partition {partition}: {e}");
+                }
+            }
+            if let Err(e) = consumer.commit(&offsets, CommitMode::Async) {
+                eprintln!("kafka_source[{commit_topic}]: commit error (continuing): {e}");
+            }
+        };
 
         let topic = self.topic.clone();
-        std::iter::from_fn(move || {
+        let items = std::iter::from_fn(move || {
             match consumer.poll(POLL_TIMEOUT) {
                 // Message: its payload IS the boundary JSON (empty/absent
                 // payloads degrade to the keepalive, i.e. are skipped).
-                Some(Ok(msg)) => Some(
-                    msg.payload()
+                Some(Ok(msg)) => {
+                    let item = msg
+                        .payload()
                         .map(|p| String::from_utf8_lossy(p).into_owned())
-                        .unwrap_or_default(),
-                ),
+                        .unwrap_or_default();
+                    if !item.is_empty() {
+                        given
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .positions
+                            .push_back((msg.partition(), msg.offset()));
+                    }
+                    Some(item)
+                }
                 // Transient consumer error: log to stderr (no tracing inside the
                 // plugin) and keep the stream alive with a keepalive tick.
                 Some(Err(e)) => {
@@ -129,7 +215,32 @@ impl KafkaSource {
                 // idle teardown — see module docs).
                 None => Some(String::new()),
             }
-        })
+        });
+        (items, durable)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Given;
+
+    #[test]
+    fn the_offset_after_the_last_stored_message_of_each_partition_is_committed() {
+        let mut given = Given::default();
+        given
+            .positions
+            .extend([(0, 10), (1, 4), (0, 11), (0, 12), (1, 5)]);
+        // Three items stored: 10 and 11 of partition 0, 4 of partition 1.
+        let next = given.take_stored(3);
+        assert_eq!(next.get(&0), Some(&12));
+        assert_eq!(next.get(&1), Some(&5));
+        // The same count again commits nothing.
+        assert!(given.take_stored(3).is_empty());
+        // A count past what was given takes what there is.
+        let next = given.take_stored(99);
+        assert_eq!(next.get(&0), Some(&13));
+        assert_eq!(next.get(&1), Some(&6));
+        assert_eq!(given.stored, 5);
     }
 }
 

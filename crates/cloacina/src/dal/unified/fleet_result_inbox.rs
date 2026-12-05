@@ -43,7 +43,7 @@ use diesel::prelude::*;
 pub struct StoredFleetResult {
     /// Row id: the handle for [`FleetResultInboxDAL::take`].
     pub id: UniversalUuid,
-    /// The key of the wait: a task execution id or a graph firing id.
+    /// The key of the wait: a task execution id or a poll id.
     pub task_execution_id: UniversalUuid,
     /// The dispatch the report is for (CLOACINA-A-0016), when the agent sent one.
     pub dispatch_id: Option<String>,
