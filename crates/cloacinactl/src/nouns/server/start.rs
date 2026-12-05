@@ -65,8 +65,8 @@ pub struct ServerSettingArgs {
     #[arg(long, env = "CLOACINA_TASK_OUTPUT_RETENTION_DAYS")]
     pub task_output_retention_days: Option<u64>,
 
-    /// Time limit (seconds) of a fleet task that sets none of its own, and of
-    /// a graph firing on the fleet. Overrides `[server].fleet_task_timeout_s`.
+    /// Time limit (seconds) of a fleet task that sets none of its own.
+    /// Overrides `[server].fleet_task_timeout_s`.
     #[arg(long, env = "CLOACINA_FLEET_TASK_TIMEOUT_S")]
     pub fleet_task_timeout_s: Option<u64>,
 
@@ -157,12 +157,6 @@ pub struct ServerSettingArgs {
     #[arg(long, env = "CLOACINA_FLEET_ARTIFACT_FETCH_WAIT_S")]
     pub fleet_artifact_fetch_wait_s: Option<u64>,
 
-    /// Where an agent runs a computation-graph firing: `inline` (in the agent
-    /// process) or `worker` (in a worker process, with the limits of a task).
-    /// Overrides `[server].fleet_graph_firings`.
-    #[arg(long, env = "CLOACINA_FLEET_GRAPH_FIRINGS")]
-    pub fleet_graph_firings: Option<String>,
-
     /// Time limit (seconds) of one poll of a poll trigger on an agent.
     /// Overrides `[server].fleet_poll_timeout_s`.
     #[arg(long, env = "CLOACINA_FLEET_POLL_TIMEOUT_S")]
@@ -182,6 +176,30 @@ pub struct ServerSettingArgs {
     /// `[server].context_max_bytes`.
     #[arg(long, env = "CLOACINA_CONTEXT_MAX_BYTES")]
     pub context_max_bytes: Option<u64>,
+
+    /// Largest size in bytes of one value into an accumulator of a reactor
+    /// on an agent, and from it to its reactor; `0` = no limit. Overrides
+    /// `[server].reactor_value_max_bytes`.
+    #[arg(long, env = "CLOACINA_REACTOR_VALUE_MAX_BYTES")]
+    pub reactor_value_max_bytes: Option<u64>,
+
+    /// Size in bytes above which the checkpoint of a reactor on an agent is
+    /// logged as a warning; `0` = off. Overrides
+    /// `[server].reactor_checkpoint_warn_bytes`.
+    #[arg(long, env = "CLOACINA_REACTOR_CHECKPOINT_WARN_BYTES")]
+    pub reactor_checkpoint_warn_bytes: Option<u64>,
+
+    /// Largest size in bytes of the checkpoint of a reactor on an agent; a
+    /// larger one is not stored. `0` = no limit. Overrides
+    /// `[server].reactor_checkpoint_max_bytes`.
+    #[arg(long, env = "CLOACINA_REACTOR_CHECKPOINT_MAX_BYTES")]
+    pub reactor_checkpoint_max_bytes: Option<u64>,
+
+    /// Largest size in bytes of the values in the queue of a `sequential`
+    /// reactor on an agent; `0` = no cap. Overrides
+    /// `[server].reactor_queue_max_bytes`.
+    #[arg(long, env = "CLOACINA_REACTOR_QUEUE_MAX_BYTES")]
+    pub reactor_queue_max_bytes: Option<u64>,
 
     /// CORS allowed origins, comma-separated; CORS is off unless set.
     /// Overrides `[server].cors_allowed_origins`.
@@ -381,10 +399,6 @@ pub(crate) fn forwarded_settings(
         ),
     );
     arg(
-        "--fleet-graph-firings",
-        text(&cli.fleet_graph_firings, &config.fleet_graph_firings),
-    );
-    arg(
         "--fleet-poll-timeout-s",
         number(cli.fleet_poll_timeout_s, config.fleet_poll_timeout_s),
     );
@@ -402,6 +416,28 @@ pub(crate) fn forwarded_settings(
     arg(
         "--context-max-bytes",
         number(cli.context_max_bytes, config.context_max_bytes),
+    );
+    arg(
+        "--reactor-value-max-bytes",
+        number(cli.reactor_value_max_bytes, config.reactor_value_max_bytes),
+    );
+    arg(
+        "--reactor-checkpoint-warn-bytes",
+        number(
+            cli.reactor_checkpoint_warn_bytes,
+            config.reactor_checkpoint_warn_bytes,
+        ),
+    );
+    arg(
+        "--reactor-checkpoint-max-bytes",
+        number(
+            cli.reactor_checkpoint_max_bytes,
+            config.reactor_checkpoint_max_bytes,
+        ),
+    );
+    arg(
+        "--reactor-queue-max-bytes",
+        number(cli.reactor_queue_max_bytes, config.reactor_queue_max_bytes),
     );
     arg(
         "--cors-allowed-origins",
@@ -590,11 +626,14 @@ log_format = "json"
 agent_heartbeat_interval_s = 10
 agent_liveness_misses = 4
 fleet_artifact_fetch_wait_s = 120
-fleet_graph_firings = "worker"
 fleet_poll_timeout_s = 20
 priority_aging_interval_s = 300
 context_warn_bytes = 2097152
 context_max_bytes = 33554432
+reactor_value_max_bytes = 4096
+reactor_checkpoint_warn_bytes = 32768
+reactor_checkpoint_max_bytes = 131072
+reactor_queue_max_bytes = 524288
 cors_allowed_origins = ["https://ops.example.com", "https://ui.example.com"]
 cors_allowed_methods = ["GET", "POST"]
 cors_allowed_headers = ["authorization"]
@@ -606,7 +645,7 @@ agent_key_rotate_days = 20
 
     /// The arguments forwarded for [`FULL_CONFIG`] after the settings of
     /// CLOACINA-T-1039, in order.
-    const FULL_CONFIG_LATER_ARGS: [&str; 42] = [
+    const FULL_CONFIG_LATER_ARGS: [&str; 48] = [
         "--verification-org-id",
         "6f1c2a7e-3b9d-4c55-9e0a-2d4b8f1e7a60",
         "--reconcile-interval-s",
@@ -625,8 +664,6 @@ agent_key_rotate_days = 20
         "4",
         "--fleet-artifact-fetch-wait-s",
         "120",
-        "--fleet-graph-firings",
-        "worker",
         "--fleet-poll-timeout-s",
         "20",
         "--priority-aging-interval-s",
@@ -635,6 +672,14 @@ agent_key_rotate_days = 20
         "2097152",
         "--context-max-bytes",
         "33554432",
+        "--reactor-value-max-bytes",
+        "4096",
+        "--reactor-checkpoint-warn-bytes",
+        "32768",
+        "--reactor-checkpoint-max-bytes",
+        "131072",
+        "--reactor-queue-max-bytes",
+        "524288",
         "--cors-allowed-origins",
         "https://ops.example.com,https://ui.example.com",
         "--cors-allowed-methods",
@@ -873,14 +918,16 @@ agent_key_rotate_days = 20
         let flags: Vec<&String> = args.iter().filter(|a| a.starts_with("--")).collect();
         let unique: std::collections::BTreeSet<&String> = flags.iter().copied().collect();
         assert_eq!(flags.len(), unique.len(), "a flag is there twice: {args:?}");
-        assert_eq!(flags.len(), 40);
+        assert_eq!(flags.len(), 43);
         assert_eq!(flags[0], "--home");
         assert_eq!(flags[6], "--require-signatures");
         assert_eq!(flags[7], "--database-wait-timeout-s");
         assert_eq!(flags[11], "--task-output-max-bytes");
         assert_eq!(flags[19], "--verification-org-id");
-        assert_eq!(flags[37], "--max-unpacked-bytes");
-        assert_eq!(flags[39], "--agent-key-rotate-days");
+        assert_eq!(flags[32], "--reactor-value-max-bytes");
+        assert_eq!(flags[35], "--reactor-queue-max-bytes");
+        assert_eq!(flags[40], "--max-unpacked-bytes");
+        assert_eq!(flags[42], "--agent-key-rotate-days");
     }
 
     /// CLOACINA-T-1106: each flag of [`ServerSettingArgs`] is forwarded under
@@ -947,6 +994,14 @@ agent_key_rotate_days = 20
             "1",
             "--context-max-bytes",
             "2",
+            "--reactor-value-max-bytes",
+            "5",
+            "--reactor-checkpoint-warn-bytes",
+            "6",
+            "--reactor-checkpoint-max-bytes",
+            "7",
+            "--reactor-queue-max-bytes",
+            "0",
             "--max-package-bytes",
             "3",
             "--max-unpacked-bytes",
@@ -959,8 +1014,6 @@ agent_key_rotate_days = 20
             "64",
             "--agent-liveness-misses",
             "5",
-            "--fleet-graph-firings",
-            "worker",
             "--agent-key-lifetime-days",
             "45",
             "--agent-key-rotate-days",
@@ -970,10 +1023,13 @@ agent_key_rotate_days = 20
         .settings;
         assert_eq!(flags.agent_key_lifetime_days, Some(45));
         assert_eq!(flags.agent_key_rotate_days, Some(15));
-        assert_eq!(flags.fleet_graph_firings.as_deref(), Some("worker"));
         assert_eq!(flags.fleet_artifact_fetch_wait_s, Some(60));
         assert_eq!(flags.context_warn_bytes, Some(1));
         assert_eq!(flags.context_max_bytes, Some(2));
+        assert_eq!(flags.reactor_value_max_bytes, Some(5));
+        assert_eq!(flags.reactor_checkpoint_warn_bytes, Some(6));
+        assert_eq!(flags.reactor_checkpoint_max_bytes, Some(7));
+        assert_eq!(flags.reactor_queue_max_bytes, Some(0));
         assert_eq!(flags.max_package_bytes, Some(3));
         assert_eq!(flags.max_unpacked_bytes, Some(4));
         assert_eq!(flags.log_format.as_deref(), Some("json"));

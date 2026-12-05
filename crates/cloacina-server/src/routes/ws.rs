@@ -160,6 +160,35 @@ pub async fn accumulator_ws(
     Extension(auth): Extension<AuthenticatedKey>,
     ws: WebSocketUpgrade,
 ) -> Response {
+    // CLOACINA-T-1320: with the graph runner the accumulator is on an agent.
+    // The name is looked for in the key's own tenant; each frame becomes an
+    // outbox row for the reactor's owner agent.
+    if let Some(assigner) = crate::reactor_assigner::current() {
+        // A key of a tenant: that tenant's accumulators. A platform admin
+        // key with no tenant: the one tenant that has the name.
+        let tenant = if auth.tenant_id.is_some() || auth.is_admin {
+            assigner
+                .reactor_of_accumulator(auth.tenant_id.as_deref(), &name)
+                .await
+                .ok()
+                .flatten()
+                .map(|row| row.tenant_id)
+        } else {
+            None
+        };
+        let Some(tenant) = tenant else {
+            record_ws_auth_failure("tenant_mismatch");
+            return ApiError::forbidden(
+                "endpoint_access_denied",
+                format!("not authorized for accumulator '{}'", name),
+            )
+            .into_response();
+        };
+        info!(accumulator = %name, key = %auth.name, "WebSocket upgrade accepted for accumulator (graph runner)");
+        return ws.on_upgrade(move |socket| {
+            handle_runner_accumulator_socket(socket, name, auth, tenant, assigner)
+        });
+    }
     // CLOACINA-T-1312: an accumulator in service that this replica has not
     // loaded yet is loaded before the handshake is checked.
     crate::routes::health_graphs::load_accumulator_if_missing(&state, &auth, &name).await;
@@ -297,6 +326,25 @@ pub async fn reactor_ws(
     Extension(auth): Extension<AuthenticatedKey>,
     ws: WebSocketUpgrade,
 ) -> Response {
+    // CLOACINA-T-1321: with the graph runner the reactor is on an agent. The
+    // key must be able to see it; its commands go to the owner agent.
+    if let Some(assigner) = crate::reactor_assigner::current() {
+        if crate::routes::health_graphs::runner_reactor(&assigner, &auth, &name)
+            .await
+            .is_err()
+        {
+            record_ws_auth_failure("tenant_mismatch");
+            return ApiError::forbidden(
+                "endpoint_access_denied",
+                format!("not authorized for reactor '{}'", name),
+            )
+            .into_response();
+        }
+        info!(reactor = %name, key = %auth.name, "WebSocket upgrade accepted for reactor (graph runner)");
+        let registry = state.endpoint_registry.clone();
+        return ws
+            .on_upgrade(move |socket| handle_reactor_socket(socket, name, auth, registry, state));
+    }
     // CLOACINA-T-1312: a reactor in service that this replica has not loaded
     // yet is loaded before the handshake is checked.
     crate::routes::health_graphs::load_reactor_if_missing(&state, &auth, &name).await;
@@ -327,6 +375,48 @@ pub async fn reactor_ws(
 
     let registry = state.endpoint_registry.clone();
     ws.on_upgrade(move |socket| handle_reactor_socket(socket, name, auth, registry, state))
+}
+
+/// The accumulator socket of a reactor that runs on an agent
+/// (CLOACINA-T-1320): each binary frame becomes an outbox row for the
+/// reactor's owner agent, in the order the frames came. A frame that cannot
+/// be sent closes the socket with 4404, as an accumulator that is gone does.
+async fn handle_runner_accumulator_socket(
+    mut socket: axum::extract::ws::WebSocket,
+    name: String,
+    auth: AuthenticatedKey,
+    tenant: String,
+    assigner: std::sync::Arc<crate::reactor_assigner::ReactorAssigner>,
+) {
+    use crate::reactor_assigner::EventRoute;
+    debug!(accumulator = %name, key = %auth.name, "accumulator WebSocket connected (graph runner)");
+    let _conn_guard = WsConnectionGuard::new("accumulator");
+    while let Some(msg) = socket.recv().await {
+        match msg {
+            Ok(axum::extract::ws::Message::Binary(data)) => {
+                record_ws_message("accumulator", "in");
+                let bytes: Vec<u8> = data.into();
+                match assigner.route_event(Some(&tenant), &name, &bytes).await {
+                    Ok(EventRoute::Sent { .. } | EventRoute::Held { .. }) => {}
+                    other => {
+                        warn!(accumulator = %name, result = ?other, "the frame was not sent to the accumulator; closing");
+                        let _ = socket
+                            .send(axum::extract::ws::Message::Close(Some(
+                                axum::extract::ws::CloseFrame {
+                                    code: 4404,
+                                    reason: format!("accumulator '{}' not reachable", name).into(),
+                                },
+                            )))
+                            .await;
+                        break;
+                    }
+                }
+            }
+            Ok(axum::extract::ws::Message::Close(_)) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+    debug!(accumulator = %name, "accumulator WebSocket closed (graph runner)");
 }
 
 /// Handle an accepted accumulator WebSocket connection.
@@ -498,16 +588,23 @@ async fn handle_reactor_socket(
                                 ),
                             }
                         } else {
-                            let response = process_reactor_command(
-                                &name,
-                                cmd,
-                                &registry,
-                                &handle,
-                                auth.key_id,
-                                auth.tenant_id.clone(),
-                                auth.is_admin,
-                            )
-                            .await;
+                            let response = match crate::reactor_assigner::current() {
+                                Some(assigner) => {
+                                    runner_reactor_command(&assigner, &auth, &name, cmd).await
+                                }
+                                None => {
+                                    process_reactor_command(
+                                        &name,
+                                        cmd,
+                                        &registry,
+                                        &handle,
+                                        auth.key_id,
+                                        auth.tenant_id.clone(),
+                                        auth.is_admin,
+                                    )
+                                    .await
+                                }
+                            };
                             if let Some(action) = action
                                 && !matches!(response, ReactorResponse::Error { .. })
                             {
@@ -568,6 +665,43 @@ fn command_action(cmd: &ReactorCommand) -> Option<audit_record::Action> {
         ReactorCommand::Pause => Some(actions::REACTOR_PAUSE),
         ReactorCommand::Resume => Some(actions::REACTOR_RESUME),
         ReactorCommand::GetState => None,
+    }
+}
+
+/// One command of the reactor socket for a reactor that runs on an agent
+/// (CLOACINA-T-1321). The state is the last the owner reported. A fire, a
+/// pause or a resume becomes an outbox row for the owner agent; the answer
+/// says it was sent, not that the reactor has done it.
+async fn runner_reactor_command(
+    assigner: &crate::reactor_assigner::ReactorAssigner,
+    auth: &AuthenticatedKey,
+    name: &str,
+    cmd: ReactorCommand,
+) -> ReactorResponse {
+    let reactor = match crate::routes::health_graphs::runner_reactor(assigner, auth, name).await {
+        Ok(reactor) => reactor,
+        Err(e) => {
+            return ReactorResponse::Error {
+                message: e.message.clone(),
+            };
+        }
+    };
+    if matches!(cmd, ReactorCommand::GetState) {
+        return ReactorResponse::State {
+            cache: reactor
+                .report
+                .and_then(|mut r| r.state.remove(name))
+                .unwrap_or_default(),
+        };
+    }
+    let answer = match &cmd {
+        ReactorCommand::Pause => ReactorResponse::Paused,
+        ReactorCommand::Resume => ReactorResponse::Resumed,
+        _ => ReactorResponse::Fired,
+    };
+    match assigner.send_command(&reactor.row, &cmd).await {
+        Ok(_) => answer,
+        Err(message) => ReactorResponse::Error { message },
     }
 }
 

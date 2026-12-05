@@ -82,18 +82,18 @@ class FleetStack:
         env = os.environ.copy()
         env["CLOACINA_DEFAULT_EXECUTOR"] = "fleet"
         env.update(self.server_env)
-        server = self._spawn(
-            "server.log",
-            [
-                f"{BIN_DIR}/cloacina-server",
-                "--home", str(self.home),
-                "--database-url", DB_URL,
-                "--bind", self.server_bind,
-                "--bootstrap-key", self.bootstrap_key,
-                "--verbose",
-            ],
-            env,
-        )
+        self._server_argv = [
+            f"{BIN_DIR}/cloacina-server",
+            "--home", str(self.home),
+            "--database-url", DB_URL,
+            "--bind", self.server_bind,
+            "--bootstrap-key", self.bootstrap_key,
+            "--verbose",
+        ]
+        self._server_env = env
+        self._server_starts = 1
+        server = self._spawn("server.log", self._server_argv, env)
+        self._server = server
         _wait_http(f"{self.server_url}/health", "server", proc=server)
         print("  ok: server up, default executor = fleet")
 
@@ -111,6 +111,9 @@ class FleetStack:
                 "--bind", self.compiler_bind,
                 "--poll-interval-ms", "500",
                 "--cargo-target-dir", str(shared_target),
+                # A bundled provider has crates.io version deps: it builds
+                # against the crates of this checkout.
+                "--dev-workspace", str(REPO_ROOT),
                 *[f"--cargo-flags-replace={flag}" for flag in cargo_flags],
                 "--verbose",
             ],
@@ -138,6 +141,17 @@ class FleetStack:
             _kill(proc)
         return False
 
+    def restart_server(self) -> None:
+        """Kill the server (SIGKILL, no drain) and start it again with the
+        same arguments. The new server writes `server-<n>.log`."""
+        self._server.kill()
+        self._server.wait(timeout=10)
+        self._server_starts += 1
+        self._server = self._spawn(
+            f"server-{self._server_starts}.log", self._server_argv, self._server_env
+        )
+        _wait_http(f"{self.server_url}/health", "server", proc=self._server)
+
     def _spawn(self, log_name: str, argv: list[str], env) -> subprocess.Popen:
         log = open(self.home / log_name, "w")  # noqa: SIM115 - stays open for the subprocess
         self._logs.append(log)
@@ -147,19 +161,30 @@ class FleetStack:
 
     # -- actions -----------------------------------------------------------
 
-    def compile_fixture(self, fixture: str, timeout_s: float = 900.0) -> None:
+    def compile_fixture(self, fixture: str, timeout_s: float = 900.0, replace: dict | None = None) -> dict:
         """Publish a fixture and wait for its build. A Rust fixture is staged
         (its `__WORKSPACE__` paths rewritten); a Python fixture (no
-        `Cargo.toml`) is packed as it is."""
+        `Cargo.toml`) is packed as it is. `replace` changes text of the
+        staged `package.toml` (a Rust fixture only). Returns what `package
+        inspect` says of the built version."""
         if (FIXTURES / fixture / "Cargo.toml").exists():
             fixture_dir = _stage_fixture(self.home, fixture)
+            if replace:
+                manifest = fixture_dir / "package.toml"
+                text = manifest.read_text()
+                for old, new in replace.items():
+                    assert old in text, f"{fixture}/package.toml has no {old!r}"
+                    text = text.replace(old, new)
+                manifest.write_text(text)
         else:
+            assert not replace, "replace is for a staged Rust fixture"
             fixture_dir = FIXTURES / fixture
         print("  compiling fixture (first run: ~5-10 min cold build; cached: <30s)")
         pkg_id = _upload(self.home, fixture_dir)
         body = _poll_build_status(self.home, pkg_id, {"success", "failed"}, timeout_s=timeout_s)
         assert body.get("build_status") == "success", body
         print("  ok: workflow compiled")
+        return body
 
     def create_tenant(self, tenant: str) -> None:
         """Create a tenant with the bootstrap key."""

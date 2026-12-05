@@ -6041,7 +6041,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            /** @description The event is over the value limit of a reactor that runs on an agent. Codes: `accumulator_event_too_large`. */
             413: {
                 headers: {
                     [name: string]: unknown;

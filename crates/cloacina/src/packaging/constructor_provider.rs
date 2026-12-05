@@ -273,6 +273,32 @@ pub fn package_constructor_provider_with(
         )));
     }
 
+    // DEV hatch (CLOACI-T-0887): build a copy of the crate against the local
+    // cloacina crates. The copy keeps the provider's own tree as it is; the
+    // build output stays in the provider's target folder, so a second build
+    // is short.
+    let dev_copy;
+    let dev_policy;
+    let (crate_dir, policy) = match policy.dev_workspace_path() {
+        Some(workspace) => {
+            dev_copy = tempfile::TempDir::new()
+                .map_err(|e| ProviderPackageError::Io(format!("create dev copy dir: {e}")))?;
+            copy_crate(crate_dir, dev_copy.path())
+                .map_err(|e| ProviderPackageError::Io(format!("copy the provider crate: {e}")))?;
+            // The lock names the crates of crates.io.
+            let _ = std::fs::remove_file(dev_copy.path().join("Cargo.lock"));
+            super::build_child::inject_dev_patch(dev_copy.path(), workspace);
+            dev_policy = match policy.env_value("CARGO_TARGET_DIR") {
+                Some(dir) if !dir.is_empty() => policy.clone(),
+                _ => policy
+                    .clone()
+                    .env("CARGO_TARGET_DIR", crate_dir.join("target")),
+            };
+            (dev_copy.path(), &dev_policy)
+        }
+        None => (crate_dir.as_path(), policy),
+    };
+
     // 1. Build the component: a wasm32-wasip2 or wasm32-wasip3 component (WASM,
     //    by the crate's `wasm-target` key, CLOACINA-T-1305) or a host cdylib
     //    (NATIVE, CLOACI-T-0903). Both yield the file staged into the package +
@@ -440,6 +466,26 @@ fn primitive_kind_str(kind: PrimitiveKind) -> &'static str {
         PrimitiveKind::Accumulator => "accumulator",
         PrimitiveKind::Reactor => "reactor",
     }
+}
+
+/// Copy a crate's files to `to`, without its `target` folder and its git
+/// data.
+fn copy_crate(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == "target" || name == ".git" {
+            continue;
+        }
+        let dest = to.join(&name);
+        if entry.file_type()?.is_dir() {
+            copy_crate(&entry.path(), &dest)?;
+        } else {
+            std::fs::copy(entry.path(), dest)?;
+        }
+    }
+    Ok(())
 }
 
 /// `cargo build --lib --target <target> [--release]` in `crate_dir`, then

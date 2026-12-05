@@ -330,53 +330,6 @@ fn resolve_poll_closure(
     }))
 }
 
-/// One poll of a polling accumulator of an imported package, on an agent
-/// (CLOACINA-T-1156). The server keeps the accumulator's timer and its
-/// checkpoint and sends each poll here; this calls the poll function that the
-/// import of `package` for `tenant` registered under `name`.
-///
-/// `Ok(Some(value))`: the JSON value it returned. `Ok(None)`: it returned
-/// `None`, no change. `Err`: no such polling accumulator, the function
-/// raised, or its value is not JSON. Holds the GIL: call it off the async
-/// executor.
-pub fn poll_accumulator(
-    tenant: &str,
-    package: &str,
-    name: &str,
-) -> Result<Option<serde_json::Value>, String> {
-    let function = {
-        let registry = ACCUMULATOR_REGISTRY.lock().unwrap();
-        let key = GraphKey {
-            tenant_id: Some(tenant.to_string()),
-            package: Some(package.to_string()),
-            name: name.to_string(),
-        };
-        let Some((func, reg)) = registry.get(&key) else {
-            return Err(format!(
-                "the package '{package}' has no polling accumulator '{name}' (tenant '{tenant}')"
-            ));
-        };
-        if reg.accumulator_type != "polling" {
-            return Err(format!(
-                "accumulator '{name}' of package '{package}' is a {} accumulator, not a polling one",
-                reg.accumulator_type
-            ));
-        }
-        Python::attach(|py| func.clone_ref(py))
-    };
-    Python::attach(|py| {
-        let result = function
-            .call0(py)
-            .map_err(|e| format!("polling accumulator '{name}' raised: {e}"))?;
-        if result.is_none(py) {
-            return Ok(None);
-        }
-        pythonize::depythonize::<serde_json::Value>(result.bind(py))
-            .map(Some)
-            .map_err(|e| format!("polling accumulator '{name}' returned a non-JSON value: {e}"))
-    })
-}
-
 /// Install the polling-accumulator poll-closure resolver into the packaged CG
 /// bridge (CLOACI-T-0896). Idempotent (the bridge's OnceLock keeps the first);
 /// called once from `register_authoring` so every embedding (pip wheel + the
@@ -890,29 +843,6 @@ pub fn registered_graph_keys() -> Vec<GraphKey> {
     GRAPH_EXECUTORS.lock().unwrap().keys().cloned().collect()
 }
 
-/// All registered graph executors subscribed to `reactor` (CLOACI-T-0841).
-/// A reactor firing fans out to its subscriber graphs; the fleet agent
-/// receives the REACTOR name in the packet and uses this to find the
-/// graph(s) to execute — the agent-side analog of the scheduler's
-/// subscriber dispatcher.
-pub fn get_graph_executors_for_reactor(reactor: &str) -> Vec<PythonGraphExecutor> {
-    // CLOACI-T-0921: when a scope is installed, only that tenant's subscriber
-    // graphs (plus unscoped ones) fan out. The fleet agent dispatches with no
-    // scope installed and still sees everything it hosts.
-    let scope = current_registration_scope();
-    GRAPH_EXECUTORS
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(key, _)| {
-            scope.tenant_id.is_none() || key.same_tenant(&scope) || key.tenant_id.is_none()
-        })
-        .map(|(_, ex)| ex)
-        .filter(|ex| ex.has_reactor && ex.reactor_name.as_deref() == Some(reactor))
-        .cloned()
-        .collect()
-}
-
 #[pyclass(from_py_object)]
 pub struct PythonGraphExecutor {
     pub name: String,
@@ -1037,7 +967,15 @@ impl PythonGraphExecutor {
         .await;
 
         match result {
-            Ok(Ok(outputs)) => GraphResult::completed(outputs),
+            Ok(Ok(outputs)) => {
+                // Each terminal output is JSON: the fire record of the
+                // reactor keeps it, as for a Rust graph.
+                let outputs_json = outputs
+                    .iter()
+                    .filter_map(|output| output.downcast_ref::<serde_json::Value>().cloned())
+                    .collect();
+                GraphResult::completed_with_json(outputs, outputs_json)
+            }
             Ok(Err(e)) => GraphResult::error(e),
             Err(join_err) => GraphResult::error(GraphError::NodeExecution(format!(
                 "graph execution panicked: {}",

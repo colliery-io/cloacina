@@ -28,8 +28,6 @@ use cloacina::registry::{PackageDescription, PackageLoadMode};
 /// The package and workflow names of the Python fixture.
 const PACKAGE: &str = "test-fixture-python";
 const WORKFLOW: &str = "test_fixture_python";
-/// The graph of [`graph_document`].
-const GRAPH: &str = "t1312_graph";
 
 /// A replica as the server runs it: tenant runners that load packages from
 /// their metadata document into this state's runtime and graph scheduler.
@@ -82,41 +80,6 @@ fn workflow_document() -> PackageDescription {
         "tasks": [task],
     }))
     .expect("document")
-}
-
-/// A document with a reactor and a computation graph and no workflow.
-fn graph_document() -> PackageDescription {
-    let accumulators = serde_json::json!([{
-        "name": "t1312_alpha",
-        "accumulator_type": "passthrough",
-        "config": {},
-    }]);
-    serde_json::from_value(serde_json::json!({
-        "format_version": cloacina::registry::PACKAGE_DESCRIPTION_VERSION,
-        "language": "python",
-        "described_by": "test",
-        "package_name": PACKAGE,
-        "workflow_name": "",
-        "tasks": [],
-        "reactors": [{
-            "name": "t1312_rx",
-            "package_name": PACKAGE,
-            "reaction_mode": "when_any",
-            "accumulators": accumulators,
-            "criteria_accumulators": [],
-            "member": null,
-        }],
-        "graph": {
-            "graph_name": GRAPH,
-            "package_name": PACKAGE,
-            "reaction_mode": "when_any",
-            "input_strategy": "latest",
-            "accumulators": accumulators,
-            "trigger_reactor": "t1312_rx",
-            "graph_data_json": null,
-        },
-    }))
-    .expect("graph document")
 }
 
 /// Marks the package built, as the tenant's compiler does, and stores
@@ -381,33 +344,4 @@ async fn a_trigger_fired_on_a_replica_that_has_not_loaded_its_workflow_fires_it(
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["fired"], 1, "{body}");
     assert_eq!(body["executions"][0]["workflow_name"], WORKFLOW, "{body}");
-}
-
-/// A computation graph in service that replica B has not loaded is read on
-/// replica B with a key of its tenant: the graph is loaded at the request.
-#[tokio::test]
-#[serial]
-async fn a_graph_read_on_a_replica_that_has_not_loaded_it_is_found() {
-    let cleanup = Cleanup::new();
-    let published = Published::new(&cleanup, Some(graph_document())).await;
-    let tenant = &published.tenant;
-    let key = create_tenant_api_key(&published.replica_b, tenant, "write").await;
-    let loaded_before = published
-        .replica_b
-        .graph_scheduler
-        .list_graphs()
-        .await
-        .iter()
-        .any(|g| g.name == GRAPH);
-
-    let (status, body) = send_request(
-        build_router(published.replica_b.clone()),
-        request("GET", format!("/v1/health/graphs/{GRAPH}"), &key, None),
-    )
-    .await;
-    published.stop().await;
-
-    assert!(!loaded_before, "replica B had the graph before the request");
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["name"], GRAPH, "{body}");
 }

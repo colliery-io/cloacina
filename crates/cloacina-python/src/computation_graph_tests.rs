@@ -301,6 +301,13 @@ with ComputationGraphBuilder("exec_linear",
             panic!("execution failed: {:?}", e);
         }
         assert!(result.is_completed(), "linear graph should complete");
+        // The terminal output is in the result as JSON, for the fire record.
+        let cloacina::computation_graph::GraphResult::Completed { outputs_json, .. } = &result
+        else {
+            unreachable!("completed");
+        };
+        assert_eq!(outputs_json.len(), 1, "{outputs_json:?}");
+        assert!(outputs_json[0].is_object(), "{outputs_json:?}");
     }
 
     #[tokio::test]

@@ -193,16 +193,14 @@ type BuildParts = (
 /// platform and the package's bundled providers.
 ///
 /// Used by the build, and by the pass over packages built before the
-/// document existed, or of an older format. `source_dir` is the unpacked
-/// package. An `Err` is the reason, as the publisher reads it.
-#[allow(clippy::too_many_arguments)]
+/// document existed, or of an older format. An `Err` is the reason, as the
+/// publisher reads it.
 pub(crate) async fn describe_stored(
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
     package_name: &str,
     version: &str,
     library: &[u8],
     archive: &[u8],
-    source_dir: &Path,
     work: &Path,
     config: &CompilerConfig,
 ) -> Result<PackageDescription, String> {
@@ -212,7 +210,7 @@ pub(crate) async fn describe_stored(
         .get_package_providers(package_name, version)
         .await
         .map_err(|e| format!("failed to read the bundled providers: {e}"))?;
-    let mut document = if !library.is_empty() {
+    let document = if !library.is_empty() {
         crate::describe::describe(DescribeInput::Rust { library }, work, config).await?
     } else {
         let platform = cloacina_workflow_plugin::python_env::host_platform();
@@ -231,59 +229,7 @@ pub(crate) async fn describe_stored(
         )
         .await?
     };
-    record_in_process(&mut document, &providers, source_dir, work)?;
     Ok(document)
-}
-
-/// Write into the document what the server decides a load by (format 2,
-/// CLOACINA-T-1078): each bundled provider with its runtime, read from its
-/// `provider.json`, and what of the package would run tenant code in the
-/// process that loads it. Data only: no provider is opened, and the
-/// package's code does not run here.
-fn record_in_process(
-    document: &mut PackageDescription,
-    providers: &[(String, Vec<u8>)],
-    source_dir: &Path,
-    work: &Path,
-) -> Result<(), String> {
-    document.providers = provider_runtimes(providers, work)?;
-    let manifest = cloacina_workflow_plugin::manifest::load_resolved_manifest(source_dir)
-        .map_err(|e| format!("load package.toml: {e}"))?;
-    document.in_process = cloacina::registry::in_process::in_process_reasons(
-        document,
-        &manifest.metadata.accumulators,
-    );
-    Ok(())
-}
-
-/// The bundled providers with their runtimes, from their manifests.
-fn provider_runtimes(
-    providers: &[(String, Vec<u8>)],
-    work: &Path,
-) -> Result<Vec<cloacina::registry::in_process::ProviderDescription>, String> {
-    if providers.is_empty() {
-        return Ok(Vec::new());
-    }
-    let root = work.join(format!("provider-manifests-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).map_err(|e| format!("create {}: {e}", root.display()))?;
-    let read = || -> Result<Vec<(String, String)>, String> {
-        for (index, (name, bytes)) in providers.iter().enumerate() {
-            let path = root.join(format!("{index}.cloacina"));
-            std::fs::write(&path, bytes).map_err(|e| format!("write {}: {e}", path.display()))?;
-            cloacina::registry::loader::unpack_provider_archive(&path, &root, &[])
-                .map_err(|e| format!("unpack the bundled provider '{name}': {e}"))?;
-        }
-        cloacina::registry::loader::constructor_loader::provider_runtimes(&root)
-            .map_err(|e| format!("read the bundled providers' manifests: {e}"))
-    };
-    let result = read();
-    let _ = std::fs::remove_dir_all(&root);
-    Ok(result?
-        .into_iter()
-        .map(
-            |(name, runtime)| cloacina::registry::in_process::ProviderDescription { name, runtime },
-        )
-        .collect())
 }
 
 /// What the compiler reads from the unpacked package source, without running
@@ -373,7 +319,6 @@ pub(crate) async fn describe_existing(
         &meta.version,
         if language == "python" { &[] } else { &library },
         &source_bytes,
-        &source_dir,
         work.path(),
         config,
     )
@@ -682,7 +627,6 @@ async fn run_build(
                     &meta.version,
                     &success.artifact,
                     &source_bytes,
-                    &source_dir,
                     work.path(),
                     config,
                 )
@@ -1018,69 +962,6 @@ fn ensure_build_wiring(source_dir: &Path) {
     }
 }
 
-/// DEV ESCAPE HATCH (CLOACI-T-0887): when `--dev-workspace <root>` is set, inject
-/// a `[patch.crates-io]` section mapping every local cloacina workspace crate
-/// (`<root>/crates/*`) to its path. This lets a package that ships
-/// PRODUCTION-shaped crates.io version deps (`cloacina-workflow = "0.x"`)
-/// resolve against the UNPUBLISHED local crates while cloacina isn't on
-/// crates.io yet. NOT for production — real packages resolve from crates.io;
-/// this is only for dev/e2e stacks (the demo compiler passes `--dev-workspace`).
-fn inject_dev_patch(source_dir: &Path, workspace: &Path) {
-    let crates_dir = workspace.join("crates");
-    let Ok(entries) = std::fs::read_dir(&crates_dir) else {
-        return;
-    };
-    let mut patches = toml::value::Table::new();
-    for entry in entries.flatten() {
-        let dir = entry.path();
-        let Ok(raw) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
-            continue;
-        };
-        let Ok(doc) = raw.parse::<toml::Table>().map(toml::Value::Table) else {
-            continue;
-        };
-        if let Some(name) = doc
-            .get("package")
-            .and_then(|p| p.get("name"))
-            .and_then(|n| n.as_str())
-        {
-            let mut spec = toml::value::Table::new();
-            spec.insert(
-                "path".into(),
-                toml::Value::String(dir.to_string_lossy().to_string()),
-            );
-            patches.insert(name.to_string(), toml::Value::Table(spec));
-        }
-    }
-    if patches.is_empty() {
-        return;
-    }
-    let manifest_path = source_dir.join("Cargo.toml");
-    let Ok(raw) = std::fs::read_to_string(&manifest_path) else {
-        return;
-    };
-    let Ok(mut doc) = raw.parse::<toml::Table>().map(toml::Value::Table) else {
-        return;
-    };
-    let Some(root) = doc.as_table_mut() else {
-        return;
-    };
-    let patch = root
-        .entry("patch")
-        .or_insert_with(|| toml::Value::Table(Default::default()));
-    if let Some(patch) = patch.as_table_mut() {
-        patch.insert("crates-io".into(), toml::Value::Table(patches));
-    }
-    if let Ok(out) = toml::to_string(&doc) {
-        let _ = std::fs::write(&manifest_path, out);
-        tracing::info!(
-            dir = %source_dir.display(),
-            workspace = %workspace.display(),
-            "DEV: injected [patch.crates-io] -> local workspace crates (CLOACI-T-0887 --dev-workspace)"
-        );
-    }
-}
-
 /// Phase 1 of the two-phase build (CLOACI-T-0887): `cargo fetch`. Fetch only
 /// resolves the dependency graph and downloads crates — no build scripts or
 /// proc-macros execute. It needs the network and a writable `CARGO_HOME`, so
@@ -1153,7 +1034,7 @@ async fn cargo_build(
     // DEV hatch (CLOACI-T-0887): resolve version-dep packages against the local
     // unpublished workspace crates. No-op unless `--dev-workspace` is set.
     if let Some(ws) = &config.dev_workspace {
-        inject_dev_patch(source_dir, ws);
+        cloacina::packaging::build_child::inject_dev_patch(source_dir, ws);
     }
     // Two-phase build (CLOACI-T-0887): `cargo fetch` resolves + downloads the
     // full graph and pins the Cargo.lock, then the compile runs with
@@ -1427,9 +1308,15 @@ fn child_policy(config: &CompilerConfig) -> ChildPolicy {
 /// passed by name; the bundler reads it back to find the artifact.
 fn provider_child_policy(config: &CompilerConfig) -> ChildPolicy {
     let policy = child_policy(config);
-    match std::env::var_os("CARGO_TARGET_DIR") {
+    let policy = match std::env::var_os("CARGO_TARGET_DIR") {
         Some(dir) if !dir.is_empty() => policy.env("CARGO_TARGET_DIR", dir),
         _ => policy,
+    };
+    // DEV hatch (CLOACI-T-0887): a bundled provider builds against the local
+    // crates too, so a provider that needs a crate not released yet builds.
+    match &config.dev_workspace {
+        Some(workspace) => policy.dev_workspace(workspace),
+        None => policy,
     }
 }
 

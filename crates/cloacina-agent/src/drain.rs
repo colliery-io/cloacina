@@ -19,7 +19,7 @@
 //! Kubernetes sends SIGTERM when it deletes an agent pod: a scale-down, a
 //! roll (a new key, a new image), a node drain. Then the agent:
 //!
-//! 1. takes no new work: a work packet, a graph firing or a poll that
+//! 1. takes no new work: a work packet, a reactor start or a poll that
 //!    arrives is refused as "stopping" (a `Shutdown` refusal, which the
 //!    server reads as "the agent did not run it": the task waits, with no use
 //!    of a retry attempt), and its heartbeat offers no free slot;

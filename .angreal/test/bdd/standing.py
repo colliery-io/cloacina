@@ -60,16 +60,23 @@ bdd = angreal.command_group(
 
 PROJECT_ROOT = Path(angreal.get_root()).parent
 
+# A second standing deployment on one host: `CLOACINA_BDD_INSTANCE` names it
+# (its own compose project and work folder) and `CLOACINA_BDD_PORT_OFFSET`
+# moves its forwarded ports. With them, set `CLOACINA_K8S_API_PORT` and
+# `CLOACINA_K8S_REGISTRY_PORT` for the cluster's own host ports.
+_INSTANCE = os.environ.get("CLOACINA_BDD_INSTANCE", "")
+_PORT_OFFSET = int(os.environ.get("CLOACINA_BDD_PORT_OFFSET", "0"))
+
 # This deployment's own names, so it never meets the other lanes.
-PROJECT = "cloacina-k8s-bdd-standing"
+PROJECT = "cloacina-k8s-bdd-standing" + (f"-{_INSTANCE}" if _INSTANCE else "")
 RELEASE = "bdd-standing"
 NS = "cloacina-bdd-standing"
 BOOTSTRAP_KEY = "bdd-standing-bootstrap-key"
 BOOTSTRAP_SECRET = "cloacina-bootstrap"
-SERVER_PORT = 18100
+SERVER_PORT = 18100 + _PORT_OFFSET
 # Not 15432: the dev Postgres of `angreal services up` holds that port, and a
 # forward there would fail or reach the wrong database.
-DATABASE_PORT = 15442
+DATABASE_PORT = 15442 + _PORT_OFFSET
 REPORT_DIR = PROJECT_ROOT / "bdd-standing-report"
 # Days of finished runs the standing deployment keeps.
 RUN_HISTORY_DAYS = workload.RUN_HISTORY_DAYS
@@ -78,8 +85,8 @@ RUN_HISTORY_DAYS = workload.RUN_HISTORY_DAYS
 SERVER_REPLICAS = 2
 # Where `--check` forwards the alert receiver and the server's metrics
 # listener (CLOACINA-T-1115).
-ALERTS_LOCAL_PORT = 18090
-METRICS_LOCAL_PORT = 19090
+ALERTS_LOCAL_PORT = 18090 + _PORT_OFFSET
+METRICS_LOCAL_PORT = 19090 + _PORT_OFFSET
 METRICS_PORT = 9090
 
 

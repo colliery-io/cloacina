@@ -63,7 +63,10 @@ COMPOSE_FILE = Path(angreal.get_root()) / "files" / "docker-compose.k8s.yaml"
 CHART_DIR = PROJECT_ROOT / "charts" / "cloacina-server"
 
 # Registry: host-published port vs the in-network name k3s pulls from.
-REGISTRY_HOST = "localhost:5050"
+# `CLOACINA_K8S_REGISTRY_PORT` and `CLOACINA_K8S_API_PORT` move the host ports
+# of the registry and of the k3s API, so a second cluster can run beside the
+# first (the compose file reads them too).
+REGISTRY_HOST = f"localhost:{os.environ.get('CLOACINA_K8S_REGISTRY_PORT', '5050')}"
 REGISTRY_K8S = "registry:5000"
 
 # Source images to reuse with --skip-build (the running demo stack builds these

@@ -26,6 +26,9 @@ Two labels come from names that a tenant or an operator chooses:
   `workflow="other"`. The set starts empty after a restart. The value is
   `unknown` when a task name has no workflow part.
 
+The reactor and accumulator metrics of a reactor that runs on an agent also
+have the label `tenant`: see [Reactors on agents](#reactors-on-agents).
+
 A counter has at most tenants × 101 workflows × the `status` and `reason`
 values series. If that is too many for your Prometheus, drop the `workflow`
 label with a `metric_relabel_configs` `labeldrop` rule. Each metric with the
@@ -57,6 +60,11 @@ server has no such limit.
 | `cloacina_ws_auth_failures_total` | `reason` | Refused WebSocket upgrades. `reason` ∈ `ticket_expired`, `invalid_key` (the bearer API key is not valid), `tenant_mismatch`, `not_authorized`. |
 | `cloacina_reactor_persist_failures_total` | `graph`, `reactor`, `kind` | Reactor state-persistence failures. `kind` ∈ `cache_serialize`, `dirty_serialize`, `seq_serialize`, `save`. After 5 failures in a row the reactor is `Degraded`, until the next success. |
 | `cloacina_accumulator_persist_failures_total` | `graph`, `accumulator`, `kind` | Accumulator persist failures. `kind` ∈ `checkpoint`, `boundary`, `batch_buffer`. |
+| `cloacina_accumulator_values_over_limit_total` | `accumulator`, `at` | Values over the value limit (`--reactor-value-max-bytes`) of a reactor on an agent. `at` ∈ `socket` (an injected event, dropped), `source` (an event of a stream source, dropped), `emit` (a value the accumulator gave, not sent to the reactor). |
+| `cloacina_reactor_checkpoint_size_warnings_total` | `reactor` | Checkpoints of a reactor on an agent over the warning size (`--reactor-checkpoint-warn-bytes`). They are sent and stored. |
+| `cloacina_reactor_checkpoints_over_max_total` | `reactor` | Checkpoints of a reactor on an agent over the maximum size (`--reactor-checkpoint-max-bytes`). They are not sent: the reactor runs on, shows as `degraded`, and nothing after its last stored checkpoint is durable. |
+| `cloacina_reactor_metrics_left_out_total` | `reactor`, `kind` | What the worker of a reactor on an agent, or its agent, did not keep of the reactor's metrics for the server. `kind` ∈ `observation` (a histogram observation over the 4096 of one frame), `series` (a record to a series over the 2048 of one frame). Above zero: the histograms of the reactor have fewer observations than the worker made, or some of its series are short. |
+| `cloacina_reactor_metrics_refused_total` | `reason` | Reactor metrics from an agent that the server did not record. `reason` ∈ `not_owner` (the agent is not the owner of the reactor at that epoch; one after a reactor moved is normal), `owner_not_read` (the database did not answer), `invalid` (the frame does not parse), `too_large` (too many series or observations), `unknown_series` (a series that the graph code does not record). An honest agent of this release causes only `not_owner` and `owner_not_read`. |
 | `cloacina_context_merge_failures_total` | `kind` | Failures to merge dependency contexts. `kind` ∈ `parse` (fails the task as `ContextLoadFailed`), `merge` (counted; the task does not fail). |
 | `cloacina_context_size_warnings_total` | `tenant` | Task contexts (returned or input) over the warning size (`--context-warn-bytes`, default 1 MiB) and not over the hard limit. Each one also writes a warn log with the task, the size and the largest keys. See [Context size limits](../../explanation/engine/context-management/#context-size-limits). |
 | `cloacina_audit_write_errors_total` | — | Audit rows that the server could not write. The action ran; its audit row is missing. Alert on any increase. |
@@ -69,16 +77,14 @@ server has no such limit.
 | `cloacina_fleet_results_stored_for_replica_total` | `tenant` | Agent reports that came to a replica that did not wait for them, stored for the replica that dispatched the task. Above zero only with more than one replica: add the values of all replicas. |
 | `cloacina_fleet_cancels_sent_total` | — | Cancels sent to an agent for a dispatch with no report in the task's time limit plus 30 seconds. The agent kills the worker process. |
 | `cloacina_fleet_late_report_waits_total` | — | Result waits that went past the time limit plus 30 seconds because the agent still held the packet. The wait goes on for up to 15 minutes. |
-| `cloacina_fleet_graph_late_report_waits_total` | — | The same for graph firings: firing result waits that went past the firing's time limit plus 30 seconds because the agent still held the packet. The reactor waits for its firing meanwhile. |
 | `cloacina_fleet_worker_starts_total` | `start` | Jobs that agents ran in a worker process. `start` ∈ `cold`, `warm` (a [warm worker](../../explanation/service/execution-agent-fleet/#warm-workers)). Inline jobs are not counted. |
 | `cloacina_fleet_warm_workers_retired_total` | `reason` | Warm workers that agents ended. `reason` ∈ `idle`, `max_jobs`, `memory` (it held more memory after a job than its agent allows), `dirty` (a job changed the environment or left a process running), `pool_full`, `pressure` (the agent was above 80% of its memory), `dead`, `other`. A worker killed with its job is not counted. |
 | `cloacina_fleet_refused_results_total` | `reason` | Agent reports refused because of their sender. `reason` ∈ `other_tenant` (the agent is in another tenant than the dispatch), `not_the_target` (the packet is not for that agent). The report changes no state. An honest agent does not cause one. |
 | `cloacina_trigger_polls_total` | `outcome` | Polls of poll triggers. `outcome` ∈ `fire`, `skip`, `error` (the reason is in `last_poll_error`), `in_flight` (an interval skipped while the last poll runs). |
-| `cloacina_fleet_polls_total` | `answer` | Polls of poll triggers and Python polling accumulators sent to agents. `answer` ∈ `fire`, `skip`, `emit`, `failed`, `missed`. |
+| `cloacina_fleet_polls_total` | `answer` | Polls of poll triggers sent to agents. `answer` ∈ `fire`, `skip`, `failed`, `missed`. |
 | `cloacina_fleet_polls_missed_total` | `reason` | Polls with no answer. `reason` ∈ `no_build`, `no_agent`, `enqueue`, `no_answer` (none within `--fleet-poll-timeout-s` plus 10 s), `refused`, `bad_answer`. Sustained `no_agent`: the tenant has no agent of this release. |
-| `cloacina_accumulator_polls_total` | `outcome` | Polls of Python polling accumulators, as the server sees them. `outcome` ∈ `emit`, `skip`, `missed`, `in_flight`. |
 | `cloacina_fleet_pool_scaled_total` | `direction` | Autoscaler changes of a pool's agent count. `direction` ∈ `up`, `down` (back to the min after `CLOACINA_AUTOSCALE_IDLE_S` idle). Only the replica that led the tick counts. |
-| `cloacina_fleet_undecodable_packets_total` | `kind` | Work packets that an agent could not decode. `kind` ∈ `agent_work`, `agent_graph`, `agent_poll`. Above zero: the server and an agent run different versions. |
+| `cloacina_fleet_undecodable_packets_total` | `kind` | Work packets that an agent could not decode. `kind` ∈ `agent_work`, `agent_poll`. Above zero: the server and an agent run different versions. |
 | `cloacina_fleet_refused_undecodable_total` | — | Undecodable reports that named a delivery row of another agent or tenant. An honest agent does not cause one. |
 | `cloacina_priority_held_total` | `tenant` | Runs that started at a lower [priority](../../explanation/priority/) than asked, because the key or the package may not set that priority. |
 | `cloacina_fleet_dispatch_deferred_total` | — | Dispatch tries put back because no agent could take the task. The task keeps its attempt count and is tried again after 2 s. Sustained growth: a tenant needs more agents. |
@@ -136,10 +142,45 @@ server has no such limit.
 | `cloacina_fleet_pool_memory_offered_bytes` | `tenant`, `pool` | Memory that the live agents of the pool offer to tasks. |
 | `cloacina_fleet_pool_waiting_tasks` | `tenant`, `pool` | The pool's `Ready` tasks on no agent, on the last tick. |
 | `cloacina_fleet_pool_waiting_unplaceable_tasks` | `tenant`, `pool` | Waiting tasks that request more than one agent of the pool holds. They do not scale the pool. Raise the pool's limits or lower the request. |
-| `cloacina_fleet_poll_floor_tenants` | — | Tenants that the fleet loop keeps at one agent or more, for a poll trigger or a Python polling accumulator. Set by the leader replica. |
+| `cloacina_fleet_poll_floor_tenants` | — | Tenants that the fleet loop keeps at one agent or more: each has a poll trigger or a reactor. Set by the leader replica. |
 | `cloacina_tenant_compiler_tenants_pending` | — | Tenants with a `pending` or `building` package, not `public`. Set by the leader replica with a compiler per tenant. Above 0 while `cloacina_tenant_compiler_starts_total` does not move: compilers do not start or finish. |
 | `cloacina_python_runtime_wedged` | — | `1` when a hung import holds the embedded Python interpreter, else `0`. While `1`, Python loads hang or fail and `/ready` answers 503: restart the process. |
 | `cloacina_delivery_outbox_open` | — | Outbox rows with no ack (`pending` and `delivered`). Sustained growth: no live agent for the recipient, or the relay does not drain. |
+
+## Reactors on agents
+
+On a server without single trust a reactor runs in a worker process on an
+agent of its tenant. The worker has no metrics endpoint: its agent sends what
+the worker recorded on its delivery WebSocket, and the server records it. The
+server's `/metrics` shows these metrics for such a reactor. Each has the
+labels of its row and the label `tenant` (the tenant of the agent):
+
+- `cloacina_accumulator_buffer_depth`
+- `cloacina_accumulator_checkpoint_writes_total`
+- `cloacina_accumulator_emit_duration_seconds`
+- `cloacina_accumulator_events_dropped_total`
+- `cloacina_accumulator_events_total`
+- `cloacina_accumulator_persist_failures_total`
+- `cloacina_accumulator_values_over_limit_total`
+- `cloacina_component_health`
+- `cloacina_reactor_cache_age_seconds`
+- `cloacina_reactor_checkpoint_size_warnings_total`
+- `cloacina_reactor_checkpoints_over_max_total`
+- `cloacina_reactor_fire_duration_seconds`
+- `cloacina_reactor_fires_total`
+- `cloacina_reactor_firings_total`
+- `cloacina_reactor_metrics_left_out_total`
+- `cloacina_reactor_persist_failures_total`
+- `cloacina_supervisor_restarts_total`
+
+With `--single-trust` the server records them itself, with no `tenant` label.
+
+- A worker that dies loses the counts of its last two seconds or so.
+- A gauge of a reactor that stopped or moved to another agent keeps its last
+  value.
+- Each replica records what the agents connected to it send. With several
+  replicas, add the values of all replicas.
+- Two tenants can have a reactor of the same name: select by `tenant`.
 
 ## Example PromQL queries
 
@@ -173,6 +214,9 @@ cloacina_schedule_lag_seconds > 120
 
 # Each graph whose reactor is Degraded now; read *_persist_failures_total by kind
 cloacina_component_health{component="reactor",state="degraded"} == 1
+
+# A reactor on an agent whose checkpoint is over the maximum: nothing new is durable
+sum by (tenant, reactor) (increase(cloacina_reactor_checkpoints_over_max_total[5m])) > 0
 ```
 
 A high `contended` rate of `cloacina_scheduler_claim_attempts_total` shows

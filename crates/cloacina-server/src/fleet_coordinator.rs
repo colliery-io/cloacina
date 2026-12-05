@@ -56,7 +56,7 @@ use cloacina::delivery::WakeHandle;
 use cloacina::error::ValidationError;
 use cloacina::fleet::{
     AGENT_PROTOCOL_VERSION, AgentOutcome, AgentResultRequest, AgentUndecodableRequest,
-    FailureClassification, GRAPH_PACKET_KIND, WORK_PACKET_KIND,
+    FailureClassification, WORK_PACKET_KIND,
 };
 use cloacina::security::ownership::{
     AgentOwner, DeliveryScope, DispatchTarget, Refusal, ReportCheck, ReportOrigin,
@@ -163,8 +163,8 @@ impl FleetCoordinator {
     }
 
     /// Register a wait for the report of one dispatch, and get the receiver
-    /// the executor awaits. `id` is the task execution id, or the firing id
-    /// of a graph firing. `target` says where the packet goes: only a report
+    /// the executor awaits. `id` is the task execution id, or the poll id
+    /// of a poll. `target` says where the packet goes: only a report
     /// that [`DispatchTarget::check_report`] accepts resolves the wait
     /// (CLOACINA-A-0016, CLOACINA-T-1050).
     ///
@@ -483,7 +483,7 @@ fn refused(id: UniversalUuid, report: &CheckedReport, why: Refusal) {
 /// ([`fail_undecodable_packet`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Undecodable {
-    /// The task or the firing of the packet got a failure report; this is
+    /// The task or the poll of the packet got a failure report; this is
     /// what [`FleetCoordinator::accept`] did with it.
     Failed(Accepted),
     /// The row is acked already: the work of the packet ended. Nothing
@@ -511,9 +511,6 @@ fn packet_ids(kind: &str, payload: &[u8]) -> Option<(UniversalUuid, i32, Option<
             attempt,
             text("dispatch_id").map(str::to_string),
         ))
-    } else if kind == GRAPH_PACKET_KIND {
-        let id = uuid::Uuid::parse_str(text("firing_id")?).ok()?;
-        Some((UniversalUuid(id), 1, None))
     } else if kind == cloacina::fleet::POLL_PACKET_KIND {
         // CLOACINA-T-1077: a poll ends with the failure; nothing fires.
         let id = uuid::Uuid::parse_str(text("poll_id")?).ok()?;
@@ -535,12 +532,12 @@ const UNDECODABLE_ERROR_MAX_CHARS: usize = 300;
 /// message for any other row changes nothing, is logged, and is counted in
 /// `cloacina_fleet_refused_undecodable_total`.
 ///
-/// For its own row the server reads the task or firing id from the packet
+/// For its own row the server reads the task or poll id from the packet
 /// it wrote, and hands [`FleetCoordinator::accept`] a failure report in the
 /// agent's name. So the rules of a report apply: only the dispatch the
 /// packet belongs to is resolved, on this replica or through the inbox. The
 /// failure is a task error: the task's retry policy decides the next run; a
-/// graph firing ends with the error. Each one is counted in
+/// poll ends with the error. Each one is counted in
 /// `cloacina_fleet_undecodable_packets_total`.
 ///
 /// `Err`: the row could not be read, or the report was neither forwarded
@@ -726,8 +723,8 @@ mod tests {
         }
     }
 
-    /// A graph firing to [`AGENT`] in [`TENANT`]: no dispatch id.
-    fn firing_target() -> DispatchTarget {
+    /// A poll to [`AGENT`] in [`TENANT`]: no dispatch id.
+    fn poll_target() -> DispatchTarget {
         DispatchTarget {
             tenant_id: Some(TENANT.to_string()),
             agent_id: AGENT.to_string(),
@@ -1130,22 +1127,22 @@ mod tests {
         assert_eq!(rx.await.unwrap().agent_id, "agent-live");
     }
 
-    /// Graph firings keep their own key (the firing id) and have no dispatch
+    /// Polls keep their own key (the poll id) and have no dispatch
     /// id. The tenant and agent check is the same.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
-    async fn a_graph_firing_takes_only_the_report_of_its_agent_and_tenant() {
+    async fn a_poll_takes_only_the_report_of_its_agent_and_tenant() {
         let db = shared_db().await;
         let coord = FleetCoordinator::new();
-        let firing_id = UniversalUuid::new_v4();
-        let mut rx = coord.register_dispatch(firing_id, firing_target());
-        coord.packet_enqueued(firing_id, enqueue_packet(&db, TENANT, AGENT).await);
+        let poll_id = UniversalUuid::new_v4();
+        let mut rx = coord.register_dispatch(poll_id, poll_target());
+        coord.packet_enqueued(poll_id, enqueue_packet(&db, TENANT, AGENT).await);
 
         let other_tenant = coord
             .accept(
                 &db,
-                firing_id,
-                report_from(Some("tenant-b"), "agent-b", firing_id, None),
+                poll_id,
+                report_from(Some("tenant-b"), "agent-b", poll_id, None),
             )
             .await
             .unwrap();
@@ -1153,8 +1150,8 @@ mod tests {
         let other_agent = coord
             .accept(
                 &db,
-                firing_id,
-                report_from(Some(TENANT), "agent-other", firing_id, None),
+                poll_id,
+                report_from(Some(TENANT), "agent-other", poll_id, None),
             )
             .await
             .unwrap();
@@ -1164,8 +1161,8 @@ mod tests {
         let accepted = coord
             .accept(
                 &db,
-                firing_id,
-                report_from(Some(TENANT), AGENT, firing_id, None),
+                poll_id,
+                report_from(Some(TENANT), AGENT, poll_id, None),
             )
             .await
             .unwrap();
@@ -1535,30 +1532,6 @@ mod tests {
         assert_eq!(row_state(&db, row).await, "pending");
     }
 
-    #[cfg(feature = "sqlite")]
-    #[tokio::test]
-    async fn an_undecodable_graph_packet_ends_its_firing_with_the_error() {
-        let db = shared_db().await;
-        let coord = FleetCoordinator::new();
-        let firing_id = UniversalUuid::new_v4();
-        let rx = coord.register_dispatch(firing_id, firing_target());
-        let row = enqueue_row(
-            &db,
-            GRAPH_PACKET_KIND,
-            serde_json::json!({"firing_id": firing_id.0.to_string(), "graph_name": "g"}),
-        )
-        .await;
-        coord.packet_enqueued(firing_id, row);
-
-        let got =
-            fail_undecodable_packet(&coord, &db, &owner(TENANT), &cannot_decode(AGENT, row)).await;
-        assert_eq!(got, Ok(Undecodable::Failed(Accepted::Local)));
-        let report = rx.await.expect("the firing's wait is resolved at once");
-        assert_eq!(report.task_execution_id, firing_id.0.to_string());
-        assert_eq!(report.dispatch_id, None);
-        assert!(matches!(report.outcome, AgentOutcome::Failure { .. }));
-    }
-
     /// The message reaches a replica that does not wait for the task: the
     /// failure is stored, and the replica that dispatched the task takes it.
     #[cfg(feature = "sqlite")]
@@ -1658,7 +1631,7 @@ mod tests {
         let a = UniversalUuid::new_v4();
         let b = UniversalUuid::new_v4();
         let _ra = coord.register_dispatch(a, task_target("d"));
-        let _rb = coord.register_dispatch(b, firing_target());
+        let _rb = coord.register_dispatch(b, poll_target());
         assert_eq!(coord.pending_count(), 2);
         coord.cancel(a);
         assert_eq!(coord.pending_count(), 1);
