@@ -748,7 +748,10 @@ async fn a_tenant_that_ran_the_first_migration_111_gets_reactor_checkpoints() {
     drop_tenants(&[&tenant]);
 
     result.expect("start migrations");
-    assert!(!before, "the first migration 111 made no reactor_checkpoints");
+    assert!(
+        !before,
+        "the first migration 111 made no reactor_checkpoints"
+    );
     assert!(after, "the start makes reactor_checkpoints in the tenant");
     assert_eq!(old_columns, 0, "the old checkpoint columns are gone");
     assert_eq!(level, all_migrations().len() as i64);
