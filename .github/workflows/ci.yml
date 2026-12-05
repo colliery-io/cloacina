@@ -495,6 +495,12 @@ jobs:
       - name: Provider wave script tests
         run: python3 -I scripts/tests/test_provider_wave.py
 
+      # The rules of the behaviour suite (the standing deployment's checker)
+      # have unit tests against recorded snapshots. No other job ran them, so
+      # a broken rule reached main. Stdlib only: no server and no cluster.
+      - name: Behaviour suite unit tests
+        run: python3 -I .angreal/test/bdd/suite/tests/run.py
+
       # CLOACINA-T-1087: a migration leaves the previous minor's server
       # working (no drop, rename, NOT NULL without default or unique index
       # without a `-- compat:` line). Stdlib-only script.
