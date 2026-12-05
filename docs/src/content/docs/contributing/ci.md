@@ -70,7 +70,7 @@ A run can read the caches of its own ref and the caches of `main`. A pull reques
 
 For these reasons only a run on `main` saves a build cache. Each pull request and each run in the merge queue restores, and does not save.
 
-The examples jobs have one exception. The job `Build Cache` saves the cache `examples-build` on each ref, because the other examples jobs of the same run restore it. The examples shards save the cache `compiler-e2e` in the same way.
+The examples jobs obey the same rule. The job `Build Cache` gives its build to the other examples jobs of the run as an artifact, not as a cache. The examples shards restore the cache `compiler-e2e`, and only the nightly run on `main` saves it.
 
 ### The keys
 
@@ -181,7 +181,7 @@ The Python Integration Tests do not use this wheel. Each one builds a wheel with
 
 ### The examples shards
 
-Each `cargo run` example has its own lock file and, by default, its own `target` folder. The shards set `CARGO_TARGET_DIR` to the root `target` folder, which the job `Build Cache` built. Thus the examples of one shard compile their dependencies one time.
+Each `cargo run` example has its own lock file and, by default, its own `target` folder. The job `Build Cache` builds the root crates one time and uploads the `target` folder as the artifact `examples-build`. The tutorials job and the shards unpack it with the step `./.github/actions/examples-build`. The shards set `CARGO_TARGET_DIR` to this root `target` folder. Thus the examples of one shard compile their dependencies one time.
 
 ### Add a test lane
 

@@ -139,8 +139,14 @@ jobs:
           group cargo test --no-run -p cloacinactl --no-default-features --features postgres,sqlite
           prune
 
-          # Integration Tests (rust), Server Tests (sqlite feature).
-          group cargo test --no-run -p cloacina --test integration --features postgres,sqlite,macros
+          # Integration Tests (rust) and the Feature Builds: each leg builds
+          # cloacina for one backend (`angreal test integration --backend`).
+          for backend in postgres sqlite; do
+            group cargo test --no-run -p cloacina --test integration --no-default-features --features "${backend},macros"
+            group cargo test --no-run -p cloacina --lib --no-default-features --features "${backend},macros"
+            prune
+          done
+          # Integration Tests (rust, postgres), Server Tests (sqlite feature).
           group cargo test --no-run -p cloacina-server --lib
           prune
           group cargo test --no-run -p cloacina-server --features sqlite --lib

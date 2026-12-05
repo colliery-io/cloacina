@@ -855,6 +855,11 @@ jobs:
           native clippy
           cargo test
           native test
+          # Each build of libduckdb-sys has a fingerprint file: its features,
+          # its profile and the variables that its build script reads. Two
+          # files with a difference show why cargo built DuckDB two times.
+          find target/debug -path '*libduckdb-sys*' -name '*.json' -print0 2>/dev/null \
+            | while IFS= read -r -d '' file; do echo "== ${file}"; cat "$file"; echo; done
 
       # CLOACINA-T-1374: the S3 tests of the DuckDB provider
       # (CLOACINA-T-1362) need the AWS Emulator. `cargo test` above built
