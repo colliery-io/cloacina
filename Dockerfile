@@ -19,6 +19,9 @@
 # Verify:  docker run --rm cloacina-server:dev --version
 
 ARG RUST_VERSION=1.100.0
+# CLOACINA-T-1374: the stage (or the image) with the compiled third-party
+# crates. See "The dependency layer" below.
+ARG DEPS_IMAGE=deps
 
 # ---------------------------------------------------------------------------
 # Stage 1: builder
@@ -44,7 +47,7 @@ WORKDIR /build
 COPY . /build
 RUN cd ui && trunk build --release
 
-FROM rust:${RUST_VERSION}-slim-bookworm AS builder
+FROM rust:${RUST_VERSION}-slim-bookworm AS toolchain
 
 # Build deps:
 #   libpq-dev    — diesel/postgres
@@ -75,8 +78,34 @@ RUN apt-get update \
 
 WORKDIR /build
 
-# Copy the entire workspace. cargo's incremental + workspace resolver makes
-# this faster than the per-Cargo.toml dance for our 11-crate layout.
+# ---------------------------------------------------------------------------
+# The dependency layer (CLOACINA-T-1374)
+# ---------------------------------------------------------------------------
+# The stage `skeleton` makes the skeleton of the workspace: each Cargo.toml,
+# the Cargo.lock, and an empty source file for each target
+# (ci/images/skeleton.py). The stage `deps` compiles the third-party crates
+# from it. A change to a source file gives the same skeleton, so Docker uses
+# the layer of `deps` again and the last stage compiles only the crates of
+# this repository.
+#
+# In CI the layer is a prebuilt image (`server-deps` in ci/images/tags.sh): the
+# build gets it with `--build-arg DEPS_IMAGE=<image>`. With no argument the
+# build makes the stage here. The two give the same image.
+FROM toolchain AS skeleton
+COPY . /src
+RUN python3 /src/ci/images/skeleton.py /src /skeleton
+
+FROM toolchain AS deps
+COPY --from=skeleton /skeleton /build
+COPY ci/images/prune.sh /usr/local/bin/cloacina-prune
+# The prune removes the output of the empty crates of this repository:
+# cargo must compile them from the real source files in the next stage.
+RUN cargo build --release --locked --features embedded-ui --bin cloacina-server \
+ && bash /usr/local/bin/cloacina-prune /build/target /build
+
+FROM ${DEPS_IMAGE} AS builder
+
+# The real source files.
 COPY . .
 
 # Release build, locked to ensure reproducibility against the committed
@@ -90,19 +119,12 @@ COPY . .
 # from ONE binary/origin, the UI at the root (no separate UI service, no CORS).
 COPY --from=ui-builder /build/ui/dist ui/dist
 ENV CLOACINA_EMBEDDED_UI_SKIP_NPM=1
-# CLOACINA-T-1374: the cargo registry and the `target` folder are BuildKit
-# cache mounts. A cache mount is not a layer and is not in the image: it
-# stays in the builder that ran the build. The cloacina-server and
-# cloacina-agent Dockerfiles use the same mounts (the same base image, the
-# same path, the same dependency builds), so the second of the two builds in
-# one builder compiles the dependencies zero times. A build in a new builder
-# starts with empty mounts and gives the same image. The binary is copied
-# out of the mount in the same step: a later step cannot read the mount.
-RUN --mount=type=cache,id=cloacina-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=cloacina-cargo-git,target=/usr/local/cargo/git,sharing=locked \
-    --mount=type=cache,id=cloacina-release-target-slim,target=/build/target,sharing=locked \
-    cargo build --release --locked --features embedded-ui --bin cloacina-server \
- && cp target/release/cloacina-server /usr/local/bin/cloacina-server
+# The step removes `target` when it has the binary: the layer of this step
+# then holds the binary only. The nightly image job exports each layer of
+# this build to the Actions cache.
+RUN cargo build --release --locked --features embedded-ui --bin cloacina-server \
+ && cp target/release/cloacina-server /usr/local/bin/cloacina-server \
+ && rm -rf target
 
 # ---------------------------------------------------------------------------
 # Stage 2: runtime

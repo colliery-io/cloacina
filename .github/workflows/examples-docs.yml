@@ -56,6 +56,11 @@ env:
 # Per-item retry moved into the harness (`--attempts`) / the shard loop, so
 # the INFRA flake tolerance the per-leg retry wrapper provided is kept.
 
+# CLOACINA-T-1374: each job has `!cancelled()` in its `if`, and names the
+# result that it needs of each job in its `needs`. The job of ci.yml that
+# calls this workflow can have a skipped job (`CI images`) in its `needs`,
+# and a job with no status check in its `if` does not run after a skipped
+# job.
 jobs:
   # -----------------------------------------------------------------------
   # Step 0: Single build that the packaged-example shards and the Rust
@@ -71,7 +76,7 @@ jobs:
   # list to drift. `--shards` deals that set into a fixed number of runners.
   build-cache:
     name: Build Cache
-    if: inputs.examples
+    if: ${{ !cancelled() && inputs.examples }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -107,6 +112,13 @@ jobs:
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
+
+      # CLOACINA-T-1374: the compiled dependencies of the root workspace.
+      # The build below compiles the crates of this repository.
+      - name: Compiled dependencies (CI image)
+        uses: ./.github/actions/ci-image
+        with:
+          image: deps
 
       - name: Build workspace
         run: cargo build --features "postgres,sqlite,macros"
@@ -144,7 +156,7 @@ jobs:
 
   python-wheel:
     name: Python Wheel
-    if: inputs.examples
+    if: ${{ !cancelled() && inputs.examples }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -206,7 +218,7 @@ jobs:
 
   rust-tutorials:
     name: Rust Tutorial Tests
-    if: inputs.examples
+    if: ${{ !cancelled() && inputs.examples && needs.build-cache.result == 'success' }}
     needs: [build-cache]
     timeout-minutes: 40
     runs-on: ubuntu-latest
@@ -264,7 +276,7 @@ jobs:
 
   rust-examples:
     name: Rust Example Tests (shard ${{ matrix.shard }})
-    if: inputs.examples
+    if: ${{ !cancelled() && inputs.examples && needs.build-cache.result == 'success' && needs.python-wheel.result == 'success' }}
     needs: [build-cache, python-wheel]
     timeout-minutes: 90
     strategy:
@@ -386,7 +398,7 @@ jobs:
 
   python-tutorials:
     name: Python Tutorial Tests
-    if: inputs.examples
+    if: ${{ !cancelled() && inputs.examples && needs.python-wheel.result == 'success' }}
     needs: [python-wheel]
     timeout-minutes: 45
     # CLOACI-T-0917: continue-on-error: true removed — it dated from the
@@ -447,7 +459,7 @@ jobs:
   # site. The two checks below came from the pull request build of docs.yml.
   documentation:
     name: Build Documentation
-    if: inputs.documentation
+    if: ${{ !cancelled() && inputs.documentation }}
     timeout-minutes: 15
     runs-on: ubuntu-latest
 
