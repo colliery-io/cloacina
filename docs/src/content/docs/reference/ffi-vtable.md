@@ -280,8 +280,9 @@ version (`plugin interface mismatch`); see the
   text.
 - **9, no bump**: added `invoke_accumulator_poll` at method index 11,
   `#[optional(since = 9)]`. No release shipped version 9 before this method.
-  A package from an earlier commit of version 9 answers `NotImplemented`:
-  its polling accumulators emit nothing until you build it again.
+  A package from an earlier commit of version 9 does not have the method.
+  A host does not load a reactor of that package that has a polling
+  accumulator. Build the package again.
 
 The compiler records the interface version on each Rust package that it
 builds. An agent reports its version when it registers. The server sends a

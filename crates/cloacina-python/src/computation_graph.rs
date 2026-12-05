@@ -291,16 +291,16 @@ pub fn drain_accumulators() -> HashMap<GraphKey, (Py<PyAny>, PyAccumulatorRegist
 fn resolve_poll_closure(
     name: &str,
 ) -> Option<cloacina::computation_graph::packaging_bridge::PollClosure> {
-    let function = {
+    // The interpreter lock first, then the registry: a decorator registers
+    // an accumulator in that order, so the other order can stop both threads
+    // (CLOACINA-T-1397).
+    let function = Python::attach(|py| {
         let registry = ACCUMULATOR_REGISTRY.lock().unwrap();
         // CLOACI-T-0921: resolve within the thread's registration scope.
         let key = resolve_graph_key(&registry, name)?;
         let (func, reg) = registry.get(&key)?;
-        if reg.accumulator_type != "polling" {
-            return None;
-        }
-        Python::attach(|py| func.clone_ref(py))
-    };
+        (reg.accumulator_type == "polling").then(|| func.clone_ref(py))
+    })?;
     let name = name.to_string();
     Some(std::sync::Arc::new(move || -> Option<Vec<u8>> {
         Python::attach(|py| {

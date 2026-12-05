@@ -150,7 +150,7 @@ async fn unloaded_graph_keeps_its_library_open() {
     };
 
     // Load and fire.
-    let declaration = build_declaration_from_ffi(&meta, bytes.clone());
+    let declaration = build_declaration_from_ffi(&meta, bytes.clone()).expect("a declaration");
     assert_fired((declaration.reactor.graph_fn)(input_cache()).await);
     let opened: BTreeSet<String> = graph_images().difference(&before).cloned().collect();
     assert!(
@@ -170,6 +170,6 @@ async fn unloaded_graph_keeps_its_library_open() {
     );
 
     // Load again and fire.
-    let declaration = build_declaration_from_ffi(&meta, bytes);
+    let declaration = build_declaration_from_ffi(&meta, bytes).expect("a declaration");
     assert_fired((declaration.reactor.graph_fn)(input_cache()).await);
 }

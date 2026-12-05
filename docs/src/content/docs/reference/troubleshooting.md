@@ -506,8 +506,6 @@ fleet loop keeps one agent for a tenant with a reactor.
 the package. The log of the process that runs the reactor (on a server
 without single trust, the log of the agent) gives the reason:
 
-- A warning that has `CLOACINA-T-1378` in it: the package library has no
-  method `invoke_accumulator_poll`.
 - "the poll gave no value": the poll function panicked, or the poll passed
   its time limit. The next interval polls again.
 - "the poll before has not returned": a poll blocks its thread. The host
@@ -515,10 +513,34 @@ without single trust, the log of the agent) gives the reason:
 
 A poll function that returns `None` sends nothing and writes no warning.
 
-**Fix:** build the package again with this release. For a slow poll, make
-the function faster, or set a longer limit with `timeout` on
-`#[polling_accumulator]`. Do not block the thread in the poll function: use
-async calls.
+**Fix:** for a slow poll, make the function faster, or set a longer limit
+with `timeout` on `#[polling_accumulator]`. Do not block the thread in the
+poll function: use async calls.
+
+### A reactor does not load: a polling accumulator has no poll function
+
+**Cause:** the host finds the poll function of each polling accumulator when
+it loads the reactor. The error "polling accumulator '...' has no poll
+function" names the package, the reactor and the accumulator, and gives one
+of these reasons:
+
+- "the package library has no method `invoke_accumulator_poll`": the Rust
+  package is from a build before this release.
+- "the package does not declare '...' with `#[polling_accumulator]`": a
+  `[[metadata.accumulators]]` entry of a Rust package sets `type = "polling"`
+  for an accumulator that has no poll function.
+- "no Python function with `@cloaca.polling_accumulator` has this name": the
+  same, for a Python package.
+
+On a server without single trust, the error is in the log of the agent, on
+the line "the reactor's worker ended". The agent starts the worker again
+after a delay. A daemon and a server with `--single-trust` refuse the
+package, and their log has the error. On a server, the `build_error` of the
+package also has it.
+
+**Fix:** build the Rust package again with this release. For an entry of
+`[[metadata.accumulators]]`, correct the type, or write the poll function
+with the name of the accumulator. Then publish a new version of the package.
 
 ### A reactor is unassigned
 
