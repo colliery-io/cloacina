@@ -40,7 +40,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     fires, the manual fire, the inject, and the reactor and accumulator
     WebSockets) answers from what the owner agent reports, on any replica.
     The answer to a manual fire, a pause or a resume says that the command
-    is sent. A reactor health has the new state `unassigned`.
+    is sent. A reactor health has the new states `unassigned`, `starting`
+    and `stale`. A row of `GET /v1/health/reactors` names the owner agent,
+    the epoch and the time of the last report (`owner_agent_id`, `epoch`,
+    `reported_at`; `null` for a reactor in the server process). A report
+    older than 90 seconds shows as `stale`, with the health of that report
+    in `last` (CLOACINA-T-1321).
     An inject answers `delivered: 0` for a reactor with no owner. There is no
     `307` redirect to an owner replica.
   - The server refuses no package for its reactive code. A stream

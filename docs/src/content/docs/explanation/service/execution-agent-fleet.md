@@ -567,6 +567,8 @@ An injected event is a packet for the owner agent. The agent acks it only
 after the server has stored a checkpoint that covers it. An event that is
 not covered goes to the worker again after a restart, and to the next owner
 after a failover. So an event is not lost, and a firing can run twice.
+The worker hands each event to its accumulator in order and waits when the
+accumulator's channel is full, so a burst of events is not cut short.
 
 ### Failover
 
@@ -587,6 +589,17 @@ worker looks at its report; the agent sends it on its delivery WebSocket when
 it changed, and at least every 30 seconds. The server stores the last one of
 the owner. So any replica answers `GET /v1/health/reactors`,
 `/v1/health/graphs`, `/v1/health/accumulators` and the fires of a reactor.
+
+Each row of `GET /v1/health/reactors` names the owner agent
+(`owner_agent_id`), the epoch (`epoch`) and the time of the last report
+(`reported_at`). The server takes them from the reactor's row, not from the
+report. A report older than 90 seconds, which is three of the 30 second
+intervals, is stale: the health of the reactor, of its graphs and of its
+accumulators is then `stale`, with the health of the last report in `last`.
+This is the mark of an owner that lives and whose worker does not report. A
+dead owner loses the reactor to the dead-agent sweep first, and the reactor
+then shows `unassigned`. When the server gives a reactor to an agent, it
+drops the report of the owner before.
 
 A manual fire, a pause, a resume and an injected event are packets for the
 owner agent, from the REST routes and from the reactor and accumulator

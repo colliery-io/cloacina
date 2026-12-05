@@ -51,6 +51,15 @@ pub struct ReactorAssignment {
     pub needs_placement: bool,
 }
 
+/// The last report of a reactor's owner (CLOACINA-T-1321).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredReport {
+    /// The JSON of the report.
+    pub status: String,
+    /// When the server stored it.
+    pub at: chrono::DateTime<chrono::Utc>,
+}
+
 type Row = (
     String,
     String,
@@ -223,6 +232,10 @@ impl<'a> ReactorAssignmentsDAL<'a> {
                 reactor_assignments::agent_id.eq(&agent),
                 reactor_assignments::epoch.eq(expected_epoch + 1),
                 reactor_assignments::start_push_id.eq(None::<i64>),
+                // CLOACINA-T-1321: the report of the owner before is not
+                // the new owner's.
+                reactor_assignments::status.eq(None::<String>),
+                reactor_assignments::status_at.eq(None::<UniversalTimestamp>),
                 reactor_assignments::assigned_at.eq(Some(now)),
                 reactor_assignments::updated_at.eq(now),
             ))
@@ -332,11 +345,12 @@ impl<'a> ReactorAssignmentsDAL<'a> {
         Ok(stored == 1)
     }
 
-    /// Every reactor with the last report of its owner, by tenant and name.
-    /// The report is of the current owner's epoch or of an owner before.
+    /// Every reactor with the last report of its owner and the time the
+    /// server stored it, by tenant and name. A reactor has no report from
+    /// the moment it is given to an owner until that owner sends one.
     pub async fn list_with_status(
         &self,
-    ) -> Result<Vec<(ReactorAssignment, Option<String>)>, ValidationError> {
+    ) -> Result<Vec<(ReactorAssignment, Option<StoredReport>)>, ValidationError> {
         type WithStatus = (
             String,
             String,
@@ -346,6 +360,7 @@ impl<'a> ReactorAssignmentsDAL<'a> {
             Option<i64>,
             i32,
             Option<String>,
+            Option<UniversalTimestamp>,
         );
         let rows: Vec<WithStatus> = crate::interact_on_backend!(self.dal, |conn| {
             reactor_assignments::table
@@ -362,12 +377,22 @@ impl<'a> ReactorAssignmentsDAL<'a> {
                     reactor_assignments::start_push_id,
                     reactor_assignments::needs_placement,
                     reactor_assignments::status,
+                    reactor_assignments::status_at,
                 ))
                 .load(conn)
         })?;
         Ok(rows
             .into_iter()
-            .map(|r| (from_row((r.0, r.1, r.2, r.3, r.4, r.5, r.6)), r.7))
+            .map(|r| {
+                let report = match (r.7, r.8) {
+                    (Some(status), Some(at)) => Some(StoredReport {
+                        status,
+                        at: at.into_inner(),
+                    }),
+                    _ => None,
+                };
+                (from_row((r.0, r.1, r.2, r.3, r.4, r.5, r.6)), report)
+            })
             .collect())
     }
 
@@ -564,5 +589,43 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(rows.get("", "rx").await.unwrap().unwrap().epoch, 2);
+    }
+
+    /// CLOACINA-T-1321: the list gives the time of each report, and a
+    /// reactor that is given to a new owner has no report until that owner
+    /// sends one.
+    #[tokio::test]
+    async fn a_report_has_its_time_and_does_not_outlive_its_owner() {
+        let dal = dal().await;
+        let rows = dal.reactor_assignments();
+        rows.insert_if_absent("acme", "rx", "{}").await.unwrap();
+        rows.place("acme", "rx", 0, "{}", Some("agent-a"))
+            .await
+            .unwrap();
+        let listed = rows.list_with_status().await.unwrap();
+        assert_eq!((listed.len(), listed[0].1.clone()), (1, None));
+
+        let before = chrono::Utc::now() - chrono::Duration::seconds(1);
+        assert!(
+            rows.store_status("acme", "rx", "agent-a", 1, "report-a")
+                .await
+                .unwrap()
+        );
+        let listed = rows.list_with_status().await.unwrap();
+        let report = listed[0].1.clone().expect("the report is listed");
+        assert_eq!(report.status, "report-a");
+        assert!(
+            report.at >= before && report.at <= chrono::Utc::now() + chrono::Duration::seconds(1),
+            "the report has the time it was stored: {:?}",
+            report.at
+        );
+
+        // The reactor moves: the report of the owner before is gone.
+        rows.place("acme", "rx", 1, "{}", Some("agent-b"))
+            .await
+            .unwrap();
+        let listed = rows.list_with_status().await.unwrap();
+        assert_eq!(listed[0].0.agent_id.as_deref(), Some("agent-b"));
+        assert_eq!(listed[0].1, None, "no report of the new owner yet");
     }
 }
