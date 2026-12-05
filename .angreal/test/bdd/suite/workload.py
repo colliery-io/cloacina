@@ -192,9 +192,6 @@ def tenant_env(tenant, namespace):
 # fixture's own source; a unit test compares them.
 PROVIDERS_PACKAGE = "standing-providers-py"
 PROVIDERS_WORKFLOW = "standing_providers"
-# The namespace of the standing deployment. The package names the receiver by
-# its address in the cluster, which holds the namespace.
-STANDING_NAMESPACE = "cloacina-bdd-standing"
 # The key in the run's context that holds what the provider tasks gave back.
 PROVIDERS_RESULT_KEY = "standing_providers_result"
 # The key in the run's context that holds the run's id.

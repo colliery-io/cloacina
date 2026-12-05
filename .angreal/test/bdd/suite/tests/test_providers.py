@@ -25,7 +25,9 @@ ROOT = HERE
 for _ in range(5):
     ROOT = os.path.dirname(ROOT)
 FIXTURE = os.path.join(ROOT, "examples", "fixtures", workload.PROVIDERS_PACKAGE)
-NAMESPACE = workload.STANDING_NAMESPACE
+# The namespace of the standing deployment: the fixture names the receiver by
+# its address in the cluster, which holds the namespace.
+NAMESPACE = disturb.NAMESPACE
 
 RULES = ("providers.run_once", "providers.calls", "providers.retry", "providers.read_back")
 # The fire times of the recorded snapshot, by what the receiver planned.
@@ -405,9 +407,6 @@ class ReceiverStoreTest(unittest.TestCase):
         self.assertNotEqual(items[1]["spec"]["template"]["metadata"]["annotations"],
                             other[1]["spec"]["template"]["metadata"]["annotations"])
         self.assertEqual(items[2]["spec"]["ports"][0]["port"], receiver.PORT)
-        # The namespace of the standing driver (`test_disturb` compares that
-        # one with the driver's own source).
-        self.assertEqual(NAMESPACE, disturb.NAMESPACE)
         self.assertEqual(receiver.host(NAMESPACE),
                          "standing-receiver.cloacina-bdd-standing.svc.cluster.local:8091")
 
