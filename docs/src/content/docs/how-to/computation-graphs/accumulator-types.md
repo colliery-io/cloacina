@@ -90,10 +90,10 @@ The first poll occurs after one full interval, not at startup. One poll runs at 
 A polling accumulator works in three places:
 
 - **Embedded:** your program runs the generated struct with `polling_accumulator_runtime`.
-- **In a package that a daemon or a server with `--single-trust` loads:** the host opens the package library and calls the poll function on the interval.
+- **In a package on a daemon or on a server with `--single-trust`:** the host opens the package library. It calls the poll function on the interval.
 - **In a package on a server without single trust:** the worker of the reactor calls the poll function on an agent of the tenant. The server does not open the library.
 
-In a package, the host calls the function through the plugin interface of the package (the method `invoke_accumulator_poll`). The value goes to the host as JSON, so the output type must implement `Serialize`. A package that was built before this method has no poll function for the host: the accumulator emits nothing, and the host log tells you to build the package again.
+In a package, the host calls the function through the plugin interface of the package (the method `invoke_accumulator_poll`). The value goes to the host as JSON, so the output type must implement `Serialize`. A package from a build before this method gives the host no poll function. Its accumulator emits nothing, and the host log tells you to build the package again.
 
 One poll of a packaged accumulator has a time limit. The default is 60 seconds. Set a different limit with `timeout`:
 
@@ -108,7 +108,7 @@ A poll that panics emits nothing. A poll that passes its time limit also emits n
 
 `timeout` has no effect in embedded use: there your program calls the function directly.
 
-A packaged polling accumulator keeps its last value in the checkpoint of its reactor, the same as a Python polling accumulator. On an agent, the worker that starts after a failover emits that value and then polls on the interval.
+A packaged accumulator of this type keeps its last value in the checkpoint of its reactor, the same as a Python one. On an agent, the worker that starts after a failover emits that value. Then it polls on the interval.
 
 ## Batch
 

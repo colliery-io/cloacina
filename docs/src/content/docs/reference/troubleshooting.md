@@ -506,8 +506,8 @@ fleet loop keeps one agent for a tenant with a reactor.
 the package. The log of the process that runs the reactor (on a server
 without single trust, the log of the agent) gives the reason:
 
-- "the package was built before a package could give its poll function": the
-  package library has no method `invoke_accumulator_poll`.
+- A warning that has `CLOACINA-T-1378` in it: the package library has no
+  method `invoke_accumulator_poll`.
 - "the poll gave no value": the poll function panicked, or the poll passed
   its time limit. The next interval polls again.
 - "the poll before has not returned": a poll blocks its thread. The host
