@@ -33,8 +33,14 @@ export default defineConfig({
 	integrations: [
 		// Before Starlight. Light diagrams in the light theme; dark diagrams in
 		// the dark theme and in hyper (the default theme applies to every theme
-		// that astro-mermaid does not know).
-		mermaid({ theme: 'dark', autoTheme: true }),
+		// that astro-mermaid does not know). The c4 values make room for the
+		// label of a relation between two shapes of one row, and give the shapes
+		// more of the page width (contributing/c4-diagrams.md).
+		mermaid({
+			theme: 'dark',
+			autoTheme: true,
+			mermaidConfig: { c4: { diagramMarginX: 20, diagramMarginY: 20, c4ShapeMargin: 80 } },
+		}),
 		starlight({
 			title: 'Cloacina',
 			description: 'One workflow orchestration engine, two ways to run it — embed it as a library or operate it as a service. For Rust and Python.',
