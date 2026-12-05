@@ -85,6 +85,31 @@ The macro generates the unit struct `FetchExchangeRateAccumulator`. Run it with 
 
 The first poll occurs after one full interval, not at startup. One poll runs at a time: the runtime skips an interval that passes while a poll runs. If `checkpoint` holds a handle, the runtime saves the last successful poll result to the DAL. After a restart, the runtime emits that saved value immediately. Then it waits one interval for new data.
 
+### Polling in a package
+
+A polling accumulator works in three places:
+
+- **Embedded:** your program runs the generated struct with `polling_accumulator_runtime`.
+- **In a package that a daemon or a server with `--single-trust` loads:** the host opens the package library and calls the poll function on the interval.
+- **In a package on a server without single trust:** the worker of the reactor calls the poll function on an agent of the tenant. The server does not open the library.
+
+In a package, the host calls the function through the plugin interface of the package (the method `invoke_accumulator_poll`). The value goes to the host as JSON, so the output type must implement `Serialize`. A package that was built before this method has no poll function for the host: the accumulator emits nothing, and the host log tells you to build the package again.
+
+One poll of a packaged accumulator has a time limit. The default is 60 seconds. Set a different limit with `timeout`:
+
+```rust
+#[polling_accumulator(interval = "30s", timeout = "10s")]
+async fn fetch_exchange_rate() -> Option<ExchangeRate> {
+    // ...
+}
+```
+
+A poll that panics emits nothing. A poll that passes its time limit also emits nothing: the package stops the poll at its next `.await`. The host writes a warning for each. The reactor and the other accumulators continue, and the next interval polls again. If a poll blocks its thread and does not return, the host polls nothing for that accumulator until the poll returns.
+
+`timeout` has no effect in embedded use: there your program calls the function directly.
+
+A packaged polling accumulator keeps its last value in the checkpoint of its reactor, the same as a Python polling accumulator. On an agent, the worker that starts after a failover emits that value and then polls on the interval.
+
 ## Batch
 
 `#[batch_accumulator(flush_interval = "...")]` keeps the socket events in a buffer and flushes them as a `Vec<Event>`. A flush occurs on the `flush_interval` timer or at the optional `max_buffer_size`. Return `None` to emit no boundary for a batch. The runtime does not call the function for an empty buffer. The generated accumulator drops an event that is not valid JSON for the event type.

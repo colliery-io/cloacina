@@ -876,13 +876,19 @@ pub fn batch_accumulator(args: TokenStream, input: TokenStream) -> TokenStream {
 /// | Attribute | Type | Default | Meaning |
 /// |---|---|---|---|
 /// | `interval` | string literal | required | The time between polls: a whole number with the suffix `ms`, `s` or `m`. |
+/// | `timeout` | string literal | `"60s"` | The time limit of one poll when the accumulator runs from a package: a whole number more than zero with the suffix `ms`, `s` or `m`. |
 ///
 /// At each poll, `Some(value)` sends a boundary to the reactor, and `None`
 /// sends nothing.
 ///
+/// In a package the host runs the function through the package's plugin
+/// interface (CLOACINA-T-1378). A poll that panics or passes `timeout` sends
+/// nothing, and the next interval polls again.
+///
 /// # Compile-time rules
 ///
 /// - `interval` is required, with the suffix `ms`, `s` or `m`.
+/// - `timeout` is more than zero, with the suffix `ms`, `s` or `m`.
 /// - The function is `async`, takes no parameters and returns `Option<T>`.
 #[proc_macro_attribute]
 pub fn polling_accumulator(args: TokenStream, input: TokenStream) -> TokenStream {

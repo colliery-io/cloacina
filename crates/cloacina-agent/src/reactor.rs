@@ -525,40 +525,56 @@ async fn load_part(
             )
         })
     });
+    #[cfg(test)]
+    let test_graph = job.test_graph;
+    #[cfg(not(test))]
+    let test_graph = false;
+    // The package library is opened one time, for the graph and for the poll
+    // functions of the polling accumulators (CLOACINA-T-1378).
+    let polls = packaging_bridge::declares_polling_accumulator(
+        part.reactor.as_slice(),
+        part.graph.as_ref(),
+        &part.accumulator_overrides,
+    );
+    let library = if (part.graph.is_some() || polls) && !test_graph {
+        let library = package
+            .library
+            .as_ref()
+            .ok_or("the package has no library")?;
+        let bytes = tokio::fs::read(library)
+            .await
+            .map_err(|e| format!("read the library {library:?}: {e}"))?;
+        let plugin = packaging_bridge::LoadedGraphPlugin::load(&bytes)
+            .map_err(|e| format!("the package library cannot be opened: {e}"))?;
+        Some(Arc::new(plugin))
+    } else {
+        None
+    };
     if let Some(reactor) = &part.reactor {
-        packaging_bridge::dispatch_package_reactors_into_scheduler_in(
+        packaging_bridge::dispatch_package_reactors_from_library(
             std::slice::from_ref(reactor),
             scheduler,
             &part.accumulator_overrides,
             tenant.clone(),
             providers,
             graph_reactor,
+            library.as_ref(),
         )
         .await?;
     }
     if let Some(graph) = &part.graph {
-        #[cfg(test)]
-        let test_graph = job.test_graph;
-        #[cfg(not(test))]
-        let test_graph = false;
-        let mut declaration = if test_graph {
-            #[cfg(test)]
-            {
-                tests::test_declaration(graph)
+        let mut declaration = match library {
+            Some(library) => packaging_bridge::declaration_from_plugin(graph, library, providers),
+            None => {
+                #[cfg(test)]
+                {
+                    tests::test_declaration(graph)
+                }
+                #[cfg(not(test))]
+                {
+                    unreachable!("a graph of a package runs in the package library")
+                }
             }
-            #[cfg(not(test))]
-            {
-                unreachable!()
-            }
-        } else {
-            let library = package
-                .library
-                .as_ref()
-                .ok_or("the package has no library")?;
-            let bytes = tokio::fs::read(library)
-                .await
-                .map_err(|e| format!("read the library {library:?}: {e}"))?;
-            packaging_bridge::try_build_declaration_from_ffi_in(graph, &bytes, providers)?
         };
         declaration.tenant_id = tenant;
         scheduler.load_graph_in(declaration, providers).await?;

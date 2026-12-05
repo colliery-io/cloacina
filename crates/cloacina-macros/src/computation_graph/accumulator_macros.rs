@@ -363,14 +363,17 @@ pub fn stream_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Re
     }
 }
 
-/// Parsed args for `#[polling_accumulator(interval = "...")]`
+/// Parsed args for `#[polling_accumulator(interval = "...", timeout = "...")]`
 struct PollingAccumulatorArgs {
     interval_str: String,
+    /// CLOACINA-T-1378: the time limit of one poll of a packaged accumulator.
+    timeout_str: Option<String>,
 }
 
 impl Parse for PollingAccumulatorArgs {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let mut interval_str = None;
+        let mut timeout_str = None;
 
         while !input.is_empty() {
             let key: Ident = input.parse()?;
@@ -380,6 +383,16 @@ impl Parse for PollingAccumulatorArgs {
                 "interval" => {
                     let val: LitStr = input.parse()?;
                     interval_str = Some(val.value());
+                }
+                "timeout" => {
+                    let val: LitStr = input.parse()?;
+                    if parse_duration_ms(&val.value())? == 0 {
+                        return Err(syn::Error::new(
+                            val.span(),
+                            "the timeout of a polling_accumulator must be more than zero",
+                        ));
+                    }
+                    timeout_str = Some(val.value());
                 }
                 other => {
                     return Err(syn::Error::new(
@@ -399,6 +412,7 @@ impl Parse for PollingAccumulatorArgs {
                     "missing 'interval' argument (e.g., interval = \"5s\")",
                 )
             })?,
+            timeout_str,
         })
     }
 }
@@ -428,7 +442,9 @@ fn parse_duration_ms(s: &str) -> syn::Result<u64> {
 /// Generate code for `#[polling_accumulator(interval = "5s")]`.
 ///
 /// Takes an async function `async fn name() -> Option<OutputType>` and generates
-/// a struct implementing `PollingAccumulator`.
+/// a struct implementing `PollingAccumulator`. In a package it also gives the
+/// poll function to the package shell (CLOACINA-T-1378); `timeout = "10s"` is
+/// the time limit of one poll there.
 pub fn polling_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Result<TokenStream> {
     let parsed_args: PollingAccumulatorArgs = syn::parse2(args)?;
     let func: ItemFn = syn::parse2(input)?;
@@ -447,14 +463,56 @@ pub fn polling_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::R
     // Carry the ORIGINAL interval string ("5s") — the packaged config parser
     // (`polling_interval_from_config`) re-parses it via `parse_duration_str`.
     let interval_str = &parsed_args.interval_str;
+    // CLOACINA-T-1378: the time limit of one poll, when the accumulator sets
+    // one. The host reads it (`polling_limit_from_config`).
+    let timeout_insert = parsed_args.timeout_str.as_ref().map(|timeout| {
+        quote! { __m.insert("timeout".to_string(), #timeout.to_string()); }
+    });
     let submission = accumulator_entry_submission(
         &name_str,
         "polling",
-        quote! { __m.insert("interval".to_string(), #interval_str.to_string()); },
+        quote! {
+            __m.insert("interval".to_string(), #interval_str.to_string());
+            #timeout_insert
+        },
     );
+
+    // CLOACINA-T-1378: the poll function for the package shell, so a host can
+    // run the poll of a packaged accumulator (`invoke_accumulator_poll`). Its
+    // value crosses the plugin boundary as JSON text.
+    let poll_entry_fn = format_ident!("__cloacina_poll_entry_{}", fn_name);
+    let poll_entry = |plugin: TokenStream| {
+        quote! {
+            #[doc(hidden)]
+            fn #poll_entry_fn() -> #plugin::AccumulatorPollFuture {
+                ::std::boxed::Box::pin(async {
+                    match #fn_name().await {
+                        ::core::option::Option::Some(value) => {
+                            #plugin::serde_json::to_string(&value)
+                                .map(::core::option::Option::Some)
+                                .map_err(|e| e.to_string())
+                        }
+                        ::core::option::Option::None => Ok(::core::option::Option::None),
+                    }
+                })
+            }
+            #plugin::inventory::submit! {
+                #plugin::PollingAccumulatorEntry {
+                    name: #name_str,
+                    poll: #poll_entry_fn,
+                }
+            }
+        }
+    };
+    let poll_entry_packaged = poll_entry(quote! { ::cloacina_workflow_plugin });
 
     Ok(quote! {
         #func
+
+        #[cfg(feature = "packaged")]
+        const _: () = {
+            #poll_entry_packaged
+        };
 
         // Embedded-only (see passthrough): unused on the packaged path.
         #[cfg(not(feature = "packaged"))]
@@ -809,5 +867,48 @@ mod tests {
         assert_eq!(pascal_case("alpha"), "Alpha");
         assert_eq!(pascal_case("my_accumulator"), "MyAccumulator");
         assert_eq!(pascal_case("a_b_c"), "ABC");
+    }
+
+    /// CLOACINA-T-1378: in a package the macro gives the poll function to
+    /// the package shell, and the accumulator's entry carries the interval
+    /// and the time limit.
+    #[test]
+    fn a_polling_accumulator_gives_its_poll_function_to_the_package_shell() {
+        let out = polling_accumulator_impl(
+            quote! { interval = "5s", timeout = "10s" },
+            quote! { async fn rate() -> Option<Rate> { None } },
+        )
+        .expect("expands")
+        .to_string();
+        assert!(out.contains("PollingAccumulatorEntry"), "{out}");
+        assert!(out.contains("__cloacina_poll_entry_rate"), "{out}");
+        assert!(out.contains("\"interval\""), "{out}");
+        assert!(out.contains("\"timeout\""), "{out}");
+        assert!(out.contains("\"10s\""), "{out}");
+
+        let no_limit = polling_accumulator_impl(
+            quote! { interval = "5s" },
+            quote! { async fn rate() -> Option<Rate> { None } },
+        )
+        .expect("expands")
+        .to_string();
+        assert!(!no_limit.contains("\"timeout\""), "{no_limit}");
+    }
+
+    #[test]
+    fn a_polling_accumulator_refuses_a_timeout_of_zero_or_an_unknown_argument() {
+        let function = || quote! { async fn rate() -> Option<Rate> { None } };
+        let zero = polling_accumulator_impl(quote! { interval = "5s", timeout = "0s" }, function())
+            .expect_err("zero");
+        assert!(zero.to_string().contains("more than zero"), "{zero}");
+        let unknown =
+            polling_accumulator_impl(quote! { interval = "5s", limit = "1s" }, function())
+                .expect_err("unknown");
+        assert!(
+            unknown
+                .to_string()
+                .contains("unknown polling_accumulator argument 'limit'"),
+            "{unknown}"
+        );
     }
 }
