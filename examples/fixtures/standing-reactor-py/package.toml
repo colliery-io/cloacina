@@ -1,0 +1,44 @@
+# Fixture of the behaviour suite's standing workload (CLOACINA-T-1393): the
+# reactor of each tenant. It runs on an agent of the tenant (the graph runner,
+# COLLIERY-I-0689) and has two sources: `standing_events`, a Kafka stream
+# accumulator on the tenant's topic of the standing Redpanda broker, through
+# the bundled native provider `cloacina-provider-kafka`; and
+# `standing_polled`, a polling accumulator. Its graph prints a mark with the
+# ids of the events of each firing.
+#
+# The broker, the topic and the group resolve on the agent, from
+# `CLOACINA_VAR_KAFKA_BROKER`, `CLOACINA_VAR_STANDING_REACTOR_TOPIC` and
+# `CLOACINA_VAR_STANDING_REACTOR_GROUP`: the bring-up puts them in the Secret
+# `cloacina-tenant-env` of each tenant's namespace. The bring-up rewrites
+# `__WORKSPACE__` to the workspace the compiler image carries.
+#
+# `sequential`: each event is one traversal, so no event is skipped.
+[package]
+name = "standing-reactor-py"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+graph_name = "standing_reactor"
+language = "python"
+description = "standing workload: a reactor fed by a Kafka topic and a polling accumulator"
+author = "behaviour-suite"
+entry_module = "standing_reactor.graph"
+reaction_mode = "when_any"
+input_strategy = "sequential"
+
+[[metadata.accumulators]]
+name = "standing_events"
+accumulator_type = "stream"
+
+[metadata.accumulators.config]
+provider = "cloacina-provider-kafka"
+constructor = "kafka_source"
+broker = "{{ KAFKA_BROKER }}"
+topic = "{{ STANDING_REACTOR_TOPIC }}"
+group = "{{ STANDING_REACTOR_GROUP }}"
+
+[metadata.providers]
+cloacina-provider-kafka = { path = "__WORKSPACE__/providers/cloacina-provider-kafka" }

@@ -15,7 +15,7 @@ It has three parts:
 | The standing workload | Three tenants. Each tenant has its own agents, tasks on schedules, and a workflow that drives the server. | `examples/fixtures/standing-*`, `.angreal/test/bdd/` |
 | The checker | A program outside the deployment. It reads the server's API and database, judges each promise on each pass, and writes the report. | `.angreal/test/bdd/suite/` |
 
-The rows are Publish, Run once, Schedules, Failure, Tenants, Capacity, Operations and Upgrade. The table of promises is `.angreal/test/bdd/suite/promises.py`. Each promise has an ID, for example `publish.bad_build`. `check.py --list` prints each rule and each promise that no rule judges yet.
+The rows are Publish, Run once, Schedules, Failure, Tenants, Capacity, Operations, Upgrade and Reactors. The table of promises is `.angreal/test/bdd/suite/promises.py`. Each promise has an ID, for example `publish.bad_build`. `check.py --list` prints each rule and each promise that no rule judges yet.
 
 The workload is `.angreal/test/bdd/suite/workload.py`: the tenants, packages and schedules, and the workflows that give evidence for each promise. The driver and the checker both read it.
 
@@ -71,6 +71,38 @@ Each feature run of a chapter writes `bdd-<chapter>-report.txt` at the root of t
 
 The retention scenario of the Operations chapter gives "cannot judge" until team A has run for longer than the retention period of two days.
 
+## The reactors
+
+Each tenant runs one reactor on its own agents (the graph runner). The package is `examples/fixtures/standing-reactor-py`. Its reactor `standing_reactor_rx` has two sources, and its input strategy is `sequential`, so each event is one traversal:
+
+- `standing_events`: a Kafka stream accumulator. The bundled provider `cloacina-provider-kafka` reads the tenant's topic `standing.reactor.<tenant>` (two partitions), with the consumer group `standing-reactor-<tenant>`.
+- `standing_polled`: a polling accumulator. It gives a tick each minute.
+
+The fixture is a Python package.
+
+The broker is one Redpanda pod in the deployment's namespace, `standing-redpanda`, in dev mode with 512 MB of memory (`suite/redpanda.py`). Its data is in an `emptyDir`. The bring-up applies it, waits until it is ready, and makes the topic of each tenant. In each tenant's namespace it applies two objects:
+
+- the Secret `cloacina-tenant-env`. Each agent of the tenant gets its keys as environment variables: `CLOACINA_VAR_KAFKA_BROKER`, the topic, the group and the address of the broker's HTTP proxy. The worker resolves `{{ KAFKA_BROKER }}` and the other names of the package from them. When the Secret changes, the bring-up restarts the agents of the tenant.
+- a NetworkPolicy that lets the agents reach the broker on ports 9092 and 8082.
+
+On each run, the self-driving workflow produces three events to the tenant's topic, through the broker's HTTP proxy. It also injects two events into `standing_events` through `POST /v1/health/accumulators/{name}/inject`. Each event has an id, `rx.<tenant>.<k|i>.<run>.<n>`. The workflow keeps the id of each event, and the partition and the offset of each produced event.
+
+The checker finds an event in a firing in two places:
+
+- the marks: on each firing, the graph prints `STANDING_REACTOR_MARK` and the ids that it saw. The agent writes the output of the worker to its log.
+- the stored firings: for each firing of a checkpoint that it stored, the server writes a row of `<tenant>.reactor_firings`. The ids are text in its payload. A row stays when the pod of its agent stops.
+
+The checker reads the committed offset of each partition with `rpk group describe` in the broker's pod, before it reads the database. The rules of the row:
+
+| Rule | Holds when | Tolerates |
+|---|---|---|
+| `reactors.every_event` | each produced or injected event that is ten minutes old is in a mark or a stored firing | `kill_agent`, `restart_server`, `postgres_away`: a disturbance can hold an event for longer than ten minutes |
+| `reactors.no_lost_firing` | after a kill of an agent of the tenant, a server restart, a Postgres outage or a roll has settled, each event sent from five minutes before the window to its end is in a firing | none: it judges a window only after the window closes |
+| `reactors.committed_offset` | each produced event below the committed offset of its partition is in a stored firing | none: an offset past a stored checkpoint is a lost event under any disturbance |
+| `reactors.stale_epoch` | the server refused a checkpoint of an epoch below the reactor's epoch, and the stored checkpoint of each reactor has its owner's epoch | none. "Cannot judge" while no stale checkpoint was sent |
+
+The server logs each checkpoint that it refuses. The checker reads these lines.
+
 ## Run the checker
 
 ```bash
@@ -118,6 +150,8 @@ angreal test bdd standing --disturb-stop        # stop it
 ```
 
 The schedule, the kinds of disturbance and the promises that each kind tests are in `.angreal/test/bdd/suite/disturb.py` (`SCHEDULE`) and `promises.py` (`DISTURBANCE_TESTS`). The dry run checks that two windows never overlap.
+
+A `kill_agent` kills an agent of the tenant that has a task in flight. In every second turn of the tenants, it kills the agent that owns the tenant's reactor, as `GET /v1/health/reactors` names it. The window then records the reactor and its epoch. Each tenant has one kill of each kind a day.
 
 **It acts only on the cluster of the suite.** The runner runs only `kubectl` with the kubeconfig of the suite, and never `docker`. It checks the cluster before each disturbance, and each command against a short list. A refusal stops the schedule. The docstring of `disturb.py` gives the full list.
 

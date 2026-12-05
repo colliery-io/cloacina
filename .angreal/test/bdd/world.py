@@ -21,12 +21,15 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from .suite import rollout
+from .suite import rollout, workload
 
 # The two tenants. A schema name allows no hyphen (schema_validation.rs), so
 # `team_a`, not `team-a`.
 TENANTS = ("team_a", "team_b")
 AGENT_SECRET_KEY = "api-key"  # the key inside the actuator-made agent Secret
+# The tenant's environment Secret, optional, as the actuator names it for
+# each agent (`TENANT_ENV_SECRET_NAME`, CLOACINA-T-1290).
+TENANT_ENV_FROM = {"secretRef": {"name": workload.TENANT_ENV_SECRET, "optional": True}}
 
 # The compiler image the cluster pulls. Built from docker/Dockerfile.compiler.
 COMPILER_SRC_IMAGES = ("cloacina-compiler:latest", "docker-compiler:latest",
@@ -357,6 +360,7 @@ class PublishWorld:
             # A Deployment that is there keeps its key; only a new image
             # changes it, and its pods roll (CLOACINA-T-1293).
             self.update_images(ns, existing, {rollout.AGENT: agent_ref})
+            self.add_tenant_env(ns, existing)
             return
         _, created = self.api("POST", f"/v1/tenants/{tenant}/keys", key=self.bootstrap_key,
                               body={"name": f"agent:{tenant}:bdd-driver",
@@ -394,6 +398,7 @@ class PublishWorld:
                                  {"name": "CLOACINA_SERVER", "value": server_url},
                                  {"name": "CLOACINA_API_KEY", "valueFrom": {"secretKeyRef": {
                                      "name": "cloacina-agent-key", "key": AGENT_SECRET_KEY}}}],
+                             "envFrom": [TENANT_ENV_FROM],
                              "resources": {
                                  "requests": {"cpu": "250m", "memory": "256Mi"},
                                  "limits": {"cpu": "1", "memory": "1Gi"}},
@@ -429,6 +434,20 @@ class PublishWorld:
                               env=self._kube_env(), text=True, capture_output=True, check=False)
         if proc.returncode != 0:
             raise AssertionError(f"failed to apply the agent of {tenant}: {proc.stderr}")
+
+    def add_tenant_env(self, namespace, deployment):
+        """Give an agent Deployment that the driver applied before
+        CLOACINA-T-1393 the `envFrom` of the tenant's environment Secret, as
+        the actuator does. Its pods roll. Returns True when it changed."""
+        containers = (((deployment.get("spec") or {}).get("template") or {}).get("spec") or {}) \
+            .get("containers") or [{}]
+        if TENANT_ENV_FROM in (containers[0].get("envFrom") or []):
+            return False
+        patch = [{"op": "add", "path": "/spec/template/spec/containers/0/envFrom",
+                  "value": [TENANT_ENV_FROM]}]
+        self.kubectl("patch", f"deploy/{deployment['metadata']['name']}", "-n", namespace,
+                     "--type=json", "-p", json.dumps(patch))
+        return True
 
     def update_images(self, namespace, deployment, wanted):
         """`kubectl set image` on a Deployment whose containers run another
