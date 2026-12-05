@@ -526,8 +526,9 @@ loads on a server like any other.
 
 ### Owner and epoch
 
-The server keeps one row per reactor in the table `reactor_assignments`: the
-owner agent and an epoch.
+The server keeps one row per reactor in the global table
+`reactor_assignments`: the owner agent and an epoch. The table holds no
+checkpoint.
 
 1. **Place.** A reactor that can run and has no live owner goes to a live
    agent of the tenant, in pool `default`, with a free slot and the
@@ -562,6 +563,20 @@ the firings since the checkpoint before. The server stores a checkpoint only
 from the owner at the current epoch, and writes the firings with it. It
 refuses a checkpoint of an older epoch, and the agent that sent it stops the
 reactor. A checkpoint with no answer is sent again, with the newest state.
+
+A checkpoint is tenant data. The server stores it in the table
+`reactor_checkpoints` of the tenant's schema, through the tenant's pool and
+Postgres role, one row per reactor. The firings go to the same schema. A
+delete of the tenant drops the schema, and the checkpoints go with it.
+
+The owner and the checkpoint are in two schemas, so the server makes two
+compares. It reads the owner and the epoch in `reactor_assignments` first.
+Then the statement that writes the checkpoint compares the epoch of the
+checkpoint row: it writes only when that epoch is not above the epoch of the
+checkpoint. Before the server sends a start, it raises the epoch of the
+checkpoint row to the epoch of the start and then reads the checkpoint. So
+after the start of a new owner, a checkpoint of the owner before is not
+stored, and the new owner starts from each checkpoint that was stored.
 
 An injected event is a packet for the owner agent. The agent acks it only
 after the server has stored a checkpoint that covers it. An event that is

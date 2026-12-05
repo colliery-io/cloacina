@@ -112,7 +112,8 @@ affinity. Each piece of state they share is in PostgreSQL:
   `reactor_assignments` has the owner agent and the epoch of each reactor.
   Every replica runs the placement, and one update with a compare on the
   epoch decides which one sends the start. A checkpoint is stored by the
-  replica that holds the owner agent's WebSocket, and any replica answers
+  replica that holds the owner agent's WebSocket, in the table
+  `reactor_checkpoints` of the tenant's schema, and any replica answers
   the reactor API from what is stored. See
   [Reactors on agents](../execution-agent-fleet/#reactors-on-agents).
 - **Reactors with `--single-trust`** run on one replica each, the owner,

@@ -64,9 +64,14 @@ def _sql(query: str) -> list[list[str]]:
 
 def _assignment(reactor: str = REACTOR) -> dict | None:
     rows = _sql(
-        "select coalesce(agent_id, ''), epoch, coalesce(checkpoint_version, 0), "
-        "coalesce(octet_length(checkpoint), 0) "
-        f"from cloacina_global.reactor_assignments where reactor_name = '{reactor}'"
+        # CLOACINA-T-1379: the owner and the epoch are global; the checkpoint
+        # is a row of the tenant's schema (the tenant of this lane is public).
+        "select coalesce(a.agent_id, ''), a.epoch, coalesce(c.version, 0), "
+        "coalesce(octet_length(c.state), 0) "
+        "from cloacina_global.reactor_assignments a "
+        "left join public.reactor_checkpoints c "
+        "on c.tenant_id = a.tenant_id and c.reactor_name = a.reactor_name "
+        f"where a.reactor_name = '{reactor}'"
     )
     if not rows:
         return None

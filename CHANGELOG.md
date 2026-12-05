@@ -15,8 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   worker process on an agent of the tenant. Before, they ran in the server
   process, and the server sent each firing of a graph to an agent as a job of
   its own. With `--single-trust` and in embedded use nothing changes.
-  - The server gives each reactor to one agent, with an epoch (the new table
-    `reactor_assignments`, migration 111). The agent must register the
+  - The server gives each reactor to one agent, with an epoch (the new
+    global table `reactor_assignments`, migration 111). The checkpoint of a
+    reactor is tenant data: the server stores it in the new table
+    `reactor_checkpoints` of the tenant's schema, through the tenant's pool
+    and Postgres role (CLOACINA-T-1379). A delete of the tenant removes it
+    with the schema. The agent must register the
     capability `job:reactor`; an agent of this release does, on Unix. An
     agent of an earlier release gets no reactor.
   - The worker holds one slot of its agent for as long as the reactor runs.
@@ -1532,8 +1536,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Reactors move to agents** (COLLIERY-I-0689). This applies to a server
   without `--single-trust`. A server with `--single-trust` keeps its reactors
   in its own process.
-  - Migration `111` (Postgres and SQLite) makes the table
-    `reactor_assignments`.
+  - Migration `111` (Postgres and SQLite) makes the tables
+    `reactor_assignments` (global) and `reactor_checkpoints` (in each
+    tenant's schema).
+  - A database of a commit of this release from before CLOACINA-T-1379 has
+    migration `111` in its first form, with the checkpoint in
+    `reactor_assignments`. No migration moves that form: make such a
+    development database again. A database of release 0.12.0 or earlier
+    needs nothing: it never had the first form.
   - Upgrade the agents with the server. A reactor runs only on an agent of
     this release (`job:reactor`); until a tenant has one, its reactors are
     `unassigned` and their events wait.
