@@ -243,7 +243,8 @@ impl Counter {
 /// keepalives, and writes each count the host tells it to `ack_file`, one per
 /// line. A source that reads from a broker commits its position there. It
 /// also writes how many boundaries it has given so far to `<ack_file>.given`,
-/// so a test sees when the host stops taking them.
+/// so a test sees when the host stops taking them. Each count replaces the
+/// file with a rename, so a reader never finds it empty (CLOACINA-T-1399).
 #[constructor(
     kind = accumulator,
     mode = stream,
@@ -273,10 +274,13 @@ impl AckedCounter {
         let count = self.count;
         let mut given = 0u64;
         let given_file = format!("{}.given", self.ack_file);
+        let next_given_file = format!("{given_file}.next");
         let items = std::iter::from_fn(move || {
             if given < count {
                 given += 1;
-                let _ = std::fs::write(&given_file, given.to_string());
+                if std::fs::write(&next_given_file, given.to_string()).is_ok() {
+                    let _ = std::fs::rename(&next_given_file, &given_file);
+                }
                 Some(serde_json::json!({ "tick": given }).to_string())
             } else {
                 std::thread::sleep(std::time::Duration::from_millis(50));
