@@ -39,7 +39,7 @@ for the minimal package shell in context.
 ## What it emits
 
 In a `pub mod _ffi`, the macro emits a `CloacinaPackagePlugin` struct, its
-implementation of the eleven methods of the
+implementation of the twelve methods of the
 [FFI vtable](../ffi-vtable/), and a `fidius_plugin_registry!` registration.
 Each method reads the inventory of the cdylib and converts the entries into
 the wire types.

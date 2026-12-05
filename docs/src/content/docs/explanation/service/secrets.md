@@ -145,6 +145,66 @@ the KEK and the code, and a task reads any secret of its tenant. A WASM
 constructor gets only the names its
 [constructor grant](../../primitives/constructors/grants/) lists.
 
+## Provider credentials come from the environment
+
+A Kubernetes Secret is not a Cloacina secret. A member of a
+[provider](../../../reference/providers/) reads its credentials (a database
+password, an API token) from environment variables, not from
+`context.secret`. On Kubernetes, the variables of a tenant come from the
+Kubernetes Secret `cloacina-tenant-env` in the namespace of the tenant. The
+diagram shows the path of a variable from that Secret to a member. For all
+containers, see [The system](../../engine/architecture-overview/#the-system).
+
+```mermaid
+C4Component
+    title Components that give a variable to a member
+
+    Container(server, "cloacina-server", "Rust, axum", "The HTTP and WebSocket API, a runner for each tenant, and the fleet control loops.")
+    System_Ext(kubernetes, "Kubernetes", "Runs the agents and the compiler of each tenant.")
+    System_Ext(tenant_env, "cloacina-tenant-env", "A Kubernetes Secret. Holds the variables that the providers of the tenant read.")
+
+    Container_Boundary(agent, "cloacina-agent") {
+        Component(agent_process, "Agent process", "Rust", "Gets the work of its tenant, and starts a worker process for a task.")
+        Component(worker_process, "Worker process", "Rust", "Loads a package and runs one task of it.")
+        Component(constructor_loader, "constructor_loader", "Rust, fidius", "Loads a member of a provider for the package.")
+        Component(native_member, "Native member", "Native library", "Reads each variable of its process.")
+        Component(wasm_member, "WASM member", "WASM component", "Reads only the variables that its env grant names.")
+    }
+
+    Rel(server, kubernetes, "Applies the Deployment, with envFrom", "Kubernetes API")
+    Rel(kubernetes, tenant_env, "Reads each key")
+    Rel(kubernetes, agent_process, "Starts with each key as a variable")
+    Rel(agent_process, worker_process, "Starts with its own environment")
+    Rel(worker_process, constructor_loader, "Calls load_constructor_node")
+    Rel(constructor_loader, native_member, "Loads into the process")
+    Rel(constructor_loader, wasm_member, "Loads in a sandbox, with the granted variables")
+
+    UpdateRelStyle(server, kubernetes, $offsetY="-100")
+    UpdateRelStyle(kubernetes, tenant_env, $offsetY="-100")
+    UpdateRelStyle(kubernetes, agent_process, $offsetX="-190", $offsetY="-50")
+    UpdateRelStyle(agent_process, worker_process, $offsetY="-90")
+    UpdateRelStyle(worker_process, constructor_loader, $offsetY="-90")
+    UpdateRelStyle(constructor_loader, native_member, $offsetX="-70", $offsetY="-35")
+    UpdateRelStyle(constructor_loader, wasm_member, $offsetX="60")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+```
+
+The deployment team makes and fills `cloacina-tenant-env`. Cloacina does not
+make it, change it or read it. The reference is optional: an agent starts
+when the namespace has no such Secret. A variable that the server sets for
+the agent (`CLOACINA_SERVER`, `CLOACINA_API_KEY`, `CLOACINA_AGENT_ID`) keeps
+its value when the Secret has the same name. The agent takes
+`CLOACINA_API_KEY` out of its environment at start, so a worker process and
+a member do not get it.
+
+A pod reads only the Secrets of its own namespace, so the agents of a tenant
+do not get the variables of a different tenant. Inside a tenant, each native
+member of each package can read each variable. A WASM member gets a variable
+only when its [constructor grant](../../primitives/constructors/grants/)
+names it in `env`. A change of the Secret reaches an agent when its pod
+starts again. To make the Secret, see
+[Give the agents of a tenant their provider credentials](../../../how-to/service/deploy-an-execution-agent-fleet/#give-the-agents-of-a-tenant-their-provider-credentials).
+
 ## Reads are metadata-only
 
 No route returns a value: listing or getting a secret returns its name, its

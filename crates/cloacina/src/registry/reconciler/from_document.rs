@@ -1527,6 +1527,40 @@ mod tests {
         );
     }
 
+    /// CLOACINA-T-1378: a Rust package with a polling accumulator is not
+    /// refused. Its reactor goes to the host with the accumulator's type and
+    /// interval, as for a Python package: the worker runs the poll function.
+    #[tokio::test]
+    async fn a_rust_package_with_a_polling_accumulator_goes_to_the_host() {
+        for language in ["rust", "python"] {
+            let registry = Arc::new(DocumentRegistry::default());
+            let (mut reconciler, _scheduler) = reconciler_with_graphs(registry.clone());
+            let host = Arc::new(HostCalls::default());
+            reconciler.set_reactor_host(Some(host.clone()));
+            let mut document = python_graph_document(vec![
+                accumulator("alpha", "passthrough", &[]),
+                accumulator("rate", "polling", &[("interval", "5s")]),
+            ]);
+            document.language = language.to_string();
+            *registry.stored.lock().unwrap() = Some(stored(document));
+
+            load(&reconciler, &metadata("pkg"), language)
+                .await
+                .unwrap_or_else(|e| panic!("a {language} polling accumulator loads: {e}"));
+            assert!(registry.refused.lock().unwrap().is_empty(), "{language}");
+            let assigned = host.assigned.lock().unwrap().clone();
+            assert_eq!(assigned.len(), 1, "{language}");
+            let reactor = assigned[0].1.reactor.as_ref().expect("the reactor");
+            let rate = reactor
+                .accumulators
+                .iter()
+                .find(|a| a.name == "rate")
+                .expect("the polling accumulator");
+            assert_eq!(rate.accumulator_type, "polling");
+            assert_eq!(rate.config.get("interval").map(String::as_str), Some("5s"));
+        }
+    }
+
     /// A graph with no reactor of another name gets a part for the reactor
     /// of its own (CLOACINA-T-1317).
     #[tokio::test]
