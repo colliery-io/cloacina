@@ -104,6 +104,31 @@ pub trait AccumulatorFactory: Send + Sync {
         shutdown_rx: watch::Receiver<bool>,
         config: AccumulatorSpawnConfig,
     ) -> (mpsc::Sender<Vec<u8>>, JoinHandle<()>);
+
+    /// The commit mode that the accumulator's stream source is declared
+    /// with (CLOACINA-T-1381): the config key `commit` of a provider stream
+    /// source, for example `after_stored` or `auto`. `None`: the accumulator
+    /// has no such source, or its config names no mode (the source then has
+    /// its default, `after_stored`).
+    fn commit_mode(&self) -> Option<String> {
+        None
+    }
+}
+
+/// The commit mode of a stream source that commits by itself, with no word
+/// from the host (CLOACINA-T-1381).
+pub const COMMIT_MODE_AUTO: &str = "auto";
+
+/// Why a graph runner refuses the accumulator `name`, whose stream source is
+/// declared with `commit = "auto"` (CLOACINA-T-1381).
+pub fn auto_commit_refusal(name: &str) -> String {
+    format!(
+        "accumulator '{name}': `commit = \"auto\"` is refused for a reactor on an agent. \
+         With `auto` the source commits an offset before a stored checkpoint covers its \
+         event, so a restart or a failover loses the event (the no-loss rule of \
+         CLOACINA-A-0024). Use `commit = \"after_stored\"` (the default). `auto` is for a \
+         reactor in embedded use or on a server with `--single-trust`"
+    )
 }
 
 /// Declaration for the reactor.
@@ -595,9 +620,13 @@ pub struct ComputationGraphScheduler {
     /// (CLOACINA-T-1318). Set by [`Self::with_state_store`].
     state_store: Option<super::state_store::StateHandle>,
     /// The size limits of each reactor and its accumulators
-    /// (CLOACINA-T-1327). Off unless [`Self::with_limits`] set them: only a
-    /// graph runner does.
+    /// (CLOACINA-T-1327). The defaults unless [`Self::with_limits`] set
+    /// them (CLOACINA-T-1380): the same limits in a graph runner, in a
+    /// server that runs reactors itself and in embedded use.
     limits: super::limits::ReactorLimits,
+    /// The checkpoint sizes of the reactors whose state is in a database
+    /// (CLOACINA-T-1380). Made at the first use, with `limits`.
+    limit_book: std::sync::OnceLock<Arc<super::state_store::LimitBook>>,
     /// The tenant under which a reactor with no tenant writes its
     /// `reactor_firings` rows (CLOACINA-T-1224). Set with the runner's DAL,
     /// so an embedded reactor's firings reach the runner's subscriptions.
@@ -632,7 +661,8 @@ impl ComputationGraphScheduler {
             dal: std::sync::OnceLock::new(),
             firing_tenant: std::sync::OnceLock::new(),
             state_store: None,
-            limits: super::limits::ReactorLimits::OFF,
+            limits: super::limits::ReactorLimits::DEFAULT,
+            limit_book: std::sync::OnceLock::new(),
             tenant_dals: None,
             ownership: None,
             foreign_reactors: Arc::new(RwLock::new(std::collections::HashSet::new())),
@@ -652,7 +682,8 @@ impl ComputationGraphScheduler {
             dal: std::sync::OnceLock::from(dal),
             firing_tenant: std::sync::OnceLock::new(),
             state_store: None,
-            limits: super::limits::ReactorLimits::OFF,
+            limits: super::limits::ReactorLimits::DEFAULT,
+            limit_book: std::sync::OnceLock::new(),
             tenant_dals: None,
             ownership: None,
             foreign_reactors: Arc::new(RwLock::new(std::collections::HashSet::new())),
@@ -701,9 +732,52 @@ impl ComputationGraphScheduler {
         tenant: Option<&str>,
     ) -> Option<super::state_store::StateHandle> {
         match &self.state_store {
+            // A graph runner's store: its worker checks each checkpoint
+            // against the limits before it hands it over.
             Some(store) => Some(store.clone()),
-            None => self.state_dal_for(tenant).await.map(Into::into),
+            None => {
+                let store: super::state_store::StateHandle =
+                    self.state_dal_for(tenant).await?.into();
+                Some(self.with_checkpoint_limits(store, tenant))
+            }
         }
+    }
+
+    /// `store`, with the checkpoint sizes of this scheduler's limits
+    /// (CLOACINA-T-1380). With both sizes off, `store` as it is.
+    fn with_checkpoint_limits(
+        &self,
+        store: super::state_store::StateHandle,
+        tenant: Option<&str>,
+    ) -> super::state_store::StateHandle {
+        if self.limits.checkpoint_warn_bytes == 0 && self.limits.checkpoint_max_bytes == 0 {
+            return store;
+        }
+        let book = self
+            .limit_book
+            .get_or_init(|| super::state_store::LimitBook::new(self.limits))
+            .clone();
+        super::state_store::StateHandle::new(Arc::new(super::state_store::LimitedStateStore::new(
+            store, book, tenant,
+        )))
+    }
+
+    /// The size limits of this scheduler's reactors.
+    pub fn limits(&self) -> super::limits::ReactorLimits {
+        self.limits
+    }
+
+    /// The state of a reactor whose state is in a database, when its last
+    /// write was over the checkpoint maximum and was not stored
+    /// (CLOACINA-T-1380): the bytes, the maximum and the largest
+    /// accumulators. `None` for a reactor within the maximum, and for a
+    /// graph runner's reactor (its worker has the record).
+    pub fn checkpoint_over_max(
+        &self,
+        tenant: Option<&str>,
+        reactor: &str,
+    ) -> Option<super::limits::CheckpointOverMax> {
+        self.limit_book.get()?.over_max(tenant, reactor)
     }
 
     /// Keep the state of every reactor and accumulator of this scheduler in
@@ -723,9 +797,14 @@ impl ComputationGraphScheduler {
     }
 
     /// Apply `limits` to every reactor and accumulator this scheduler loads
-    /// (CLOACINA-T-1327): the value limit and the cap of a `sequential`
-    /// queue. A graph runner sets the limits of its start. Set before the
-    /// first reactor loads.
+    /// (CLOACINA-T-1327), in place of [`ReactorLimits::DEFAULT`]: the value
+    /// limit, the cap of a `sequential` queue, and the checkpoint sizes of a
+    /// reactor whose state is in a database (CLOACINA-T-1380). A graph
+    /// runner sets the limits of its start, a server its `--reactor-*`
+    /// settings, and embedded use what it needs; a field of 0 turns that
+    /// limit off. Set before the first reactor loads.
+    ///
+    /// [`ReactorLimits::DEFAULT`]: super::limits::ReactorLimits::DEFAULT
     pub fn with_limits(mut self, limits: super::limits::ReactorLimits) -> Self {
         self.limits = limits;
         self
@@ -1032,6 +1111,19 @@ impl ComputationGraphScheduler {
         // CLOACINA-T-1080: the reactor and its accumulators keep their state
         // in the tenant's own schema.
         let state_dal = self.state_store_for(tenant_id.as_deref()).await;
+
+        // CLOACINA-T-1381: where an event is stored only at a later
+        // checkpoint (a graph runner), a stream source that commits by
+        // itself is refused before anything starts.
+        if state_dal
+            .as_ref()
+            .is_some_and(|store| store.stores_at_a_checkpoint())
+            && let Some(refused) = accumulators
+                .iter()
+                .find(|a| a.factory.commit_mode().as_deref() == Some(COMMIT_MODE_AUTO))
+        {
+            return Err(auto_commit_refusal(&refused.name));
+        }
 
         // CLOACI-T-0830: resolve the reactor-constructor reference (if any) into a
         // live firing decider BEFORE we spawn anything, so a bad constructor ref

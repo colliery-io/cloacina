@@ -382,7 +382,7 @@ pub(crate) async fn run_reactor_job(
 /// How often the worker looks whether its report changed, and after how
 /// long it sends an unchanged one again.
 const STATUS_INTERVAL: Duration = Duration::from_secs(2);
-const STATUS_REFRESH: Duration = Duration::from_secs(30);
+const STATUS_REFRESH: Duration = cloacina::computation_graph::report::REPORT_REFRESH;
 
 /// The least time between two metrics events of a worker (CLOACINA-T-1367).
 const METRICS_INTERVAL: Duration = Duration::from_secs(1);
@@ -732,8 +732,10 @@ async fn apply_control(
             id,
         }) => {
             let taken = match BASE64.decode(&data) {
+                // CLOACINA-T-1324: wait for room. An event that a full
+                // channel dropped would be acked as if it had fired.
                 Ok(bytes) => registry
-                    .send_to_accumulator(&accumulator, EndpointScope::of(tenant), bytes)
+                    .send_to_accumulator_waiting(&accumulator, EndpointScope::of(tenant), bytes)
                     .await
                     .map(|_| ())
                     .map_err(|e| e.to_string()),
@@ -860,12 +862,17 @@ pub(crate) fn deliver_command(
     command: cloacina::computation_graph::reactor::ReactorCommand,
 ) -> bool {
     let key = (tenant.unwrap_or_default().to_string(), reactor.to_string());
-    let Ok(line) = serde_json::to_string(&ReactorControl::Command { command }) else {
+    let Some(line) = command_line(command) else {
         return false;
     };
     runners()
         .get(&key)
         .is_some_and(|runner| runner.control.send(line).is_ok())
+}
+
+/// The control line of a command for a reactor's worker.
+fn command_line(command: cloacina::computation_graph::reactor::ReactorCommand) -> Option<String> {
+    serde_json::to_string(&ReactorControl::Command { command }).ok()
 }
 
 /// Tell the worker of a reactor that the server stored its checkpoint

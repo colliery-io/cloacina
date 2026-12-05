@@ -1376,7 +1376,10 @@ pub async fn run(
             .with_tenant_dals(Arc::new(ServerTenantDals::new(
                 tenant_database_cache.clone(),
                 admin_database.clone(),
-            )));
+            )))
+            // CLOACINA-T-1380: a reactor that runs in this process (single
+            // trust) has the same size limits as a reactor on an agent.
+            .with_limits(crate::reactor_assigner::configured_limits());
 
     // CLOACI-T-0851 / ADR CLOACI-A-0012: install cross-replica reactor
     // ownership. Every server replica takes ONE dedicated pooled connection —

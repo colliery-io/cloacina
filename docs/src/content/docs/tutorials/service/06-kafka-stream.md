@@ -106,6 +106,7 @@ The `[[metadata.accumulators]]` array table declares each accumulator. The field
 | `config.broker` | Yes (stream) | The broker URL, or a `{{ VAR }}` template that reads `CLOACINA_VAR_{VAR}` |
 | `config.topic` | Yes (stream) | The Kafka topic to read from |
 | `config.group` | Yes (stream) | Consumer group ID |
+| `config.commit` | No | When the consumer commits its offsets. `"after_stored"` (the default): only after the host stored the message, so a message that was not stored is read again after a restart. `"auto"`: the auto-commit of the Kafka client, which can lose a message that was not stored. A server that runs reactors on agents refuses `"auto"` |
 
 A graph can have `passthrough` and `stream` accumulators together, with one `[[metadata.accumulators]]` block for each.
 

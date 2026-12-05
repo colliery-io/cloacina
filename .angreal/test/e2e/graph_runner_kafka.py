@@ -23,13 +23,14 @@ Run with: `angreal test e2e graph-runner-kafka`.
 """
 
 import json
+import os
 import subprocess
 import time
 
 import angreal  # type: ignore
 
 from .._utils import print_final_success, print_section_header
-from ._fleet_stack import FleetStack
+from ._fleet_stack import REPO_ROOT, FleetStack
 from .graph_runner import _assignment, _wait
 
 test = angreal.command_group(
@@ -165,5 +166,26 @@ def graph_runner_kafka():
             f"  ok: {row['agent']} took the 5 messages of the gap from offset 5, "
             f"{time.time() - killed_at:.0f} s after the kill; offset 10 is committed"
         )
+
+    # 4. CLOACINA-T-1381: the two commit modes of the provider, with this
+    # broker. The test is in the core crate; no other job runs it with a
+    # broker, so this lane does. CLOACINA_KAFKA_REQUIRED makes a missing
+    # broker a failure, not a skip.
+    name = "each_commit_mode_commits_as_it_says"
+    done = subprocess.run(
+        ["cargo", "test", "-p", "cloacina", "--features", "constructors-wasm",
+         "--test", "constructor_provider_kafka_native", "--", name, "--exact", "--nocapture"],
+        cwd=REPO_ROOT,
+        env={**os.environ, "CLOACINA_KAFKA_BROKER": BROKER, "CLOACINA_KAFKA_REQUIRED": "1"},
+        capture_output=True,
+        text=True,
+        timeout=2400,
+    )
+    text = done.stdout + done.stderr
+    assert done.returncode == 0 and f"test {name} ... ok" in text, text[-3000:]
+    for line in text.splitlines():
+        if line.startswith("ok: "):
+            print(f"  {line}")
+    print("  ok: the commit modes `auto` and `after_stored` commit as they say")
 
     print_final_success("graph runner Kafka e2e passed")

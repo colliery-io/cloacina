@@ -536,6 +536,23 @@ with a free slot. The server gives the reactor to the agent, and the events
 and the fires that waited run. With an actuator, the fleet loop keeps one
 agent for a tenant with a reactor.
 
+### A reactor is stale
+
+**Symptom:** `GET /v1/health/reactors` shows the reactor with the health
+`{"state": "stale", "reported_at": ..., "last": ...}`. Its fires do not rise.
+
+**Cause:** the reactor has an owner agent, and the server has stored no
+report of it for more than 90 seconds. A worker sends its report at least
+every 30 seconds. The agent lives, because the server takes a reactor from a
+dead agent and shows it as `unassigned`. So the worker of the reactor hangs
+or starts again in a loop, or the agent's delivery WebSocket does not carry
+its frames.
+
+**Fix:** read the log of the agent in `owner_agent_id` for the reactor's
+name. The agent logs the cause when a worker ends, and starts the worker
+again from the last checkpoint. If the worker hangs, stop that agent: the server gives the
+reactor to another agent with a new epoch.
+
 ### A reactor is degraded: checkpoint_over_max
 
 **Symptom:** the health of the reactor is `degraded` and has
@@ -561,7 +578,7 @@ state when a checkpoint fits, and the agent acks the events then.
 the code `accumulator_event_too_large`.
 
 **Cause:** the event is over `--reactor-value-max-bytes` (8 KiB by default),
-the limit of one value of a reactor on an agent. The worker drops an event
+the limit of one value of a reactor. The accumulator drops an event
 over the limit that comes from the accumulator WebSocket or from a stream
 source. It counts the event in
 `cloacina_accumulator_values_over_limit_total{at="socket"}` or
