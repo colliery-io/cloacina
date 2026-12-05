@@ -91,6 +91,7 @@ jobs:
       debug_binaries: ${{ steps.plan.outputs.debug_binaries }}
       ci_images: ${{ steps.plan.outputs.ci_images }}
       images_compiled: ${{ steps.plan.outputs.images_compiled }}
+      images_release: ${{ steps.plan.outputs.images_release }}
       image_aws_emulator: ${{ steps.plan.outputs.image_aws_emulator }}
       crates: ${{ steps.crates.outputs.crates }}
     steps:
@@ -1225,7 +1226,7 @@ jobs:
   # `!cancelled()` lets it run when a different check of that job failed.
   helm-chart-e2e:
     name: Helm chart e2e (kind)
-    needs: [repo-checks, changes]
+    needs: [repo-checks, changes, ci-images]
     if: ${{ !cancelled() && needs.changes.outputs.helm_e2e == 'true' && needs.repo-checks.outputs.helm_ok == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -1240,13 +1241,18 @@ jobs:
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v3
 
-      # CLOACINA-T-1374: the three image builds have no layer cache. Each
-      # Dockerfile copies the whole build context before its one
-      # `cargo build`, so the layer with the compile is reused only by a
-      # run with the same files, and a change to a chart is in the context.
-      # The `type=gha` cache that was here wrote 1 GB or more per image
-      # into the 10 GB of the Actions cache on each run, on a ref that no
-      # other run reads. See docs/src/content/docs/contributing/ci.md.
+      # CLOACINA-T-1374: each Dockerfile has a stage `deps` with the
+      # compiled third-party crates. The stage is a prebuilt image
+      # (`server-deps`, `agent-deps`, `compiler-deps` of ci/images/tags.sh):
+      # the build takes it with `DEPS_IMAGE` and compiles only the crates of
+      # this repository. With no image (`DEPS_IMAGE=deps`) the build makes
+      # the stage itself. No layer goes into the Actions cache.
+      - name: Dependency layer of cloacina-server (CI image)
+        id: server-deps
+        uses: ./.github/actions/ci-image
+        with:
+          image: server-deps
+
       - name: Build cloacina-server image
         uses: docker/build-push-action@v6
         with:
@@ -1254,9 +1260,17 @@ jobs:
           file: Dockerfile
           load: true
           tags: cloacina-server:e2e
+          build-args: |
+            DEPS_IMAGE=${{ steps.server-deps.outputs.reference || 'deps' }}
 
       # The images the release publishes: the compiler with uv
       # (CLOACINA-T-1188), and the agent the actuator starts.
+      - name: Dependency layer of cloacina-compiler (CI image)
+        id: compiler-deps
+        uses: ./.github/actions/ci-image
+        with:
+          image: compiler-deps
+
       - name: Build cloacina-compiler image
         uses: docker/build-push-action@v6
         with:
@@ -1264,6 +1278,14 @@ jobs:
           file: deploy/docker/compiler.Dockerfile
           load: true
           tags: cloacina-compiler:e2e
+          build-args: |
+            DEPS_IMAGE=${{ steps.compiler-deps.outputs.reference || 'deps' }}
+
+      - name: Dependency layer of cloacina-agent (CI image)
+        id: agent-deps
+        uses: ./.github/actions/ci-image
+        with:
+          image: agent-deps
 
       - name: Build cloacina-agent image
         uses: docker/build-push-action@v6
@@ -1272,6 +1294,8 @@ jobs:
           file: docker/Dockerfile.agent
           load: true
           tags: cloacina-agent:e2e
+          build-args: |
+            DEPS_IMAGE=${{ steps.agent-deps.outputs.reference || 'deps' }}
 
       # cloacinactl packs the fixtures on the runner.
       - name: Install PostgreSQL dev libraries
@@ -1918,8 +1942,8 @@ jobs:
   # `publish` is false: there is no registry login and no push.
   images:
     name: Images
-    needs: changes
-    if: needs.changes.outputs.images == 'true'
+    needs: [changes, ci-images]
+    if: ${{ !cancelled() && needs.changes.outputs.images == 'true' }}
     permissions:
       contents: read
       packages: write
@@ -2015,6 +2039,7 @@ jobs:
     uses: ./.github/workflows/ci-images.yml
     with:
       compiled: ${{ needs.changes.outputs.images_compiled }}
+      release: ${{ needs.changes.outputs.images_release }}
       aws_emulator: ${{ needs.changes.outputs.image_aws_emulator == 'true' }}
 
   # CLOACINA-T-1374: the one job that saves the build cache of the cloaca

@@ -10,6 +10,10 @@
 #                 folders of the checkout and to ~/.cargo.
 #   aws-emulator  the AWS Emulator image: tagged `cloacina-aws-emulator:local`,
 #                 and `angreal aws-emulator up` then builds nothing.
+#   server-deps, agent-deps, compiler-deps
+#                 the stage `deps` of the Dockerfile of a release image. The
+#                 step pulls nothing: its output `reference` is the image
+#                 for `--build-arg DEPS_IMAGE`, or empty.
 #
 # The step computes the tag from the files of the checkout
 # (ci/images/tags.sh). When the registry has no image with that tag, or the
@@ -23,12 +27,15 @@ name: Prebuilt CI image
 description: Pull one prebuilt CI image and put its content in place
 inputs:
   image:
-    description: "deps, duckdb or aws-emulator"
+    description: "deps, duckdb, aws-emulator, server-deps, agent-deps or compiler-deps"
     required: true
 outputs:
   available:
     description: "`true` when the image was there and its content is in place"
     value: ${{ steps.image.outputs.available }}
+  reference:
+    description: "The image, when it is in the registry; else empty"
+    value: ${{ steps.image.outputs.reference }}
 runs:
   using: composite
   steps:
@@ -52,7 +59,17 @@ runs:
         echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin >/dev/null 2>&1 \
           || echo "no login to ghcr.io: only a public image can be read"
         started=$(date +%s)
+        case "$IMAGE" in
+          *-deps)
+            docker manifest inspect "$reference" >/dev/null 2>&1 \
+              || none "${reference} is not in the registry, or this job cannot read it"
+            echo "reference=${reference}" >> "$GITHUB_OUTPUT"
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            exit 0
+            ;;
+        esac
         docker pull --quiet "$reference" || none "${reference} is not in the registry, or this job cannot read it"
+        echo "reference=${reference}" >> "$GITHUB_OUTPUT"
         pulled=$(date +%s)
         docker image inspect "$reference" --format 'size: {{.Size}} bytes'
         case "$IMAGE" in

@@ -191,6 +191,7 @@ fi
 provider_tests=$(yes_if all $heavy $main_base "$provider_tests")
 http_provider_tests=$(yes_if all $heavy $main_base "$http_provider_tests")
 aws_emulator=$(yes_if all $heavy $aws_event "$(yes_if any aws)")
+images=$(yes_if all $heavy $pr_or_queue "$(yes_if any images)")
 emit tests_heavy "$tests_heavy"
 emit provider_tests "$provider_tests"
 emit http_provider_tests "$http_provider_tests"
@@ -201,7 +202,7 @@ emit cli_e2e "$cli_e2e"
 emit signing_e2e "$signing_e2e"
 emit debug_binaries "$debug_binaries"
 emit aws_emulator "$aws_emulator"
-emit images "$(yes_if all $heavy $pr_or_queue "$(yes_if any images)")"
+emit images "$images"
 
 # --- the prebuilt CI images (CLOACINA-T-1374) ---------------------------------
 # The run builds an image when three things are true: a job of the run uses
@@ -218,11 +219,23 @@ uses_duckdb=$provider_tests
 uses_aws_emulator=false
 if $aws_emulator || $provider_tests; then uses_aws_emulator=true; fi
 
+# The dependency layers of the three release images.
+uses_release_deps=false
+if $helm_e2e || $images; then uses_release_deps=true; fi
+
 image_deps=$(yes_if all "$CAN_PUSH" $uses_deps "missing deps")
 image_duckdb=$(yes_if all "$CAN_PUSH" "$uses_duckdb" "missing duckdb")
 image_aws_emulator=$(yes_if all "$CAN_PUSH" $uses_aws_emulator "missing aws-emulator")
+release=()
+for image in server-deps agent-deps compiler-deps; do
+  if [ "$CAN_PUSH" = true ] && $uses_release_deps && missing "$image"; then
+    release+=("$image")
+  fi
+done
 ci_images=false
-if $image_deps || $image_duckdb || $image_aws_emulator; then ci_images=true; fi
+if $image_deps || $image_duckdb || $image_aws_emulator || [ "${#release[@]}" -gt 0 ]; then
+  ci_images=true
+fi
 echo
 echo "images that the registry does not have: $IMAGES_MISSING; this run can push: $CAN_PUSH"
 # `images_compiled` is the matrix of the job that builds `deps` and `duckdb`.
@@ -231,4 +244,6 @@ if $image_deps; then compiled+=(deps); fi
 if $image_duckdb; then compiled+=(duckdb); fi
 emit ci_images "$ci_images"
 emit images_compiled "$(jq -cn '$ARGS.positional' --args "${compiled[@]}")"
+# `images_release` is the matrix of the job that builds the dependency layers.
+emit images_release "$(jq -cn '$ARGS.positional' --args "${release[@]}")"
 emit image_aws_emulator "$image_aws_emulator"
