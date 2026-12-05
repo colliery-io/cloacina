@@ -2435,8 +2435,13 @@ mod tests {
                 .map(String::as_str),
             Some(pem)
         );
-        let specs = ops.deployment_specs.lock().unwrap();
-        assert!(specs.iter().all(|s| s.extra_ca_bundle));
+        assert!(
+            ops.deployment_specs
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|s| s.extra_ca_bundle)
+        );
 
         let ops = Arc::new(MockOps::with_ready(0));
         actuator(ops.clone(), Arc::new(MockMinter::default()))

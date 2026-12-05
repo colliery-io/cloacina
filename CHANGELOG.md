@@ -784,6 +784,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **An extra CA file for the HTTPS calls of WASM plugins**
+  (CLOACINA-T-1398). `--extra-ca-bundle` / `CLOACINA_EXTRA_CA_BUNDLE` on
+  `cloacina-server`, `cloacina-agent` and `cloacina-compiler` (and
+  `extra_ca_bundle` in `[server]` and `[compiler]` of `cloacinactl`): a PEM
+  file of CA certificates that `wasi:http` calls of WASM plugins trust in
+  addition to the public roots. Read once at start; a file that is missing,
+  empty or holds a certificate that is not valid stops the start. It grants
+  no egress. Agent workers and the compiler's describe step get it too. The
+  Kubernetes actuator copies it to the Secret `cloacina-extra-ca-bundle` of
+  each tenant namespace and mounts it into the agents and compilers it
+  starts. Both charts have `extraCaBundle.configMap` / `.secret` / `.key`.
+  Not set: nothing changes.
 - **Size limits of a reactor on an agent** (CLOACINA-T-1327). A reactor
   reacts to small pushed values; pass large data as a pointer (a key or a
   URL), as with a task context. Four server settings, sent to the worker in
@@ -1152,6 +1164,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **fidius 0.6.1** (CLOACINA-T-1398). The fidius crates move from `=0.6.0`
+  to `=0.6.1`, with the providers, examples and fixtures. The ABI version
+  stays 600. 0.6.1
+  adds the extra CA roots of `wasi:http`, and a dropped handle of a native
+  async call waits for the plugin's runtime to stop.
 - **`cloacina_fleet_poll_floor_tenants` counts tenants with a reactor too**
   (COLLIERY-I-0689). The fleet loop keeps one agent for a tenant with a poll
   trigger or a reactor.

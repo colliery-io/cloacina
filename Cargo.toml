@@ -70,11 +70,3 @@ fidius = { version = "=0.6.1" }
 fidius-core = { version = "=0.6.1" }
 fidius-host = { version = "=0.6.1" }
 fidius-macro = { version = "=0.6.1" }
-
-# T-1398: remove when 0.6.1 is on crates.io
-# (and the same table in .cargo/config.toml).
-[patch.crates-io]
-fidius = { git = "https://github.com/colliery-io/fidius", branch = "release-0.6.1" }
-fidius-core = { git = "https://github.com/colliery-io/fidius", branch = "release-0.6.1" }
-fidius-host = { git = "https://github.com/colliery-io/fidius", branch = "release-0.6.1" }
-fidius-macro = { git = "https://github.com/colliery-io/fidius", branch = "release-0.6.1" }

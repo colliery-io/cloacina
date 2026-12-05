@@ -64,6 +64,9 @@ Each value of [`values.yaml`](./values.yaml), with its default:
 | server.ca.configMap | string | `""` | A ConfigMap in the release namespace that holds a PEM CA file under `server.ca.key`. The chart mounts it read-only and sets `CLOACINA_AGENT_CA_FILE` (`--ca-file`); the agent trusts the CA in addition to the system roots. Set this or `server.ca.secret`, not both. |
 | server.ca.secret | string | `""` | A Secret in the release namespace that holds the CA file; in place of `server.ca.configMap`. |
 | server.ca.key | string | `"ca.crt"` | Key of the CA file in the ConfigMap or Secret. |
+| extraCaBundle.configMap | string | `""` | A ConfigMap in the release namespace that holds a PEM bundle under `extraCaBundle.key`. The chart mounts it read-only and sets `CLOACINA_EXTRA_CA_BUNDLE` (`--extra-ca-bundle`). Set this or `extraCaBundle.secret`, not both. |
+| extraCaBundle.secret | string | `""` | A Secret in the release namespace that holds the bundle; in place of `extraCaBundle.configMap`. |
+| extraCaBundle.key | string | `"ca-bundle.pem"` | Key of the bundle in the ConfigMap or Secret. |
 | logFormat | string | `"text"` | Format of the agent's log lines on stdout: `text` or `json` (one JSON object per line, for a log stack). In json, a line written while a task runs has the task's ids under `span` (`--log-format`). |
 | apiKey | string | `""` | Inline API key of role `agent`; the chart renders a Secret. For dev: the plaintext lives in your release values. Set this or `apiKeySecretRef.name`. |
 | apiKeySecretRef.name | string | `""` | Existing Secret that holds the API key of role `agent` (recommended for production). Its tenant scope decides which tenants' work the agent receives; the server refuses an agent on a key of any other role. |

@@ -221,7 +221,8 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 [[package]]
 name = "fidius"
 version = "0.6.1"
-source = "git+https://github.com/colliery-io/fidius?branch=release-0.6.1#64054ed347e150d13b0600761666b36e8d32db0b"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dfd7965f05f558d34e4ea64fc4d961b50ca6a8aa6ab3edcb474a72eba6b87b15"
 dependencies = [
  "fidius-core",
  "fidius-macro",
@@ -230,7 +231,8 @@ dependencies = [
 [[package]]
 name = "fidius-core"
 version = "0.6.1"
-source = "git+https://github.com/colliery-io/fidius?branch=release-0.6.1#64054ed347e150d13b0600761666b36e8d32db0b"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b8d631e4ba9621c69e88ae220cca89e5189dd0552aa47ede686154143df7b50"
 dependencies = [
  "bincode",
  "bzip2",
@@ -249,7 +251,8 @@ dependencies = [
 [[package]]
 name = "fidius-guest"
 version = "0.6.1"
-source = "git+https://github.com/colliery-io/fidius?branch=release-0.6.1#64054ed347e150d13b0600761666b36e8d32db0b"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d8ff3549a3e7e0e2ef312b5c9adbc989d5792d696316b21aa786c49737d3e4f9"
 dependencies = [
  "bincode",
  "serde",
@@ -262,7 +265,8 @@ dependencies = [
 [[package]]
 name = "fidius-macro"
 version = "0.6.1"
-source = "git+https://github.com/colliery-io/fidius?branch=release-0.6.1#64054ed347e150d13b0600761666b36e8d32db0b"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ae56168fcff91df3edd46a0386a18d72fbb82d7e291abf35331514b9104ed1c"
 dependencies = [
  "fidius-core",
  "fidius-wit",
@@ -274,7 +278,8 @@ dependencies = [
 [[package]]
 name = "fidius-wit"
 version = "0.6.1"
-source = "git+https://github.com/colliery-io/fidius?branch=release-0.6.1#64054ed347e150d13b0600761666b36e8d32db0b"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "80f045d1ef7c3f7751cffd84dbb6fc395b44d8c52523bedab07767885a7c29ca"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1174,8 +1179,3 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[patch.unused]]
-name = "fidius-host"
-version = "0.6.1"
-source = "git+https://github.com/colliery-io/fidius?branch=release-0.6.1#64054ed347e150d13b0600761666b36e8d32db0b"
