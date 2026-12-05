@@ -24,6 +24,10 @@
 /// Default-OFF behind the `constructors-wasm` feature.
 #[cfg(feature = "constructors-wasm")]
 pub mod constructor_loader;
+/// The host-wide extra CA bundle for WASM plugins' `wasi:http`
+/// (CLOACINA-T-1398). Behind the `constructors-wasm` feature.
+#[cfg(feature = "constructors-wasm")]
+pub mod extra_ca;
 pub mod ffi_trigger;
 pub mod ffi_triggerless_graph;
 /// Constructor capability grants → fidius enforcement (CLOACI-T-0834).

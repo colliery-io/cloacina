@@ -1162,6 +1162,25 @@
           "value_names": [
             "AGENT_KEY_ROTATE_DAYS"
           ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_EXTRA_CA_BUNDLE",
+          "global": false,
+          "help": "A PEM file of CA certificates that WASM plugins' outbound HTTPS calls trust in addition to the public roots. Overrides `[server].extra_ca_bundle`",
+          "hidden": false,
+          "id": "extra_ca_bundle",
+          "long": "extra-ca-bundle",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "PATH"
+          ]
         }
       ],
       "hidden": false,
@@ -1749,6 +1768,25 @@
           "value_delimiter": null,
           "value_names": [
             "DAYS"
+          ]
+        },
+        {
+          "default": null,
+          "env": "CLOACINA_EXTRA_CA_BUNDLE",
+          "global": false,
+          "help": "A PEM file of CA certificates that WASM plugins' outbound HTTPS calls trust in addition to the public roots. Overrides `[compiler].extra_ca_bundle`",
+          "hidden": false,
+          "id": "extra_ca_bundle",
+          "long": "extra-ca-bundle",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "PATH"
           ]
         }
       ],

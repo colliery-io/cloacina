@@ -62,7 +62,11 @@ bincode = { version = "1.3" }
 # (WASI 0.3 components), which uses wasmtime's `p3` modules; wasmtime marks
 # them experimental and not semver-stable. The wasmtime crates are pinned in
 # crates/cloacina for the same reason. Move these pins together, on purpose.
-fidius = { version = "=0.6.0" }
-fidius-core = { version = "=0.6.0" }
-fidius-host = { version = "=0.6.0" }
-fidius-macro = { version = "=0.6.0" }
+#
+# 0.6.1 (CLOACINA-T-1398) keeps the ABI at 600. It adds `TlsRoots`, extra CA
+# roots for the `wasi:http` calls of WASM plugins, and releases a call's
+# executor before the caller wakes.
+fidius = { version = "=0.6.1" }
+fidius-core = { version = "=0.6.1" }
+fidius-host = { version = "=0.6.1" }
+fidius-macro = { version = "=0.6.1" }

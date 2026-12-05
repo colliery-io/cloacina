@@ -139,6 +139,7 @@ spec:
             # loader would refuse.
             - name: CLOACINA_MAX_UNPACKED_BYTES
               value: {{ .Values.packages.maxUnpackedBytes | int64 | quote }}
+            {{- with include "cloacina-server.extraCaBundleEnv" . | trim }}{{ . | nindent 12 }}{{ end }}
             {{- with .Values.compiler.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -157,6 +158,7 @@ spec:
               mountPath: /home/cloacina
             - name: cargo-home
               mountPath: /var/cloacina/cargo
+            {{- with include "cloacina-server.extraCaBundleMount" . | trim }}{{ . | nindent 12 }}{{ end }}
       volumes:
         - name: target
           emptyDir:
@@ -170,6 +172,7 @@ spec:
           emptyDir: {}
         - name: home
           emptyDir: {}
+        {{- with include "cloacina-server.extraCaBundleVolume" . | trim }}{{ . | nindent 8 }}{{ end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

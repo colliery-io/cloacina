@@ -61,6 +61,10 @@ tracing-appender = { version = "0.2" }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 metrics = "0.24"
 metrics-exporter-prometheus = { version = "0.18", default-features = false }
+# CLOACINA-T-1398: the process's default crypto provider, installed before the
+# extra CA bundle is read (fidius builds a rustls config from it). ring is the
+# provider fidius-host already brings.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 [build-dependencies]
 # Link settings for the embedded Python interpreter (the describe child).

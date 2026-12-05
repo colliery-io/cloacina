@@ -47,6 +47,7 @@ use std::sync::Arc;
 use cloacina::packaging::build_child::{
     ChildError, ChildPolicy, ChildRlimits, ChildStep, build_child_command, run_build_child,
 };
+use cloacina::registry::loader::extra_ca;
 use cloacina::registry::package_description::PackageDescription;
 
 use crate::config::CompilerConfig;
@@ -82,7 +83,8 @@ pub(crate) enum DescribeInput<'a> {
 
 /// The confined policy of the describe child: the compiler's resource limits
 /// and the describe time limit. Nothing is set by name except the unpack
-/// limit, when the compiler runs with one that is not the default.
+/// limit, when the compiler runs with one that is not the default, and the
+/// path of the extra CA bundle, when the compiler has one (CLOACINA-T-1398).
 pub(crate) fn describe_policy(config: &CompilerConfig) -> ChildPolicy {
     let rlimits = ChildRlimits {
         cpu_s: config.build_rlimits.cpu_s,
@@ -97,7 +99,22 @@ pub(crate) fn describe_policy(config: &CompilerConfig) -> ChildPolicy {
             limit,
         );
     }
+    if let Some(path) = extra_ca::child_env_value() {
+        policy = policy.env(extra_ca::EXTRA_CA_BUNDLE_ENV, path);
+    }
     policy
+}
+
+/// Read the extra CA bundle at `path` and make it this process's setting
+/// (CLOACINA-T-1398). `None`: no bundle. The compiler calls it at start with
+/// `--extra-ca-bundle`; the describe child, with the path its parent gave it.
+pub fn install_extra_ca_bundle(path: Option<&Path>) -> Result<(), String> {
+    // fidius builds a rustls client config from the bundle, which needs a
+    // process default when more than one provider is compiled in.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    extra_ca::install_from_path(path)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Describe a package in a child process. `work` is the scratch folder of the
@@ -250,6 +267,12 @@ pub fn run_child(args: Vec<std::ffi::OsString>) -> i32 {
             return 2;
         }
     };
+    // CLOACINA-T-1398: the bundle the compiler read at start, by its path.
+    let bundle = std::env::var_os(extra_ca::EXTRA_CA_BUNDLE_ENV).map(PathBuf::from);
+    if let Err(e) = install_extra_ca_bundle(bundle.as_deref()) {
+        eprintln!("{}: {e}", extra_ca::EXTRA_CA_BUNDLE_ENV);
+        return 1;
+    }
     let described = match (&args.library, &args.python_archive) {
         (Some(library), None) => describe_rust(library),
         (None, Some(archive)) => describe_python(
