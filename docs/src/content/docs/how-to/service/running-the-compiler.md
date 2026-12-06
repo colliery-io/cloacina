@@ -78,6 +78,8 @@ build, the steps that pack providers, `uv` and the describe child.
   `CARGO_HTTP_CAINFO`, `CARGO_HTTP_TIMEOUT`, `CARGO_HTTP_MULTIPLEXING`,
   `CARGO_NET_RETRY`, `CARGO_NET_GIT_FETCH_WITH_CLI`, `CARGO_NET_OFFLINE` and
   `CARGO_REGISTRIES_CRATES_IO_PROTOCOL`.
+- The `cargo` children also keep `CARGO_BUILD_JOBS` when it is a whole
+  number above 0.
 - Put other cargo settings, registry credentials too, in the files of the
   cargo home.
 
