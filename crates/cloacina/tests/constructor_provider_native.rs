@@ -1032,3 +1032,31 @@ fn the_dev_workspace_builds_a_provider_that_names_core_by_relative_path() {
     assert_eq!(result.provider_name, PROVIDER);
     assert!(result.archive.exists());
 }
+
+/// A release package builds in the release profile only: the manifest binary
+/// runs in the profile of the component. Before CLOACINA-T-1394 it ran in the
+/// dev profile, so the provider and each dependency were built two times.
+#[test]
+fn a_release_package_builds_nothing_in_the_dev_profile() {
+    use cloacina::packaging::build_child::ChildPolicy;
+    use cloacina::packaging::constructor_provider::{
+        ProviderPackageOptions, package_constructor_provider_with,
+    };
+
+    let out = tempfile::TempDir::new().unwrap();
+    let target = tempfile::TempDir::new().unwrap();
+    let opts = ProviderPackageOptions {
+        output: Some(out.path().join("native-provider.cloacina")),
+        ..ProviderPackageOptions::new_native(fixture_dir())
+    };
+    assert!(opts.release, "the default is a release package");
+    let policy = ChildPolicy::inherit().env("CARGO_TARGET_DIR", target.path());
+    let result = package_constructor_provider_with(&opts, &policy)
+        .expect("package the provider in the release profile");
+    assert!(result.archive.exists());
+    assert!(target.path().join("release").is_dir());
+    assert!(
+        !target.path().join("debug").exists(),
+        "the manifest binary was built in the dev profile"
+    );
+}

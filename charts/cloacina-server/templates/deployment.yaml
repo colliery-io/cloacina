@@ -209,6 +209,10 @@ spec:
             - name: CLOACINA_TENANT_COMPILER_BUILD_TIMEOUT_S
               value: {{ .Values.fleet.compiler.buildTimeoutSeconds | quote }}
             {{- end }}
+            {{- with .Values.fleet.compiler.buildRlimitMem }}
+            - name: CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM
+              value: {{ . | quote }}
+            {{- end }}
             - name: CLOACINA_TENANT_COMPILER_POLL_INTERVAL_MS
               value: {{ .Values.fleet.compiler.pollIntervalMs | quote }}
             - name: CLOACINA_TENANT_COMPILER_COOLDOWN_S

@@ -889,6 +889,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `reactor_checkpoint_stored`, `reactor_checkpoint_refused`. The protocol
   version stays 1.
 
+- **Server: the address space limit of a build is a setting of the tenant
+  compilers** (CLOACINA-T-1394). `CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM`
+  (chart value `fleet.compiler.buildRlimitMem`) gives each tenant compiler
+  its `--build-rlimit-mem`: bytes, or a size with the suffix `K`, `M` or `G`.
+  Not set, a tenant compiler keeps the default of `4G`, as before. Before,
+  the server had no setting for it, so a package whose build needs more
+  address space could not build in a tenant compiler: a package that bundles
+  the Glue or the Iceberg provider is one. The memory limit of the container
+  (`CLOACINA_TENANT_COMPILER_MEMORY_LIMIT`) is a different limit. See
+  "Set `--build-rlimit-*`" in the how-to on the compiler in production.
+
 - **Compiler, development only: `--dev-workspace` also builds a bundled
   provider against the local crates** (CLOACINA-T-1323). A provider that
   names a crate by a relative `path` builds too: the path means the folder
@@ -1195,6 +1206,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A release provider package builds its provider one time**
+  (CLOACINA-T-1394). `cloacinactl constructor package` and the compiler, when
+  it bundles a provider, run the manifest binary of the provider
+  (`emit_manifest`) in the profile of the component. Before, the manifest
+  binary ran in the dev profile also for a release package. So cargo built
+  the provider and each dependency two times: in the release profile for the
+  component, then in the dev profile, with debug information, to print the
+  manifest. For a provider with a large native library, such as DuckDB, the
+  second build took as long as the first. In a compiler with the default
+  `--build-rlimit-mem` of `4G`, the dev build of the DuckDB provider failed
+  with `failed to mmap file ... Cannot allocate memory (os error 12)`.
+
 - **A provider with a `path` dependency that has no crate fails with an
   error that names it** (CLOACINA-T-1394). `cloacinactl constructor package`
   and the compiler, when it bundles a provider, check each `path` dependency
@@ -1288,6 +1311,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--agent-id`.
 
 ### Fixed
+
+- **A long build error is cut at a character boundary** (CLOACINA-T-1394).
+  The compiler keeps the last 64 KiB of the error of a failed build in
+  `build_error`. Before, when the cut was in the middle of a character of
+  more than one byte, the compiler panicked while it recorded the failure:
+  the row stayed `building`, the sweeper set it back to `pending`, and the
+  compiler built the package again.
 
 - **A polling accumulator with no poll function fails the load**
   (CLOACINA-T-1397). Before, a packaged polling accumulator whose poll

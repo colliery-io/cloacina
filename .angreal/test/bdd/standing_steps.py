@@ -21,7 +21,7 @@ import time
 
 from .gherkin import StepRegistry
 from .standing_world import TERMINAL
-from .suite import workload
+from .suite import builds, workload
 from .suite.engine import parse_time
 
 steps = StepRegistry()
@@ -104,7 +104,7 @@ def s1_rust(world):
                    f"build_status={active.get('build_status')}, compiled_at={active.get('compiled_at')}")
         assert active.get("build_status") == "success", (
             f"{tenant}: {RUST_PACKAGE} is {active.get('build_status')}: "
-            f"{str(active.get('build_error'))[-400:]}")
+            f"{builds.error_text(active.get('build_error'))}")
 
 
 # --- Scenario 2: the schedules ------------------------------------------------

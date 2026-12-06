@@ -232,6 +232,7 @@ Rows marked (K8s) apply to the Kubernetes actuator only.
 | `CLOACINA_TENANT_COMPILER_DEV_WORKSPACE` | `--dev-workspace`: a Cloacina workspace in the image. Development only. | None |
 | `CLOACINA_TENANT_COMPILER_TARGET_DIR` | `--cargo-target-dir`, an absolute path, when the pod has no cache claim. With the claim, the target folder is `/var/cloacina/cache/target`. | `/workspace/target` |
 | `CLOACINA_TENANT_COMPILER_BUILD_TIMEOUT_S` | `--build-timeout-s`. | None (the `600` of the compiler) |
+| `CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM` | `--build-rlimit-mem`: the address space limit of each process of a build, in bytes or with the suffix `K`, `M` or `G`. It is not the memory limit of the container. A value that is not a size above zero stops the server at start. | None (the `4G` of the compiler) |
 | `CLOACINA_TENANT_COMPILER_POLL_INTERVAL_MS` | `--poll-interval-ms`. | `1000` |
 | `CLOACINA_TENANT_COMPILER_COOLDOWN_S` | Seconds that the build queue of a tenant must be empty before the server stops its compiler. | `300` |
 | `CLOACINA_TENANT_COMPILER_CPU_REQUEST` | (K8s) CPU request of the compiler container. | `500m` |

@@ -200,6 +200,16 @@ PROVIDERS_RUN_KEY = "standing_providers_run"
 # seconds. The compiler's default is 600: one cargo call that builds DuckDB
 # from its C++ source for the provider package can take longer.
 COMPILER_BUILD_TIMEOUT_S = 3600
+# The address space limit of each process of a build in a tenant compiler
+# (`--build-rlimit-mem`). The compiler's default is 4G. One rustc of the AWS
+# provider package (the crate `aws-sdk-glue`) had 3.8 GiB of resident memory
+# at its peak in a build on macOS, and a process needs more address space than
+# resident memory: with the default, rustc fails with "Cannot allocate memory
+# (os error 12)". The limit is address space, not memory in use.
+COMPILER_BUILD_RLIMIT_MEM = "8G"
+# The memory limit of a tenant compiler pod. The chart's default is 4Gi, which
+# is less than the build above needs with the compiler's two cargo jobs.
+COMPILER_MEMORY_LIMIT = "6Gi"
 # The provider tasks, in the order they run, each with its provider.
 PROVIDER_TASKS = (
     ("pg_write", "postgres"),

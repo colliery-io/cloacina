@@ -30,6 +30,7 @@ TERMINAL = ("Completed", "Failed", "Cancelled")
 
 class StandingWorld(PublishWorld):
     compiler_build_timeout_s = workload.COMPILER_BUILD_TIMEOUT_S
+    compiler_build_rlimit_mem = workload.COMPILER_BUILD_RLIMIT_MEM
 
     def __init__(self, *, settings_path, database_port, **kwargs):
         super().__init__(**kwargs)
@@ -123,12 +124,24 @@ class StandingWorld(PublishWorld):
 
     def publish_workload(self, tenant):
         """Publish each package of the workload to a tenant with the tenant's
-        own write key, unless the tenant already has a good build of it."""
+        own write key, unless the tenant already has a good build of it.
+
+        One package at a time, and the callers go one tenant at a time: each
+        build ends before the next one starts, so one tenant compiler builds
+        at a time (CLOACINA-T-1394). A version with a good build is not
+        published again. A version whose build failed is removed and
+        published again. The first build that fails stops the bring-up."""
         rows = {}
+        place = f"{self.tenants.index(tenant) + 1} of {len(self.tenants)}"
+        print(f"  {tenant} (tenant {place}): {len(workload.PACKAGES)} packages, one build at a time",
+              flush=True)
         for package in workload.PACKAGES:
+            started = time.time()
             rows[package.name] = self.ensure_version(
                 tenant, package.name, package.fixture, package.version, key=self.keys[tenant],
                 timeout_s=package.build_timeout_s)
+            print(f"    {tenant}: {package.name} {package.version} in service "
+                  f"after {int(time.time() - started)} s", flush=True)
         return rows
 
     def ensure_driver_secret(self, tenant):

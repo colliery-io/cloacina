@@ -140,6 +140,7 @@ Each value of [`values.yaml`](./values.yaml), with its default.
 | fleet.compiler.devWorkspace | string | `""` | `--dev-workspace`: a cloacina workspace inside the image. Development only. |
 | fleet.compiler.targetDir | string | `"/workspace/target"` | `--cargo-target-dir`. A hardened pod with `cacheClaim` off mounts an emptyDir here; with the claim the target directory is `/var/cloacina/cache/target`, on the claim. |
 | fleet.compiler.buildTimeoutSeconds | int | `0` | `--build-timeout-s`. `0`: the compiler's default (600). |
+| fleet.compiler.buildRlimitMem | string | `""` | `--build-rlimit-mem` (`CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM`): the address space limit of each process of a build, as bytes or with the suffix `K`, `M` or `G`. Empty: the compiler's default (`4G`). It is not `resources.limits.memory`, the memory of the container. A build that needs more address space fails with `Cannot allocate memory (os error 12)`. |
 | fleet.compiler.pollIntervalMs | int | `1000` | Milliseconds between polls of the build queue. |
 | fleet.compiler.cooldownSeconds | int | `300` | How long (seconds) a tenant's build queue must be empty before its compiler is scaled to 0. |
 | fleet.compiler.cacheSize | string | `"8Gi"` | Size limit of each of the two cache volumes (cargo home, target directory), when `cacheClaim` is off. They are emptyDirs then: a compiler that starts has empty caches. |

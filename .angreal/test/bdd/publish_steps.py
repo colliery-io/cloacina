@@ -16,6 +16,7 @@ import json
 import time
 
 from .gherkin import StepRegistry
+from .suite import builds
 from .world import TENANTS
 
 steps = StepRegistry()
@@ -182,7 +183,7 @@ def s2_compiles(world):
     world.note(f"report job 0.1.0 build_status={status} after {int(time.time() - started)}s, "
                f"active={row.get('active')}")
     assert status == "success", (
-        f"expected a successful build, got {status}: {str(row.get('build_error'))[-600:]}")
+        f"expected a successful build, got {status}: {builds.error_text(row.get('build_error'))}")
 
 
 @steps.then("the report job runs on its schedule")

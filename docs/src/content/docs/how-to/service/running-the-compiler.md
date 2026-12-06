@@ -151,6 +151,32 @@ If a known good package fails, and the audit log shows `exit_signal`
 many cores, raise `-procs`. There is no "off" value: give a large value, for
 example `u64::MAX`.
 
+`--build-rlimit-mem` limits the address space of each process of a build. It
+does not limit the memory that the build uses. `rustc` maps the library file
+of each dependency into its address space. When one `rustc` needs more than
+the limit, the build fails with this error, and with no signal:
+
+```text
+error[E0786]: found invalid metadata files for crate `tokio_util`
+  = note: failed to mmap file '.../libtokio_util-....rlib': Cannot allocate memory (os error 12)
+```
+
+Raise `--build-rlimit-mem` when a build fails in this way. A package with a
+provider that has many large dependencies needs more than the default of
+`4G`. The providers `cloacina-provider-glue` and `cloacina-provider-iceberg`
+are examples: each one compiles the crate `aws-sdk-glue`. In a release build
+on macOS (arm64), the `rustc` of that crate had 3.8 GiB of resident memory at
+its peak. A process needs more address space than resident memory. For such
+a package, set `8G`.
+
+The compiler of a tenant gets the limit from
+`CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM` of the server (the chart value
+`fleet.compiler.buildRlimitMem`). The memory limit of its container is a
+different setting: `CLOACINA_TENANT_COMPILER_MEMORY_LIMIT`, default `4Gi`
+(`fleet.compiler.resources.limits.memory`). The container must have memory
+for the largest `rustc` and for the other jobs of cargo: for the package
+above, set `6Gi`.
+
 ### 5. Curate the vendor folder
 
 The compiler reads cargo dependencies from `--vendor-dir`

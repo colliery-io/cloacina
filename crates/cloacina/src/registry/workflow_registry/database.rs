@@ -1876,7 +1876,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(())
     }
 
-    /// Record a failed build. Returns `Err(StaleClaim)` if the row is no
+    /// Record a failed build. A long error keeps its end: the last 64 KiB,
+    /// from a character boundary. Returns `Err(StaleClaim)` if the row is no
     /// longer in `building` state — same race-defence as
     /// [`Self::mark_build_success`] (COR-16).
     pub async fn mark_build_failed(
@@ -1887,13 +1888,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         use crate::database::schema::unified::workflow_packages;
         use crate::database::universal_types::UniversalUuid;
 
-        const MAX_ERR: usize = 64 * 1024;
-        let truncated = if error.len() > MAX_ERR {
-            let start = error.len() - MAX_ERR;
-            error[start..].to_string()
-        } else {
-            error.to_string()
-        };
+        // The end of the output holds the error (CLOACINA-T-1394).
+        let truncated = truncate_reason(error);
         let pid = UniversalUuid(package_id);
         let dal = self.dal();
         let updated: usize = crate::interact_on_backend!(dal, |conn| {
@@ -4234,6 +4230,43 @@ mod tests {
             .mark_build_failed(pkg_id, "compile error on line 42")
             .await
             .unwrap();
+    }
+
+    /// CLOACINA-T-1394: the error of a build is the output of the command
+    /// that failed, and its cause is in the last lines. A long error keeps
+    /// its end. The cut is on a character boundary: before this task a cut
+    /// in the middle of a character made the compiler panic, and the row
+    /// stayed `building`.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_long_build_error_keeps_its_last_lines() {
+        let registry = create_test_registry().await;
+        let pkg_id = registry
+            .insert_candidate(
+                &Uuid::new_v4().to_string(),
+                &sample_metadata("long-error-pkg", "1"),
+                "hash-long-error",
+                None,
+            )
+            .await
+            .unwrap();
+        registry.claim_next_build().await.unwrap();
+
+        let last_lines = "error[E0786]: found invalid metadata files for crate `tokio_util`\n\
+                          error: could not compile `a-provider` (lib) due to 1 previous error";
+        // Characters of 3 bytes, and a length that puts the cut in one.
+        let mut error = "\u{2026}".repeat(40 * 1024);
+        error.push('x');
+        error.push_str(last_lines);
+        assert!(!error.is_char_boundary(error.len() - 64 * 1024));
+        registry.mark_build_failed(pkg_id, &error).await.unwrap();
+
+        let kept = build_error_of(&registry, "long-error-pkg", pkg_id)
+            .await
+            .expect("the row has its error");
+        assert!(kept.ends_with(last_lines), "the end of the error is kept");
+        assert!(kept.len() <= 64 * 1024 && kept.len() > 64 * 1024 - 3);
+        assert!(kept.starts_with('\u{2026}'));
     }
 
     #[cfg(feature = "sqlite")]

@@ -147,8 +147,17 @@ def _server_values(tag, agent_ref, chart_actuator, compiler_ref, replicas=SERVER
         # package, which can take longer than the compiler's default limit.
         cooldown = "    cooldownSeconds: 86400\n"
         assert cooldown in base, "the publishing values changed: the compiler's cooldown not found"
+        # The address space limit of a build process and the memory limit of
+        # the compiler pod are for the largest build: one rustc of the AWS
+        # provider package. The bring-up builds one package at a time, so one
+        # pod at a time uses its limit.
         base = base.replace(
-            cooldown, cooldown + f"    buildTimeoutSeconds: {workload.COMPILER_BUILD_TIMEOUT_S}\n")
+            cooldown, cooldown
+            + f"    buildTimeoutSeconds: {workload.COMPILER_BUILD_TIMEOUT_S}\n"
+            + f"    buildRlimitMem: {workload.COMPILER_BUILD_RLIMIT_MEM}\n"
+            + "    resources:\n"
+            + "      limits:\n"
+            + f"        memory: {workload.COMPILER_MEMORY_LIMIT}\n")
     return base + (
         f"replicaCount: {int(replicas)}\n"
         "retention:\n"

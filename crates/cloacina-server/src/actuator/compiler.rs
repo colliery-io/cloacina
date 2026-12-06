@@ -296,6 +296,11 @@ pub struct CompilerSettings {
     /// `--build-timeout-s` (`CLOACINA_TENANT_COMPILER_BUILD_TIMEOUT_S`).
     /// `None`: the compiler's default.
     pub build_timeout_s: Option<u64>,
+    /// `--build-rlimit-mem` (`CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM`):
+    /// the address space limit of each process of a build, as bytes or with
+    /// a `K`, `M` or `G` suffix. `None`: the compiler's default (`4G`). It is
+    /// not the memory limit of the container (`resources`).
+    pub build_rlimit_mem: Option<String>,
     /// `--poll-interval-ms` (`CLOACINA_TENANT_COMPILER_POLL_INTERVAL_MS`,
     /// default 1000).
     pub poll_interval_ms: u64,
@@ -388,6 +393,24 @@ fn valid_storage_quantity(raw: &str) -> bool {
         && number.chars().any(|c| c.is_ascii_digit() && c != '0')
 }
 
+/// Whether `raw` is a size that the compiler's `--build-rlimit-mem` reads,
+/// above zero: a whole number of bytes, or one with the suffix `K`, `M` or
+/// `G` (binary). A value that the compiler refuses would stop each tenant
+/// compiler at its start, so the server refuses it at its own start.
+fn valid_build_size(raw: &str) -> bool {
+    let (number, shift) = match raw.as_bytes().last() {
+        Some(b'K' | b'k') => (&raw[..raw.len() - 1], 10),
+        Some(b'M' | b'm') => (&raw[..raw.len() - 1], 20),
+        Some(b'G' | b'g') => (&raw[..raw.len() - 1], 30),
+        _ => (raw, 0),
+    };
+    !number.is_empty()
+        && number.bytes().all(|b| b.is_ascii_digit())
+        && number
+            .parse::<u64>()
+            .is_ok_and(|n| n > 0 && n.checked_mul(1u64 << shift).is_some())
+}
+
 /// Whether `raw` is a valid name of a storage class (a DNS subdomain).
 fn valid_storage_class(raw: &str) -> bool {
     raw.len() <= 253
@@ -450,6 +473,7 @@ impl std::fmt::Debug for CompilerSettings {
             .field("vendor_dir", &self.vendor_dir)
             .field("target_dir", &self.target_dir)
             .field("build_timeout_s", &self.build_timeout_s)
+            .field("build_rlimit_mem", &self.build_rlimit_mem)
             .field("poll_interval_ms", &self.poll_interval_ms)
             .field("resources", &self.resources)
             .field("cache_size", &self.cache_size)
@@ -478,6 +502,7 @@ impl CompilerSettings {
             vendor_dir: None,
             target_dir: "/workspace/target".to_string(),
             build_timeout_s: None,
+            build_rlimit_mem: None,
             poll_interval_ms: 1000,
             resources: AgentResources {
                 cpu_request: "500m".to_string(),
@@ -592,6 +617,15 @@ impl CompilerSettings {
             s.target_dir = dir;
         }
         s.build_timeout_s = number("CLOACINA_TENANT_COMPILER_BUILD_TIMEOUT_S")?;
+        if let Some(size) = get("CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM") {
+            if !valid_build_size(&size) {
+                return Err(format!(
+                    "CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM: '{size}' is not a size above \
+                     zero: a whole number of bytes, or one with the suffix K, M or G"
+                ));
+            }
+            s.build_rlimit_mem = Some(size);
+        }
         if let Some(ms) = number("CLOACINA_TENANT_COMPILER_POLL_INTERVAL_MS")? {
             s.poll_interval_ms = ms;
         }
@@ -742,6 +776,10 @@ impl CompilerSettings {
         if let Some(secs) = self.build_timeout_s {
             args.push("--build-timeout-s".to_string());
             args.push(secs.to_string());
+        }
+        if let Some(size) = &self.build_rlimit_mem {
+            args.push("--build-rlimit-mem".to_string());
+            args.push(size.clone());
         }
         args
     }
@@ -2786,6 +2824,7 @@ mod tests {
         s.image = "registry.example/cloacina-compiler:1.2.3".to_string();
         s.cargo_flags = vec!["build".to_string(), "--lib".to_string()];
         s.build_timeout_s = Some(900);
+        s.build_rlimit_mem = Some("8G".to_string());
         s.vendor_dir = Some("/opt/vendor".to_string());
         let m = compiler_deployment_manifest("cloacina-tenant-acme", "acme", &s);
 
@@ -2833,6 +2872,7 @@ mod tests {
         assert_eq!(pair("--cargo-target-dir"), "/workspace/target");
         assert_eq!(pair("--home"), "/var/cloacina/home");
         assert_eq!(pair("--build-timeout-s"), "900");
+        assert_eq!(pair("--build-rlimit-mem"), "8G");
         assert!(args.contains(&"--cargo-flags-replace=build"));
         assert!(args.contains(&"--cargo-flags-replace=--lib"));
 
@@ -3524,6 +3564,70 @@ mod tests {
         }
     }
 
+    /// CLOACINA-T-1394: the address space limit of a build is a setting of
+    /// the tenant compilers. Not set, the compiler keeps its default; a value
+    /// that the compiler does not read stops the server at its start.
+    #[test]
+    fn the_address_space_limit_of_a_build_is_passed_to_the_compiler() {
+        // The lookup takes a static table: one for each value.
+        macro_rules! with_limit {
+            ($size:literal) => {
+                CompilerSettings::from_lookup(
+                    URL,
+                    lookup(&[
+                        ("CLOACINA_TENANT_COMPILERS", "true"),
+                        ("CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM", $size),
+                    ]),
+                )
+            };
+        }
+        let flag_value = |s: CompilerSettings| {
+            let args = s.args("acme");
+            let i = args.iter().position(|a| a == "--build-rlimit-mem")?;
+            Some(args[i + 1].clone())
+        };
+
+        let s =
+            CompilerSettings::from_lookup(URL, lookup(&[("CLOACINA_TENANT_COMPILERS", "true")]))
+                .unwrap()
+                .unwrap();
+        assert_eq!(s.build_rlimit_mem, None);
+        assert_eq!(flag_value(s), None);
+
+        for (settings, size) in [
+            (with_limit!("8G"), "8G"),
+            (with_limit!("6144M"), "6144M"),
+            (with_limit!("8589934592"), "8589934592"),
+            (with_limit!("1k"), "1k"),
+        ] {
+            assert_eq!(
+                flag_value(settings.unwrap().unwrap()).as_deref(),
+                Some(size)
+            );
+        }
+
+        for (settings, bad) in [
+            (with_limit!("8Gi"), "8Gi"),
+            (with_limit!("0"), "0"),
+            (with_limit!("0G"), "0G"),
+            (with_limit!("G"), "G"),
+            (with_limit!("-1G"), "-1G"),
+            (with_limit!("1.5G"), "1.5G"),
+            (with_limit!("8 G"), "8 G"),
+            (
+                with_limit!("99999999999999999999G"),
+                "99999999999999999999G",
+            ),
+            (with_limit!("17179869184G"), "17179869184G"),
+        ] {
+            let err = settings.expect_err(bad);
+            assert!(
+                err.starts_with("CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM: "),
+                "{bad}: {err}"
+            );
+        }
+    }
+
     #[test]
     fn compilers_are_off_unless_switched_on() {
         assert!(
@@ -3579,6 +3683,7 @@ mod tests {
                 ),
                 ("CLOACINA_TENANT_COMPILER_HARDENED", "false"),
                 ("CLOACINA_TENANT_COMPILER_BUILD_TIMEOUT_S", "1200"),
+                ("CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM", "8G"),
                 ("CLOACINA_TENANT_COMPILER_DEV_WORKSPACE", "/workspace"),
             ]),
         )
@@ -3592,6 +3697,7 @@ mod tests {
         assert_eq!(s.egress_cidrs, vec!["10.9.0.0/24", "203.0.113.7/32"]);
         assert!(!s.hardened);
         assert_eq!(s.build_timeout_s, Some(1200));
+        assert_eq!(s.build_rlimit_mem.as_deref(), Some("8G"));
         assert_eq!(
             s.plain_env(),
             vec![(

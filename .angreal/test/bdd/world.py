@@ -21,7 +21,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from .suite import rollout, workload
+from .suite import builds, rollout, workload
 
 # The two tenants. A schema name allows no hyphen (schema_validation.rs), so
 # `team_a`, not `team-a`.
@@ -32,6 +32,9 @@ AGENT_SECRET_KEY = "api-key"  # the key inside the actuator-made agent Secret
 TENANT_ENV_FROM = {"secretRef": {"name": workload.TENANT_ENV_SECRET, "optional": True}}
 
 # The compiler image the cluster pulls. Built from docker/Dockerfile.compiler.
+# A wait for a build prints one line each time this many seconds pass.
+BUILD_PROGRESS_S = 300
+
 COMPILER_SRC_IMAGES = ("cloacina-compiler:latest", "docker-compiler:latest",
                        "cloacina-demo-fleet-compiler:latest")
 
@@ -40,6 +43,8 @@ class PublishWorld:
     # `--build-timeout-s` of the compilers `deploy_compiler` applies. None:
     # the compiler's default. The standing world has its own.
     compiler_build_timeout_s = None
+    # `--build-rlimit-mem` of the same compilers. None: the compiler's default.
+    compiler_build_rlimit_mem = None
 
     def __init__(self, *, project_root, kubeconfig, release, namespace,
                  bootstrap_key, secret_kek, tag):
@@ -476,6 +481,8 @@ class PublishWorld:
         name = "cloacina-compiler-" + tenant.replace("_", "-")
         limit = (["--build-timeout-s", str(int(self.compiler_build_timeout_s))]
                  if self.compiler_build_timeout_s else [])
+        if self.compiler_build_rlimit_mem:
+            limit += ["--build-rlimit-mem", self.compiler_build_rlimit_mem]
         manifest = {
             "apiVersion": "apps/v1", "kind": "Deployment",
             "metadata": {"name": name, "namespace": self.ns},
@@ -551,7 +558,9 @@ class PublishWorld:
         """Poll the versions list until `version` of package `name` (or, with
         no version, the newest upload) reaches one of `expected` build states.
         Returns the row."""
-        deadline = time.time() + timeout_s
+        started = time.time()
+        deadline = started + timeout_s
+        said = started
         last = None
         while time.time() < deadline:
             rows = self.list_versions(tenant, name, key=key) or []
@@ -562,11 +571,17 @@ class PublishWorld:
                 last = rows[0]
                 if last.get("build_status") in expected:
                     return last
+            # A long build says that it is alive (CLOACINA-T-1394).
+            if time.time() - said >= BUILD_PROGRESS_S:
+                said = time.time()
+                print(f"    {tenant}: {name} {version or '(newest)'} is "
+                      f"{(last or {}).get('build_status') or 'not listed'} after "
+                      f"{int(said - started)} s (the wait ends at {int(timeout_s)} s)", flush=True)
             time.sleep(3)
         brief = {k: (last or {}).get(k) for k in ("version", "build_status", "active", "superseded")}
         raise AssertionError(
             f"{name} {version or '(newest)'} did not reach {sorted(expected)} within {timeout_s}s; "
-            f"last: {brief}; build_error: {str((last or {}).get('build_error'))[-600:]}")
+            f"last: {brief}; build_error: {builds.error_text((last or {}).get('build_error'))}")
 
     def ensure_version(self, tenant, name, fixture, version, *, key, timeout_s=900):
         """Make `version` of package `name` the one in service: publish it when
@@ -597,7 +612,7 @@ class PublishWorld:
             good = self.wait_build_status(tenant, name, {"success", "failed"}, key=key,
                                           version=version, timeout_s=timeout_s)
             assert good.get("build_status") == "success", (
-                f"{name} {version} did not build: {str(good.get('build_error'))[-600:]}")
+                f"{name} {version} did not build in {tenant}: {builds.error_text(good.get('build_error'))}")
         deadline = time.time() + 60
         while time.time() < deadline:
             active = self.active_version(tenant, name, key=key)

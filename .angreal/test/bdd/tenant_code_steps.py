@@ -34,6 +34,7 @@ import subprocess
 import time
 
 from .gherkin import StepRegistry
+from .suite import builds
 
 steps = StepRegistry()
 
@@ -718,7 +719,7 @@ def when_publish_polling(world):
     row = _publish_and_settle(world, directory, POLLING_FIXTURE, "0.1.0")
     assert row.get("build_status") == "success", (
         f"the package with a polling accumulator is {row.get('build_status')}: "
-        f"{str(row.get('build_error'))[-300:]}")
+        f"{builds.error_text(row.get('build_error'))}")
 
 
 @steps.then("the polling accumulator's code ran in a process on an agent of team D")
@@ -746,7 +747,7 @@ def then_native_built(world):
     world.note(f"native provider package: build_status={row.get('build_status')}")
     assert row.get("build_status") == "success", (
         f"the package with a native provider is {row.get('build_status')}: "
-        f"{str(row.get('build_error'))[-300:]}")
+        f"{builds.error_text(row.get('build_error'))}")
     active = _wait(60, lambda: (world.active_version(TEAM_D, NATIVE_FIXTURE, key=world.keys[TEAM_D]) or {})
                    .get("version") == "0.1.1")
     assert active, "the package with a native provider did not come into service"
@@ -769,7 +770,7 @@ def then_wasm_built(world):
     world.note(f"WASM provider package: build_status={row.get('build_status')}")
     assert row.get("build_status") == "success", (
         f"the package with a WASM provider is {row.get('build_status')}: "
-        f"{str(row.get('build_error'))[-300:]}")
+        f"{builds.error_text(row.get('build_error'))}")
     active = _wait(60, lambda: (world.active_version(TEAM_D, WASM_FIXTURE, key=world.keys[TEAM_D]) or {})
                    .get("version") == "0.1.2")
     assert active, "the package with a WASM provider did not come into service"
@@ -793,7 +794,7 @@ def when_publish_wasm_outside(world):
     })
     row = _publish_and_settle(world, directory, WASM_FIXTURE, "0.1.3")
     assert row.get("build_status") == "success", (
-        f"the version that reads outside its grant did not build: {str(row.get('build_error'))[-300:]}")
+        f"the version that reads outside its grant did not build: {builds.error_text(row.get('build_error'))}")
     active = _wait(60, lambda: (world.active_version(TEAM_D, WASM_FIXTURE, key=world.keys[TEAM_D]) or {})
                    .get("version") == "0.1.3")
     assert active, "version 0.1.3 did not come into service"

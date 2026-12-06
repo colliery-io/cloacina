@@ -327,7 +327,13 @@ pub fn package_constructor_provider_with(
     };
 
     // 2. Emit + parse the provider manifest.
-    let manifest_json = emit_manifest_json(crate_dir, &opts.manifest_bin, opts.runtime, policy)?;
+    let manifest_json = emit_manifest_json(
+        crate_dir,
+        &opts.manifest_bin,
+        opts.runtime,
+        opts.release,
+        policy,
+    )?;
     let mut provider = ProviderManifest::from_json(&manifest_json)
         .map_err(|e| ProviderPackageError::Manifest(e.to_string()))?;
 
@@ -783,23 +789,41 @@ fn crate_name(crate_dir: &Path) -> Option<String> {
     Some(name.replace('-', "_"))
 }
 
-/// Run the crate's manifest-emitter host binary and capture its stdout JSON.
+/// The cargo arguments that run the crate's manifest-emitter host binary.
 ///
 /// For a native provider the crate's native glue is behind its `native` cargo
 /// feature, so the emitter is run with `--features native` (harmless for the
 /// manifest itself — `__provider_manifest()` is not feature-gated — but keeps the
 /// build unit consistent with the packaged cdylib and avoids a rebuild churn).
+///
+/// The profile is the profile of the component (CLOACINA-T-1394). Without
+/// `--release`, a release package built the crate and each dependency a
+/// second time in the dev profile only to print the manifest: for a native
+/// provider that is a second build of its native library, with debug
+/// information that the release build does not carry.
+fn manifest_run_args(manifest_bin: &str, runtime: ProviderRuntime, release: bool) -> Vec<String> {
+    let mut args: Vec<String> = ["run", "--quiet", "--bin", manifest_bin]
+        .map(String::from)
+        .to_vec();
+    if runtime == ProviderRuntime::Native {
+        args.extend(["--features", "native"].map(String::from));
+    }
+    if release {
+        args.push("--release".to_string());
+    }
+    args
+}
+
+/// Run the crate's manifest-emitter host binary and capture its stdout JSON.
 fn emit_manifest_json(
     crate_dir: &Path,
     manifest_bin: &str,
     runtime: ProviderRuntime,
+    release: bool,
     policy: &ChildPolicy,
 ) -> Result<String, ProviderPackageError> {
     let mut cmd = build_child_command("cargo", policy, ChildStep::Build);
-    cmd.args(["run", "--quiet", "--bin", manifest_bin]);
-    if runtime == ProviderRuntime::Native {
-        cmd.args(["--features", "native"]);
-    }
+    cmd.args(manifest_run_args(manifest_bin, runtime, release));
     cmd.current_dir(crate_dir);
     let out = run_build_child(cmd, policy, true)
         .map_err(|e| ProviderPackageError::Build(format!("cargo run --bin {manifest_bin}: {e}")))?;
@@ -879,6 +903,33 @@ mod tests {
         )
         .unwrap();
         provider
+    }
+
+    /// The manifest binary runs in the profile of the component: a release
+    /// package does not build the provider a second time in the dev profile
+    /// (CLOACINA-T-1394).
+    #[test]
+    fn the_manifest_binary_runs_in_the_profile_of_the_component() {
+        assert_eq!(
+            manifest_run_args("emit_manifest", ProviderRuntime::Native, true),
+            [
+                "run",
+                "--quiet",
+                "--bin",
+                "emit_manifest",
+                "--features",
+                "native",
+                "--release"
+            ]
+        );
+        assert_eq!(
+            manifest_run_args("emit_manifest", ProviderRuntime::Wasm, true),
+            ["run", "--quiet", "--bin", "emit_manifest", "--release"]
+        );
+        assert_eq!(
+            manifest_run_args("emit", ProviderRuntime::Native, false),
+            ["run", "--quiet", "--bin", "emit", "--features", "native"]
+        );
     }
 
     /// The copy that the dev workspace builds is in another folder: each

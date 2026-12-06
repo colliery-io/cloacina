@@ -51,6 +51,24 @@ The first call makes the cluster `cloacina-k8s-bdd-standing`. Later calls attach
 
 With `--chart-actuator`, each team has one compiler: the server makes it in the team's namespace. The task applies no compiler, and it deletes the `cloacina-compiler-<team>` Deployments that an older run left in the server namespace. It logs each one.
 
+**The task builds one package at a time.** It publishes the packages of a tenant in the order of `suite/workload.py`. It waits for the build of each package before it publishes the next. It completes one tenant before it starts the next. Thus only one tenant compiler builds at a time.
+
+The task prints one line when a package is in service. While it waits for a build, it prints the build status each five minutes. The wait has a limit for each package, `build_timeout_s` in `suite/workload.py`. The default is 900 seconds. A package with one bundled provider has 2400 seconds. `standing-providers-py` and `standing-aws-py` have 5400 seconds.
+
+The task does not publish a version again when the version has a good build. Thus a second run of the task, or the run of a chapter, builds nothing. When a build fails, the task stops and builds nothing more. The message starts with the line of the build error that names the error. Then it gives the last 40 lines of the error.
+
+The full error is in `build_error` of the version (`cloacinactl package inspect`). The next run of the task removes a version whose build failed and publishes it again. Thus a run after a correction needs no clean-up.
+
+With `--chart-actuator`, the task gives each tenant compiler three limits that are not the defaults (`suite/workload.py`):
+
+| Limit | Value | Default | Why |
+|---|---|---|---|
+| Build time (`fleet.compiler.buildTimeoutSeconds`) | 3600 s | 600 s | One cargo call builds DuckDB from its C++ source. |
+| Address space of a build process (`fleet.compiler.buildRlimitMem`) | `8G` | `4G` | The `rustc` of the crate `aws-sdk-glue` had 3.8 GiB of resident memory in a build on macOS. A process needs more address space than that. |
+| Memory of the compiler pod (`fleet.compiler.resources.limits.memory`) | `6Gi` | `4Gi` | The same `rustc`, with the second job of cargo. |
+
+Only the pod that builds uses memory near its limit: the other compilers wait.
+
 On a deployment that is up, the pods of the server, the agents and the compilers roll to the new images. Then the task checks that each of these pods runs the digest that it pushed. It fails if a pod does not within 15 minutes. A run with no change of image restarts nothing. `--skip-build` pushes the images that are there under the tag `bdd-standing`; `--tag` sets the tag.
 
 Before the image builds, the task prints the size of the build context and stops when the free disk is under 30 GiB (`--disk-floor-gib`). `.dockerignore` leaves `bdd-standing-report/`, the chapter reports and `target/` out of the context.

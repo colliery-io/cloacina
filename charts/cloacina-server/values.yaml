@@ -457,6 +457,13 @@ fleet:
     targetDir: /workspace/target
     # -- `--build-timeout-s`. `0`: the compiler's default (600).
     buildTimeoutSeconds: 0
+    # -- `--build-rlimit-mem` (`CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM`):
+    # the address space limit of each process of a build, as bytes or with
+    # the suffix `K`, `M` or `G`. Empty: the compiler's default (`4G`). It is
+    # not `resources.limits.memory`, the memory of the container. A build
+    # that needs more address space fails with `Cannot allocate memory (os
+    # error 12)`.
+    buildRlimitMem: ""
     # -- Milliseconds between polls of the build queue.
     pollIntervalMs: 1000
     # -- How long (seconds) a tenant's build queue must be empty before its
