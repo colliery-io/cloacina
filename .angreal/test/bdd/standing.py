@@ -11,7 +11,8 @@ What it does, by flag:
 - no flag: bring the deployment up (or attach to it), deploy the Redpanda
   broker of the reactors (CLOACINA-T-1393), the receiver and the Postgres pod
   of the provider tasks (CLOACINA-T-1394), the MySQL pod (CLOACINA-T-1395),
-  the tenants and the workload, and
+  the AWS Emulator of the AWS provider tasks (CLOACINA-T-1396), the tenants
+  and the workload, and
   run the workload's feature. The deployment is left
   standing: this is not a test that tears down. The images are tagged with
   the commit and deployed by digest; on a deployment that is up, the server,
@@ -26,7 +27,8 @@ What it does, by flag:
   its commands and touch nothing. `--disturb-stop` stops it.
 - `--down`: remove the cluster and everything in it.
 
-The real run needs Docker, `kubectl` and `helm`, and builds three images. It
+The real run needs Docker, `kubectl` and `helm`, and builds three images
+(and the image of the AWS Emulator, when Docker does not have it). It
 is the maintainer's to start. See `features/README.md`.
 """
 
@@ -480,6 +482,9 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
         if not skip_build:
             _disk_gate(floor_gib, "the compiler image")
         world.prepare_compiler_image(skip_build, fresh=True)
+        print("\n--- build/push the AWS Emulator image (CLOACINA-T-1396) ---\n")
+        emulator_ref = world.prepare_aws_emulator_image(skip_build)
+        print(f"  {emulator_ref}")
 
         print("\n--- the digests of the pushed images ---\n")
         refs, digests = _pinned_images(kubeconfig, tag)
@@ -527,6 +532,9 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
 
             print("\n--- the MySQL pod of the MySQL tasks (CLOACINA-T-1395) ---\n")
             world.deploy_mysql()
+
+            print("\n--- the AWS Emulator of the AWS provider tasks (CLOACINA-T-1396) ---\n")
+            world.deploy_aws_emulator(emulator_ref, agent_ref)
 
             print("\n--- port-forward the server API ---\n")
             # A forward that starts again when its pod is replaced: the Failure

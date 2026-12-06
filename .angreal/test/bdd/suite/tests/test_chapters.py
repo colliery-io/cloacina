@@ -35,8 +35,9 @@ class DryRunTest(unittest.TestCase):
 
     def test_the_chapters_are_found_by_their_files(self):
         found = {chapter.name: chapter for chapter in chapters.discover()}
-        self.assertEqual(sorted(found), ["capacity", "failure", "mysql", "operations", "providers", "publishing",
-                                         "reactors", "run_once", "schedules", "standing",
+        self.assertEqual(sorted(found), ["capacity", "failure", "mysql", "operations", "providers",
+                                         "providers_aws", "publishing", "reactors", "run_once",
+                                         "schedules", "standing",
                                          "tenant_code", "tenants", "upgrade"])
         self.assertTrue(found["reactors"].has_rules)
         self.assertTrue(found["providers"].has_rules)

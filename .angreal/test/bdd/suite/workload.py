@@ -244,6 +244,46 @@ def mysql_run_id(tenant, fired):
     """The id of a scheduled run of the MySQL workflow: its tenant and its
     fire time, in epoch seconds."""
     return f"my.{tenant}.{int(fired)}"
+# --- the AWS tasks of each tenant (CLOACINA-T-1396) ----------------------------
+# Each tenant runs one workflow whose tasks are members of the four AWS
+# providers: s3, glue, athena and iceberg. They call the AWS Emulator of the
+# suite (`aws_emulator.py`). A member prints no mark, so the evidence of what
+# a member did is what a later member of the same run read back; it is in the
+# run's context. The names below are also in the fixture's own source; a unit
+# test compares them.
+AWS_PACKAGE = "standing-aws-py"
+AWS_WORKFLOW = "standing_aws"
+# The key in the run's context that holds what the AWS tasks gave back.
+AWS_RESULT_KEY = "standing_aws_result"
+# The key in the run's context that holds the run's id.
+AWS_RUN_KEY = "standing_aws_run"
+# The AWS tasks, in the order they run, each with its provider.
+AWS_TASKS = (
+    ("s3_put", "s3"),
+    ("s3_list", "s3"),
+    ("glue_db", "glue"),
+    ("glue_table", "glue"),
+    ("lake_table", "athena"),
+    ("athena_query", "athena"),
+    ("s3_get", "s3"),
+    ("lake_before", "iceberg"),
+    ("lake_append", "athena"),
+    ("lake_after", "iceberg"),
+    ("lake_trim", "athena"),
+    ("scratch_list", "s3"),
+    ("s3_delete", "s3"),
+)
+# The table of the Glue provider task, and the Iceberg table.
+AWS_MARKS_TABLE = "marks"
+AWS_LAKE_TABLE = "lake"
+# The Iceberg table is dropped when it has this many snapshots.
+AWS_LAKE_MAX_SNAPSHOTS = 48
+
+
+def aws_run_id(tenant, fired):
+    """The id of a scheduled run of the AWS workflow: its tenant and its
+    fire time, in epoch seconds."""
+    return f"aw.{tenant}.{int(fired)}"
 
 
 class Package:
@@ -302,6 +342,12 @@ PACKAGES = (
             "twice an hour the database answers the first attempt with a deadlock",
             # The compiler builds the bundled MySQL provider too.
             build_timeout_s=2400),
+    Package(AWS_PACKAGE, AWS_WORKFLOW, "python",
+            "tasks of the four AWS providers (s3, glue, athena, iceberg) on the AWS Emulator; "
+            "each run reads back what it wrote",
+            # The compiler builds four native providers, one cargo call for
+            # each; each one builds the AWS SDK.
+            build_timeout_s=3 * COMPILER_BUILD_TIMEOUT_S // 2),
 )
 
 
@@ -339,6 +385,7 @@ SCHEDULES = (
     Schedule("standing_flaky", FIVE_MINUTES, 300),
     Schedule(PROVIDERS_WORKFLOW, FIVE_MINUTES, 300),
     Schedule(MYSQL_WORKFLOW, FIVE_MINUTES, 300),
+    Schedule(AWS_WORKFLOW, FIVE_MINUTES, 300),
     Schedule(DRIVER_WORKFLOW, FIVE_MINUTES, 300, kind="instance", instance=DRIVER_INSTANCE,
              bind_driver_secret=True),
 )
@@ -399,6 +446,9 @@ EVIDENCE = {
     "providers.mysql_run_once": [MYSQL_WORKFLOW],
     "providers.mysql_rows": [MYSQL_WORKFLOW],
     "providers.mysql_retry": [MYSQL_WORKFLOW],
+    "providers.aws_run_once": [AWS_WORKFLOW],
+    "providers.aws_written_once": [AWS_WORKFLOW],
+    "providers.aws_read_back": [AWS_WORKFLOW],
 }
 
 WITHOUT_EVIDENCE = {

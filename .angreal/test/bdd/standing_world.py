@@ -21,7 +21,8 @@ import subprocess
 import time
 from pathlib import Path
 
-from .suite import alerts, mysql_pod, provider_services, receiver, redpanda, workload
+from .suite import (alerts, aws_emulator, mysql_pod, provider_services, receiver, redpanda,
+                    workload)
 from .world import PublishWorld
 
 TERMINAL = ("Completed", "Failed", "Cancelled")
@@ -331,6 +332,39 @@ class StandingWorld(PublishWorld):
             raise AssertionError("the databases of the MySQL tasks were not made: "
                                  f"{proc.stderr.strip()[-400:]}")
         print(f"  a user and a database for each of {', '.join(sorted(passwords))}")
+
+    def prepare_aws_emulator_image(self, skip_build):
+        """The image of the AWS Emulator (CLOACINA-T-1396) in the local
+        registry, built from `providers/aws-emulator/Dockerfile` when Docker
+        does not have it. Its tag comes from the Dockerfile, not from the
+        commit: the same Dockerfile is built one time, and the emulator's pod
+        does not start again at each bring-up. Returns the in-cluster ref."""
+        folder = self.root / "providers" / "aws-emulator"
+        tag = aws_emulator.image_tag((folder / "Dockerfile").read_text())
+        host_ref = f"{self._registry_host()}/{aws_emulator.IMAGE_NAME}:{tag}"
+        present = subprocess.run(["docker", "image", "inspect", host_ref],
+                                 capture_output=True).returncode == 0
+        if not present:
+            if skip_build:
+                raise AssertionError(f"--skip-build but no image {host_ref}; drop --skip-build "
+                                     "to build providers/aws-emulator/Dockerfile")
+            subprocess.run(["docker", "build", "-t", host_ref, str(folder)], check=True)
+        subprocess.run(["docker", "push", host_ref], check=True)
+        return f"{self._registry_k8s()}/{aws_emulator.IMAGE_NAME}:{tag}"
+
+    def deploy_aws_emulator(self, emulator_image, relay_image):
+        """The AWS Emulator of the AWS provider tasks (CLOACINA-T-1396) in
+        the deployment's namespace, with its relay (`suite/aws_emulator.py`)
+        on `relay_image` (the agent image: it has Python). The pod is ready
+        when the emulator has the bucket of each tenant."""
+        script = (Path(__file__).resolve().parent / "suite" / "aws_emulator.py").read_text()
+        self._apply(aws_emulator.manifests(self.ns, emulator_image, relay_image, script,
+                                           self.tenants, python=workload.AGENT_PYTHON),
+                    "the AWS Emulator")
+        self.kubectl("rollout", "status", f"deploy/{aws_emulator.NAME}", "-n", self.ns,
+                     "--timeout=300s")
+        print("  a bucket for each of "
+              + ", ".join(aws_emulator.bucket(tenant) for tenant in sorted(self.tenants)))
 
     def restart_agents(self, tenants):
         """Restart the agent Deployment of each tenant that has one, so its

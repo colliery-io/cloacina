@@ -184,8 +184,8 @@ class HealthyTest(unittest.TestCase):
         self.assertIn("1 waiting tasks say that a max holds them back",
                       verdicts["capacity.held_back_reasons"].evidence)
         self.assertIn("3 of them waited", verdicts["capacity.held_work_runs"].evidence)
-        # team_b 11:25 (two jobs) and team_c 11:25; team_b 11:30 is after the window.
-        self.assertIn("4 runs of other tenants", verdicts["capacity.others_on_time"].evidence)
+        # team_b 11:25 (five jobs) and team_c 11:25; team_b 11:30 is after the window.
+        self.assertIn("6 runs of other tenants", verdicts["capacity.others_on_time"].evidence)
         self.assertIn("4 tasks in flight on 3 agents", verdicts["capacity.fits_in_flight"].evidence)
 
 
