@@ -184,12 +184,12 @@ jobs:
       - name: Loop the script tests (temporary)
         if: matrix.os == 'ubuntu-latest'
         run: |
-          cargo test -p cloacinactl --lib --no-run
+          cargo test -p cloacinactl --bin cloacinactl --no-run
           cargo test -p cloacina-compiler --lib --no-run
           pass=0; fail=0; busy=0
           for i in $(seq 1 50); do
             ok=true
-            cargo test -q -p cloacinactl --lib vendor -- --test-threads=32 > run.log 2>&1 || ok=false
+            cargo test -q -p cloacinactl --bin cloacinactl vendor -- --test-threads=32 > run.log 2>&1 || ok=false
             cargo test -q -p cloacina-compiler --lib python -- --test-threads=32 >> run.log 2>&1 || ok=false
             if $ok; then pass=$((pass+1)); else
               fail=$((fail+1))
