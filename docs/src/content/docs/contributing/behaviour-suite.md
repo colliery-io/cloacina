@@ -28,7 +28,7 @@ angreal test bdd standing --dry-run
 angreal test bdd standing --self-test
 ```
 
-`--dry-run` parses each feature, matches each step to exactly one definition, loads the rules, and checks the workload description. `--self-test` runs the unit tests of the checker (also `python3 -I .angreal/test/bdd/suite/tests/run.py`). Neither needs a cluster.
+`--dry-run` parses each feature, matches each step to exactly one definition, loads the rules, and checks the workload description. `--self-test` runs the unit tests of the checker (also `python3 -I .angreal/test/bdd/suite/tests/run.py`). Neither needs a cluster. The CI job Quick Checks runs the unit tests of the checker on each pull request that changes `.angreal/`.
 
 ## Bring the deployment up
 
