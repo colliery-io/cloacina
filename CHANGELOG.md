@@ -890,7 +890,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   version stays 1.
 
 - **Compiler, development only: `--dev-workspace` also builds a bundled
-  provider against the local crates** (CLOACINA-T-1323).
+  provider against the local crates** (CLOACINA-T-1323). A provider that
+  names a crate by a relative `path` builds too: the path means the folder
+  beside the provider, not beside the copy that the compiler builds
+  (CLOACINA-T-1394).
 
 - **A package records its source** (CLOACINA-T-1372): `[metadata] source =
   { repository, commit, path, dirty }` in `package.toml`, each field optional.
@@ -1191,6 +1194,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docs/flags/cloacina-server.json`.
 
 ### Changed
+
+- **A provider with a `path` dependency that has no crate fails with an
+  error that names it** (CLOACINA-T-1394). `cloacinactl constructor package`
+  and the compiler, when it bundles a provider, check each `path` dependency
+  of the provider's manifest before cargo runs. The error names the provider,
+  the dependency and the folder with no crate, and says that a bundled
+  provider must name the core crates by version. Before, the build stopped
+  with cargo's `failed to read .../Cargo.toml`.
 
 - **fidius 0.6.1** (CLOACINA-T-1398). The fidius crates move from `=0.6.0`
   to `=0.6.1`, with the providers, examples and fixtures. The ABI version

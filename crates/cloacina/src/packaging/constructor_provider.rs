@@ -225,6 +225,10 @@ pub enum ProviderPackageError {
     /// The underlying fidius pack step failed.
     #[error("pack failed: {0}")]
     Pack(String),
+    /// The provider's manifest names a dependency by a path that has no crate
+    /// (CLOACINA-T-1394).
+    #[error("{0}")]
+    PathDependency(String),
 }
 
 /// Build, assemble, (optionally sign,) and pack a `#[constructor]` provider crate
@@ -285,6 +289,13 @@ pub fn package_constructor_provider_with(
                 .map_err(|e| ProviderPackageError::Io(format!("create dev copy dir: {e}")))?;
             copy_crate(crate_dir, dev_copy.path())
                 .map_err(|e| ProviderPackageError::Io(format!("copy the provider crate: {e}")))?;
+            // A relative `path` dependency means a folder beside the
+            // provider, not beside the copy (CLOACINA-T-1394).
+            if let Some(manifest) = absolute_path_dependencies(crate_dir)? {
+                std::fs::write(dev_copy.path().join("Cargo.toml"), manifest).map_err(|e| {
+                    ProviderPackageError::Io(format!("write the manifest of the copy: {e}"))
+                })?;
+            }
             // The lock names the crates of crates.io.
             let _ = std::fs::remove_file(dev_copy.path().join("Cargo.lock"));
             super::build_child::inject_dev_patch(dev_copy.path(), workspace);
@@ -296,7 +307,10 @@ pub fn package_constructor_provider_with(
             };
             (dev_copy.path(), &dev_policy)
         }
-        None => (crate_dir.as_path(), policy),
+        None => {
+            check_path_dependencies(crate_dir)?;
+            (crate_dir.as_path(), policy)
+        }
     };
 
     // 1. Build the component: a wasm32-wasip2 or wasm32-wasip3 component (WASM,
@@ -486,6 +500,108 @@ fn copy_crate(from: &Path, to: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The tables of a manifest that hold dependencies.
+const DEPENDENCY_TABLES: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
+
+/// Fail when the provider crate at `crate_dir` names a dependency by a path
+/// that has no crate (CLOACINA-T-1394). Cargo reports the missing file only;
+/// this error names the provider, the dependency and the way out.
+pub(crate) fn check_path_dependencies(crate_dir: &Path) -> Result<(), ProviderPackageError> {
+    absolute_path_dependencies(crate_dir).map(|_| ())
+}
+
+/// The manifest of the provider crate at `crate_dir` with each relative
+/// `path` dependency made absolute, so a copy of the crate in another folder
+/// builds against the same crates. `None` when the manifest has no relative
+/// path dependency, or cannot be read (cargo then reports it). An error when
+/// a path dependency, relative or not, has no crate.
+fn absolute_path_dependencies(crate_dir: &Path) -> Result<Option<String>, ProviderPackageError> {
+    let Ok(raw) = std::fs::read_to_string(crate_dir.join("Cargo.toml")) else {
+        return Ok(None);
+    };
+    let Ok(mut doc) = raw.parse::<toml::Table>() else {
+        return Ok(None);
+    };
+    let provider = doc
+        .get("package")
+        .and_then(|p| p.get("name"))
+        .and_then(|n| n.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| crate_dir.display().to_string());
+    let base = std::path::absolute(crate_dir)
+        .map_err(|e| ProviderPackageError::Io(format!("{}: {e}", crate_dir.display())))?;
+
+    let mut changed = false;
+    absolute_paths_of(&mut doc, &base, &provider, &mut changed)?;
+    if let Some(toml::Value::Table(targets)) = doc.get_mut("target") {
+        for (_, target) in targets.iter_mut() {
+            if let Some(target) = target.as_table_mut() {
+                absolute_paths_of(target, &base, &provider, &mut changed)?;
+            }
+        }
+    }
+    if !changed {
+        return Ok(None);
+    }
+    toml::to_string(&doc)
+        .map(Some)
+        .map_err(|e| ProviderPackageError::Io(format!("write the manifest of {provider}: {e}")))
+}
+
+/// [`absolute_path_dependencies`] for the dependency tables of one table: the
+/// manifest itself, or one `[target.<cfg>]` table.
+fn absolute_paths_of(
+    table: &mut toml::Table,
+    base: &Path,
+    provider: &str,
+    changed: &mut bool,
+) -> Result<(), ProviderPackageError> {
+    for key in DEPENDENCY_TABLES {
+        let Some(toml::Value::Table(deps)) = table.get_mut(key) else {
+            continue;
+        };
+        for (name, spec) in deps.iter_mut() {
+            let Some(toml::Value::String(path)) =
+                spec.as_table_mut().and_then(|spec| spec.get_mut("path"))
+            else {
+                continue;
+            };
+            let resolved = lexical_join(base, Path::new(path.as_str()));
+            if !resolved.join("Cargo.toml").exists() {
+                return Err(ProviderPackageError::PathDependency(format!(
+                    "provider `{provider}` names `{name}` by path (`{path}`), and there is \
+                     no crate at {}. A bundled provider must name the core crates by \
+                     version (a compiler with --dev-workspace builds them from its \
+                     checkout), or the path must exist where the provider is built.",
+                    resolved.display()
+                )));
+            }
+            if Path::new(path.as_str()).is_relative() {
+                *path = resolved.to_string_lossy().into_owned();
+                *changed = true;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `base` joined with `path`, with `.` and `..` taken out by name (no file
+/// system call): the folder cargo means by a `path` of a manifest in `base`.
+fn lexical_join(base: &Path, path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for part in base.join(path).components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// `cargo build --lib --target <target> [--release]` in `crate_dir`, then
@@ -736,6 +852,94 @@ mod tests {
             dependencies: vec![],
             description: None,
             author: None,
+        }
+    }
+
+    /// A folder tree `<root>/crates/core-crate` and
+    /// `<root>/providers/a-provider`, whose manifest names `core-crate` by the
+    /// relative path `core_path`, as the providers of this repository do.
+    fn provider_with_path_dep(root: &Path, core_path: &str) -> PathBuf {
+        let core = root.join("crates/core-crate");
+        std::fs::create_dir_all(&core).unwrap();
+        std::fs::write(
+            core.join("Cargo.toml"),
+            "[package]\nname = \"core-crate\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        let provider = root.join("providers/a-provider");
+        std::fs::create_dir_all(&provider).unwrap();
+        std::fs::write(
+            provider.join("Cargo.toml"),
+            format!(
+                "[workspace]\n\n[package]\nname = \"a-provider\"\nversion = \"0.1.0\"\n\n\
+                 [dependencies]\nserde = \"1\"\n\
+                 core-crate = {{ path = \"{core_path}\", features = [\"http\"] }}\n\n\
+                 [target.'cfg(unix)'.dependencies]\nother = {{ path = \"{core_path}\", package = \"core-crate\" }}\n"
+            ),
+        )
+        .unwrap();
+        provider
+    }
+
+    /// The copy that the dev workspace builds is in another folder: each
+    /// relative path of the manifest becomes the absolute path of the crate
+    /// beside the provider, and the rest of the dependency stays
+    /// (CLOACINA-T-1394).
+    #[test]
+    fn a_relative_path_dependency_becomes_absolute_for_the_copy() {
+        let root = tempfile::TempDir::new().unwrap();
+        let provider = provider_with_path_dep(root.path(), "../../crates/core-crate");
+        let manifest = absolute_path_dependencies(&provider)
+            .unwrap()
+            .expect("a manifest with a relative path changes");
+        let doc: toml::Table = manifest.parse().unwrap();
+        let want = root.path().join("crates/core-crate");
+        let dep = &doc["dependencies"]["core-crate"];
+        assert_eq!(dep["path"].as_str(), Some(want.to_str().unwrap()));
+        assert_eq!(dep["features"][0].as_str(), Some("http"));
+        assert_eq!(doc["dependencies"]["serde"].as_str(), Some("1"));
+        let other = &doc["target"]["cfg(unix)"]["dependencies"]["other"];
+        assert_eq!(other["path"].as_str(), Some(want.to_str().unwrap()));
+        assert!(check_path_dependencies(&provider).is_ok());
+    }
+
+    /// A manifest with no relative path is left as it is.
+    #[test]
+    fn a_manifest_with_no_relative_path_does_not_change() {
+        let root = tempfile::TempDir::new().unwrap();
+        let core = root.path().join("crates/core-crate");
+        let provider = provider_with_path_dep(root.path(), core.to_str().unwrap());
+        assert_eq!(absolute_path_dependencies(&provider).unwrap(), None);
+    }
+
+    /// A path with no crate fails before cargo runs, with or without the dev
+    /// workspace, and the error names the provider, the dependency, the
+    /// folder and the fix (CLOACINA-T-1394).
+    #[test]
+    fn a_path_dependency_with_no_crate_is_named_with_the_fix() {
+        let root = tempfile::TempDir::new().unwrap();
+        let provider = provider_with_path_dep(root.path(), "../../../crates/core-crate");
+        let opts = ProviderPackageOptions::new(provider.clone());
+        let missing = root.path().parent().unwrap().join("crates/core-crate");
+        for policy in [
+            ChildPolicy::inherit(),
+            ChildPolicy::inherit().dev_workspace(root.path()),
+        ] {
+            let err = package_constructor_provider_with(&opts, &policy).unwrap_err();
+            assert!(
+                matches!(err, ProviderPackageError::PathDependency(_)),
+                "{err:?}"
+            );
+            let text = err.to_string();
+            for part in [
+                "provider `a-provider`",
+                "`core-crate` by path (`../../../crates/core-crate`)",
+                missing.to_str().unwrap(),
+                "by version",
+                "--dev-workspace",
+            ] {
+                assert!(text.contains(part), "no {part:?} in: {text}");
+            }
         }
     }
 
