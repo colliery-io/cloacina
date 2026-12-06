@@ -5,6 +5,17 @@ cloacina core (ADR A-0010); config-schema changes are breaking changes.
 
 ## [0.1.0] - UNRELEASED
 
+### Fixed
+
+- The catalog that the members keep is now one for each tokio runtime, not
+  one for the process (CLOACINA-T-1405). A catalog keeps its connections,
+  and a connection stops when the runtime that opened it stops. A call from
+  a different runtime could get such a connection and fail with `hyper`'s
+  `DispatchGone` ("runtime dropped the dispatch task"). A loaded provider
+  has one runtime; the host can stop it, and the next call starts a new
+  one. `tokio` (feature `rt`) is now a dependency of the library, for the
+  id of the runtime.
+
 ### Added
 
 - The first version (CLOACINA-T-1342, COLLIERY-I-0697). A native provider

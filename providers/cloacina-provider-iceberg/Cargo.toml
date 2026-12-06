@@ -52,7 +52,7 @@ default = ["native"]
 native = []
 # `fixture`: writes a small Iceberg table with data files, for the emulator
 # tests and the certify harness. Not for workflows.
-fixture = ["dep:arrow-array", "dep:arrow-schema", "dep:parquet", "dep:tokio"]
+fixture = ["dep:arrow-array", "dep:arrow-schema", "dep:parquet", "tokio/rt-multi-thread", "tokio/macros"]
 
 [dependencies]
 cloacina-macros = { path = "../../crates/cloacina-macros" }
@@ -85,12 +85,13 @@ aws-sdk-glue = { version = "=1.191.0", default-features = false, features = ["rt
 aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "default-https-client", "http-1x"] }
 aws-smithy-types = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+# The id of the runtime, in the key of the catalog cache (`ops::catalog`).
+tokio = { version = "1.45", default-features = false, features = ["rt"] }
 
 # `fixture` only, at the versions iceberg 0.11.0 uses.
 arrow-array = { version = "58.4", optional = true }
 arrow-schema = { version = "58.4", optional = true }
 parquet = { version = "58.4", default-features = false, optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "macros"], optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
