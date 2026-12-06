@@ -135,6 +135,22 @@ jobs:
           eval "$(angreal aws-emulator env)"
           cargo test --manifest-path providers/cloacina-provider-iceberg/Cargo.toml --features fixture
 
+      # CLOACINA-T-1405, temporary: shows that the emulator tests of the
+      # iceberg provider pass each time. Removed before the merge.
+      - name: Iceberg provider tests, 10 more runs (temporary)
+        env:
+          CLOACINA_AWS_EMULATOR_REQUIRED: "1"
+        run: |
+          eval "$(angreal aws-emulator env)"
+          pass=0
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            echo "::group::iceberg emulator tests, run $i"
+            cargo test --manifest-path providers/cloacina-provider-iceberg/Cargo.toml --features fixture --test emulator
+            pass=$((pass + 1))
+            echo "::endgroup::"
+          done
+          echo "T1405 iceberg emulator tests: $pass of 10 runs passed"
+
       - name: Iceberg provider certify harness
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
