@@ -145,7 +145,7 @@ postgresql:
     database: cloacina
   networkPolicy:
     # -- Ingress to bundled Postgres (CLOACINA-T-1069): port 5432 is open only
-    # to the server pods, the chart's compiler, the tenant compilers (with
+    # to the server pods, the chart's compiler, the build Jobs of the tenants (with
     # `fleet.actuator=kubernetes` and `fleet.compiler.enabled`) and the peers
     # in `from`. `false` leaves it open to every source.
     enabled: true
@@ -432,7 +432,7 @@ fleet:
     # compiler (`compiler.*`) is not rendered.
     enabled: true
     image:
-      # -- Image of the tenant compilers. Empty: the image of the chart's own
+      # -- Image of the build Jobs. Empty: the image of the chart's own
       # compiler (`compiler.image`).
       repository: ""
       # -- Tag of the tenant compiler image. Empty: the tag of the chart's own
@@ -488,15 +488,15 @@ fleet:
         memory: 6Gi
     databaseUrlSecretRef:
       # -- Secret in the release namespace that holds the database URL the
-      # tenant compilers connect with. Empty: the server's own `DATABASE_URL`
+      # build Jobs connect with. Empty: the server's own `DATABASE_URL`
       # (with `postgresql.enabled`, the bundled database by its full Service
       # name). The server copies the URL into a Secret `cloacina-compiler-db`
-      # in each tenant namespace that has a compiler. The host of the URL must
+      # in each tenant namespace that has a build. The host of the URL must
       # resolve from the tenant namespaces: a short Service name does not.
       name: ""
       # -- Key inside that Secret.
       key: database-url
-    # -- Egress of the compiler pods (their NetworkPolicy; written when
+    # -- Egress of the build pods (their NetworkPolicy; written when
     # `fleet.networkPolicy.enabled`). DNS and the database port are always
     # allowed; this says where crates come from. `internet`: TCP 443 to every
     # public IPv4 address, private and link-local ranges left out. `all`:
@@ -509,7 +509,7 @@ fleet:
     # -- CIDRs of the database. Empty: the database port of the URL is allowed
     # to every destination.
     databaseCidrs: []
-    # -- Size limit of the home emptyDir of a hardened compiler pod
+    # -- Size limit of the home emptyDir of a hardened build pod
     # (`CLOACINA_TENANT_COMPILER_HOME_SIZE`). The build folder is there, with
     # the Python vendoring folders of a build: about 0.75 GiB at the peak of a
     # build of a heavy set (286 MiB unpacked) for two platforms.

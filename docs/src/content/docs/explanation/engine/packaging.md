@@ -48,26 +48,36 @@ C4Container
     System_Boundary(cloacina, "Cloacina") {
         Container(cloacinactl, "cloacinactl", "Rust CLI", "Packs, signs and uploads a package.")
         Container(agent, "cloacina-agent", "Rust", "Loads the library and the members, and runs them in worker processes.")
-        Container(compiler, "cloacina-compiler", "Rust, cargo, uv", "Builds the library of a package and the providers that it names.")
-        Container(server, "cloacina-server", "Rust, axum", "Checks and stores an upload, and gives the build to the agents.")
+        Container(compiler, "cloacina-compiler --build-id", "Rust, cargo, uv", "Builds the library of one package and the providers that it names, then ends.")
+        Container(server, "cloacina-server", "Rust, axum", "Checks and stores an upload, starts a build Job, and gives the build to the agents.")
         ContainerDb(db, "Database", "PostgreSQL", "Holds the uploaded archives, the built libraries and the provider archives.")
     }
 
     Rel(author, cloacinactl, "Packs and uploads a package")
     Rel(cloacinactl, server, "Uploads the archive", "HTTP")
-    Rel(server, db, "Stores the archive, reads the build", "SQL")
-    Rel(compiler, db, "Claims a build, stores the result", "SQL")
+    Rel(server, db, "Stores the archive, claims a build, reads the result", "SQL")
+    Rel(server, compiler, "Starts a Job for each build", "Kubernetes API")
+    Rel(compiler, db, "Stores the result", "SQL")
     Rel(compiler, registry, "Downloads crates and wheels", "HTTPS")
     Rel(agent, server, "Fetches the library and the providers", "HTTP")
 
     UpdateRelStyle(author, cloacinactl, $offsetY="-40")
     UpdateRelStyle(cloacinactl, server, $offsetX="-125")
     UpdateRelStyle(server, db, $offsetX="-45", $offsetY="105")
+    UpdateRelStyle(server, compiler, $offsetX="50", $offsetY="-25")
     UpdateRelStyle(agent, server, $offsetX="40")
     UpdateRelStyle(compiler, db, $offsetX="40")
     UpdateRelStyle(compiler, registry, $offsetX="80")
     UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
 ```
+
+With the Kubernetes actuator, the server starts one Job for each build in
+the namespace of the tenant, and the Job runs `cloacina-compiler --build-id`.
+With the Docker actuator, each build is one container. The diagram does not
+show Kubernetes or Docker, which run the Job or the container. It also does
+not show the maintenance build (`--maintenance`), or a compiler that you
+start yourself with no `--build-id`: that compiler claims its builds from the
+database. See [The agent fleet](../../service/execution-agent-fleet/#the-server-how-a-package-build-starts).
 
 The registry of uploaded packages is not a container. It is the type
 `WorkflowRegistryImpl`, which the server and the compiler use to read and
@@ -89,30 +99,33 @@ C4Component
     ContainerDb(db, "Database", "PostgreSQL", "Holds the uploaded archives, the built libraries and the provider archives.")
     System_Ext(registry, "Crate and wheel indexes", "crates.io and a Python package index, or mirrors of them.")
 
-    Container_Boundary(compiler, "cloacina-compiler") {
-        Component(loopp, "loopp", "Rust", "Claims the next build, and marks it success or failed.")
+    Container_Boundary(compiler, "cloacina-compiler --build-id") {
+        Component(oneshot, "oneshot", "Rust", "Builds the row that the server claimed, and marks it success or failed.")
         Component(build, "build", "Rust, cargo, uv", "Unpacks the source and builds the library of the package.")
         Component(provider_bundle, "provider_bundle", "Rust, cargo", "Finds, builds and packs each provider that the package names.")
         Component(describe, "describe", "Rust, child process", "Opens the built library and writes the metadata document.")
     }
 
-    Rel(server, db, "Stores the archive", "SQL")
-    Rel(loopp, db, "Claims a build, stores the library and the document", "SQL")
-    Rel(loopp, build, "Calls execute_build")
+    Rel(server, db, "Stores the archive, claims the build", "SQL")
+    Rel(oneshot, db, "Stores the library and the document", "SQL")
+    Rel(oneshot, build, "Calls execute_build")
     Rel(build, provider_bundle, "Calls pack_providers_with")
     Rel(build, db, "Stores the provider archives", "SQL")
     Rel(build, describe, "Starts the child")
     Rel(provider_bundle, registry, "Downloads the provider crates", "HTTPS")
 
     UpdateRelStyle(server, db, $offsetX="-60", $offsetY="-45")
-    UpdateRelStyle(loopp, db, $offsetX="-310", $offsetY="-45")
-    UpdateRelStyle(loopp, build, $offsetX="-52", $offsetY="-40")
+    UpdateRelStyle(oneshot, db, $offsetX="-310", $offsetY="-45")
+    UpdateRelStyle(oneshot, build, $offsetX="-52", $offsetY="-40")
     UpdateRelStyle(build, provider_bundle, $offsetX="-70", $offsetY="-40")
     UpdateRelStyle(build, db, $offsetX="10", $offsetY="-45")
     UpdateRelStyle(build, describe, $offsetX="50")
     UpdateRelStyle(provider_bundle, registry, $offsetX="10", $offsetY="-35")
     UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
 ```
+
+In a compiler that you start with no `--build-id`, `loopp` takes the place of
+`oneshot`: it claims the next build itself, in a loop.
 
 `provider_bundle` is a module of `cloacina::packaging`; the compiler links
 it. It finds a provider crate with `cargo metadata`, reads the kind from the
