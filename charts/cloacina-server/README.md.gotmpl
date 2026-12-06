@@ -107,7 +107,7 @@ allowed whatever the policy.
 | Server API, 8080 | the server pods; with `fleet.actuator=kubernetes`, the agent pods of the tenant namespaces | `server.networkPolicy.from` |
 | Server metrics, 9090 | nobody | `metrics.networkPolicy.from` |
 | Chart compiler, 9000 (`/health`, `/v1/status`) | nobody | `compiler.networkPolicy.from` |
-| Bundled Postgres, 5432 | the server pods, the chart's compiler, the tenant compilers | `postgresql.networkPolicy.from` |
+| Bundled Postgres, 5432 | the server pods, the chart's compiler, the build Jobs of the tenants | `postgresql.networkPolicy.from` |
 
 Each `from` is a list of NetworkPolicy peers. The ingress controller or
 gateway goes in `server.networkPolicy.from`, with agents you run yourself

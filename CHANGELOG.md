@@ -52,6 +52,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `get` and `list`. It needs Kubernetes 1.26 or later (`podFailurePolicy`).
   - The chart's own compiler (`compiler.enabled`) and the claim loop of
     `cloacina-compiler` stay, for an install with no actuator.
+  - Upgrade: with the Helm chart, you do not delete or create anything. The
+    chart gives the RBAC, the server deletes the old Deployments, and the
+    builds start as Jobs. The chart ignores the removed values and does not
+    stop on them, so change your values file: `cacheClaim.enabled: false`
+    becomes `cache.kind: none`, and `cacheClaim.size` and
+    `cacheClaim.storageClass` become `cache.size` and `cache.storageClass`.
+    With a ClusterRole of your own, add `create`, `delete`, `get` and `list`
+    on `batch/jobs` before the upgrade.
 
 - **Server: a reactor runs on an agent of its tenant** (COLLIERY-I-0689,
   CLOACINA-A-0024). On a server without `--single-trust`, each reactor of a
