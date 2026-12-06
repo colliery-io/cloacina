@@ -28,6 +28,14 @@ cloacina core (ADR A-0010); config-schema changes are breaking changes.
   the table (the table properties `commit.retry.*`). When each try loses,
   the task fails with a message that has "commit conflict". The table then
   has no snapshot of the run; the data file of the run stays in S3.
+- The append does not read the manifests of the table: the name of its data
+  file is new for each run, so the duplicate check of the fast append is
+  off.
+- On the AWS Emulator 1.0.1031, Athena does not read and does not insert
+  into a table after `append_rows` (or any writer on the `iceberg` crate)
+  committed to it: its query engine does not read the manifest list of that
+  snapshot. `list_snapshots`, `new_snapshot` and the scan of the `iceberg`
+  crate read it. The emulator tests hold this fact.
 - `arrow-array`, `parquet` and `uuid` are dependencies of the library now.
   The feature `fixture` appends with the same code as the member.
 

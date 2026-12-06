@@ -18,8 +18,10 @@
 //! Emulator, with Parquet data files on its S3, read by the members' calls.
 //!
 //! CLOACINA-T-1405: the write of `append_rows` (a data file and a commit
-//! with no Athena), read back by `list_snapshots`' call and by an Athena
-//! `SELECT`; the `append_key`; and the commit conflict.
+//! with no Athena), read back by `list_snapshots`' call and by the scan of
+//! the `iceberg` crate; the `append_key`; and the commit conflict. The
+//! Athena of the emulator does not read a snapshot of the `iceberg` crate:
+//! two tests hold that fact.
 //!
 //! Start the emulator and set its variables first:
 //!
@@ -367,7 +369,7 @@ fn text(rows: &[Vec<Option<String>>]) -> Vec<Vec<&str>> {
 }
 
 #[tokio::test]
-async fn append_rows_commits_one_snapshot_that_list_snapshots_and_athena_read() {
+async fn append_rows_commits_one_snapshot_that_list_snapshots_reads() {
     let Some((cfg, catalog, db)) = setup("t1405_append").await else {
         return;
     };
@@ -580,8 +582,8 @@ async fn an_append_key_stops_a_second_append_of_the_same_run() {
     assert_eq!(scan(&catalog, &db, "orders").await.len(), 3);
 }
 
-/// The table of the standing AWS workflow (CLOACINA-T-1396): Athena makes
-/// it and inserts into it, and `append_rows` appends to it.
+/// A table like `lake` of the standing AWS workflow (CLOACINA-T-1396):
+/// Athena makes it and inserts into it, and `append_rows` appends to it.
 #[tokio::test]
 async fn append_rows_appends_to_a_table_that_athena_made() {
     let Some((cfg, catalog, db)) = setup("t1405_athena_table").await else {
@@ -612,23 +614,37 @@ async fn append_rows_appends_to_a_table_that_athena_made() {
     .unwrap();
     assert!(a.committed);
     let got = ops::read_snapshots(&cfg, &db, "lake").await.unwrap();
-    eprintln!(
-        "PROBE snapshots of the Athena table: {}",
-        serde_json::to_string(&got.snapshots).unwrap()
-    );
     assert_eq!(got.snapshots.len(), 2);
     assert_eq!(Some(got.snapshots[1].snapshot_id), a.snapshot_id);
+    assert_eq!(
+        got.snapshots[1].parent_snapshot_id,
+        Some(got.snapshots[0].snapshot_id)
+    );
     assert_eq!(got.snapshots[1].summary["total-records"], "2");
-    eprintln!(
-        "PROBE athena select after append_rows: {:?}",
-        try_athena("SELECT run, slot FROM lake ORDER BY slot", &db).await
+    assert_eq!(
+        got.snapshots[1].summary[write::APPEND_KEY_PROPERTY],
+        "member-1"
     );
-    eprintln!(
-        "PROBE athena insert after append_rows: {:?}",
-        try_athena("INSERT INTO lake VALUES ('athena-2', 3)", &db).await
-    );
+
+    // After that commit, the Athena of the AWS Emulator (1.0.1031) can not
+    // read the table and can not insert into it: it does not read the
+    // manifest list that the `iceberg` crate writes. When one of these
+    // fails, the emulator reads it: compare the rows here, and change the
+    // note in the provider's CHANGELOG.
+    for sql in [
+        "SELECT run, slot FROM lake ORDER BY slot",
+        "INSERT INTO lake VALUES ('athena-2', 3)",
+    ] {
+        let e = try_athena(sql, &db)
+            .await
+            .expect_err("the emulator's Athena uses the table now");
+        assert!(
+            e.contains("this emulator's query engine does not read"),
+            "{sql}: {e}"
+        );
+    }
     let got = ops::read_snapshots(&cfg, &db, "lake").await.unwrap();
-    eprintln!("PROBE snapshots after the insert: {}", got.snapshots.len());
+    assert_eq!(got.snapshots.len(), 2);
 }
 
 /// A Glue catalog where a different writer wins: before each of the first

@@ -133,7 +133,7 @@ jobs:
           CLOACINA_AWS_EMULATOR_REQUIRED: "1"
         run: |
           eval "$(angreal aws-emulator env)"
-          cargo test --manifest-path providers/cloacina-provider-iceberg/Cargo.toml --features fixture -- --nocapture
+          cargo test --manifest-path providers/cloacina-provider-iceberg/Cargo.toml --features fixture
 
       - name: Iceberg provider certify harness
         env:
