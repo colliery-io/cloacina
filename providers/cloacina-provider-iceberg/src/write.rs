@@ -303,7 +303,12 @@ pub async fn append(
     let data_files: Vec<String> = files.iter().map(|f| f.file_path().to_string()).collect();
 
     let tx = Transaction::new(&t);
-    let mut action = tx.fast_append().add_data_files(files);
+    // No check for a data file that the table has already: the name of the
+    // file is new (a UUID). The check reads each manifest of the table.
+    let mut action = tx
+        .fast_append()
+        .with_check_duplicate(false)
+        .add_data_files(files);
     if let Some(key) = append_key {
         action = action.set_snapshot_properties(HashMap::from([(
             APPEND_KEY_PROPERTY.to_string(),

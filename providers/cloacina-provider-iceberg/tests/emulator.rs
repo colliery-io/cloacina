@@ -419,9 +419,16 @@ async fn append_rows_commits_one_snapshot_that_list_snapshots_and_athena_read() 
         [["1", "Robin"], ["2", "NULL"]]
     );
 
-    eprintln!(
-        "PROBE athena select on a table that iceberg-rust made: {:?}",
-        try_athena("SELECT id, name FROM orders ORDER BY id", &db).await
+    // The Athena of the AWS Emulator (1.0.1031) does not read the manifest
+    // list that the `iceberg` crate writes. When this fails, the emulator
+    // reads it: compare the rows of the `SELECT` here, and change the note
+    // in the provider's CHANGELOG.
+    let e = try_athena("SELECT id, name FROM orders ORDER BY id", &db)
+        .await
+        .expect_err("the emulator's Athena reads the table now");
+    assert!(
+        e.contains("this emulator's query engine does not read"),
+        "{e}"
     );
 
     // A second append: a second snapshot on the first; a reader gets both.
@@ -829,10 +836,7 @@ async fn glue_refuses_an_update_with_a_version_id_that_is_not_the_newest() {
         .await
         .unwrap();
     let now = get().await;
-    eprintln!(
-        "PROBE glue version ids: before the commit {:?}, after it {:?}",
-        before.version_id, now.version_id
-    );
+    assert_ne!(before.version_id, now.version_id);
     // The table as it is now, sent with the version id from before.
     let input = aws_sdk_glue::types::TableInput::builder()
         .name("orders")
@@ -848,5 +852,6 @@ async fn glue_refuses_an_update_with_a_version_id_that_is_not_the_newest() {
         .set_version_id(before.version_id.clone())
         .send()
         .await;
-    eprintln!("PROBE glue UpdateTable with a stale VersionId: {stale:?}");
+    let e = format!("{:?}", stale.expect_err("Glue took a stale version id"));
+    assert!(e.contains("ConcurrentModificationException"), "{e}");
 }
