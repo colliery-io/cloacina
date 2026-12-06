@@ -36,8 +36,8 @@ concurrency:
 #          every run while the repository variable MERGE_QUEUE is not `on`:
 #          feature builds, integration tests, server sqlite tests, metrics
 #          format, provider tests, HTTP provider tests, examples and
-#          tutorials, Helm chart e2e, Build Jobs e2e, fleet e2e, CLI e2e, signing e2e, AWS
-#          Emulator, images.
+#          tutorials, Helm chart e2e, Build Jobs e2e, fleet e2e, CLI e2e,
+#          signing e2e, AWS Emulator, images.
 # .github/scripts/ci-plan.sh decides the tier and which jobs run. `CI result`
 # is the one check that a ruleset requires.
 # See docs/src/content/docs/contributing/ci.md.
