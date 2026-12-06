@@ -84,6 +84,14 @@ const CACHE_DIR: &str = "/var/cloacina/cache";
 pub const COMPILER_CACHE_CLAIM_NAME: &str = "cloacina-compiler-cache";
 /// The compiler's own build timeout when none is set (`--build-timeout-s`).
 const DEFAULT_BUILD_TIMEOUT_S: u64 = 600;
+/// Name of the `Secret` in a tenant namespace with the object storage keys of
+/// the build cache `sccache` (CLOACINA-T-1411): a copy of the keys the server
+/// reads at start.
+pub const SCCACHE_SECRET_NAME: &str = "cloacina-compiler-sccache";
+/// Key of the access key id in [`SCCACHE_SECRET_NAME`].
+pub const SCCACHE_SECRET_ACCESS_KEY_ID: &str = "access-key-id";
+/// Key of the secret access key in [`SCCACHE_SECRET_NAME`].
+pub const SCCACHE_SECRET_SECRET_ACCESS_KEY: &str = "secret-access-key";
 /// The time a Job has past the build timeout: the describe timeout (120 s)
 /// and 300 s more. The compiler stops a slow build first; the deadline is the
 /// backstop (COLLIERY-I-0705, decision 4).
@@ -277,6 +285,73 @@ pub enum CacheKind {
     /// hardened pods) or the named volume `cloacina-compiler-cache-<tenant>`
     /// (Docker). The default.
     Volume,
+    /// sccache keeps the compiled dependencies in an S3-compatible bucket
+    /// ([`SccacheSettings`], CLOACINA-T-1411). The cargo home and the target
+    /// directory are emptyDirs (Kubernetes) or the image's own folders
+    /// (Docker). Only with single trust: every tenant uses one key.
+    Sccache,
+}
+
+/// The object storage of the build cache `sccache` (CLOACINA-T-1411), from
+/// `CLOACINA_TENANT_COMPILER_SCCACHE_*`.
+///
+/// One key pair for every tenant. Each tenant's builds write under
+/// `<key_prefix>/<tenant>/`, but tenant build code (a `build.rs`, a proc
+/// macro) can read the key and write under another tenant's prefix. So the
+/// server takes this cache only with single trust
+/// ([`CompilerSettings::check_trust`]).
+#[derive(Clone, PartialEq, Eq)]
+pub struct SccacheSettings {
+    /// `_BUCKET`. Required.
+    pub bucket: String,
+    /// `_ENDPOINT`: the URL of an S3-compatible store, with `http://` or
+    /// `https://`. `None`: AWS S3.
+    pub endpoint: Option<String>,
+    /// `_REGION`. Required without an endpoint; `auto` with one.
+    pub region: String,
+    /// `_KEY_PREFIX`, default `cloacina`. A tenant's builds use
+    /// `<key_prefix>/<tenant>`.
+    pub key_prefix: String,
+    /// `_ACCESS_KEY_ID`. Required.
+    pub access_key_id: String,
+    /// `_SECRET_ACCESS_KEY`. Required.
+    pub secret_access_key: String,
+}
+
+impl std::fmt::Debug for SccacheSettings {
+    /// The keys are never printed.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SccacheSettings")
+            .field("bucket", &self.bucket)
+            .field("endpoint", &self.endpoint)
+            .field("region", &self.region)
+            .field("key_prefix", &self.key_prefix)
+            .field("access_key_id", &"<redacted>")
+            .field("secret_access_key", &"<redacted>")
+            .finish()
+    }
+}
+
+impl SccacheSettings {
+    /// The sccache variables of a tenant's builds, without the keys.
+    fn env(&self, tenant_id: &str) -> Vec<(String, String)> {
+        let mut env = vec![
+            ("RUSTC_WRAPPER".to_string(), "sccache".to_string()),
+            ("SCCACHE_BUCKET".to_string(), self.bucket.clone()),
+            ("SCCACHE_REGION".to_string(), self.region.clone()),
+            (
+                "SCCACHE_S3_KEY_PREFIX".to_string(),
+                format!("{}/{tenant_id}", self.key_prefix),
+            ),
+        ];
+        if let Some(endpoint) = &self.endpoint {
+            env.push(("SCCACHE_ENDPOINT".to_string(), endpoint.clone()));
+        }
+        // The compiler gives these variables to the cargo build only when
+        // this is set (`--sccache`).
+        env.push(("CLOACINA_COMPILER_SCCACHE".to_string(), "true".to_string()));
+        env
+    }
 }
 
 /// The access mode of the cache claim
@@ -312,6 +387,8 @@ pub struct BuildCacheSettings {
     /// `storageClassName`, the cluster's default class.
     pub storage_class: Option<String>,
     pub access_mode: CacheAccessMode,
+    /// The bucket and keys, with [`CacheKind::Sccache`] only.
+    pub sccache: Option<SccacheSettings>,
 }
 
 impl Default for BuildCacheSettings {
@@ -321,6 +398,7 @@ impl Default for BuildCacheSettings {
             size: "20Gi".to_string(),
             storage_class: None,
             access_mode: CacheAccessMode::ReadWriteOnce,
+            sccache: None,
         }
     }
 }
@@ -342,6 +420,56 @@ fn valid_storage_quantity(raw: &str) -> bool {
     digits(whole)
         && fraction.is_none_or(digits)
         && number.chars().any(|c| c.is_ascii_digit() && c != '0')
+}
+
+/// Read `CLOACINA_TENANT_COMPILER_SCCACHE_*` (CLOACINA-T-1411). `get` gives
+/// a trimmed value that is not empty.
+fn sccache_settings(get: &impl Fn(&str) -> Option<String>) -> Result<SccacheSettings, String> {
+    let required = |key: &str| {
+        get(key).ok_or_else(|| {
+            format!("{key}: not set. CLOACINA_TENANT_COMPILER_CACHE=sccache needs it")
+        })
+    };
+    let bucket = required("CLOACINA_TENANT_COMPILER_SCCACHE_BUCKET")?;
+    let endpoint = get("CLOACINA_TENANT_COMPILER_SCCACHE_ENDPOINT");
+    if let Some(e) = &endpoint {
+        if !(e.starts_with("http://") || e.starts_with("https://")) {
+            return Err(format!(
+                "CLOACINA_TENANT_COMPILER_SCCACHE_ENDPOINT: '{e}' does not start with http:// \
+                 or https://"
+            ));
+        }
+    }
+    let region = match (get("CLOACINA_TENANT_COMPILER_SCCACHE_REGION"), &endpoint) {
+        (Some(r), _) => r,
+        (None, Some(_)) => "auto".to_string(),
+        (None, None) => {
+            return Err("CLOACINA_TENANT_COMPILER_SCCACHE_REGION: not set. Without \
+                 CLOACINA_TENANT_COMPILER_SCCACHE_ENDPOINT, sccache needs the region of the bucket"
+                .to_string());
+        }
+    };
+    let key_prefix = get("CLOACINA_TENANT_COMPILER_SCCACHE_KEY_PREFIX")
+        .unwrap_or_else(|| "cloacina".to_string());
+    if key_prefix.starts_with('/')
+        || key_prefix.ends_with('/')
+        || !key_prefix
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+    {
+        return Err(format!(
+            "CLOACINA_TENANT_COMPILER_SCCACHE_KEY_PREFIX: '{key_prefix}' is not a key prefix \
+             (letters, digits, '-', '_', '.' and '/', with no '/' at the start or the end)"
+        ));
+    }
+    Ok(SccacheSettings {
+        bucket,
+        endpoint,
+        region,
+        key_prefix,
+        access_key_id: required("CLOACINA_TENANT_COMPILER_SCCACHE_ACCESS_KEY_ID")?,
+        secret_access_key: required("CLOACINA_TENANT_COMPILER_SCCACHE_SECRET_ACCESS_KEY")?,
+    })
 }
 
 /// Whether `raw` is a valid name of a storage class (a DNS subdomain).
@@ -489,6 +617,33 @@ impl CompilerSettings {
         }
     }
 
+    /// Refuse the build cache `sccache` on a server without single trust
+    /// (CLOACINA-T-1411). Its one key pair reaches the build code of every
+    /// tenant, and that code can read the key and write cache entries under
+    /// the prefix of another tenant.
+    pub fn check_trust(&self, single_trust: bool) -> Result<(), String> {
+        if self.cache.kind == CacheKind::Sccache && !single_trust {
+            return Err(
+                "CLOACINA_TENANT_COMPILER_CACHE: sccache needs single trust \
+                 (--single-trust). All tenants use one object storage key, and the build code \
+                 of a tenant can read that key and write cache entries under the prefix of \
+                 another tenant. Use none or volume, or run the server with single trust"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    /// The sccache variables of a tenant's builds, without the keys. Empty
+    /// unless the cache is `sccache`.
+    fn sccache_env(&self, tenant_id: &str) -> Vec<(String, String)> {
+        self.cache
+            .sccache
+            .as_ref()
+            .map(|s| s.env(tenant_id))
+            .unwrap_or_default()
+    }
+
     /// Whether a build pod mounts the cache claim: cache `volume`, and
     /// hardened (an unhardened pod runs on the image's own filesystem).
     pub fn uses_cache_claim(&self) -> bool {
@@ -633,12 +788,16 @@ impl CompilerSettings {
         {
             None | Some("volume") => CacheKind::Volume,
             Some("none") => CacheKind::None,
+            Some("sccache") => CacheKind::Sccache,
             Some(other) => {
                 return Err(format!(
-                    "CLOACINA_TENANT_COMPILER_CACHE: '{other}' is not none or volume"
+                    "CLOACINA_TENANT_COMPILER_CACHE: '{other}' is not none, volume or sccache"
                 ));
             }
         };
+        if s.cache.kind == CacheKind::Sccache {
+            s.cache.sccache = Some(sccache_settings(&get)?);
+        }
         s.cache.access_mode = match get("CLOACINA_TENANT_COMPILER_CACHE_ACCESS_MODE").as_deref() {
             None | Some("ReadWriteOnce") => CacheAccessMode::ReadWriteOnce,
             Some("ReadWriteMany") => CacheAccessMode::ReadWriteMany,
@@ -1056,6 +1215,34 @@ pub fn extra_ca_secret_manifest(namespace: &str, pem: &str) -> serde_json::Value
     })
 }
 
+/// The Secret with the object storage keys of the build cache `sccache`
+/// (CLOACINA-T-1411): a copy of the keys the server read at start.
+pub fn sccache_secret_manifest(namespace: &str, sccache: &SccacheSettings) -> serde_json::Value {
+    serde_json::json!({
+        "apiVersion": "v1",
+        "kind": "Secret",
+        "metadata": {
+            "name": SCCACHE_SECRET_NAME,
+            "namespace": namespace,
+            "labels": { LABEL_MANAGED: "true" },
+        },
+        "type": "Opaque",
+        "stringData": {
+            SCCACHE_SECRET_ACCESS_KEY_ID: sccache.access_key_id,
+            SCCACHE_SECRET_SECRET_ACCESS_KEY: sccache.secret_access_key,
+        },
+    })
+}
+
+/// The patch that writes an empty value over the keys of
+/// [`SCCACHE_SECRET_NAME`] when the tenant goes (CLOACINA-T-1411): the server
+/// has no right to delete Secrets.
+pub fn empty_sccache_secret_patch() -> serde_json::Value {
+    serde_json::json!({
+        "stringData": { SCCACHE_SECRET_ACCESS_KEY_ID: "", SCCACHE_SECRET_SECRET_ACCESS_KEY: "" }
+    })
+}
+
 /// The Secret a running tenant compiler reads: the database URL (the build
 /// role's, CLOACINA-T-1063) and, when one is set, the Python package index
 /// URL (CLOACINA-T-1117), both of which can hold a password.
@@ -1133,13 +1320,27 @@ pub fn build_job_manifest(
             }
         }));
     }
+    if settings.cache.sccache.is_some() {
+        // CLOACINA-T-1411: the object storage keys, from the tenant's copy of
+        // the Secret, never in the pod spec.
+        for (name, key) in [
+            ("AWS_ACCESS_KEY_ID", SCCACHE_SECRET_ACCESS_KEY_ID),
+            ("AWS_SECRET_ACCESS_KEY", SCCACHE_SECRET_SECRET_ACCESS_KEY),
+        ] {
+            env.push(serde_json::json!({
+                "name": name,
+                "valueFrom": { "secretKeyRef": { "name": SCCACHE_SECRET_NAME, "key": key } }
+            }));
+        }
+    }
     // So cargo does not start one rustc for each CPU of the node.
     let jobs = cpus_rounded_up(&r.cpu_limit).unwrap_or(1);
     let plain = settings
         .plain_env(on_volume)
         .into_iter()
         .chain(unpack_limit_env())
-        .chain([("CARGO_BUILD_JOBS".to_string(), jobs.to_string())]);
+        .chain([("CARGO_BUILD_JOBS".to_string(), jobs.to_string())])
+        .chain(settings.sccache_env(tenant_id));
     for (name, value) in plain {
         env.push(serde_json::json!({ "name": name, "value": value }));
     }
@@ -1491,6 +1692,18 @@ impl KubeBuilds {
                 )
                 .await?;
         }
+        // CLOACINA-T-1411: the object storage keys of the build cache, which
+        // the pod reads.
+        if let Some(sccache) = &self.settings.cache.sccache {
+            self.ops
+                .apply(
+                    KubeKind::Secret,
+                    &namespace,
+                    SCCACHE_SECRET_NAME,
+                    &sccache_secret_manifest(&namespace, sccache),
+                )
+                .await?;
+        }
         // CLOACINA-T-1063: a new password only when no build of the tenant
         // lives; the live ones keep reading the Secret they started with.
         if start.new_credential {
@@ -1579,6 +1792,15 @@ impl KubeBuilds {
         // setting is now. Absent is fine.
         self.ops
             .delete_claim(&namespace, COMPILER_CACHE_CLAIM_NAME)
+            .await?;
+        // CLOACINA-T-1411: the object storage keys too, whatever the setting
+        // is now.
+        self.ops
+            .patch_secret_if_present(
+                &namespace,
+                SCCACHE_SECRET_NAME,
+                &empty_sccache_secret_patch(),
+            )
             .await?;
         // CLOACINA-T-1105: the Secret is emptied whenever it exists. A patch,
         // so that a tenant that never had a build gets no namespace and no
@@ -1963,11 +2185,21 @@ impl DockerBuilds {
         if let Some(url) = &plain.python.index_url {
             env.push(format!("CLOACINA_COMPILER_PYTHON_INDEX_URL={url}"));
         }
+        // CLOACINA-T-1411: the object storage keys, in the environment only,
+        // as the database URL.
+        if let Some(sccache) = &plain.cache.sccache {
+            env.push(format!("AWS_ACCESS_KEY_ID={}", sccache.access_key_id));
+            env.push(format!(
+                "AWS_SECRET_ACCESS_KEY={}",
+                sccache.secret_access_key
+            ));
+        }
         env.extend(
             plain
                 .plain_env(on_volume)
                 .into_iter()
                 .chain(unpack_limit_env())
+                .chain(plain.sccache_env(tenant_id))
                 .map(|(k, v)| format!("{k}={v}")),
         );
         CompilerContainer {
@@ -2959,6 +3191,41 @@ mod tests {
         assert_eq!(uv_versions[0], uv_versions[1]);
     }
 
+    /// CLOACINA-T-1411: both compiler images install one pinned sccache
+    /// release, checked by its SHA-256, and run it.
+    #[test]
+    fn the_compiler_images_hold_one_pinned_sccache() {
+        let images = [
+            include_str!("../../../../deploy/docker/compiler.Dockerfile"),
+            include_str!("../../../../docker/Dockerfile.compiler"),
+        ];
+        let arg = |dockerfile: &str, name: &str| -> String {
+            dockerfile
+                .lines()
+                .map(str::trim)
+                .find_map(|l| l.strip_prefix(&format!("ARG {name}=")))
+                .unwrap_or_else(|| panic!("no ARG {name}"))
+                .to_string()
+        };
+        for name in [
+            "SCCACHE_VERSION",
+            "SCCACHE_SHA256_AMD64",
+            "SCCACHE_SHA256_ARM64",
+        ] {
+            let values: Vec<String> = images.iter().map(|d| arg(d, name)).collect();
+            assert!(!values[0].is_empty(), "{name}");
+            assert_eq!(values[0], values[1], "{name}");
+        }
+        for dockerfile in images {
+            assert!(dockerfile.contains("sha256sum -c"));
+            assert!(
+                dockerfile
+                    .contains("COPY --from=sccache /usr/local/bin/sccache /usr/local/bin/sccache")
+            );
+            assert!(dockerfile.contains("sccache --version"));
+        }
+    }
+
     // -- the NetworkPolicy ----------------------------------------------------
 
     /// The policy selects the build pods by the label of the Job's pods.
@@ -3374,6 +3641,7 @@ mod tests {
                 size: "1.5Ti".to_string(),
                 storage_class: Some("fast-ssd".to_string()),
                 access_mode: CacheAccessMode::ReadWriteMany,
+                sccache: None,
             }
         );
         assert_eq!(s.build_rlimit_mem, "12G");
@@ -3404,7 +3672,6 @@ mod tests {
             ("CLOACINA_TENANT_COMPILER_MAX_BUILDS", "0"),
             ("CLOACINA_TENANT_COMPILER_MAX_BUILDS", "many"),
             ("CLOACINA_TENANT_COMPILER_MAX_BUILDS", "99999999999"),
-            ("CLOACINA_TENANT_COMPILER_CACHE", "sccache"),
             ("CLOACINA_TENANT_COMPILER_CACHE", "on"),
             ("CLOACINA_TENANT_COMPILER_CACHE_ACCESS_MODE", "ReadOnlyMany"),
             ("CLOACINA_TENANT_COMPILER_CACHE_CLAIM_SIZE", "lots"),
@@ -3440,6 +3707,256 @@ mod tests {
         assert_eq!(cpus_rounded_up("250m"), Some(1));
         assert_eq!(cpus_rounded_up("2.5"), Some(3));
         assert_eq!(cpus_rounded_up("0m"), None);
+    }
+
+    // -- the build cache sccache (CLOACINA-T-1411) ---------------------------
+
+    const SCCACHE_KEYS: &[(&str, &str)] = &[
+        ("CLOACINA_TENANT_COMPILERS", "true"),
+        ("CLOACINA_TENANT_COMPILER_CACHE", "sccache"),
+        ("CLOACINA_TENANT_COMPILER_SCCACHE_BUCKET", "build-cache"),
+        (
+            "CLOACINA_TENANT_COMPILER_SCCACHE_ENDPOINT",
+            "https://s3.example.com",
+        ),
+        (
+            "CLOACINA_TENANT_COMPILER_SCCACHE_ACCESS_KEY_ID",
+            "AKIDEXAMPLE",
+        ),
+        (
+            "CLOACINA_TENANT_COMPILER_SCCACHE_SECRET_ACCESS_KEY",
+            "sccache-secret",
+        ),
+    ];
+
+    fn sccache_settings_of(pairs: &'static [(&'static str, &'static str)]) -> CompilerSettings {
+        CompilerSettings::from_lookup(URL, lookup(pairs))
+            .unwrap()
+            .unwrap()
+    }
+
+    /// The settings of the bucket, with the defaults: the region `auto`
+    /// with an endpoint, the key prefix `cloacina`. The keys are not printed.
+    #[test]
+    fn sccache_settings_are_read_with_their_defaults() {
+        let s = sccache_settings_of(SCCACHE_KEYS);
+        assert_eq!(s.cache.kind, CacheKind::Sccache);
+        assert!(!s.uses_cache_claim());
+        let sc = s.cache.sccache.clone().unwrap();
+        assert_eq!(sc.bucket, "build-cache");
+        assert_eq!(sc.endpoint.as_deref(), Some("https://s3.example.com"));
+        assert_eq!(sc.region, "auto");
+        assert_eq!(sc.key_prefix, "cloacina");
+        assert_eq!(sc.access_key_id, "AKIDEXAMPLE");
+        assert_eq!(sc.secret_access_key, "sccache-secret");
+        let printed = format!("{s:?}");
+        assert!(
+            !printed.contains("sccache-secret") && !printed.contains("AKIDEXAMPLE"),
+            "{printed}"
+        );
+
+        let s = sccache_settings_of(&[
+            ("CLOACINA_TENANT_COMPILERS", "true"),
+            ("CLOACINA_TENANT_COMPILER_CACHE", "sccache"),
+            ("CLOACINA_TENANT_COMPILER_SCCACHE_BUCKET", "build-cache"),
+            ("CLOACINA_TENANT_COMPILER_SCCACHE_REGION", "eu-west-1"),
+            ("CLOACINA_TENANT_COMPILER_SCCACHE_KEY_PREFIX", "ci/builds"),
+            (
+                "CLOACINA_TENANT_COMPILER_SCCACHE_ACCESS_KEY_ID",
+                "AKIDEXAMPLE",
+            ),
+            ("CLOACINA_TENANT_COMPILER_SCCACHE_SECRET_ACCESS_KEY", "s"),
+        ]);
+        let sc = s.cache.sccache.unwrap();
+        assert_eq!(sc.endpoint, None);
+        assert_eq!(sc.region, "eu-west-1");
+        assert_eq!(sc.key_prefix, "ci/builds");
+
+        // The sccache settings are read only with the cache sccache.
+        let s = sccache_settings_of(&[
+            ("CLOACINA_TENANT_COMPILERS", "true"),
+            ("CLOACINA_TENANT_COMPILER_SCCACHE_BUCKET", "build-cache"),
+        ]);
+        assert_eq!(s.cache.kind, CacheKind::Volume);
+        assert!(s.cache.sccache.is_none());
+    }
+
+    /// A setting of sccache that is missing or cannot be used stops the
+    /// server, and the error names the setting.
+    #[test]
+    fn sccache_settings_that_cannot_be_used_are_refused() {
+        let without = |missing: &str| {
+            CompilerSettings::from_lookup(URL, |k| {
+                (k != missing)
+                    .then(|| SCCACHE_KEYS.iter().find(|(n, _)| *n == k))
+                    .flatten()
+                    .map(|(_, v)| v.to_string())
+            })
+            .unwrap_err()
+        };
+        for missing in [
+            "CLOACINA_TENANT_COMPILER_SCCACHE_BUCKET",
+            "CLOACINA_TENANT_COMPILER_SCCACHE_ACCESS_KEY_ID",
+            "CLOACINA_TENANT_COMPILER_SCCACHE_SECRET_ACCESS_KEY",
+        ] {
+            let err = without(missing);
+            assert!(err.starts_with(missing), "{err}");
+            assert!(err.contains("not set"), "{err}");
+        }
+        // No endpoint and no region.
+        let err = without("CLOACINA_TENANT_COMPILER_SCCACHE_ENDPOINT");
+        assert!(
+            err.starts_with("CLOACINA_TENANT_COMPILER_SCCACHE_REGION"),
+            "{err}"
+        );
+        let with_value = |key: &'static str, value: &'static str| {
+            CompilerSettings::from_lookup(URL, move |k| {
+                if k == key {
+                    Some(value.to_string())
+                } else {
+                    SCCACHE_KEYS
+                        .iter()
+                        .find(|(n, _)| *n == k)
+                        .map(|(_, v)| v.to_string())
+                }
+            })
+            .unwrap_err()
+        };
+        for (key, value) in [
+            (
+                "CLOACINA_TENANT_COMPILER_SCCACHE_ENDPOINT",
+                "s3.example.com",
+            ),
+            ("CLOACINA_TENANT_COMPILER_SCCACHE_KEY_PREFIX", "/cloacina"),
+            ("CLOACINA_TENANT_COMPILER_SCCACHE_KEY_PREFIX", "cloacina/"),
+            ("CLOACINA_TENANT_COMPILER_SCCACHE_KEY_PREFIX", "a b"),
+        ] {
+            let err = with_value(key, value);
+            assert!(err.starts_with(key), "{key}={value}: {err}");
+        }
+    }
+
+    /// sccache needs single trust; the other caches do not.
+    #[test]
+    fn sccache_is_refused_without_single_trust() {
+        let s = sccache_settings_of(SCCACHE_KEYS);
+        let err = s.check_trust(false).unwrap_err();
+        assert!(err.starts_with("CLOACINA_TENANT_COMPILER_CACHE"), "{err}");
+        assert!(err.contains("single trust"), "{err}");
+        assert!(err.contains("another tenant"), "{err}");
+        s.check_trust(true).unwrap();
+        for kind in [CacheKind::None, CacheKind::Volume] {
+            let mut s = settings();
+            s.cache.kind = kind;
+            s.check_trust(false).unwrap();
+        }
+    }
+
+    /// The Job of a build with sccache: the wrapper and the bucket in the
+    /// env, the tenant's key prefix, the keys from the tenant's copy of the
+    /// Secret only, and the cargo home and the target directory on
+    /// emptyDirs.
+    #[test]
+    fn an_sccache_job_gets_the_wrapper_the_bucket_and_the_keys_from_the_secret() {
+        let s = sccache_settings_of(SCCACHE_KEYS);
+        let m = job(&s);
+        assert_eq!(env_value(&m, "RUSTC_WRAPPER"), "sccache");
+        assert_eq!(env_value(&m, "SCCACHE_BUCKET"), "build-cache");
+        assert_eq!(env_value(&m, "SCCACHE_ENDPOINT"), "https://s3.example.com");
+        assert_eq!(env_value(&m, "SCCACHE_REGION"), "auto");
+        assert_eq!(env_value(&m, "SCCACHE_S3_KEY_PREFIX"), "cloacina/acme");
+        assert_eq!(env_value(&m, "CLOACINA_COMPILER_SCCACHE"), "true");
+        for (name, key) in [
+            ("AWS_ACCESS_KEY_ID", SCCACHE_SECRET_ACCESS_KEY_ID),
+            ("AWS_SECRET_ACCESS_KEY", SCCACHE_SECRET_SECRET_ACCESS_KEY),
+        ] {
+            let e = env_of(&m).into_iter().find(|e| e["name"] == name).unwrap();
+            assert_eq!(
+                e["valueFrom"]["secretKeyRef"],
+                serde_json::json!({ "name": SCCACHE_SECRET_NAME, "key": key })
+            );
+        }
+        let text = m.to_string();
+        assert!(
+            !text.contains("sccache-secret") && !text.contains("AKIDEXAMPLE"),
+            "a key is in the pod spec"
+        );
+        assert_eq!(
+            mounts_of(&m),
+            [
+                ("home", "/var/cloacina/home"),
+                ("cargo-home", "/var/cloacina/cargo"),
+                ("target", "/workspace/target"),
+                ("tmp", "/tmp"),
+                ("uv-cache", "/var/cloacina/uv-cache"),
+            ]
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+        );
+        let typed: k8s_openapi::api::batch::v1::Job = serde_json::from_value(m.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&typed).unwrap(), m);
+
+        // The other caches: none of it.
+        for kind in [CacheKind::None, CacheKind::Volume] {
+            let mut s = settings();
+            s.cache.kind = kind;
+            let names: Vec<_> = env_of(&job(&s))
+                .into_iter()
+                .map(|e| e["name"].as_str().unwrap().to_string())
+                .collect();
+            for name in [
+                "RUSTC_WRAPPER",
+                "SCCACHE_BUCKET",
+                "CLOACINA_COMPILER_SCCACHE",
+                "AWS_ACCESS_KEY_ID",
+            ] {
+                assert!(!names.iter().any(|n| n == name), "{kind:?}: {name}");
+            }
+        }
+    }
+
+    /// A start copies the keys into the tenant namespace; a removal blanks
+    /// them.
+    #[tokio::test]
+    async fn sccache_keys_are_copied_to_the_tenant_and_blanked_at_removal() {
+        let ops = Arc::new(FakeKube::default());
+        let b = builds(ops.clone(), sccache_settings_of(SCCACHE_KEYS));
+        b.start(&start("acme", package(), true)).await.unwrap();
+        let applied = ops.applied.lock().unwrap().clone();
+        let secret = applied
+            .iter()
+            .find(|a| a.0 == KubeKind::Secret && a.2 == SCCACHE_SECRET_NAME)
+            .expect("the sccache Secret");
+        assert_eq!(secret.1, "cloacina-tenant-acme");
+        assert_eq!(
+            secret.3["stringData"],
+            serde_json::json!({
+                SCCACHE_SECRET_ACCESS_KEY_ID: "AKIDEXAMPLE",
+                SCCACHE_SECRET_SECRET_ACCESS_KEY: "sccache-secret",
+            })
+        );
+        assert_eq!(*ops.claims_made.lock().unwrap(), 0, "no cache claim");
+
+        b.remove("acme").await.unwrap();
+        assert!(
+            ops.patches
+                .lock()
+                .unwrap()
+                .contains(&empty_sccache_secret_patch())
+        );
+
+        // Another cache: no sccache Secret.
+        let ops = Arc::new(FakeKube::default());
+        builds(ops.clone(), settings())
+            .start(&start("acme", package(), true))
+            .await
+            .unwrap();
+        assert!(
+            !ops.applied
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|a| a.2 == SCCACHE_SECRET_NAME)
+        );
     }
 
     #[test]
@@ -3591,6 +4108,41 @@ mod tests {
         let (d, credentials) = docker(Arc::new(FakeDocker::default()), settings());
         d.start(&start("acme", package(), false)).await.unwrap();
         assert_eq!(credentials.issued.lock().unwrap().len(), 1);
+    }
+
+    /// CLOACINA-T-1411: a Docker build with sccache gets the wrapper, the
+    /// bucket, the tenant's key prefix and the keys in its environment, and
+    /// no cache volume.
+    #[tokio::test]
+    async fn docker_builds_with_sccache_get_the_bucket_and_the_keys() {
+        let ops = Arc::new(FakeDocker::default());
+        let (d, _) = docker(ops.clone(), sccache_settings_of(SCCACHE_KEYS));
+        d.start(&start("acme", package(), true)).await.unwrap();
+        let c = ops.started.lock().unwrap()[0].clone();
+        assert_eq!(c.volume, None);
+        assert_eq!(pair(&c.args, "--cargo-target-dir"), "/workspace/target");
+        for e in [
+            "RUSTC_WRAPPER=sccache",
+            "SCCACHE_BUCKET=build-cache",
+            "SCCACHE_ENDPOINT=https://s3.example.com",
+            "SCCACHE_REGION=auto",
+            "SCCACHE_S3_KEY_PREFIX=cloacina/acme",
+            "CLOACINA_COMPILER_SCCACHE=true",
+            "AWS_ACCESS_KEY_ID=AKIDEXAMPLE",
+            "AWS_SECRET_ACCESS_KEY=sccache-secret",
+        ] {
+            assert!(c.env.contains(&e.to_string()), "{e}: {:?}", c.env);
+        }
+
+        let ops = Arc::new(FakeDocker::default());
+        let (d, _) = docker(ops.clone(), settings());
+        d.start(&start("acme", package(), true)).await.unwrap();
+        let c = ops.started.lock().unwrap()[0].clone();
+        assert!(
+            !c.env
+                .iter()
+                .any(|e| e.starts_with("RUSTC_WRAPPER=") || e.starts_with("AWS_"))
+        );
     }
 
     /// An exited container is read like an ended Job: OOMKilled, a non-zero

@@ -1738,6 +1738,12 @@ pub async fn run(
     // start, as a bad actuator does.
     let tenant_compilers = crate::actuator::compiler::CompilerSettings::from_env(&database_url)
         .map_err(|e| anyhow::anyhow!("FATAL: per-tenant compiler settings: {e}"))?;
+    // CLOACINA-T-1411: the build cache `sccache` only with single trust.
+    if let Some(settings) = &tenant_compilers {
+        settings
+            .check_trust(execution_mode.single_trust)
+            .map_err(|e| anyhow::anyhow!("FATAL: per-tenant compiler settings: {e}"))?;
+    }
     // CLOACINA-T-1101: the log format of the agents the actuator starts. A
     // value that is not `text` or `json` stops the start, whatever the
     // actuator.

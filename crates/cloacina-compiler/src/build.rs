@@ -1063,7 +1063,7 @@ async fn cargo_build(
     // only the allowlist, with the rlimits (CLOACI-T-0575) and, through the
     // policy, the `--vendor-dir` CARGO_HOME (CLOACI-T-0574); the deliberate
     // build-wiring vars are injected explicitly below.
-    let mut cmd = cargo_child(&child_policy(config), ChildStep::Build);
+    let mut cmd = cargo_child(&build_child_policy(config), ChildStep::Build);
     cmd.args(&config.cargo_flags);
     if !operator_offline {
         // Phase 2 of the two-phase build: the fetch above resolved + pinned
@@ -1301,6 +1301,17 @@ fn child_policy(config: &CompilerConfig) -> ChildPolicy {
     policy
 }
 
+/// [`child_policy`] for the cargo build of the package: with `--sccache`, it
+/// also gets the variables of the build cache (CLOACINA-T-1411). Only this
+/// child gets them: the fetch, the provider builds and the describe child do
+/// not.
+fn build_child_policy(config: &CompilerConfig) -> ChildPolicy {
+    config
+        .sccache_env
+        .iter()
+        .fold(child_policy(config), |policy, (k, v)| policy.env(k, v))
+}
+
 /// [`child_policy`] for provider bundling. The provider children keep writing
 /// where they wrote before the environment was cleared: the `CARGO_TARGET_DIR`
 /// of the compiler's own environment when set (the compiler image sets it to
@@ -1429,6 +1440,7 @@ mod tests {
             python: Default::default(),
             describe_timeout: Duration::from_secs(60),
             describe_program: None,
+            sccache_env: Vec::new(),
         }
     }
 
@@ -1601,6 +1613,79 @@ mod tests {
                 .any(|l| l == "CARGO_TARGET_DIR=/compiler/target"),
             "{provider}"
         );
+    }
+
+    /// CLOACINA-T-1411: with `--sccache` the cargo build of the package gets
+    /// the sccache variables by name; the fetch and the provider children do
+    /// not. Without it no child gets them, even when the compiler has them.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn only_the_cargo_build_gets_the_sccache_variables_and_only_when_on() {
+        let vars = [
+            ("RUSTC_WRAPPER", "sccache"),
+            ("SCCACHE_BUCKET", "build-cache"),
+            ("SCCACHE_REGION", "auto"),
+            ("SCCACHE_ENDPOINT", "https://s3.example.com"),
+            ("SCCACHE_S3_KEY_PREFIX", "cloacina/acme"),
+            ("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE"),
+            ("AWS_SECRET_ACCESS_KEY", "sccache-secret"),
+        ];
+        for (k, v) in vars {
+            // SAFETY: serial test; no other thread of this test reads the env.
+            unsafe { std::env::set_var(k, v) };
+        }
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut config = test_config(tmp.path(), Duration::from_secs(30));
+
+        // Off: the compiler's own variables reach no child.
+        for (what, printed) in [
+            (
+                "build",
+                child_env(&build_child_policy(&config), ChildStep::Build).await,
+            ),
+            (
+                "fetch",
+                child_env(&child_policy(&config), ChildStep::Resolve).await,
+            ),
+        ] {
+            for (k, _) in vars {
+                assert!(
+                    !has_var(&printed, k),
+                    "{k} reached the {what} with sccache off"
+                );
+            }
+        }
+
+        // On: the build gets each one; the others get none.
+        config.sccache_env =
+            crate::config::sccache_child_env(|k| std::env::var(k).ok()).expect("sccache env");
+        for (k, _) in vars {
+            // SAFETY: as above. The child must get them from the config.
+            unsafe { std::env::remove_var(k) };
+        }
+        let build = child_env(&build_child_policy(&config), ChildStep::Build).await;
+        for (k, v) in vars {
+            assert!(
+                build.lines().any(|l| l == format!("{k}={v}")),
+                "{k}: {build}"
+            );
+        }
+        for (what, printed) in [
+            (
+                "fetch",
+                child_env(&child_policy(&config), ChildStep::Resolve).await,
+            ),
+            (
+                "provider build",
+                child_env(&provider_child_policy(&config), ChildStep::Build).await,
+            ),
+        ] {
+            assert!(
+                !printed.contains("sccache"),
+                "sccache reached the {what}: {printed}"
+            );
+            assert!(!has_var(&printed, "AWS_SECRET_ACCESS_KEY"), "{printed}");
+        }
     }
 
     /// CLOACINA-T-1054: the compiler starts no process except through

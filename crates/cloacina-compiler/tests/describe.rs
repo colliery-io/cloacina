@@ -684,6 +684,7 @@ mod through_the_compiler {
             python: Default::default(),
             describe_timeout: Duration::from_secs(120),
             describe_program: Some(compiler_bin()),
+            sccache_env: Vec::new(),
         }
     }
 
