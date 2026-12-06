@@ -1287,6 +1287,11 @@ fn read_cargo_package_name(source_dir: &Path) -> Result<String, String> {
 ///
 /// `--vendor-dir` sets `CARGO_HOME` for all of them (CLOACI-T-0574), so no
 /// child resolves from a registry the operator did not curate.
+///
+/// `CARGO_BUILD_JOBS` of the compiler's own environment (a build Job pod
+/// sets it to its CPU limit, CLOACINA-T-1409) is passed by name when it is a
+/// positive whole number, so cargo starts no more rustc than the pod has
+/// CPUs. Any other value is dropped.
 fn child_policy(config: &CompilerConfig) -> ChildPolicy {
     let rlimits = ChildRlimits {
         cpu_s: config.build_rlimits.cpu_s,
@@ -1298,7 +1303,21 @@ fn child_policy(config: &CompilerConfig) -> ChildPolicy {
     if let Some(vendor) = &config.vendor_dir {
         policy = policy.env("CARGO_HOME", vendor);
     }
+    if let Some(jobs) = build_jobs() {
+        policy = policy.env("CARGO_BUILD_JOBS", jobs.to_string());
+    }
     policy
+}
+
+/// `CARGO_BUILD_JOBS` of the compiler's environment, when it is a positive
+/// whole number.
+fn build_jobs() -> Option<u32> {
+    std::env::var("CARGO_BUILD_JOBS")
+        .ok()?
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|jobs| *jobs > 0)
 }
 
 /// [`child_policy`] for provider bundling. The provider children keep writing
@@ -1568,6 +1587,45 @@ mod tests {
 
         // FIXME: Audit that the environment access only happens in single-threaded code.
         unsafe { std::env::remove_var("CARGO_PROFILE_DEV_DEBUG") };
+    }
+
+    /// The jobs limit of a build Job pod (CLOACINA-T-1409) reaches every
+    /// cargo child as a number; a variable not on the list still does not.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn build_jobs_limit_reaches_every_cargo_child() {
+        // SAFETY: serial test; no other thread of this test reads the env.
+        unsafe {
+            std::env::set_var("CARGO_BUILD_JOBS", "2");
+            std::env::set_var("CLOACINA_T_1409_MARKER", "compiler-only");
+        }
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let config = test_config(tmp.path(), Duration::from_secs(30));
+        let children = [
+            child_env(&child_policy(&config), ChildStep::Resolve).await,
+            child_env(&child_policy(&config), ChildStep::Build).await,
+            child_env(&provider_child_policy(&config), ChildStep::Resolve).await,
+            child_env(&provider_child_policy(&config), ChildStep::Build).await,
+        ];
+
+        // A value that is not a positive whole number is dropped.
+        // SAFETY: as above.
+        unsafe { std::env::set_var("CARGO_BUILD_JOBS", "2 --other") };
+        let bad = child_env(&child_policy(&config), ChildStep::Build).await;
+        // SAFETY: as above.
+        unsafe {
+            std::env::remove_var("CARGO_BUILD_JOBS");
+            std::env::remove_var("CLOACINA_T_1409_MARKER");
+        }
+
+        for printed in &children {
+            assert!(
+                printed.lines().any(|l| l == "CARGO_BUILD_JOBS=2"),
+                "CARGO_BUILD_JOBS must reach the child:\n{printed}"
+            );
+            assert!(!has_var(printed, "CLOACINA_T_1409_MARKER"), "{printed}");
+        }
+        assert!(!has_var(&bad, "CARGO_BUILD_JOBS"), "{bad}");
     }
 
     /// `--vendor-dir` reaches every child as `CARGO_HOME`, and the provider
