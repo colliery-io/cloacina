@@ -69,7 +69,7 @@ RUN_KEY = "standing_aws_run"
 S3 = "cloacina-provider-s3@0.1.0"
 GLUE = "cloacina-provider-glue@0.1.0"
 ATHENA = "cloacina-provider-athena@0.1.0"
-ICEBERG = "cloacina-provider-iceberg@0.1.0"
+ICEBERG = "cloacina-provider-iceberg@0.2.0"
 
 
 def tenant():

@@ -369,9 +369,10 @@ PACKAGES = (
             "writes a row for each attempt with the mysql provider and reads the rows back",
             # The compiler builds the bundled MySQL provider too.
             build_timeout_s=2400),
+    # 0.1.1: the iceberg member pins the provider's 0.2.0 (CLOACINA-T-1394).
     Package(AWS_PACKAGE, AWS_WORKFLOW, "python",
             "tasks of the four AWS providers (s3, glue, athena, iceberg) on the AWS Emulator; "
-            "each run reads back what it wrote",
+            "each run reads back what it wrote", version="0.1.1",
             # The compiler builds four native providers, one cargo call for
             # each; each one builds the AWS SDK.
             build_timeout_s=3 * COMPILER_BUILD_TIMEOUT_S // 2),

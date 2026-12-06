@@ -9,6 +9,7 @@ import http.client
 import importlib.util
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -151,6 +152,15 @@ class FixtureTest(unittest.TestCase):
                                                        f"cloacina-provider-{provider}")))
         package = next(p for p in workload.PACKAGES if p.name == workload.AWS_PACKAGE)
         self.assertEqual((package.workflow, package.language), (workload.AWS_WORKFLOW, "python"))
+
+    def test_each_member_names_the_version_of_its_provider(self):
+        for item in self.nodes:
+            if "from_" not in item:
+                continue
+            name, pin = item["from_"].split("@")
+            with open(os.path.join(ROOT, "providers", name, "Cargo.toml"), encoding="utf-8") as handle:
+                version = re.search(r'^version = "([^"]+)"', handle.read(), re.M).group(1)
+            self.assertEqual(pin, version, name)
 
     def test_the_members_use_the_bucket_the_database_and_the_endpoint_of_the_tenant(self):
         bucket, database = aws_emulator.bucket("team_a"), aws_emulator.database("team_a")
