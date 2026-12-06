@@ -1278,6 +1278,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Python: a lookup and a registration can no longer stop each other**
+  (CLOACINA-T-1403). A lookup of a Python graph executor held the executor
+  registry and waited for the interpreter lock, while a registration (the end
+  of a `ComputationGraphBuilder` block) held the interpreter lock and waited
+  for the registry: both threads stopped, and the process did no more Python
+  work. The runtime had the same shape for tasks: it called the constructor
+  of a `@cloaca.task` while it held the task registry, and the constructor
+  waits for the interpreter lock. Now no registry lock is held across a call
+  that takes the interpreter lock.
+  - Rust API: `cloacina_python::computation_graph::get_graph_executor` and
+    `get_graph_executor_by_key` return `Option<Arc<PythonGraphExecutor>>`
+    (before: `Option<PythonGraphExecutor>`).
+  - `Runtime::get_task`, `get_workflow`, `get_trigger`,
+    `get_computation_graph`, `get_triggerless_graph` and `get_reactor` call
+    the registered constructor after they release the registry.
+
 - **A polling accumulator with no poll function fails the load**
   (CLOACINA-T-1397). Before, a packaged polling accumulator whose poll
   function the host could not find loaded and emitted nothing, with one
