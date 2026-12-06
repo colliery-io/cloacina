@@ -1,6 +1,7 @@
 # `cloacina-provider-iceberg`: a native provider for Apache Iceberg tables in
-# the Glue catalog: `list_snapshots` and the `new_snapshot` trigger
-# (COLLIERY-I-0697, A5, CLOACINA-T-1342). A REST catalog only on request.
+# the Glue catalog: `list_snapshots`, `append_rows` (CLOACINA-T-1405) and the
+# `new_snapshot` trigger (COLLIERY-I-0697, A5, CLOACINA-T-1342). A REST
+# catalog only on request.
 #
 # Standalone crate (empty [workspace], under providers/*, excluded from the
 # cloacina workspace). Core is a path dependency until the release that carries
@@ -11,8 +12,8 @@
 [package]
 exclude = ["certify"]
 name = "cloacina-provider-iceberg"
-version = "0.1.0"
-description = "Iceberg provider for cloacina on the Glue catalog: list_snapshots and the new_snapshot trigger (native)."
+version = "0.2.0"
+description = "Iceberg provider for cloacina on the Glue catalog: list_snapshots, append_rows and the new_snapshot trigger (native)."
 license = "Apache-2.0"
 repository = "https://github.com/colliery-io/cloacina"
 edition = "2024"
@@ -50,9 +51,9 @@ required-features = ["fixture"]
 [features]
 default = ["native"]
 native = []
-# `fixture`: writes a small Iceberg table with data files, for the emulator
-# tests and the certify harness. Not for workflows.
-fixture = ["dep:arrow-array", "dep:arrow-schema", "dep:parquet", "dep:tokio"]
+# `fixture`: makes a small Iceberg table and commits snapshots, for the
+# emulator tests and the certify harness. Not for workflows.
+fixture = ["tokio/rt-multi-thread", "tokio/macros"]
 
 [dependencies]
 cloacina-macros = { path = "../../crates/cloacina-macros" }
@@ -85,15 +86,22 @@ aws-sdk-glue = { version = "=1.191.0", default-features = false, features = ["rt
 aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "default-https-client", "http-1x"] }
 aws-smithy-types = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+# The id of the runtime, in the key of the catalog cache (`ops::catalog`).
+tokio = { version = "1.45", default-features = false, features = ["rt"] }
 
-# `fixture` only, at the versions iceberg 0.11.0 uses.
-arrow-array = { version = "58.4", optional = true }
-arrow-schema = { version = "58.4", optional = true }
-parquet = { version = "58.4", default-features = false, optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "macros"], optional = true }
+# The data file of `append_rows`, at the versions iceberg 0.11.0 uses.
+arrow-array = "58.4"
+parquet = { version = "58.4", default-features = false }
+# The name of a data file.
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+# The text of a cell, in the emulator tests (the version iceberg 0.11.0 uses).
+arrow-cast = "58.4"
+# The Athena calls of the emulator tests. The version of
+# cloacina-provider-athena.
+aws-sdk-athena = { version = "=1.133.0", default-features = false, features = ["rt-tokio", "default-https-client"] }
 
 [profile.release]
 opt-level = "s"

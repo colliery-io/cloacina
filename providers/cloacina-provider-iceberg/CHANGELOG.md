@@ -3,7 +3,54 @@
 All notable changes to this provider. Providers version independently of
 cloacina core (ADR A-0010); config-schema changes are breaking changes.
 
+## [0.2.0] - UNRELEASED
+
+### Added
+
+- Task member `append_rows` (CLOACINA-T-1405): appends the rows of the
+  context (`rows`, a list of objects from column name to value) to a table.
+  It writes one Parquet data file to S3 and commits one snapshot (a fast
+  append) through the Glue catalog, with the data file writer and the
+  transaction of the `iceberg` crate. Athena takes no part. Context out:
+  `database`, `table`, `snapshot_id`, `row_count`, `committed`,
+  `data_files`, `metadata_location`.
+- The column types that `append_rows` writes: boolean, int, long, float,
+  double, date, timestamp and string. A table with a column of a different
+  type, or with partitions, is refused. `timestamptz` is not in the list:
+  the Glue catalog of `iceberg-catalog-glue` 0.11.0 refuses each commit to
+  a table with such a column. Rows that do not match
+  the table fail the task before a file is written.
+- `append_key` (context, optional): the snapshot keeps it in its summary as
+  `cloacina.append-key`. A run whose key is in a snapshot of the table
+  commits nothing and gives that snapshot. With no key, a second attempt of
+  a task appends its rows again.
+- A commit that a different writer wins is tried again on the new state of
+  the table (the table properties `commit.retry.*`). When each try loses,
+  the task fails with a message that has "commit conflict". The table then
+  has no snapshot of the run; the data file of the run stays in S3.
+- The append does not read the manifests of the table: the name of its data
+  file is new for each run, so the duplicate check of the fast append is
+  off.
+- On the AWS Emulator 1.0.1031, Athena does not read and does not insert
+  into a table after `append_rows` (or any writer on the `iceberg` crate)
+  committed to it: its query engine does not read the manifest list of that
+  snapshot. `list_snapshots`, `new_snapshot` and the scan of the `iceberg`
+  crate read it. The emulator tests hold this fact.
+- `arrow-array`, `parquet` and `uuid` are dependencies of the library now.
+  The feature `fixture` appends with the same code as the member.
+
 ## [0.1.0] - UNRELEASED
+
+### Fixed
+
+- The catalog that the members keep is now one for each tokio runtime, not
+  one for the process (CLOACINA-T-1405). A catalog keeps its connections,
+  and a connection stops when the runtime that opened it stops. A call from
+  a different runtime could get such a connection and fail with `hyper`'s
+  `DispatchGone` ("runtime dropped the dispatch task"). A loaded provider
+  has one runtime; the host can stop it, and the next call starts a new
+  one. `tokio` (feature `rt`) is now a dependency of the library, for the
+  id of the runtime.
 
 ### Added
 
