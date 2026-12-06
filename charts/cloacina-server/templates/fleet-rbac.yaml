@@ -13,12 +13,12 @@
 #     `cloacina-agent-<pool>` for another), one Secret (the agent key), one
 #     NetworkPolicy for the tenant and one per pool, and the ServiceAccount a
 #     pool names. It patches each Deployment's replica count.
-#   - With fleet.compiler.enabled it also manages the tenant's compiler
-#     (CLOACINA-T-1034): one Deployment `cloacina-compiler`, one Secret
-#     `cloacina-compiler-db` (the compiler's database URL) and one
-#     NetworkPolicy `cloacina-compiler`. These need no verb that the rules
-#     below do not have already. Its cache claim `cloacina-compiler-cache`
-#     (CLOACINA-T-1117) has its own rule.
+#   - With fleet.compiler.enabled it also runs the tenant's builds
+#     (CLOACINA-T-1409): one Job per build, one Secret `cloacina-compiler-db`
+#     (the builds' database URL) and one NetworkPolicy `cloacina-compiler`.
+#     The Jobs, their pods and the cache claim `cloacina-compiler-cache`
+#     (CLOACINA-T-1117) have their own rules. It deletes the compiler
+#     Deployment `cloacina-compiler` that an older server made.
 #
 # NO cluster-admin. NO wildcard ("*") verbs or resources. Every rule below is
 # enumerated and justified.
@@ -57,10 +57,9 @@ rules:
   # for the removal of a pool (CLOACINA-T-1021): the server deletes the pool's
   # Deployment by name, and only after it checked that the pool has no agents.
   # A tenant's deprovision still scales to zero and deletes nothing. No `list`
-  # (addressed by name). The tenant's compiler Deployment (CLOACINA-T-1034)
-  # uses the same four: applied, read for its replica count and the marker of
-  # its build role password (CLOACINA-T-1063), scaled, and deleted when the
-  # tenant is removed.
+  # (addressed by name). `delete` also takes away the compiler Deployment
+  # `cloacina-compiler` of an older server, at the first tick of a server of
+  # this version (CLOACINA-T-1409).
   - apiGroups: ["apps"]
     resources: ["deployments"]
     verbs: ["create", "delete", "get", "patch"]
@@ -98,7 +97,7 @@ rules:
   # `cloacina-compiler-cache` in the tenant's namespace. `get` to see whether
   # it exists, `create` to make it once (no `patch`: a claim that exists is
   # never changed), `delete` when the tenant is removed. No `list`, no
-  # `update`. Rendered with the actuator whatever fleet.compiler.cacheClaim
+  # `update`. Rendered with the actuator whatever fleet.compiler.cache.kind
   # says, so turning the claim on later needs no new grant.
   - apiGroups: [""]
     resources: ["persistentvolumeclaims"]
@@ -111,6 +110,17 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["list", "patch"]
+  # The build Jobs of the tenants (CLOACINA-T-1409): `cloacina-build-<id>` in
+  # each tenant namespace. `create` to start a build; `list` (all namespaces,
+  # by the label `cloacina.build`) to read the live and ended builds on each
+  # tick of the fleet loop; `get` with it; `delete` to remove a Job after the
+  # server read its end, and the Jobs of a removed tenant. No `patch`, no
+  # `update`: a Job is never changed. The reason of a failed build
+  # (`OOMKilled`, the exit code) comes from its pod, by the `list` on pods
+  # above.
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "delete", "get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

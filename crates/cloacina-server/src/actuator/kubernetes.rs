@@ -659,8 +659,8 @@ pub struct KubernetesActuator {
     minter: Arc<dyn KeyMinter>,
     pools: Arc<dyn AgentPoolSource>,
     config: KubernetesConfig,
-    /// The per-tenant compilers (CLOACINA-T-1034). `None`: off.
-    compilers: Option<super::compiler::KubeCompilers>,
+    /// The tenant builds (CLOACINA-T-1409). `None`: off.
+    compilers: Option<super::compiler::KubeBuilds>,
 }
 
 impl KubernetesActuator {
@@ -687,14 +687,14 @@ impl KubernetesActuator {
         self
     }
 
-    /// Run a compiler per tenant (CLOACINA-T-1034) through `ops`.
+    /// Run the tenant builds as Jobs (CLOACINA-T-1409) through `ops`.
     pub fn with_compilers(
         mut self,
         ops: Arc<dyn super::compiler::CompilerKubeOps>,
         settings: super::compiler::CompilerSettings,
         credentials: Arc<dyn super::compiler::BuildCredentials>,
     ) -> Self {
-        self.compilers = Some(super::compiler::KubeCompilers::new(
+        self.compilers = Some(super::compiler::KubeBuilds::new(
             ops,
             settings,
             self.config.network_policy_enabled,
@@ -1125,14 +1125,37 @@ impl FleetActuator for KubernetesActuator {
         Ok(())
     }
 
-    async fn reconcile_compiler(
-        &self,
-        tenant_id: &str,
-        want: super::compiler::CompilerWant,
-    ) -> Result<super::compiler::CompilerOutcome, ActuatorError> {
+    fn max_builds(&self) -> Option<u32> {
+        self.compilers.as_ref().map(|c| c.max_builds())
+    }
+
+    async fn list_builds(&self) -> Result<Vec<super::builds::LiveBuild>, ActuatorError> {
         match &self.compilers {
-            Some(compilers) => compilers.reconcile(tenant_id, want).await,
-            None => Ok(Default::default()),
+            Some(compilers) => compilers.list().await,
+            None => Ok(Vec::new()),
+        }
+    }
+
+    async fn start_build(&self, start: &super::builds::BuildStart) -> Result<(), ActuatorError> {
+        match &self.compilers {
+            Some(compilers) => compilers.start(start).await,
+            None => Err(ActuatorError::Substrate(
+                "tenant builds are off".to_string(),
+            )),
+        }
+    }
+
+    async fn delete_build(&self, build: &super::builds::LiveBuild) -> Result<(), ActuatorError> {
+        match &self.compilers {
+            Some(compilers) => compilers.delete(build).await,
+            None => Ok(()),
+        }
+    }
+
+    async fn remove_old_compilers(&self, tenant_id: &str) -> Result<(), ActuatorError> {
+        match &self.compilers {
+            Some(compilers) => compilers.remove_old(tenant_id).await,
+            None => Ok(()),
         }
     }
 
@@ -1141,10 +1164,6 @@ impl FleetActuator for KubernetesActuator {
             Some(compilers) => compilers.remove(tenant_id).await,
             None => Ok(()),
         }
-    }
-
-    fn compiler_cooldown(&self) -> Option<std::time::Duration> {
-        self.compilers.as_ref().map(|c| c.cooldown())
     }
 
     fn kind(&self) -> &'static str {
