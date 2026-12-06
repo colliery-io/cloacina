@@ -165,7 +165,7 @@ Helm chart e2e builds `cloacinactl` itself. It does not wait for the job Debug B
 
 ### Build Jobs e2e
 
-Build Jobs e2e runs `scripts/build_jobs_e2e.py` on a kind cluster with two workers (`.github/kind/build-jobs-e2e.yaml`). The server builds the packages of each tenant as Kubernetes Jobs. The script checks the cap of 4 builds per tenant, the cluster cap, a build at its memory limit, a Job deleted by hand, the removal of the compiler Deployment of an older server, and the cache `volume` with `ReadWriteOnce`. It holds Jobs before they start with `kubectl cordon` on the workers, so it can count them. The job runs when the build code, the chart, the compiler or a workflow changes.
+Build Jobs e2e runs `scripts/build_jobs_e2e.py` on a kind cluster with two workers (`.github/kind/build-jobs-e2e.yaml`). The server builds the packages of each tenant as Kubernetes Jobs. The script checks the cap of 4 builds per tenant, the cluster cap and a build at its memory limit. It also checks a Job deleted by hand, the removal of the compiler Deployment of an older server, and the cache `volume` with `ReadWriteOnce`. It holds Jobs before they start with `kubectl cordon` on the workers, so it can count them. The job runs when the build code, the chart, the compiler or a workflow changes.
 
 ### List the images
 
