@@ -21,13 +21,15 @@ import subprocess
 import time
 from pathlib import Path
 
-from .suite import alerts, redpanda, workload
+from .suite import alerts, provider_services, receiver, redpanda, workload
 from .world import PublishWorld
 
 TERMINAL = ("Completed", "Failed", "Cancelled")
 
 
 class StandingWorld(PublishWorld):
+    compiler_build_timeout_s = workload.COMPILER_BUILD_TIMEOUT_S
+
     def __init__(self, *, settings_path, database_port, **kwargs):
         super().__init__(**kwargs)
         self.tenants = workload.TENANTS
@@ -42,6 +44,9 @@ class StandingWorld(PublishWorld):
         self.agent_image = None
         # True once the packages, the secret and the schedules are in place.
         self.workload_ready = False
+        # The password of each tenant's role in the Postgres pod of the
+        # provider tasks (CLOACINA-T-1394); `ensure_tenant_env` fills it.
+        self.provider_passwords = {}
 
     # -- tenants and agents --------------------------------------------------
 
@@ -238,27 +243,65 @@ class StandingWorld(PublishWorld):
                 raise AssertionError(f"the topic of {tenant} was not made: {output.strip()[-400:]}")
             print(f"  topic {workload.reactor_topic(tenant)}: there")
 
-    def ensure_reactor_env(self):
+    def _kubectl_stdin(self, args, text):
+        """One `kubectl` call that reads `text` on its standard input."""
+        return subprocess.run(["kubectl", *args], input=text, env=self._kube_env(), text=True,
+                              capture_output=True, check=False)
+
+    def _secret_data(self, name, namespace):
+        """The decoded values of a Secret, or {} when it is not there."""
+        existing = self.kubectl_json("get", "secret", name, "-n", namespace)
+        return {key: base64.b64decode(value).decode("utf-8", "replace")
+                for key, value in ((existing or {}).get("data") or {}).items()}
+
+    def ensure_tenant_env(self):
         """In each tenant's namespace: the Secret the agents get their
-        environment from (the broker, the topic and the group of the
-        reactor), and the NetworkPolicy that lets them reach the broker.
-        Returns the tenants whose Secret was made or changed: their running
-        agents do not have it yet."""
+        environment from, and the NetworkPolicies that let them reach the
+        broker of the reactor (CLOACINA-T-1393) and the services of the
+        provider tasks (CLOACINA-T-1394). The Secret holds the broker, the
+        topic and the group of the reactor, and the addresses and the test
+        credentials of the provider tasks. A credential that is there is
+        kept; one that is absent is made. Returns the tenants whose Secret
+        was made or changed: their running agents do not have it yet."""
         changed = []
         for tenant in self.tenants:
             namespace = workload.agent_namespace(tenant)
-            wanted = workload.tenant_env(tenant, self.ns)
-            existing = self.kubectl_json("get", "secret", workload.TENANT_ENV_SECRET, "-n", namespace)
-            have = {}
-            for name, value in ((existing or {}).get("data") or {}).items():
-                have[name] = base64.b64decode(value).decode("utf-8", "replace")
-            self._apply([redpanda.tenant_namespace_manifest(tenant),
-                         redpanda.tenant_env_secret(tenant, self.ns),
-                         redpanda.agent_egress_policy(tenant, self.ns)],
-                        f"the reactor's environment of {tenant}")
-            if have != wanted:
+            have = self._secret_data(workload.TENANT_ENV_SECRET, namespace)
+            credentials = provider_services.new_credentials(have)
+            self.provider_passwords[tenant] = credentials["POSTGRES_STANDING_PASSWORD"]
+            secret = redpanda.tenant_env_secret(
+                tenant, self.ns, provider_services.tenant_env(tenant, self.ns, credentials))
+            self._apply([redpanda.tenant_namespace_manifest(tenant), secret,
+                         redpanda.agent_egress_policy(tenant, self.ns),
+                         provider_services.agent_egress_policy(tenant, self.ns)],
+                        f"the agents' environment of {tenant}")
+            if have != secret["stringData"]:
                 changed.append(tenant)
         return changed
+
+    def deploy_provider_services(self, image):
+        """The services of the provider tasks (CLOACINA-T-1394) in the
+        deployment's namespace: the receiver (`suite/receiver.py`), on
+        `image` (the agent image: it has Python), and the suite's own
+        Postgres pod with a role, a database and a table for each tenant.
+        Call it after `ensure_tenant_env`, which makes the passwords."""
+        script = (Path(__file__).resolve().parent / "suite" / "receiver.py").read_text()
+        self._apply(receiver.manifests(self.ns, image, script, python=workload.AGENT_PYTHON),
+                    "the provider receiver")
+        admin = self._secret_data(provider_services.PG_INIT_SECRET, self.ns)
+        admin_password = provider_services.credential(admin.get("POSTGRES_PASSWORD"))
+        sql = provider_services.setup_sql(self.provider_passwords)
+        self._apply(provider_services.postgres_manifests(self.ns, admin_password, sql),
+                    "the Postgres pod of the provider tasks")
+        for name in (receiver.NAME, provider_services.PG):
+            self.kubectl("rollout", "status", f"deploy/{name}", "-n", self.ns, "--timeout=300s")
+        # A pod that was there already ran the script of an older bring-up:
+        # run this one in it too. It goes in on stdin: it holds the passwords.
+        proc = self._kubectl_stdin(provider_services.setup_args(self.ns), sql)
+        if proc.returncode != 0:
+            raise AssertionError("the databases of the provider tasks were not made: "
+                                 f"{proc.stderr.strip()[-400:]}")
+        print(f"  a role and a database for each of {', '.join(sorted(self.provider_passwords))}")
 
     def restart_agents(self, tenants):
         """Restart the agent Deployment of each tenant that has one, so its

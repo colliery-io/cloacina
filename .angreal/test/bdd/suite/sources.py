@@ -376,7 +376,8 @@ def fetch(url, timeout_s=15, as_json=True):
 
 
 def collect(registry, api, database, keys, disturbances_path=None, now=None, logs=None,
-            alerts_url=None, metrics_url=None, wall=None, replica_metrics=None, kafka=None):
+            alerts_url=None, metrics_url=None, wall=None, replica_metrics=None, kafka=None,
+            receiver_url=None):
     """Take one snapshot: every source the registered rules need, for each
     tenant that has a key. `logs` is a `Logs` reader, or None. With
     `alerts_url` and `metrics_url`, also the alerts of the last three hours
@@ -386,7 +387,9 @@ def collect(registry, api, database, keys, disturbances_path=None, now=None, log
     replica (CLOACINA-T-1165). With `kafka` (a `Kafka`), also each tenant's
     consumer group (CLOACINA-T-1393), read before the database: a commit the
     group shows was made after the stored checkpoint the database then
-    shows."""
+    shows. With `receiver_url`, also the calls of the last three hours that
+    the provider receiver kept (CLOACINA-T-1394), read after the database: a
+    call of each attempt the database shows is then in the list."""
     snapshot = {
         "taken_at": time.time() if now is None else now,
         "tenants": {},
@@ -422,6 +425,9 @@ def collect(registry, api, database, keys, disturbances_path=None, now=None, log
             snapshot["admin"]["db"][name] = {"error": "no database URL was given"}
         else:
             snapshot["admin"]["db"][name] = database.query(sql)
+    if receiver_url:
+        since = int(float(snapshot["taken_at"])) - 3 * 3600
+        snapshot["receiver"] = fetch(f"{receiver_url}?since={since}")
     if wall is not None:
         try:
             snapshot["tenant_wall"] = wall.collect(database)

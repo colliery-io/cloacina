@@ -181,6 +181,49 @@ def tenant_env(tenant, namespace):
     }
 
 
+# --- the provider tasks of each tenant (CLOACINA-T-1394) ----------------------
+# Each tenant runs one workflow whose tasks are members of six providers:
+# postgres, http, slack, fs, duckdb and pagerduty. The HTTP, Slack and
+# PagerDuty members call the suite's receiver (`receiver.py`); the Postgres
+# members use the suite's own Postgres pod (`provider_services.py`); the fs
+# and DuckDB members write in the `/tmp` of the agent. A member prints no
+# mark, so the evidence of each start is what the member did: a call the
+# receiver kept, a row in the tenant's table. The names below are also in the
+# fixture's own source; a unit test compares them.
+PROVIDERS_PACKAGE = "standing-providers-py"
+PROVIDERS_WORKFLOW = "standing_providers"
+# The key in the run's context that holds what the provider tasks gave back.
+PROVIDERS_RESULT_KEY = "standing_providers_result"
+# The key in the run's context that holds the run's id.
+PROVIDERS_RUN_KEY = "standing_providers_run"
+# The build time limit of the tenant compilers of the standing deployment, in
+# seconds. The compiler's default is 600: one cargo call that builds DuckDB
+# from its C++ source for the provider package can take longer.
+COMPILER_BUILD_TIMEOUT_S = 3600
+# The provider tasks, in the order they run, each with its provider.
+PROVIDER_TASKS = (
+    ("pg_write", "postgres"),
+    ("pg_read", "postgres"),
+    ("http_call", "http"),
+    ("slack_post", "slack"),
+    ("fs_write", "fs"),
+    ("fs_read", "fs"),
+    ("duck_write", "duckdb"),
+    ("duck_read", "duckdb"),
+    ("page", "pagerduty"),
+)
+# The provider task that makes each kind of call to the receiver.
+PROVIDER_CALLS = {"http": "http_call", "slack": "slack_post", "pagerduty": "page"}
+# The pair of tasks that write and read back in the `/tmp` of an agent.
+PROVIDER_FILE_PAIRS = {"fs": ("fs_write", "fs_read"), "duckdb": ("duck_write", "duck_read")}
+
+
+def provider_run_id(tenant, fired):
+    """The id of a scheduled run of the provider workflow: its tenant and
+    its fire time, in epoch seconds."""
+    return f"pv.{tenant}.{int(fired)}"
+
+
 class Package:
     """A package the driver publishes from `examples/fixtures/<fixture>`.
 
@@ -226,6 +269,12 @@ PACKAGES = (
             # The compiler builds the bundled Kafka provider (librdkafka) too,
             # as the graph runner's Kafka lane allows for.
             build_timeout_s=2400),
+    Package(PROVIDERS_PACKAGE, PROVIDERS_WORKFLOW, "python",
+            "a task for each of six providers (postgres, http, slack, fs, duckdb, pagerduty); "
+            "the receiver and the tenant's table keep each start",
+            # The compiler builds six providers, one cargo call for each;
+            # DuckDB is built from its C++ source.
+            build_timeout_s=3 * COMPILER_BUILD_TIMEOUT_S // 2),
 )
 
 
@@ -261,6 +310,7 @@ SCHEDULES = (
              catchup="run_all", max_active_runs=1),
     Schedule("standing_archive", HOURLY, 3600),
     Schedule("standing_flaky", FIVE_MINUTES, 300),
+    Schedule(PROVIDERS_WORKFLOW, FIVE_MINUTES, 300),
     Schedule(DRIVER_WORKFLOW, FIVE_MINUTES, 300, kind="instance", instance=DRIVER_INSTANCE,
              bind_driver_secret=True),
 )
@@ -314,6 +364,10 @@ EVIDENCE = {
     "reactors.no_lost_firing": [REACTOR_GRAPH, DRIVER_WORKFLOW],
     "reactors.committed_offset": [REACTOR_GRAPH, DRIVER_WORKFLOW],
     "reactors.stale_epoch": [REACTOR_GRAPH],
+    "providers.run_once": [PROVIDERS_WORKFLOW],
+    "providers.calls": [PROVIDERS_WORKFLOW],
+    "providers.retry": [PROVIDERS_WORKFLOW],
+    "providers.read_back": [PROVIDERS_WORKFLOW],
 }
 
 WITHOUT_EVIDENCE = {

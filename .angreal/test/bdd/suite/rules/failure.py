@@ -80,8 +80,10 @@ FIRES_SQL = (
 # The jobs whose runs each disturbance judges (workload.EVIDENCE).
 AGENT_JOBS = tuple(workload.EVIDENCE["failure.agent_dies"])
 SERVER_JOBS = tuple(workload.EVIDENCE["failure.server_restart"])
-# The job that fails on purpose twice an hour.
-FAILS_ON_PURPOSE = ("standing_flaky",)
+# The jobs that fail on purpose: `standing_flaky` twice an hour, and the
+# provider workflow once an hour, on the planned 429 of PagerDuty
+# (CLOACINA-T-1394; the Providers row judges each of its runs).
+FAILS_ON_PURPOSE = ("standing_flaky", workload.PROVIDERS_WORKFLOW)
 
 
 def _short(ident):
