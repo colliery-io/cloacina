@@ -153,6 +153,39 @@ A run next to a `kill_agent`, `restart_server` or `postgres_away` window can hav
 
 The rules `failure.postgres_runs_end` and `capacity.no_failure_while_full` do not count the planned failures of this workflow. The Providers row judges them.
 
+## The MySQL tasks
+
+Each tenant runs the workflow `standing_mysql` each five minutes. The package is `examples/fixtures/standing-mysql-py`, a Python package. Two of its tasks are members of `cloacina-provider-mysql`. The rules of these tasks are in the Providers row. They are a chapter of their own, `mysql`.
+
+| Task | Member | What it does |
+|---|---|---|
+| `my_write` | `execute` | Calls the stored procedure `provider_mark`. The procedure writes one row for the run in the table `provider_marks`. |
+| `my_read` | `query` | Counts the rows of the run, and the rows that got the planned error. |
+
+The ID of a run is `my.<tenant>.<fire time in epoch seconds>`. A Python task before the members gives each member its parameters. A Python task after them keeps the counts in the context of the run, in `standing_mysql_result`.
+
+The bring-up applies a MySQL pod, `standing-mysql` (`suite/mysql_pod.py`), in the namespace of the deployment. The image is `mysql:8.4`. The pod has a user and a database for each tenant, with the table and the procedure. The user of a tenant can read its table and call its procedure, and has no access to another database.
+
+The data of the pod is in an `emptyDir`. A new pod makes the users and the databases from a script in a Secret. The bring-up also sends that script to a pod that is there, on standard input. A procedure that is there stays as it is: delete the pod to get a changed procedure.
+
+In the namespace of each tenant, the bring-up adds the MySQL variables to the Secret `cloacina-tenant-env`. They are `MYSQL_STANDING_HOST`, `MYSQL_STANDING_PASSWORD` and the other settings of the connection `standing`. The first bring-up makes the password. A later bring-up keeps it. The bring-up also applies a NetworkPolicy, `standing-mysql-egress`, that lets the agents connect to the MySQL pod.
+
+A member prints no mark. The procedure writes one row for each call, so the rows of a run are the starts of `my_write`.
+
+On the fire times of minutes 20 and 50, the procedure gives an error on purpose. It writes the row, and then answers the first call of the run with the deadlock error of MySQL (error 1213, SQLSTATE 40001). The MySQL provider does not retry. The attempt fails, and the retry policy of the task starts the task again. The second call gets no error. That run has two attempts of `my_write` and two rows, and it ends Completed.
+
+The rules:
+
+| Rule | Holds when | Tolerates |
+|---|---|---|
+| `mysql.run_once` | each ended run ended Completed; each MySQL task has one attempt when no disturbance was near, but for `my_write` on a fire time of the planned error | `postgres_away` |
+| `mysql.rows` | in each completed run, `my_read` found the rows of the run: one row for each attempt of `my_write` | `postgres_away` |
+| `mysql.retry` | after each planned error, `my_write` has two attempts and two rows, and the task and the run ended Completed | `postgres_away` |
+
+A run next to a `kill_agent`, `restart_server` or `postgres_away` window can have one more attempt or a different number of rows. The rules do not count these as faults. The rule `mysql.retry` judges a run only when the database gave the error. A new pod has an empty table, so the rule does not judge a run whose first row went with the old pod.
+
+No disturbance stops the MySQL pod. If the pod is away, the runs of this workflow fail, and `mysql.run_once` does not hold.
+
 ## Run the checker
 
 ```bash
