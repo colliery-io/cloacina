@@ -1826,8 +1826,7 @@ mod kube_api {
             namespace: &str,
             job: &str,
         ) -> Result<Option<PodEnd>, ActuatorError> {
-            let params =
-                ListParams::default().labels(&format!("job-name={job}"));
+            let params = ListParams::default().labels(&format!("job-name={job}"));
             let pods = Api::<Pod>::namespaced(self.client.clone(), namespace)
                 .list(&params)
                 .await
